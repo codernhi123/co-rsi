@@ -34,6 +34,7 @@
 | filter | `rrsi_critic` | [RRSICritic](../../../library/algorithms/rrsi/operators/filter/rrsi_critic.py) |
 | filter | `resource_guard` | [ResourceGuard](../../../library/common/operators/filter/resource_guard.py) |
 | filter | `task_function_filter` | [TaskFunctionFilter](../../../library/common/operators/filter/task_function.py) |
+| filter | `wallace_package_guard` | [WallacePackageGuard](../../../library/algorithms/wallace/operators/filter/wallace_package_guard.py) |
 | gate | `ahe_attribution_gate` | [AHEAttributionGate](../../../library/algorithms/ahe/operators/gate/ahe_attribution_gate.py) |
 | gate | `group_lexicographic` | [GroupLexicographic](../../../library/common/operators/gate/group_lexicographic.py) |
 | gate | `population_admission_gate` | [PopulationAdmissionGate](../../../library/algorithms/gepa/operators/gate/population_admission_gate.py) |
@@ -61,6 +62,7 @@
 | optimize | `opro_text` | [OPROTextOptimizer](../../../library/algorithms/opro/operators/optimize/opro_text.py) |
 | optimize | `rrsi_patch` | [RRSIPatch](../../../library/algorithms/rrsi/operators/optimize/rrsi_patch.py) |
 | optimize | `targeted_component_mutator` | [TargetedComponentMutator](../../../library/common/operators/optimize/targeted_component_mutator.py) |
+| optimize | `wallace_agent_proposer` | [WallaceAgentProposer](../../../library/algorithms/wallace/operators/optimize/wallace_proposer.py) |
 | rollout | `ace_task_stream_sampler` | [ACETaskStreamSampler](../../../library/algorithms/ace/operators/rollout/ace_task_stream_sampler.py) |
 | rollout | `cached_failure_sampler` | [CachedFailureSampler](../../../library/common/operators/rollout/cached_failure_sampler.py) |
 | rollout | `full_or_random_sampler` | [FullOrRandomSampler](../../../library/common/operators/rollout/full_or_random_sampler.py) |

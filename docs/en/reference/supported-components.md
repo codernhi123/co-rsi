@@ -64,6 +64,7 @@ Algorithm recipes define strategy combinations, while experiment configurations 
 | ADAS | Code-space Meta Agent Search: ever-growing architecture archive (95% Bootstrap CI), multi-round self-reflection, and runtime-error / all-zero debug reflection loop | [ADAS configuration and protocol](../../../library/algorithms/adas/README.md) |
 | DarwinX | Natural-selection population evolution, preserve-and-extend contracts, anti-cheat/overfit guards, Reasoned Verifier verdicts, QD specialist archiving, and complementary recombination | [DarwinX configuration and protocol](../../../library/algorithms/darwinx/README.md) |
 | ModularRSI | Contrastive trajectory bucketing and memory, scope-isolated independent module evolution, two-lane rebase, three-stage validation gates, and cross-module integration | [ModularRSI configuration and protocol](../../../library/algorithms/modular_rsi/README.md) |
+| Wallace RSI | Harness tree search (WRS, adaptive power-of-two triage, climb-up placement, held-out top-K selection) with native `ReActAgent` proposer, 5 rails, `DigesterSwarm`, SQLite research DB, and static safety guard | [Wallace RSI configuration and protocol](../../../library/algorithms/wallace/README.md) |
 | HGM (simplified) | Sample expansion parents using clade evidence and schedule asynchronous single-task binary Train evaluations | [HGM Recipe and limits](../../../library/algorithms/hgm/README.md) |
 
 | Common orchestrator | Purpose |

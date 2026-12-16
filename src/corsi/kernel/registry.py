@@ -452,6 +452,18 @@ def builtin_registry() -> OperatorRegistry:
             "library.algorithms.model_harness_rsi.operators.filter.jev_hook_live_guard",
             "JevHookLiveGuard",
         ),
+        (
+            "optimize",
+            "wallace_agent_proposer",
+            "library.algorithms.wallace.operators.optimize.wallace_proposer",
+            "WallaceAgentProposer",
+        ),
+        (
+            "filter",
+            "wallace_package_guard",
+            "library.algorithms.wallace.operators.filter.wallace_package_guard",
+            "WallacePackageGuard",
+        ),
     ):
         registry.register(stage, name, module=module, implementation=implementation)
     return registry

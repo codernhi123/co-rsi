@@ -21,3 +21,4 @@
 - `darwinx` · [library.algorithms.darwinx.orchestrator](../../../library/algorithms/darwinx/orchestrator.py)
 - `modular_rsi` · [library.algorithms.modular_rsi.orchestrator](../../../library/algorithms/modular_rsi/orchestrator.py)
 - `hgm` · [library.algorithms.hgm.orchestrator](../../../library/algorithms/hgm/orchestrator.py)
+- `wallace` · [library.algorithms.wallace.orchestrator](../../../library/algorithms/wallace/orchestrator.py)

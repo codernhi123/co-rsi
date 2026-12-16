@@ -56,10 +56,18 @@ def effective_worker(backend, options=None, *, operators=None):
         raise ValueError(
             "worker.type refers to the retired FlashRSI Worker; select a Harness with worker.backend"
         )
-    from corsi.run.native_methods import is_liteagent_editor
+    from corsi.run.native_methods import is_liteagent_editor, is_wallace_proposer
 
-    builtin = is_liteagent_editor((operators or {}).get("optimize", {}))
+    optimize = (operators or {}).get("optimize", {})
+    builtin = is_liteagent_editor(optimize)
     name = options.get("backend", "liteagent" if builtin else backend)
+    if is_wallace_proposer(optimize):
+        return dict(
+            backend=name,
+            client="corsi.substrate.metering.model_client:AgentCoreClient",
+            options={},
+            builtin_editor=False,
+        )
     budgets = ahe_edit_budgets(dict(options, backend=name)) if builtin else {}
     return dict(
         backend=name,
@@ -161,6 +169,22 @@ def worker_configuration(backend, native, options, *, cancelled=None, operators=
     options = dict(options)
     execution = options.pop("execution", None)
     worker = effective_worker(backend, options, operators=operators)
+    if worker["client"] == "corsi.substrate.metering.model_client:AgentCoreClient":
+        client_config = dict(
+            client_provider="OpenAI",
+            api_key_env=options.get("api_key_env", "OPENAI_API_KEY"),
+            base_url_env=options.get("base_url_env", "OPENAI_BASE_URL"),
+            model_env=options.get("model_env", "MODEL_NAME"),
+            timeout=options.get("timeout", 600),
+            max_tokens=options.get("max_tokens", 32768),
+        )
+        if options.get("temperature") is not None:
+            client_config["temperature"] = options["temperature"]
+        if options.get("reasoning_effort") is not None:
+            client_config["reasoning"] = dict(effort=options["reasoning_effort"])
+        if options.get("context_window") is not None:
+            client_config["context_window"] = options["context_window"]
+        return worker, client_config
     actual_backend = worker["backend"]
     if actual_backend == "jiuwenswarm":
         execution = jiuwen_worker_execution(

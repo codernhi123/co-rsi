@@ -723,6 +723,10 @@ def compile_policy(
             "adas": {"diagnose": "adas_meta_agent", "optimize": "adas_code_applier"},
             "darwinx": {"diagnose": "darwinx_proposer", "optimize": "direct_llm_patch"},
             "modular_rsi": {"diagnose": "modular_rsi_analyzer", "optimize": "modular_rsi_editor"},
+            "wallace": {
+                "optimize": "wallace_agent_proposer",
+                "filter": "wallace_package_guard",
+            },
         }[strategy]
         from corsi.agents.registry import harness
         from corsi.kernel.registry import builtin_registry
