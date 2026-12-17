@@ -129,10 +129,12 @@ class CompactionRail(ContextProcessorRail):
 
     def init(self, agent: Any) -> None:
         self._bound_llm = getattr(agent, "_llm", None)
-        try:
-            super().init(_AsDeepAgent(agent))
-        except Exception as exc:
-            logger.warning("[CompactionRail] skipped init on %s: %s", type(agent).__name__, exc)
+        super().init(_AsDeepAgent(agent))
+        if not getattr(getattr(agent, "config", None), "context_processors", None):
+            logger.warning(
+                "[CompactionRail] agent %s has no context processors: its context will not be compacted",
+                getattr(getattr(agent, "card", None), "name", "?"),
+            )
 
     def _rebind_context_processors(self, context: Any) -> int:
         if context is None or self._bound_llm is None:

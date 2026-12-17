@@ -145,6 +145,7 @@ def harness_adaptations(policy, *, instruction_file, editable_paths=None):
     method = policy["strategy"]
     if method == "wallace":
         return dict(
+            diagnose=dict(config={}),
             optimize=dict(config={}),
             filter=dict(
                 module="library.algorithms.wallace.operators.filter.wallace_package_guard",

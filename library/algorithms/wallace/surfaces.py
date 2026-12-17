@@ -1,5 +1,15 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Dual-layout Wallace RSI harness surfaces: DeepAgent plugin packages and LiteAgent packages."""
+"""Dual-layout Wallace RSI harness surfaces: DeepAgent plugin packages and LiteAgent packages.
+
+Both layouts are maintained intentionally:
+- ``liteagent`` targets Co-RSI's built-in ``LiteAgent`` (``agent.yaml``, virtual ``prompts/sections/``
+  compiled into ``prompts/system.md``, ``SKILL.md``-only skills, module-level ``TOOLS`` + handler
+  functions, and ``class Rail(AgentRail)``).
+- ``deepagent`` preserves full parity with upstream Wallace's ``DeepAgent`` plugin packages
+  (``manifest.json``, ``prompt_sections/*.md``, multi-file ``skills/<name>/``, ``Tool`` subclasses,
+  and ``AgentRail`` subclasses) so switching back to a DeepAgent target requires zero prompt or
+  surface rewrites.
+"""
 
 from __future__ import annotations
 
@@ -152,7 +162,7 @@ def package_files(files: Mapping[str, bytes], *, package_root: str = "") -> dict
     result: dict[str, bytes] = {}
     for path, content in files.items():
         if path.startswith(prefix):
-            result[path[len(prefix):]] = content
+            result[path[len(prefix) :]] = content
     return result
 
 
@@ -310,7 +320,7 @@ def _read_skills_from_dirs(
         for path in sorted(files):
             if not path.startswith(prefix):
                 continue
-            rel = path[len(prefix):]
+            rel = path[len(prefix) :]
             raw = files.get(path, b"")
             try:
                 text_files[rel] = raw.decode("utf-8")
@@ -425,7 +435,7 @@ def _read_liteagent_surfaces(files: Mapping[str, bytes]) -> HarnessSurfaces:
             problems.append(f"prompt file {system_rel!r} is missing")
         else:
             sections.append(
-                PromptSectionItem(name="system", text=_decode_utf8(raw, system_rel), file=system_rel, priority=100)
+                PromptSectionItem(name="system", text=_decode_utf8(raw, system_rel), file=system_rel, priority=10)
             )
 
     # Skills: auto-discovered under skills/<name>/
@@ -452,13 +462,7 @@ def _read_liteagent_surfaces(files: Mapping[str, bytes]) -> HarnessSurfaces:
     # Rails: selected custom rails under rails/<name>.py (excluding built-in skills/subagents/jev_gate)
     reserved_rails = {"skills", "subagents", "jev_gate"}
     selected_rails = config.get("rails") if isinstance(config.get("rails"), list) else []
-    rail_names = sorted(
-        {
-            str(name)
-            for name in selected_rails
-            if isinstance(name, str) and name not in reserved_rails
-        }
-    )
+    rail_names = sorted({str(name) for name in selected_rails if isinstance(name, str) and name not in reserved_rails})
     rails: list[CodeItem] = []
     for name in rail_names:
         rel = f"rails/{name}.py"

@@ -24,17 +24,25 @@ def normalize_config(config):
             sampling={},
             placement={},
             proposal_concurrency=4,
+            digester_concurrency=8,
             episode_budget=0,
             stall_draw_limit=24,
             window_size=4,
-            top_k=5,
+            held_out_top_k=5,
             held_out_episodes=4,
             held_out_training_weight=0.25,
             search_tree_chars=6000,
             surface_history_nodes=None,
         ),
     )
-    for name in ("proposal_concurrency", "window_size", "top_k", "held_out_episodes", "search_tree_chars"):
+    for name in (
+        "proposal_concurrency",
+        "digester_concurrency",
+        "window_size",
+        "held_out_top_k",
+        "held_out_episodes",
+        "search_tree_chars",
+    ):
         integer(result.get(name), PREFIX + name, minimum=1)
     for name in ("episode_budget", "stall_draw_limit"):
         integer(result.get(name), PREFIX + name, minimum=0)
@@ -60,7 +68,7 @@ def normalize_config(config):
 
 def validate_loop(config, loop):
     """Ensure scheduling quotas admit Wallace RSI's concurrent draws and window size."""
-    needed = min(config.get("proposal_concurrency"), config.get("window_size"))
+    needed = max(config.get("proposal_concurrency"), config.get("window_size"))
     if needed > 1:
         from corsi.kernel.scheduling import resolve_scheduling_config
 
@@ -75,6 +83,7 @@ def validate_loop(config, loop):
 
 def prepare(config, *, tasks, evaluation_options=None, **requirements):
     """Validate required Train split and single-repetition evaluation protocol."""
+    _ = requirements
     if not any(task.split == "train" for task in tasks):
         raise ValueError("Wallace RSI requires a nonempty Train split")
     if isinstance(evaluation_options, dict):

@@ -101,8 +101,12 @@ _TASK_PARAMETERS = {
 }
 
 
+class HistoryQueryError(RuntimeError):
+    """Raised when Co-RSI HistoryService returns an explicit error (e.g. query/char budget exhausted)."""
+
+
 def query_history_text(history_query: Any, request: dict[str, Any], *, max_pages: int = 32) -> str | None:
-    """Read paginated text from Co-RSI ``HistoryQuery.query``; returns None on error."""
+    """Read paginated text from Co-RSI ``HistoryQuery.query``; raises ``HistoryQueryError`` on service errors."""
     if history_query is None:
         return None
     chunks: list[str] = []
@@ -112,8 +116,12 @@ def query_history_text(history_query: Any, request: dict[str, Any], *, max_pages
         if offset > 0:
             payload["offset"] = offset
         resp = history_query.query(payload)
-        if not isinstance(resp, dict) or "error" in resp:
-            return None
+        if not isinstance(resp, dict):
+            raise HistoryQueryError(f"unexpected HistoryService response: {type(resp).__name__}")
+        if "error" in resp:
+            err = str(resp.get("error") or "unknown error")
+            logger.warning("[wallace.subagent] HistoryService query error (%s): %s", request.get("kind"), err)
+            raise HistoryQueryError(err)
         chunks.append(str(resp.get("content") or ""))
         nxt = resp.get("next_offset")
         if nxt is None or int(nxt) <= offset:
@@ -160,13 +168,13 @@ def read_node_harness(
         return f"No surface {surface!r}; the surfaces are: {', '.join(SURFACE_NAMES)}."
     snapshot_id = node_snapshots.get(node_id)
     if not snapshot_id:
-        return (
-            f"No node {node_id!r} with a harness in the tree; "
-            "a draw still being written or tested is not in it yet."
-        )
+        return f"No node {node_id!r} with a harness in the tree; a draw still being written or tested is not in it yet."
     files = cache.get(snapshot_id) if cache is not None else None
     if files is None:
-        files = read_snapshot_files(history_query, snapshot_id)
+        try:
+            files = read_snapshot_files(history_query, snapshot_id)
+        except HistoryQueryError as exc:
+            return f"The harness of node {node_id!r} (snapshot {snapshot_id!r}) could not be read: {exc}"
         if files is None:
             return f"The harness of node {node_id!r} (snapshot {snapshot_id!r}) cannot be read from history."
         if cache is not None:
@@ -272,12 +280,12 @@ def build_research_tools(
 
 @dataclass(frozen=True, slots=True)
 class ResearchSubagentConfig:
-    """Turn limits and briefing/report caps for research subagents."""
+    """Turn limits and briefing/report caps for research subagents (upstream Wallace defaults)."""
 
-    max_iterations: int = 16
+    max_iterations: int = 20
     warning_turns: int = 3
-    max_report_chars: int = 12_000
-    max_briefing_chars: int = 48_000
+    max_report_chars: int = 4_000
+    max_briefing_chars: int = 200_000
 
 
 class CandidateChangesRail(AgentRail):
@@ -317,8 +325,7 @@ class ResearchSubagent:
 
     async def spawn(self, default_model: Model) -> ReActAgent:
         rails = [
-            rail.fork_for_agent() if callable(getattr(rail, "fork_for_agent", None)) else rail
-            for rail in self.rails
+            rail.fork_for_agent() if callable(getattr(rail, "fork_for_agent", None)) else rail for rail in self.rails
         ]
         return await build_react_agent(
             card=self.agent_card,

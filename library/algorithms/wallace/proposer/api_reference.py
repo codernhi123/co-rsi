@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""OpenJiuwen API source lookup tool and dual-layout tool/rail examples for Wallace RSI's proposer."""
+"""Layout-aware API source lookup tool and dual-layout tool/rail examples for Wallace RSI's proposer."""
 
 from __future__ import annotations
 
@@ -19,9 +19,10 @@ EXAMPLES = Path(__file__).parent / "examples"
 _TOOL = "openjiuwen.core.foundation.tool"
 _RAIL = "openjiuwen.core.single_agent.rail"
 _LLM = "openjiuwen.core.foundation.llm"
+_LITEAGENT = "corsi.agents.liteagent.resources.runtime.agent"
 _FOLDERS = {"tool": "tools", "rail": "rails"}
 
-API: dict[str, str] = {
+DEEPAGENT_API: dict[str, str] = {
     "Tool": _TOOL,
     "ToolCard": _TOOL,
     "ToolOutput": _TOOL,
@@ -35,6 +36,28 @@ API: dict[str, str] = {
     "ToolCall": _LLM,
     "ToolMessage": _LLM,
 }
+
+LITEAGENT_API: dict[str, str] = {
+    "AgentRail": _RAIL,
+    "AgentCallbackContext": _RAIL,
+    "AgentCallbackEvent": _RAIL,
+    "ModelCallInputs": _RAIL,
+    "ToolCallInputs": _RAIL,
+    "AssistantMessage": _LLM,
+    "ToolCall": _LLM,
+    "ToolMessage": _LLM,
+    "ToolInvocation": _LITEAGENT,
+    "Context": _LITEAGENT,
+    "LiteAgent": _LITEAGENT,
+}
+
+# Backwards-compatible alias pointing at the DeepAgent API table.
+API: dict[str, str] = DEEPAGENT_API
+
+
+def api_table(layout: str = "deepagent") -> dict[str, str]:
+    """Return the listed API classes for ``layout`` ('deepagent' or 'liteagent')."""
+    return LITEAGENT_API if layout == "liteagent" else DEEPAGENT_API
 
 
 def render_examples(surfaces: Sequence[str], *, layout: str = "deepagent") -> str:
@@ -54,23 +77,26 @@ def render_examples(surfaces: Sequence[str], *, layout: str = "deepagent") -> st
     return "\n\n".join(blocks)
 
 
-def lookup(name: str) -> str:
-    """Return the Python source of one listed openjiuwen class."""
+def lookup(name: str, *, layout: str = "deepagent") -> str:
+    """Return the Python source of one listed class for ``layout``."""
+    table = api_table(layout)
     cleaned = name.strip()
-    module = API.get(cleaned)
+    module = table.get(cleaned)
     if module is None:
-        return f"{name!r} is not listed. Listed: {', '.join(API)}."
+        return f"{name!r} is not listed. Listed: {', '.join(table)}."
     return inspect.getsource(getattr(importlib.import_module(module), cleaned))
 
 
-def lookup_tool() -> LocalFunction:
-    """Build the ``lookup_api`` LocalFunction tool for Wallace RSI's ReAct proposer."""
+def lookup_tool(*, layout: str = "deepagent") -> LocalFunction:
+    """Build the layout-aware ``lookup_api`` LocalFunction tool for Wallace RSI's ReAct proposer."""
+    table = api_table(layout)
+    runtime_label = "LiteAgent / openjiuwen" if layout == "liteagent" else "openjiuwen"
 
     @tool(
         name=LOOKUP_TOOL,
         description=(
-            "Give the source of an openjiuwen class that tools and rails use, with its docstrings and type hints. "
-            f"Read it for a detail the example tool and rail do not show. Classes: {', '.join(API)}."
+            f"Give the source of a {runtime_label} class that tools and rails use, with its docstrings and type hints. "
+            f"Read it for a detail the example tool and rail do not show. Classes: {', '.join(table)}."
         ),
         input_params={
             "type": "object",
@@ -79,6 +105,6 @@ def lookup_tool() -> LocalFunction:
         },
     )
     async def lookup_api(name: str) -> str:
-        return await asyncio.to_thread(lookup, name)
+        return await asyncio.to_thread(lookup, name, layout=layout)
 
     return lookup_api

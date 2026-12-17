@@ -453,6 +453,12 @@ def builtin_registry() -> OperatorRegistry:
             "JevHookLiveGuard",
         ),
         (
+            "diagnose",
+            "wallace_digester",
+            "library.algorithms.wallace.operators.diagnose.wallace_digester",
+            "WallaceDigester",
+        ),
+        (
             "optimize",
             "wallace_agent_proposer",
             "library.algorithms.wallace.operators.optimize.wallace_proposer",

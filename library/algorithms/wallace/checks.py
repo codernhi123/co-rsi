@@ -309,9 +309,7 @@ def rail_contract_check(role: str, rail_file: str, text: str) -> list[Verificati
     errors: list[str] = []
     unfilled = sorted((reads - writes) & _UNFILLED_EXTRA_KEYS)
     if unfilled:
-        errors.append(
-            f"Host does not populate ctx.extra keys {unfilled}; derive rail-owned state from hooks"
-        )
+        errors.append(f"Host does not populate ctx.extra keys {unfilled}; derive rail-owned state from hooks")
     if "_next_model_tool_choice" in (reads | writes):
         errors.append("Host does not consume _next_model_tool_choice; use supported callback control APIs")
     for node in ast.walk(tree):
@@ -365,7 +363,7 @@ def _unsafe_skill(files: Mapping[str, bytes], skill_dir: str) -> tuple[list[str]
     for path in sorted(files):
         if not path.startswith(prefix):
             continue
-        inner = path[len(prefix):]
+        inner = path[len(prefix) :]
         parts = PurePosixPath(inner).parts
         if any(part.startswith(".") for part in parts):
             errors.append(f"hidden path not allowed: {path}")
@@ -503,9 +501,7 @@ def _liteagent_tool_ast(file: str, text: str) -> tuple[list[str], list[str]]:
             min_args = pos_count - len(fn_node.args.defaults)
             has_vararg = fn_node.args.vararg is not None
             if min_args > 2 or (not has_vararg and pos_count < 2):
-                errors.append(
-                    f"{file} tool {name!r} must accept (args, invocation) as two positional arguments"
-                )
+                errors.append(f"{file} tool {name!r} must accept (args, invocation) as two positional arguments")
         names.append(name)
     return errors, names
 

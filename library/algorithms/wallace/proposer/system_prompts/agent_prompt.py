@@ -40,22 +40,71 @@ is a real one), and do not use _next_model_tool_choice, which nothing reads. Kee
 
 _LITEAGENT_CODE_RULES = """\
 8. A tool or rail is one whole Python file in tools/ or rails/, named by its lowercase module stem (for example \
-"json_check" for tools/json_check.py, or "repeated_call" for rails/repeated_call.py). Each file stands alone: it \
-cannot import any other file of the harness. It can import only the standard library, openjiuwen and installed \
-packages, except the names rule 9 bans.
+"json_check" for tools/json_check.py, or "repeated_call" for rails/repeated_call.py; never start a module name \
+with "_"). Each file stands alone: it cannot import any other file of the harness. It can import only the standard \
+library, openjiuwen and installed packages, except the names rule 9 bans.
 9. Every tool and rail file does not read files, run processes or use the network. It must not import httpx, os, \
 pathlib, requests, shutil, socket, subprocess, sys or urllib, nor call __import__, compile, eval, exec, input or open. \
 A draft whose file does fails its checks.
-10. A LiteAgent tool module defines a single top-level literal list named TOOLS (each entry a dict with "name", \
-"description", and "parameters" JSON Schema of type "object") and a matching top-level \
+10. A LiteAgent tool module defines a single top-level static literal list named TOOLS (parsed with ast.literal_eval; \
+each entry a dict with "name", "description", and "parameters" JSON Schema of type "object") and a matching top-level \
 async def <name>(args: dict, invocation) -> str function for each declared tool (read parameters from args.get(...)). \
-Never reuse reserved tool names (list_files, read_file, write_file, delete_file, read_skill, delegate).
-11. A LiteAgent rail module exports a top-level class Rail(AgentRail) (inheriting from \
-openjiuwen.core.single_agent.rail.AgentRail) and never uses reserved rail names (skills, subagents). A hook that has \
-nothing to do returns None. Each episode gets a new Rail instance; keep per-episode state on self in __init__. Read \
-the model reply from ctx.inputs.response in after_model_call, check response.tool_calls before calling \
-ctx.request_force_finish(result), never read nonexistent ctx.extra keys (task, remaining_iterations, answer_text), \
+Never reuse reserved tool names (list_files, read_file, write_file, delete_file, read_skill, delegate) or reserved \
+module stems (files, shell, web).
+11. A LiteAgent rail module exports a top-level zero-argument class Rail(AgentRail) (inheriting from \
+openjiuwen.core.single_agent.rail.AgentRail) and never uses reserved rail module names (skills, subagents, jev_gate). \
+LiteAgent fires only init(agent) (optional), before_model_call, after_model_call, before_tool_call, and \
+after_tool_call (never before_invoke, after_invoke, or on_*_exception). A hook that has nothing to do returns None. \
+Each episode gets a new Rail() instance; keep per-episode state on self in __init__. In before_model_call, \
+ctx.inputs.messages is a list of plain OpenAI-style dicts ({"role": ..., "content": ...}). To skip a tool call in \
+before_tool_call, set ctx.config["context"].state["_jev_skip_tool_result"] = value (never ctx.extra["_skip_tool"], \
+which LiteAgent ignores). To inject follow-up feedback when the model replies without tool calls, set \
+ctx.config["context"].state["_jev_continue_feedback"] = text. Read the model reply from ctx.inputs.response in \
+after_model_call, check response.tool_calls before calling ctx.request_force_finish({"output": text, \
+"result_type": "answer"}), never read nonexistent ctx.extra keys (task, remaining_iterations, answer_text), \
 and never use _next_model_tool_choice."""
+
+_DEEPAGENT_ROLE_ITEMS = (
+    "The harness is made of items, each one file: each prompt section, tool and rail is an item, and a skill is a "
+    "folder of items."
+)
+_LITEAGENT_ROLE_ITEMS = (
+    "The harness is made of items, each one file: each prompt section, skill, tool and rail is an item."
+)
+
+_DEEPAGENT_EVIDENCE_SKILLS = (
+    "The episode outcome also says which tools and skills the agent was given, which it called or opened and at which "
+    "steps (a skill can also be pinned into every model call from the start), and which it never used."
+)
+_LITEAGENT_EVIDENCE_SKILLS = (
+    "The episode outcome also says which tools and skills the agent was given, which it called or opened and at which "
+    "steps, and which it never used."
+)
+
+_DEEPAGENT_TOOL_ADDRESS = (
+    "An item is named by its surface and name, and a skill's item also by its path in the skill's folder, such as "
+    "SKILL.md."
+)
+_LITEAGENT_TOOL_ADDRESS = "An item is named by its surface and name."
+
+_DEEPAGENT_REMOVE_DESC = "removes an item, or a whole skill."
+_LITEAGENT_REMOVE_DESC = "removes an item."
+
+_DEEPAGENT_SKILL_RULE = """\
+7. A skill is a folder of files: its SKILL.md, and any scripts, references or other files it uses. SKILL.md \
+starts with a YAML frontmatter holding "name", the skill's name, and "description", one line that tells the \
+agent when to open the skill; its instructions follow. A new skill starts with a draft of its SKILL.md, which \
+fixes what the skill is for; after that, draft and commit its other files and its SKILL.md in any order. The \
+skill joins the candidate when its SKILL.md is committed: a new skill whose SKILL.md is never committed is \
+dropped, with its files. A new file's path in the skill's folder uses only ASCII letters, digits, "_", "-", "." \
+and "/" between folders, and each part of it starts with a letter, a digit or "_". A file that is not text is \
+named with its size: you can remove it, not read or edit it."""
+
+_LITEAGENT_SKILL_RULE = """\
+7. A skill is one SKILL.md file (LiteAgent's read_skill reads only SKILL.md; do not add sibling scripts or \
+reference files). Its name must use only ASCII letters, digits, "_" and "-" (no dots). SKILL.md starts with a YAML \
+frontmatter holding "name", the skill's name, and "description", one line that tells the agent when to open the \
+skill; its instructions follow."""
 
 AGENT_RULES = """\
 [ROLE]
@@ -71,8 +120,7 @@ slip, which a tool's code gets right every time. Its result changes what the age
 - rails: Python files, each an AgentRail class that hooks the agent as it works on a task (before or after a \
 model or tool call). A rail sees each step as it happens and can act on it regardless of what the agent intends: \
 change the step, skip a tool call or stop the agent. Do not use it as a prompt or a skill hidden in Python.
-The harness is made of items, each one file: each prompt section, tool and rail is an item, and a skill is a \
-folder of items.
+{role_items}
 Each surface can do something the others cannot, and none is reserved for one kind of failure. Tools and rails are \
 code: write them with care. You change the harness only. The agent's model, the tasks and \
 their tests stay as they are.
@@ -118,8 +166,7 @@ its task, and the "Task wrapper" block before the digests shows it once. Read it
 three to tell how an episode failed: a wrong value, or the right value in a form the judge does not accept. Write \
 nothing into the harness that goes against the task wrapper or the judge. The reference answer is for your diagnosis \
 only: rule 1 keeps it, and anything else that fits only this task, out of the harness.
-The episode outcome also says which tools and skills the agent was given, which it called or opened and at which \
-steps (a skill can also be pinned into every model call from the start), and which it never used. A tool or \
+{evidence_skills} A tool or \
 skill the agent never used did not change that episode: before writing another one, find out why, and how to make \
 the agent use what it has.
 A digest is the episode with parts cut out, never rephrased: text outside "⟦ ⟧" is copied word for word from \
@@ -191,15 +238,14 @@ change could address it.
 [YOUR TOOLS]
 - {task_tool} with subagent_type "{researcher}": sends a research subagent with one research task, written by \
 you in task_description. It answers once, with a report.
-- Your edit tools change the items of the harness ({surfaces}). An item is named by its surface and name, and \
-a skill's item also by its path in the skill's folder, such as SKILL.md. A change is made as a draft, then \
+- Your edit tools change the items of the harness ({surfaces}). {tool_address} A change is made as a draft, then \
 committed:
   - {write_tool} writes a draft of an item's whole text: a new item, or a full rewrite of one.
   - {edit_tool} makes a new draft from an earlier draft, by replacing one exact piece of its text. A draft made \
 by {edit_tool} cannot be edited: no two edits in a row. If it still needs fixing, write the whole text with \
 {write_tool}, or edit the draft it was made from.
   - {commit_tool} writes a draft that passed its checks into the candidate.
-  - {remove_tool} removes an item, or a whole skill.
+  - {remove_tool} {remove_desc}
   - {read_tool} reads the full text of an item of the candidate as it is now, or of a draft by its id; with no \
 name, it lists a surface's items.
 A draft changes nothing in the candidate and never changes itself: each {write_tool} or {edit_tool} makes a new \
@@ -320,14 +366,7 @@ with the agent's own sections.
 6. The agent's system prompt holds its prompt sections in order of priority, lowest first; its own identity \
 is 10. A new prompt section gets priority 30 unless you give it one when you draft it; \
 an existing section keeps its priority.
-7. A skill is a folder of files: its SKILL.md, and any scripts, references or other files it uses. SKILL.md \
-starts with a YAML frontmatter holding "name", the skill's name, and "description", one line that tells the \
-agent when to open the skill; its instructions follow. A new skill starts with a draft of its SKILL.md, which \
-fixes what the skill is for; after that, draft and commit its other files and its SKILL.md in any order. The \
-skill joins the candidate when its SKILL.md is committed: a new skill whose SKILL.md is never committed is \
-dropped, with its files. A new file's path in the skill's folder uses only ASCII letters, digits, "_", "-", "." \
-and "/" between folders, and each part of it starts with a letter, a digit or "_". A file that is not text is \
-named with its size: you can remove it, not read or edit it.
+{skill_rule}
 {code_rules}
 12. Never look up the benchmark's solutions, its tasks you are not shown, or the tests its judge runs, on the web \
 or anywhere else, and never put anything taken from them into the harness.
@@ -554,7 +593,7 @@ def agent_system_prompt(
 ) -> str:
     """Render the main agent's system prompt for either DeepAgent or LiteAgent packages."""
     examples = EXAMPLES.format(lookup_tool=lookup_tool, files=example_files) if example_files else ""
-    code_rules = _LITEAGENT_CODE_RULES if layout == "liteagent" else _DEEPAGENT_CODE_RULES
+    is_lite = layout == "liteagent"
     return AGENT_RULES.format(
         surfaces=", ".join(surfaces),
         focus_task_ids=", ".join(focus_task_ids) or "(none)",
@@ -569,6 +608,11 @@ def agent_system_prompt(
         task_tool=task_tool,
         researcher=researcher,
         search=search_section(rules),
-        code_rules=code_rules,
+        role_items=_LITEAGENT_ROLE_ITEMS if is_lite else _DEEPAGENT_ROLE_ITEMS,
+        evidence_skills=_LITEAGENT_EVIDENCE_SKILLS if is_lite else _DEEPAGENT_EVIDENCE_SKILLS,
+        tool_address=_LITEAGENT_TOOL_ADDRESS if is_lite else _DEEPAGENT_TOOL_ADDRESS,
+        remove_desc=_LITEAGENT_REMOVE_DESC if is_lite else _DEEPAGENT_REMOVE_DESC,
+        skill_rule=_LITEAGENT_SKILL_RULE if is_lite else _DEEPAGENT_SKILL_RULE,
+        code_rules=_LITEAGENT_CODE_RULES if is_lite else _DEEPAGENT_CODE_RULES,
         examples=examples,
     )

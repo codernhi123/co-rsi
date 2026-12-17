@@ -91,19 +91,25 @@ def test_number_record_protects_failures_and_build_digest_cuts_and_folds() -> No
     assert "│ ZeroDivisionError: division by zero" not in record.text
     assert "│ FAILED tests/test_mod.py::test_zero" not in record.text
 
+    # Cut the leading filler block of Judge's test log and mark trailing filler no_signal.
+    log_nums = [
+        line.split("│", 1)[0].strip() for line in record.text.splitlines() if "│ verbose noise line number" in line
+    ]
+    cut_span = f"{log_nums[-78]}-{log_nums[-40]}"
+    no_sig_span = f"{log_nums[-39]}-{log_nums[-1]}"
     reply = parse_reply(
         json.dumps(
             {
-                "cuts": [{"lines": "L0001-L0030", "what": "verbose pytest noise"}],
-                "no_signal": [{"lines": "L0040-L0070", "what": "trailing output"}],
+                "cuts": [{"lines": cut_span, "what": "verbose pytest noise"}],
+                "no_signal": [{"lines": no_sig_span, "what": "trailing output"}],
                 "actions": {"S003": "run mod unit test"},
             }
         )
     )
     digest = build_digest(record, reply)
     assert "⟦Episode outcome⟧" in digest
-    assert "⟦System prompt⟧" in digest
-    assert "⟦Agent's action · S003–S004 ×2 · bash: run mod unit test⟧" in digest
+    assert "⟦Agent's system prompt⟧" in digest
+    assert "⟦Agent's action · S003–S004 · bash: run mod unit test · ×2⟧" in digest
     assert "⟦cut:" in digest
     assert "verbose pytest noise" in digest
     assert "⟦no clear signal:" in digest
@@ -152,7 +158,7 @@ def test_task_database_sync_query_readonly_overview_and_surface_history(tmp_path
                         "node_id": "n2",
                         "derived_from": "root",
                         "dead": True,
-                        "reason": "blank_root_gate_no_gain_against_derived_from_node",
+                        "reason": "blank_root_gate_net_passes_below_threshold",
                         "hypothesis": "Tweak prompt",
                         "explanation": "Edited prompt",
                         "placed": 2,
@@ -182,7 +188,7 @@ def test_task_database_sync_query_readonly_overview_and_surface_history(tmp_path
 
             rows_text = await db.query("SELECT nodeID, status FROM Nodes ORDER BY placed;")
             assert "showing 3 of 3 rows" in rows_text
-            assert "dead: no gain over its parent" in rows_text
+            assert "dead: passes too few tasks more than its parent" in rows_text
 
             # Read-only enforcement rejects writes and ATTACH.
             write_err = await db.query("DELETE FROM Nodes;")
@@ -191,18 +197,63 @@ def test_task_database_sync_query_readonly_overview_and_surface_history(tmp_path
             assert "SQLite error occurred:" in attach_err
 
             overview = await db.overview("root", ["t1"])
-            assert "3 placed nodes (2 live, 1 dead)" in overview
-            assert "parent has 1 passed-episode digest(s)" in overview
-            assert "Parent (root) own results on non-focus tasks: 1." in overview
+            assert "2 nodes made 2 changes to harness items in all" in overview
+            assert "1 of passed episodes of 1 node" in overview
+            assert "The parent's own passed episodes of it: 1 digest in the database" in overview
 
-            hist = await db.surface_history(("prompt_section", "skill", "tool", "rail"), recent_nodes=2)
-            assert "skill: 1 total, 1 recent (last changed by n1)" in hist
-            assert "tool: 0 total, 0 recent (never changed)" in hist
+            hist = await db.surface_history(("prompt_section", "skill", "tool", "rail"), last_nodes=2)
+            assert "The tree has 2 nodes besides the seed. By surface:" in hist
+            assert "skill: 1 item change; last changed by node n1" in hist
+            assert "tool: 0 item changes" in hist or "tool: no changes" in hist or "tool: never changed" in hist
             assert await db.passed_episodes("root") == {"t1": ["ep1"]}
+
+            # Strict read-only mode works concurrently without touching the DB schema.
+            ro_db = TaskDatabase(tmp_path, read_only=True)
+            try:
+                ro_rows = await ro_db.query("SELECT nodeID FROM Nodes ORDER BY placed;")
+                assert "root" in ro_rows and "n1" in ro_rows
+                assert await ro_db.get("root", "t1") == "failed digest"
+                assert "SQLite error occurred:" in await ro_db.query("DELETE FROM Nodes;")
+            finally:
+                ro_db.close()
+
+            # Monotonic sync preserves existing rows on partial incremental sync (no DELETE wipe).
+            await db.sync_from_payload(
+                {
+                    "nodes": [
+                        {
+                            "node_id": "n3",
+                            "derived_from": "n1",
+                            "dead": False,
+                            "reason": "",
+                            "hypothesis": "H3",
+                            "explanation": "E3",
+                            "placed": 3,
+                            "edits": [],
+                            "own_counts": {"t1": {"passes": 4, "episodes": 4}},
+                        }
+                    ]
+                }
+            )
+            all_nodes = await db.query("SELECT nodeID FROM Nodes ORDER BY placed;")
+            assert "root" in all_nodes and "n1" in all_nodes and "n2" in all_nodes and "n3" in all_nodes
         finally:
             db.close()
 
     asyncio.run(_run())
+
+
+def test_clip_text_reports_exact_omission_count() -> None:
+    from library.algorithms.wallace.digester.database import clip_text
+
+    text = "0123456789" * 20  # 200 chars
+    clipped = clip_text(text, 60)
+    assert len(clipped) <= 60
+    assert "characters cut]..." in clipped
+    head, rest = clipped.split("\n...[", 1)
+    _, tail = rest.split("]...\n", 1)
+    expected_omitted = len(text) - len(head) - len(tail)
+    assert f"[{expected_omitted} characters cut]" in clipped
 
 
 def test_digester_swarm_digests_failed_and_capped_passed_and_caches(tmp_path: Path) -> None:
@@ -256,17 +307,18 @@ def test_digester_swarm_digests_failed_and_capped_passed_and_caches(tmp_path: Pa
     asyncio.run(_run())
 
 
-def test_digester_swarm_clips_oversized_input_and_survives_provider_400(tmp_path: Path) -> None:
+def test_digester_sends_unclipped_input_does_not_poison_db_on_error_and_sanitizes_logs(tmp_path: Path, caplog) -> None:
     seen_prompt_lengths: list[int] = []
 
     async def flaky_chat(messages: list[dict[str, str]]) -> str:
         user_content = messages[1]["content"]
         seen_prompt_lengths.append(len(user_content))
         if "t_bad" in user_content:
-            raise RuntimeError("Error code: 400 - context_length_exceeded")
+            raise RuntimeError("Error code: 500 - transient backend error")
         if "Respond with ONE JSON object" in messages[0]["content"]:
             return json.dumps({"cuts": [], "actions": {}})
-        return "Compact summary of t_ok."
+        # Deliberately omit step marker S001 and invent S999 to trigger check_digest_summary warning.
+        return "Summary citing nonexistent S999."
 
     async def _run() -> None:
         db = TaskDatabase(tmp_path)
@@ -276,10 +328,11 @@ def test_digester_swarm_clips_oversized_input_and_survives_provider_400(tmp_path
                 db_conn=db,
                 log_dir=tmp_path / "logs",
                 summary_chars=300,
-                max_input_chars=600,
             )
             huge_ok = CleanedRun(
-                outcome=RunOutcome(task_id="t_ok", resolved=False, score=0.0, reason="fail", result_type="answer"),
+                outcome=RunOutcome(
+                    task_id="org/repo:t_ok", resolved=False, score=0.0, reason="fail", result_type="answer"
+                ),
                 source="corsi_evaluation",
                 system_prompt="sys",
                 steps=(Step(step_id="S001", role="assistant", text="A" * 5000),),
@@ -292,23 +345,35 @@ def test_digester_swarm_clips_oversized_input_and_survives_provider_400(tmp_path
                 steps=(Step(step_id="S001", role="assistant", text="B" * 200),),
                 test_log=None,
             )
-            digests = await swarm.digest_episodes(node_id="n1", failed_runs={"t_ok": huge_ok, "t_bad": bad_ep})
-            assert "t_ok" in digests and "t_bad" in digests
-            assert max(seen_prompt_lengths) < 1200
-            assert await db.get("n1", "t_bad") is not None
+            with caplog.at_level(logging.WARNING):
+                digests = await swarm.digest_episodes(
+                    node_id="node/1:a",
+                    failed_runs={"org/repo:t_ok": huge_ok, "t_bad": bad_ep},
+                )
+            # Full unclipped input is sent to the digester model (no silent 160k truncation).
+            assert max(seen_prompt_lengths) >= 5000
+            # Healthy episode is persisted; failed episode is NOT written as a corrupted fallback to proposer.db.
+            assert "org/repo:t_ok" in digests
+            assert "t_bad" not in digests
+            assert await db.get("node/1:a", "org/repo:t_ok") is not None
+            assert await db.get("node/1:a", "t_bad") is None
+            # check_digest_summary logs warning on invented marker S999, and log paths sanitize '/' and ':'.
+            assert any("summary check" in rec.message for rec in caplog.records)
+            assert any("cut failed" in rec.message for rec in caplog.records)
+            assert list((tmp_path / "logs").glob("node_1_a/org_repo_t_ok/*.json"))
         finally:
             db.close()
 
     asyncio.run(_run())
 
 
-def test_digester_logs_warning_isolates_db_put_error_and_caches_passed_nodes(tmp_path: Path, caplog):
+def test_digester_isolates_db_put_error_and_caches_passed_nodes(tmp_path: Path, caplog):
     async def chat_with_fail(messages: list[dict[str, str]]) -> str:
         if "t_err" in messages[1]["content"]:
             raise RuntimeError("provider 500")
         if "Respond with ONE JSON object" in messages[0]["content"]:
             return json.dumps({"cuts": [], "actions": {}})
-        return "Summary ok."
+        return "Summary ok citing S001."
 
     async def _run() -> None:
         db = TaskDatabase(tmp_path)
@@ -349,7 +414,8 @@ def test_digester_logs_warning_isolates_db_put_error_and_caches_passed_nodes(tmp
                     failed_runs={"t_err": run_err, "t_db_bad": run_db_bad},
                     passed_runs={"t_pass_only": [("ep1", run_pass)]},
                 )
-            assert "t_err" in out and "t_db_bad" in out
+            assert "t_err" not in out
+            assert "t_db_bad" not in out
             assert any("cut failed" in rec.message for rec in caplog.records)
             assert any("db put failed" in rec.message for rec in caplog.records)
             assert await db.has_any_digest("n1", "t_pass_only") is True

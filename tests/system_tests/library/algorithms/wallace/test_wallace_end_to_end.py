@@ -34,8 +34,8 @@ def test_wallace_deepagent_end_to_end_held_out_val_and_proposer_db(recipe_config
     assert any("held-out:" in eid for eid in eval_ids)
     assert any("seed:episode:" in eid for eid in eval_ids)
 
-    # Verify proposer.db was created and populated with Nodes, Changes, Counts, and FailedEpisodeDigests
-    db_files = list(directory.glob("component-state/optimize/*/wallace_db/proposer.db"))
+    # Verify proposer.db was created and populated by wallace_digester (sole writer)
+    db_files = list(directory.glob("component-state/diagnose/*/wallace_db/proposer.db"))
     assert len(db_files) == 1
     conn = sqlite3.connect(str(db_files[0]))
     try:

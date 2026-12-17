@@ -10,9 +10,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from openjiuwen.core.foundation.tool import LocalFunction, tool
+from openjiuwen.core.foundation.tool import LocalFunction, ToolCard, tool
 
-from .changes import HarnessChange, apply_changes, normalize_skill_relpath, virtual_path_for
+from .changes import DEFAULT_SECTION_PRIORITY, HarnessChange, apply_changes, normalize_skill_relpath, virtual_path_for
 from .checks import VerificationCheck, package_checks
 from .surfaces import CODE_SURFACES, SURFACE_NAMES, HarnessSurfaces, SkillItem, read_surfaces
 
@@ -24,6 +24,7 @@ READ_TOOL = "read_harness_item"
 
 _SKILL_FILE = "SKILL.md"
 _PATH_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_LITEAGENT_SKILL_NAME = re.compile(r"[A-Za-z0-9_-]+")
 _RESERVED_NAMES = frozenset(
     {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(10)), *(f"lpt{n}" for n in range(10))}
 )
@@ -42,12 +43,7 @@ class Draft:
 
 
 def _normalize_quotes(text: str) -> str:
-    return (
-        text.replace("\u2018", "'")
-        .replace("\u2019", "'")
-        .replace("\u201c", '"')
-        .replace("\u201d", '"')
-    )
+    return text.replace("\u2018", "'").replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
 
 
 def _strip_trailing_whitespace(text: str) -> str:
@@ -232,9 +228,7 @@ class CandidateEditor:
                     )
                 new_string = str(raw.get("new_string") or "")
                 if len(new_string) > self.max_item_chars:
-                    raise ValueError(
-                        f"new_string has {len(new_string):,} characters; limit is {self.max_item_chars:,}"
-                    )
+                    raise ValueError(f"new_string has {len(new_string):,} characters; limit is {self.max_item_chars:,}")
                 old_string = str(raw.get("old_string") or "")
                 if not old_string:
                     raise ValueError(f"old_string is empty; write a whole new text with {WRITE_TOOL}")
@@ -283,9 +277,7 @@ class CandidateEditor:
                     raise ValueError(
                         f"commit {_SKILL_FILE} for new skill {change.name!r} before committing {change.path!r}"
                     )
-                candidate_files = apply_changes(
-                    self.files, self.surfaces, [change], package_root=self.package_root
-                )
+                candidate_files = apply_changes(self.files, self.surfaces, [change], package_root=self.package_root)
                 scope_errs = self._scope_errors(candidate_files)
                 if scope_errs:
                     raise ValueError("; ".join(scope_errs))
@@ -333,9 +325,7 @@ class CandidateEditor:
                         raise ValueError(f"skill {name!r} has no file {path!r}")
                 self._check_unchanged(surface, name, path)
                 change = HarnessChange(surface=surface, operation="remove", name=name, path=path)
-                candidate_files = apply_changes(
-                    self.files, self.surfaces, [change], package_root=self.package_root
-                )
+                candidate_files = apply_changes(self.files, self.surfaces, [change], package_root=self.package_root)
                 scope_errs = self._scope_errors(candidate_files)
                 if scope_errs:
                     raise ValueError("; ".join(scope_errs))
@@ -460,9 +450,7 @@ class CandidateEditor:
                         change,
                     ]
         try:
-            candidate_files = apply_changes(
-                self.files, self.surfaces, preview_changes, package_root=self.package_root
-            )
+            candidate_files = apply_changes(self.files, self.surfaces, preview_changes, package_root=self.package_root)
         except (ValueError, KeyError) as exc:
             return [str(exc)]
         scope_errs = self._scope_errors(candidate_files)
@@ -531,6 +519,9 @@ class CandidateEditor:
                 raise ValueError(f"tool name {name!r} is reserved by LiteAgent")
             if surface == "rail" and name in ("skills", "subagents", "jev_gate"):
                 raise ValueError(f"rail name {name!r} is reserved by LiteAgent")
+        if surface == "skill" and self.layout == "liteagent":
+            if not _LITEAGENT_SKILL_NAME.fullmatch(name):
+                raise ValueError(f"LiteAgent skill name {name!r} must match [A-Za-z0-9_-]+ (no dots)")
         if existing and name not in self.surfaces.names(surface):
             raise ValueError(f"no existing {surface} named {name!r}")
         raw_path = str(raw.get("path") or "").strip()
@@ -538,6 +529,12 @@ class CandidateEditor:
             if raw_path:
                 raise ValueError("path is only for skill files")
             return surface, name, ""
+        if self.layout == "liteagent":
+            if raw_path and raw_path != _SKILL_FILE:
+                raise ValueError(
+                    f"LiteAgent skills only support {_SKILL_FILE} (read_skill cannot load sibling file {raw_path!r})"
+                )
+            return surface, name, _SKILL_FILE if path_required else ""
         if not raw_path:
             return surface, name, _SKILL_FILE if path_required else ""
         cleaned = normalize_skill_relpath(raw_path)
@@ -547,143 +544,196 @@ class CandidateEditor:
 
     # -- openjiuwen Tool bindings for ReActAgent ------------------------------
 
-    def tools(self) -> list[LocalFunction]:
-        """Return the five openjiuwen Tool instances bound to this editor."""
+    def tools(self, *, repair_rounds: int = 0) -> list[LocalFunction]:
+        """Return the five openjiuwen Tool instances bound to this editor (layout-switched)."""
         editor = self
-        surfaces_text = ", ".join(self.allowed_surfaces)
+        surfaces = list(self.allowed_surfaces)
+        limit = self.max_item_chars
+        is_lite = self.layout == "liteagent"
 
-        @tool(
-            name=WRITE_TOOL,
-            description=(
-                f"Write an item's whole text as a new checked draft (surfaces: {surfaces_text}). "
-                "Does not mutate the candidate until committed. Returns draft id and any check failures."
-            ),
-            input_params={
-                "type": "object",
-                "properties": {
-                    "surface": {"type": "string", "description": f"One of: {surfaces_text}"},
-                    "name": {"type": "string", "description": "Item name (section, skill folder, tool or rail name)"},
-                    "text": {"type": "string", "description": "Complete text of the item"},
-                    "path": {
-                        "type": "string",
-                        "description": "For skills, file path inside skill folder (default SKILL.md)",
-                    },
-                    "priority": {
-                        "type": "integer",
-                        "description": "Optional integer priority for a new prompt_section",
-                    },
-                },
-                "required": ["surface", "name", "text"],
-            },
+        name_desc = (
+            "The item's name; for a tool or rail, the lowercase Python module stem (without .py)."
+            if is_lite
+            else "The item's name; for a tool or rail, the class the file defines."
         )
-        async def write_draft(
-            surface: str, name: str, text: str, path: str = "", priority: int | None = None
-        ) -> str:
-            return await editor.write(dict(surface=surface, name=name, text=text, path=path, priority=priority))
+        address: dict[str, Any] = {
+            "surface": {"type": "string", "enum": surfaces},
+            "name": {"type": "string", "description": name_desc},
+        }
+        if not is_lite:
+            address["path"] = {
+                "type": "string",
+                "description": f"Skills only: the file's path in the skill's folder, such as {_SKILL_FILE}.",
+            }
 
-        @tool(
-            name=EDIT_TOOL,
-            description=(
-                "Create a new checked draft by replacing one exact substring of an earlier draft. "
-                "Cannot edit a draft that was itself made by edit_draft (no two edits in a row)."
-            ),
-            input_params={
-                "type": "object",
-                "properties": {
-                    "draft": {"type": "string", "description": "Draft id to edit (e.g. d1)"},
-                    "old_string": {"type": "string", "description": "Exact text to replace"},
-                    "new_string": {"type": "string", "description": "Replacement text"},
-                    "replace_all": {"type": "boolean", "description": "Replace every occurrence if true"},
-                },
-                "required": ["draft", "old_string", "new_string"],
+        reasons = {
+            "target_task_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "The focus tasks this change is meant to improve.",
             },
+            "explanation": {
+                "type": "string",
+                "description": (
+                    "Why you make this change, the failure it answers and the evidence it rests on (a digest or "
+                    "a research report), and what it should make the agent do differently. Later proposers "
+                    "learn from it why the change was made."
+                ),
+            },
+        }
+        once = (
+            f"Each item is changed once{' (a repair round counts its own)' if repair_rounds else ''}, "
+            f"by one {COMMIT_TOOL} or "
+            f"{REMOVE_TOOL}: do it only when the change is final. The reply says what was done, or why not."
         )
-        async def edit_draft(draft: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
-            return await editor.edit(
-                dict(draft=draft, old_string=old_string, new_string=new_string, replace_all=replace_all)
+        checked = (
+            "The new draft changes nothing in the candidate. It is checked at once, with the static checks the "
+            "candidate gets, and the reply gives its id and each check it fails. Get it right the first time: "
+            "fixing a draft is for real mistakes, not for trying variants."
+        )
+        skill_write_note = (
+            f" A skill is one {_SKILL_FILE} file with YAML frontmatter (name and description)."
+            if is_lite
+            else (
+                f" A new skill starts with a draft of its {_SKILL_FILE}; then its files and "
+                f"its {_SKILL_FILE} can be drafted and committed in any order."
             )
+        )
+        remove_desc = (
+            f"Remove an item of the candidate harness. {once}"
+            if is_lite
+            else (
+                "Remove an item of the candidate harness, or one file of a skill other than its "
+                f"{_SKILL_FILE} (leave path empty to remove the whole skill). {once}"
+            )
+        )
+        read_desc = (
+            "Read the full current text of an item of the candidate harness, with your changes so far. "
+            "Leave name empty to list a surface's items. "
+            "Give draft, a draft's id, to read that draft instead. Read only text you do not have: an item "
+            "your instructions cut, or a draft no longer in your context. Never read back a draft or a change "
+            "you just made: you wrote its text, and the reply already said what was done."
+            if is_lite
+            else (
+                "Read the full current text of an item of the candidate harness, with your changes so far; "
+                "a skill gives all its files unless path names one. Leave name empty to list a surface's items. "
+                "Give draft, a draft's id, to read that draft instead. Read only text you do not have: an item "
+                "your instructions cut, or a draft no longer in your context. Never read back a draft or a change "
+                "you just made: you wrote its text, and the reply already said what was done."
+            )
+        )
 
         @tool(
-            name=COMMIT_TOOL,
-            description=(
-                "Commit a passing draft into the candidate harness. Each item may be changed only once per round. "
-                "Requires a non-empty explanation and target_task_ids."
-            ),
-            input_params={
-                "type": "object",
-                "properties": {
-                    "draft": {"type": "string", "description": "Passing draft id to commit"},
-                    "explanation": {"type": "string", "description": "Why this change fixes the evidenced failure"},
-                    "target_task_ids": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Focus task IDs this change targets",
+            card=ToolCard(
+                name=WRITE_TOOL,
+                description=(
+                    "Write a draft of the whole text of an item of the candidate harness: a new item, or a full "
+                    f"rewrite of one. For a tool or rail that is the whole Python file. The text has at most {limit} "
+                    f"characters. {checked}{skill_write_note}"
+                ),
+                input_params={
+                    "type": "object",
+                    "properties": {
+                        **address,
+                        "text": {"type": "string", "description": "The full text."},
+                        "priority": {
+                            "type": "integer",
+                            "description": (
+                                "The prompt_section surface only, and only for a new section: its place in the agent's "
+                                f"system prompt, lowest first. A new section gets {DEFAULT_SECTION_PRIORITY} if not "
+                                "given."
+                            ),
+                        },
                     },
+                    "required": ["surface", "name", "text"],
                 },
-                "required": ["draft", "explanation", "target_task_ids"],
-            },
-        )
-        async def commit_draft(draft: str, explanation: str, target_task_ids: list[str] | None = None) -> str:
-            return await editor.commit(
-                dict(draft=draft, explanation=explanation, target_task_ids=target_task_ids or [])
+                parallel_safe=False,
             )
+        )
+        async def write_draft(**kwargs: Any) -> str:
+            return await editor.write(kwargs)
 
         @tool(
-            name=REMOVE_TOOL,
-            description=(
-                "Remove an existing item (or a non-SKILL.md file of a skill) from the candidate harness. "
-                "Requires explanation and target_task_ids."
-            ),
-            input_params={
-                "type": "object",
-                "properties": {
-                    "surface": {"type": "string", "description": f"One of: {surfaces_text}"},
-                    "name": {"type": "string", "description": "Existing item name"},
-                    "explanation": {"type": "string", "description": "Why removing this item helps"},
-                    "target_task_ids": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Focus task IDs this removal targets",
+            card=ToolCard(
+                name=EDIT_TOOL,
+                description=(
+                    "Make a new draft from an earlier draft by replacing one exact piece of its text. old_string must "
+                    "match the earlier draft's text exactly, once, unless replace_all is set; new_string has at most "
+                    f"{limit} characters. A draft made by {EDIT_TOOL} cannot be edited: no two edits in a row. To fix "
+                    f"an edited draft, write the whole text with {WRITE_TOOL}, or edit the draft it was made from. "
+                    f"{checked}"
+                ),
+                input_params={
+                    "type": "object",
+                    "properties": {
+                        "draft": {
+                            "type": "string",
+                            "description": f"The id of the draft to edit, such as d1; not one {EDIT_TOOL} made.",
+                        },
+                        "old_string": {"type": "string", "description": "The exact text of the draft to replace."},
+                        "new_string": {"type": "string", "description": "The text to put in its place."},
+                        "replace_all": {"type": "boolean", "description": "Replace every match of old_string."},
                     },
-                    "path": {"type": "string", "description": "Optional non-SKILL.md file path within a skill"},
+                    "required": ["draft", "old_string", "new_string"],
                 },
-                "required": ["surface", "name", "explanation", "target_task_ids"],
-            },
-        )
-        async def remove_harness_item(
-            surface: str,
-            name: str,
-            explanation: str,
-            target_task_ids: list[str] | None = None,
-            path: str = "",
-        ) -> str:
-            return await editor.remove(
-                dict(
-                    surface=surface,
-                    name=name,
-                    explanation=explanation,
-                    target_task_ids=target_task_ids or [],
-                    path=path,
-                )
+                parallel_safe=False,
             )
+        )
+        async def edit_draft(**kwargs: Any) -> str:
+            return await editor.edit(kwargs)
+
+        @tool(
+            card=ToolCard(
+                name=COMMIT_TOOL,
+                description=f"Commit a draft that passed its checks: write it into the candidate harness. {once}",
+                input_params={
+                    "type": "object",
+                    "properties": {
+                        "draft": {"type": "string", "description": "The draft's id, such as d1."},
+                        **reasons,
+                    },
+                    "required": ["draft", "explanation"],
+                },
+                parallel_safe=False,
+            )
+        )
+        async def commit_draft(**kwargs: Any) -> str:
+            return await editor.commit(kwargs)
+
+        @tool(
+            card=ToolCard(
+                name=REMOVE_TOOL,
+                description=remove_desc,
+                input_params={
+                    "type": "object",
+                    "properties": {**address, **reasons},
+                    "required": ["surface", "name", "explanation"],
+                },
+                parallel_safe=False,
+            )
+        )
+        async def remove_harness_item(**kwargs: Any) -> str:
+            return await editor.remove(kwargs)
 
         @tool(
             name=READ_TOOL,
-            description=(
-                "Read the full text of an item in the candidate harness, list a surface's items, "
-                "or read a draft by its id."
-            ),
+            description=read_desc,
             input_params={
                 "type": "object",
                 "properties": {
-                    "surface": {"type": "string", "description": "Surface name"},
-                    "name": {"type": "string", "description": "Item name"},
-                    "path": {"type": "string", "description": "Optional file path inside a skill"},
-                    "draft": {"type": "string", "description": "Draft id (e.g. d1) to read instead"},
+                    **address,
+                    "name": {"type": "string", "description": "Empty to list the items."},
+                    "draft": {"type": "string", "description": "A draft's id, such as d1, to read that draft."},
                 },
+                "required": [],
             },
         )
-        async def read_harness_item(surface: str = "", name: str = "", path: str = "", draft: str = "") -> str:
-            return editor.read(surface=surface, name=name, path=path, draft=draft)
+        async def read_harness_item(
+            surface: str | None = "",
+            name: str | None = "",
+            path: str | None = "",
+            draft: str | None = "",
+        ) -> str:
+            return editor.read(surface=surface or "", name=name or "", path=path or "", draft=draft or "")
 
         return [write_draft, edit_draft, commit_draft, remove_harness_item, read_harness_item]

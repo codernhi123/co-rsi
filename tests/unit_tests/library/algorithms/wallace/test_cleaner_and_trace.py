@@ -84,7 +84,128 @@ def test_wrapper_detection_and_trace_adapter_harness_use():
         reference_answer="4",
     )
     rendered = render_run(cleaned)
+    assert "# Episode" in rendered
+    assert "Outcome: not resolved" in rendered
     assert "Reference answer: 4" in rendered
     assert "Tools given: calc, bash" in rendered
     assert "never called: bash" in rendered
     assert "task wrapper cut" in rendered
+
+
+def test_trace_adapter_extracts_liteagent_calls_trajectory_shell_status_and_skills():
+    from library.algorithms.wallace.surfaces import HarnessSurfaces, PromptSectionItem, SkillItem
+
+    surfaces = HarnessSurfaces(
+        layout="liteagent",
+        prompt_sections=(PromptSectionItem(name="system", text="Base system prompt.", file="prompts/system.md"),),
+        skills=(
+            SkillItem(
+                name="triage",
+                description="Triage failures",
+                body="Always check pytest tracebacks first.",
+                directory="skills/triage",
+                files={
+                    "SKILL.md": "---\nname: triage\ndescription: Triage failures\n---\n\nAlways check pytest tracebacks first.\n"
+                },
+            ),
+        ),
+    )
+    item = {
+        "task_id": "swe-1",
+        "status": "graded",
+        "scores": {"resolved": 0},
+        "calls": [
+            {
+                "stage": "execute",
+                "status": "completed",
+                "result": {
+                    "output": {
+                        "task_prompt": "Fix bug in foo.py",
+                        "answer": "Done.",
+                        "model_patch": "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x=1\n+x=2\n",
+                        "trace": [
+                            {"type": "message", "message": {"role": "system", "content": "Base system prompt."}},
+                            {"type": "message", "message": {"role": "user", "content": "Fix bug in foo.py"}},
+                            {
+                                "type": "message",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "Checking skill and grepping.",
+                                    "reasoning_content": "Let's read triage skill.",
+                                    "tool_calls": [
+                                        {"id": "c1", "name": "read_skill", "arguments": '{"name": "triage"}'},
+                                        {"id": "c2", "name": "bash", "arguments": '{"command": "grep needle foo.py"}'},
+                                        {
+                                            "id": "c3",
+                                            "name": "bash",
+                                            "arguments": '{"command": "pytest tests/test_foo.py"}',
+                                        },
+                                        {"id": "c4", "name": "edit_file", "arguments": '{"path": "foo.py"}'},
+                                    ],
+                                },
+                            },
+                            {
+                                "type": "message",
+                                "message": {
+                                    "role": "tool",
+                                    "tool_call_id": "c1",
+                                    "name": "read_skill",
+                                    "content": "Always check pytest tracebacks first.",
+                                },
+                            },
+                            {
+                                "type": "message",
+                                "message": {
+                                    "role": "tool",
+                                    "tool_call_id": "c2",
+                                    "name": "bash",
+                                    "content": '{"exit_code": 1, "timed_out": false, "truncated": false, "output": ""}',
+                                },
+                            },
+                            {
+                                "type": "message",
+                                "message": {
+                                    "role": "tool",
+                                    "tool_call_id": "c3",
+                                    "name": "bash",
+                                    "content": '{"exit_code": 1, "timed_out": false, "truncated": false, "output": "FAILED tests/test_foo.py::test_a"}',
+                                },
+                            },
+                            {
+                                "type": "message",
+                                "message": {
+                                    "role": "tool",
+                                    "tool_call_id": "c4",
+                                    "name": "edit_file",
+                                    "content": "Tool edit_file error: file not found",
+                                },
+                            },
+                            {"type": "message", "message": {"role": "assistant", "content": "Done."}},
+                        ],
+                    }
+                },
+            }
+        ],
+    }
+
+    cleaned = clean_corsi_episode(
+        task_id="swe-1",
+        item=item,
+        primary_metric="resolved",
+        surfaces=surfaces,
+    )
+    assert cleaned.patch and "foo.py" in cleaned.patch
+    assert cleaned.outcome.changed_files == ("foo.py",)
+    # Opened skill text was stripped and recorded in harness_use.
+    assert any("Skills given: triage" in line for line in cleaned.harness_use)
+    assert any("Skill use:" in line and "triage" in line for line in cleaned.harness_use)
+    tool_steps = [s for s in cleaned.steps if s.role == "tool"]
+    assert len(tool_steps) == 4
+    assert 'the skill file "triage" is left out' in tool_steps[0].text
+    assert tool_steps[1].status == "benign"  # grep exit 1 is benign
+    assert tool_steps[2].status == "failed"  # pytest exit 1 is failure
+    assert tool_steps[3].status == "failed"  # "Tool edit_file error:"
+    rendered = render_run(cleaned)
+    assert "Failed commands:" in rendered
+    assert "Non-zero exits that are not failures:" in rendered
+    assert "Changed files: foo.py" in rendered

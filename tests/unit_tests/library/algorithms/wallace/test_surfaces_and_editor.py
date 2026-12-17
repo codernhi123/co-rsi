@@ -20,8 +20,10 @@ pytestmark = pytest.mark.unit
 
 def _deepagent_files() -> dict[str, bytes]:
     manifest = {
+        "id": "seed-pkg",
         "name": "seed-pkg",
         "version": "1.0.0",
+        "package_type": "plugin",
         "prompt_sections": [{"file": "prompt_sections/base.md", "priority": 20}],
         "skills": [],
         "tools": [],
@@ -82,7 +84,8 @@ def test_liteagent_surfaces_tools_rails_skills_and_guard():
     editor = CandidateEditor(files, known_task_ids={"t1"})
     assert editor.layout == "liteagent"
 
-    # Add a LiteAgent prompt_section with priority 15 — compiles into prompts/system.md and keeps agent.yaml valid!
+    # Add a LiteAgent prompt_section with priority 15 — compiles AFTER seed system (priority 10)
+    # into prompts/system.md and keeps agent.yaml valid!
     res_prompt = asyncio.run(
         editor.write(
             dict(
@@ -99,16 +102,22 @@ def test_liteagent_surfaces_tools_rails_skills_and_guard():
     ).startswith("Committed d1")
     assert set(yaml.safe_load(editor.files["agent.yaml"].decode("utf-8"))["prompts"]) == {"system"}
     compiled_sys = editor.files["prompts/system.md"].decode("utf-8")
-    assert compiled_sys.startswith("You specialize in mathematics.")
-    assert "You are a helpful solver." in compiled_sys
+    assert compiled_sys.startswith("You are a helpful solver.")
+    assert compiled_sys.index("You are a helpful solver.") < compiled_sys.index("You specialize in mathematics.")
+
+    # Diff normalization suppresses redundant prompts/system.md and prompts/sections.json noise.
+    from library.algorithms.wallace.lineage import unified_snapshot_diff
+
+    diff_text = unified_snapshot_diff(files, editor.files, before_id="seed", after_id="child")
+    assert "prompts/sections/added_by_proposer_identity.md" in diff_text
+    assert "prompts/sections.json" not in diff_text
+    assert "prompts/system.md" not in diff_text
 
     # Add a valid LiteAgent skill.
     skill_md = "---\nname: verify_math\ndescription: Double-check arithmetic\n---\nAlways recompute.\n"
     res_skill = asyncio.run(editor.write(dict(surface="skill", name="verify_math", text=skill_md)))
     assert "all checks passed" in res_skill
-    commit_skill = asyncio.run(
-        editor.commit(dict(draft="d2", explanation="Add math skill", target_task_ids=["t1"]))
-    )
+    commit_skill = asyncio.run(editor.commit(dict(draft="d2", explanation="Add math skill", target_task_ids=["t1"])))
     assert commit_skill.startswith("Committed d2")
 
     # Add a valid LiteAgent tool module with literal TOOLS and async def (args, invocation).
@@ -147,34 +156,61 @@ def test_liteagent_surfaces_tools_rails_skills_and_guard():
     assert not package_checks("candidate", editor.files, layout="liteagent")
 
 
-def test_editor_rejects_empty_text_and_orders_new_skill_commits():
-    files = _liteagent_files()
-    editor = CandidateEditor(files, known_task_ids={"t1"})
+def test_editor_rejects_empty_text_liteagent_single_file_skill_and_deepagent_multifile_order():
+    lite_editor = CandidateEditor(_liteagent_files(), known_task_ids={"t1"})
 
     # Empty or whitespace-only text is rejected.
-    res_empty = asyncio.run(editor.write(dict(surface="prompt_section", name="system", text="   \n")))
+    res_empty = asyncio.run(lite_editor.write(dict(surface="prompt_section", name="system", text="   \n")))
     assert "Not drafted" in res_empty and "empty" in res_empty
 
-    # New skill with SKILL.md + helper.py: draft both, helper commit before SKILL.md is refused,
+    # LiteAgent skills only support SKILL.md and [A-Za-z0-9_-]+ names (D-18 / F-52).
+    res_bad_name = asyncio.run(
+        lite_editor.write(
+            dict(surface="skill", name="bad.name", text="---\nname: bad.name\ndescription: D\n---\nBody.\n")
+        )
+    )
+    assert "Not drafted" in res_bad_name
+    res_subfile = asyncio.run(
+        lite_editor.write(
+            dict(surface="skill", name="math_kit", path="helper.py", text="def add(a, b):\n    return a + b\n")
+        )
+    )
+    assert "Not drafted" in res_subfile and "SKILL.md" in res_subfile
+
+    # All 4 mutating edit tools expose parallel_safe=False and optional target_task_ids.
+    tools_by_name = {t.card.name: t for t in lite_editor.tools()}
+    for name in ("write_draft", "edit_draft", "commit_draft", "remove_harness_item"):
+        card = tools_by_name[name].card
+        extra = getattr(card, "model_extra", None) or {}
+        assert getattr(card, "parallel_safe", extra.get("parallel_safe")) is False
+    commit_req = tools_by_name["commit_draft"].card.input_params.get("required", [])
+    assert "target_task_ids" not in commit_req
+    remove_req = tools_by_name["remove_harness_item"].card.input_params.get("required", [])
+    assert "target_task_ids" not in remove_req
+
+    # DeepAgent preserves full multi-file skill support: helper commit before SKILL.md is refused,
     # committing SKILL.md first then helper.py succeeds.
+    deep_editor = CandidateEditor(_deepagent_files(), known_task_ids={"t1"}, layout="deepagent")
     skill_md = "---\nname: math_kit\ndescription: Helpers for math\n---\nUse helper.\n"
-    res_md = asyncio.run(editor.write(dict(surface="skill", name="math_kit", text=skill_md)))
+    res_md = asyncio.run(deep_editor.write(dict(surface="skill", name="math_kit", text=skill_md)))
     assert "all checks passed" in res_md
     res_helper = asyncio.run(
-        editor.write(
+        deep_editor.write(
             dict(surface="skill", name="math_kit", path="helper.py", text="def add(a, b):\n    return a + b\n")
         )
     )
     assert "all checks passed" in res_helper
 
-    early = asyncio.run(editor.commit(dict(draft="d2", explanation="Add helper first", target_task_ids=["t1"])))
+    early = asyncio.run(deep_editor.commit(dict(draft="d2", explanation="Add helper first", target_task_ids=["t1"])))
     assert "Not committed" in early and "SKILL.md" in early
 
-    ok_md = asyncio.run(editor.commit(dict(draft="d1", explanation="Add skill doc", target_task_ids=["t1"])))
+    ok_md = asyncio.run(deep_editor.commit(dict(draft="d1", explanation="Add skill doc", target_task_ids=["t1"])))
     assert ok_md.startswith("Committed d1")
-    ok_helper = asyncio.run(editor.commit(dict(draft="d2", explanation="Add helper script", target_task_ids=["t1"])))
+    ok_helper = asyncio.run(
+        deep_editor.commit(dict(draft="d2", explanation="Add helper script", target_task_ids=["t1"]))
+    )
     assert ok_helper.startswith("Committed d2")
-    assert "skills/math_kit/helper.py" in editor.files
+    assert "skills/math_kit/helper.py" in deep_editor.files
 
 
 def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
@@ -245,17 +281,28 @@ def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
     dup_files = dict(files, **{"tools/t_one.py": t_code, "tools/t_two.py": t_code})
     assert any("duplicate tool name" in chk.error for chk in package_checks("candidate", dup_files, layout="liteagent"))
 
-    # 5. Binary skill file overwrite refused; stale draft commit returns clean refusal; remove + delete works.
-    bin_files = dict(
-        files,
+    # 5. Binary skill file overwrite refused (DeepAgent); stale draft commit returns clean refusal; remove works.
+    da_bin_manifest = json.loads(_deepagent_files()["manifest.json"].decode("utf-8"))
+    da_bin_manifest["skills"] = [{"dir": "skills/main"}]
+    da_bin_files = dict(
+        _deepagent_files(),
         **{
+            "manifest.json": json.dumps(da_bin_manifest).encode("utf-8"),
             "skills/main/SKILL.md": b"---\nname: main\ndescription: Main\n---\nInitial.\n",
             "skills/main/icon.png": b"\x89PNG\r\n\x1a\n\xff\xfe",
         },
     )
-    bin_editor = CandidateEditor(bin_files, known_task_ids={"t1"})
-    res_bin = asyncio.run(bin_editor.write(dict(surface="skill", name="main", path="icon.png", text="not binary")))
+    da_bin_editor = CandidateEditor(da_bin_files, known_task_ids={"t1"}, layout="deepagent")
+    res_bin = asyncio.run(da_bin_editor.write(dict(surface="skill", name="main", path="icon.png", text="not binary")))
     assert "Not drafted" in res_bin and "binary" in res_bin
+
+    bin_files = dict(
+        files,
+        **{
+            "skills/main/SKILL.md": b"---\nname: main\ndescription: Main\n---\nInitial.\n",
+        },
+    )
+    bin_editor = CandidateEditor(bin_files, known_task_ids={"t1"})
 
     # Draft modification to skill main, then remove skill main, then attempt committing stale draft -> clean refusal.
     res_d = asyncio.run(

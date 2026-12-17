@@ -25,6 +25,7 @@
 | diagnose | `opro_history` | [OPROHistoryDiagnoser](../../../library/algorithms/opro/operators/diagnose/opro_history_diagnoser.py) |
 | diagnose | `raw_passthrough` | [RawPassthrough](../../../library/common/operators/diagnose/raw_passthrough.py) |
 | diagnose | `structured_rca_diagnoser` | [StructuredRCADiagnoser](../../../library/common/operators/diagnose/structured_rca_diagnoser.py) |
+| diagnose | `wallace_digester` | [WallaceDigester](../../../library/algorithms/wallace/operators/diagnose/wallace_digester.py) |
 | experience | `facts_only` | [FactsOnlyExperience](../../../library/common/experience/summary.py) |
 | experience | `model_summary` | [ModelExperience](../../../library/common/experience/summary.py) |
 | filter | `ace_playbook_guard` | [ACEPlaybookGuard](../../../library/algorithms/ace/operators/filter/ace_playbook_guard.py) |

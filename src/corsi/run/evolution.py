@@ -585,11 +585,7 @@ def _resolve_readonly_specificity(
 ):
     if not editable_patterns or not readonly_patterns:
         return list(readonly_patterns)
-    overlaps = [
-        ro
-        for ro in readonly_patterns
-        if any(_covers(ro, ed) and ro != ed for ed in editable_patterns)
-    ]
+    overlaps = [ro for ro in readonly_patterns if any(_covers(ro, ed) and ro != ed for ed in editable_patterns)]
     if not overlaps:
         return list(readonly_patterns)
     files = _available_files(backend, resource_profile, staged_files=staged_files)
@@ -724,6 +720,7 @@ def compile_policy(
             "darwinx": {"diagnose": "darwinx_proposer", "optimize": "direct_llm_patch"},
             "modular_rsi": {"diagnose": "modular_rsi_analyzer", "optimize": "modular_rsi_editor"},
             "wallace": {
+                "diagnose": "wallace_digester",
                 "optimize": "wallace_agent_proposer",
                 "filter": "wallace_package_guard",
             },

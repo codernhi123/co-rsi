@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from openjiuwen.core.foundation.llm import ToolMessage
 from openjiuwen.core.single_agent.rail import AgentCallbackContext, AgentRail
 
 MAX_REPEATS = 3
@@ -23,7 +22,5 @@ class Rail(AgentRail):
             f"Not run: {ctx.inputs.tool_name} was already called {MAX_REPEATS} times with these arguments. "
             "Its result will not change; try something else."
         )
-        ctx.extra["_skip_tool"] = True
-        ctx.inputs.tool_result = {"error": message}
-        ctx.inputs.tool_msg = ToolMessage(content=message, tool_call_id=str(ctx.inputs.tool_call.id or ""))
+        ctx.config["context"].state["_jev_skip_tool_result"] = message
         return None

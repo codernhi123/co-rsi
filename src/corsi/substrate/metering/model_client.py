@@ -183,7 +183,8 @@ class AgentCoreClient:
                 raise ConfigurationError("base_url_env", "Expected an environment variable name")
             result.pop("api_base", None)
         number(result.get("timeout"), "timeout")
-        integer(result.get("max_tokens"), "max_tokens", 1)
+        if result.get("max_tokens") is not None:
+            integer(result.get("max_tokens"), "max_tokens", 1)
         if result.get("temperature") is not None:
             number(result.get("temperature"), "temperature", inclusive=True)
         if result.get("reasoning") is None:
@@ -246,17 +247,6 @@ class AgentCoreClient:
         try:
             typed_messages = _adapt_messages(messages)
             return await self.model.invoke(messages=typed_messages, **kwargs)
-        except Exception as exc:
-            _raise_if_transient(exc)
-            raise
-
-    async def stream(self, *, messages, **kwargs):
-        if kwargs.get("model") in ("environment-selected-agent", "corsi-bound-model", ""):
-            kwargs.pop("model", None)
-        try:
-            typed_messages = _adapt_messages(messages)
-            async for chunk in self.model.stream(messages=typed_messages, **kwargs):
-                yield chunk
         except Exception as exc:
             _raise_if_transient(exc)
             raise

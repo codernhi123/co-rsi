@@ -42,10 +42,18 @@ def recipe(config: dict[str, Any], tmp_path: Path, *, layout: str = "deepagent",
             "placement": {"require_gain": False, "blank_root_net_passes": 1, "blank_root_loss_budget": None},
             "proposal_concurrency": 1,
             "window_size": 1,
-            "top_k": 3,
+            "held_out_top_k": 3,
             "held_out_episodes": 1,
             "held_out_training_weight": 0.25,
+            "digester_concurrency": 4,
             "stall_draw_limit": 4,
+        }
+    )
+    config["orchestrator"]["operators"]["diagnose"]["config"].update(
+        {
+            "layout": layout,
+            "digester_concurrency": 4,
+            "max_transport_retries": 1,
         }
     )
     opt_cfg = config["orchestrator"]["operators"]["optimize"]["config"]
@@ -58,13 +66,10 @@ def recipe(config: dict[str, Any], tmp_path: Path, *, layout: str = "deepagent",
             "max_research_calls": 2,
             "research_max_iterations": 4,
             "research_warning_turns": 1,
-            "max_repair_rounds": 1,
             "max_transport_retries": 1,
         }
     )
-    config["orchestrator"]["operators"]["filter"]["config"].update(
-        {"layout": layout, "resource_policy": "declarative"}
-    )
+    config["orchestrator"]["operators"]["filter"]["config"].update({"layout": layout, "resource_policy": "declarative"})
     config["loop"].update(max_attempts=max_attempts, max_retries=0, stage_timeout=180, total_timeout=600)
     config["evaluation"]["repetitions"] = 1
 
@@ -163,7 +168,26 @@ class WallaceTarget(BaseTarget):
             passed = 1 if (has_fix_1 and has_fix_2) or has_fix_1 else 0
         else:
             passed = 1 if (has_fix_1 and has_fix_2) else 0
-        return dict(status="completed", output={"passed": passed}, elapsed=0.01)
+        return dict(
+            status="completed",
+            output={
+                "passed": passed,
+                "task_prompt": f"Task {task_id}: solve cleanly.",
+                "answer": "Passed!" if passed else "Failed without verification.",
+                "trace": [
+                    {"type": "message", "message": {"role": "system", "content": "You are a coding agent."}},
+                    {"type": "message", "message": {"role": "user", "content": f"Task {task_id}: solve cleanly."}},
+                    {
+                        "type": "message",
+                        "message": {
+                            "role": "assistant",
+                            "content": "Passed!" if passed else "Failed without verification.",
+                        },
+                    },
+                ],
+            },
+            elapsed=0.01,
+        )
 
 
 class WallaceModel(OfflineModel):
@@ -191,9 +215,13 @@ class WallaceModel(OfflineModel):
             )
 
         # 1. Digester cut / summary calls
-        if not tools and "Reply with one JSON object" in sys_text:
+        if not tools and ("Respond with ONE JSON object" in sys_text or "Reply with one JSON object" in sys_text):
             return _reply(json.dumps({"cuts": [], "actions": {}}))
-        if not tools and ("Write a concise summary" in sys_text or "summarize one" in sys_text.lower()):
+        if not tools and (
+            "Write a concise summary" in sys_text
+            or "summarize one" in sys_text.lower()
+            or "Summarize the agent episode" in sys_text
+        ):
             return _reply("Agent failed without running targeted verification.")
 
         # 2. Hypothesis & Explanation calls

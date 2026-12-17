@@ -160,10 +160,17 @@ def test_search_tree_uses_unified_attempt_ids_and_lineage_regenerates_climbed_di
 
 
 def test_config_validation():
-    cfg = normalize_config({"proposal_concurrency": 2, "window_size": 2, "held_out_episodes": 2})
+    cfg = normalize_config({"proposal_concurrency": 2, "window_size": 2, "held_out_episodes": 2, "held_out_top_k": 5})
     assert cfg["held_out_episodes"] == 2
+    assert cfg["held_out_top_k"] == 5
+    assert cfg["digester_concurrency"] == 8
     with pytest.raises(ValueError):
         validate_loop(cfg, {"scheduling": {"quotas": {"search": {"frontier": 1}, "compute": {"slots": 1}}}})
+    # F-15: window_size > proposal_concurrency must also require frontier/slots >= window_size.
+    cfg_wide = normalize_config({"proposal_concurrency": 1, "window_size": 3})
+    with pytest.raises(ValueError, match="frontier"):
+        validate_loop(cfg_wide, {"scheduling": {"quotas": {"search": {"frontier": 2}, "compute": {"slots": 3}}}})
+    validate_loop(cfg_wide, {"scheduling": {"quotas": {"search": {"frontier": 3}, "compute": {"slots": 3}}}})
 
 
 def test_inherited_count_provenance_and_roundtrip():
@@ -249,7 +256,7 @@ def test_searchqa_wallace_example_yaml_loads_cleanly():
     assert config["orchestrator"]["config"]["window_size"] == 2
     assert config["loop"]["scheduling"]["quotas"]["search"]["frontier"] == 2
     assert config["loop"]["scheduling"]["quotas"]["compute"]["slots"] == 2
-    assert set(config["orchestrator"]["operators"]) == {"optimize", "filter"}
+    assert set(config["orchestrator"]["operators"]) == {"diagnose", "optimize", "filter"}
 
 
 def test_wallace_method_overlay_binds_optimize_and_filter():
@@ -284,6 +291,7 @@ def test_wallace_method_overlay_binds_optimize_and_filter():
         method_operators=defaults,
         warnings=None,
     )
+    assert operators["diagnose"]["name"] == "WallaceDigester"
     assert operators["optimize"]["name"] == "WallaceAgentProposer"
     assert operators["filter"]["name"] == "WallacePackageGuard"
     assert operators["filter"]["config"]["layout"] == "liteagent"
@@ -384,6 +392,7 @@ def test_plan_experiment_wallace_binds_tool_calling_agent_core_client(tmp_path, 
     assert cfg["api_key_env"] == "OPENAI_API_KEY"
     assert cfg["base_url_env"] == "OPENAI_BASE_URL"
     assert cfg["model_env"] == "WORKER_MODEL_NAME"
+    assert cfg["max_tokens"] is None
     assert "model" not in cfg and "api_base" not in cfg
     frozen_yaml = yaml.safe_dump(recipe)
     assert "secret-must-not-leak" not in frozen_yaml
@@ -435,3 +444,228 @@ def test_plan_experiment_wallace_binds_tool_calling_agent_core_client(tmp_path, 
     asyncio.run(oj_model.invoke([{"role": "user", "content": "hi"}], model="environment-selected-agent", tools=tools))
     assert captured["invoke"].get("model") != "environment-selected-agent"
     assert captured["invoke"]["tools"] == tools
+
+
+def test_wrs_sampling_lineage_error_handling_and_orchestrator_digester_queue():
+    from types import SimpleNamespace
+
+    from corsi.contracts.interfaces import DiagnoseContext
+    from corsi.contracts.validation import InvalidOperatorOutput
+    from corsi.substrate.metering.llm_meter import BudgetExhausted
+    from library.algorithms.wallace.lineage import read_edits, read_notes
+    from library.algorithms.wallace.orchestrator import _digest_key, _Run
+    from library.algorithms.wallace.sampling import NodeStanding, priorities
+
+    # 1. WRS priorities favor higher pass_rate/unique (when promise > 0) and penalize children/failures/climbs.
+    standings = [
+        NodeStanding(
+            "seed",
+            pass_rate=0.25,
+            unique=0.0,
+            climbed=False,
+            live_children=1,
+            in_progress=0,
+            derived_depth=1,
+            failed_draws=0,
+        ),
+        NodeStanding(
+            "n1",
+            pass_rate=0.75,
+            unique=0.5,
+            climbed=False,
+            live_children=0,
+            in_progress=0,
+            derived_depth=2,
+            failed_draws=0,
+        ),
+        NodeStanding(
+            "n_climbed",
+            pass_rate=0.75,
+            unique=0.5,
+            climbed=True,
+            live_children=0,
+            in_progress=0,
+            derived_depth=2,
+            failed_draws=4,
+        ),
+    ]
+    weights = priorities(standings, seed_pass_rate=0.25, rules=SamplingRules(promise=1.0))
+    assert weights["n1"] > weights["seed"]
+    assert weights["n1"] > weights["n_climbed"]
+
+    tasks = ("t1", "t2")
+    tree = SearchTree(tasks)
+    tree.plant_seed("s0", {"t1": _obs(0), "t2": _obs(0)})
+    d1 = tree.draw()
+    tree.place(d1.number, draw_node_id(d1.number), "s1", {"t1": _obs(4), "t2": _obs(4)})
+
+    # 2. read_notes / read_edits survive InvalidOperatorOutput cleanly (F-08).
+    class _BrokenArtifactRuntime:
+        def artifact(self, key, name, max_bytes=None):
+            raise InvalidOperatorOutput("missing artifact")
+
+    assert read_notes(_BrokenArtifactRuntime(), "opt-1") == {"hypothesis": "", "explanation": ""}
+    assert read_edits(_BrokenArtifactRuntime(), "opt-1") == []
+
+    # 3. Orchestrator prioritized digest_queue + global digester_concurrency cap + retry re-queue (D-10).
+    run = object.__new__(_Run)
+    run.tree = tree
+    run.tasks = tasks
+    run.metric = "score"
+    run.options = {"digester_concurrency": 2, "proposal_concurrency": 1, "window_size": 1, "stall_draw_limit": 0}
+    run.state = {
+        "phase": "train",
+        "work": {},
+        "batches": {},
+        "attempts": {},
+        "placements": {},
+        "digested": [],
+        "digest_queue": [
+            {
+                "key": _digest_key("n_bg", "t1", ""),
+                "node_id": "n_bg",
+                "task_id": "t1",
+                "passed_episode": "",
+                "eval_id": "e:0",
+                "priority": 1,
+            },
+            {
+                "key": _digest_key(SEED, "t1", ""),
+                "node_id": SEED,
+                "task_id": "t1",
+                "passed_episode": "",
+                "eval_id": "e:0",
+                "priority": 0,
+            },
+            {
+                "key": _digest_key(SEED, "t2", ""),
+                "node_id": SEED,
+                "task_id": "t2",
+                "passed_episode": "",
+                "eval_id": "e:1",
+                "priority": 0,
+            },
+        ],
+        "digest_in_flight": {},
+        "digest_retries": {},
+        "digest_seq": 0,
+        "db_synced_nodes": [],
+        "wrapper": {"prefix": [], "suffix": []},
+    }
+    run.runtime = SimpleNamespace(
+        stop_reason=lambda: None,
+        context=lambda attempt, baseline=None: DiagnoseContext(call_id=attempt, config={}, inputs={}),
+        view=lambda sid: SimpleNamespace(files={"prompts/system.md": b"sys"}),
+        evaluation_report=lambda eid: {
+            "evaluation_id": eid,
+            "split": "train",
+            "complete": True,
+            "items": [
+                {"task_id": "t1", "status": "graded", "scores": {"score": 0}, "calls": []},
+                {"task_id": "t2", "status": "graded", "scores": {"score": 0}, "calls": []},
+            ],
+        },
+        artifact=lambda *a, **kw: None,
+    )
+
+    reqs = run._dispatch_digests()
+    assert len(reqs) == 1
+    batch = reqs[0]["stage_input"]["ctx"].inputs["wallace_digest_batch"]
+    # Global cap of 2 respected, and priority 0 (draw_digests) preempts priority 1 (background).
+    assert len(batch) == 2
+    assert all(entry["node_id"] == SEED for entry in batch)
+    assert len(run.state["digest_queue"]) == 1
+    # Calling again while 2 slots are in flight dispatches nothing.
+    assert run._dispatch_digests() == []
+
+    # Simulate partial completion: t1 succeeds, t2 fails -> t2 re-queued for retry, t1 marked digested.
+    dkey = reqs[0]["key"]
+    fake_diag = SimpleNamespace(
+        key=dkey,
+        failed=False,
+        value=SimpleNamespace(
+            plan='{"db_path": "/tmp/proposer.db", "succeeded": [{"node_id": "seed", "task_id": "t1", "passed_episode": ""}], '
+            '"failed": [{"node_id": "seed", "task_id": "t2", "passed_episode": ""}]}'
+        ),
+    )
+    run._diagnose_done(fake_diag)
+    assert _digest_key(SEED, "t1", "") in run.state["digested"]
+    assert _digest_key(SEED, "t2", "") not in run.state["digested"]
+    assert run.state["digest_retries"].get(_digest_key(SEED, "t2", "")) == 1
+    assert any(item["task_id"] == "t2" for item in run.state["digest_queue"])
+
+    # 4. BudgetExhausted during run() is caught and routes cleanly to _finish() (F-10).
+    finished = {"called": False}
+
+    class _ExhaustedSearch:
+        pending = True
+
+        def wait_completed(self):
+            raise BudgetExhausted("done")
+
+    run.search = _ExhaustedSearch()
+    run.runtime = SimpleNamespace(
+        stop_reason=lambda: None,
+        root_snapshot_id="s0",
+    )
+    run.state["phase"] = "train"
+    run._finish = lambda: finished.__setitem__("called", True) or "s0"
+    assert run.run() == "s0"
+    assert finished["called"] is True
+
+    # 5. Immediate commit_candidate_decision at _settle() (F-11) & discard open draw on missing evidence (F-12).
+    committed_decisions = []
+    run.state["batches"] = {
+        SEED: {
+            "snapshot": "s0",
+            "tasks": {
+                "t1": {"episodes": [(1, "e-s1", True)], "inherit": False},
+                "t2": {"episodes": [(1, "e-s2", False)], "inherit": False},
+            },
+        }
+    }
+    run.state["attempts"] = {}
+    run.state["placements"] = {}
+    run.tree = SearchTree(tasks)
+    run.runtime = SimpleNamespace(
+        max_attempts=10,
+        stop_reason=lambda: None,
+        commit_candidate_decision=lambda *a, **kw: committed_decisions.append((a, kw)),
+        commit_round=lambda *a, **kw: None,
+        record=lambda *a, **kw: None,
+        evaluation_report=lambda eid: {"evaluation_id": eid, "split": "train", "complete": True, "items": []},
+        view=lambda sid: SimpleNamespace(files={}),
+    )
+    run._settle(SEED)
+    assert run.tree.node(SEED) is not None
+    # Draw and place a child to verify commit_candidate_decision is called right at _settle().
+    child_draw = run.tree.draw()
+    child_id = draw_node_id(child_draw.number)
+    run.state["attempts"][child_id] = {"draw": child_draw.number, "base": SEED, "focus": list(child_draw.focus_tasks)}
+    run.state["batches"][child_id] = {
+        "snapshot": "s-child",
+        "tasks": {
+            "t1": {"episodes": [(1, "e-c1", True)], "inherit": False},
+            "t2": {"episodes": [(1, "e-c2", True)], "inherit": False},
+        },
+    }
+    run._settle(child_id)
+    assert len(committed_decisions) == 1
+    assert committed_decisions[0][0][0] == child_id
+
+    # Parent missing evidence must discard its open draw instead of leaking it (F-12).
+    for node in run.tree.nodes:
+        object.__setattr__(node, "evidence", {})
+    run.state["work"] = {}
+    run.state["digest_queue"] = []
+    run.state["digest_in_flight"] = {}
+    run.state["db_path"] = "/tmp/proposer.db"
+    run.state["db_synced_nodes"] = [n.node_id for n in run.tree.nodes]
+    run.state["attempts"] = {}
+    run.state["placements"] = {}
+    run.state["batches"] = {}
+    run.state["episodes"] = 0
+    run.options["episode_budget"] = 0
+    before_open = len(run.tree.open_draws)
+    assert run._refill() == []
+    assert len(run.tree.open_draws) == before_open

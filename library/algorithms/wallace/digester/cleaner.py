@@ -14,9 +14,7 @@ from typing import Protocol
 from library.algorithms.wallace.surfaces import HarnessSurfaces
 
 _MARK = "⟪{}⟫"
-WRAPPER_CUT_NOTE = (
-    "the task wrapper is cut: it is the same in every task, so it is shown once, before all the digests"
-)
+WRAPPER_CUT_NOTE = "the task wrapper is cut: it is the same in every task, so it is shown once, before all the digests"
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _KEEP_LINE = re.compile(
     r"(?i)error|fail|exception|traceback|assert|panic|fatal|denied|not found|cannot|no such|invalid|refused|timed? ?out"
@@ -26,10 +24,43 @@ _PATH = re.compile(r"(?:[\w.~-]*/)+[\w.~-]*")
 _DIGITS = re.compile(r"\d+")
 _CUT_IN_LINE = re.compile(r"\.\.\.\[truncated \d+ chars\]|\.\.\. \d+ characters omitted \.\.\.")
 _READ_PROGRAMS = frozenset(
-    {"cat", "head", "tail", "less", "more", "nl", "wc", "ls", "find", "grep", "egrep", "fgrep", "rg", "sed", "awk"}
+    {
+        "cat",
+        "head",
+        "tail",
+        "less",
+        "more",
+        "nl",
+        "wc",
+        "ls",
+        "find",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "ag",
+        "ack",
+        "sed",
+        "awk",
+        "cut",
+        "sort",
+        "uniq",
+        "tr",
+        "diff",
+        "cmp",
+        "stat",
+        "file",
+    }
 )
+_SEARCH_PROGRAMS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
+_FILTER_PROGRAMS = frozenset({"head", "tail", "cut", "sort", "uniq", "wc", "nl", "tr", "awk", "sed", "cat", "tee"})
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>\n?", re.S)
 _ACTIVE_SKILL = re.compile(r"^# Active Skill: (.+)$", re.M)
+_JUDGES = {
+    "exact_match": "exact string match",
+    "regex_match": "regex match",
+    "llm_as_judge": "LLM judge",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,18 +444,117 @@ def _intact(lines: list[str], kept: list[bool], protected: list[bool], out: list
     return True
 
 
-def _is_read_command(command: str) -> bool:
-    parts = [tok for tok in re.split(r"[|;&\n]+", command) if tok.strip()]
-    if not parts:
-        return False
-    for segment in parts:
-        words = segment.strip().split()
-        if not words:
+def _segments(command: str) -> list[list[list[str]]]:
+    """Split a shell command into chains (``&&``, ``||``, ``;``, newline), each a pipeline of word lists."""
+    chains: list[list[list[str]]] = [[[]]]
+    word = ""
+    quote = ""
+    index = 0
+    while index < len(command):
+        char = command[index]
+        pair = command[index : index + 2]
+        if quote:
+            if char == quote:
+                quote = ""
+            elif char == "\\" and quote == '"':
+                word += command[index : index + 2]
+                index += 2
+                continue
+            word += char
+        elif char in "'\"":
+            quote = char
+            word += char
+        elif pair in ("&&", "||") or char in ";\n|":
+            if word:
+                chains[-1][-1].append(word)
+                word = ""
+            if char == "|" and pair != "||":
+                chains[-1].append([])
+            else:
+                chains.append([[]])
+            index += 2 if pair in ("&&", "||") else 1
             continue
-        prog = Path(words[0]).name
-        if prog not in _READ_PROGRAMS and prog != "cd":
-            return False
-    return True
+        elif char.isspace():
+            if word:
+                chains[-1][-1].append(word)
+                word = ""
+        else:
+            word += char
+        index += 1
+    if word:
+        chains[-1][-1].append(word)
+    return [[stage for stage in chain if stage] for chain in chains if any(chain)]
+
+
+def _program(stage: list[str]) -> str:
+    """The program a pipeline stage runs after env assignments and common wrappers."""
+    words = list(stage)
+    while words and (re.match(r"^\w+=", words[0]) or words[0] in ("sudo", "env", "nohup", "time", "timeout")):
+        words = words[2:] if words[0] == "timeout" else words[1:]
+    return Path(words[0]).name if words else ""
+
+
+def _is_read_command(command: str) -> bool:
+    chains = _segments(command)
+    programs = [_program(stage) for chain in chains for stage in chain]
+    return bool(programs) and all(program in _READ_PROGRAMS or program == "cd" for program in programs)
+
+
+def _benign(command: str, stdout: str, stderr: str, exit_code: int | None) -> tuple[str, str]:
+    """Return ``(status, note)`` for a non-zero exit that is not a failure; ``("", "")`` for a real failure."""
+    chains = [chain for chain in _segments(command) if _program(chain[0]) != "cd"]
+    if len(chains) != 1 or exit_code is None:
+        return "", ""
+    programs = [_program(stage) for stage in chains[0]]
+    readers = all(program in _READ_PROGRAMS for program in programs[:-1])
+    searching = any(
+        _program(stage) == "xargs" and any(Path(word).name in _SEARCH_PROGRAMS for word in stage) for stage in chains[0]
+    )
+    if exit_code == 1 and programs[0] in _SEARCH_PROGRAMS and all(p in _FILTER_PROGRAMS for p in programs[1:]):
+        if not stdout.strip() and not stderr.strip():
+            return "benign", "the search found no match"
+    is_diff_cmd = len(programs) == 1 and programs[0] in ("diff", "cmp")
+    if exit_code == 1 and is_diff_cmd and stdout.strip():
+        return "benign", "the files differ"
+    if exit_code == 141 and len(programs) > 1:
+        if readers:
+            return "benign", "a later command in the pipe stopped reading early (SIGPIPE); nothing failed"
+        return "unknown", (
+            "a later command in the pipe stopped reading early (SIGPIPE): the command's own result is unknown"
+        )
+    has_only_stdout = bool(stdout.strip()) and not stderr.strip()
+    if exit_code == 123 and searching and readers:
+        if has_only_stdout and "2>/dev/null" not in command:
+            return "benign", "some of xargs's searches found no match"
+    return "", ""
+
+
+def exit_status(
+    command: str,
+    stdout: str,
+    stderr: str,
+    exit_code: int | None,
+    success: bool | None,
+) -> tuple[str, str]:
+    """Classify ``(status, note)`` of a tool command's result."""
+    if exit_code is None:
+        return {True: "ok", False: "failed"}.get(success, "unknown"), ""
+    if exit_code == 0:
+        return "ok", ""
+    status, note = _benign(command, stdout, stderr, exit_code)
+    return (status, note) if status else ("failed", "")
+
+
+def skill_name(command: str) -> str:
+    """Extract a clean skill name from a ``skill_tool`` / ``read_skill`` command string."""
+    cleaned = command.strip().strip("'\"")
+    if not cleaned:
+        return "skill"
+    if "/" in cleaned:
+        parts = [part for part in cleaned.replace("\\", "/").split("/") if part and part != "skills"]
+        if parts:
+            return parts[0] if parts[-1].lower() == "skill.md" else parts[-1]
+    return cleaned.split()[0]
 
 
 def clean_command_output(
@@ -442,72 +572,104 @@ def clean_command_output(
 
 
 def strip_harness_from_run(run: CleanedRun, surfaces: HarnessSurfaces | None) -> CleanedRun:
-    """Replace copies of candidate prompt sections and pinned skills inside the trace with sized marks."""
-    if surfaces is None:
-        return run
+    """Replace copies of candidate prompt sections, pinned skills, and opened skills with sized marks."""
     system_prompt = run.system_prompt
-    for section in surfaces.prompt_sections:
-        body = section.text.strip()
-        if body and body in system_prompt:
-            mark = _MARK.format(f"harness prompt_section {section.name!r} omitted ({len(body):,} chars)")
-            system_prompt = system_prompt.replace(body, mark)
+    if surfaces is not None:
+        for section in surfaces.prompt_sections:
+            body = section.text.strip()
+            if body and body in system_prompt:
+                mark = f'⟪the prompt section "{section.name}" is left out ({len(body):,} chars)⟫'
+                system_prompt = system_prompt.replace(body, mark, 1)
 
+    notes = list(run.notes)
     new_steps: list[Step] = []
     for step in run.steps:
-        text = step.text
-        if "<system-reminder>" in text:
-            def _sub_reminder(match: re.Match[str]) -> str:
-                chunk = match.group(0)
-                active = _ACTIVE_SKILL.search(chunk)
-                if active is not None:
-                    name = active.group(1).strip()
-                    return _MARK.format(f"pinned skill {name!r} omitted ({len(chunk):,} chars)") + "\n"
-                return chunk
-
-            text = _REMINDER.sub(_sub_reminder, text)
-        new_steps.append(replace(step, text=text))
-    return replace(run, system_prompt=system_prompt, steps=tuple(new_steps))
+        if step.role == "user" and "<system-reminder>" in step.text:
+            text = step.text
+            for block in _REMINDER.findall(step.text):
+                names = [name.strip() for name in _ACTIVE_SKILL.findall(block)]
+                if not names:
+                    continue
+                text = text.replace(block, "", 1)
+                joined = ", ".join(f'"{name}"' for name in names)
+                notes.append(
+                    f"{step.step_id}: the skill {joined}, pinned into every model call, is left out "
+                    f"({len(block):,} chars)"
+                )
+            if step.text.strip() and not text.strip():
+                continue
+            step = replace(step, text=text)
+        elif step.tool in ("skill_tool", "read_skill") and step.status == "ok" and step.text:
+            marker = f'⟪the skill file "{skill_name(step.command)}" is left out ({len(step.text):,} chars)⟫'
+            step = replace(step, text=marker)
+        new_steps.append(step)
+    return replace(run, system_prompt=system_prompt, steps=tuple(new_steps), notes=tuple(notes))
 
 
 def render_run(run: CleanedRun) -> str:
     """Render a CleanedRun into the exact text format consumed by assemble.number_record."""
-    out = run.outcome
-    head = [f"Task: {out.task_id}"]
-    verdict = "passed" if out.resolved is True else ("failed" if out.resolved is False else "ungraded")
-    score_str = "" if out.score is None else f" (score {out.score})"
-    head.append(f"Outcome: {verdict}{score_str}")
-    if out.reason:
-        head.append(f"Reason: {out.reason}")
-    if out.reference_answer:
-        head.append(f"Reference answer: {out.reference_answer}")
-    if out.method:
-        head.append(f"Judge: {out.method}")
-    if out.termination_reason:
-        head.append(f"Termination: {out.termination_reason}")
-    if out.iterations_used is not None:
-        head.append(f"Iterations: {out.iterations_used}")
-    if out.tests_reported:
-        head.append(
-            f"Tests: FAIL_TO_PASS passed={out.passed_fail_to_pass} failed={len(out.failed_fail_to_pass)}; "
-            f"PASS_TO_PASS passed={out.passed_pass_to_pass} failed={len(out.failed_pass_to_pass)}"
+    outcome = run.outcome
+    verdict = {True: "resolved", False: "not resolved", None: "not graded"}.get(outcome.resolved, "not graded")
+    details = [f"score {outcome.score:g}"] if outcome.score is not None else []
+    if outcome.reason:
+        details.append(outcome.reason)
+    if outcome.hit_step_limit:
+        used = f" ({outcome.iterations_used} model calls)" if outcome.iterations_used else ""
+        ended = f"by the step limit{used}"
+    elif outcome.result_type == "answer":
+        ended = "with a final message"
+    else:
+        ended = ": ".join(filter(None, [outcome.result_type or "unknown", outcome.output]))
+    if outcome.empty_patch:
+        patch_state = "empty"
+    else:
+        patch_state = {True: "applied", False: "did not apply", None: "not reported"}.get(
+            outcome.patch_applied, "not reported"
         )
-    if out.output:
-        head.append(f"Final answer: {out.output}")
-    if out.execution_error:
-        head.append(f"Execution error: {out.execution_error}")
-    for line in run.harness_use:
-        head.append(line)
-    for note in run.notes:
-        head.append(f"Note: {note}")
+    lines = [
+        f"# Episode {outcome.task_id}",
+        f"Outcome: {verdict}" + (f" ({'; '.join(details)})" if details else ""),
+    ]
+    if outcome.reference_answer:
+        lines.append(f"Reference answer: {outcome.reference_answer}")
+        if outcome.method:
+            lines.append(f"Judge: {_JUDGES.get(outcome.method, outcome.method)}")
+    lines.append(f"Ended: {ended}")
+    lines.extend(run.harness_use)
+    if outcome.tests_reported:
+        groups = (
+            ("Tests the fix should make pass", outcome.passed_fail_to_pass, outcome.failed_fail_to_pass),
+            ("Tests that passed before", outcome.passed_pass_to_pass, outcome.failed_pass_to_pass),
+        )
+        for label, passing, failing in groups:
+            lines.append(f"{label}: {passing} passing, {len(failing)} failing" + (":" if failing else ""))
+            lines.extend(f"- {name}" for name in failing)
+    else:
+        lines.append("Tests: not reported by the judge")
+    lines.append(f"Patch: {patch_state}")
+    lines.append("Changed files: " + (", ".join(outcome.changed_files) or "none"))
+    index = (
+        ("Failed commands", ("failed",)),
+        ("Non-zero exits that are not failures", ("benign",)),
+        ("Calls that failed to run or whose result is unknown", ("error", "unknown")),
+    )
+    for label, statuses in index:
+        ids = [step.step_id for step in run.steps if step.status in statuses]
+        lines.append(f"{label}: " + (", ".join(ids) or "none"))
+    if outcome.execution_error:
+        lines.append(f"Evaluation error: {outcome.execution_error}")
+    lines.extend(f"Note: {note}" for note in run.notes)
     if run.system_prompt:
-        head.extend(["", "## The agent's system prompt", run.system_prompt])
+        lines.extend(["", "## The agent's system prompt", run.system_prompt])
 
-    lines = ["\n".join(head), "", "## Steps"]
+    lines.extend(["", "## Steps"])
     for step in run.steps:
         lines.append("")
         note = f" · {step.note}" if step.note else ""
         if step.role == "tool":
-            status = step.status or ("ok" if step.exit_code == 0 else "unknown")
+            status = f"exit {step.exit_code}" if step.exit_code is not None else (step.status or "unknown")
+            if step.status in ("benign", "unknown") and step.exit_code is not None:
+                status += f", {step.status}"
             lines.append(f"[{step.step_id}] {step.tool or 'tool'} · {status}{note}")
             if step.command:
                 lines.append(f"$ {step.command}")
@@ -517,18 +679,18 @@ def render_run(run: CleanedRun) -> str:
                 lines.append(step.text)
             if step.stderr:
                 lines.extend(["(stderr)", step.stderr])
-        else:
-            calls = f" · calls: {', '.join(step.calls)}" if step.calls else ""
-            lines.append(f"[{step.step_id}] {step.role}{calls}{note}")
+            continue
+        calls = f" · calls: {', '.join(step.calls)}" if step.calls else ""
+        lines.append(f"[{step.step_id}] {step.role}{calls}{note}")
+        if step.reasoning:
+            lines.extend(["(thinking)", step.reasoning])
+        if step.text:
             if step.reasoning:
-                lines.extend(["(thinking)", step.reasoning])
-            if step.text:
-                if step.reasoning:
-                    lines.append("(reply)")
-                lines.append(step.text)
+                lines.append("(reply)")
+            lines.append(step.text)
     if run.test_log is not None:
-        rules_str = ", ".join(run.test_log.rules) or "general"
-        lines.extend(["", f"## The judge's test log ({rules_str})", run.test_log.text])
+        rules_str = ", ".join(run.test_log.rules) or "no benchmark rules"
+        lines.extend(["", f"## The judge's test log ({rules_str}; {run.test_log_source} log)", run.test_log.text])
     if run.patch:
         lines.extend(["", "## The agent's patch", run.patch.rstrip("\n")])
     return "\n".join(lines) + "\n"

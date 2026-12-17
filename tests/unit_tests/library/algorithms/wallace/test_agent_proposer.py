@@ -12,13 +12,13 @@ import pytest
 import yaml
 from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall
 
-from corsi.contracts.interfaces import OptimizeContext
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
+from corsi.contracts.models import DiagnosisReport, ScopeView
 from library.algorithms.wallace.lineage import EDITS_ARTIFACT, NOTES_ARTIFACT
+from library.algorithms.wallace.operators.diagnose.wallace_digester import WallaceDigester
 from library.algorithms.wallace.operators.optimize.wallace_proposer import (
     RECORD_ARTIFACT,
     WallaceAgentProposer,
-    _item_passed,
 )
 
 pytestmark = pytest.mark.unit
@@ -124,9 +124,13 @@ class _ScriptedWallaceModel:
                 break
 
         # 1. Digester cut/summary calls (no tools)
-        if not tools and "Reply with one JSON object" in sys_text:
+        if not tools and ("Respond with ONE JSON object" in sys_text or "Reply with one JSON object" in sys_text):
             return AssistantMessage(content=json.dumps({"cuts": [], "actions": {"S002": "run tests"}}))
-        if not tools and ("Write a concise summary" in sys_text or "summarize one" in sys_text.lower()):
+        if not tools and (
+            "Write a concise summary" in sys_text
+            or "summarize one" in sys_text.lower()
+            or "Summarize the agent episode" in sys_text
+        ):
             return AssistantMessage(content="Episode failed on S002 after skipping test verification.")
 
         # 2. Hypothesis & Explanation calls
@@ -361,30 +365,52 @@ def test_wallace_agent_proposer_deepagent_end_to_end(tmp_path: Path) -> None:
     history = _make_history(seed_files)
     recorded: dict[str, Any] = {}
 
-    ctx = OptimizeContext(
-        call_id="attempt-00000002:optimize",
-        config={"component_state_dir": str(tmp_path / "state")},
+    # Step 1: WallaceDigester (sole writer) syncs tree state and digests seed + dead node episodes
+    # using full Co-RSI operator_feedback item["calls"] trajectories.
+    def _episode_item(passed: bool) -> dict[str, Any]:
+        return {
+            "task_id": "t1",
+            "repetition": 0,
+            "status": "graded",
+            "scores": {"resolved": 1 if passed else 0},
+            "calls": [
+                {
+                    "stage": "execute",
+                    "status": "completed",
+                    "result": {
+                        "output": {
+                            "task_prompt": "Fix failing test t1.",
+                            "answer": "Passed." if passed else "Done without running tests.",
+                            "trace": [
+                                {"type": "message", "message": {"role": "system", "content": "Solve tasks carefully."}},
+                                {"type": "message", "message": {"role": "user", "content": "Fix failing test t1."}},
+                                {
+                                    "type": "message",
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "Passed." if passed else "Done without running tests.",
+                                    },
+                                },
+                            ],
+                        }
+                    },
+                }
+            ],
+        }
+
+    digester = WallaceDigester(layout="deepagent", digester_concurrency=4, max_transport_retries=0)
+    diag_state = tmp_path / "diagnose_state"
+    diag_ctx = DiagnoseContext(
+        call_id="digest-00000001:diagnose",
+        config={"component_state_dir": str(diag_state)},
         inputs={
-            "wallace_draw": 2,
-            "wallace_candidate_id": "attempt-00000002",
-            "wallace_parent_node_id": "seed",
             "wallace_parent_snapshot_id": "snap-seed",
-            "wallace_parent_results": {"t1": {"passes": 1, "episodes": 4}},
-            "wallace_parent_eval_ids": {"t1": ["eval-seed-fail", "eval-seed-pass"]},
-            "wallace_focus_tasks": ["t1"],
-            "wallace_all_tasks": ["t1"],
-            "wallace_placement_rules": {
-                "task_episodes": 4,
-                "pass_threshold": 3,
-                "gain_gap": 2,
-                "require_gain": False,
-                "net_passes": 2,
-                "loss_budget": None,
+            "wallace_primary_metric": "resolved",
+            "wallace_node_files": {
+                "seed": {k: v.decode("utf-8") for k, v in seed_files.items()},
+                "attempt-00000001": {k: v.decode("utf-8") for k, v in seed_files.items()},
             },
-            "wallace_search_tree": "blank-root\n└── seed [LIVE, 0/1] (PARENT)",
-            "wallace_lineage": [],
             "wallace_db_sync": {
-                "surface_history_nodes": 4,
                 "nodes": [
                     {
                         "node_id": "seed",
@@ -398,7 +424,6 @@ def test_wallace_agent_proposer_deepagent_end_to_end(tmp_path: Path) -> None:
                         "explanation": "",
                         "edits": [],
                         "own_counts": {"t1": {"passes": 1, "episodes": 4}},
-                        "own_eval_ids": {"t1": ["eval-seed-fail", "eval-seed-pass"]},
                     },
                     {
                         "node_id": "attempt-00000001",
@@ -412,10 +437,52 @@ def test_wallace_agent_proposer_deepagent_end_to_end(tmp_path: Path) -> None:
                         "explanation": "Prior exp",
                         "edits": [],
                         "own_counts": {"t1": {"passes": 0, "episodes": 2}},
-                        "own_eval_ids": {"t1": ["eval-dead-fail"]},
                     },
                 ],
             },
+            "wallace_digest_batch": [
+                {"node_id": "seed", "task_id": "t1", "passed_episode": "", "item": _episode_item(False)},
+                {"node_id": "seed", "task_id": "t1", "passed_episode": "eval-seed-pass", "item": _episode_item(True)},
+                {
+                    "node_id": "attempt-00000001",
+                    "task_id": "t1",
+                    "passed_episode": "",
+                    "item": _episode_item(False),
+                },
+            ],
+        },
+        model=model,
+    )
+    diag_report = digester.diagnose(ScopeView("snap-seed", seed_files), {"snapshot_id": "snap-seed"}, diag_ctx)
+    diag_payload = json.loads(diag_report.plan or "{}")
+    assert len(diag_payload["succeeded"]) == 3
+    assert diag_payload["failed"] == []
+    db_path = diag_payload["db_path"]
+
+    # Step 2: WallaceAgentProposer opens proposer.db strictly read-only (?mode=ro) and proposes an edit.
+    ctx = OptimizeContext(
+        call_id="attempt-00000002:optimize",
+        config={"component_state_dir": str(tmp_path / "opt_state")},
+        inputs={
+            "wallace_draw": 2,
+            "wallace_candidate_id": "attempt-00000002",
+            "wallace_parent_node_id": "seed",
+            "wallace_parent_snapshot_id": "snap-seed",
+            "wallace_parent_results": {"t1": {"passes": 1, "episodes": 4}},
+            "wallace_focus_tasks": ["t1"],
+            "wallace_all_tasks": ["t1"],
+            "wallace_placement_rules": {
+                "task_episodes": 4,
+                "pass_threshold": 3,
+                "gain_gap": 2,
+                "require_gain": False,
+                "net_passes": 2,
+                "loss_budget": None,
+            },
+            "wallace_search_tree": "blank-root\n└── seed [LIVE, 0/1] (PARENT)",
+            "wallace_lineage": [],
+            "wallace_db_path": db_path,
+            "wallace_node_snapshots": {"seed": "snap-seed", "attempt-00000001": "snap-dead"},
         },
         model=model,
         history_query=history,
@@ -447,8 +514,8 @@ def test_wallace_agent_proposer_deepagent_end_to_end(tmp_path: Path) -> None:
     assert recorded[RECORD_ARTIFACT]["research_calls"] == 1
     assert recorded[RECORD_ARTIFACT]["static_failures"] == []
 
-    # 4. proposer.db holds failed & passed digests for seed AND lazy background digest for dead node!
-    conn = sqlite3.connect(str(tmp_path / "state/wallace_db/proposer.db"))
+    # 4. proposer.db lives in diagnose component state and holds failed & passed digests for seed + dead node
+    conn = sqlite3.connect(db_path)
     try:
         failed_nodes = {row[0] for row in conn.execute("SELECT nodeID FROM FailedEpisodeDigests;").fetchall()}
         passed_nodes = {row[0] for row in conn.execute("SELECT nodeID FROM PassedEpisodeDigests;").fetchall()}
@@ -458,7 +525,7 @@ def test_wallace_agent_proposer_deepagent_end_to_end(tmp_path: Path) -> None:
         conn.close()
 
     # 5. agent_log.jsonl recorded both main and task_researcher events
-    log_path = tmp_path / "state/draws/attempt-00000002/agent_log.jsonl"
+    log_path = tmp_path / "opt_state/draws/attempt-00000002/agent_log.jsonl"
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     agents_seen = {e["agent"] for e in entries}
     assert {"main", "task_researcher"} <= agents_seen
@@ -556,7 +623,7 @@ def test_wallace_proposer_rails_direct_behavior(tmp_path: Path) -> None:
     rebound_models: list[Any] = []
     fake_proc = SimpleNamespace(
         _model=None,
-        rebind_model=lambda *, model=None: (rebound_models.append(model) or True),
+        rebind_model=lambda *, model=None: rebound_models.append(model) or True,
     )
     sentinel_llm = object()
     comp_rail._bound_llm = sentinel_llm
@@ -566,10 +633,6 @@ def test_wallace_proposer_rails_direct_behavior(tmp_path: Path) -> None:
     )
     asyncio.run(comp_rail.before_model_call(comp_ctx))
     assert rebound_models == [sentinel_llm]
-
-    # Failure-scored Train episodes are recognized as failed verdicts for digestion.
-    assert _item_passed({"status": "failed", "score_source": "failure", "scores": {"correct": 0}}) is False
-    assert _item_passed({"status": "error", "scores": {"correct": 0}}) is None
 
     # 4. WallaceAnomalyRail retries transient errors with capped backoff and AgentLogRail writes JSONL.
     anom = WallaceAnomalyRail(max_retries=2, base_delay_seconds=1.0, max_delay_seconds=5.0)
@@ -594,3 +657,100 @@ def test_wallace_proposer_rails_direct_behavior(tmp_path: Path) -> None:
     )
     asyncio.run(log_rail.after_model_call(log_ctx))
     assert "hello" in log_file.read_text(encoding="utf-8")
+
+
+def test_wallace_proposer_validation_error_surfacing_and_digester_failure_reporting(
+    tmp_path: Path, caplog, monkeypatch
+) -> None:
+    import logging
+
+    from corsi.substrate.configuration import ConfigurationError
+    from library.algorithms.wallace.proposer.rails import CompactionRail
+    from library.algorithms.wallace.proposer.subagent import HistoryQueryError, query_history_text
+
+    # 1. Repair rounds disabled (D-14 / F-32) and warning_turns < max_iterations (F-39).
+    with pytest.raises(ConfigurationError, match="Unknown|max_repair_rounds|repair|Unsupported"):
+        WallaceAgentProposer.normalize_config({"max_repair_rounds": 1}, base_dir=tmp_path)
+    with pytest.raises(ConfigurationError, match="warning_turns"):
+        WallaceAgentProposer.normalize_config({"max_iterations": 5, "warning_turns": 5}, base_dir=tmp_path)
+    with pytest.raises(ConfigurationError, match="research_warning_turns"):
+        WallaceAgentProposer.normalize_config(
+            {"research_max_iterations": 3, "research_warning_turns": 3}, base_dir=tmp_path
+        )
+
+    # 2. HistoryQueryError surfaces HistoryService failures instead of returning None (F-35).
+    err_history = _FakeHistoryQuery(snapshots={}, evaluations={}, artifacts={})
+    with pytest.raises(HistoryQueryError, match="unknown snapshot"):
+        query_history_text(err_history, {"kind": "snapshot_view", "snapshot_id": "missing"})
+
+    # 3. CompactionRail.init() warns when context_processors is empty (F-56).
+    comp_rail = CompactionRail()
+    with caplog.at_level(logging.WARNING):
+        comp_rail.init(type("_Agent", (), {"config": type("_Cfg", (), {"context_processors": []})()})())
+    assert any("no context processors" in rec.message for rec in caplog.records)
+
+    # 4. WallaceDigester reports failed episodes without poisoning proposer.db (F-20 / D-10).
+    class _FailCutModel:
+        model_name = "fail-cut"
+
+        async def invoke(self, **kwargs: Any) -> AssistantMessage:
+            raise RuntimeError("transient 503")
+
+    digester = WallaceDigester(layout="liteagent", digester_concurrency=2, max_transport_retries=0)
+    diag_ctx = DiagnoseContext(
+        call_id="digest-00000001:diagnose",
+        config={"component_state_dir": str(tmp_path / "diag_fail")},
+        inputs={
+            "wallace_parent_snapshot_id": "snap-seed",
+            "wallace_primary_metric": "resolved",
+            "wallace_digest_batch": [
+                {
+                    "node_id": "seed",
+                    "task_id": "t1",
+                    "passed_episode": "",
+                    "item": {"task_id": "t1", "status": "graded", "scores": {"resolved": 0}},
+                }
+            ],
+        },
+        model=_FailCutModel(),
+    )
+    report = digester.diagnose(ScopeView("snap-seed", {}), {"snapshot_id": "snap-seed"}, diag_ctx)
+    payload = json.loads(report.plan or "{}")
+    assert payload["succeeded"] == []
+    assert len(payload["failed"]) == 1 and payload["failed"][0]["task_id"] == "t1"
+    conn = sqlite3.connect(payload["db_path"])
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM FailedEpisodeDigests;").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+    # 5. WallaceAgentProposer raises RuntimeError when ReActAgent returns result_type == "error" (F-31).
+    from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
+
+    async def _fake_invoke_error(self, inputs, session=None):
+        return {"result_type": "error", "output": "model crashed"}
+
+    monkeypatch.setattr(ReActAgent, "invoke", _fake_invoke_error)
+    seed_files = {
+        "agent.yaml": yaml.safe_dump({"prompts": {"system": "prompts/system.md"}, "tools": [], "rails": []}).encode(
+            "utf-8"
+        ),
+        "prompts/system.md": b"Solve.\n",
+    }
+    proposer = WallaceAgentProposer(max_iterations=4, warning_turns=1, max_research_calls=0, layout="liteagent")
+    err_ctx = OptimizeContext(
+        call_id="attempt-00000001:optimize",
+        config={"component_state_dir": str(tmp_path / "err_opt")},
+        inputs={
+            "wallace_draw": 1,
+            "wallace_candidate_id": "attempt-00000001",
+            "wallace_parent_node_id": "seed",
+            "wallace_parent_results": {"t1": {"passes": 0, "episodes": 4}},
+            "wallace_focus_tasks": ["t1"],
+            "wallace_all_tasks": ["t1"],
+            "wallace_placement_rules": {"task_episodes": 4, "pass_threshold": 3, "gain_gap": 2, "net_passes": 2},
+        },
+        model=_ScriptedWallaceModel(layout="liteagent"),
+    )
+    with pytest.raises(RuntimeError, match="model crashed"):
+        proposer.optimize(_InMemoryWorkspace(seed_files), DiagnosisReport("snap-seed", "Fix"), err_ctx)

@@ -25,6 +25,7 @@ _MODULES = {
     "adas": "library.algorithms.adas.checkpoint",
     "modular_rsi": "library.algorithms.modular_rsi.checkpoint",
     "darwinx": "library.algorithms.darwinx.checkpoint",
+    "wallace": "library.algorithms.wallace.checkpoint",
 }
 
 

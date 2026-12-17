@@ -1,9 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Adapt Co-RSI archived Train evaluation reports & execution artifacts into Wallace RSI CleanedRuns."""
+"""Adapt Co-RSI Train evaluation items (``item["calls"]`` + ``public_feedback``) into Wallace RSI CleanedRuns."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -17,10 +18,39 @@ from .cleaner import (
     Wrapper,
     clean_command_output,
     clean_log,
+    exit_status,
     format_harness_use,
     strip_harness_from_run,
     strip_wrapper,
 )
+
+_DIFF_TARGET = re.compile(r"^\+\+\+ (?:b/)?(.+)$", re.M)
+_TOOL_ERROR = re.compile(r"^Tool \S+ error:")
+
+
+def extract_task_prompt(item: Mapping[str, Any]) -> str:
+    """Extract the raw task prompt from a Co-RSI Train evaluation item for shared wrapper detection."""
+    exec_out = _execute_output(item)
+    if isinstance(exec_out, Mapping):
+        prompt = exec_out.get("task_prompt")
+        if isinstance(prompt, str) and prompt.strip():
+            return prompt
+        trace = exec_out.get("trace")
+        if isinstance(trace, list):
+            for entry in trace:
+                if isinstance(entry, Mapping) and entry.get("type") == "message":
+                    msg = entry.get("message")
+                    if isinstance(msg, Mapping) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
+                        if msg.get("content", "").strip():
+                            return str(msg.get("content"))
+    feedback = item.get("public_feedback") if isinstance(item.get("public_feedback"), Mapping) else {}
+    raw_messages = feedback.get("messages")
+    if isinstance(raw_messages, list):
+        for msg in raw_messages:
+            if isinstance(msg, Mapping) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
+                if msg.get("content", "").strip():
+                    return str(msg.get("content"))
+    return str(feedback.get("input") or feedback.get("question") or "")
 
 
 def clean_corsi_episode(
@@ -34,7 +64,7 @@ def clean_corsi_episode(
     log_rules: Sequence[LogRules] = (),
     reference_answer: str = "",
 ) -> CleanedRun:
-    """Convert one Co-RSI Train evaluation item + public execution artifacts into a CleanedRun."""
+    """Convert one Co-RSI Train evaluation item (with ``calls`` / ``public_feedback``) into a CleanedRun."""
     artifacts = artifacts or {}
     active_wrapper = Wrapper() if wrapper is None else wrapper
     scores = item.get("scores") if isinstance(item.get("scores"), Mapping) else {}
@@ -43,18 +73,44 @@ def clean_corsi_episode(
     is_scored = item.get("status") == "graded" or item.get("score_source") == "failure"
     if is_scored and score_val is not None:
         resolved = float(score_val) >= 1.0
+
+    exec_out = _execute_output(item)
     feedback = item.get("public_feedback") if isinstance(item.get("public_feedback"), Mapping) else {}
-    reason = str(feedback.get("reason") or feedback.get("error") or item.get("reason") or "")
-    output = str(feedback.get("output") or feedback.get("prediction") or feedback.get("answer") or "")
+    reason = str(
+        feedback.get("reason")
+        or feedback.get("error")
+        or (exec_out.get("error") if isinstance(exec_out, Mapping) else "")
+        or item.get("reason")
+        or ""
+    )
+    output = str(
+        (exec_out.get("answer") if isinstance(exec_out, Mapping) else "")
+        or feedback.get("output")
+        or feedback.get("prediction")
+        or feedback.get("answer")
+        or ""
+    )
     method = str(feedback.get("evaluation_method") or feedback.get("judge") or "")
     ref_ans = reference_answer or str(feedback.get("reference_answer") or "")
     failed_f2p = tuple(str(x) for x in (feedback.get("failed_fail_to_pass") or ()))
     failed_p2p = tuple(str(x) for x in (feedback.get("failed_pass_to_pass") or ()))
     failed_tests = (*failed_f2p, *failed_p2p)
 
-    # Reconstruct steps from messages / trace / execution artifacts
-    system_prompt, steps, tools_given, tool_steps, skills_opened, skills_pinned = _extract_steps(
-        feedback, artifacts, wrapper=active_wrapper, log_rules=log_rules, failed_tests=failed_tests
+    (
+        system_prompt,
+        steps,
+        tools_given,
+        tool_steps,
+        skills_opened,
+        skills_pinned,
+        iterations_used,
+    ) = _extract_steps(
+        exec_out,
+        feedback,
+        artifacts,
+        wrapper=active_wrapper,
+        log_rules=log_rules,
+        failed_tests=failed_tests,
     )
 
     raw_test_log = _pick_artifact(artifacts, ("test_output.txt", "test_log", "judge_log", "pytest.log"))
@@ -63,10 +119,19 @@ def clean_corsi_episode(
     test_log = (
         clean_log(raw_test_log, rules=log_rules, failed_tests=failed_tests, judge_log=True) if raw_test_log else None
     )
-    patch = _pick_artifact(artifacts, ("patch.diff", "model_patch.diff", "patch"))
+    patch = ""
+    if isinstance(exec_out, Mapping) and isinstance(exec_out.get("model_patch"), str):
+        patch = str(exec_out.get("model_patch") or "")
+    if not patch:
+        patch = _pick_artifact(artifacts, ("patch.diff", "model_patch.diff", "patch"))
     if not patch and isinstance(feedback.get("patch"), str):
         patch = feedback.get("patch", "")
+    changed_files = _changed_files_from_patch(patch)
+    empty_patch: bool | None = (not patch.strip()) if (patch or "model_patch" in (exec_out or {})) else None
+    patch_applied = feedback.get("patch_applied") if isinstance(feedback.get("patch_applied"), bool) else None
 
+    if not tools_given and surfaces is not None:
+        tools_given = list(surfaces.names("tool"))
     skills_given = list(surfaces.names("skill")) if surfaces is not None else []
     harness_use = format_harness_use(
         tools_given=tools_given,
@@ -75,19 +140,30 @@ def clean_corsi_episode(
         skills_opened=skills_opened,
         skills_pinned=skills_pinned,
     )
+
+    exec_error = str(
+        (exec_out.get("error") if isinstance(exec_out, Mapping) else "")
+        or (item.get("reason") if item.get("status") != "graded" else "")
+        or ""
+    )
+    result_type = "answer" if (output.strip() or item.get("status") == "graded") and not exec_error else "error"
     outcome = RunOutcome(
         task_id=task_id,
         resolved=resolved,
         score=score_val,
         reason=reason,
-        result_type="answer" if item.get("status") == "graded" else "error",
+        result_type=result_type,
+        iterations_used=iterations_used,
         output=output,
         tests_reported=bool(failed_tests or feedback.get("passed_fail_to_pass") is not None),
         failed_fail_to_pass=failed_f2p,
         failed_pass_to_pass=failed_p2p,
         passed_fail_to_pass=int(feedback.get("passed_fail_to_pass") or 0),
         passed_pass_to_pass=int(feedback.get("passed_pass_to_pass") or 0),
-        execution_error=str(item.get("reason") or "") if item.get("status") != "graded" else "",
+        patch_applied=patch_applied,
+        empty_patch=empty_patch,
+        changed_files=changed_files,
+        execution_error=exec_error,
         method=method,
         reference_answer=ref_ans,
     )
@@ -102,6 +178,33 @@ def clean_corsi_episode(
         harness_use=harness_use,
     )
     return strip_harness_from_run(cleaned, surfaces)
+
+
+def _execute_output(item: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    calls = item.get("calls")
+    if not isinstance(calls, Sequence) or isinstance(calls, (str, bytes)):
+        return None
+    for call in calls:
+        if not isinstance(call, Mapping) or call.get("stage") != "execute":
+            continue
+        result = call.get("result") or call.get("failure_facts") or {}
+        if isinstance(result, Mapping):
+            output = result.get("output")
+            if isinstance(output, Mapping):
+                return output
+            return result
+    return None
+
+
+def _changed_files_from_patch(patch: str) -> tuple[str, ...]:
+    if not patch:
+        return ()
+    found: list[str] = []
+    for match in _DIFF_TARGET.findall(patch):
+        cleaned = match.strip().split("\t", 1)[0]
+        if cleaned and cleaned != "/dev/null" and cleaned not in found:
+            found.append(cleaned)
+    return tuple(found)
 
 
 def _pick_score(scores: Mapping[str, Any], primary_metric: str) -> float | None:
@@ -127,23 +230,40 @@ def _pick_artifact(artifacts: Mapping[str, str], names: Sequence[str]) -> str:
     return ""
 
 
-def _extract_steps(
+def _parse_trace_messages_and_events(
+    exec_out: Mapping[str, Any] | None,
     feedback: Mapping[str, Any],
     artifacts: Mapping[str, str],
-    *,
-    wrapper: Wrapper,
-    log_rules: Sequence[LogRules],
-    failed_tests: Sequence[str],
-) -> tuple[str, list[Step], list[str], dict[str, list[str]], dict[str, list[str]], list[str]]:
-    system_prompt = ""
-    steps: list[Step] = []
-    tools_given: list[str] = []
-    tool_steps: dict[str, list[str]] = {}
-    skills_opened: dict[str, list[str]] = {}
-    skills_pinned: list[str] = []
+) -> tuple[list[Mapping[str, Any]] | None, dict[str, Mapping[str, Any]], int | None]:
+    raw_messages: list[Mapping[str, Any]] | None = None
+    tool_events: dict[str, Mapping[str, Any]] = {}
+    model_turns = 0
 
-    raw_messages = feedback.get("messages")
-    if not isinstance(raw_messages, list):
+    if isinstance(exec_out, Mapping) and isinstance(exec_out.get("trace"), list):
+        msgs: list[Mapping[str, Any]] = []
+        for entry in exec_out.get("trace") or ():
+            if not isinstance(entry, Mapping):
+                continue
+            kind = entry.get("type")
+            if kind == "message" and isinstance(entry.get("message"), Mapping):
+                msgs.append(entry.get("message"))
+            elif kind == "message" and entry.get("role"):
+                msgs.append(entry)
+            elif kind == "runtime_event" and isinstance(entry.get("record"), Mapping):
+                rec = entry.get("record")
+                if rec.get("event") == "tool_call":
+                    call_id = str(rec.get("tool_call_id") or "")
+                    if call_id:
+                        tool_events[call_id] = rec
+                elif rec.get("event") == "model_turn":
+                    model_turns += 1
+        if msgs:
+            raw_messages = msgs
+
+    if raw_messages is None and isinstance(feedback.get("messages"), list):
+        raw_messages = feedback.get("messages")
+
+    if raw_messages is None:
         raw_trace = _pick_artifact(artifacts, ("messages.json", "trace.json", "trajectory.json"))
         if raw_trace:
             try:
@@ -155,24 +275,55 @@ def _extract_steps(
             except json.JSONDecodeError:
                 raw_messages = None
 
+    return raw_messages, tool_events, (model_turns or None)
+
+
+def _extract_steps(
+    exec_out: Mapping[str, Any] | None,
+    feedback: Mapping[str, Any],
+    artifacts: Mapping[str, str],
+    *,
+    wrapper: Wrapper,
+    log_rules: Sequence[LogRules],
+    failed_tests: Sequence[str],
+) -> tuple[str, list[Step], list[str], dict[str, list[str]], dict[str, list[str]], list[str], int | None]:
+    system_prompt = ""
+    steps: list[Step] = []
+    tools_given: list[str] = []
+    tool_steps: dict[str, list[str]] = {}
+    skills_opened: dict[str, list[str]] = {}
+    skills_pinned: list[str] = []
+
+    raw_messages, tool_events, model_turns = _parse_trace_messages_and_events(exec_out, feedback, artifacts)
+
     if isinstance(feedback.get("tools_given"), list):
         tools_given = [str(name) for name in feedback.get("tools_given") or ()]
     if isinstance(feedback.get("skills_pinned"), list):
         skills_pinned = [str(name) for name in feedback.get("skills_pinned") or ()]
 
     if not isinstance(raw_messages, list):
-        prompt_text = str(feedback.get("input") or feedback.get("question") or "")
+        prompt_text = str(
+            (exec_out.get("task_prompt") if isinstance(exec_out, Mapping) else "")
+            or feedback.get("input")
+            or feedback.get("question")
+            or ""
+        )
         if prompt_text:
             stripped, was_cut = strip_wrapper(prompt_text, wrapper)
             note = "wrapper cut" if was_cut else ""
             steps.append(Step(step_id="S001", role="user", text=stripped, note=note))
-        reply_text = str(feedback.get("output") or feedback.get("response") or "")
+        reply_text = str(
+            (exec_out.get("answer") if isinstance(exec_out, Mapping) else "")
+            or feedback.get("output")
+            or feedback.get("response")
+            or ""
+        )
         if reply_text:
             steps.append(Step(step_id=f"S{len(steps) + 1:03d}", role="assistant", text=reply_text))
-        return system_prompt, steps, tools_given, tool_steps, skills_opened, skills_pinned
+        return system_prompt, steps, tools_given, tool_steps, skills_opened, skills_pinned, model_turns
 
     counter = 0
-    call_lookup: dict[str, tuple[str, str]] = {}
+    call_lookup: dict[str, tuple[str, str, str]] = {}
     for msg in raw_messages:
         if not isinstance(msg, Mapping):
             continue
@@ -190,18 +341,21 @@ def _extract_steps(
             steps.append(Step(step_id=step_id, role="user", text=stripped, note=note))
         elif role == "assistant":
             reasoning = str(msg.get("reasoning_content") or "")
-            calls = []
+            calls: list[str] = []
             for call in msg.get("tool_calls") or ():
                 if isinstance(call, Mapping):
                     fn = call.get("function") if isinstance(call.get("function"), Mapping) else {}
                     cname = str(call.get("name") or fn.get("name") or "")
-                    raw_args = call.get("arguments") or fn.get("arguments")
+                    raw_args = call.get("arguments")
+                    if raw_args is None:
+                        raw_args = fn.get("arguments")
                     call_id = str(call.get("id") or "")
                     if cname:
                         calls.append(cname)
                         tool_steps.setdefault(cname, []).append(step_id)
+                        cmd, options = _extract_command_and_options(cname, raw_args)
                         if call_id:
-                            call_lookup[call_id] = (cname, _extract_command_arg(raw_args))
+                            call_lookup[call_id] = (cname, cmd, options)
                         if cname in ("skill_tool", "read_skill"):
                             sname = _extract_skill_arg(raw_args)
                             if sname:
@@ -209,35 +363,138 @@ def _extract_steps(
             steps.append(Step(step_id=step_id, role="assistant", text=content, reasoning=reasoning, calls=tuple(calls)))
         elif role == "tool":
             call_id = str(msg.get("tool_call_id") or "")
-            mapped_name, mapped_cmd = call_lookup.get(call_id, ("", ""))
-            tname = str(msg.get("name") or msg.get("tool_name") or mapped_name or "tool")
+            event = tool_events.get(call_id)
+            mapped_name, mapped_cmd, mapped_opts = call_lookup.get(call_id, ("", "", ""))
+            tname = str(
+                msg.get("name")
+                or msg.get("tool_name")
+                or (event.get("executed_name") if isinstance(event, Mapping) else "")
+                or (event.get("tool") if isinstance(event, Mapping) else "")
+                or mapped_name
+                or "tool"
+            )
             cmd = str(msg.get("command") or mapped_cmd or "")
-            cleaned_out = clean_command_output(cmd, content, rules=log_rules, failed_tests=failed_tests)
-            steps.append(Step(step_id=step_id, role="tool", tool=tname, command=cmd, text=cleaned_out, status="ok"))
-    return system_prompt, steps, tools_given, tool_steps, skills_opened, skills_pinned
+            options = mapped_opts
+            if not cmd and isinstance(event, Mapping) and event.get("args") is not None:
+                cmd, ev_opts = _extract_command_and_options(tname, event.get("args"))
+                if not options:
+                    options = ev_opts
+            stdout, stderr, exit_code, success, notes = _parse_tool_output(
+                content,
+                msg_exit=msg.get("exit_code"),
+                metadata=event.get("result_metadata") if isinstance(event, Mapping) else None,
+            )
+            status, status_note = exit_status(cmd, stdout, stderr, exit_code, success)
+            if status_note:
+                notes.insert(0, status_note)
+            cleaned_out = clean_command_output(cmd, stdout, rules=log_rules, failed_tests=failed_tests)
+            cleaned_err = clean_command_output(cmd, stderr, rules=log_rules, failed_tests=failed_tests)
+            steps.append(
+                Step(
+                    step_id=step_id,
+                    role="tool",
+                    tool=tname,
+                    command=cmd,
+                    options=options,
+                    text=cleaned_out,
+                    stderr=cleaned_err,
+                    exit_code=exit_code,
+                    status=status,
+                    note="; ".join(notes),
+                )
+            )
+    return system_prompt, steps, tools_given, tool_steps, skills_opened, skills_pinned, model_turns
 
 
-def _extract_command_arg(raw_args: Any) -> str:
+def _parse_tool_output(
+    content: str,
+    *,
+    msg_exit: Any = None,
+    metadata: Any = None,
+) -> tuple[str, str, int | None, bool | None, list[str]]:
+    """Extract ``(stdout, stderr, exit_code, success, notes)`` from LiteAgent/DeepAgent tool output."""
+    notes: list[str] = []
+    exit_code: int | None = None
+    stderr = ""
+    stdout = content
+    success: bool | None = True
+
+    if isinstance(msg_exit, int) and not isinstance(msg_exit, bool):
+        exit_code = msg_exit
+    if isinstance(metadata, Mapping):
+        meta_exit = metadata.get("exit_code")
+        if exit_code is None and isinstance(meta_exit, int) and not isinstance(meta_exit, bool):
+            exit_code = meta_exit
+        if metadata.get("timed_out"):
+            notes.append("command timed out")
+            success = False
+        if metadata.get("truncated"):
+            notes.append("output truncated by tool")
+
+    stripped = content.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            parsed = None
+        is_shell_payload = isinstance(parsed, dict) and ("exit_code" in parsed or "returncode" in parsed)
+        if not is_shell_payload and isinstance(parsed, dict):
+            is_shell_payload = "output" in parsed and "timed_out" in parsed
+        if is_shell_payload:
+            raw_code = parsed.get("exit_code", parsed.get("returncode"))
+            if isinstance(raw_code, int) and not isinstance(raw_code, bool):
+                exit_code = raw_code
+            if parsed.get("timed_out"):
+                notes.append("command timed out")
+                success = False
+            if parsed.get("truncated"):
+                notes.append("output truncated by tool")
+            if isinstance(parsed.get("stderr"), str):
+                stderr = parsed.get("stderr", "")
+            if isinstance(parsed.get("stdout"), str):
+                stdout = parsed.get("stdout", "")
+            elif isinstance(parsed.get("output"), str):
+                stdout = parsed.get("output", "")
+
+    if _TOOL_ERROR.match(stripped):
+        success = False
+    return stdout, stderr, exit_code, success, notes
+
+
+def _parse_args_dict(raw_args: Any) -> Mapping[str, Any]:
     if isinstance(raw_args, Mapping):
-        return str(raw_args.get("command") or raw_args.get("cmd") or "")
+        return raw_args
     if isinstance(raw_args, str):
         try:
             parsed = json.loads(raw_args)
-            if isinstance(parsed, dict):
-                return str(parsed.get("command") or parsed.get("cmd") or "")
+            if isinstance(parsed, Mapping):
+                return parsed
         except json.JSONDecodeError:
-            return ""
-    return ""
+            return {}
+    return {}
+
+
+def _extract_command_and_options(tool_name: str, raw_args: Any) -> tuple[str, str]:
+    parsed = _parse_args_dict(raw_args)
+    if not parsed:
+        return (str(raw_args) if isinstance(raw_args, str) and raw_args.strip() else ""), ""
+    cmd = str(parsed.get("command") or parsed.get("cmd") or "")
+    if not cmd and tool_name in ("skill_tool", "read_skill"):
+        cmd = str(parsed.get("name") or parsed.get("skill") or parsed.get("skill_name") or "")
+    if not cmd:
+        for key in ("path", "file_path", "query", "url"):
+            if parsed.get(key):
+                cmd = str(parsed.get(key))
+                break
+    opts = [
+        f"{key}={val}"
+        for key, val in sorted(parsed.items())
+        if key not in ("command", "cmd", "name", "skill", "skill_name", "content", "text")
+        and val not in (None, "", False)
+    ]
+    return cmd, ", ".join(opts)
 
 
 def _extract_skill_arg(raw_args: Any) -> str:
-    if isinstance(raw_args, Mapping):
-        return str(raw_args.get("name") or raw_args.get("skill") or raw_args.get("skill_name") or "")
-    if isinstance(raw_args, str):
-        try:
-            parsed = json.loads(raw_args)
-            if isinstance(parsed, dict):
-                return str(parsed.get("name") or parsed.get("skill") or parsed.get("skill_name") or "")
-        except json.JSONDecodeError:
-            return ""
-    return ""
+    parsed = _parse_args_dict(raw_args)
+    return str(parsed.get("name") or parsed.get("skill") or parsed.get("skill_name") or "")

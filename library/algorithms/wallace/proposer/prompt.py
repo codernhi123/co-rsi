@@ -195,9 +195,7 @@ def render_lineage_sections(
         change = ""
         if derived and derived != "blank-root":
             change = render_change(entry, is_root=position == 0)
-        sections.append(
-            ContextSection(NODE_PREFIX + node_id, render_lineage_node(entry, task_ids, change))
-        )
+        sections.append(ContextSection(NODE_PREFIX + node_id, render_lineage_node(entry, task_ids, change)))
     return sections
 
 
@@ -219,9 +217,7 @@ def _with_trim_note(sections: list[ContextSection], dropped: list[str]) -> list[
     return [*sections[:at], note, *sections[at:]]
 
 
-def trim_lineage(
-    sections: Sequence[ContextSection], *, room: int
-) -> tuple[list[ContextSection], list[str]]:
+def trim_lineage(sections: Sequence[ContextSection], *, room: int) -> tuple[list[ContextSection], list[str]]:
     """Drop oldest lineage nodes (and root harness) until sections fit inside ``room`` characters."""
     kept = list(sections)
     dropped: list[str] = []
@@ -231,9 +227,5 @@ def trim_lineage(
             break
         prefix_len = len(NODE_PREFIX)
         dropped.append(nodes[0].name[prefix_len:])
-        kept = [
-            section
-            for section in kept
-            if section is not nodes[0] and section.name != "lineage_root_harness"
-        ]
+        kept = [section for section in kept if section is not nodes[0] and section.name != "lineage_root_harness"]
     return _with_trim_note(kept, dropped), dropped

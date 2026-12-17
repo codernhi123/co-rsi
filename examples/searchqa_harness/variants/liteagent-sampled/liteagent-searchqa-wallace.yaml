@@ -25,7 +25,7 @@ target:
     trusted_model_gateway: true
     upstream_stream: true
 worker:
-  max_tokens: 32768
+  # Omit max_tokens so Wallace's AgentCoreClient runs uncapped (None) like upstream Wallace.
   max_turns: 1
   timeout: 600
   api_key_env: OPENAI_API_KEY
@@ -70,15 +70,24 @@ orchestrator:
       blank_root_net_passes: 2
       blank_root_loss_budget: null
     proposal_concurrency: 2
+    digester_concurrency: 8
     episode_budget: 0
     stall_draw_limit: 24
     window_size: 2
-    top_k: 5
+    held_out_top_k: 5
     held_out_episodes: 4
     held_out_training_weight: 0.25
     search_tree_chars: 6000
     surface_history_nodes: null
   operators:
+    diagnose:
+      use: wallace_digester
+      config:
+        layout: auto
+        log_rules: []
+        digester_concurrency: 8
+        digester_summary_chars: 5000
+        max_transport_retries: 4
     optimize:
       use: wallace_agent_proposer
       config:
@@ -92,22 +101,17 @@ orchestrator:
         - rail
         layout: auto
         resource_policy: code
-        benchmark_rules: []
-        max_iterations: 40
-        warning_turns: 4
+        max_iterations: 60
+        warning_turns: 5
         max_research_calls: 12
         max_item_chars: 12000
-        max_skill_chars: 24000
-        max_diff_chars: 24000
-        max_prompt_chars: 120000
-        max_repair_rounds: 2
-        repair_max_iterations: 8
-        research_max_iterations: 16
+        max_skill_chars: 36000
+        max_prompt_chars: 600000
+        random_seed: 0
+        research_max_iterations: 20
         research_warning_turns: 3
-        research_max_report_chars: 12000
-        research_max_briefing_chars: 48000
-        digester_max_calls: 8
-        digester_summary_chars: 5000
+        research_max_report_chars: 4000
+        research_max_briefing_chars: 200000
         max_transport_retries: 4
     filter:
       use: wallace_package_guard

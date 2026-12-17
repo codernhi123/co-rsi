@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 import threading
@@ -30,58 +31,92 @@ def clip_text(text: str, limit: int) -> str:
         return text
     if limit < 40:
         return text[:limit]
-    marker = f"\n...[{len(text) - limit:,} characters cut]...\n"
-    room = max(0, limit - len(marker))
+    sample = f"\n...[{len(text):,} characters cut]...\n"
+    room = limit - len(sample)
+    if room <= 0:
+        return text[:limit]
     head = (room * 2) // 3
     tail = room - head
+    omitted = len(text) - head - tail
+    marker = f"\n...[{omitted:,} characters cut]...\n"
     if tail <= 0:
         return text[:head] + marker
     tail_start = len(text) - tail
     return text[:head] + marker + text[tail_start:]
 
 
+def _n(count: int, noun: str) -> str:
+    """Return ``count`` and ``noun``, plural unless ``count`` is 1."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
 def _net_item_changes(edits: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, str, list[str]]]:
-    """Collapse a node's edit log into net per-(surface, name) changes."""
-    by_item: dict[tuple[str, str], dict[str, Any]] = {}
+    """Collapse a node's edit log into net per-(surface, name) changes in first-touched order."""
+    items: dict[tuple[str, str], dict[str, Any]] = {}
     for edit in edits:
+        if not isinstance(edit, Mapping):
+            continue
         surface = str(edit.get("surface") or "")
         name = str(edit.get("name") or "")
-        op = str(edit.get("operation") or "")
+        if not surface or not name:
+            continue
+        operation = str(edit.get("operation") or "modify")
         path = str(edit.get("path") or "")
-        if not surface or not name or not op:
-            continue
-        if surface == "skill" and path and op == "remove":
-            op = "modify"
+        is_skill_subfile_change = operation == "remove" or (operation == "add" and path != "SKILL.md")
+        if surface == "skill" and path and is_skill_subfile_change:
+            operation = "modify"
         key = (surface, name)
-        targets = [str(t) for t in (edit.get("target_task_ids") or ()) if str(t)]
-        current = by_item.get(key)
-        if current is None:
-            by_item[key] = dict(operation=op, targets=list(dict.fromkeys(targets)))
-            continue
-        prev = current.get("operation")
-        if prev == "add" and op == "remove":
-            by_item.pop(key, None)
-            continue
-        if prev != "add":
-            current["operation"] = op
-        merged = list(dict.fromkeys([*current.get("targets", ()), *targets]))
-        current["targets"] = merged
-    rows = []
-    for (surface, name), info in sorted(by_item.items()):
-        rows.append((name, str(info.get("operation")), surface, list(info.get("targets") or ())))
+        entry = items.get(key)
+        if entry is None:
+            entry = {"first": operation, "last": operation, "targets": []}
+            items[key] = entry
+        entry["last"] = operation
+        for task_id in edit.get("target_task_ids") or ():
+            tid = str(task_id)
+            if tid and tid not in entry["targets"]:
+                entry["targets"].append(tid)
+    rows: list[tuple[str, str, str, list[str]]] = []
+    for (surface, name), entry in items.items():
+        if entry["first"] == "add":
+            if entry["last"] == "remove":
+                continue
+            net_op = "add"
+        else:
+            net_op = "remove" if entry["last"] == "remove" else "modify"
+        rows.append((name, net_op, surface, list(entry["targets"])))
     return rows
 
 
 class TaskDatabase:
-    """Five-table SQLite research database (WAL + FileLock) for Wallace RSI digests and tree history."""
+    """Five-table SQLite research database (WAL) for Wallace RSI digests and tree history.
 
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
-        self.path.mkdir(parents=True, exist_ok=True)
-        self.db_file = self.path / "proposer.db"
-        self._file_lock = FileLock(str(self.path / "proposer.db.lock"))
+    ``wallace_digester`` opens the database read-write as the sole writer; ``wallace_agent_proposer``
+    and its research subagents open it with ``read_only=True`` (``?mode=ro``).
+    """
+
+    def __init__(self, path: str | Path, *, read_only: bool = False) -> None:
+        raw_path = Path(path)
+        if raw_path.suffix == ".db":
+            self.db_file = raw_path
+            self.path = raw_path.parent
+        else:
+            self.path = raw_path
+            self.db_file = self.path / "proposer.db"
+        self.read_only = read_only
         self.lock = threading.Lock()
-        with self._file_lock:
+        self._file_lock: FileLock | None = None if read_only else FileLock(str(self.path / "proposer.db.lock"))
+        if read_only:
+            uri = self.db_file.resolve().as_uri() + "?mode=ro"
+            self.conn = sqlite3.connect(uri, uri=True, check_same_thread=False, timeout=30.0)
+            self.conn.execute("PRAGMA query_only = ON;")
+            rows = self.conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY rowid;"
+            ).fetchall()
+            self.layouts: str = "\n\n".join(str(row[0]) for row in rows)
+            return
+
+        self.path.mkdir(parents=True, exist_ok=True)
+        with self._write_guard():
             self.conn = sqlite3.connect(str(self.db_file), check_same_thread=False, timeout=30.0)
             self.conn.execute("PRAGMA journal_mode = WAL;")
             self.conn.execute("PRAGMA foreign_keys = ON;")
@@ -89,7 +124,15 @@ class TaskDatabase:
             rows = self.conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY rowid;"
             ).fetchall()
-            self.layouts: str = "\n\n".join(str(row[0]) for row in rows)
+            self.layouts = "\n\n".join(str(row[0]) for row in rows)
+
+    def _write_guard(self):
+        if self.read_only or self._file_lock is None:
+            raise sqlite3.OperationalError("TaskDatabase is open read-only")
+        return self._file_lock
+
+    def _read_guard(self):
+        return contextlib.nullcontext() if self._file_lock is None else self._file_lock
 
     def _init_schema(self) -> None:
         with self.conn:
@@ -173,7 +216,7 @@ class TaskDatabase:
         return await asyncio.to_thread(self._read_digest, node_id, task_id, "digest_summary", "")
 
     def _read_digest(self, node_id: str, task_id: str, column: str, episode_id: str) -> str | None:
-        with self.lock, self._file_lock:
+        with self.lock, self._read_guard():
             if episode_id:
                 row = self.conn.execute(
                     f"SELECT {column} FROM PassedEpisodeDigests WHERE taskID = ? AND nodeID = ? AND episodeID = ?;",
@@ -206,14 +249,14 @@ class TaskDatabase:
             )
 
     def _put_failed(self, node_id: str, task_id: str, digest: str, digest_summary: str) -> None:
-        with self.lock, self._file_lock, self.conn:
+        with self.lock, self._write_guard(), self.conn:
             self.conn.execute(
                 "INSERT OR IGNORE INTO FailedEpisodeDigests VALUES (?, ?, ?, ?);",
                 (task_id, node_id, digest, digest_summary),
             )
 
     def _put_passed(self, node_id: str, task_id: str, episode_id: str, digest: str, digest_summary: str) -> None:
-        with self.lock, self._file_lock, self.conn:
+        with self.lock, self._write_guard(), self.conn:
             self.conn.execute(
                 "INSERT OR IGNORE INTO PassedEpisodeDigests VALUES (?, ?, ?, ?, ?);",
                 (task_id, node_id, episode_id, digest, digest_summary),
@@ -223,7 +266,7 @@ class TaskDatabase:
         await asyncio.to_thread(self._update_summary, node_id, task_id, digest_summary, episode_id)
 
     def _update_summary(self, node_id: str, task_id: str, digest_summary: str, episode_id: str) -> None:
-        with self.lock, self._file_lock, self.conn:
+        with self.lock, self._write_guard(), self.conn:
             if episode_id:
                 self.conn.execute(
                     "UPDATE PassedEpisodeDigests SET digest_summary = ? "
@@ -244,7 +287,7 @@ class TaskDatabase:
         return await asyncio.to_thread(self._has_any_digest, node_id, task_id)
 
     def _has_any_digest(self, node_id: str, task_id: str) -> bool:
-        with self.lock, self._file_lock:
+        with self.lock, self._read_guard():
             row = self.conn.execute(
                 "SELECT 1 FROM FailedEpisodeDigests WHERE taskID = ? AND nodeID = ? LIMIT 1;",
                 (task_id, node_id),
@@ -258,7 +301,7 @@ class TaskDatabase:
             return row is not None
 
     def _passed_episodes(self, node_id: str) -> dict[str, list[str]]:
-        with self.lock, self._file_lock:
+        with self.lock, self._read_guard():
             rows = self.conn.execute(
                 "SELECT taskID, episodeID FROM PassedEpisodeDigests WHERE nodeID = ? ORDER BY taskID, episodeID;",
                 (node_id,),
@@ -269,13 +312,13 @@ class TaskDatabase:
         return runs
 
     async def sync_from_payload(self, payload: Mapping[str, Any]) -> None:
-        """Atomically refill Nodes, Changes, and Counts from orchestrator's wallace_db_sync."""
+        """Monotonically upsert Nodes, Changes, and Counts from orchestrator tree state."""
         await asyncio.to_thread(self._sync_nodes, payload)
 
     def _sync_nodes(self, payload: Mapping[str, Any]) -> None:
-        nodes_rows = []
-        changes_rows = []
-        counts_rows = []
+        nodes_rows: list[tuple[Any, ...]] = []
+        changes_by_node: dict[str, list[tuple[Any, ...]]] = {}
+        counts_rows: list[tuple[Any, ...]] = []
         for entry in payload.get("nodes") or ():
             node_id = str(entry.get("node_id") or "")
             if not node_id:
@@ -293,8 +336,11 @@ class TaskDatabase:
             placed = int(entry.get("placed") or 0)
             nodes_rows.append((node_id, derived_val, status, hyp, exp, placed))
 
-            for name, op, surface, targets in _net_item_changes(entry.get("edits") or ()):
-                changes_rows.append((node_id, name, op, surface, json.dumps(targets)))
+            if derived_val is not None:
+                changes_by_node[node_id] = [
+                    (node_id, name, op, surface, json.dumps(targets))
+                    for name, op, surface, targets in _net_item_changes(entry.get("edits") or ())
+                ]
 
             own_counts = entry.get("own_counts") or {}
             for task_id, counts in own_counts.items():
@@ -302,13 +348,34 @@ class TaskDatabase:
                 if ep > 0:
                     counts_rows.append((str(task_id), node_id, int(counts.get("passes") or 0), ep))
 
-        with self.lock, self._file_lock, self.conn:
-            self.conn.execute("DELETE FROM Changes;")
-            self.conn.execute("DELETE FROM Counts;")
-            self.conn.execute("DELETE FROM Nodes;")
-            self.conn.executemany("INSERT INTO Nodes VALUES (?, ?, ?, ?, ?, ?);", nodes_rows)
-            self.conn.executemany("INSERT INTO Changes VALUES (?, ?, ?, ?, ?);", changes_rows)
-            self.conn.executemany("INSERT INTO Counts VALUES (?, ?, ?, ?);", counts_rows)
+        with self.lock, self._write_guard(), self.conn:
+            self.conn.executemany(
+                """
+                INSERT INTO Nodes (nodeID, derivedFromNodeID, status, hypothesis, explanation, placed)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(nodeID) DO UPDATE SET
+                    derivedFromNodeID = excluded.derivedFromNodeID,
+                    status = excluded.status,
+                    hypothesis = excluded.hypothesis,
+                    explanation = excluded.explanation,
+                    placed = excluded.placed;
+                """,
+                nodes_rows,
+            )
+            for node_id, node_changes in changes_by_node.items():
+                self.conn.execute("DELETE FROM Changes WHERE nodeID = ?;", (node_id,))
+                if node_changes:
+                    self.conn.executemany("INSERT INTO Changes VALUES (?, ?, ?, ?, ?);", node_changes)
+            self.conn.executemany(
+                """
+                INSERT INTO Counts (taskID, nodeID, passCount, episodeCount)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(taskID, nodeID) DO UPDATE SET
+                    passCount = excluded.passCount,
+                    episodeCount = excluded.episodeCount;
+                """,
+                counts_rows,
+            )
 
     async def query(self, sql_cmd: str) -> str:
         """Run one read-only SQL statement for a research subagent."""
@@ -356,103 +423,128 @@ class TaskDatabase:
             answer = answer[:cut_at] + note
         return answer
 
-    async def overview(
-        self, node_id: str, focus_task_ids: Sequence[str], ancestors: Sequence[str] = ()
-    ) -> str:
-        return await asyncio.to_thread(self._overview, node_id, list(focus_task_ids), list(ancestors))
+    async def overview(self, node_id: str, focus_task_ids: Sequence[str], ancestors: Sequence[str] = ()) -> str:
+        return await asyncio.to_thread(self._overview, node_id, tuple(focus_task_ids), tuple(ancestors))
 
-    def _overview(self, node_id: str, focus_task_ids: list[str], ancestors: list[str]) -> str:
-        lineage = {node_id, *ancestors}
-        with self.lock, self._file_lock:
-            total_nodes = int(self.conn.execute("SELECT COUNT(*) FROM Nodes;").fetchone()[0])
-            live_nodes = int(self.conn.execute("SELECT COUNT(*) FROM Nodes WHERE status = 'live';").fetchone()[0])
-            dead_nodes = total_nodes - live_nodes
-            failed_total = int(self.conn.execute("SELECT COUNT(*) FROM FailedEpisodeDigests;").fetchone()[0])
-            passed_total = int(self.conn.execute("SELECT COUNT(*) FROM PassedEpisodeDigests;").fetchone()[0])
+    def _overview(self, node_id: str, task_ids: tuple[str, ...], ancestors: tuple[str, ...]) -> str:
+        lineage = json.dumps([node_id, *ancestors])
+        with self.lock, self._read_guard():
+            (explained,) = self.conn.execute("SELECT count(explanation) FROM Nodes;").fetchone()
+            items, changers = self.conn.execute("SELECT count(*), count(DISTINCT nodeID) FROM Changes;").fetchone()
+            digests, digested = self.conn.execute(
+                "SELECT count(*), count(DISTINCT nodeID) FROM FailedEpisodeDigests;"
+            ).fetchone()
+            passes, passers = self.conn.execute(
+                "SELECT count(*), count(DISTINCT nodeID) FROM PassedEpisodeDigests;"
+            ).fetchone()
             lines = [
-                f"Tree totals: {total_nodes} placed nodes ({live_nodes} live, {dead_nodes} dead), "
-                f"{failed_total} failed-episode digests, {passed_total} passed-episode digests."
+                f"- The tree: {_n(changers, 'node')} made {_n(items, 'change')} to harness items in all, and "
+                f"{explained} wrote an explanation; {_n(digests, 'digest')} of failed episodes of "
+                f"{_n(digested, 'node')}, and {passes} of passed episodes of {_n(passers, 'node')}."
             ]
-            for task_id in focus_task_ids:
-                other_counts = self.conn.execute(
-                    "SELECT nodeID FROM Counts WHERE taskID = ?;", (task_id,)
-                ).fetchall()
-                outside_counts = sum(1 for (nid,) in other_counts if nid not in lineage)
-                other_failed = int(
-                    self.conn.execute(
-                        "SELECT COUNT(*) FROM FailedEpisodeDigests WHERE taskID = ? AND nodeID != ?;",
-                        (task_id, node_id),
-                    ).fetchone()[0]
-                )
-                other_passed = int(
-                    self.conn.execute(
-                        "SELECT COUNT(*) FROM PassedEpisodeDigests WHERE taskID = ? AND nodeID != ?;",
-                        (task_id, node_id),
-                    ).fetchone()[0]
-                )
-                own_passed = int(
-                    self.conn.execute(
-                        "SELECT COUNT(*) FROM PassedEpisodeDigests WHERE taskID = ? AND nodeID = ?;",
-                        (task_id, node_id),
-                    ).fetchone()[0]
-                )
-                changes = self.conn.execute(
-                    "SELECT DISTINCT c.nodeID FROM Changes c, json_each(c.targetTasks) j WHERE j.value = ?;",
-                    (task_id,),
-                ).fetchall()
-                outside_changes = sum(1 for (nid,) in changes if nid not in lineage)
-                lines.append(
-                    f"- Focus task {task_id}: other nodes have {outside_counts} results, "
-                    f"{other_failed} failed digests, {other_passed} passed digests, {outside_changes} targeted fixes; "
-                    f"parent has {own_passed} passed-episode digest(s)."
-                )
-            parent_total_counts = int(
-                self.conn.execute("SELECT COUNT(*) FROM Counts WHERE nodeID = ?;", (node_id,)).fetchone()[0]
-            )
-            focus_counts = 0
-            for tid in focus_task_ids:
-                row = self.conn.execute(
-                    "SELECT 1 FROM Counts WHERE nodeID = ? AND taskID = ?;", (node_id, tid)
+            for task_id in task_ids:
+                results, every, some = self.conn.execute(
+                    "SELECT count(*), count(*) FILTER (WHERE passCount = episodeCount), "
+                    "count(*) FILTER (WHERE passCount > 0 AND passCount < episodeCount) "
+                    "FROM Counts WHERE taskID = ? AND nodeID NOT IN (SELECT value FROM json_each(?));",
+                    (task_id, lineage),
                 ).fetchone()
-                if row:
-                    focus_counts += 1
-            other_parent_counts = parent_total_counts - focus_counts
-            lines.append(f"Parent ({node_id}) own results on non-focus tasks: {max(0, other_parent_counts)}.")
-        return "\n".join(lines)
-
-    async def surface_history(self, surfaces: Sequence[str], recent_nodes: int) -> str:
-        return await asyncio.to_thread(self._surface_history, list(surfaces), recent_nodes)
-
-    def _surface_history(self, surfaces: list[str], recent_nodes: int) -> str:
-        with self.lock, self._file_lock:
-            total_changes = int(self.conn.execute("SELECT COUNT(*) FROM Changes;").fetchone()[0])
-            if total_changes == 0:
-                return ""
-            recent_rows = self.conn.execute(
-                "SELECT nodeID FROM Nodes WHERE placed > 0 ORDER BY placed DESC LIMIT ?;",
-                (recent_nodes,),
-            ).fetchall()
-            recent_ids = [row[0] for row in recent_rows]
-            lines = [f"Changes across the tree (and in the last {len(recent_ids)} placed nodes):"]
-            for surf in surfaces:
-                total = int(
-                    self.conn.execute("SELECT COUNT(*) FROM Changes WHERE surface = ?;", (surf,)).fetchone()[0]
-                )
-                if recent_ids:
-                    placeholders = ",".join("?" for _ in recent_ids)
-                    recent = int(
-                        self.conn.execute(
-                            f"SELECT COUNT(*) FROM Changes WHERE surface = ? AND nodeID IN ({placeholders});",
-                            (surf, *recent_ids),
-                        ).fetchone()[0]
+                (digest_nodes,) = self.conn.execute(
+                    "SELECT count(*) FROM FailedEpisodeDigests WHERE taskID = ? AND nodeID != ?;",
+                    (task_id, node_id),
+                ).fetchone()
+                (aiming_nodes,) = self.conn.execute(
+                    "SELECT count(DISTINCT nodeID) FROM Changes, json_each(targetTasks) "
+                    "WHERE json_each.value = ? AND nodeID NOT IN (SELECT value FROM json_each(?));",
+                    (task_id, lineage),
+                ).fetchone()
+                passed_nodes, own_passed = self.conn.execute(
+                    "SELECT count(DISTINCT nodeID) FILTER (WHERE nodeID != ?1), count(*) FILTER (WHERE nodeID = ?1) "
+                    "FROM PassedEpisodeDigests WHERE taskID = ?2;",
+                    (node_id, task_id),
+                ).fetchone()
+                if any((results, digest_nodes, passed_nodes, aiming_nodes)):
+                    line = (
+                        f"- Focus task {task_id}: {_n(results, 'node')} outside the lineage tested it ({every} "
+                        f"passed every episode, {some} some episodes, {results - every - some} none); "
+                        f"{_n(digest_nodes, 'other node')} with a digest of a failed episode of it, and {passed_nodes} "
+                        f"with a digest of a passed episode; {_n(aiming_nodes, 'node')} outside the lineage aimed a "
+                        "change at it."
                     )
                 else:
-                    recent = 0
-                last_row = self.conn.execute(
-                    "SELECT c.nodeID FROM Changes c JOIN Nodes n ON c.nodeID = n.nodeID "
-                    "WHERE c.surface = ? ORDER BY n.placed DESC LIMIT 1;",
-                    (surf,),
-                ).fetchone()
-                last_str = f"last changed by {last_row[0]}" if last_row else "never changed"
-                lines.append(f"- {surf}: {total} total, {recent} recent ({last_str})")
+                    line = (
+                        f"- Focus task {task_id}: no node outside the lineage has its own result on it or a change "
+                        "aimed at it, and no other node has a digest of it."
+                    )
+                if own_passed:
+                    line += (
+                        f" The parent's own passed episodes of it: {_n(own_passed, 'digest')} in the database, "
+                        "which you have not read."
+                    )
+                lines.append(line)
+            own = self.conn.execute("SELECT taskID, passCount = episodeCount FROM Counts WHERE nodeID = ?;", (node_id,))
+            passed = [every_run for task_id, every_run in own.fetchall() if task_id not in task_ids]
+            own_digests = self.conn.execute(
+                "SELECT taskID FROM FailedEpisodeDigests WHERE nodeID = ?;", (node_id,)
+            ).fetchall()
+        other_digests = sum(task_id not in task_ids for (task_id,) in own_digests)
+        lines.append(
+            f"- The parent (node {node_id}): its own results on {_n(len(passed), 'other task')} ({sum(passed)} passed "
+            f"every episode), and its digests of failed episodes of {_n(other_digests, 'other task')}."
+        )
+        lines.append(
+            "The lineage is the parent and the nodes above it: the lineage blocks show you their results on the focus "
+            "tasks and their changes, so the counts of results and changes leave them out; the digest counts include "
+            "the digests of the nodes above it, which you do not have. All of it is as of when this block was written: "
+            "other draws can add nodes, changes, results and digests while you work."
+        )
         return "\n".join(lines)
+
+    async def surface_history(self, surfaces: Sequence[str], last_nodes: int) -> str:
+        return await asyncio.to_thread(self._surface_history, tuple(surfaces), last_nodes)
+
+    def _surface_history(self, surfaces: tuple[str, ...], last_nodes: int) -> str:
+        with self.lock, self._read_guard():
+            (total,) = self.conn.execute("SELECT count(*) FROM Nodes WHERE derivedFromNodeID IS NOT NULL;").fetchone()
+            if not total:
+                return "The tree holds only the seed, which changed nothing: no other node has been placed yet."
+            recent = [
+                node_id
+                for (node_id,) in self.conn.execute(
+                    "SELECT nodeID FROM Nodes WHERE derivedFromNodeID IS NOT NULL ORDER BY placed DESC, nodeID DESC "
+                    "LIMIT ?;",
+                    (last_nodes,),
+                )
+            ]
+            lines = [f"The tree has {_n(total, 'node')} besides the seed. By surface:"]
+            lines.extend(self._surface_lines(surfaces))
+            lines.append(f"The last {_n(len(recent), 'node')} placed, by surface:")
+            among_recent = "WHERE nodeID IN (SELECT value FROM json_each(?))"
+            lines.extend(self._surface_lines(surfaces, among_recent, json.dumps(recent)))
+        lines.append(
+            "All of it is as of when this block was written: other draws can place nodes while you work. A node still "
+            "being written or tested is not in it."
+        )
+        return "\n".join(lines)
+
+    def _surface_lines(self, surfaces: tuple[str, ...], where: str = "", *params: object) -> list[str]:
+        counted = {
+            surface: (items, last)
+            for surface, items, last in self.conn.execute(
+                f"SELECT surface, count(*), max(placed) FROM Changes JOIN Nodes USING (nodeID) {where} "
+                "GROUP BY surface;",
+                params,
+            )
+        }
+        lines: list[str] = []
+        for surface in surfaces:
+            items, last = counted.get(surface, (0, None))
+            line = f"- {surface}: {_n(items, 'item change')}"
+            if items:
+                (last_id,) = self.conn.execute(
+                    "SELECT nodeID FROM Nodes WHERE placed = ? ORDER BY nodeID DESC LIMIT 1;", (last,)
+                ).fetchone()
+                (since,) = self.conn.execute("SELECT count(*) FROM Nodes WHERE placed > ?;", (last,)).fetchone()
+                line += f"; last changed by node {last_id}, with {_n(since, 'node')} placed after it"
+            lines.append(line)
+        return lines

@@ -53,9 +53,7 @@ def effective_worker(backend, options=None, *, operators=None):
     """Resolve the actual Worker independently from the Task's native runtime."""
     options = options or {}
     if "type" in options:
-        raise ValueError(
-            "worker.type refers to the retired FlashRSI Worker; select a Harness with worker.backend"
-        )
+        raise ValueError("worker.type refers to the retired FlashRSI Worker; select a Harness with worker.backend")
     from corsi.run.native_methods import is_liteagent_editor, is_wallace_proposer
 
     optimize = (operators or {}).get("optimize", {})
@@ -176,7 +174,7 @@ def worker_configuration(backend, native, options, *, cancelled=None, operators=
             base_url_env=options.get("base_url_env", "OPENAI_BASE_URL"),
             model_env=options.get("model_env", "MODEL_NAME"),
             timeout=options.get("timeout", 600),
-            max_tokens=options.get("max_tokens", 32768),
+            max_tokens=options.get("max_tokens"),
         )
         if options.get("temperature") is not None:
             client_config["temperature"] = options["temperature"]

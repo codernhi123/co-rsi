@@ -37,9 +37,7 @@ def build_hypothesis_messages(
     for number, task_id in enumerate(focus, start=1):
         result = format_result_count(parent_results.get(task_id))
         digest = str(digests.get(task_id) or "").strip() or prompts.NO_DIGEST
-        blocks.append(
-            prompts.FOCUS_TASK.format(number=number, task_id=task_id, result=result, digest=digest)
-        )
+        blocks.append(prompts.FOCUS_TASK.format(number=number, task_id=task_id, result=result, digest=digest))
     user = "\n\n".join(
         [
             render_harness(

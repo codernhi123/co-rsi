@@ -4,18 +4,19 @@
 from __future__ import annotations
 
 import difflib
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from corsi.contracts.validation import InvalidOperatorOutput
+
 from .tree import BLANK_ROOT, Node, SearchTree
 
-#: Artifact name written by WallaceAgentProposer holding hypothesis & explanation.
+logger = logging.getLogger(__name__)
+
 NOTES_ARTIFACT = "wallace-notes"
-#: Artifact name written by WallaceAgentProposer holding committed item edits.
 EDITS_ARTIFACT = "wallace-edits"
-#: Max bytes read from a single notes artifact.
 NOTES_MAX_BYTES = 65536
-#: Max bytes read from a single edits artifact.
 EDITS_MAX_BYTES = 262144
 
 
@@ -36,10 +37,14 @@ def lineage_chain(tree: SearchTree, node_id: str) -> list[Node]:
 
 
 def read_notes(runtime, optimize_key: str) -> dict[str, str]:
-    """Read a node's archived hypothesis and explanation, degrading to empty strings."""
+    """Read a node's archived hypothesis and explanation, degrading safely if missing or oversized."""
     if not optimize_key or runtime is None:
         return dict(hypothesis="", explanation="")
-    recorded = runtime.artifact(optimize_key, NOTES_ARTIFACT, max_bytes=NOTES_MAX_BYTES)
+    try:
+        recorded = runtime.artifact(optimize_key, NOTES_ARTIFACT, max_bytes=NOTES_MAX_BYTES)
+    except (InvalidOperatorOutput, KeyError, ValueError, OSError) as exc:
+        logger.warning("[wallace.lineage] skipping unreadable %s for %s: %s", NOTES_ARTIFACT, optimize_key, exc)
+        return dict(hypothesis="", explanation="")
     if not isinstance(recorded, dict):
         return dict(hypothesis="", explanation="")
     return dict(
@@ -49,13 +54,44 @@ def read_notes(runtime, optimize_key: str) -> dict[str, str]:
 
 
 def read_edits(runtime, optimize_key: str) -> list[dict[str, Any]]:
-    """Read a node's archived committed edit list, or empty list when unavailable."""
+    """Read a node's archived committed edit list, degrading safely if missing or oversized."""
     if not optimize_key or runtime is None:
         return []
-    recorded = runtime.artifact(optimize_key, EDITS_ARTIFACT, max_bytes=EDITS_MAX_BYTES)
+    try:
+        recorded = runtime.artifact(optimize_key, EDITS_ARTIFACT, max_bytes=EDITS_MAX_BYTES)
+    except (InvalidOperatorOutput, KeyError, ValueError, OSError) as exc:
+        logger.warning("[wallace.lineage] skipping unreadable %s for %s: %s", EDITS_ARTIFACT, optimize_key, exc)
+        return []
     if not isinstance(recorded, list):
         return []
     return [entry for entry in recorded if isinstance(entry, dict)]
+
+
+def _normalize_diff_files(
+    before_files: Mapping[str, bytes],
+    after_files: Mapping[str, bytes],
+) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """Project LiteAgent virtual prompt sections cleanly so compiled files do not duplicate diffs."""
+    before = dict(before_files)
+    after = dict(after_files)
+    prefixes = {
+        path[: -len("prompts/sections.json")]
+        for path in (*before, *after)
+        if path == "prompts/sections.json" or path.endswith("/prompts/sections.json")
+    }
+    for prefix in prefixes:
+        sec_json = f"{prefix}prompts/sections.json"
+        sys_md = f"{prefix}prompts/system.md"
+        sec_sys = f"{prefix}prompts/sections/system.md"
+        if sec_json not in before and sec_sys not in before and sys_md in before:
+            before[sec_sys] = before[sys_md]
+        if sec_json not in after and sec_sys not in after and sys_md in after:
+            after[sec_sys] = after[sys_md]
+        before.pop(sec_json, None)
+        after.pop(sec_json, None)
+        before.pop(sys_md, None)
+        after.pop(sys_md, None)
+    return before, after
 
 
 def unified_snapshot_diff(
@@ -66,10 +102,11 @@ def unified_snapshot_diff(
     after_id: str,
 ) -> str:
     """Compute a unified diff over UTF-8 files between two visible snapshot views."""
+    norm_before, norm_after = _normalize_diff_files(before_files, after_files)
     chunks: list[str] = []
-    for path in sorted(set(before_files) | set(after_files)):
-        old_raw = before_files.get(path)
-        new_raw = after_files.get(path)
+    for path in sorted(set(norm_before) | set(norm_after)):
+        old_raw = norm_before.get(path)
+        new_raw = norm_after.get(path)
         if old_raw == new_raw:
             continue
         old_lines = _decode_lines(old_raw) if old_raw is not None else []

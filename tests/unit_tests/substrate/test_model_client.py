@@ -72,11 +72,12 @@ def test_release_client_transient_error_uses_stage_recovery():
     assert error.value.retryable
 
 
-def test_release_client_supports_agent_messages_passthrough_and_streaming(monkeypatch):
+def test_release_client_supports_agent_messages_passthrough_and_uncapped_max_tokens(monkeypatch):
     import asyncio
 
     import openjiuwen.core.foundation.llm as llm
 
+    from corsi.substrate.configuration import ConfigurationError
     from corsi.substrate.metering.model_client import AgentCoreClient
 
     captured = {}
@@ -88,11 +89,6 @@ def test_release_client_supports_agent_messages_passthrough_and_streaming(monkey
         async def invoke(self, **kwargs):
             captured["invoke"] = kwargs
             return "invoke-ok"
-
-        async def stream(self, **kwargs):
-            captured["stream"] = kwargs
-            for chunk in ("c1", "c2"):
-                yield chunk
 
     monkeypatch.setattr(llm, "Model", Model)
     monkeypatch.setenv("CORSI_TEST_MODEL_KEY", "offline-test-value")
@@ -114,7 +110,7 @@ def test_release_client_supports_agent_messages_passthrough_and_streaming(monkey
         "max_tokens",
         "temperature",
     }
-    from corsi.substrate.configuration import ConfigurationError
+    assert legacy_normalized["max_tokens"] == 4096
 
     with pytest.raises(ConfigurationError, match="max_tokens"):
         AgentCoreClient.normalize_config(
@@ -123,22 +119,24 @@ def test_release_client_supports_agent_messages_passthrough_and_streaming(monkey
                 client_provider="OpenAI",
                 api_base="https://example.invalid/v1",
                 api_key_env="CORSI_TEST_MODEL_KEY",
-                max_tokens=None,
+                max_tokens=0,
             ),
             base_dir=None,
         )
+
     normalized = AgentCoreClient.normalize_config(
         dict(
             model="m",
             client_provider="OpenAI",
             api_base="https://example.invalid/v1",
             api_key_env="CORSI_TEST_MODEL_KEY",
-            max_tokens=4096,
+            max_tokens=None,
             reasoning=dict(effort="medium"),
             context_window=200000,
         ),
         base_dir=None,
     )
+    assert normalized["max_tokens"] is None
     client = AgentCoreClient(**normalized)
     raw_user = llm.UserMessage(content="already-typed")
     messages = [
@@ -161,35 +159,8 @@ def test_release_client_supports_agent_messages_passthrough_and_streaming(monkey
     assert sent[2].tool_calls[0].name == "write_draft"
     assert isinstance(sent[3], llm.ToolMessage) and sent[3].tool_call_id == "tc1"
     assert captured["invoke"].get("tools") == [{"name": "write_draft"}]
-
-    async def collect():
-        return [chunk async for chunk in client.stream(messages=messages)]
-
-    assert asyncio.run(collect()) == ["c1", "c2"]
-    assert captured["request"].max_tokens == 4096
+    assert captured["request"].max_tokens is None
     assert captured["request"].context_window == 200000
-
-
-def test_release_client_stream_transient_error():
-    import asyncio
-
-    from corsi.contracts.benchmark import AdapterError
-    from corsi.substrate.metering.model_client import AgentCoreClient
-
-    class Model:
-        async def stream(self, **kwargs):
-            raise ConnectionError("reset by peer")
-            yield "never"
-
-    client = object.__new__(AgentCoreClient)
-    client.model = Model()
-
-    async def collect():
-        return [chunk async for chunk in client.stream(messages=[])]
-
-    with pytest.raises(AdapterError) as error:
-        asyncio.run(collect())
-    assert error.value.retryable
 
 
 def test_release_client_resolves_model_env_and_base_url_env_at_runtime(monkeypatch):

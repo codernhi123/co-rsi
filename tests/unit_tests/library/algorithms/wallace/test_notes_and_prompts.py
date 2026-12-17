@@ -15,7 +15,6 @@ from corsi.contracts.benchmark import AdapterError
 from library.algorithms.wallace.checks import package_checks
 from library.algorithms.wallace.digester import Wrapper
 from library.algorithms.wallace.proposer import (
-    API,
     EXAMPLES,
     BoundChatModel,
     BoundOpenJiuwenModel,
@@ -229,6 +228,8 @@ def test_lineage_rendering_trimming_and_dual_layout_prompts() -> None:
     )
     assert "ToolCard" in deep_sys
     assert "JsonCheckTool" in deep_sys
+    assert "folder of files" in deep_sys
+    assert "pinned into every model call" in deep_sys
 
     lite_sys = agent_system_prompt(
         surfaces=("prompt_section", "skill", "tool", "rail"),
@@ -250,12 +251,22 @@ def test_lineage_rendering_trimming_and_dual_layout_prompts() -> None:
     )
     assert "literal list named TOOLS" in lite_sys
     assert "json_check.py" in lite_sys
+    assert "before_model_call" in lite_sys and "before_invoke" in lite_sys
+    assert "SKILL.md" in lite_sys
+    assert "supporting files" not in lite_sys
+    assert "pinned" not in lite_sys.lower()
 
 
 def test_api_reference_lookup_and_examples_pass_static_checks() -> None:
-    for class_name in API:
-        source = lookup(class_name)
+    from library.algorithms.wallace.proposer.api_reference import DEEPAGENT_API, LITEAGENT_API
+
+    for class_name in DEEPAGENT_API:
+        source = lookup(class_name, layout="deepagent")
         assert f"class {class_name}" in source
+    for class_name in LITEAGENT_API:
+        source = lookup(class_name, layout="liteagent")
+        assert f"class {class_name}" in source
+    assert "is not listed" in lookup("ToolCard", layout="liteagent")
     assert "is not listed" in lookup("NonExistentClass")
 
     # Verify DeepAgent examples pass package_checks
@@ -280,9 +291,11 @@ def test_api_reference_lookup_and_examples_pass_static_checks() -> None:
     }
     assert package_checks("agent", deep_files, layout="deepagent") == []
 
-    # Verify LiteAgent examples pass package_checks
+    # Verify LiteAgent examples pass package_checks and use real LiteAgent skip mechanism
     lite_tool = (EXAMPLES / "liteagent/tools/json_check.py").read_bytes()
     lite_rail = (EXAMPLES / "liteagent/rails/repeated_call.py").read_bytes()
+    assert b"_jev_skip_tool_result" in lite_rail
+    assert b'["_skip_tool"]' not in lite_rail
     lite_files = {
         "agent.yaml": b"prompts:\n  system: prompts/system.md\ntools:\n  - json_check\nrails:\n  - repeated_call\n",
         "prompts/system.md": b"You are a helpful agent.\n",

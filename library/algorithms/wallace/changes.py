@@ -1,5 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Apply Wallace RSI item changes to an in-memory DeepAgent or LiteAgent candidate package."""
+"""Apply Wallace RSI item changes to an in-memory DeepAgent or LiteAgent candidate package.
+
+The parallel ``deepagent`` layout is retained alongside ``liteagent`` so Wallace RSI remains
+compatible with upstream DeepAgent plugin packages and future Co-RSI DeepAgent target adapters.
+"""
 
 from __future__ import annotations
 
@@ -152,12 +156,13 @@ def _deepagent_skill(
         rel = f"{directory}/{change.path}"
         full = _full_path(package_root, rel)
         if change.operation == "add":
-            if change.name not in surfaces.names("skill"):
+            in_manifest = any(_entry_matches(entry, "dir", directory) for entry in entries)
+            if change.name not in surfaces.names("skill") and not in_manifest:
                 prefix = _full_path(package_root, f"{directory}/")
                 if any(p.startswith(prefix) for p in files):
                     raise ValueError(f"skill directory {directory!r} already exists on disk outside manifest")
             files[full] = change.text.encode("utf-8")
-            if not any(_entry_matches(entry, "dir", directory) for entry in entries):
+            if not in_manifest:
                 entries.append(directory)
             return
         if change.operation == "modify":
@@ -256,7 +261,7 @@ def _liteagent_prompt(
         if not isinstance(sections_meta, dict):
             sections_meta = {}
     else:
-        sections_meta = {"system": 100}
+        sections_meta = {"system": 10}
         sys_sec_full = _full_path(package_root, "prompts/sections/system.md")
         if sys_sec_full not in files and system_full in files:
             files[sys_sec_full] = files.get(system_full, b"")
@@ -300,17 +305,10 @@ def _liteagent_skill(
     change: HarnessChange,
     package_root: str,
 ) -> None:
-    if change.path:
-        rel = f"skills/{change.name}/{change.path}"
-        full = _full_path(package_root, rel)
-        if change.operation == "modify":
-            surfaces.skill(change.name)
-            files[full] = change.text.encode("utf-8")
-        elif change.operation == "add":
-            files[full] = change.text.encode("utf-8")
-        else:
-            files.pop(full, None)
-        return
+    if change.path and change.path != "SKILL.md":
+        raise ValueError(
+            f"LiteAgent skills only support SKILL.md (read_skill cannot load sibling file {change.path!r})"
+        )
     if change.operation == "add":
         full = _full_path(package_root, f"skills/{change.name}/SKILL.md")
         files[full] = change.text.encode("utf-8")

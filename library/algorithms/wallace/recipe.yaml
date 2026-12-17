@@ -22,15 +22,24 @@ orchestrator:
       blank_root_loss_budget: null
     # Scale proposal_concurrency and window_size alongside loop.scheduling.quotas on multi-core hosts.
     proposal_concurrency: 1
+    digester_concurrency: 8
     episode_budget: 0
     stall_draw_limit: 24
     window_size: 1
-    top_k: 5
+    held_out_top_k: 5
     held_out_episodes: 4
     held_out_training_weight: 0.25
     search_tree_chars: 6000
     surface_history_nodes: null
   operators:
+    diagnose:
+      use: wallace_digester
+      config:
+        layout: auto
+        log_rules: []
+        digester_concurrency: 8
+        digester_summary_chars: 5000
+        max_transport_retries: 4
     optimize:
       use: wallace_agent_proposer
       config:
@@ -44,23 +53,17 @@ orchestrator:
           - rail
         layout: auto
         resource_policy: code
-        benchmark_rules:
-          - swebench
-        max_iterations: 40
-        warning_turns: 4
+        max_iterations: 60
+        warning_turns: 5
         max_research_calls: 12
         max_item_chars: 12000
-        max_skill_chars: 24000
-        max_diff_chars: 24000
-        max_prompt_chars: 120000
-        max_repair_rounds: 2
-        repair_max_iterations: 8
-        research_max_iterations: 16
+        max_skill_chars: 36000
+        max_prompt_chars: 600000
+        random_seed: 0
+        research_max_iterations: 20
         research_warning_turns: 3
-        research_max_report_chars: 12000
-        research_max_briefing_chars: 48000
-        digester_max_calls: 8
-        digester_summary_chars: 5000
+        research_max_report_chars: 4000
+        research_max_briefing_chars: 200000
         max_transport_retries: 4
     filter:
       use: wallace_package_guard
@@ -70,5 +73,5 @@ orchestrator:
 loop:
   max_attempts: 40
   max_retries: 0
-  stage_timeout: 1800
+  stage_timeout: 7200
   run_seed: 42
