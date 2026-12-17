@@ -24,6 +24,7 @@ from .quotas import RunQuotaScope
 from .retry_policy import CancelToken, InfeasibleRequestError, RetryPolicy
 
 _LOGGER = logging.getLogger(__name__)
+_SCHEDULER_ONLY_KWARGS = frozenset({"model_endpoint", "resource_request", "clock_budget", "artifacts_dir"})
 
 if TYPE_CHECKING:
     from corsi.substrate.execution.driver import ExecutionDriver, ExecutionHandle
@@ -757,7 +758,7 @@ class Coordinator:
                     self._ledger_transition(work, ExecutionStage.ACQUIRING)
                 work.iterator = self._make_driver_iterator(work)
             else:
-                kwargs = dict(work.request.kwargs)
+                kwargs = {k: v for k, v in work.request.kwargs.items() if k not in _SCHEDULER_ONLY_KWARGS}
                 if work.assigned_resources:
                     env = dict(kwargs.get("environment") or {})
                     env["CORSI_ASSIGNED_DEVICES"] = ",".join(work.assigned_resources)
