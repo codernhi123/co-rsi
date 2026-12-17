@@ -360,6 +360,7 @@ class SearchTree:
             if self.gap.passed(effective.tally):
                 passed.append(task)
         passed_tuple = tuple(passed)
+        measured = any(obs.tally.measured for obs in observations.values())
         comparisons: list[Comparison] = []
         against_derived: Comparison | None = None
         target: Node | None = None
@@ -369,7 +370,7 @@ class SearchTree:
             comparisons.append(comp)
             if depth == 0:
                 against_derived = comp
-            if comp.improves(require_gain=self.placement.require_gain):
+            if measured and comp.improves(require_gain=self.placement.require_gain):
                 target = ancestor
                 climbed = depth > 0
                 break

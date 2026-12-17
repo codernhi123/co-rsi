@@ -452,12 +452,13 @@ def _segments(command: str) -> list[list[list[str]]]:
     index = 0
     while index < len(command):
         char = command[index]
-        pair = command[index : index + 2]
+        pair_end = index + 2
+        pair = command[index:pair_end]
         if quote:
             if char == quote:
                 quote = ""
             elif char == "\\" and quote == '"':
-                word += command[index : index + 2]
+                word += pair
                 index += 2
                 continue
             word += char

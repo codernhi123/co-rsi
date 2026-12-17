@@ -7,7 +7,7 @@ import ast
 import json
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -240,6 +240,7 @@ def package_checks(
     package_root: str = "",
     layout: str = "auto",
     policy: str = "code",
+    changed_rails: Collection[str] | None = None,
 ) -> list[VerificationCheck]:
     """Run all static checks on an in-memory candidate package; returns only failed/skipped checks."""
     scoped = package_files(files, package_root=package_root)
@@ -269,7 +270,8 @@ def package_checks(
             if code_errs:
                 failures.append(_failed(f"{surface}_safety:{role}:{item.file}", "; ".join(code_errs)))
             if surface == "rail":
-                failures.extend(rail_contract_check(role, item.file, item.text))
+                if changed_rails is None or item.file in changed_rails:
+                    failures.extend(rail_contract_check(role, item.file, item.text))
 
     # 2b. Scan ALL remaining non-builtin .py files (sibling helpers, nested tools/rails, etc.)
     for rel, raw in sorted(scoped.items()):
@@ -360,10 +362,11 @@ def _unsafe_skill(files: Mapping[str, bytes], skill_dir: str) -> tuple[list[str]
         errors.append("missing SKILL.md")
     file_count = 0
     total_bytes = 0
+    prefix_len = len(prefix)
     for path in sorted(files):
         if not path.startswith(prefix):
             continue
-        inner = path[len(prefix) :]
+        inner = path[prefix_len:]
         parts = PurePosixPath(inner).parts
         if any(part.startswith(".") for part in parts):
             errors.append(f"hidden path not allowed: {path}")

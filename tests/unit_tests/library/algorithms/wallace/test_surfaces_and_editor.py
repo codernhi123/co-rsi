@@ -353,3 +353,66 @@ def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
         "Removed"
     )
     assert "skills/alpha/SKILL.md" not in da_clean.files
+
+
+def test_rail_contract_check_scoped_to_changed_rails_only() -> None:
+    from types import SimpleNamespace
+
+    from library.algorithms.wallace.operators.filter.wallace_package_guard import WallacePackageGuard
+
+    bad_rail = (
+        "from openjiuwen.core.single_agent.rail.base import AgentRail\n"
+        "class Rail(AgentRail):\n"
+        "    async def before_model_call(self, ctx):\n"
+        "        _ = ctx.extra.get('remaining_iterations')\n"
+    ).encode("utf-8")
+
+    # Root-level and prefixed package_root layouts with a pre-existing legacy rail.
+    for prefix in ("", "agent/"):
+        pkg_root = prefix.rstrip("/")
+        parent_files = {
+            f"{prefix}agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - legacy\n",
+            f"{prefix}prompts/system.md": b"Base prompt.\n",
+            f"{prefix}rails/legacy.py": bad_rail,
+        }
+        editor = CandidateEditor(parent_files, package_root=pkg_root, layout="liteagent")
+        # Editing a prompt section must NOT fail because of the untouched legacy seed rail.
+        res_prompt = asyncio.run(
+            editor.write(dict(surface="prompt_section", name="guidance", text="Always verify answers."))
+        )
+        assert "all checks passed" in res_prompt
+        assert asyncio.run(editor.commit(dict(draft="d1", explanation="Add guidance"))).startswith("Committed d1")
+
+        # WallacePackageGuard also allows the prompt-only diff with untouched legacy seed rail.
+        guard = WallacePackageGuard(package_root=pkg_root, layout="liteagent")
+        decision = guard.check(
+            SimpleNamespace(files=parent_files),
+            SimpleNamespace(files=editor.files),
+            "",
+            {},
+            SimpleNamespace(record=lambda *a, **kw: None),
+        )
+        assert decision.accepted is True
+
+        # Adding a NEW rail that reads ctx.extra['remaining_iterations'] IS rejected by both Editor and Guard.
+        editor.round += 1
+        res_bad = asyncio.run(editor.write(dict(surface="rail", name="new_bad", text=bad_rail.decode("utf-8"))))
+        assert "FAILED checks" in res_bad
+        assert "remaining_iterations" in res_bad
+
+        cand_with_new_bad = dict(
+            parent_files,
+            **{
+                f"{prefix}agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - legacy\n  - new_bad\n",
+                f"{prefix}rails/new_bad.py": bad_rail,
+            },
+        )
+        decision_bad = guard.check(
+            SimpleNamespace(files=parent_files),
+            SimpleNamespace(files=cand_with_new_bad),
+            "",
+            {},
+            SimpleNamespace(record=lambda *a, **kw: None),
+        )
+        assert decision_bad.accepted is False
+        assert "remaining_iterations" in decision_bad.reason

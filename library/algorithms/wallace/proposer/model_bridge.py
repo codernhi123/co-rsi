@@ -178,14 +178,41 @@ def _bound_model_name(bound_model: Any) -> str:
     return "corsi-bound-model"
 
 
+def _bound_context_window(bound_model: Any) -> int | None:
+    inner = getattr(bound_model, "_model", None)
+    clients = (getattr(inner, "client", None), getattr(bound_model, "client", None))
+    candidates: list[Any] = [
+        bound_model,
+        getattr(bound_model, "model_config", None),
+        inner,
+        getattr(inner, "model", None),
+        getattr(getattr(inner, "model", None), "model_config", None),
+    ]
+    for client in clients:
+        if client is not None:
+            client_model = getattr(client, "model", None)
+            candidates.extend((client, client_model, getattr(client_model, "model_config", None)))
+    for obj in candidates:
+        if obj is None:
+            continue
+        val = getattr(obj, "context_window", None)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+    return None
+
+
 class BoundOpenJiuwenModel(Model):
     """Adapter exposing Co-RSI's metered ``BoundModel`` as an ``openjiuwen.core.foundation.llm.Model``."""
 
     def __init__(self, bound_model: Any, *, model_name: str | None = None) -> None:
         # Intentionally do not call Model.__init__ (which constructs a raw SDK client).
         resolved_name = model_name or _bound_model_name(bound_model)
+        resolved_window = _bound_context_window(bound_model)
         self.model_client_config = None
-        self.model_config = ModelRequestConfig(model=resolved_name)
+        req_kwargs: dict[str, Any] = {"model": resolved_name}
+        if resolved_window is not None:
+            req_kwargs["context_window"] = resolved_window
+        self.model_config = ModelRequestConfig(**req_kwargs)
         self._client = None
         self._bound = bound_model
 
@@ -203,6 +230,7 @@ class BoundOpenJiuwenModel(Model):
         timeout: float | None = None,
         **kwargs: Any,
     ) -> AssistantMessage:
+        _ = max_tokens
         call_kwargs: dict[str, Any] = {"messages": messages}
         if tools is not None:
             call_kwargs["tools"] = tools
@@ -210,8 +238,6 @@ class BoundOpenJiuwenModel(Model):
             call_kwargs["temperature"] = temperature
         if top_p is not None:
             call_kwargs["top_p"] = top_p
-        if max_tokens is not None:
-            call_kwargs["max_tokens"] = max_tokens
         if stop is not None:
             call_kwargs["stop"] = stop
         if model is not None and model not in _PLACEHOLDER_MODEL_NAMES:
@@ -220,7 +246,9 @@ class BoundOpenJiuwenModel(Model):
             call_kwargs["timeout"] = timeout
         if output_parser is not None:
             call_kwargs["output_parser"] = output_parser
-        call_kwargs.update(kwargs)
+        for key, value in kwargs.items():
+            if key not in ("max_tokens", "max_completion_tokens"):
+                call_kwargs[key] = value
         result = await self._bound.invoke(**call_kwargs)
         return _coerce_assistant_message(result)
 
@@ -238,6 +266,7 @@ class BoundOpenJiuwenModel(Model):
         timeout: float | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[AssistantMessageChunk]:
+        _ = max_tokens
         stream_fn = getattr(self._bound, "stream", None)
         call_kwargs: dict[str, Any] = {"messages": messages}
         if tools is not None:
@@ -246,8 +275,6 @@ class BoundOpenJiuwenModel(Model):
             call_kwargs["temperature"] = temperature
         if top_p is not None:
             call_kwargs["top_p"] = top_p
-        if max_tokens is not None:
-            call_kwargs["max_tokens"] = max_tokens
         if stop is not None:
             call_kwargs["stop"] = stop
         if model is not None and model not in _PLACEHOLDER_MODEL_NAMES:
@@ -256,7 +283,9 @@ class BoundOpenJiuwenModel(Model):
             call_kwargs["timeout"] = timeout
         if output_parser is not None:
             call_kwargs["output_parser"] = output_parser
-        call_kwargs.update(kwargs)
+        for key, value in kwargs.items():
+            if key not in ("max_tokens", "max_completion_tokens"):
+                call_kwargs[key] = value
         if callable(stream_fn):
             async for chunk in stream_fn(**call_kwargs):
                 if isinstance(chunk, AssistantMessageChunk):
@@ -301,13 +330,60 @@ class BoundChatModel:
         return str(response.content or "")
 
 
+_MAX_RETRY_AFTER_SECONDS = 60.0
+_RETRYABLE_STATUS_CODES = frozenset({408, 409, 429})
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    curr: BaseException | None = exc
+    while curr is not None and id(curr) not in seen:
+        seen.add(id(curr))
+        chain.append(curr)
+        curr = curr.__cause__ or curr.__context__
+    return chain
+
+
+def _retry_delay_for(exc: BaseException, attempt: int, base_delay: float) -> float | None:
+    chain = _exception_chain(exc)
+    if any("insufficient_quota" in str(item).lower() for item in chain):
+        return None
+    requested_wait: float | None = None
+    retryable = isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError))
+    for item in chain:
+        if isinstance(item, AdapterError):
+            if not item.retryable:
+                return None
+            retryable = True
+        for attr in ("wait", "retry_after_seconds", "retry_after"):
+            raw = getattr(item, attr, None)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                val = float(raw)
+                if val > _MAX_RETRY_AFTER_SECONDS:
+                    return None
+                if val > 0:
+                    requested_wait = max(requested_wait or 0.0, val)
+        status = getattr(item, "status_code", None)
+        if status is None:
+            status = getattr(item, "http_status", None)
+        if isinstance(status, int) and not isinstance(status, bool):
+            if status in _RETRYABLE_STATUS_CODES or status >= 500:
+                retryable = True
+            elif 400 <= status < 500:
+                return None
+        if any(hint in str(item).lower() for hint in _TRANSIENT_HINTS):
+            retryable = True
+    if not retryable:
+        return None
+    delay = base_delay * attempt
+    if requested_wait is not None:
+        delay = max(delay, requested_wait)
+    return min(_MAX_RETRY_AFTER_SECONDS, delay)
+
+
 def _is_transient(exc: BaseException) -> bool:
-    if isinstance(exc, AdapterError):
-        return bool(exc.retryable)
-    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
-        return True
-    lowered = str(exc).lower()
-    return any(hint in lowered for hint in _TRANSIENT_HINTS)
+    return _retry_delay_for(exc, 1, 0.25) is not None
 
 
 async def call_chat_model(
@@ -330,9 +406,10 @@ async def call_chat_model(
             if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
                 raise
             last_error = exc
-            if attempt >= attempts or not _is_transient(exc):
+            delay = _retry_delay_for(exc, attempt, retry_delay)
+            if attempt >= attempts or delay is None:
                 raise
-            await asyncio.sleep(retry_delay * attempt)
+            await asyncio.sleep(delay)
             continue
         text = str(reply or "")
         if text.strip():

@@ -21,6 +21,7 @@ import json
 import logging
 from collections.abc import Sequence
 from dataclasses import asdict, replace
+from pathlib import Path
 from typing import Any
 
 from corsi.contracts.models import DiagnosisReport
@@ -320,9 +321,6 @@ class _Run:
                 self.state["wrapper"] = self._compute_wrapper_from_seed()
             self._publish_checkpoint()
             return
-        if not any(obs.tally.measured for obs in observations.values()):
-            self._reject(node_id, "failed", "no_measured_episodes")
-            return
         attempt = self.state.get("attempts").get(node_id)
         outcome = self.tree.place(
             attempt.get("draw"),
@@ -355,21 +353,33 @@ class _Run:
         node = self.tree.node(node_id)
         if node is None:
             return
-        own = [receipt for item in node.evidence.values() for receipt in item.observed.evaluation_ids]
+        own = list(
+            dict.fromkeys(receipt for item in node.evidence.values() for receipt in item.observed.evaluation_ids)
+        )
         attempt = self.state.get("attempts").get(node_id) or {}
         parent = placement.get("placed_under")
         attachments = {} if parent in (SEED, BLANK_ROOT) else dict(placed_under=parent)
         borrowed = self._inherited_sources(node)
-        self.runtime.commit_candidate_decision(
-            node_id,
-            candidate_id=node.snapshot_id,
-            status="dead" if node.dead else "live",
-            reason=placement.get("reason"),
-            candidate_evaluations=own,
-            attachments=attachments,
-            reference_evaluations=[receipt for _, receipt in borrowed],
-            optimize_key=attempt.get("optimize_key"),
-        )
+        ref_evals = list(dict.fromkeys(receipt for _, receipt in borrowed))
+        if own:
+            self.runtime.commit_candidate_decision(
+                node_id,
+                candidate_id=node.snapshot_id,
+                status="dead" if node.dead else "live",
+                reason=placement.get("reason"),
+                candidate_evaluations=own,
+                attachments=attachments,
+                reference_evaluations=ref_evals,
+                optimize_key=attempt.get("optimize_key"),
+            )
+        else:
+            self.runtime.finish_attempt(
+                node_id,
+                "failed",
+                "no_measured_episodes",
+                candidate=node.snapshot_id,
+                stage="evaluate",
+            )
         diff_text = compute_node_diff(self.runtime, self.tree, node, str(attempt.get("optimize_key") or ""))
         self.runtime.record(
             f"wallace:{node_id}:provenance",
@@ -535,7 +545,12 @@ class _Run:
         queue = self.state.setdefault("digest_queue", [])
         unsynced = self._unsynced_node_ids()
         has_waiting = any(attempt.get("waiting_digest") for attempt in (self.state.get("attempts") or {}).values())
-        need_sync_only = (not self.state.get("db_path") or (bool(unsynced) and has_waiting)) and not in_flight_map
+        sync_failed = int(self.state.get("digest_sync_failures") or 0) >= _MAX_DIGEST_RETRIES
+        need_sync_only = (
+            (not self.state.get("db_path") or (bool(unsynced) and has_waiting))
+            and not in_flight_map
+            and not sync_failed
+        )
 
         if not queue and not need_sync_only:
             return []
@@ -550,6 +565,8 @@ class _Run:
             self.state["digest_queue"] = [entry for idx, entry in enumerate(queue) if idx not in take_indices]
 
         batch_payload: list[dict[str, Any]] = []
+        dispatched_entries: list[dict[str, Any]] = []
+        retries = self.state.setdefault("digest_retries", {})
         node_files: dict[str, dict[str, bytes]] = {}
         anchor_node = self.tree.node(SEED)
         anchor_eval_id = ""
@@ -558,25 +575,37 @@ class _Run:
                 anchor_eval_id = item_ev.observed.evaluation_ids[0]
                 break
         if not anchor_eval_id:
+            for entry in batch_entries:
+                entry_key = entry.get("key")
+                if entry_key:
+                    retries[entry_key] = _MAX_DIGEST_RETRIES
             return []
 
         for entry in batch_entries:
             eval_id = entry.get("eval_id")
             node_id = entry.get("node_id")
             task_id = entry.get("task_id")
+            entry_key = entry.get("key")
             try:
                 raw_report = self.runtime.evaluation_report(eval_id)
                 safe_report = operator_feedback(raw_report)
             except (KeyError, ValueError, OSError, InvalidEvaluationResult):
+                if entry_key:
+                    retries[entry_key] = _MAX_DIGEST_RETRIES
                 continue
             if not isinstance(safe_report, dict):
+                if entry_key:
+                    retries[entry_key] = _MAX_DIGEST_RETRIES
                 continue
             ep_item = next(
                 (it for it in (safe_report.get("items") or ()) if it.get("task_id") == task_id),
                 None,
             )
             if ep_item is None:
+                if entry_key:
+                    retries[entry_key] = _MAX_DIGEST_RETRIES
                 continue
+            dispatched_entries.append(entry)
             batch_payload.append(
                 dict(
                     node_id=node_id,
@@ -605,23 +634,26 @@ class _Run:
         context = self.runtime.context(attempt_id, baseline=anchor_report)
         sync_ids = unsynced if self.state.get("db_path") else None
         sync_payload = self._build_db_sync(sync_ids)
+        extra_inputs: dict[str, Any] = dict(
+            wallace_parent_snapshot_id=anchor_node.snapshot_id,
+            wallace_db_sync=sync_payload,
+            wallace_digest_batch=batch_payload,
+            wallace_node_files=node_files,
+            wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
+            wallace_primary_metric=str(self.metric or ""),
+        )
+        db_path = self.state.get("db_path")
+        if db_path:
+            extra_inputs["wallace_db_dir"] = str(Path(str(db_path)).parent)
         context = replace(
             context,
-            inputs=dict(
-                context.inputs,
-                wallace_parent_snapshot_id=anchor_node.snapshot_id,
-                wallace_db_sync=sync_payload,
-                wallace_digest_batch=batch_payload,
-                wallace_node_files=node_files,
-                wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
-                wallace_primary_metric=str(self.metric or ""),
-            ),
+            inputs=dict(context.inputs, **extra_inputs),
         )
         key = f"{attempt_id}:diagnose"
         self.state.get("work")[key] = ("diagnose", attempt_id, None, None)
         in_flight_map[key] = [
             dict(entry, synced_nodes=[n.get("node_id") for n in sync_payload.get("nodes") or ()])
-            for entry in batch_entries
+            for entry in dispatched_entries
         ] or [dict(key="", synced_nodes=[n.get("node_id") for n in sync_payload.get("nodes") or ()])]
         return [
             dict(
@@ -644,6 +676,7 @@ class _Run:
         queue = self.state.setdefault("digest_queue", [])
 
         if result.failed or result.value is None:
+            self.state["digest_sync_failures"] = int(self.state.get("digest_sync_failures") or 0) + 1
             for entry in real_entries:
                 key = entry["key"]
                 count = int(retries.get(key, 0)) + 1
@@ -651,6 +684,8 @@ class _Run:
                 if count < _MAX_DIGEST_RETRIES:
                     queue.append({k: v for k, v in entry.items() if k != "synced_nodes"})
             return
+
+        self.state["digest_sync_failures"] = 0
 
         payload: dict[str, Any] = {}
         plan_text = getattr(result.value, "plan", None)
@@ -694,10 +729,12 @@ class _Run:
                 queue.append({k: v for k, v in entry.items() if k != "synced_nodes"})
 
     def _draw_digests_ready(self, attempt: dict[str, Any]) -> bool:
-        if not self.state.get("db_path"):
-            return False
-        if self._unsynced_node_ids():
-            return False
+        sync_failed = int(self.state.get("digest_sync_failures") or 0) >= _MAX_DIGEST_RETRIES
+        if not sync_failed:
+            if not self.state.get("db_path"):
+                return False
+            if self._unsynced_node_ids():
+                return False
         digested = set(self.state.get("digested") or ())
         retries = self.state.get("digest_retries") or {}
         for key in attempt.get("required_digests") or ():
@@ -751,6 +788,7 @@ class _Run:
                 wallace_node_snapshots=node_snapshots,
                 wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
                 wallace_surface_history_nodes=int(surface_history_nodes),
+                wallace_run_seed=int(self.runtime.config.get("run_seed") or 0),
             ),
         )
         diagnosis = DiagnosisReport(parent.snapshot_id, f"Improve the focus tasks: {', '.join(focus)}")

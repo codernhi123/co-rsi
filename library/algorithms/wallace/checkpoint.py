@@ -79,6 +79,28 @@ def collect_wallace_evaluations(state: Mapping[str, Any]) -> tuple[str, ...]:
         if isinstance(attempt, Mapping):
             _add(attempt.get("ref"))
 
+    for batch in (state.get("batches") or {}).values():
+        if not isinstance(batch, Mapping):
+            continue
+        tasks_map = batch.get("tasks")
+        if isinstance(tasks_map, Mapping):
+            for row in tasks_map.values():
+                if not isinstance(row, Mapping):
+                    continue
+                for episode in row.get("episodes") or ():
+                    if isinstance(episode, (list, tuple)) and len(episode) >= 2:
+                        _add(episode[1])
+
+    for entry in state.get("digest_queue") or ():
+        if isinstance(entry, Mapping):
+            _add(entry.get("eval_id"))
+
+    for inflight in (state.get("digest_in_flight") or {}).values():
+        if isinstance(inflight, (list, tuple)):
+            for entry in inflight:
+                if isinstance(entry, Mapping):
+                    _add(entry.get("eval_id"))
+
     return tuple(seen)
 
 

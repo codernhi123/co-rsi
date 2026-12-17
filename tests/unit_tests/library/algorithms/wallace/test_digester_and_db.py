@@ -424,3 +424,30 @@ def test_digester_isolates_db_put_error_and_caches_passed_nodes(tmp_path: Path, 
             db.close()
 
     asyncio.run(_run())
+
+
+def test_task_database_cross_process_wal_live_visibility(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    writer_db = TaskDatabase(tmp_path, read_only=False)
+    reader_db = TaskDatabase(tmp_path, read_only=True)
+    try:
+        script = (
+            "import asyncio; "
+            "from pathlib import Path; "
+            "from library.algorithms.wallace.digester.database import TaskDatabase; "
+            f"db = TaskDatabase(Path({str(tmp_path)!r}), read_only=False); "
+            "asyncio.run(db.put('attempt-00000009', 'task_wal', 'live cross-process digest', digest_summary='wal summary')); "
+            "db.close()"
+        )
+        proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stderr
+        assert asyncio.run(reader_db.get("attempt-00000009", "task_wal")) == "live cross-process digest"
+        queried = asyncio.run(
+            reader_db.query("SELECT digest_summary FROM FailedEpisodeDigests WHERE nodeID = 'attempt-00000009';")
+        )
+        assert "wal summary" in queried
+    finally:
+        reader_db.close()
+        writer_db.close()

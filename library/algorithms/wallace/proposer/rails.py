@@ -1,5 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""All five Wallace RSI proposer rails: FinalTurn, ResearchCap, Compaction, AnomalyRetry, and AgentLog."""
+"""Wallace RSI proposer rails: FinalTurn, ResearchCap, Compaction, AnomalyRetry, and AgentLog.
+
+Together with ``CandidateChangesRail`` in ``subagent.py``, these form all six Wallace proposer rails.
+"""
 
 from __future__ import annotations
 

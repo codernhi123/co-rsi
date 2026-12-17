@@ -63,7 +63,7 @@ Wallace RSI 在固定底座 Agent 之上，以树搜索与受管编辑代理联�
    - 主指标必须为 `direction: maximize` 的二值评分（`0` 或 `1`）。
    - `evaluation.repetitions` 必须固定为 `1`（由 Wallace RSI 自行按任务调度多 episode）。
 2. **Worker 能力要求**：
-   - `wallace_digester` 与 `wallace_agent_proposer` 均依赖受管 `ctx.model`（推荐使用支持多轮工具调用、推理字段与 `max_tokens: null` 不截断输出的 `AgentCoreClient`）；`wallace_agent_proposer` 需要 `history_enabled: true`（仅用于 `snapshot_view` 读取历史节点 Harness）。
+   - `wallace_digester` 与 `wallace_agent_proposer` 均依赖受管 `ctx.model`（推荐使用支持多轮工具调用、推理字段与 `max_tokens: null` 不截断输出的 `AgentCoreClient`）；可选在 `worker.models` 中声明具名模型 `research`（供 `ResearchSubagent`）和 `digester`（供 `wallace_digester`），未声明时默认复用主 Worker 模型 `ctx.model`；`wallace_agent_proposer` 需要 `history_enabled: true`（仅用于 `snapshot_view` 读取历史节点 Harness）。
 3. **Target 与 Scope 边界**：
    - `Scope` 需允许编辑对应布局的 `prompts/**`、`skills/**`、`tools/**`、`rails/**` 及 `agent.yaml`（LiteAgent）或 `manifest.json`（DeepAgent）；内置只读/禁止访问文件（如 LiteAgent 的 `runtime/**`、`sub_agents/**`、`tools/{files,shell,web}.py`、`rails/{skills,subagents,jev_gate}.py`）保留在 `no_access`。
    - 并发调度：`loop.scheduling.quotas.search.frontier` 与 `compute.slots` 需 $\ge \max(\text{proposal\_concurrency}, \text{window\_size})$。

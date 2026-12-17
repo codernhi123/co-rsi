@@ -109,17 +109,21 @@ def test_algorithm_scope_limit_enforcement_full_recipe_rejection_and_frozen_bypa
     assert load_scope_limit("default") is None
 
     # Full Recipe rejects top-level scope_limit declaration
-    doc = _method_recipe(tmp_path, "default", operators={
-        "select": {"use": "greedy_best"},
-        "rollout": {"use": "full_or_random_sampler"},
-        "diagnose": {"use": "raw_passthrough"},
-        "optimize": {
-            "use": "targeted_component_mutator",
-            "config": {"objective": "improve"},
+    doc = _method_recipe(
+        tmp_path,
+        "default",
+        operators={
+            "select": {"use": "greedy_best"},
+            "rollout": {"use": "full_or_random_sampler"},
+            "diagnose": {"use": "raw_passthrough"},
+            "optimize": {
+                "use": "targeted_component_mutator",
+                "config": {"objective": "improve"},
+            },
+            "filter": {"use": "resource_guard"},
+            "gate": {"use": "simple_hillclimb_gate"},
         },
-        "filter": {"use": "resource_guard"},
-        "gate": {"use": "simple_hillclimb_gate"},
-    })
+    )
     doc["scope_limit"] = {"editable": ["prompt"], "readonly": []}
     with pytest.raises(RecipeError, match="scope_limit: .*cannot be set in a Recipe"):
         normalize_recipe(doc, base_dir=tmp_path, components=False)
@@ -229,9 +233,12 @@ def test_artifact_group_three_stages_and_legacy_six_stages(tmp_path):
     # evaluation_seed is preserved as domain seed
     with_eval_seed = deepcopy(doc)
     with_eval_seed["orchestrator"]["config"] = {"evaluation_seed": 7}
-    assert normalize_recipe(with_eval_seed, base_dir=tmp_path, components=False).config["orchestrator"]["config"][
-        "evaluation_seed"
-    ] == 7
+    assert (
+        normalize_recipe(with_eval_seed, base_dir=tmp_path, components=False).config["orchestrator"]["config"][
+            "evaluation_seed"
+        ]
+        == 7
+    )
 
     # Legacy 6-stage group placeholders are rejected (both live and frozen)
     legacy = deepcopy(doc)
@@ -258,3 +265,142 @@ def test_retired_experiments_directory_lint_rejects_files(tmp_path):
     issues = check.retired_directory_diagnostics(tmp_path)
     assert len(issues) == 1
     assert "RETIRED_DIRECTORY" in issues[0]
+
+
+def test_named_worker_models_recipe_validation_and_shared_meter(tmp_path, monkeypatch):
+    from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
+    from corsi.kernel.execution.worker_model import build_models
+
+    assert dict(DiagnoseContext(call_id="d1", config={}).models) == {}
+    assert dict(OptimizeContext(call_id="o1", config={}).models) == {}
+
+    legacy = offline_recipe()
+    legacy["target"]["source"] = str((tmp_path / "seed").resolve())
+    (tmp_path / "seed").mkdir(exist_ok=True)
+    legacy["worker"] = {
+        "provider": "openai-compatible",
+        "model_name": "main-model",
+        "client": {"module": "corsi.substrate.metering.model_client", "name": "AgentCoreClient", "config": {}},
+    }
+    legacy_resolved = normalize_recipe(deepcopy(legacy), components=False, base_dir=tmp_path)
+    assert "models" not in legacy_resolved.config["worker"]
+
+    with_models = deepcopy(legacy)
+    with_models["worker"]["models"] = {
+        "research": {
+            "provider": "openai-compatible",
+            "model_name": "gpt-5-mini",
+            "client": {
+                "module": "corsi.substrate.metering.model_client",
+                "name": "AgentCoreClient",
+                "config": {"model": "gpt-5-mini"},
+            },
+        }
+    }
+    resolved = normalize_recipe(with_models, components=False, base_dir=tmp_path)
+    assert set(resolved.config["worker"]["models"]) == {"research"}
+
+    bad_empty = deepcopy(legacy)
+    bad_empty["worker"]["models"] = {}
+    with pytest.raises(RecipeError, match="nonempty mapping"):
+        normalize_recipe(bad_empty, components=False, base_dir=tmp_path)
+
+    bad_name = deepcopy(legacy)
+    bad_name["worker"]["models"] = {"BadName": deepcopy(with_models["worker"]["models"]["research"])}
+    with pytest.raises(RecipeError, match="lowercase letters"):
+        normalize_recipe(bad_name, components=False, base_dir=tmp_path)
+
+    from corsi.kernel.execution.supervisor import encode
+
+    monkeypatch.setattr("corsi.kernel.execution.preflight.scope_self_check", lambda **_kw: None)
+
+    class _FakeExecutor:
+        def __init__(self, _temp):
+            pass
+
+        def execute(self, _path, _ref, _method, args, **_kw):
+            return {
+                "status": "completed",
+                "value": encode(
+                    {
+                        "config": args[0].get("config", {}),
+                        "implementation": {
+                            "metering": "external",
+                            "required_capabilities": [],
+                            "execution_timeout": 30,
+                            "grading_timeout": 30,
+                        },
+                        "input_resources": [],
+                    }
+                ),
+            }
+
+        def reconcile(self):
+            return None
+
+    monkeypatch.setattr("corsi.kernel.recipe.ProcessExecutor", _FakeExecutor)
+
+    resolved_full = normalize_recipe(deepcopy(with_models), components=True, base_dir=tmp_path)
+    assert resolved_full.config["worker"]["models"]["research"]["model_name"] == "gpt-5-mini"
+
+    bad_mismatch = deepcopy(with_models)
+    bad_mismatch["worker"]["models"]["research"]["model_name"] = "wrong-model"
+    with pytest.raises(RecipeError, match=r"worker\.models\.research\.model_name"):
+        normalize_recipe(bad_mismatch, components=True, base_dir=tmp_path)
+
+    class _FakeMeterClient:
+        metering = "external"
+
+        def __init__(self, tag="main"):
+            self.tag = tag
+            self.model_name = f"model-{tag}"
+
+    class _FakeExternalAgentClient:
+        usage_protocol = "corsi.external-agent.v1"
+
+    monkeypatch.setattr(
+        "corsi.kernel.execution.worker_model.construct",
+        lambda ref: _FakeExternalAgentClient() if ref.get("external") else _FakeMeterClient(ref.get("tag", "main")),
+    )
+    exec_dir = tmp_path / "exec"
+    exec_dir.mkdir()
+    primary, named = build_models(
+        exec_dir,
+        {
+            "model": {
+                "provider": "openai-compatible",
+                "model_name": "main-model",
+                "client": {"tag": "main"},
+                "models": {
+                    "research": {
+                        "provider": "openai-compatible",
+                        "model_name": "gpt-5-mini",
+                        "client": {"tag": "research"},
+                    }
+                },
+            },
+            "meter": {},
+            "facts": [],
+            "context": {"run_id": "run-1", "purpose": "worker_usage", "stage": "optimize", "attempt_id": "a1"},
+        },
+    )
+    assert set(named) == {"research"}
+    assert named["research"]._model.meter is primary._model.meter
+
+    with pytest.raises(ValueError, match="Named Worker models require a metered model Worker"):
+        build_models(
+            exec_dir,
+            {
+                "model": {
+                    "provider": "openai-compatible",
+                    "model_name": "ext",
+                    "client": {"external": True},
+                    "models": {
+                        "research": {"provider": "openai-compatible", "model_name": "r", "client": {"tag": "research"}}
+                    },
+                },
+                "meter": {},
+                "facts": [],
+                "context": {"run_id": "run-1", "purpose": "worker_usage", "stage": "optimize", "attempt_id": "a1"},
+            },
+        )

@@ -884,7 +884,8 @@
         "tests/unit_tests/library/algorithms/wallace/test_cleaner_and_trace.py",
         "tests/unit_tests/library/algorithms/wallace/test_digester_and_db.py",
         "tests/unit_tests/library/algorithms/wallace/test_notes_and_prompts.py",
-        "tests/unit_tests/library/algorithms/wallace/test_agent_proposer.py"
+        "tests/unit_tests/library/algorithms/wallace/test_agent_proposer.py",
+        "tests/unit_tests/library/algorithms/wallace/test_orchestrator_loop.py"
       ]
     }
   }

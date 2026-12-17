@@ -209,3 +209,84 @@ def test_trace_adapter_extracts_liteagent_calls_trajectory_shell_status_and_skil
     assert "Failed commands:" in rendered
     assert "Non-zero exits that are not failures:" in rendered
     assert "Changed files: foo.py" in rendered
+
+
+def test_trace_adapter_reference_answers_and_recovered_runtime_events() -> None:
+    from library.algorithms.wallace.digester.trace_adapter import clean_corsi_episode
+
+    # 1. public_feedback["reference_answers"] (list or str) flows into RunOutcome.reference_answer.
+    item_list_ref = {
+        "status": "graded",
+        "scores": {"correct": 0},
+        "public_feedback": {"reference_answers": ["Paris", "City of Light"]},
+        "calls": [
+            {
+                "stage": "execute",
+                "result": {"output": {"task_prompt": "Capital of France?", "answer": "Lyon", "trace": []}},
+            }
+        ],
+    }
+    cleaned_ref = clean_corsi_episode(task_id="q1", item=item_list_ref, primary_metric="correct")
+    assert cleaned_ref.outcome.reference_answer == '["Paris", "City of Light"]'
+
+    item_str_ref = {
+        "status": "graded",
+        "scores": {"correct": 0},
+        "public_feedback": {"reference_answers": "42"},
+        "calls": [{"stage": "execute", "result": {"output": {"answer": "41", "trace": []}}}],
+    }
+    cleaned_str = clean_corsi_episode(task_id="q2", item=item_str_ref, primary_metric="correct")
+    assert cleaned_str.outcome.reference_answer == "42"
+
+    # 2. Recovered runtime_event-only trace builds steps, filters delegation_id, and reads run_end metadata.
+    item_recovered = {
+        "status": "error",
+        "reason": "timeout",
+        "scores": {},
+        "calls": [
+            {
+                "stage": "execute",
+                "result": {
+                    "output": {
+                        "task_prompt": "Fix bug",
+                        "failure_kind": "transient",
+                        "error": "worker timed out",
+                        "trace": [
+                            {"type": "message", "message": {"role": "user", "content": "Fix bug", "recovered": True}},
+                            {
+                                "type": "runtime_event",
+                                "record": {
+                                    "kind": "tool_call",
+                                    "tool": "shell",
+                                    "args": {"command": "pytest -q"},
+                                    "post_rail_result": '{"exit_code": 1, "output": "FAILED test_x"}',
+                                },
+                            },
+                            {
+                                "type": "runtime_event",
+                                "record": {
+                                    "kind": "tool_call",
+                                    "delegation_id": "sub-1",
+                                    "tool": "hidden_sub_tool",
+                                    "args": {"command": "echo ignore"},
+                                    "result": "ok",
+                                },
+                            },
+                            {
+                                "type": "runtime_event",
+                                "record": {"kind": "run_end", "stop_reason": "max_turns", "turns": 10},
+                            },
+                        ],
+                    }
+                },
+            }
+        ],
+    }
+    cleaned_rec = clean_corsi_episode(task_id="q3", item=item_recovered, primary_metric="correct")
+    assert cleaned_rec.outcome.termination_reason == "max_turns"
+    assert cleaned_rec.outcome.iterations_used == 10
+    assert cleaned_rec.outcome.execution_error == "transient: worker timed out"
+    tool_steps = [s for s in cleaned_rec.steps if s.role == "tool"]
+    assert len(tool_steps) == 1
+    assert tool_steps[0].command == "pytest -q"
+    assert tool_steps[0].status == "failed"

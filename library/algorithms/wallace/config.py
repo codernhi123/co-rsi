@@ -11,7 +11,6 @@ from .measurement import GapRules
 from .sampling import SamplingRules
 from .tree import PlacementRules
 
-PREFIX = "orchestrator.config."
 _POLICIES = (("gap", GapRules), ("sampling", SamplingRules), ("placement", PlacementRules))
 
 
@@ -43,26 +42,26 @@ def normalize_config(config):
         "held_out_episodes",
         "search_tree_chars",
     ):
-        integer(result.get(name), PREFIX + name, minimum=1)
+        integer(result.get(name), name, minimum=1)
     for name in ("episode_budget", "stall_draw_limit"):
-        integer(result.get(name), PREFIX + name, minimum=0)
+        integer(result.get(name), name, minimum=0)
     weight = result.get("held_out_training_weight")
-    number(weight, PREFIX + "held_out_training_weight", inclusive=True)
+    number(weight, "held_out_training_weight", inclusive=True)
     if not (math.isfinite(weight) and 0.0 <= float(weight) <= 1.0):
-        raise ConfigurationError(PREFIX + "held_out_training_weight", "Expected a number in [0, 1]")
+        raise ConfigurationError("held_out_training_weight", "Expected a number in [0, 1]")
     history_nodes = result.get("surface_history_nodes")
     if history_nodes is not None:
-        integer(history_nodes, PREFIX + "surface_history_nodes", minimum=1)
+        integer(history_nodes, "surface_history_nodes", minimum=1)
     for name, policy in _POLICIES:
         group = result.get(name)
         if not isinstance(group, dict):
-            raise ConfigurationError(PREFIX + name, "Expected a mapping")
+            raise ConfigurationError(name, "Expected a mapping")
         try:
             policy(**group)
         except TypeError as exc:
-            raise ConfigurationError(PREFIX + name, f"Unknown or invalid setting: {exc}") from None
+            raise ConfigurationError(name, f"Unknown or invalid setting: {exc}") from None
         except ValueError as exc:
-            raise ConfigurationError(PREFIX + name, str(exc)) from None
+            raise ConfigurationError(name, str(exc)) from None
     return result
 
 

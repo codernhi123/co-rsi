@@ -74,6 +74,8 @@ class GapRules:
         return tally.passes <= self.task_episodes - self.gain_gap
 
     def verdict(self, base: Tally, candidate: Tally) -> str:
+        if base.measured == 0 or candidate.measured == 0:
+            return "equal"
         gap = candidate.passes - base.passes
         if gap >= self.gain_gap:
             return "gained"
@@ -93,7 +95,9 @@ class MeasurementStep:
 
 def triage_keeps(parent: Tally, passes: int, checkpoint: int, rules: GapRules) -> bool:
     """Return True when candidate pass rate at checkpoint stays within tolerance of parent."""
-    parent_rate = Fraction(parent.passes, parent.measured) if parent.measured else Fraction()
+    if parent.measured == 0:
+        return False
+    parent_rate = Fraction(parent.passes, parent.measured)
     tolerance = Fraction(rules.triage_tolerance).limit_denominator(10**6)
     return abs(Fraction(passes, checkpoint) - parent_rate) <= tolerance
 

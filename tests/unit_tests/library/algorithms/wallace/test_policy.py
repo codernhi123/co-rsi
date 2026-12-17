@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from random import Random
 
 import pytest
@@ -669,3 +670,442 @@ def test_wrs_sampling_lineage_error_handling_and_orchestrator_digester_queue():
     before_open = len(run.tree.open_draws)
     assert run._refill() == []
     assert len(run.tree.open_draws) == before_open
+
+
+def test_batch2_measurement_inconclusive_config_path_db_pin_and_checkpoint_coverage(monkeypatch):
+    from types import SimpleNamespace
+
+    from corsi.contracts.interfaces import DiagnoseContext
+    from corsi.substrate.configuration import ConfigurationError
+    from corsi.substrate.metering.model_client import AgentCoreClient
+    from library.algorithms.wallace.checkpoint import CHECKPOINT
+    from library.algorithms.wallace.measurement import triage_keeps
+    from library.algorithms.wallace.operators.optimize.wallace_proposer import _cfg_int
+    from library.algorithms.wallace.orchestrator import _digest_key, _Run
+
+    # W-019 / W-025: GapRules.verdict treats unmeasured (measured == 0) on either side as equal.
+    gap = GapRules(task_episodes=4, gain_gap=2, pass_threshold=3)
+    assert gap.verdict(Tally(0, 0), Tally(4, 4)) == "equal"
+    assert gap.verdict(Tally(4, 4), Tally(0, 0)) == "equal"
+    assert gap.verdict(Tally(4, 0), Tally(4, 2)) == "gained"
+
+    # W-056: triage_keeps refuses to inherit when parent.measured == 0.
+    assert triage_keeps(Tally(0, 0), 0, 1, gap) is False
+    assert triage_keeps(Tally(4, 0), 0, 1, gap) is True
+
+    # W-089: normalize_config emits bare field names (assembly.py prefixes orchestrator.config.).
+    with pytest.raises(ConfigurationError) as exc_info:
+        normalize_config({"window_size": 0})
+    assert exc_info.value.path == "window_size"
+
+    # W-040: all-inconclusive candidate is placed dead under BLANK_ROOT, penalizes parent WRS priority
+    # via failed_draws, and finishes attempt via finish_attempt instead of commit_candidate_decision([]).
+    tasks = ("t1", "t2")
+    tree = SearchTree(tasks)
+    tree.plant_seed("s0", {"t1": _obs(0), "t2": _obs(0)})
+    prio_before = tree.priorities()[SEED]
+    d1 = tree.draw()
+    n1_id = draw_node_id(d1.number)
+    outcome = tree.place(
+        d1.number, n1_id, "s1", {"t1": Observation(Tally(0, 0), ()), "t2": Observation(Tally(0, 0), ())}
+    )
+    assert outcome.node.dead is True
+    assert outcome.node.placed_under == BLANK_ROOT
+    assert outcome.node.derived_from == SEED
+    assert tree.priorities()[SEED] < prio_before
+
+    # Verify orchestrator._settle routes all-inconclusive candidate to finish_attempt (never empty commit_candidate_decision).
+    finished_attempts = []
+    committed_decisions = []
+    run = object.__new__(_Run)
+    run.tree = SearchTree(tasks)
+    run.tree.plant_seed("s0", {"t1": _obs(0), "t2": _obs(0)})
+    d2 = run.tree.draw()
+    n2_id = draw_node_id(d2.number)
+    run.tasks = tasks
+    run.metric = "score"
+    run.options = {"digester_concurrency": 4, "proposal_concurrency": 1, "window_size": 1, "stall_draw_limit": 0}
+    run.state = {
+        "phase": "train",
+        "work": {},
+        "batches": {
+            n2_id: {
+                "snapshot": "s-inconc",
+                "tasks": {
+                    "t1": {"episodes": [(1, None, None)], "inherit": False},
+                    "t2": {"episodes": [(1, None, None)], "inherit": False},
+                },
+            }
+        },
+        "attempts": {n2_id: {"draw": d2.number, "base": SEED, "focus": list(d2.focus_tasks)}},
+        "placements": {},
+        "stalled": 0,
+        "digested": [],
+        "digest_queue": [],
+        "digest_in_flight": {},
+        "digest_retries": {},
+        "digest_seq": 0,
+        "db_synced_nodes": [SEED],
+        "db_path": "/tmp/wallace_db/proposer.db",
+        "wrapper": {"prefix": [], "suffix": []},
+    }
+    run.runtime = SimpleNamespace(
+        max_attempts=10,
+        stop_reason=lambda: None,
+        commit_candidate_decision=lambda *a, **kw: committed_decisions.append((a, kw)),
+        finish_attempt=lambda *a, **kw: finished_attempts.append((a, kw)),
+        commit_round=lambda *a, **kw: None,
+        record=lambda *a, **kw: None,
+        evaluation_report=lambda eid: {"evaluation_id": eid, "split": "train", "complete": True, "items": []},
+        view=lambda sid: SimpleNamespace(files={}),
+        context=lambda attempt, baseline=None: DiagnoseContext(call_id=attempt, config={}, inputs={}),
+    )
+    run._settle(n2_id)
+    assert committed_decisions == []
+    assert len(finished_attempts) == 1
+    assert finished_attempts[0][0][:3] == (n2_id, "failed", "no_measured_episodes")
+    assert run.tree.node(n2_id).dead is True
+    assert run.tree.node(n2_id).placed_under == BLANK_ROOT
+    assert run.tree.node(n2_id).derived_from == SEED
+
+    # W-097: _dispatch_digests pins wallace_db_dir once db_path is established and never deadlocks on bad evals.
+    run.state["digest_queue"] = [
+        {
+            "key": _digest_key(SEED, "t1", ""),
+            "node_id": SEED,
+            "task_id": "t1",
+            "passed_episode": "",
+            "eval_id": "e:0",
+            "priority": 0,
+        }
+    ]
+    run.runtime.evaluation_report = lambda eid: {
+        "evaluation_id": eid,
+        "split": "train",
+        "complete": True,
+        "items": [{"task_id": "t1", "status": "graded", "scores": {"score": 0}, "calls": []}],
+    }
+    reqs = run._dispatch_digests()
+    assert len(reqs) == 1
+    assert reqs[0]["stage_input"]["ctx"].inputs["wallace_db_dir"] == str(Path("/tmp/wallace_db"))
+
+    # Persistent diagnose failure stops infinite sync retries and unblocks waiting draws.
+    dkey = reqs[0]["key"]
+    run._diagnose_done(SimpleNamespace(key=dkey, failed=True, value=None))
+    run._diagnose_done(SimpleNamespace(key="sync-2", failed=True, value=None))
+    assert run.state["digest_sync_failures"] == 2
+    assert run._draw_digests_ready({"required_digests": []}) is True
+
+    # WallaceCheckpoint collects in-flight batch receipts and queued digest eval_ids.
+    saved = CHECKPOINT.dump(
+        {
+            "tree": {"nodes": {"seed": {"snapshot_id": "s0", "evidence": {}}}},
+            "batches": {
+                "attempt-00000001": {
+                    "snapshot": "s1",
+                    "tasks": {"t1": {"episodes": [[1, "eval-batch-1", True]]}},
+                }
+            },
+            "digest_queue": [{"eval_id": "eval-q-1"}],
+        }
+    )
+    assert "s0" in saved.snapshots and "s1" in saved.snapshots
+    assert "eval-batch-1" in saved.evaluations and "eval-q-1" in saved.evaluations
+
+    # Zero-valued proposer integer knobs stay 0 instead of falling back via `or`.
+    assert _cfg_int({"max_research_calls": 0, "research_warning_turns": 0}, "max_research_calls", 12) == 0
+    assert _cfg_int({"max_research_calls": 0, "research_warning_turns": 0}, "research_warning_turns", 3) == 0
+    assert _cfg_int({}, "max_research_calls", 12) == 12
+
+    # W-087: AgentCoreClient forwards reasoning & context_window & max_tokens=None into ModelRequestConfig.
+    captured_req = {}
+
+    class _FakeModel:
+        def __init__(self, model_client_config, model_config):
+            captured_req["model_config"] = model_config
+
+    monkeypatch.setenv("WALLACE_TEST_KEY", "sk-test")
+    monkeypatch.setattr("openjiuwen.core.foundation.llm.Model", _FakeModel)
+    AgentCoreClient(
+        client_provider="OpenAI",
+        api_key_env="WALLACE_TEST_KEY",
+        model="fake-model",
+        api_base="http://localhost:1/v1",
+        max_tokens=None,
+        reasoning={"effort": "high"},
+        context_window=131_072,
+    )
+    reasoning_cfg = getattr(captured_req["model_config"], "reasoning", None)
+    assert reasoning_cfg is not None and getattr(reasoning_cfg, "effort", None) == "high"
+    assert getattr(captured_req["model_config"], "context_window", None) == 131_072
+    assert getattr(captured_req["model_config"], "max_tokens", "set") is None
+
+
+def test_d15_named_worker_models_and_run_seed_inheritance(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall, UsageMetadata
+
+    from corsi.agents.registry import harness as get_harness
+    from corsi.contracts.interfaces import CandidateWorkspace, DiagnoseContext, OptimizeContext
+    from corsi.contracts.models import DiagnosisReport
+    from corsi.kernel.execution.worker_model import build_models
+    from corsi.kernel.recipe import normalize_recipe
+    from corsi.run.harness import _recipe, _worker_named_models
+    from library.algorithms.wallace.operators.diagnose.wallace_digester import WallaceDigester
+    from library.algorithms.wallace.operators.optimize.wallace_proposer import (
+        WallaceAgentProposer,
+        _shuffle_focus_tasks,
+    )
+
+    # 1. _worker_named_models, _recipe model_name propagation, and normalize_recipe accept worker.models
+    named_cfg = _worker_named_models(
+        {
+            "models": {
+                "research": {"model_env": "RESEARCH_MODEL", "max_tokens": None},
+                "digester": {"model_env": "DIGEST_MODEL", "reasoning_effort": "low"},
+            }
+        }
+    )
+    assert set(named_cfg) == {"digester", "research"}
+    assert named_cfg["research"]["model_env"] == "RESEARCH_MODEL"
+    assert named_cfg["digester"]["reasoning"] == {"effort": "low"}
+
+    with pytest.raises(ValueError, match="lowercase letters"):
+        _worker_named_models({"models": {"BadName": {"model_env": "X"}}})
+
+    (tmp_path / "source").mkdir()
+    selected = get_harness("liteagent")
+    native = {"source_dir": str(tmp_path), "python_executable": "python"}
+    wallace_profile = {
+        "runtime": {"prompt_profile": "qa_skill_v1"},
+        "resources": "text",
+        "scope": {"editable": ["prompt"], "readonly": []},
+        "loop": {"max_attempts": 1, "stage_timeout": 60, "max_retries": 0},
+        "evaluation": {"repetitions": 1},
+        "orchestrator": {
+            "use": "wallace",
+            "config": {},
+            "operators": {
+                "diagnose": {"use": "wallace_digester", "config": {}},
+                "optimize": {"use": "wallace_agent_proposer", "config": {}},
+                "filter": {"use": "wallace_package_guard", "config": {}},
+            },
+        },
+        "worker": {
+            "model": "gpt-5",
+            "models": {"research": {"model": "gpt-5-mini", "max_tokens": None}},
+        },
+    }
+    built = _recipe(
+        "liteagent",
+        selected,
+        native,
+        wallace_profile,
+        {"benchmark": {"module": "corsi.adapters.benchmarks.searchqa", "name": "SearchQABenchmark", "config": {}}},
+    )
+    assert built["worker"]["model_name"] == "gpt-5"
+    assert built["worker"]["client"]["config"]["model"] == "gpt-5"
+    assert built["worker"]["models"]["research"]["model_name"] == "gpt-5-mini"
+    assert built["worker"]["models"]["research"]["client"]["config"]["model"] == "gpt-5-mini"
+    built["target"]["source"] = "source"
+    normalized_built = normalize_recipe(built, components=False, base_dir=tmp_path)
+    assert normalized_built.config["worker"]["model_name"] == "gpt-5"
+    assert normalized_built.config["worker"]["models"]["research"]["model_name"] == "gpt-5-mini"
+    minimal_recipe = {
+        "name": "wallace-named-models-test",
+        "target": {
+            "source": "source",
+            "include": ["**"],
+            "exclude": [],
+            "adapter": {"module": "corsi.adapters.targets.local", "name": "LocalTarget", "config": {}},
+        },
+        "scope": {"editable": ["prompts/**"], "readonly": ["agent.yaml"], "no_access": []},
+        "loop": {"max_attempts": 1, "stage_timeout": 60, "max_retries": 0},
+        "evaluation": {
+            "repetitions": 1,
+            "benchmark": {"module": "corsi.adapters.benchmarks.searchqa", "name": "SearchQABenchmark", "config": {}},
+        },
+        "orchestrator": {
+            "use": "wallace",
+            "config": {},
+            "operators": {
+                "diagnose": {"use": "wallace_digester", "config": {}},
+                "optimize": {"use": "wallace_agent_proposer", "config": {}},
+                "filter": {"use": "wallace_package_guard", "config": {}},
+            },
+        },
+        "worker": {
+            "provider": "openai-compatible",
+            "model_name": "main-model",
+            "client": {"module": "corsi.substrate.metering.model_client", "name": "AgentCoreClient", "config": {}},
+            "models": {
+                "research": {
+                    "provider": "openai-compatible",
+                    "model_name": "research-model",
+                    "client": {
+                        "module": "corsi.substrate.metering.model_client",
+                        "name": "AgentCoreClient",
+                        "config": {},
+                    },
+                }
+            },
+        },
+    }
+    resolved = normalize_recipe(minimal_recipe, components=False, base_dir=tmp_path)
+    assert "research" in resolved.config["worker"]["models"]
+
+    # 2. build_models shares one UsageMeter across primary + named models and rejects external agent workers
+    created_clients = []
+
+    class _FakeMeterClient:
+        metering = "external"
+
+        def __init__(self, tag="main"):
+            self.tag = tag
+            self.model_name = f"model-{tag}"
+
+    def _fake_construct(ref):
+        client = _FakeMeterClient(tag=ref.get("tag", "main"))
+        created_clients.append(client)
+        return client
+
+    monkeypatch.setattr("corsi.kernel.execution.worker_model.construct", _fake_construct)
+    worker_dir = tmp_path / "exec"
+    worker_dir.mkdir()
+    primary, named = build_models(
+        worker_dir,
+        {
+            "model": {
+                "provider": "openai-compatible",
+                "model_name": "main-model",
+                "client": {"tag": "main"},
+                "models": {
+                    "research": {
+                        "provider": "openai-compatible",
+                        "model_name": "res-model",
+                        "client": {"tag": "research"},
+                    }
+                },
+            },
+            "meter": {},
+            "facts": [],
+            "context": {"run_id": "run-1", "purpose": "worker_usage", "stage": "optimize", "attempt_id": "a1"},
+        },
+    )
+    assert primary is not None
+    assert "research" in named
+    assert named["research"]._model.meter is primary._model.meter
+
+    # 3. WallaceDigester prefers ctx.models["digester"] over ctx.model
+    used_models = []
+
+    class _TagModel:
+        def __init__(self, tag: str):
+            self.model_name = tag
+
+        async def invoke(self, **kwargs):
+            _ = kwargs
+            used_models.append(self.model_name)
+            return AssistantMessage(
+                content=json.dumps({"cuts": []}) if len(used_models) == 1 else "⟦Task⟧ ok\n⟦Judge⟧ Failed.",
+                usage_metadata=UsageMetadata(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+            )
+
+    digester = WallaceDigester(layout="liteagent", digester_concurrency=1)
+    item = {
+        "task_id": "t1",
+        "status": "graded",
+        "scores": {"correct": 0},
+        "calls": [{"stage": "execute", "result": {"output": {"trace": [], "answer": "wrong"}}}],
+    }
+    diag_ctx = DiagnoseContext(
+        call_id="diag-1",
+        config={"component_state_dir": str(tmp_path / "diag_state")},
+        inputs={
+            "wallace_digest_batch": [{"node_id": "seed", "task_id": "t1", "passed_episode": "", "item": item}],
+            "wallace_primary_metric": "correct",
+        },
+        model=_TagModel("main-model"),
+        models={"digester": _TagModel("digester-model")},
+    )
+    digester.diagnose(SimpleNamespace(snapshot_id="s0"), {"snapshot_id": "s0"}, diag_ctx)
+    assert used_models and all(name == "digester-model" for name in used_models)
+
+    # 4. WallaceAgentProposer routes ResearchSubagent through ctx.models["research"] and inherits wallace_run_seed
+    role_calls = {"main": 0, "research": 0}
+    seen_main_sys: list[str] = []
+
+    class _RoleModel:
+        def __init__(self, role: str):
+            self.model_name = f"{role}-model"
+            self.role = role
+
+        async def invoke(self, **kwargs):
+            role_calls[self.role] += 1
+            msgs = kwargs.get("messages") or []
+            sys_msg = str(
+                getattr(msgs[0], "content", None) or (msgs[0].get("content") if isinstance(msgs[0], dict) else "")
+            )
+            if '"claims"' in sys_msg:
+                return AssistantMessage(content=json.dumps({"claims": ["C1"]}))
+            if self.role == "research":
+                return AssistantMessage(content="Research report.")
+            seen_main_sys.append(sys_msg)
+            if role_calls["main"] == 2:
+                return AssistantMessage(
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="tc1",
+                            type="function",
+                            name="task_tool",
+                            arguments=json.dumps({"subagent_type": "task_researcher", "task_description": "check"}),
+                        )
+                    ],
+                )
+            return AssistantMessage(content="No edits.")
+
+    class _RoWs(CandidateWorkspace):
+        def __init__(self):
+            self._files = {"agent.yaml": b"prompts:\n  system: prompts/system.md\n", "prompts/system.md": b"sys\n"}
+
+        def list_paths(self):
+            return list(self._files)
+
+        def read_bytes(self, path):
+            return self._files[path]
+
+        def write_bytes(self, path, content):
+            self._files[path] = content
+
+        def delete(self, path):
+            self._files.pop(path, None)
+
+        def access(self, path):
+            return "editable"
+
+    proposer = WallaceAgentProposer(layout="liteagent", max_iterations=4, warning_turns=1)
+    assert proposer.cfg.get("random_seed") is None
+
+    opt_ctx = OptimizeContext(
+        call_id="opt-1",
+        config={"component_state_dir": str(tmp_path / "opt_state")},
+        inputs={
+            "wallace_candidate_id": "attempt-00000001",
+            "wallace_parent_node_id": "seed",
+            "wallace_focus_tasks": ["t1", "t2", "t3", "t4"],
+            "wallace_run_seed": 77,
+            "wallace_parent_results": {t: {"passes": 0, "episodes": 4} for t in ("t1", "t2", "t3", "t4")},
+            "wallace_focus_digests": {"t1": "D1"},
+        },
+        model=_RoleModel("main"),
+        models={"research": _RoleModel("research")},
+    )
+    proposer.optimize(_RoWs(), DiagnosisReport(parent_snapshot_id="s0", summary="s"), opt_ctx)
+    assert role_calls["research"] == 1
+    assert role_calls["main"] >= 2
+    expected_focus = _shuffle_focus_tasks(["t1", "t2", "t3", "t4"], random_seed=77, candidate_id="attempt-00000001")
+    assert expected_focus != ["t1", "t2", "t3", "t4"]
+    assert f"Address the focus tasks in this order: {', '.join(expected_focus)}." in seen_main_sys[0]

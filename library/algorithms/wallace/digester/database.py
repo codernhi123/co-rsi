@@ -508,14 +508,12 @@ class TaskDatabase:
             (total,) = self.conn.execute("SELECT count(*) FROM Nodes WHERE derivedFromNodeID IS NOT NULL;").fetchone()
             if not total:
                 return "The tree holds only the seed, which changed nothing: no other node has been placed yet."
-            recent = [
-                node_id
-                for (node_id,) in self.conn.execute(
-                    "SELECT nodeID FROM Nodes WHERE derivedFromNodeID IS NOT NULL ORDER BY placed DESC, nodeID DESC "
-                    "LIMIT ?;",
-                    (last_nodes,),
-                )
-            ]
+            recent_rows = self.conn.execute(
+                "SELECT nodeID FROM Nodes WHERE derivedFromNodeID IS NOT NULL "
+                "ORDER BY placed DESC, nodeID DESC LIMIT ?;",
+                (last_nodes,),
+            )
+            recent = [node_id for (node_id,) in recent_rows]
             lines = [f"The tree has {_n(total, 'node')} besides the seed. By surface:"]
             lines.extend(self._surface_lines(surfaces))
             lines.append(f"The last {_n(len(recent), 'node')} placed, by surface:")
@@ -528,14 +526,11 @@ class TaskDatabase:
         return "\n".join(lines)
 
     def _surface_lines(self, surfaces: tuple[str, ...], where: str = "", *params: object) -> list[str]:
-        counted = {
-            surface: (items, last)
-            for surface, items, last in self.conn.execute(
-                f"SELECT surface, count(*), max(placed) FROM Changes JOIN Nodes USING (nodeID) {where} "
-                "GROUP BY surface;",
-                params,
-            )
-        }
+        rows = self.conn.execute(
+            f"SELECT surface, count(*), max(placed) FROM Changes JOIN Nodes USING (nodeID) {where} GROUP BY surface;",
+            params,
+        )
+        counted = {surface: (items, last) for surface, items, last in rows}
         lines: list[str] = []
         for surface in surfaces:
             items, last = counted.get(surface, (0, None))

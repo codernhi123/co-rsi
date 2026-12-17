@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Native WallaceAgentProposer: ReActAgent + 5 rails + read-only proposer.db ResearchSubagent on Co-RSI."""
+"""Native WallaceAgentProposer: ReActAgent + rails + read-only proposer.db ResearchSubagent on Co-RSI."""
 
 from __future__ import annotations
 
@@ -91,6 +91,11 @@ _MIN_EVIDENCE_CHARS = 2_000
 FINAL_CHECKS = False
 
 
+def _cfg_int(cfg: Mapping[str, Any], key: str, default: int) -> int:
+    value = cfg.get(key)
+    return default if value is None else int(value)
+
+
 def _read_workspace_files(candidate: CandidateWorkspace) -> dict[str, bytes]:
     return {path: candidate.read_bytes(path) for path in candidate.list_paths()}
 
@@ -158,7 +163,7 @@ def _format_repair_message(
 
 
 class WallaceAgentProposer(OptimizeOperator):
-    """Native Co-RSI Wallace RSI proposer running ReActAgent, 5 rails, and read-only ResearchSubagent."""
+    """Native Co-RSI Wallace RSI proposer running ReActAgent, proposer rails, and read-only ResearchSubagent."""
 
     required_capabilities = ("model",)
     retry_safe = True
@@ -188,7 +193,7 @@ class WallaceAgentProposer(OptimizeOperator):
             "max_item_chars": 12_000,
             "max_skill_chars": 36_000,
             "max_prompt_chars": 600_000,
-            "random_seed": 0,
+            "random_seed": None,
             "research_max_iterations": 20,
             "research_warning_turns": 3,
             "research_max_report_chars": 4_000,
@@ -215,7 +220,8 @@ class WallaceAgentProposer(OptimizeOperator):
         integer(result.get("research_max_iterations"), "research_max_iterations", minimum=2)
         for key in ("warning_turns", "max_research_calls", "research_warning_turns", "max_transport_retries"):
             integer(result.get(key), key, minimum=0)
-        integer(result.get("random_seed"), "random_seed")
+        if result.get("random_seed") is not None:
+            integer(result.get("random_seed"), "random_seed")
         if int(result.get("warning_turns")) >= int(result.get("max_iterations")):
             raise ConfigurationError("warning_turns", "Must be less than max_iterations")
         if int(result.get("research_warning_turns")) >= int(result.get("research_max_iterations")):
@@ -266,9 +272,11 @@ class WallaceAgentProposer(OptimizeOperator):
         parent_node_id = str(inputs.get("wallace_parent_node_id") or "seed")
         candidate_id = str(inputs.get("wallace_candidate_id") or f"attempt-{uuid.uuid4().hex[:8]}")
         raw_focus = [str(t) for t in (inputs.get("wallace_focus_tasks") or ())]
+        cfg_seed = self.cfg.get("random_seed")
+        effective_seed = int(cfg_seed) if cfg_seed is not None else int(inputs.get("wallace_run_seed") or 0)
         focus_tasks = _shuffle_focus_tasks(
             raw_focus,
-            random_seed=int(self.cfg.get("random_seed") or 0),
+            random_seed=effective_seed,
             candidate_id=candidate_id,
         )
         all_tasks = [str(t) for t in (inputs.get("wallace_all_tasks") or focus_tasks)]
@@ -287,8 +295,9 @@ class WallaceAgentProposer(OptimizeOperator):
         )
 
         model = BoundOpenJiuwenModel(ctx.model)
-        # Clean seam for D-15 (separate research subagent model in Co-RSI).
-        research_model = model
+        named_models = getattr(ctx, "models", None) or {}
+        research_bound = named_models.get("research") if isinstance(named_models, Mapping) else None
+        research_model = BoundOpenJiuwenModel(research_bound) if research_bound is not None else model
         chat = BoundChatModel(model)
 
         async def _metered_call(messages: list[dict[str, str]], *, stage: str = "wallace") -> str:
@@ -441,10 +450,10 @@ class WallaceAgentProposer(OptimizeOperator):
                 passed_episodes={t: eps for t, eps in passed_episodes.items() if t in focus_tasks},
             )
             sub_cfg = ResearchSubagentConfig(
-                max_iterations=int(self.cfg.get("research_max_iterations") or 20),
-                warning_turns=int(self.cfg.get("research_warning_turns") or 3),
-                max_report_chars=int(self.cfg.get("research_max_report_chars") or 4_000),
-                max_briefing_chars=int(self.cfg.get("research_max_briefing_chars") or 200_000),
+                max_iterations=_cfg_int(self.cfg, "research_max_iterations", 20),
+                warning_turns=_cfg_int(self.cfg, "research_warning_turns", 3),
+                max_report_chars=_cfg_int(self.cfg, "research_max_report_chars", 4_000),
+                max_briefing_chars=_cfg_int(self.cfg, "research_max_briefing_chars", 200_000),
             )
             subagent = build_research_subagent(
                 sub_cfg,
@@ -472,8 +481,8 @@ class WallaceAgentProposer(OptimizeOperator):
 
             allow_code = any(surf in allowed_surfaces for surf in CODE_SURFACES)
             example_files = render_examples(allowed_surfaces, layout=layout) if allow_code else ""
-            max_iterations = int(self.cfg.get("max_iterations") or 60)
-            max_research = int(self.cfg.get("max_research_calls") or 12)
+            max_iterations = _cfg_int(self.cfg, "max_iterations", 60)
+            max_research = _cfg_int(self.cfg, "max_research_calls", 12)
             sys_prompt = agent_prompt.agent_system_prompt(
                 surfaces=allowed_surfaces,
                 focus_task_ids=focus_tasks,
@@ -543,6 +552,7 @@ class WallaceAgentProposer(OptimizeOperator):
                         package_root=package_root,
                         layout=layout,
                         policy=str(self.cfg.get("resource_policy") or "code"),
+                        changed_rails=editor.changed_rails(editor.files),
                     )
                 )
                 for round_num in range(1, max_repair + 1):
@@ -573,6 +583,7 @@ class WallaceAgentProposer(OptimizeOperator):
                             package_root=package_root,
                             layout=layout,
                             policy=str(self.cfg.get("resource_policy") or "code"),
+                            changed_rails=editor.changed_rails(editor.files),
                         )
                     )
 

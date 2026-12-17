@@ -54,12 +54,24 @@ class WallacePackageGuard(FilterOperator):
             self._record(ctx, dict(accepted=False, stage="surfaces", reason=str(exc)))
             return Decision(False, f"unreadable_harness_items: {exc}")
 
+        parent_files = getattr(parent, "files", None)
+        changed_rails: set[str] | None = None
+        if isinstance(parent_files, dict) or hasattr(parent_files, "get"):
+            prefix = f"{self.package_root.strip('/')}/" if self.package_root.strip("/") else ""
+            prefix_len = len(prefix)
+            changed_rails = set()
+            for path, raw in candidate.files.items():
+                if path.endswith(".py") and parent_files.get(path) != raw:
+                    rel = path[prefix_len:] if prefix and path.startswith(prefix) else path
+                    changed_rails.add(rel)
+
         checks = package_checks(
             self.role,
             candidate.files,
             package_root=self.package_root,
             layout=surfaces.layout,
             policy=self.resource_policy,
+            changed_rails=changed_rails,
         )
         failures = [check for check in checks if check.status == "failed"]
         counts = {surface: len(surfaces.names(surface)) for surface in SURFACE_NAMES}

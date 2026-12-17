@@ -303,3 +303,98 @@ def test_api_reference_lookup_and_examples_pass_static_checks() -> None:
         "rails/repeated_call.py": lite_rail,
     }
     assert package_checks("agent", lite_files, layout="liteagent") == []
+
+
+def test_model_bridge_context_window_examples_comments_and_search_section() -> None:
+    from types import SimpleNamespace
+
+    from library.algorithms.wallace.proposer.model_bridge import BoundOpenJiuwenModel
+    from library.algorithms.wallace.proposer.system_prompts import agent_prompt
+
+    # W-049: BoundOpenJiuwenModel propagates configured context_window to model_config for CompactionRail.
+    wrapped = SimpleNamespace(
+        model="fake-model",
+        client=SimpleNamespace(model=SimpleNamespace(model_config=SimpleNamespace(context_window=131_072))),
+    )
+    bridged = BoundOpenJiuwenModel(wrapped)
+    assert bridged.model_config is not None
+    assert bridged.model_config.context_window == 131_072
+
+    # W-044: render_examples strips leading copyright headers and retains teaching comments.
+    deep_rendered = render_examples(("tool", "rail"), layout="deepagent")
+    assert "Copyright" not in deep_rendered
+    assert "The harness builds the class with no arguments." in deep_rendered
+    assert "The class is built with no arguments, once for each episode" in deep_rendered
+    assert "Refuse the call:" in deep_rendered
+
+    lite_rendered = render_examples(("tool", "rail"), layout="liteagent")
+    assert "Copyright" not in lite_rendered
+    assert "TOOLS must be a literal list of dicts" in lite_rendered
+    assert "_jev_skip_tool_result" in lite_rendered
+
+    # W-047: search_section renders cleanly from canonical rules keys without blank_root_* aliases.
+    rendered_search = agent_prompt.search_section(
+        {"task_episodes": 4, "pass_threshold": 3, "gain_gap": 2, "require_gain": False, "net_passes": 2},
+        for_researcher=True,
+    )
+    assert "4 episodes" in rendered_search
+    assert "at least 2 more tasks than its parent" in rendered_search
+    ignored_alias = agent_prompt.search_section({"blank_root_net_passes": 9})
+    assert "9 more tasks" not in ignored_alias
+    assert "4 episodes" in ignored_alias
+
+    # BoundOpenJiuwenModel drops per-call max_tokens and max_completion_tokens (D-05 / D-11).
+    bound = _FakeBoundModel([AssistantMessage(content="uncapped")])
+    oj_model = BoundOpenJiuwenModel(bound)
+    asyncio.run(
+        oj_model.invoke(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=123,
+            max_completion_tokens=456,
+            temperature=0.0,
+        )
+    )
+    assert "max_tokens" not in bound.calls[0]
+    assert "max_completion_tokens" not in bound.calls[0]
+    assert bound.calls[0]["temperature"] == 0.0
+
+    # call_chat_model honors AdapterError(wait<=60) and stops immediately on wait>60 or insufficient_quota.
+    transient_attempts = {"n": 0}
+
+    async def _flaky_wait(messages):
+        _ = messages
+        transient_attempts["n"] += 1
+        if transient_attempts["n"] == 1:
+            raise AdapterError("rate limited", retryable=True, wait=0.01)
+        return "recovered"
+
+    assert (
+        asyncio.run(call_chat_model(_flaky_wait, [{"role": "user", "content": "hi"}], retry_delay=0.001)) == "recovered"
+    )
+    assert transient_attempts["n"] == 2
+
+    long_wait_attempts = {"n": 0}
+
+    async def _too_long_wait(messages):
+        _ = messages
+        long_wait_attempts["n"] += 1
+        raise AdapterError("retry much later", retryable=True, wait=61.0)
+
+    with pytest.raises(AdapterError, match="retry much later"):
+        asyncio.run(
+            call_chat_model(_too_long_wait, [{"role": "user", "content": "hi"}], max_retries=4, retry_delay=0.001)
+        )
+    assert long_wait_attempts["n"] == 1
+
+    quota_attempts = {"n": 0}
+
+    async def _insufficient_quota(messages):
+        _ = messages
+        quota_attempts["n"] += 1
+        raise AdapterError("HTTP 429: insufficient_quota", retryable=True, wait=0.01)
+
+    with pytest.raises(AdapterError, match="insufficient_quota"):
+        asyncio.run(
+            call_chat_model(_insufficient_quota, [{"role": "user", "content": "hi"}], max_retries=4, retry_delay=0.001)
+        )
+    assert quota_attempts["n"] == 1

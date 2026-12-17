@@ -1,10 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Example LiteAgent tool module: check whether text is valid JSON."""
-
-from __future__ import annotations
+"""Example tool: whether a text is valid JSON, and where it breaks."""
 
 import json
 
+# TOOLS must be a literal list of dicts (read statically); each name matches an async def below.
 TOOLS = [
     {
         "name": "check_json",
@@ -21,7 +20,7 @@ TOOLS = [
 
 
 async def check_json(args: dict, _invocation) -> str:
-    """Validate JSON syntax and report location on error."""
+    # args holds the model's arguments as parameters describes them; return the string the model sees.
     try:
         json.loads(str(args.get("text", "")))
     except json.JSONDecodeError as exc:

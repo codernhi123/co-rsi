@@ -133,7 +133,10 @@ class WallaceDigester(DiagnoseOperator):
                     plan=json.dumps(payload, ensure_ascii=False),
                 )
 
-            bound_model = getattr(ctx, "model", None)
+            named_models = getattr(ctx, "models", None) or {}
+            bound_model = (named_models.get("digester") if isinstance(named_models, Mapping) else None) or getattr(
+                ctx, "model", None
+            )
             if bound_model is None:
                 raise RuntimeError("WallaceDigester requires a metered ctx.model to digest episodes")
             llm_model = BoundOpenJiuwenModel(bound_model)

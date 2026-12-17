@@ -72,7 +72,10 @@ def render_examples(surfaces: Sequence[str], *, layout: str = "deepagent") -> st
         if not folder.is_dir():
             continue
         for path in sorted(folder.glob("*.py")):
-            body = path.read_text(encoding="utf-8").strip()
+            lines = path.read_text(encoding="utf-8").splitlines()
+            if lines and lines[0].startswith("# Copyright"):
+                lines = lines[1:]
+            body = "\n".join(lines).strip()
             blocks.append(f"{folder_name}/{path.name}\n```python\n{body}\n```")
     return "\n\n".join(blocks)
 

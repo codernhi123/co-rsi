@@ -543,8 +543,8 @@ def _tasks(count: int, more: str = "") -> str:
 def search_section(rules: Mapping[str, Any], *, for_researcher: bool = False) -> str:
     """Fill [THE SEARCH] from ``PlacementRules.prompt_summary(gap)``."""
     require_gain = bool(rules.get("require_gain", False))
-    net_passes = int(rules.get("net_passes", rules.get("blank_root_net_passes", 2)))
-    loss_budget = rules.get("loss_budget", rules.get("blank_root_loss_budget"))
+    net_passes = int(rules.get("net_passes", 2))
+    loss_budget = rules.get("loss_budget")
     task_episodes = int(rules.get("task_episodes", 4))
     pass_threshold = int(rules.get("pass_threshold", 3))
     gain_gap = int(rules.get("gain_gap", 2))

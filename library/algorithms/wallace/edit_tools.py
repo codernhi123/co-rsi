@@ -141,6 +141,15 @@ class CandidateEditor:
         self._pending_skill_files: dict[str, dict[str, str]] = {}
         self._lock = asyncio.Lock()
 
+    def changed_rails(self, candidate_files: Mapping[str, bytes]) -> set[str]:
+        prefix = f"{self.package_root.strip('/')}/" if self.package_root.strip("/") else ""
+        prefix_len = len(prefix)
+        return {
+            path[prefix_len:] if prefix and path.startswith(prefix) else path
+            for path, raw in candidate_files.items()
+            if path.endswith(".py") and self._initial_files.get(path) != raw
+        }
+
     def changed_items(self) -> list[tuple[str, str]]:
         seen: list[tuple[str, str]] = []
         for edit in self.edits:
@@ -287,6 +296,7 @@ class CandidateEditor:
                     package_root=self.package_root,
                     layout=self.layout,
                     policy=self.resource_policy,
+                    changed_rails=self.changed_rails(candidate_files),
                 )
                 if checks:
                     reasons = "; ".join(_render_check(chk, self.role) for chk in checks)
@@ -335,6 +345,7 @@ class CandidateEditor:
                     package_root=self.package_root,
                     layout=self.layout,
                     policy=self.resource_policy,
+                    changed_rails=self.changed_rails(candidate_files),
                 )
                 if checks:
                     reasons = "; ".join(_render_check(chk, self.role) for chk in checks)
@@ -462,6 +473,7 @@ class CandidateEditor:
             package_root=self.package_root,
             layout=self.layout,
             policy=self.resource_policy,
+            changed_rails=self.changed_rails(candidate_files),
         )
         return [_render_check(chk, self.role) for chk in failed]
 

@@ -222,7 +222,10 @@ def build_digest(record: NumberedRecord, reply: Reply) -> str:
                 entries.append(_entry("Agent's reply", step.step_id, "" if step.reasoning else step.note, step.text))
         else:
             group = [step]
-            while (ahead := _next_tool(steps, index)) is not None and _same(steps[ahead], step):
+            while True:
+                ahead = _next_tool(steps, index)
+                if ahead is None or not _same(steps[ahead], step):
+                    break
                 group.append(steps[ahead])
                 index = ahead + 1
             entries.extend(_tool_entries(record, group, reply, owner, shown_whole))
@@ -304,7 +307,7 @@ def _reports(lines: Sequence[str]) -> list[tuple[int, int]]:
                 _PYTEST_REPORT.match(lines[end]) or _EQUALS.match(lines[end]) or _CAPTURED.match(lines[end])
             ):
                 end += 1
-        elif _DOCTEST_REPORT.match(line) and lines[start + 1 : start + 2] == ["Failed example:"]:
+        elif _DOCTEST_REPORT.match(line) and start + 1 < len(lines) and lines[start + 1] == "Failed example:":
             end = start + 1
             while end < len(lines) and not _STARS.match(lines[end]):
                 end += 1

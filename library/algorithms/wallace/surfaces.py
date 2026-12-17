@@ -159,10 +159,11 @@ def package_files(files: Mapping[str, bytes], *, package_root: str = "") -> dict
     if not root:
         return dict(files)
     prefix = f"{root}/"
+    prefix_len = len(prefix)
     result: dict[str, bytes] = {}
     for path, content in files.items():
         if path.startswith(prefix):
-            result[path[len(prefix) :]] = content
+            result[path[prefix_len:]] = content
     return result
 
 
@@ -315,12 +316,13 @@ def _read_skills_from_dirs(
             continue
         seen.add(name)
         prefix = f"{directory}/"
+        prefix_len = len(prefix)
         text_files: dict[str, str] = {}
         other_files: dict[str, int] = {}
         for path in sorted(files):
             if not path.startswith(prefix):
                 continue
-            rel = path[len(prefix) :]
+            rel = path[prefix_len:]
             raw = files.get(path, b"")
             try:
                 text_files[rel] = raw.decode("utf-8")
