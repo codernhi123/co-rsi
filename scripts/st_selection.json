@@ -473,6 +473,15 @@
       ],
       "live_env": []
     },
+    "algo-wallace": {
+      "sources": [
+        "library/algorithms/wallace/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/library/algorithms/wallace/test_wallace_end_to_end.py"
+      ],
+      "live_env": []
+    },
     "rsi-lab": {
       "sources": [
         "apps/__init__.py",

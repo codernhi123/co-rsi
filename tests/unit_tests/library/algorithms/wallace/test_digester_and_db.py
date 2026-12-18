@@ -1,0 +1,512 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Unit tests for Wallace RSI digester assembly, SQLite TaskDatabase, and DigesterSwarm."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+
+import pytest
+
+from library.algorithms.wallace.digester import (
+    CleanedLog,
+    CleanedRun,
+    DigesterSwarm,
+    RunOutcome,
+    Step,
+    TaskDatabase,
+    build_digest,
+    check_digest_summary,
+    number_record,
+    parse_reply,
+)
+
+pytestmark = pytest.mark.unit
+
+
+def _sample_run(*, passed: bool = False, long_output: bool = True) -> CleanedRun:
+    filler = "\n".join(f"verbose noise line number {idx} with extra padding text here" for idx in range(1, 40))
+    tb = (
+        "Traceback (most recent call last):\n"
+        '  File "pkg/mod.py", line 12, in solve\n'
+        "    return 1 / 0\n"
+        "ZeroDivisionError: division by zero"
+    )
+    tool_out = f"{filler}\n{tb}\n{filler}" if long_output else "short ok output"
+    return CleanedRun(
+        outcome=RunOutcome(
+            task_id="t1",
+            resolved=passed,
+            score=1.0 if passed else 0.0,
+            reason="passed" if passed else "1 failed",
+            result_type="pass" if passed else "fail",
+            failed_fail_to_pass=() if passed else ("tests/test_mod.py::test_zero",),
+            failed_pass_to_pass=(),
+        ),
+        source="test",
+        system_prompt="You are a coding agent.",
+        steps=(
+            Step(step_id="S001", role="user", text="Fix division by zero."),
+            Step(step_id="S002", role="assistant", reasoning="Inspect tests first.", text="Running pytest."),
+            Step(
+                step_id="S003",
+                role="tool",
+                tool="bash",
+                command="pytest tests/test_mod.py",
+                status="failed" if not passed else "ok",
+                exit_code=1 if not passed else 0,
+                text=tool_out,
+            ),
+            Step(
+                step_id="S004",
+                role="tool",
+                tool="bash",
+                command="pytest tests/test_mod.py",
+                status="failed" if not passed else "ok",
+                exit_code=1 if not passed else 0,
+                text=tool_out,
+            ),
+        ),
+        test_log=CleanedLog(
+            text=f"{filler}\nFAILED tests/test_mod.py::test_zero\n{filler}" if long_output else "1 passed",
+            rules=("pytest",),
+            kept_whole=not long_output,
+            original_chars=len(filler) * 2 + 40 if long_output else 8,
+        ),
+        patch="diff --git a/pkg/mod.py b/pkg/mod.py\n+return 0\n",
+        harness_use=("Skill used: triage",),
+    )
+
+
+def test_number_record_protects_failures_and_build_digest_cuts_and_folds() -> None:
+    run = _sample_run(passed=False, long_output=True)
+    record = number_record(run)
+
+    assert record.count > 20
+    # Traceback and failing test line stay unnumbered (protected).
+    assert "Traceback (most recent call last):" in record.text
+    assert "│ Traceback (most recent call last):" not in record.text
+    assert "│ ZeroDivisionError: division by zero" not in record.text
+    assert "│ FAILED tests/test_mod.py::test_zero" not in record.text
+
+    # Cut the leading filler block of Judge's test log and mark trailing filler no_signal.
+    log_nums = [
+        line.split("│", 1)[0].strip() for line in record.text.splitlines() if "│ verbose noise line number" in line
+    ]
+    cut_span = f"{log_nums[-78]}-{log_nums[-40]}"
+    no_sig_span = f"{log_nums[-39]}-{log_nums[-1]}"
+    reply = parse_reply(
+        json.dumps(
+            {
+                "cuts": [{"lines": cut_span, "what": "verbose pytest noise"}],
+                "no_signal": [{"lines": no_sig_span, "what": "trailing output"}],
+                "actions": {"S003": "run mod unit test"},
+            }
+        )
+    )
+    digest = build_digest(record, reply)
+    assert "⟦Episode outcome⟧" in digest
+    assert "⟦Agent's system prompt⟧" in digest
+    assert "⟦Agent's action · S003–S004 · bash: run mod unit test · ×2⟧" in digest
+    assert "⟦cut:" in digest
+    assert "verbose pytest noise" in digest
+    assert "⟦no clear signal:" in digest
+    assert "ZeroDivisionError: division by zero" in digest
+    assert "FAILED tests/test_mod.py::test_zero" in digest
+    assert "⟦Agent's patch⟧" in digest
+
+
+def test_task_database_sync_query_readonly_overview_and_surface_history(tmp_path: Path) -> None:
+    async def _run() -> None:
+        db = TaskDatabase(tmp_path)
+        try:
+            payload = {
+                "nodes": [
+                    {
+                        "node_id": "root",
+                        "derived_from": None,
+                        "dead": False,
+                        "reason": "",
+                        "hypothesis": None,
+                        "explanation": None,
+                        "placed": 0,
+                        "edits": [],
+                        "own_counts": {"t1": {"passes": 1, "episodes": 4}, "t2": {"passes": 2, "episodes": 4}},
+                    },
+                    {
+                        "node_id": "n1",
+                        "derived_from": "root",
+                        "dead": False,
+                        "reason": "",
+                        "hypothesis": "Add error triage skill",
+                        "explanation": "Added triage skill",
+                        "placed": 1,
+                        "edits": [
+                            {
+                                "surface": "skill",
+                                "name": "triage",
+                                "operation": "add",
+                                "path": "",
+                                "target_task_ids": ["t1"],
+                            }
+                        ],
+                        "own_counts": {"t1": {"passes": 3, "episodes": 4}},
+                    },
+                    {
+                        "node_id": "n2",
+                        "derived_from": "root",
+                        "dead": True,
+                        "reason": "blank_root_gate_net_passes_below_threshold",
+                        "hypothesis": "Tweak prompt",
+                        "explanation": "Edited prompt",
+                        "placed": 2,
+                        "edits": [
+                            {
+                                "surface": "prompt_section",
+                                "name": "rules",
+                                "operation": "modify",
+                                "path": "",
+                                "target_task_ids": ["t1"],
+                            }
+                        ],
+                        "own_counts": {"t1": {"passes": 0, "episodes": 2}},
+                    },
+                ]
+            }
+            await db.sync_from_payload(payload)
+            await db.put("root", "t1", "failed digest", digest_summary="failed summary", digest_type="failed")
+            await db.put(
+                "root",
+                "t1",
+                "passed digest",
+                digest_summary="passed summary",
+                digest_type="passed",
+                episode_id="ep1",
+            )
+
+            rows_text = await db.query("SELECT nodeID, status FROM Nodes ORDER BY placed;")
+            assert "showing 3 of 3 rows" in rows_text
+            assert "dead: passes too few tasks more than its parent" in rows_text
+
+            # Read-only enforcement rejects writes and ATTACH.
+            write_err = await db.query("DELETE FROM Nodes;")
+            assert "SQLite error occurred:" in write_err
+            attach_err = await db.query("ATTACH DATABASE ':memory:' AS other;")
+            assert "SQLite error occurred:" in attach_err
+
+            overview = await db.overview("root", ["t1"])
+            assert "2 nodes made 2 changes to harness items in all" in overview
+            assert "1 of passed episodes of 1 node" in overview
+            assert "The parent's own passed episodes of it: 1 digest in the database" in overview
+
+            hist = await db.surface_history(("prompt_section", "skill", "tool", "rail"), last_nodes=2)
+            assert "The tree has 2 nodes besides the seed. By surface:" in hist
+            assert "skill: 1 item change; last changed by node n1" in hist
+            assert "tool: 0 item changes" in hist or "tool: no changes" in hist or "tool: never changed" in hist
+            assert await db.passed_episodes("root") == {"t1": ["ep1"]}
+
+            # Strict read-only mode works concurrently without touching the DB schema.
+            ro_db = TaskDatabase(tmp_path, read_only=True)
+            try:
+                ro_rows = await ro_db.query("SELECT nodeID FROM Nodes ORDER BY placed;")
+                assert "root" in ro_rows and "n1" in ro_rows
+                assert await ro_db.get("root", "t1") == "failed digest"
+                assert "SQLite error occurred:" in await ro_db.query("DELETE FROM Nodes;")
+            finally:
+                ro_db.close()
+
+            # Monotonic sync preserves existing rows on partial incremental sync (no DELETE wipe).
+            await db.sync_from_payload(
+                {
+                    "nodes": [
+                        {
+                            "node_id": "n3",
+                            "derived_from": "n1",
+                            "dead": False,
+                            "reason": "",
+                            "hypothesis": "H3",
+                            "explanation": "E3",
+                            "placed": 3,
+                            "edits": [],
+                            "own_counts": {"t1": {"passes": 4, "episodes": 4}},
+                        }
+                    ]
+                }
+            )
+            all_nodes = await db.query("SELECT nodeID FROM Nodes ORDER BY placed;")
+            assert "root" in all_nodes and "n1" in all_nodes and "n2" in all_nodes and "n3" in all_nodes
+        finally:
+            db.close()
+
+    asyncio.run(_run())
+
+
+def test_clip_text_reports_exact_omission_count() -> None:
+    from library.algorithms.wallace.digester.database import clip_text
+
+    text = "0123456789" * 20  # 200 chars
+    clipped = clip_text(text, 60)
+    assert len(clipped) <= 60
+    assert "characters cut]..." in clipped
+    head, rest = clipped.split("\n...[", 1)
+    _, tail = rest.split("]...\n", 1)
+    expected_omitted = len(text) - len(head) - len(tail)
+    assert f"[{expected_omitted} characters cut]" in clipped
+
+
+def test_digester_swarm_digests_failed_and_capped_passed_and_caches(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    async def fake_chat(messages: list[dict[str, str]]) -> str:
+        system = messages[0]["content"]
+        if "Respond with ONE JSON object" in system:
+            calls.append("cut")
+            return json.dumps({"cuts": [{"lines": "L0001-L0015", "what": "noise"}], "actions": {"S003": "test"}})
+        calls.append("summary")
+        return "Summary citing S003 with `ZeroDivisionError: division by zero`."
+
+    async def _run() -> None:
+        db = TaskDatabase(tmp_path)
+        try:
+            swarm = DigesterSwarm(chat=fake_chat, db_conn=db, log_dir=tmp_path / "logs", summary_chars=400)
+            failed_run = _sample_run(passed=False, long_output=True)
+            passed_run = _sample_run(passed=True, long_output=False)
+
+            digests = await swarm.digest_episodes(
+                node_id="n1",
+                failed_runs={"t1": failed_run},
+                passed_runs={"t1": [("ep1", passed_run), ("ep2", passed_run), ("ep3", passed_run)]},
+            )
+            assert "t1" in digests
+            # Only up to 2 passed episodes are digested even though 3 were passed.
+            assert await db.passed_episodes("n1") == {"t1": ["ep1", "ep2"]}
+
+            stored_summary = await db.get_summary("n1", "t1")
+            assert stored_summary is not None
+            assert stored_summary.startswith("⟦Harness use⟧ Skill used: triage\n")
+            assert len(stored_summary) <= 400
+
+            missing, unknown = check_digest_summary(stored_summary, digests["t1"])
+            assert missing == []
+            assert unknown == []
+
+            # Second call hits cache with zero new model calls.
+            prev_calls = len(calls)
+            again = await swarm.digest_episodes(
+                node_id="n1",
+                failed_runs={"t1": failed_run},
+                passed_runs={"t1": [("ep1", passed_run), ("ep2", passed_run)]},
+            )
+            assert again == digests
+            assert len(calls) == prev_calls
+        finally:
+            db.close()
+
+    asyncio.run(_run())
+
+
+def test_digester_sends_unclipped_input_does_not_poison_db_on_error_and_sanitizes_logs(tmp_path: Path, caplog) -> None:
+    seen_prompt_lengths: list[int] = []
+
+    async def flaky_chat(messages: list[dict[str, str]]) -> str:
+        user_content = messages[1]["content"]
+        seen_prompt_lengths.append(len(user_content))
+        if "t_bad" in user_content:
+            raise RuntimeError("Error code: 500 - transient backend error")
+        if "Respond with ONE JSON object" in messages[0]["content"]:
+            return json.dumps({"cuts": [], "actions": {}})
+        # Deliberately omit step marker S001 and invent S999 to trigger check_digest_summary warning.
+        return "Summary citing nonexistent S999."
+
+    async def _run() -> None:
+        db = TaskDatabase(tmp_path)
+        try:
+            swarm = DigesterSwarm(
+                chat=flaky_chat,
+                db_conn=db,
+                log_dir=tmp_path / "logs",
+                summary_chars=300,
+            )
+            huge_ok = CleanedRun(
+                outcome=RunOutcome(
+                    task_id="org/repo:t_ok", resolved=False, score=0.0, reason="fail", result_type="answer"
+                ),
+                source="corsi_evaluation",
+                system_prompt="sys",
+                steps=(
+                    Step(step_id="S001", role="tool", tool="bash", command="cat log.txt", text="A" * 5000, status="ok"),
+                ),
+                test_log=None,
+            )
+            bad_ep = CleanedRun(
+                outcome=RunOutcome(task_id="t_bad", resolved=False, score=0.0, reason="boom", result_type="answer"),
+                source="corsi_evaluation",
+                system_prompt="sys",
+                steps=(Step(step_id="S001", role="tool", tool="bash", command="pytest", text="B" * 200, status="ok"),),
+                test_log=None,
+            )
+            with caplog.at_level(logging.WARNING):
+                digests = await swarm.digest_episodes(
+                    node_id="node/1:a",
+                    failed_runs={"org/repo:t_ok": huge_ok, "t_bad": bad_ep},
+                )
+            # Full unclipped input is sent to the digester model (no silent 160k truncation).
+            assert max(seen_prompt_lengths) >= 5000
+            # Healthy episode is persisted; failed episode is NOT written as a corrupted fallback to proposer.db.
+            assert "org/repo:t_ok" in digests
+            assert "t_bad" not in digests
+            assert await db.get("node/1:a", "org/repo:t_ok") is not None
+            assert await db.get("node/1:a", "t_bad") is None
+            # check_digest_summary logs warning on invented marker S999, and log paths sanitize '/' and ':'.
+            assert any("summary check" in rec.message for rec in caplog.records)
+            assert any("cut failed" in rec.message for rec in caplog.records)
+            assert list((tmp_path / "logs").glob("node_1_a/org_repo_t_ok/*.json"))
+        finally:
+            db.close()
+
+    asyncio.run(_run())
+
+
+def test_digester_swarm_skips_cut_llm_call_when_no_cuttable_lines_or_tool_steps(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    async def tracking_chat(messages: list[dict[str, str]]) -> str:
+        if "Respond with ONE JSON object" in messages[0]["content"]:
+            calls.append("cut")
+            return json.dumps({"cuts": [], "actions": {}})
+        calls.append("summary")
+        return "⟦Task⟧ Question answered.\n⟦Judge⟧ Failed with wrong value."
+
+    async def _run() -> None:
+        db = TaskDatabase(tmp_path)
+        try:
+            swarm = DigesterSwarm(chat=tracking_chat, db_conn=db, log_dir=tmp_path / "logs", summary_chars=400)
+            short_single_turn = CleanedRun(
+                outcome=RunOutcome(
+                    task_id="t_short", resolved=False, score=0.0, reason="", result_type="answer", output="5"
+                ),
+                source="corsi_evaluation",
+                system_prompt="Be concise.",
+                steps=(
+                    Step(step_id="S001", role="user", text="What is 2+2?"),
+                    Step(step_id="S002", role="assistant", text="5"),
+                ),
+                test_log=None,
+            )
+            long_single_turn = CleanedRun(
+                outcome=RunOutcome(
+                    task_id="t_long", resolved=False, score=0.0, reason="", result_type="answer", output="5"
+                ),
+                source="corsi_evaluation",
+                system_prompt="Be concise.",
+                steps=(
+                    Step(step_id="S001", role="user", text="Context: " + ("word " * 200)),
+                    Step(step_id="S002", role="assistant", text="5"),
+                ),
+                test_log=None,
+            )
+            digests = await swarm.digest_episodes(
+                node_id="n1",
+                failed_runs={"t_short": short_single_turn, "t_long": long_single_turn},
+            )
+            assert "⟦Task · S001⟧\nWhat is 2+2?" in digests["t_short"]
+            assert "⟦Agent's reply · S002⟧\n5" in digests["t_short"]
+            # Zero cut LLM calls for both single-turn episodes; only long episode triggers summary LLM call.
+            assert calls == ["summary"]
+            assert await db.get_summary("n1", "t_long") == "⟦Task⟧ Question answered.\n⟦Judge⟧ Failed with wrong value."
+        finally:
+            db.close()
+
+    asyncio.run(_run())
+
+
+def test_digester_isolates_db_put_error_and_caches_passed_nodes(tmp_path: Path, caplog):
+    async def chat_with_fail(messages: list[dict[str, str]]) -> str:
+        if "t_err" in messages[1]["content"]:
+            raise RuntimeError("provider 500")
+        if "Respond with ONE JSON object" in messages[0]["content"]:
+            return json.dumps({"cuts": [], "actions": {}})
+        return "Summary ok citing S001."
+
+    async def _run() -> None:
+        db = TaskDatabase(tmp_path)
+        try:
+            orig_put = db.put
+
+            async def flaky_put(node_id, task_id, *args, **kwargs):
+                if task_id == "t_db_bad":
+                    raise OSError("disk busy")
+                return await orig_put(node_id, task_id, *args, **kwargs)
+
+            db.put = flaky_put  # type: ignore[method-assign]
+            swarm = DigesterSwarm(chat=chat_with_fail, db_conn=db, log_dir=tmp_path / "logs", summary_chars=400)
+            run_err = CleanedRun(
+                outcome=RunOutcome(task_id="t_err", resolved=False, score=0.0, reason="f", result_type="answer"),
+                source="corsi_evaluation",
+                system_prompt="sys",
+                steps=(
+                    Step(step_id="S001", role="tool", tool="bash", command="pytest", text="failed", status="failed"),
+                ),
+                test_log=None,
+            )
+            run_db_bad = CleanedRun(
+                outcome=RunOutcome(task_id="t_db_bad", resolved=False, score=0.0, reason="f", result_type="answer"),
+                source="corsi_evaluation",
+                system_prompt="sys",
+                steps=(
+                    Step(step_id="S001", role="tool", tool="bash", command="pytest", text="failed", status="failed"),
+                ),
+                test_log=None,
+            )
+            run_pass = CleanedRun(
+                outcome=RunOutcome(task_id="t_pass_only", resolved=True, score=1.0, reason="ok", result_type="answer"),
+                source="corsi_evaluation",
+                system_prompt="sys",
+                steps=(Step(step_id="S001", role="assistant", text="ok"),),
+                test_log=None,
+            )
+            with caplog.at_level(logging.WARNING):
+                out = await swarm.digest_episodes(
+                    node_id="n1",
+                    failed_runs={"t_err": run_err, "t_db_bad": run_db_bad},
+                    passed_runs={"t_pass_only": [("ep1", run_pass)]},
+                )
+            assert "t_err" not in out
+            assert "t_db_bad" not in out
+            assert any("cut failed" in rec.message for rec in caplog.records)
+            assert any("db put failed" in rec.message for rec in caplog.records)
+            assert await db.has_any_digest("n1", "t_pass_only") is True
+            assert await db.has_any_digest("n1", "t_missing") is False
+        finally:
+            db.close()
+
+    asyncio.run(_run())
+
+
+def test_task_database_cross_process_wal_live_visibility(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    writer_db = TaskDatabase(tmp_path, read_only=False)
+    reader_db = TaskDatabase(tmp_path, read_only=True)
+    try:
+        script = (
+            "import asyncio; "
+            "from pathlib import Path; "
+            "from library.algorithms.wallace.digester.database import TaskDatabase; "
+            f"db = TaskDatabase(Path({str(tmp_path)!r}), read_only=False); "
+            "asyncio.run(db.put('attempt-00000009', 'task_wal', 'live cross-process digest', digest_summary='wal summary')); "
+            "db.close()"
+        )
+        proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stderr
+        assert asyncio.run(reader_db.get("attempt-00000009", "task_wal")) == "live cross-process digest"
+        queried = asyncio.run(
+            reader_db.query("SELECT digest_summary FROM FailedEpisodeDigests WHERE nodeID = 'attempt-00000009';")
+        )
+        assert "wal summary" in queried
+    finally:
+        reader_db.close()
+        writer_db.close()

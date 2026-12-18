@@ -53,13 +53,19 @@ def effective_worker(backend, options=None, *, operators=None):
     """Resolve the actual Worker independently from the Task's native runtime."""
     options = options or {}
     if "type" in options:
-        raise ValueError(
-            "worker.type refers to the retired FlashRSI Worker; select a Harness with worker.backend"
-        )
-    from corsi.run.native_methods import is_liteagent_editor
+        raise ValueError("worker.type refers to the retired FlashRSI Worker; select a Harness with worker.backend")
+    from corsi.run.native_methods import is_liteagent_editor, is_wallace_proposer
 
-    builtin = is_liteagent_editor((operators or {}).get("optimize", {}))
+    optimize = (operators or {}).get("optimize", {})
+    builtin = is_liteagent_editor(optimize)
     name = options.get("backend", "liteagent" if builtin else backend)
+    if is_wallace_proposer(optimize):
+        return dict(
+            backend=name,
+            client="corsi.substrate.metering.model_client:AgentCoreClient",
+            options={},
+            builtin_editor=False,
+        )
     budgets = ahe_edit_budgets(dict(options, backend=name)) if builtin else {}
     return dict(
         backend=name,
@@ -157,10 +163,59 @@ def worker_selection(target, operators, *, worker=None):
     return options
 
 
+def _agent_core_client_config(options):
+    client_config = dict(
+        client_provider=options.get("client_provider", "OpenAI"),
+        api_key_env=options.get("api_key_env", "OPENAI_API_KEY"),
+        base_url_env=options.get("base_url_env", "OPENAI_BASE_URL"),
+        model_env=options.get("model_env", "MODEL_NAME"),
+        timeout=options.get("timeout", 600),
+        max_tokens=options.get("max_tokens"),
+    )
+    if options.get("model") is not None:
+        client_config.pop("model_env", None)
+        client_config["model"] = options["model"]
+    if options.get("api_base") is not None:
+        client_config.pop("base_url_env", None)
+        client_config["api_base"] = options["api_base"]
+    if options.get("temperature") is not None:
+        client_config["temperature"] = options["temperature"]
+    if options.get("reasoning_effort") is not None:
+        client_config["reasoning"] = dict(effort=options["reasoning_effort"])
+    elif options.get("reasoning") is not None:
+        client_config["reasoning"] = options["reasoning"]
+    if options.get("context_window") is not None:
+        client_config["context_window"] = options["context_window"]
+    return client_config
+
+
+def _worker_named_models(options):
+    declared = options.get("models")
+    if declared is None:
+        return {}
+    if not isinstance(declared, dict) or not declared:
+        raise ValueError("worker.models must be a nonempty mapping of named models")
+    result = {}
+    for name in sorted(declared):
+        if (
+            not isinstance(name, str)
+            or not name
+            or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in name)
+        ):
+            raise ValueError("worker.models names must use lowercase letters, digits, - and _")
+        entry = declared[name]
+        if not isinstance(entry, dict):
+            raise ValueError(f"worker.models.{name} must be a mapping")
+        result[name] = _agent_core_client_config(entry)
+    return result
+
+
 def worker_configuration(backend, native, options, *, cancelled=None, operators=None):
     options = dict(options)
     execution = options.pop("execution", None)
     worker = effective_worker(backend, options, operators=operators)
+    if worker["client"] == "corsi.substrate.metering.model_client:AgentCoreClient":
+        return worker, _agent_core_client_config(options)
     actual_backend = worker["backend"]
     if actual_backend == "jiuwenswarm":
         execution = jiuwen_worker_execution(
@@ -289,8 +344,24 @@ def _recipe(backend, selected, native, profile, grading, *, cancelled=None, stag
         recipe_worker = dict(
             client=component(worker["client"], worker_options),
             provider="openai-compatible",
-            model_name="environment-selected-agent",
+            model_name=(
+                worker_options.get("model") or "environment-selected-agent"
+                if worker["client"] == "corsi.substrate.metering.model_client:AgentCoreClient"
+                else "environment-selected-agent"
+            ),
         )
+        named_models = _worker_named_models(profile["worker"])
+        if named_models:
+            if worker["client"] != "corsi.substrate.metering.model_client:AgentCoreClient":
+                raise ValueError("worker.models requires a metered model Worker")
+            recipe_worker["models"] = {
+                name: dict(
+                    client=component(worker["client"], cfg),
+                    provider="openai-compatible",
+                    model_name=cfg.get("model") or "environment-selected-agent",
+                )
+                for name, cfg in named_models.items()
+            }
     return dict(
         name="agent-harness-" + backend,
         target=dict(

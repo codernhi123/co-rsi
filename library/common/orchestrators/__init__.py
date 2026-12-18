@@ -25,6 +25,7 @@ BUILTINS = {
     "adas": "library.algorithms.adas.orchestrator",
     "darwinx": "library.algorithms.darwinx.orchestrator",
     "modular_rsi": "library.algorithms.modular_rsi.orchestrator",
+    "wallace": "library.algorithms.wallace.orchestrator",
 }
 
 

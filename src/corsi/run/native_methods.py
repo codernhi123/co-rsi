@@ -20,6 +20,7 @@ NORMAL_ENDINGS = {
     "adas": ("max_generations",),
     "darwinx": ("total_steps", "pool_exhausted"),
     "modular_rsi": ("modular_evolution_completed",),
+    "wallace": ("wallace_search_done",),
 }
 
 
@@ -38,6 +39,7 @@ METHOD_FLOWS = {
     "adas": "adas",
     "darwinx": "darwinx",
     "modular_rsi": "modular_rsi",
+    "wallace": "wallace",
 }
 FLOW_STRATEGIES = {flow: strategy for strategy, flow in METHOD_FLOWS.items()}
 METHODS = frozenset(METHOD_FLOWS)
@@ -141,6 +143,16 @@ def configure(config, *, sources=None, method=None):
 def harness_adaptations(policy, *, instruction_file, editable_paths=None):
     """Provide resource settings for the standard bindings in the method Recipe."""
     method = policy["strategy"]
+    if method == "wallace":
+        return dict(
+            diagnose=dict(config={}),
+            optimize=dict(config={}),
+            filter=dict(
+                module="library.algorithms.wallace.operators.filter.wallace_package_guard",
+                name="WallacePackageGuard",
+                config={},
+            ),
+        )
     if method in ("skillopt", "evo_harness"):
         return dict(diagnose=dict(config={}), optimize=dict(config={}))
     if method in ("dgm", "hyperagents", "meta_harness", "arbor", "adas", "darwinx", "modular_rsi"):
@@ -184,6 +196,13 @@ def is_liteagent_editor(binding):
         binding.get("module"),
         binding.get("name"),
     ) == ("library.algorithms.ahe.operators.optimize.ahe_liteagent_mutator", "AHELiteAgentMutator")
+
+
+def is_wallace_proposer(binding):
+    return binding.get("use") == "wallace_agent_proposer" or (
+        binding.get("module"),
+        binding.get("name"),
+    ) == ("library.algorithms.wallace.operators.optimize.wallace_proposer", "WallaceAgentProposer")
 
 
 def uses_method_flow(method, orchestrator):

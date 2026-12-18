@@ -271,6 +271,7 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
                 raise ExperimentError("Use worker.execution; worker_execution is a frozen Recipe field")
             worker_options = worker_selection(target, value["orchestrator"]["operators"], worker=raw_worker)
             config = dict(worker_options)
+            config.pop("models", None)
             backend = config.pop("backend")
             environment = config.pop("environment", None)
             image = config.get("container_image")
@@ -685,9 +686,7 @@ def plan_experiment(
     if resource_transfer:
         from corsi.run.resource_transfer import rebase_source_export, selected_resources
 
-        transfer_meta, transferred, root_files = selected_resources(
-            transfer["from"], transfer.get("resources")
-        )
+        transfer_meta, transferred, root_files = selected_resources(transfer["from"], transfer.get("resources"))
         source_target = transfer_meta["target_adapter"]
         target_config = normalize_native_target(
             target_configuration(target["backend"], native, runtime),
@@ -712,9 +711,7 @@ def plan_experiment(
             target["backend"],
         )
         effective_resources = transfer_meta["resources"]
-        if any(
-            component_for(item, allowed) not in effective_resources for item in set(transferred) | set(removed)
-        ):
+        if any(component_for(item, allowed) not in effective_resources for item in set(transferred) | set(removed)):
             raise ExperimentError("Transferred file is outside the destination resource declaration")
         prompt = target.get("system_prompt")
     else:
@@ -862,9 +859,7 @@ def validate_experiment(
     return plan
 
 
-def prepare_experiment(
-    path, destination, *, dataset_cache=None, offline=False, transfer=None, cancelled=lambda: False
-):
+def prepare_experiment(path, destination, *, dataset_cache=None, offline=False, transfer=None, cancelled=lambda: False):
     plan = validate_experiment(
         path,
         destination,
