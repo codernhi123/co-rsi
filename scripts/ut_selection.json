@@ -365,9 +365,19 @@
         "tests/unit_tests/plugins/rsi_lab/test_cannbench_launch.py",
         "tests/unit_tests/plugins/rsi_lab/test_external_run_control.py",
         "tests/unit_tests/plugins/rsi_lab/test_game_catalog.py",
+        "tests/unit_tests/plugins/rsi_lab/test_local_model_runner.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab_harness.py",
         "tests/unit_tests/run/test_single_file_experiment.py"
+      ]
+    },
+    "lab-local-model-runner": {
+      "sources": [
+        "apps/rsi_lab/tools/rsi_lab_local_model.py",
+        "plugins/rsi-lab/tools/rsi_lab_local_model.py"
+      ],
+      "tests": [
+        "tests/unit_tests/plugins/rsi_lab/test_local_model_runner.py"
       ]
     },
     "lab-dataset-validation-and-mapping": {
@@ -406,6 +416,7 @@
         "apps/rsi_lab/tools/rsi_lab_api.py",
         "apps/rsi_lab/tools/rsi_lab_catalog_tool.py",
         "apps/rsi_lab/tools/rsi_lab_core.py",
+        "apps/rsi_lab/tools/rsi_lab_local_model.py",
         "apps/rsi_lab/tools/rsi_lab_monitor_tool.py",
         "apps/rsi_lab/tools/rsi_lab_run_tool.py",
         "plugins/rsi-lab/deploy.py",
@@ -413,6 +424,7 @@
         "plugins/rsi-lab/tools/rsi_lab_api.py",
         "plugins/rsi-lab/tools/rsi_lab_catalog_tool.py",
         "plugins/rsi-lab/tools/rsi_lab_core.py",
+        "plugins/rsi-lab/tools/rsi_lab_local_model.py",
         "plugins/rsi-lab/tools/rsi_lab_monitor_tool.py",
         "plugins/rsi-lab/tools/rsi_lab_run_tool.py"
       ],
@@ -442,7 +454,8 @@
       ],
       "tests": [
         "tests/unit_tests/examples/tank_arena/test_tank_private.py",
-        "tests/unit_tests/plugins/rsi_lab/test_game_catalog.py"
+        "tests/unit_tests/plugins/rsi_lab/test_game_catalog.py",
+        "tests/unit_tests/plugins/rsi_lab/test_local_model_runner.py"
       ]
     },
     "lab-paper-artifact-template": {

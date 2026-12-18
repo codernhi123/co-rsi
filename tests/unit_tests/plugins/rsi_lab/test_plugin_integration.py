@@ -33,6 +33,7 @@ def test_api_and_chat_tools_share_only_their_own_installed_core(tmp_path, monkey
             "rsi_lab_core",
             "rsi_lab_records",
             "rsi_lab_game",
+            "rsi_lab_local_model",
             "rsi_lab_run_tool",
             "rsi_lab_monitor_tool",
             "rsi_lab_catalog_tool",
@@ -42,10 +43,13 @@ def test_api_and_chat_tools_share_only_their_own_installed_core(tmp_path, monkey
         core = api.load_core()
         assert Path(core.__file__).resolve().parent == directory.resolve()
         assert api.load_core() is core
+        local_model = core._local_model_module()
+        assert Path(local_model.__file__).resolve().parent == directory.resolve()
         for stem in ("rsi_lab_run_tool", "rsi_lab_monitor_tool", "rsi_lab_catalog_tool"):
             assert load(stem, installation, directory)._core() is core
         cores.append(core)
     assert cores[0] is not cores[1]
+    assert cores[0]._local_model_module() is not cores[1]._local_model_module()
 
 
 def test_upgrade_preserves_instance_settings_and_is_repeatable(tmp_path):
@@ -71,3 +75,24 @@ def test_upgrade_preserves_instance_settings_and_is_repeatable(tmp_path):
     assert (destination / "config.yaml").read_text() == settings
     assert (destination / "extension.py").read_text() == "updated release"
     assert deploy.install(destination, source=source, upgrade=True)["status"] == "unchanged"
+
+
+def test_real_source_deploy_installs_and_isolates_local_model_module(tmp_path):
+    spec = importlib.util.spec_from_file_location("rsi_real_deploy_test", PROJECT / "plugins/rsi-lab/deploy.py")
+    deploy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(deploy)
+
+    dest = tmp_path / "rsi-lab-installed"
+    outcome = deploy.install(dest)
+    assert outcome["status"] == "installed"
+    assert (dest / "tools/rsi_lab_local_model.py").is_file()
+
+    api_spec = importlib.util.spec_from_file_location("deployed_rsi_lab_api", dest / "tools/rsi_lab_api.py")
+    deployed_api = importlib.util.module_from_spec(api_spec)
+    api_spec.loader.exec_module(deployed_api)
+    deployed_core = deployed_api.load_core()
+
+    local_model = deployed_core._local_model_module()
+    assert Path(local_model.__file__).resolve().is_relative_to(dest.resolve())
+    rows, warnings = deployed_core.list_model_templates(tmp_path)
+    assert rows == [] and warnings == []

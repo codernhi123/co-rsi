@@ -49,6 +49,7 @@ REQUIRED_FILES = (
     "tools/rsi_lab_records.py",
     "tools/rsi_lab_cannbench.py",
     "tools/rsi_lab_cannbench_runtime.py",
+    "tools/rsi_lab_local_model.py",
     "frontend/dist/index.html",
     "frontend/dist/theme.js",
     "frontend/dist/app.js",

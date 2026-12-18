@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -211,6 +212,9 @@ def _yaml_module() -> Any:
         return yaml
     except ImportError:
         return None
+
+
+yaml_module = _yaml_module
 
 
 def _parse_scalar(text: str) -> Any:
@@ -450,6 +454,9 @@ def _official_cases(root: Path) -> dict:
     if not catalog.is_file():
         return {"configurations": {}, "artifacts": {}}
     return json.loads(catalog.read_text(encoding="utf-8"))
+
+
+official_cases = _official_cases
 
 
 def _builtin_config(root: Path, name: str) -> Path:
@@ -1003,6 +1010,47 @@ def list_recipes(root: Path) -> list[dict[str, Any]]:
 ARTIFACT_PREFIX = "artifact:"
 ARTIFACT_MANIFEST = "rsi-lab-artifact.yaml"
 ARTIFACT_IMAGE = "corsi-artifact-runtime:local"
+_LOCAL_MODEL_LOCK = threading.Lock()
+_LOCAL_MODEL_MODULE = None
+
+
+def _self_module():
+    return sys.modules.get(__name__) or SimpleNamespace(**globals())
+
+
+def _local_model_module():
+    global _LOCAL_MODEL_MODULE
+    if _LOCAL_MODEL_MODULE is not None:
+        return _LOCAL_MODEL_MODULE
+    with _LOCAL_MODEL_LOCK:
+        if _LOCAL_MODEL_MODULE is not None:
+            return _LOCAL_MODEL_MODULE
+        path = Path(__file__).with_name("rsi_lab_local_model.py")
+        module_name = "rsi_lab_local_model_" + hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
+        existing = sys.modules.get(module_name)
+        if existing is None:
+            spec = importlib.util.spec_from_file_location(module_name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            existing = sys.modules.setdefault(module_name, module)
+        _LOCAL_MODEL_MODULE = existing
+    return _LOCAL_MODEL_MODULE
+
+
+def model_template(root: Path, key: str) -> tuple[Path, Path, dict[str, Any]]:
+    return _local_model_module().model_template(_self_module(), root, key)
+
+
+def list_model_templates(root: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    return _local_model_module().list_model_templates(_self_module(), root)
+
+
+def create_model_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    return _local_model_module().create_model_experiment(_self_module(), root, payload)
+
+
+def start_model_run(root: Path, run_name: str, experiment: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return _local_model_module().start_model_run(_self_module(), root, run_name, experiment, payload)
 
 
 def _cannbench_runner():
@@ -1026,6 +1074,9 @@ def _artifact_runtime_roots(root: Path) -> tuple[list[Path], list[str]]:
     except LabError as exc:
         return [root], [exc.message]
     return list(dict.fromkeys((root, runtime))), []
+
+
+artifact_runtime_roots = _artifact_runtime_roots
 
 
 def _artifact_templates(root: Path) -> tuple[dict[str, tuple[Path, Path]], list[str]]:
@@ -1466,7 +1517,7 @@ def create_artifact_experiment(root: Path, payload: dict[str, Any]) -> dict[str,
             preview=action == "preview-yaml",
             surface=values["scope"],
         )
-        if result["preview"]:
+        if result.get("preview"):
             return dict(
                 result,
                 content=_yaml_module().safe_dump(values, allow_unicode=True, sort_keys=False),
@@ -1504,7 +1555,7 @@ def create_artifact_experiment(root: Path, payload: dict[str, Any]) -> dict[str,
         "preview": action == "preview-yaml",
         "surface": recipe.get("scope"),
     }
-    if result["preview"]:
+    if result.get("preview"):
         return dict(result, content=_yaml_module().safe_dump(recipe, allow_unicode=True, sort_keys=False))
     descriptor = _artifact_descriptor(root, name)
     with _JOBS_LOCK:
@@ -1860,6 +1911,7 @@ def _build_catalog(root: Path) -> dict[str, Any]:
     # These readers are independent; Docker health must not serialize template reads.
     readers = dict(
         artifacts=list_artifact_templates,
+        models=list_model_templates,
         scenarios=list_scenarios,
         health=platform_health,
         experiments=list_experiments,
@@ -1872,16 +1924,18 @@ def _build_catalog(root: Path) -> dict[str, Any]:
         tasks = {key: pool.submit(reader, root) for key, reader in readers.items()}
         loaded = {key: task.result() for key, task in tasks.items()}
     artifacts, artifact_warnings = loaded["artifacts"]
+    models, model_warnings = loaded.get("models") or ([], [])
     scenarios = {row["id"]: row for row in loaded["scenarios"]}
-    for row in artifacts:
+    for row in artifacts + models:
         scenario = scenarios.setdefault(row["benchmark"], {"id": row["benchmark"], "entries": []})
         scenario.update(title=row["scenario_label"], has_recipe=True, optimization_objects=row["optimization_objects"])
     return {
         "success": True,
         "platform_root": str(root),
         "health": loaded["health"],
-        "experiments": loaded["experiments"] + artifacts,
+        "experiments": loaded["experiments"] + artifacts + models,
         "artifact_warnings": artifact_warnings,
+        "model_warnings": model_warnings,
         "operators": loaded["operators"],
         "stages": [{"stage": stage, "label": STAGE_LABELS[stage]} for stage in STAGES],
         "scenarios": list(scenarios.values()),
@@ -3212,6 +3266,8 @@ def discover_runs(
             saved = _cannbench_runner().read_projection(sys.modules[__name__], Path(job["run_root"]))
             row["has_archive"] = bool(saved.get("run_id"))
             row["has_result"] = bool(saved.get("result"))
+        elif (job or {}).get("kind") == "model":
+            saved = _local_model_module().apply_list_projection(_self_module(), job, saved, row)
         status, execution, usage = _run_display_state(
             root, row["name"], job, saved, execution, sync_error=row.get("sync_error")
         )
@@ -3483,9 +3539,11 @@ def _published_report(host):
 
 def _overview_config(root, row, job, summaries):
     host = Path(str(row.get("host_root") or row["run_root"]))
+    local_model = _local_model_module()
     config_paths = (
         "prepared.json",
         "input/artifact.json",
+        f"input/{local_model.MODEL_INPUT_FILENAME}",
         "input/recipe.yaml",
         "input/resolved-experiment.yaml",
         "experiment/input/recipe.yaml",
@@ -3498,7 +3556,7 @@ def _overview_config(root, row, job, summaries):
     if row.get("run_dir"):
         paths.append(Path(str(row["run_dir"])) / RECIPE_IDENTITY)
     experiment = job.get("experiment")
-    if experiment and not str(experiment).startswith(ARTIFACT_PREFIX):
+    if experiment and not str(experiment).startswith(ARTIFACT_PREFIX) and not local_model.is_model_ref(experiment):
         paths.append(root / str(experiment))
     signature = [(str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in paths if p.is_file()]
     key = (str(root.resolve()), row["name"])
@@ -3531,9 +3589,11 @@ def _build_overview_config(
     prepared = _read_json(host / "prepared.json")
     if not isinstance(prepared, dict):
         prepared = {}
+    local_model = _local_model_module()
     experiment = job.get("experiment")
     artifact = _read_json(host / "input" / "artifact.json") or {}
-    template = artifact.get("template")
+    model_meta = _read_json(host / "input" / local_model.MODEL_INPUT_FILENAME) or {}
+    template = artifact.get("template") or model_meta.get("template")
     config = {}
     try:
         if resolved.is_file():
@@ -3542,7 +3602,11 @@ def _build_overview_config(
             config = load_mapping(host / "experiment" / "input" / "resolved-experiment.yaml")[0]
         elif isinstance(template, str) and (host / "input" / "recipe.yaml").is_file():
             config = load_mapping(host / "input" / "recipe.yaml")[0]
-        elif experiment and not str(experiment).startswith(ARTIFACT_PREFIX):
+        elif (
+            experiment
+            and not str(experiment).startswith(ARTIFACT_PREFIX)
+            and not local_model.is_model_ref(experiment)
+        ):
             config = resolve_experiment(root, str(experiment))["config"]
     except Exception:
         # Fall back to the recorded launch metadata if the optional config cannot be read.
@@ -3567,6 +3631,17 @@ def _build_overview_config(
                 scenario_label = manifest.get("title")
             except (LabError, OSError, ValueError, TypeError):
                 pass
+    elif local_model.is_model_ref(template):
+        scenario, scenario_label, config, recorded, primary_metric = local_model.enrich_overview(
+            _self_module(),
+            root,
+            host,
+            job,
+            model_meta,
+            config,
+            recorded,
+            primary_metric,
+        )
     if artifact.get("runner") == "cannbench-product":
         config = {"loop": artifact.get("overrides") or {}}
         primary_metric = "score"
@@ -4335,6 +4410,7 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
     jobs = read_jobs(root).get("jobs", {})
     job = jobs.get(name) or jobs.get(run_root.name)
     is_cannbench = (job or {}).get("runner") == "cannbench-product"
+    local_model = _local_model_module()
     if job and job.get("status") == "stopping" and name not in _STOPPING:
         stop_run(root, name)
     execution = _run_execution(root, name, job, container, run_dir)
@@ -4367,6 +4443,8 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
         status = "unknown"
     if is_cannbench:
         archive.update(_cannbench_runner().read_projection(sys.modules[__name__], run_root))
+    else:
+        local_model.apply_describe_projection(_self_module(), run_root, job, archive)
     needs_projection = is_cannbench and refresh and not archive.get("run_id")
     if needs_projection and execution["status"] not in ("running", "stopping"):
         try:
@@ -4441,6 +4519,7 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
         ),
     }
     phase = _phase(run_root, run_dir, status, archive, job)
+    local_model.apply_describe_phase(_self_module(), run_root, run_dir, status, archive, job, phase)
     if is_cannbench:
         phase["max_attempts"] = ((_read_json(run_root / "input" / "artifact.json") or {}).get("overrides") or {}).get(
             "max_attempts"
@@ -4479,7 +4558,7 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
         "calls": archive.get("calls") or [],
         "resume_available": bool(
             run_dir
-            and (job or {}).get("kind") != "artifact"
+            and (job or {}).get("kind") not in ("artifact", "model")
             and (
                 execution["status"] in ("stopped", "interrupted", "failed")
                 or container is None
@@ -4499,6 +4578,7 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
         "phase": phase,
         "cannbench_resume": is_cannbench
         and _cannbench_runner().can_resume(sys.modules[__name__], archive, job, execution["status"]),
+        "model_resume": local_model.can_resume_run(_self_module(), archive, job, execution["status"]),
         "config": config,
         "run_id": archive.get("run_id"),
         "attempts": [archive["attempts"][key] for key in archive.get("attempt_order") or []],
@@ -4520,7 +4600,11 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
         "job": job,
         "error": job.get("error") if isinstance(job, dict) else None,
         "gepa": job.get("gepa") if isinstance(job, dict) else None,
-        "result": (_read_json(run_root / "result.json") or result) if (job or {}).get("kind") == "artifact" else result,
+        "result": (
+            (_read_json(run_root / "result.json") or result)
+            if (job or {}).get("kind") in ("artifact", "model")
+            else result
+        ),
         "report": report_payload if isinstance(report_payload, dict) else None,
         "archive_error": archive.get("error"),
         "updated_at": (archive.get("events") or [{}])[-1].get("at"),
@@ -4537,6 +4621,9 @@ def _safe_name(raw: Any, label: str) -> str:
             f"{label}只能包含小写字母、数字、点、下划线和连字符，且以字母或数字开头：{text}",
         )
     return text
+
+
+safe_name = _safe_name
 
 
 def _validate_operator_stage(name: str) -> str:
@@ -4967,6 +5054,8 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         if payload.get("base") == PAPER_TEMPLATE.as_posix():
             return _create_paper_experiment(root, payload)
         return create_artifact_experiment(root, payload)
+    if payload.get("optimization_object") == "model" or _local_model_module().is_model_ref(payload.get("base")):
+        return create_model_experiment(root, payload)
     if action in ("validate-yaml", "save-yaml"):
         return save_experiment_yaml(root, payload)
     base_rel = str(payload.get("base") or "").strip()
@@ -5562,13 +5651,18 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         raise LabError("EXPERIMENT_REQUIRED", "需要指定官方示例或工作目录中的实验配置")
     if experiment_rel.startswith(ARTIFACT_PREFIX):
         return start_artifact_run(root, run_name, experiment_rel, payload)
+    local_model = _local_model_module()
+    if local_model.is_model_ref(experiment_rel):
+        return start_model_run(root, run_name, experiment_rel, payload)
     raw_steps = payload.get("steps") or list(PIPELINE_STEPS)
     steps = tuple(str(step) for step in raw_steps if str(step) in PIPELINE_STEPS)
     if not steps:
         raise LabError("STEPS_INVALID", "steps 至少包含 prepare/init/run 之一")
     run_root = local_runs_dir(root) / run_name
-    if (run_root / "input" / "artifact.json").is_file():
-        raise LabError("RUN_EXISTS", "运行名已绑定到产物实验，请选择新的运行名")
+    if (run_root / "input" / "artifact.json").is_file() or (
+        run_root / "input" / local_model.MODEL_INPUT_FILENAME
+    ).is_file():
+        raise LabError("RUN_EXISTS", "运行名已绑定到另一份实验配置，请选择新的运行名")
     evaluate_only = False
     harness_image = None
     frozen = _prepared_config(run_root)
@@ -6815,7 +6909,7 @@ def _stop_host_run(root, name):
         if process and process.poll() is None:
             os.killpg(process.pid, signal.SIGINT)
             if process.wait(timeout=45) not in (0, 130, -signal.SIGINT):
-                raise LabError("STOP_UNCONFIRMED", "论文 CLI 未确认完成停止交接")
+                raise LabError("STOP_UNCONFIRMED", "宿主进程未确认完成停止交接")
         _job_update(root, name, status="stopped", finished_at=now_iso(), current_step=None, error=None)
     except (LabError, OSError, subprocess.SubprocessError) as exc:
         _job_update(root, name, status="stopping", error=str(exc))
@@ -6867,7 +6961,7 @@ def delete_run(
     active = read_jobs(root)["jobs"].get(name) or {}
     if active.get("source") == "adopted":
         return _delete_adopted_run(root, name, dry_run=dry_run)
-    if active.get("kind") == "artifact" and active.get("status") in ("running", "stopping"):
+    if active.get("kind") in ("artifact", "model") and active.get("status") in ("running", "stopping"):
         raise LabError("RUN_ACTIVE", f"实验仍在运行，请先停止再删除：{name}")
     container = _container_index(root).get(name)
     if container is not None:

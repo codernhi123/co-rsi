@@ -450,3 +450,266 @@ def test_http_experiment_preview_and_validation(root, monkeypatch):
             body={"root": str(root), "base": "artifact:../escape", "name": "bad"},
         )
         assert status >= 400 and not bad["success"]
+
+
+def test_http_local_model_runner_subprocess_stop_and_resume(root, monkeypatch):
+    server = make_server(root, 0)
+    core = server.api.load_core()
+    local_model = core._local_model_module()
+    monkeypatch.setattr(core, "_container_index", lambda _root: {})
+    monkeypatch.setattr(core, "_docker_bin", lambda: None)
+
+    (root / "examples/live_model").mkdir(parents=True)
+    (root / "examples/live_model/rsi-lab-model.yaml").write_text(
+        "title: Live Model E2E\nrunner: live-e2e-model\ndescription: Real HTTP + host subprocess E2E\n",
+        encoding="utf-8",
+    )
+    (root / "config").mkdir(parents=True, exist_ok=True)
+    (root / "config/official_cases.json").write_text(
+        json.dumps(
+            {
+                "configurations": {},
+                "artifacts": {},
+                "models": {"live_model": "examples/live_model/rsi-lab-model.yaml"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    worker_script = root / "live_model_worker.py"
+    worker_script.write_text(
+        "\n".join(
+            [
+                "import argparse, json, signal, sys, time",
+                "from pathlib import Path",
+                "parser = argparse.ArgumentParser()",
+                "parser.add_argument('--state', required=True)",
+                "parser.add_argument('--resume', action='store_true')",
+                "args = parser.parse_args()",
+                "state_path = Path(args.state)",
+                "def write_state(payload):",
+                "    tmp = state_path.with_suffix('.tmp')",
+                "    tmp.write_text(json.dumps(payload), encoding='utf-8')",
+                "    tmp.replace(state_path)",
+                "if args.resume:",
+                "    prior = json.loads(state_path.read_text(encoding='utf-8'))",
+                "    write_state({'stage': 'completed', 'val_acc': 0.88, 'resumed_from': prior.get('stage')})",
+                "    sys.exit(0)",
+                "stop = False",
+                "def on_sigint(_sig, _frame):",
+                "    global stop",
+                "    stop = True",
+                "signal.signal(signal.SIGINT, on_sigint)",
+                "write_state({'stage': 'sft_round_1', 'val_acc': 0.42})",
+                "deadline = time.monotonic() + 30",
+                "while not stop and time.monotonic() < deadline:",
+                "    time.sleep(0.05)",
+                "write_state({'stage': 'paused', 'val_acc': 0.42})",
+                "sys.exit(0)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    class LiveModelRunner(local_model.BaseLocalModelRunner):
+        runner_id = "live-e2e-model"
+
+        def catalog(self, core_mod, runtime, key, manifest):
+            return {
+                "description": manifest.get("description") or "",
+                "max_attempts": 2,
+                "scoring": "val_acc",
+                "missing": [],
+            }
+
+        def configuration(self, core_mod, runtime, payload, manifest):
+            attempts = payload.get("max_attempts", 2)
+            if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 1:
+                raise core_mod.LabError("LIVE_CONFIG", "max_attempts must be a positive integer")
+            return {"max_attempts": attempts}
+
+        def start(self, core_mod, ws_root, runtime, run_root, run_name, experiment, descriptor, manifest, payload):
+            state_path = run_root / "state.json"
+            argv = [sys.executable, str(worker_script), "--state", str(state_path)]
+            if payload.get("resume"):
+                argv.append("--resume")
+            if payload.get("dry_run", True):
+                return {
+                    "success": True,
+                    "dry_run": True,
+                    "run_name": run_name,
+                    "experiment": experiment,
+                    "ready": True,
+                    "commands": [{"step": "run", "display": " ".join(argv)}],
+                    "missing": [],
+                }
+            core_mod.write_managed_json(
+                run_root / "input" / local_model.MODEL_INPUT_FILENAME,
+                {**descriptor, "experiment": experiment},
+            )
+            with core_mod.control_job_update():
+                jobs = core_mod.read_jobs(ws_root)
+                jobs["jobs"][run_name] = {
+                    "run_name": run_name,
+                    "run_root": str(run_root),
+                    "experiment": experiment,
+                    "kind": "model",
+                    "runner": self.runner_id,
+                    "host": True,
+                    "status": "running",
+                    "current_step": "run",
+                    "started_at": core_mod.now_iso(),
+                }
+                core_mod.save_jobs(ws_root, jobs)
+            core_mod.launch_pipeline(
+                ws_root,
+                run_name,
+                [
+                    {
+                        "step": "run",
+                        "argv": argv,
+                        "log": str(run_root / "logs" / "model.log"),
+                        "host": True,
+                    }
+                ],
+            )
+            return {
+                "success": True,
+                "dry_run": False,
+                "run_name": run_name,
+                "resumed": bool(payload.get("resume")),
+                "job": core_mod.read_jobs(ws_root)["jobs"][run_name],
+                "commands": [{"step": "run", "display": " ".join(argv)}],
+            }
+
+        def read_projection(self, core_mod, run_root):
+            state = core_mod.read_managed_json(run_root / "state.json")
+            if not isinstance(state, dict):
+                return {}
+            projection = {
+                "run_id": f"live-{run_root.name}",
+                "attempt_order": ["attempt-0"],
+                "attempts": {"attempt-0": {"attempt_id": "attempt-0", "finished_at": "2026-01-01T00:00:00Z"}},
+                "evaluations": [
+                    {
+                        "evaluation_id": "ev-0",
+                        "split": "val",
+                        "complete": True,
+                        "metrics": {"val_acc": float(state["val_acc"])},
+                    }
+                ],
+            }
+            if state.get("stage") == "completed":
+                projection["result"] = {"status": "completed", "val_acc": float(state["val_acc"])}
+            return projection
+
+        def overview_config(self, core_mod, ws_root, host, model_meta):
+            return {"primary_metric": "val_acc"}
+
+        def phase(self, core_mod, run_root, run_dir, status, archive, job, model_meta):
+            state = core_mod.read_managed_json(run_root / "state.json")
+            if isinstance(state, dict) and state.get("stage"):
+                return {"label": str(state["stage"]), "stage": str(state["stage"])}
+            return {}
+
+        def can_resume(self, core_mod, archive, job, execution_status):
+            return (job or {}).get("status") == "stopped"
+
+    def poll_run(base_url, pred):
+        deadline = time.monotonic() + 10.0
+        last = None
+        while time.monotonic() < deadline:
+            code, payload = request(f"{base_url}/api/run?root={root}&name=live-run")
+            last = (code, payload)
+            if code == 200 and pred(payload):
+                return payload
+            time.sleep(0.05)
+        raise AssertionError(f"Timed out waiting for run condition; last response: {last}")
+
+    local_model.register_runner(LiveModelRunner())
+    try:
+        with serving(server) as base:
+            code, boot = request(f"{base}/api/bootstrap?root={root}&refresh=1")
+            assert code == 200 and boot["success"]
+            model_item = next(row for row in boot["experiments"] if row["path"] == "model:live_model")
+            assert model_item["optimization_objects"] == ["model"]
+
+            code, preview = request(
+                f"{base}/api/experiment",
+                body={
+                    "root": str(root),
+                    "base": "model:live_model",
+                    "name": "live-exp",
+                    "optimization_object": "model",
+                    "action": "preview-yaml",
+                    "max_attempts": 3,
+                },
+            )
+            assert code == 200 and preview["preview"] is True and "max_attempts: 3" in preview["content"]
+
+            code, saved = request(
+                f"{base}/api/experiment",
+                body={
+                    "root": str(root),
+                    "base": "model:live_model",
+                    "name": "live-exp",
+                    "optimization_object": "model",
+                    "max_attempts": 3,
+                },
+            )
+            assert code == 200 and saved["path"] == "model:live-exp"
+
+            code, dry = request(
+                f"{base}/api/start",
+                body={"root": str(root), "run_name": "live-run", "experiment": "model:live-exp", "dry_run": True},
+            )
+            assert code == 200 and dry["ready"] is True
+
+            code, started = request(
+                f"{base}/api/start",
+                body={
+                    "root": str(root),
+                    "run_name": "live-run",
+                    "experiment": "model:live-exp",
+                    "dry_run": False,
+                    "confirm": True,
+                },
+            )
+            assert code == 200 and started["success"]
+            running_detail = poll_run(
+                base,
+                lambda d: d.get("status") == "running" and (d.get("phase") or {}).get("stage") == "sft_round_1",
+            )
+            assert running_detail["metrics"]["val"] == {"val_acc": 0.42}
+
+            code, stop_ack = request(f"{base}/api/stop", body={"root": str(root), "name": "live-run"})
+            assert code == 200 and stop_ack["success"]
+            stopped_detail = poll_run(base, lambda d: d.get("status") == "stopped")
+            assert stopped_detail["model_resume"] is True
+            assert stopped_detail["phase"]["stage"] == "paused"
+
+            code, resumed = request(
+                f"{base}/api/start",
+                body={
+                    "root": str(root),
+                    "run_name": "live-run",
+                    "experiment": "model:live-exp",
+                    "dry_run": False,
+                    "confirm": True,
+                    "resume": True,
+                },
+            )
+            assert code == 200 and resumed["resumed"] is True
+            done_detail = poll_run(base, lambda d: d.get("status") == "completed")
+            assert done_detail["model_resume"] is False
+            assert done_detail["experiment_status"] == "finished"
+            assert done_detail["result"]["val_acc"] == 0.88
+            assert done_detail["phase"]["stage"] == "completed"
+            assert done_detail["metrics"]["val"] == {"val_acc": 0.88}
+
+            code, listed = request(f"{base}/api/runs?root={root}")
+            assert code == 200 and listed["success"]
+            row = next(item for item in listed["runs"] if item["name"] == "live-run")
+            assert row["has_archive"] is True
+    finally:
+        local_model.unregister_runner("live-e2e-model")

@@ -875,3 +875,67 @@ def test_stop_reports_e302_err_13_fnm_03_and_typ_07(project):
     assert "src/codecheck_sediment.py:45: G.TYP.07" not in reason
     assert "src/codecheck_sediment.py:48: G.TYP.07" not in reason
 
+
+def test_layer_diagnostics_blocks_new_reverse_adapter_imports(tmp_path):
+    from scripts.agent_lint import check
+
+    bad = tmp_path / "src/corsi/adapters/trainers/custom.py"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("from adapters.trainers.custom import CustomTrainer\n")
+
+    allowlisted = tmp_path / "src/corsi/run/harness.py"
+    allowlisted.parent.mkdir(parents=True)
+    allowlisted.write_text(
+        "from adapters.workers.jiuwenswarm.worker import Foo\n"
+        "from adapters.trainers.custom import CustomTrainer\n"
+    )
+
+    issues = check.layer_diagnostics(tmp_path)
+    assert any("src/corsi/adapters/trainers/custom.py:1 LAYER_BOUNDARY" in issue for issue in issues)
+    assert not any("src/corsi/run/harness.py:1 LAYER_BOUNDARY" in issue for issue in issues)
+    assert any("src/corsi/run/harness.py:2 LAYER_BOUNDARY" in issue for issue in issues)
+
+
+def test_example_diagnostics_validates_optional_models_section(project):
+    from scripts.agent_lint import check
+
+    examples = project / "examples/demo_model"
+    examples.mkdir(parents=True)
+    (examples / "README.md").write_text("# Demo Model\n")
+    (project / "examples/README.md").write_text("[demo_model](demo_model/README.md#demo-model)\n")
+    (examples / "rsi-lab-model.yaml").write_text("title: Demo Model\nrunner: unknown_model_runner\n")
+
+    runner_dst = project / "apps/rsi_lab/tools/rsi_lab_local_model.py"
+    runner_dst.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "apps/rsi_lab/tools/rsi_lab_local_model.py", runner_dst)
+    subprocess.run([git_executable(), "-C", project, "add", "examples"], check=True)
+
+    catalog = project / "config/official_cases.json"
+    catalog.parent.mkdir(exist_ok=True)
+    catalog.write_text(json.dumps({"configurations": {}, "artifacts": {}, "models": {}}))
+    assert check.example_diagnostics(project) == []
+
+    catalog.write_text(
+        json.dumps(
+            {
+                "configurations": {},
+                "artifacts": {},
+                "models": {"demo": "examples/demo_model/rsi-lab-model.yaml"},
+            }
+        )
+    )
+    issues = check.example_diagnostics(project)
+    assert any("models.demo" in issue and "未知 model runner" in issue for issue in issues)
+
+    runner_dst.write_text(
+        runner_dst.read_text(encoding="utf-8") + '\nBUILTIN_RUNNERS["demo_runner"] = "rsi_lab_demo.py"\n',
+        encoding="utf-8",
+    )
+    runner_stub = runner_dst.with_name("rsi_lab_demo.py")
+    runner_stub.write_text("# stub\n", encoding="utf-8")
+    (examples / "rsi-lab-model.yaml").write_text("title: Demo Model\nrunner: demo_runner\n", encoding="utf-8")
+    assert check.example_diagnostics(project) == []
+
+    runner_stub.unlink()
+    issues = check.example_diagnostics(project)
+    assert any("models.demo" in issue and "model runner 模块缺失" in issue for issue in issues)

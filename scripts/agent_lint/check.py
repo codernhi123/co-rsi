@@ -297,12 +297,35 @@ LAYER_FORBIDDEN = {
     "substrate": ("corsi.kernel", "corsi.orchestration", "corsi.run", "corsi.views"),
     "kernel": ("corsi.run", "corsi.views"),
 }
-LAYER_ALLOWLIST = {
-    ("src/corsi/substrate/sandbox/process.py", "corsi.kernel.execution.supervisor"),
-    ("src/corsi/substrate/reporting.py", "corsi.views"),
-    ("src/corsi/kernel/assembly.py", "corsi.run.run_format"),
-    ("src/corsi/kernel/assembly.py", "corsi.run.broker_environment"),
-}
+LAYER_ALLOWLIST = frozenset(
+    {
+        ("src/corsi/substrate/sandbox/process.py", "corsi.kernel.execution.supervisor"),
+        ("src/corsi/substrate/reporting.py", "corsi.views"),
+        ("src/corsi/kernel/assembly.py", "corsi.run.run_format"),
+        ("src/corsi/kernel/assembly.py", "corsi.run.broker_environment"),
+    }
+)
+ADAPTER_REVERSE_ALLOWLIST = frozenset(
+    {
+        ("src/corsi/substrate/sandbox/experiment_broker.py", "adapters.targets.harness.liteagent"),
+        ("src/corsi/agents/appworld/runner.py", "adapters.benchmarks.appworld"),
+        ("src/corsi/adapters/targets/local.py", "adapters.targets.harness.liteagent"),
+        ("src/corsi/adapters/targets/games/__init__.py", "adapters.targets.games"),
+        ("src/corsi/adapters/shared/backends.py", "adapters.workers.jiuwenswarm.worker"),
+        ("src/corsi/adapters/benchmarks/registration.py", "adapters.benchmarks.registry"),
+        ("src/corsi/adapters/benchmarks/jevbench/harness_jev.py", "adapters.benchmarks.jevbench.benchmark"),
+        ("src/corsi/adapters/workers/client.py", "adapters.workers.jiuwenswarm.worker"),
+        ("src/corsi/adapters/workers/client.py", "adapters.workers.liteagent.worker"),
+        ("src/corsi/adapters/workers/isolated/cli.py", "adapters.workers.continuous_session.drivers.jiuwenswarm"),
+        ("src/corsi/run/harness.py", "adapters.workers.jiuwenswarm.worker"),
+        ("src/corsi/run/broker_environment.py", "adapters.targets.harness.liteagent"),
+        ("src/corsi/run/swebench_reference.py", "adapters.benchmarks.swebench.data"),
+        ("src/corsi/views/swebench_reference.py", "adapters.benchmarks.swebench.official"),
+        ("src/corsi/reports/swebench_evolution_summary.py", "adapters.benchmarks.swebench.official"),
+        ("src/corsi/reports/swebench_pilot.py", "adapters.benchmarks.swebench"),
+        ("src/corsi/reports/verify_experiment_pair.py", "adapters.benchmarks.searchqa.data"),
+    }
+)
 
 
 def _imported_targets(tree):
@@ -317,8 +340,9 @@ def _imported_targets(tree):
                     yield node.lineno, f"{node.module}.{alias.name}"
 
 
-def _is_allowlisted(rel, target):
-    for allowed_rel, prefix in LAYER_ALLOWLIST:
+def _is_allowlisted(rel, target, allowlist=None):
+    entries = LAYER_ALLOWLIST if allowlist is None else allowlist
+    for allowed_rel, prefix in entries:
         if rel == allowed_rel and (target == prefix or target.startswith(prefix + ".")):
             return True
     return False
@@ -329,27 +353,33 @@ def layer_diagnostics(root):
     if not corsi_root.is_dir():
         return []
     issues = []
-    for layer, forbidden in LAYER_FORBIDDEN.items():
-        layer_dir = corsi_root / layer
-        if not layer_dir.is_dir():
+    for path in sorted(corsi_root.rglob("*.py")):
+        if "__pycache__" in path.parts or not path.is_file():
             continue
-        for path in sorted(layer_dir.rglob("*.py")):
-            if "__pycache__" in path.parts or not path.is_file():
-                continue
-            rel = path.relative_to(root).as_posix()
-            try:
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-            except SyntaxError:
-                continue
-            reported = set()
-            for lineno, target in _imported_targets(tree):
-                if any(target == p or target.startswith(p + ".") for p in forbidden) and not _is_allowlisted(
-                    rel, target
-                ):
-                    key = (lineno, target)
-                    if key not in reported:
-                        reported.add(key)
-                        issues.append(f"{rel}:{lineno} LAYER_BOUNDARY {layer} 层禁止反向引用 {target}")
+        rel = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        except SyntaxError:
+            continue
+        rel_parts = path.relative_to(corsi_root).parts
+        layer = rel_parts[0] if len(rel_parts) > 1 else ""
+        forbidden = LAYER_FORBIDDEN.get(layer, ())
+        reported_layer = set()
+        reported_adapter_lines = set()
+        for lineno, target in _imported_targets(tree):
+            if forbidden and any(target == p or target.startswith(p + ".") for p in forbidden) and not _is_allowlisted(
+                rel, target
+            ):
+                key = (lineno, target)
+                if key not in reported_layer:
+                    reported_layer.add(key)
+                    issues.append(f"{rel}:{lineno} LAYER_BOUNDARY {layer} 层禁止反向引用 {target}")
+            if (target == "adapters" or target.startswith("adapters.")) and not _is_allowlisted(
+                rel, target, ADAPTER_REVERSE_ALLOWLIST
+            ):
+                if lineno not in reported_adapter_lines:
+                    reported_adapter_lines.add(lineno)
+                    issues.append(f"{rel}:{lineno} LAYER_BOUNDARY src/corsi 禁止新增反向引用顶层 adapters：{target}")
     return issues
 
 
@@ -398,7 +428,9 @@ def example_diagnostics(root):
         entries = json.loads(catalog.read_text(), object_pairs_hook=unique_keys)
         if not isinstance(entries, dict):
             raise ValueError("需要 JSON 对象")
-        for section in ("configurations", "artifacts"):
+        for section in ("configurations", "artifacts", "models"):
+            if section == "models" and section not in entries:
+                continue
             mapping = entries.get(section)
             if not isinstance(mapping, dict):
                 raise ValueError(f"{section} 需要名称到路径的映射")
@@ -423,6 +455,22 @@ def example_diagnostics(root):
                             if (not recipe.is_relative_to(path.parent) or not recipe.is_file()
                                     or recipe.suffix not in (".yaml", ".yml")):
                                 raise ValueError(f"无法定位模板配方：{recipe}")
+                    elif section == "models":
+                        runner_module = root / "apps/rsi_lab/tools/rsi_lab_local_model.py"
+                        if not runner_module.is_file():
+                            raise ValueError("缺少 apps/rsi_lab/tools/rsi_lab_local_model.py")
+                        namespace = runpy.run_path(str(runner_module))
+                        parse_fn = namespace.get("parse_model_manifest")
+                        builtin_runners = namespace.get("BUILTIN_RUNNERS")
+                        if not callable(parse_fn) or not isinstance(builtin_runners, dict):
+                            raise ValueError("rsi_lab_local_model.py 缺少清单校验入口或 BUILTIN_RUNNERS")
+                        parse_fn(path, doc)
+                        runner_id = doc.get("runner")
+                        runner_file = builtin_runners.get(runner_id)
+                        if not isinstance(runner_file, str) or not runner_file:
+                            raise ValueError(f"未知 model runner：{runner_id}")
+                        if not runner_module.with_name(runner_file).is_file():
+                            raise ValueError(f"model runner 模块缺失：{runner_file}")
                 except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
                     issues.append(f"config/official_cases.json EXAMPLE_CONFIG {section}.{name} → {filename}：{exc}")
     except (OSError, ValueError) as exc:
@@ -509,7 +557,10 @@ def _runnable_example_configs(root):
     for candidate in sorted(examples_root.rglob("*.y*ml")):
         if not candidate.is_file() or candidate.suffix.lower() not in (".yaml", ".yml"):
             continue
-        if candidate.name == "rsi-lab-artifact.yaml" or candidate.name.endswith(".example.yaml"):
+        if (
+            candidate.name in ("rsi-lab-artifact.yaml", "rsi-lab-model.yaml")
+            or candidate.name.endswith(".example.yaml")
+        ):
             continue
         rel_parts = candidate.relative_to(examples_root).parts[:-1]
         if any(part in excluded_dirs or part.startswith("workspace_seed") for part in rel_parts):

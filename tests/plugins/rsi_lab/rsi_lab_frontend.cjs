@@ -16,7 +16,12 @@ function app({blockedStorage = false, hostRoot} = {}) {
       addEventListener(name, fn) { this.listeners.set(name, fn); }, querySelectorAll() { return []; },
       removeAttribute(name) { delete this[name]; },
       replaceChildren(...options) { this.options = options; },
-      add(option) { this.options.push(option); },
+      options: [],
+      add(option) { option.index = this.options.length; this.options.push(option); },
+      remove(index) {
+        this.options.splice(index, 1);
+        this.options.forEach((opt, idx) => { opt.index = idx; });
+      },
       appendChild(child) { (this.options ??= []).push(child); },
     });
     return elements.get(id);
@@ -916,4 +921,121 @@ test('declared duration keeps its unit and lower value wins the comparison', () 
   assert.match(result, /<td>5 s<\/td>/);
   assert.match(result, /comparison-best">3 s<\/strong>/);
   assert.doesNotMatch(result, /%/);
+});
+
+test('model object option appears dynamically and model resume triggers /api/start with resume', async () => {
+  const { element, run } = app();
+  element('optimizationObject').options = [
+    { value: 'harness', text: 'Harness', index: 0 },
+    { value: 'artifact', text: 'Artifact', index: 1 },
+  ];
+  element('optimizationObject').value = 'harness';
+
+  run(`
+    state.catalog = { experiments: [{ path: 'searchqa/e.yaml', benchmark: 'searchqa', optimization_objects: ['harness'] }] };
+    renderExperimentSelectors();
+  `);
+  assert.deepEqual(element('optimizationObject').options.map((opt) => opt.value), ['harness', 'artifact']);
+
+  run(`
+    state.catalog = { experiments: [
+      { path: 'searchqa/e.yaml', benchmark: 'searchqa', optimization_objects: ['harness'] },
+      { path: 'model:dummy', benchmark: 'model_eval', optimization_objects: ['model'], kind: 'model' },
+    ] };
+    renderExperimentSelectors();
+  `);
+  assert.deepEqual(element('optimizationObject').options.map((opt) => opt.value), ['harness', 'artifact', 'model']);
+
+  run(`
+    state.catalog = { experiments: [{ path: 'searchqa/e.yaml', benchmark: 'searchqa', optimization_objects: ['harness'] }] };
+    $('optimizationObject').value = 'model';
+    renderExperimentSelectors();
+  `);
+  assert.deepEqual(element('optimizationObject').options.map((opt) => opt.value), ['harness', 'artifact']);
+  assert.equal(element('optimizationObject').value, 'harness');
+
+  element('metricTokens').textContent = '—';
+  run(`
+    const posted = [];
+    window.confirm = () => true;
+    post = async (url, body) => { posted.push({ url, body }); return { ok: true }; };
+    loadDetail = async () => {};
+    renderCalls = renderDetailScore = renderTimeline = renderEvaluations = renderAttempts = renderLogOptions = () => {};
+    state.detail = {
+      name: 'model-run-1',
+      run_root: '/tmp/model-run-1',
+      status: 'stopped',
+      job: { kind: 'model', runner: 'dummy-local-model', experiment: 'model:dummy', status: 'stopped' },
+      model_resume: true,
+      config: {},
+      attempts: [],
+      evaluations: [],
+      phase: { label: '已暂停' },
+    };
+    renderDetail();
+    window.__posted = posted;
+  `);
+  assert.equal(element('artifactResume').hidden, false);
+  await element('artifactResume').listeners.get('click')();
+  const calls = run('window.__posted');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/api/start');
+  assert.equal(calls[0].body.resume, true);
+  assert.equal(calls[0].body.run_name, 'model-run-1');
+
+  run(`
+    state.detail = {
+      name: 'model-run-2',
+      run_root: '/tmp/model-run-2',
+      status: 'stopped',
+      job: { kind: 'model', runner: 'dummy-local-model', experiment: 'model:dummy', status: 'stopped' },
+      model_resume: false,
+      config: {},
+      attempts: [],
+      evaluations: [],
+      phase: { label: '已停止' },
+    };
+    renderDetail();
+  `);
+  assert.equal(element('artifactResume').hidden, true);
+});
+
+test('collectForm produces a valid payload for a selected model template', () => {
+  const { element, run } = app();
+  element('optimizationObject').options = [
+    { value: 'harness', text: 'Harness', index: 0 },
+    { value: 'artifact', text: 'Artifact', index: 1 },
+  ];
+  element('optimizationObject').value = 'harness';
+
+  run(`
+    state.root = '/platform';
+    state.catalog = {
+      scale_defaults: { max_attempts: 3 },
+      experiments: [
+        {
+          path: 'model:dummy',
+          name: 'Dummy Model',
+          benchmark: 'model_eval',
+          optimization_objects: ['model'],
+          kind: 'model',
+          configuration_kind: 'model_runner',
+          counts: { train: 0, val: 0, test: 0 },
+        },
+      ],
+      method_templates: [],
+    };
+    renderExperimentSelectors();
+    $('optimizationObject').value = 'model';
+    renderExperimentSelectors();
+  `);
+  assert.equal(element('baseSelect').value, 'model:dummy');
+  element('expName').value = 'my-model-exp';
+  element('maxAttempts').value = '2';
+
+  const payload = run('collectForm()');
+  assert.equal(payload.optimization_object, 'model');
+  assert.equal(payload.base, 'model:dummy');
+  assert.equal(payload.name, 'my-model-exp');
+  assert.equal(payload.max_attempts, 2);
 });

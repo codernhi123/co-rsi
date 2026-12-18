@@ -9,6 +9,7 @@ modules:
 files:
 - apps/rsi_lab/tools/rsi_lab_core.py
 - apps/rsi_lab/tools/rsi_lab_api.py
+- apps/rsi_lab/tools/rsi_lab_local_model.py
 - apps/rsi_lab/tools/rsi_lab_records.py
 - src/corsi/views/records.py
 - apps/rsi_lab/frontend/app.js
@@ -174,6 +175,10 @@ src/corsi/views/records.py  # 框架公共运行记录投影
 通用产物入口从受信任运行时的声明发现模板，将模板路径、支持的算子、编辑文件和参数交给表单。插件限定覆盖范围，确认后生成实际 Recipe，通过运行容器初始化并执行。论文模板配置编译、证据和评估端口，通用 Runner 使用该 Recipe 启动。 [产物契约](../../specs/S-26-artifact-recipes.md) · [论文模板](../../../../examples/paper_refinement/rsi-lab-artifact.yaml) · [论文设计](../D-20261112-paper-refinement/design.md)
 
 CANNBench 源码优化复用产物入口，使用受信任模板绑定专用 Runner、种子和本地资源。预览只检查条件并列缺项，正式启动使用专用容器及卷，验证机执行官方测量；凭据和挂载由本地受信配置决定。插件投影作业进度和评估事实，恢复使用同一运行身份和卷，导出选中快照。 [专用 Runner](../../../../apps/rsi_lab/tools/rsi_lab_cannbench_runtime.py) · [平台契约](../../specs/S-17-cannbench-product-tuning.md)
+
+### 模型优化与 LocalModelRunner 协议
+
+模型微调类实验（`optimization_objects: ["model"]`）通过 `config/official_cases.json` 的可选 `"models"` 段与 `rsi-lab-model.yaml` 清单发现，模板发现、配置生成、启动编排与运行时钩子均收敛在扁平模块 `rsi_lab_local_model.py` 中（`rsi_lab_core.py` 仅保留线程安全懒加载与薄分发入口）。`LocalModelRunner` 与带默认空实现的 `BaseLocalModelRunner` 完整声明 `catalog` / `configuration` / `start` 及可选的 `read_projection` / `overview_config` / `phase` / `can_resume` 协议；正式入仓模板须在 `BUILTIN_RUNNERS` 静态登记 Runner，运行期 `register_runner()` 仅用于单测和外部插件。Lab 服务端本身不直接导入 `torch` 或推理框架，环境与 GPU 探测通过受限子进程完成；具体后端 Runner（如后续多卡训练适配器）按 `plugins/rsi-lab/deploy.py` 的扁平 `tools/rsi_lab_*.py` 布局接入即可保持插件安装隔离。
 
 ## 读取运行进度与结果
 

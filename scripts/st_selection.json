@@ -189,7 +189,8 @@
     },
     "adapters-trainers": {
       "sources": [
-        "src/corsi/adapters/trainers/"
+        "src/corsi/adapters/trainers/",
+        "adapters/trainers/"
       ],
       "replay_e2e": [
         "tests/system_tests/adapters/trainers/test_causal_verl_bridge.py"

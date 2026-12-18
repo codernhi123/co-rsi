@@ -972,7 +972,14 @@ function isBundledTemplate(item) {
 }
 
 function isFileRecipe(base) {
-  return base?.configuration_kind === "file_recipe" || base?.path?.startsWith("artifact:") || base?.optimization_objects?.includes("artifact");
+  return (
+    base?.configuration_kind === "file_recipe"
+    || base?.configuration_kind === "model_runner"
+    || base?.path?.startsWith("artifact:")
+    || base?.path?.startsWith("model:")
+    || base?.optimization_objects?.includes("artifact")
+    || base?.optimization_objects?.includes("model")
+  );
 }
 
 function renderExperimentSelectors() {
@@ -990,13 +997,29 @@ function renderExperimentSelectors() {
     labels.set(id, item.scenario_label || labels.get(id) || id);
   }
   const artifact = [...labels.keys()].filter((id) => objectsByScenario.get(id).has("artifact"));
-  const harness = [...labels.keys()].filter((id) => !objectsByScenario.get(id).has("artifact"));
+  const model = [...labels.keys()].filter((id) => objectsByScenario.get(id).has("model"));
+  const harness = [...labels.keys()].filter(
+    (id) => !objectsByScenario.get(id).has("artifact") && !objectsByScenario.get(id).has("model")
+  );
   const group = (title, ids) => ids.length ? `<optgroup label="${title}">${ids.map((id) =>
     `<option value="${escapeHtml(id)}">${escapeHtml(labels.get(id))}</option>`).join("")}</optgroup>` : "";
-  select.innerHTML = '<option value="">全部场景</option>' + group("Harness 优化", harness) + group("产物优化", artifact);
-  const available = [...labels.keys()].filter((id) => objectsByScenario.get(id).has(currentObject));
+  select.innerHTML = '<option value="">全部场景</option>'
+    + group("Harness 优化", harness)
+    + group("产物优化", artifact)
+    + group("模型优化", model);
+  const objectSelect = $("optimizationObject");
+  const hasModelOption = [...objectSelect.options].some((option) => option.value === "model");
+  if (model.length && !hasModelOption) objectSelect.add(new Option("Model", "model"));
+  if (!model.length && hasModelOption) {
+    if (objectSelect.value === "model") objectSelect.value = "harness";
+    for (const option of [...objectSelect.options]) {
+      if (option.value === "model") objectSelect.remove(option.index);
+    }
+  }
+  const activeObject = objectSelect.value;
+  const available = [...labels.keys()].filter((id) => objectsByScenario.get(id).has(activeObject));
   select.value = available.includes(previous) ? previous
-    : currentObject === "harness" && available.includes("searchqa") ? "searchqa"
+    : activeObject === "harness" && available.includes("searchqa") ? "searchqa"
       : available[0] || "";
   renderBaseOptions();
 }
@@ -1007,7 +1030,7 @@ function renderBaseOptions(preferredPath = "") {
   const candidates = (state.catalog.experiments || [])
     .filter((item) => !item.error && (!benchmark || (item.benchmark || "未标注") === benchmark)
       && (item.optimization_objects || ["harness"]).includes(object));
-  const artifact = object === "artifact" || (candidates.length > 0 && candidates.every(isFileRecipe));
+  const artifact = object === "artifact" || object === "model" || (candidates.length > 0 && candidates.every(isFileRecipe));
   const harness = $("harnessBase");
   $("harnessBaseField").hidden = artifact;
   const backendOf = (item) => item.backend || "";
@@ -1057,15 +1080,17 @@ function renderBaseOptions(preferredPath = "") {
     || ordered[0];
   select.disabled = !preferred;
   ["createBtn", "runBtn"].forEach((id) => { $(id).disabled = !preferred; });
-  $("yamlOpen").disabled = !preferred || object === "artifact";
+  $("yamlOpen").disabled = !preferred || object === "artifact" || object === "model";
   if (preferred) {
     select.value = preferred.path;
     applyBaseDefaults(preferred);
   } else {
     applyTemplateImage(null);
-    $("benchmarkMeta").textContent = artifact
-      ? state.catalog.artifact_warnings?.join(" · ") || "当前场景暂无产物模板。"
-      : "";
+    $("benchmarkMeta").textContent = object === "model"
+      ? state.catalog.model_warnings?.join(" · ") || "当前场景暂无模型模板。"
+      : artifact
+        ? state.catalog.artifact_warnings?.join(" · ") || "当前场景暂无产物模板。"
+        : "";
     select.innerHTML = '<option value="">暂无兼容任务模板</option>';
     renderMethodOptions(null);
   }
@@ -2167,9 +2192,13 @@ function renderDetail() {
     }
   }
   const artifact = detail.job?.kind === "artifact";
+  const modelJob = detail.job?.kind === "model";
   const selected = detail.selected_version || detail.result?.selected_version;
-  $("artifactResume").hidden = !artifact || (detail.job.runner === "cannbench-product"
-    ? !detail.cannbench_resume : !["failed", "stopped"].includes(detail.job.status));
+  $("artifactResume").hidden = !(
+    (artifact && (detail.job.runner === "cannbench-product"
+      ? detail.cannbench_resume : ["failed", "stopped"].includes(detail.job.status)))
+    || (modelJob && detail.model_resume)
+  );
   $("artifactExport").hidden = !artifact || !selected;
   const reasons = {
     attempt_limit: "达到尝试次数上限", budget_exhausted: "达到用量预算",
@@ -3322,6 +3351,8 @@ $("artifactResume").addEventListener("click", async () => {
   try {
     if (detail.job.runner === "cannbench-product") {
       await post("/api/resume", withRoot({name: detail.name, dry_run: false, confirm: true}));
+    } else if (detail.job.kind === "model") {
+      await post("/api/start", withRoot({run_name: detail.name, experiment: detail.job.experiment, dry_run: false, confirm: true, resume: true}));
     } else {
       await post("/api/start", withRoot({run_name: detail.name, experiment: detail.job.experiment, dry_run: false, confirm: true}));
     }

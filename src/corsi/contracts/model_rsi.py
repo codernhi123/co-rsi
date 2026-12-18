@@ -5,26 +5,23 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Protocol
 
-ModelFormat = Literal["hf_full_safetensors", "peft_lora", "gguf", "portable_json_weights"]
-InferenceProtocol = Literal["jev_systemone", "openai_chat", "openai_responses"]
-TrainMethod = Literal[
-    "jev_ce_sft",
-    "jev_candidate_rl",
-    "linear_merge",
-    "ties_merge",
-    "causal_sft",
-    "causal_dpo",
-    "agentic_grpo",
-]
-FinetuneType = Literal["full", "lora", "merge_only"]
+ModelFormat = str
+InferenceProtocol = str
+TrainMethod = str
+FinetuneType = str
 
-VALID_MODEL_FORMATS: frozenset[str] = frozenset({"hf_full_safetensors", "peft_lora", "gguf", "portable_json_weights"})
-VALID_INFERENCE_PROTOCOLS: frozenset[str] = frozenset({"jev_systemone", "openai_chat", "openai_responses"})
-VALID_TRAIN_METHODS: frozenset[str] = frozenset(
+BUILTIN_MODEL_FORMATS: frozenset[str] = frozenset(
+    {"hf_full_safetensors", "peft_lora", "gguf", "portable_json_weights"}
+)
+BUILTIN_INFERENCE_PROTOCOLS: frozenset[str] = frozenset(
+    {"jev_systemone", "openai_chat", "openai_responses"}
+)
+BUILTIN_TRAIN_METHODS: frozenset[str] = frozenset(
     {
         "jev_ce_sft",
         "jev_candidate_rl",
@@ -35,7 +32,22 @@ VALID_TRAIN_METHODS: frozenset[str] = frozenset(
         "agentic_grpo",
     }
 )
-VALID_FINETUNE_TYPES: frozenset[str] = frozenset({"full", "lora", "merge_only"})
+BUILTIN_FINETUNE_TYPES: frozenset[str] = frozenset({"full", "lora", "merge_only"})
+
+# Backward-compatible aliases exposing the built-in identifier sets.
+VALID_MODEL_FORMATS: frozenset[str] = BUILTIN_MODEL_FORMATS
+VALID_INFERENCE_PROTOCOLS: frozenset[str] = BUILTIN_INFERENCE_PROTOCOLS
+VALID_TRAIN_METHODS: frozenset[str] = BUILTIN_TRAIN_METHODS
+VALID_FINETUNE_TYPES: frozenset[str] = BUILTIN_FINETUNE_TYPES
+
+_CONTRACT_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
+
+
+def _check_contract_slug(value: object, field_name: str) -> None:
+    if not isinstance(value, str) or not _CONTRACT_SLUG_RE.fullmatch(value):
+        raise ValueError(
+            f"Invalid {field_name}: {value!r} (expected lowercase snake_case slug matching ^[a-z][a-z0-9_]{{1,63}}$)"
+        )
 
 
 def _canonical_json(data: object) -> bytes:
@@ -76,10 +88,8 @@ class ModelRef:
             raise ValueError("ModelRef.base_model must be a nonempty string")
         if not isinstance(self.base_revision, str) or not self.base_revision.strip():
             raise ValueError("ModelRef.base_revision must be a nonempty string")
-        if self.format not in VALID_MODEL_FORMATS:
-            raise ValueError(f"Unsupported ModelRef.format: {self.format!r}")
-        if self.inference_protocol not in VALID_INFERENCE_PROTOCOLS:
-            raise ValueError(f"Unsupported ModelRef.inference_protocol: {self.inference_protocol!r}")
+        _check_contract_slug(self.format, "ModelRef.format")
+        _check_contract_slug(self.inference_protocol, "ModelRef.inference_protocol")
         _check_sha256_or_none(self.blob_sha256, "ModelRef.blob_sha256")
         _check_sha256_or_none(self.train_dataset_sha256, "ModelRef.train_dataset_sha256")
         if type(self.blob_size_bytes) is not int or self.blob_size_bytes < 0:
@@ -180,10 +190,8 @@ class TrainRecipeConfig:
     extra_knobs: dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.method not in VALID_TRAIN_METHODS:
-            raise ValueError(f"Unsupported TrainRecipeConfig.method: {self.method!r}")
-        if self.finetune_type not in VALID_FINETUNE_TYPES:
-            raise ValueError(f"Unsupported TrainRecipeConfig.finetune_type: {self.finetune_type!r}")
+        _check_contract_slug(self.method, "TrainRecipeConfig.method")
+        _check_contract_slug(self.finetune_type, "TrainRecipeConfig.finetune_type")
         if self.method in ("linear_merge", "ties_merge"):
             if not self.merge_sources:
                 raise ValueError(f"{self.method} requires nonempty merge_sources")
