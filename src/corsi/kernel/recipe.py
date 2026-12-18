@@ -143,9 +143,7 @@ def load_recipe(
     path = Path(path).resolve(strict=content is None)
     try:
         raw = (
-            path.read_bytes()
-            if content is None
-            else (content.encode("utf-8") if isinstance(content, str) else content)
+            path.read_bytes() if content is None else (content.encode("utf-8") if isinstance(content, str) else content)
         )
         data = load_configuration(raw)
     except (yaml.YAMLError, ConfigurationError, RecursionError) as exc:
@@ -291,9 +289,7 @@ class ComponentCheck:
                 if session:
                     scope = getattr(cls, "session_scope", None)
                     if not callable(scope):
-                        raise ConfigurationError(
-                            "config.session.enabled", "Operator must implement session_scope(ctx)"
-                        )
+                        raise ConfigurationError("config.session.enabled", "Operator must implement session_scope(ctx)")
                     inspect.signature(scope).bind(None, None)
                 else:
                     options = {key: value for key, value in options.items() if key != "session"}
@@ -592,12 +588,25 @@ def _normalize_components(
     evaluation = checked("evaluation", evaluation_fields)
     operators = checked("operators", lambda: fields(config["operators"], {}, required_operators))
 
-    def worker_fields(value=None):
+    def worker_fields(value=None, *, named=True):
         if value is None:
             value = config["worker"]
         if value is None:
             return None
-        w = fields(value, {"normalization": {}}, ("client", "provider", "model_name"))
+        defaults = {"normalization": {}, **({"models": None} if named else {})}
+        w = fields(value, defaults, ("client", "provider", "model_name"))
+        declared = w.pop("models", None)
+        if declared is not None:
+            if not isinstance(declared, dict) or not declared:
+                raise ConfigurationError("models", "Expected a nonempty mapping of named models")
+            for name in declared:
+                if (
+                    not isinstance(name, str)
+                    or not name
+                    or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in name)
+                ):
+                    raise ConfigurationError("models", "Model names use lowercase letters, digits, - and _")
+            w["models"] = {name: worker_fields(declared[name], named=False) for name in sorted(declared)}
         for k in ("provider", "model_name"):
             text(w[k], k)
         w["normalization"] = fields(
@@ -627,7 +636,7 @@ def _normalize_components(
         e = fields(config["experience"], {"timeout": 60, "model": None}, ("operator",))
         number(e["timeout"], "timeout")
         if e["model"] is not None:
-            e["model"] = worker_fields(e["model"])
+            e["model"] = worker_fields(e["model"], named=False)
         return e
 
     experience = checked("experience", experience_fields)
@@ -640,6 +649,8 @@ def _normalize_components(
             references.append(("evaluation.pairwise", evaluation, "pairwise", "pairwise"))
     if worker:
         references.append(("worker.client", worker, "client", "client"))
+        for name, model in (worker.get("models") or {}).items():
+            references.append((f"worker.models.{name}.client", model, "client", "client"))
     if trainer:
         references.append(("trainer", config, "trainer", "trainer"))
     if operators:
@@ -777,19 +788,24 @@ def _normalize_components(
             )
     if errors:
         raise RecipeError(errors)
-    if (
-        worker
-        and worker["client"]["module"] == "corsi.substrate.metering.model_client"
-        and worker["model_name"] != worker["client"]["config"]["model"]
-    ):
-        raise RecipeError([dict(path="worker.model_name", reason="Must match client.config.model")])
+    if worker and worker["client"]["module"] == "corsi.substrate.metering.model_client":
+        client_model = worker["client"]["config"].get("model")
+        if client_model is not None and worker["model_name"] != client_model:
+            raise RecipeError([dict(path="worker.model_name", reason="Must match client.config.model")])
+    if worker:
+        for name, sub in (worker.get("models") or {}).items():
+            if sub["client"]["module"] == "corsi.substrate.metering.model_client":
+                sub_model = sub["client"]["config"].get("model")
+                if sub_model is not None and sub["model_name"] != sub_model:
+                    raise RecipeError(
+                        [dict(path=f"worker.models.{name}.model_name", reason="Must match client.config.model")]
+                    )
     if experience and experience["model"]:
         em = experience["model"]
-        if (
-            em["client"]["module"] == "corsi.substrate.metering.model_client"
-            and em["model_name"] != em["client"]["config"]["model"]
-        ):
-            raise RecipeError([dict(path="experience.model.model_name", reason="Must match client.config.model")])
+        if em["client"]["module"] == "corsi.substrate.metering.model_client":
+            em_model = em["client"]["config"].get("model")
+            if em_model is not None and em["model_name"] != em_model:
+                raise RecipeError([dict(path="experience.model.model_name", reason="Must match client.config.model")])
     for key, path in (
         ("execution_timeout", "target.adapter"),
         ("grading_timeout", "evaluation.benchmark"),

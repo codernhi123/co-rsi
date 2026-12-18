@@ -50,7 +50,7 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 
 ## Feature support summary
 
-The 24 built-in orchestrators and 18 algorithm directories are maintained exclusively in [Built-in orchestrators and algorithms](orchestrator-catalog.md). The 79 stage operator names live in [Operator catalog](operator-catalog.md). The table below summarizes cross-component capabilities.
+The 25 built-in orchestrators and 19 algorithm directories are maintained exclusively in [Built-in orchestrators and algorithms](orchestrator-catalog.md). The 82 stage operator names live in [Operator catalog](operator-catalog.md). The table below summarizes cross-component capabilities.
 
 | Capability | Support scope | Guide |
 | --- | --- | --- |

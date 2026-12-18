@@ -1,6 +1,6 @@
 # 内置编排器与算法目录
 
-本页是 Co-RSI 内置编排器（`library.common.orchestrators.BUILTINS` 共 24 项）与算法目录（`library/algorithms/` 共 18 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
+本页是 Co-RSI 内置编排器（`library.common.orchestrators.BUILTINS` 共 25 项）与算法目录（`library/algorithms/` 共 19 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
 
 ## 通用编排器
 
@@ -37,5 +37,6 @@
 | `population` | GEPA | 结合训练反思和验证集 Pareto 选择演进指令 | [配方](../../../library/algorithms/gepa/recipe.yaml) · [源码](../../../library/algorithms/gepa/orchestrator.py) |
 | `rrsi` | RRSI | 组织候选提议、批评筛选和评分反馈 | [配方](../../../library/algorithms/rrsi/recipe.yaml) · [源码](../../../library/algorithms/rrsi/orchestrator.py) |
 | `skillopt` | SkillOpt | patch 路径、cosine 编辑预算与跨 epoch 慢指导，交付验证最佳版本 | [说明](../../../library/algorithms/skillopt/README.md) · [源码](../../../library/algorithms/skillopt/orchestrator.py) |
+| `wallace` | Wallace | 用自适应训练评测搜索 Harness 编辑树，并在保留集上选版 | [说明](../../../library/algorithms/wallace/README.md) · [源码](../../../library/algorithms/wallace/orchestrator.py) |
 
 注：`library/algorithms/model_harness_rsi/` 提供面向模型参数与 Harness 联合演进的专用算子集（`jev_slice_diagnoser`、`jev_prob_guard`、`jev_hook_live_guard`、`model_recipe_optimizer`、`model_rsi_retention_cost_gate`），不注册独立编排器；使用方式见[配置与运行模型参数演进](../how-to/configure/model-rsi.md)。

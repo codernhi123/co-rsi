@@ -1,0 +1,138 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Checkpoint codec for Wallace RSI search state, snapshots, and evaluation receipts."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from corsi.checkpoint.algorithm import BaseCheckpoint, decode_state, encode_state, require_version
+from corsi.checkpoint.contracts import ImportPlan, IncompatibleCheckpoint, SavedState
+
+
+def collect_wallace_snapshots(state: Mapping[str, Any]) -> tuple[str, ...]:
+    """Collect every snapshot ID referenced by Wallace RSI search state in deterministic order."""
+    seen: list[str] = []
+
+    def _add(value: Any) -> None:
+        if isinstance(value, str) and value and value not in seen:
+            seen.append(value)
+
+    tree = state.get("tree") if isinstance(state.get("tree"), Mapping) else {}
+    nodes = tree.get("nodes")
+    if isinstance(nodes, Mapping):
+        for node in nodes.values():
+            if isinstance(node, Mapping):
+                _add(node.get("snapshot_id"))
+    elif isinstance(nodes, list):
+        for node in nodes:
+            if isinstance(node, Mapping):
+                _add(node.get("snapshot_id"))
+
+    admitted = state.get("admitted_snapshots")
+    if isinstance(admitted, Mapping):
+        for snap_id in admitted:
+            _add(snap_id)
+
+    for attempt in (state.get("attempts") or {}).values():
+        if isinstance(attempt, Mapping):
+            _add(attempt.get("snapshot"))
+
+    for batch in (state.get("batches") or {}).values():
+        if isinstance(batch, Mapping):
+            _add(batch.get("snapshot"))
+
+    return tuple(seen)
+
+
+def collect_wallace_evaluations(state: Mapping[str, Any]) -> tuple[str, ...]:
+    """Collect every Train and Val evaluation ID referenced by Wallace RSI search state."""
+    seen: list[str] = []
+
+    def _add(value: Any) -> None:
+        if isinstance(value, str) and value and value not in seen:
+            seen.append(value)
+
+    tree = state.get("tree") if isinstance(state.get("tree"), Mapping) else {}
+    nodes = tree.get("nodes")
+    node_iter = nodes.values() if isinstance(nodes, Mapping) else (nodes if isinstance(nodes, list) else ())
+    for node in node_iter:
+        if not isinstance(node, Mapping):
+            continue
+        evidence = node.get("evidence")
+        if isinstance(evidence, Mapping):
+            for entry in evidence.values():
+                if not isinstance(entry, Mapping):
+                    continue
+                for bucket in ("observed", "effective"):
+                    part = entry.get(bucket)
+                    if isinstance(part, Mapping):
+                        for eval_id in part.get("evaluation_ids") or ():
+                            _add(eval_id)
+
+    for eval_list in (state.get("held_out_eval_ids") or {}).values():
+        if isinstance(eval_list, (list, tuple)):
+            for eval_id in eval_list:
+                _add(eval_id)
+
+    for attempt in (state.get("attempts") or {}).values():
+        if isinstance(attempt, Mapping):
+            _add(attempt.get("ref"))
+
+    for batch in (state.get("batches") or {}).values():
+        if not isinstance(batch, Mapping):
+            continue
+        tasks_map = batch.get("tasks")
+        if isinstance(tasks_map, Mapping):
+            for row in tasks_map.values():
+                if not isinstance(row, Mapping):
+                    continue
+                for episode in row.get("episodes") or ():
+                    if isinstance(episode, (list, tuple)) and len(episode) >= 2:
+                        _add(episode[1])
+
+    for entry in state.get("digest_queue") or ():
+        if isinstance(entry, Mapping):
+            _add(entry.get("eval_id"))
+
+    for inflight in (state.get("digest_in_flight") or {}).values():
+        if isinstance(inflight, (list, tuple)):
+            for entry in inflight:
+                if isinstance(entry, Mapping):
+                    _add(entry.get("eval_id"))
+
+    return tuple(seen)
+
+
+class WallaceCheckpoint(BaseCheckpoint):
+    """Codec declaring Wallace RSI's search tree snapshots and evaluation receipts."""
+
+    method = "wallace"
+
+    @staticmethod
+    def dump(state, *, index=0, baseline="baseline"):
+        _ = (index, baseline)
+        snapshots = collect_wallace_snapshots(state)
+        evaluations = collect_wallace_evaluations(state)
+        return SavedState(encode_state(state), snapshots, evaluations)
+
+    def load(self, payload, version):
+        require_version(version, self.state_version)
+        return decode_state(payload)
+
+    def plan_import(self, state, context):
+        _ = state
+        if context.scoring_context_changed:
+            raise IncompatibleCheckpoint(
+                f"{self.method} checkpoint includes scoring-dependent state. "
+                "Choose a candidate point to change evaluation conditions."
+            )
+        return ImportPlan()
+
+    @staticmethod
+    def display(state):
+        snapshots = list(collect_wallace_snapshots(state))
+        return dict(population=snapshots, current_version=snapshots[0] if snapshots else None)
+
+
+CHECKPOINT = WallaceCheckpoint()

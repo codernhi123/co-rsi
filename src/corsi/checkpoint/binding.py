@@ -26,6 +26,7 @@ _MODULES = {
     "modular_rsi": "library.algorithms.modular_rsi.checkpoint",
     "darwinx": "library.algorithms.darwinx.checkpoint",
     "autosaddler": "library.algorithms.autosaddler.checkpoint",
+    "wallace": "library.algorithms.wallace.checkpoint",
 }
 
 

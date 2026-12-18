@@ -1,0 +1,154 @@
+name: searchqa-wallace
+target:
+  kind: agent
+  backend: liteagent
+  resources: benchmark-evolution
+  system_prompt: |-
+    You are a careful assistant solving the user's task. Use the supplied question,
+    context, skills, and any tools provided for this run. Check your work and follow
+    the requested output format. Return a clear, concise final answer.
+  runtime:
+    max_tokens: 16384
+    max_retry_tokens: null
+    failure_policy: score
+    max_turns: 10
+    timeout: 300
+    api_key_env: OPENAI_API_KEY
+    base_url_env: OPENAI_BASE_URL
+    model_env: MODEL_NAME
+    model_api: chat_completions
+    reasoning_effort: high
+    llm_max_retries: 1
+    container_image: corsi-corsi:latest
+    enable_file_tools: true
+    model_only_network: true
+    trusted_model_gateway: true
+    upstream_stream: true
+worker:
+  # Omit max_tokens so Wallace's AgentCoreClient runs uncapped (None) like upstream Wallace.
+  max_turns: 1
+  timeout: 600
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_BASE_URL
+  model_env: WORKER_MODEL_NAME
+  max_retry_tokens: null
+  reasoning_effort: high
+  model_api: chat_completions
+  llm_max_retries: 1
+  upstream_stream: true
+scope:
+  editable:
+  - prompt
+  - skill
+  - tool
+  - code
+  - config
+  no_access:
+  - runtime/**
+  - sub_agents/**
+  - tools/files.py
+  - tools/shell.py
+  - tools/web.py
+  - rails/skills.py
+  - rails/subagents.py
+  - rails/jev_gate.py
+orchestrator:
+  use: wallace
+  config:
+    gap:
+      task_episodes: 4
+      gain_gap: 2
+      pass_threshold: 3
+      triage_tolerance: 0.25
+    sampling:
+      promise: 0.0
+      climb: 0.5
+      focus_split: 3.0
+      max_focus_tasks: 5
+    placement:
+      require_gain: false
+      blank_root_net_passes: 2
+      blank_root_loss_budget: null
+    proposal_concurrency: 2
+    digester_concurrency: 8
+    episode_budget: 0
+    stall_draw_limit: 24
+    window_size: 2
+    held_out_top_k: 5
+    held_out_episodes: 4
+    held_out_training_weight: 0.25
+    search_tree_chars: 6000
+    surface_history_nodes: null
+  operators:
+    diagnose:
+      use: wallace_digester
+      config:
+        layout: auto
+        log_rules: []
+        digester_concurrency: 8
+        digester_summary_chars: 5000
+        max_transport_retries: 4
+    optimize:
+      use: wallace_agent_proposer
+      config:
+        history_enabled: true
+        history_max_queries: 512
+        history_max_chars: 250000
+        surfaces:
+        - prompt_section
+        - skill
+        - tool
+        - rail
+        layout: auto
+        resource_policy: code
+        max_iterations: 60
+        warning_turns: 5
+        max_research_calls: 12
+        max_item_chars: 12000
+        max_skill_chars: 36000
+        max_prompt_chars: 600000
+        random_seed: 0
+        research_max_iterations: 20
+        research_warning_turns: 3
+        research_max_report_chars: 4000
+        research_max_briefing_chars: 200000
+        max_transport_retries: 4
+    filter:
+      use: wallace_package_guard
+      config:
+        layout: auto
+        resource_policy: code
+loop:
+  run_seed: 42
+  max_attempts: 10
+  stage_timeout: 7200
+  max_retries: 0
+  total_timeout: 21600
+  scheduling:
+    quotas:
+      search:
+        frontier: 2
+      compute:
+        slots: 2
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: searchqa
+    variant: skillopt-hard-f1
+    config:
+      source: skillopt2000
+      seed: 42
+      counts:
+        train: 32
+        val: 16
+        test: 32
+  repetitions: 1
+  execution_timeout: 420
+  grading_timeout: 10
+  recovery:
+    max_retries: 0
+    initial_delay: 1
+    max_delay: 10
+  total_timeout: 7200

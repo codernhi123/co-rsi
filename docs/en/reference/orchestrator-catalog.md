@@ -1,6 +1,6 @@
 # Built-in orchestrators and algorithms
 
-This page is the single source of truth for Co-RSI's 24 built-in orchestrators (`library.common.orchestrators.BUILTINS`) and 18 directories under `library/algorithms/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
+This page is the single source of truth for Co-RSI's 25 built-in orchestrators (`library.common.orchestrators.BUILTINS`) and 19 directories under `library/algorithms/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
 
 ## General-purpose orchestrators
 
@@ -37,5 +37,6 @@ Algorithm recipes define strategy combinations while experiment configs select T
 | `population` | GEPA | Evolve instructions with training reflection and Validation Pareto selection | [Recipe](../../../library/algorithms/gepa/recipe.yaml) · [Source](../../../library/algorithms/gepa/orchestrator.py) |
 | `rrsi` | RRSI | Coordinate candidate proposal, critic filtering, and scoring feedback | [Recipe](../../../library/algorithms/rrsi/recipe.yaml) · [Source](../../../library/algorithms/rrsi/orchestrator.py) |
 | `skillopt` | SkillOpt | Patch path, cosine edit budgets, and cross-epoch slow guidance delivering Validation-best snapshots | [Docs](../../../library/algorithms/skillopt/README.md) · [Source](../../../library/algorithms/skillopt/orchestrator.py) |
+| `wallace` | Wallace | Search a tree of Harness edits with adaptive Train evaluation and held-out selection | [Docs](../../../library/algorithms/wallace/README.md) · [Source](../../../library/algorithms/wallace/orchestrator.py) |
 
 Note: `library/algorithms/model_harness_rsi/` provides Model RSI operator implementations (`jev_slice_diagnoser`, `jev_prob_guard`, `jev_hook_live_guard`, `model_recipe_optimizer`, `model_rsi_retention_cost_gate`) without registering a standalone orchestrator; see [Model RSI guide](../how-to/configure/model-rsi.md).

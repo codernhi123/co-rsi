@@ -1,0 +1,77 @@
+# Merge into a complete Recipe with a Worker, Scope, and binary Train/Val scoring.
+# Note: Wallace RSI schedules single-episode Train evaluations itself; keep evaluation.repetitions = 1.
+scope_limit:
+  editable: any
+  readonly: any
+orchestrator:
+  use: wallace
+  config:
+    gap:
+      task_episodes: 4
+      gain_gap: 2
+      pass_threshold: 3
+      triage_tolerance: 0.25
+    sampling:
+      promise: 0.0
+      climb: 0.5
+      focus_split: 3.0
+      max_focus_tasks: 5
+    placement:
+      require_gain: false
+      blank_root_net_passes: 2
+      blank_root_loss_budget: null
+    # Scale proposal_concurrency and window_size alongside loop.scheduling.quotas on multi-core hosts.
+    proposal_concurrency: 1
+    digester_concurrency: 8
+    episode_budget: 0
+    stall_draw_limit: 24
+    window_size: 1
+    held_out_top_k: 5
+    held_out_episodes: 4
+    held_out_training_weight: 0.25
+    search_tree_chars: 6000
+    surface_history_nodes: null
+  operators:
+    diagnose:
+      use: wallace_digester
+      config:
+        layout: auto
+        log_rules: []
+        digester_concurrency: 8
+        digester_summary_chars: 5000
+        max_transport_retries: 4
+    optimize:
+      use: wallace_agent_proposer
+      config:
+        history_enabled: true
+        history_max_queries: 512
+        history_max_chars: 250000
+        surfaces:
+          - prompt_section
+          - skill
+          - tool
+          - rail
+        layout: auto
+        resource_policy: code
+        max_iterations: 60
+        warning_turns: 5
+        max_research_calls: 12
+        max_item_chars: 12000
+        max_skill_chars: 36000
+        max_prompt_chars: 600000
+        random_seed: 0
+        research_max_iterations: 20
+        research_warning_turns: 3
+        research_max_report_chars: 4000
+        research_max_briefing_chars: 200000
+        max_transport_retries: 4
+    filter:
+      use: wallace_package_guard
+      config:
+        layout: auto
+        resource_policy: code
+loop:
+  max_attempts: 40
+  max_retries: 0
+  stage_timeout: 7200
+  run_seed: 42

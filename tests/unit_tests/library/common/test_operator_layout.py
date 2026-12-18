@@ -112,6 +112,7 @@ def test_every_algorithm_has_one_recipe_and_its_own_orchestrator():
         "meta_harness",
         "modular_rsi",
         "hgm",
+        "wallace",
     }
     for method in (
         "gepa",
@@ -129,6 +130,7 @@ def test_every_algorithm_has_one_recipe_and_its_own_orchestrator():
         "dgm",
         "hyperagents",
         "modular_rsi",
+        "wallace",
     ):
         use = "population" if method == "gepa" else method
         assert load(use).__name__ == f"library.algorithms.{method}.orchestrator"

@@ -799,3 +799,42 @@ def test_coordinator_drain_keeps_cancel_token_open_for_follow_up_calls() -> None
     coord.close()
     assert coord.cancel_token.is_cancelled is True
     assert coord.cancel_token.reason == "coordinator_closed"
+
+
+def test_coordinator_strips_scheduler_only_kwargs_before_executor_iterate() -> None:
+    seen: list[tuple[tuple, dict]] = []
+
+    class _StrictExecutor:
+        def iterate(self, execution_id, *, timeout, cancelled=lambda: False):
+            seen.append(((execution_id,), {"timeout": timeout, "cancelled": callable(cancelled)}))
+            if False:
+                yield None
+            return {"status": "completed", "value": "ok"}
+
+    class _FakeKernel:
+        executor = _StrictExecutor()
+
+        def stop_reason(self):
+            return None
+
+    coord = Coordinator(_FakeKernel())
+    handle = coord.submit(
+        "strip-kwargs",
+        lambda: (
+            yield ExecutionRequest(
+                ("exec-strip-1",),
+                {
+                    "timeout": 5.0,
+                    "model_endpoint": ("openai", "https://openrouter.ai/api/v1", "target"),
+                    "clock_budget": {"wall_timeout_sec": 5.0},
+                    "artifacts_dir": "/tmp/artifacts",
+                },
+            )
+        ),
+    )
+    while not handle.done():
+        coord.tick()
+
+    assert handle.result() == {"status": "completed", "value": "ok"}
+    assert seen == [(("exec-strip-1",), {"timeout": 5.0, "cancelled": True})]
+    coord.close()

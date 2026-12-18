@@ -1,6 +1,6 @@
 # Built-in operators
 
-Stage operator names registered in `corsi.kernel.registry.builtin_registry()` (79 total). See [Built-in orchestrators and algorithms](orchestrator-catalog.md) for orchestrators.
+Stage operator names registered in `corsi.kernel.registry.builtin_registry()` (82 total). See [Built-in orchestrators and algorithms](orchestrator-catalog.md) for orchestrators.
 
 | Stage | Name | Implementation | Summary |
 | --- | --- | --- | --- |
@@ -25,6 +25,7 @@ Stage operator names registered in `corsi.kernel.registry.builtin_registry()` (7
 | diagnose | `raw_passthrough` | [RawPassthrough](../../../library/common/operators/diagnose/raw_passthrough.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `skillopt_reflection` | [SkillOptDiagnose](../../../library/algorithms/skillopt/operators/diagnose/skillopt_reflection.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `structured_rca_diagnoser` | [StructuredRCADiagnoser](../../../library/common/operators/diagnose/structured_rca_diagnoser.py) | Default structured diagnosis with optional read-only history. |
+| diagnose | `wallace_digester` | [WallaceDigester](../../../library/algorithms/wallace/operators/diagnose/wallace_digester.py) | Digest Train episodes and write them to the proposer database. |
 | experience | `facts_only` | [FactsOnlyExperience](../../../library/common/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | experience | `model_summary` | [ModelExperience](../../../library/common/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | filter | `ace_playbook_guard` | [ACEPlaybookGuard](../../../library/algorithms/ace/operators/filter/ace_playbook_guard.py) | Check whether a candidate may proceed to formal evaluation. |
@@ -36,6 +37,7 @@ Stage operator names registered in `corsi.kernel.registry.builtin_registry()` (7
 | filter | `resource_guard` | [ResourceGuard](../../../library/common/operators/filter/resource_guard.py) | Validate a candidate using the resolved Recipe Scope and comparison c... |
 | filter | `rrsi_critic` | [RRSICritic](../../../library/algorithms/rrsi/operators/filter/rrsi_critic.py) | Check whether a candidate may proceed to formal evaluation. |
 | filter | `task_function_filter` | [TaskFunctionFilter](../../../library/common/operators/filter/task_function.py) | Check whether a candidate may proceed to formal evaluation. |
+| filter | `wallace_package_guard` | [WallacePackageGuard](../../../library/algorithms/wallace/operators/filter/wallace_package_guard.py) | Check the candidate Harness package before Train evaluation. |
 | gate | `ahe_attribution_gate` | [AHEAttributionGate](../../../library/algorithms/ahe/operators/gate/ahe_attribution_gate.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `group_lexicographic` | [GroupLexicographic](../../../library/common/operators/gate/group_lexicographic.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `model_rsi_retention_cost_gate` | [RetentionCostGate](../../../library/algorithms/model_harness_rsi/operators/gate/retention_cost_gate.py) | Admit candidates using comparable formal evaluation results. |
@@ -69,6 +71,7 @@ Stage operator names registered in `corsi.kernel.registry.builtin_registry()` (7
 | optimize | `rrsi_patch` | [RRSIPatch](../../../library/algorithms/rrsi/operators/optimize/rrsi_patch.py) | Modify the candidate through Scope-checked file capabilities. |
 | optimize | `skillopt_update` | [SkillOptOptimize](../../../library/algorithms/skillopt/operators/optimize/skillopt_update.py) | Modify the candidate through Scope-checked file capabilities. |
 | optimize | `targeted_component_mutator` | [TargetedComponentMutator](../../../library/common/operators/optimize/targeted_component_mutator.py) | Modify the candidate through Scope-checked file capabilities. |
+| optimize | `wallace_agent_proposer` | [WallaceAgentProposer](../../../library/algorithms/wallace/operators/optimize/wallace_proposer.py) | Propose Harness edits using read-only Train evidence. |
 | rollout | `ace_task_stream_sampler` | [ACETaskStreamSampler](../../../library/algorithms/ace/operators/rollout/ace_task_stream_sampler.py) | Plan Train execution or request compatible recorded evidence. |
 | rollout | `cached_failure_sampler` | [CachedFailureSampler](../../../library/common/operators/rollout/cached_failure_sampler.py) | Plan Train execution or request compatible recorded evidence. |
 | rollout | `full_or_random_sampler` | [FullOrRandomSampler](../../../library/common/operators/rollout/full_or_random_sampler.py) | Plan Train execution or request compatible recorded evidence. |
