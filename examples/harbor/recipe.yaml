@@ -1,0 +1,72 @@
+name: harbor-smoke-clean
+target:
+  kind: workspace
+  source: ./seed
+  include:
+  - agent/solve.sh
+  exclude: []
+  adapter:
+    module: adapters.targets.sandbox_agent
+    name: SandboxAgentTarget
+    metering: none
+    config:
+      agent_argv:
+      - /bin/sh
+      - agent/solve.sh
+      required_files:
+      - agent/solve.sh
+      sandbox_backend: docker
+      isolation_level: runc
+      handoff_mode: auto
+      candidate_network_mode: no-network
+      timeout: 120
+worker:
+  client:
+    module: corsi.substrate.metering.model_client
+    name: AgentCoreClient
+    config:
+      model: configured-model
+      client_provider: OpenAI
+      api_base: https://api.example.invalid/v1
+      api_key_env: CORSI_MODEL_API_KEY
+      timeout: 60
+      max_tokens: 4096
+  provider: custom
+  model_name: configured-model
+scope:
+  editable:
+  - agent/solve.sh
+  readonly: []
+  no_access: []
+orchestrator:
+  use: evaluation
+  config: {}
+  operators: {}
+loop:
+  max_attempts: 0
+  run_seed: 42
+  stage_timeout: 300
+  max_retries: 0
+  total_timeout: 600
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: harbor
+    config:
+      path: ../../tests/fixtures/harbor/smoke/hello
+      counts:
+        val: 1
+      isolation_level: runc
+      build_images: false
+      sandbox_backend: docker
+  primary_metric: reward
+  repetitions: 1
+  execution_timeout: 120
+  grading_timeout: 120
+  total_timeout: 600
+  recovery:
+    max_retries: 0
+    initial_delay: 1
+    max_delay: 10

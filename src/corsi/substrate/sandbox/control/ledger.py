@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from corsi.substrate.sandbox.backends.protocol import (
     ExecutionRecord,
@@ -60,6 +60,39 @@ def _row_to_record(row: sqlite3.Row) -> ExecutionRecord:
         idempotency_key=row["idempotency_key"],
         run_scope=row["run_scope"],
     )
+
+
+@runtime_checkable
+class LedgerStore(Protocol):
+    """Plug-in control-plane protocol for durable or centralized execution ledger storage."""
+
+    def get(self, run_id: str, execution_id: str) -> ExecutionRecord | None:
+        ...
+
+    def register_intent(self, record: ExecutionRecord) -> ExecutionRecord:
+        ...
+
+    def transition(
+        self,
+        run_id: str,
+        execution_id: str,
+        new_state: ExecutionState,
+        *,
+        handle_id: str | None = None,
+        remote_instance_id: str | None = None,
+        idempotency_key: str | None = None,
+        run_scope: str | None = None,
+    ) -> ExecutionRecord:
+        ...
+
+    def save_metering(self, run_id: str, execution_id: str, receipt: MeteringReceipt | dict[str, Any]) -> None:
+        ...
+
+    def list_expired(self, now: float | None = None) -> list[ExecutionRecord]:
+        ...
+
+    def close(self) -> None:
+        ...
 
 
 class ExecutionLedger:

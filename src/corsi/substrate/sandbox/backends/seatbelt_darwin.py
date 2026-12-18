@@ -217,7 +217,8 @@ class SeatbeltDarwinBackend(PosixLightSandboxBase):
             if rc_write == 0 or escape_target.exists():
                 raise SandboxUnavailableError("Seatbelt probe failed: write outside workspace was permitted")
 
-    def resource_capabilities(self) -> BackendCapabilities:
+    @staticmethod
+    def capabilities() -> BackendCapabilities:
         return BackendCapabilities(
             backend_type="seatbelt_darwin",
             isolation_level="os_light",
@@ -225,6 +226,8 @@ class SeatbeltDarwinBackend(PosixLightSandboxBase):
             supports_cgroup_v2_memory_current=False,
             supports_snapshot_resume=False,
             supports_enforced_egress_gateway=True,
+            supports_host_bind_mounts=True,
+            vault_reachability="loopback",
         )
 
     async def create(self, spec: SandboxSpec) -> str:

@@ -167,7 +167,7 @@ def test_bwrap_preflight_failures_and_mock_lifecycle(tmp_path: Path) -> None:
         workspace_root=tmp_path / "workspaces",
     )
     asyncio.run(ok_backend.preflight("os_light"))
-    caps = ok_backend.resource_capabilities()
+    caps = ok_backend.capabilities()
     assert caps.backend_type == "bwrap_linux"
     assert caps.supports_cgroup_v2_memory_current is True
 
@@ -367,7 +367,7 @@ def test_os_light_backends_inject_egress_proxy_env_and_log_events(tmp_path: Path
         workspace_root=tmp_path / "bw_egress",
         event_log=event_log,
     )
-    assert bw.resource_capabilities().supports_enforced_egress_gateway is False
+    assert bw.capabilities().supports_enforced_egress_gateway is False
     with pytest.raises(SandboxUnavailableError, match="cannot kernel-enforce"):
         asyncio.run(bw.create(egress_spec))
 

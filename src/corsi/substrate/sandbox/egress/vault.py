@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Literal
 
+from corsi.substrate.sandbox.errors import SandboxUnavailableError
+
 from .guard import (
     ErrEgressBlocked,
     SecretBinding,
@@ -125,6 +127,20 @@ def _parse_connect_authority(authority: str) -> tuple[str, int]:
     return normalize_fqdn(parsed.hostname), int(parsed.port)
 
 
+def _normalize_advertised_endpoint(endpoint: str | None) -> str | None:
+    if endpoint is None:
+        return None
+    cleaned = endpoint.strip().rstrip("/")
+    if not cleaned:
+        raise ValueError("vault_advertised_endpoint must be a non-empty http(s) URL")
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"vault_advertised_endpoint must be a valid http(s) URL, got {endpoint!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("vault_advertised_endpoint must not embed credentials")
+    return cleaned
+
+
 class EgressVaultServer:
     """Shared host-side multi-tenant egress gateway with lease isolation and metering."""
 
@@ -134,11 +150,15 @@ class EgressVaultServer:
         host: str = "127.0.0.1",
         port: int = 0,
         advertised_container_host: str = "host.docker.internal",
+        advertised_endpoint: str | None = None,
+        upstream_timeout: float = 120.0,
         event_log: Any = None,
     ) -> None:
         self._bind_host = host
         self._bind_port = port
         self._advertised_container_host = advertised_container_host
+        self._advertised_endpoint = _normalize_advertised_endpoint(advertised_endpoint)
+        self._upstream_timeout = float(upstream_timeout)
         self._event_log = event_log
         self._lock = threading.RLock()
         self._leases: dict[str, _LeaseState] = {}
@@ -226,6 +246,18 @@ class EgressVaultServer:
     @property
     def container_endpoint(self) -> str:
         return f"http://{self._advertised_container_host}:{self.port}"
+
+    def endpoint_for_reachability(self, reachability: str) -> str:
+        """Resolve the workload-facing Vault endpoint for a backend reachability model."""
+        if self._advertised_endpoint is not None:
+            return self._advertised_endpoint
+        if reachability == "container_bridge":
+            return self.container_endpoint
+        if reachability == "loopback":
+            return self.endpoint
+        raise SandboxUnavailableError(
+            f"Sandbox backend with vault_reachability={reachability!r} requires sandbox.vault_advertised_endpoint"
+        )
 
     def _record_audit(self, entry: dict[str, object], secrets_to_redact: Sequence[str] = ()) -> None:
         payload_entry = dict(entry)
@@ -492,6 +524,15 @@ class EgressVaultServer:
             else:
                 outbound_headers.append(("Authorization", f"Bearer {api_key}"))
 
+        if state.lease.upstream_model and body:
+            try:
+                parsed_body = json.loads(body.decode("utf-8"))
+            except ValueError:
+                parsed_body = None
+            if isinstance(parsed_body, dict) and not parsed_body.get("model"):
+                parsed_body["model"] = state.lease.upstream_model
+                body = json.dumps(parsed_body).encode("utf-8")
+
         try:
             scheme, norm_host, port = verify_egress_destination(
                 target_url,
@@ -511,7 +552,7 @@ class EgressVaultServer:
                 port=port,
                 headers=outbound_headers,
                 body=body,
-                timeout=30.0,
+                timeout=self._upstream_timeout,
             )
         except ErrEgressBlocked as exc:
             with self._lock:

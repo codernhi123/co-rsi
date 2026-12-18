@@ -4,7 +4,7 @@ import re
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from math import isfinite
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal, NotRequired, Protocol, Self, TypedDict, Unpack
 
 from corsi.contracts.external_score import ExternalScoreReceipt
@@ -35,25 +35,26 @@ def execution_spec(conditions: dict) -> dict:
     if not isinstance(conditions, dict):
         raise ValueError("Benchmark execution conditions require a mapping")
     workspace = conditions.get("workspace")
-    if "workspace" in conditions and workspace != {"kind": "git"}:
+    if "workspace" in conditions and workspace not in ({"kind": "git"}, {"kind": "sandbox_image"}):
         raise ValueError("Unsupported Benchmark execution workspace")
     result = conditions.get("result", {"kind": "text"})
-    if not isinstance(result, dict) or result.keys() != {"kind"} or result["kind"] not in ("text", "git_patch"):
+    if (
+        not isinstance(result, dict)
+        or result.keys() != {"kind"}
+        or result["kind"] not in ("text", "git_patch", "sandbox_artifacts")
+    ):
         raise ValueError("Unsupported Benchmark execution result")
-    if result["kind"] == "git_patch" and workspace is None:
+    if result["kind"] == "git_patch" and workspace != {"kind": "git"}:
         raise ValueError("A Git patch result requires a Git workspace")
+    if (result["kind"] == "sandbox_artifacts") != (workspace == {"kind": "sandbox_image"}):
+        raise ValueError("A sandbox image workspace must pair with a sandbox_artifacts result")
     spec = {"result": dict(result)}
     if workspace is not None:
         spec["workspace"] = dict(workspace)
     return spec
 
 
-def validate_execution_input(spec: dict, binding: dict | None) -> dict | None:
-    """Validate the task's Git receipt and return its workspace descriptor."""
-    if "workspace" not in spec:
-        if binding is not None:
-            raise ValueError("Task execution input requires a declared workspace")
-        return None
+def _validate_git_execution_input(binding: dict | None) -> dict:
     if not isinstance(binding, dict) or binding.keys() != {"workspace"}:
         raise ValueError("Task requires a Git workspace execution input")
     workspace = binding["workspace"]
@@ -70,6 +71,61 @@ def validate_execution_input(spec: dict, binding: dict | None) -> dict | None:
     ):
         raise ValueError("Invalid Git workspace artifact receipt")
     return workspace
+
+
+def _validate_sandbox_image_execution_input(binding: dict | None) -> dict:
+    if not isinstance(binding, dict) or binding.keys() != {"workspace"}:
+        raise ValueError("Task requires a sandbox image workspace execution input")
+    workspace = binding["workspace"]
+    required = {"image", "working_dir", "resources"}
+    if not isinstance(workspace, dict) or not (required <= workspace.keys() <= (required | {"public_bundle"})):
+        raise ValueError("Invalid sandbox image workspace execution input")
+    image = workspace["image"]
+    if not isinstance(image, str) or not image.strip() or "\x00" in image:
+        raise ValueError("Sandbox image workspace requires a non-empty image")
+    working_dir = workspace["working_dir"]
+    if not isinstance(working_dir, str) or not working_dir or "\x00" in working_dir:
+        raise ValueError("Sandbox image workspace requires an absolute POSIX working_dir")
+    posix = PurePosixPath(working_dir)
+    if not posix.is_absolute() or ".." in posix.parts:
+        raise ValueError("Sandbox image workspace working_dir must be a canonical absolute POSIX path")
+    resources = workspace["resources"]
+    if not isinstance(resources, dict) or resources.keys() != {"cpu_cores", "memory_mb", "isolation_level"}:
+        raise ValueError("Invalid sandbox image workspace resources")
+    cpu_cores = resources["cpu_cores"]
+    memory_mb = resources["memory_mb"]
+    isolation_level = resources["isolation_level"]
+    if type(cpu_cores) is not int or cpu_cores < 1:
+        raise ValueError("Sandbox image workspace cpu_cores must be a positive integer")
+    if type(memory_mb) is not int or memory_mb < 128:
+        raise ValueError("Sandbox image workspace memory_mb must be an integer >= 128")
+    if isolation_level not in ("os_light", "runc", "runsc", "microvm"):
+        raise ValueError("Invalid sandbox image workspace isolation_level")
+    public_bundle = workspace.get("public_bundle")
+    if public_bundle is not None:
+        if not isinstance(public_bundle, dict) or public_bundle.keys() != {"path", "sha256"}:
+            raise ValueError("Invalid sandbox image public_bundle artifact reference")
+        bundle_path = public_bundle.get("path")
+        bundle_sha = public_bundle.get("sha256")
+        if not isinstance(bundle_path, str) or not bundle_path.startswith("preparation/public/"):
+            raise ValueError("Invalid sandbox image public_bundle artifact reference")
+        if not isinstance(bundle_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", bundle_sha):
+            raise ValueError("Invalid sandbox image public_bundle artifact reference")
+    return workspace
+
+
+def validate_execution_input(spec: dict, binding: dict | None) -> dict | None:
+    """Validate the task's execution workspace receipt and return its workspace descriptor."""
+    if "workspace" not in spec:
+        if binding is not None:
+            raise ValueError("Task execution input requires a declared workspace")
+        return None
+    kind = spec["workspace"].get("kind")
+    if kind == "git":
+        return _validate_git_execution_input(binding)
+    if kind == "sandbox_image":
+        return _validate_sandbox_image_execution_input(binding)
+    raise ValueError("Unsupported Benchmark execution workspace")
 
 
 class AdapterError(Exception):

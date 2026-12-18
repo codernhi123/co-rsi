@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from corsi.substrate.sandbox.backends.protocol import SandboxBackend
-from corsi.substrate.sandbox.egress.vault import EgressVaultServer
+from corsi.substrate.sandbox.egress.metering import LeaseProvider
 
-from .ledger import ExecutionLedger
+from .admission import AdmissionController
+from .ledger import LedgerStore
 from .runner import SandboxRunner
 
 
@@ -20,10 +21,11 @@ class ManagedSandboxSession:
 
     backend_name: str
     backend: SandboxBackend
-    ledger: ExecutionLedger
-    vault: EgressVaultServer | None
+    ledger: LedgerStore
+    vault: LeaseProvider | None
     runner: SandboxRunner
     config: Any = None
+    admission: AdmissionController | None = None
 
 
 _ACTIVE_SESSION: ContextVar[ManagedSandboxSession | None] = ContextVar(

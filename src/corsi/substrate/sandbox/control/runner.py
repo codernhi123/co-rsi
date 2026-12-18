@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -23,8 +24,7 @@ from corsi.substrate.sandbox.backends.protocol import (
     SandboxSpec,
 )
 from corsi.substrate.sandbox.egress.guard import SecretBinding
-from corsi.substrate.sandbox.egress.metering import EgressLease, MeteringReceipt
-from corsi.substrate.sandbox.egress.vault import EgressVaultServer
+from corsi.substrate.sandbox.egress.metering import EgressLease, LeaseProvider, MeteringReceipt
 from corsi.substrate.sandbox.errors import SandboxError, SandboxUnavailableError
 from corsi.substrate.sandbox.payload import (
     extract_tar_to_bytes_map,
@@ -33,8 +33,11 @@ from corsi.substrate.sandbox.payload import (
     sanitize_copy_out_tar,
 )
 
-from .ledger import ExecutionLedger
+from .admission import AdmissionController, PlacementTicket, resolve_ticket_backend
+from .ledger import LedgerStore
 from .mailbox import HostMailbox
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,36 @@ class SandboxRunOutcome:
     cleanup_confirmed: bool
     metering_receipt: MeteringReceipt | None
     audit_saved: bool
+    node_id: str | None = None
+    ticket_id: str | None = None
+
+
+def _build_sandbox_spec(
+    request: SandboxRunRequest,
+    *,
+    isolation_level: IsolationLevel,
+    egress_endpoint: str | None = None,
+    egress_token: str | None = None,
+) -> SandboxSpec:
+    return SandboxSpec(
+        run_id=request.run_id,
+        execution_id=request.execution_id,
+        role=request.role,
+        isolation_level=isolation_level,
+        network_mode=request.network_mode,
+        cpu_quota_cores=request.cpu_quota_cores,
+        memory_limit_bytes=request.memory_limit_bytes,
+        pids_limit=request.pids_limit,
+        allowed_domains=request.allowed_domains,
+        env_whitelist=request.env_whitelist,
+        denied_paths=request.denied_paths,
+        image=request.image,
+        mounts=request.mounts,
+        egress_endpoint=egress_endpoint,
+        egress_token=egress_token,
+        working_dir=request.working_dir,
+        result_paths=tuple(request.result_paths),
+    )
 
 
 def _request_digest(req: SandboxRunRequest) -> str:
@@ -116,20 +149,22 @@ def _request_digest(req: SandboxRunRequest) -> str:
 
 
 class SandboxRunner:
-    """Coordinates ledger intent, preflight, egress lease, backend lifecycle, and verified cleanup."""
+    """Coordinates admission routing, ledger intent, preflight, egress lease, and verified cleanup."""
 
     def __init__(
         self,
         backend: SandboxBackend,
-        ledger: ExecutionLedger,
+        ledger: LedgerStore,
         *,
-        vault: EgressVaultServer | None = None,
+        vault: LeaseProvider | None = None,
         mailbox: HostMailbox | None = None,
+        admission: AdmissionController | None = None,
     ) -> None:
         self._backend = backend
         self._ledger = ledger
         self._vault = vault
         self._mailbox = mailbox
+        self._admission = admission
 
     async def execute(
         self,
@@ -141,90 +176,105 @@ class SandboxRunner:
             raise ValueError("SandboxRunRequest.argv must not be empty")
         for path in request.result_paths:
             relative_path(path)
-        deadline_at = request.deadline_at if request.deadline_at > 0 else time.time() + 300.0
-        if time.time() >= deadline_at or cancelled():
+        if request.deadline_at > 0 and time.time() >= request.deadline_at:
+            raise TimeoutError("Sandbox deadline reached or cancelled before creation")
+        if cancelled():
             raise TimeoutError("Sandbox deadline reached or cancelled before creation")
 
         if request.network_mode == "egress-gateway" and self._vault is None:
             raise SandboxUnavailableError("egress-gateway mode requires an active EgressVaultServer")
 
-        caps = self._backend.resource_capabilities()
-        record = ExecutionRecord(
-            run_id=request.run_id,
-            execution_id=request.execution_id,
-            role=request.role,
-            request_digest=_request_digest(request),
-            deadline_at=deadline_at,
-            state=ExecutionState.PREFLIGHT_CHECKING,
-            backend_type=caps.backend_type,
-            isolation_level=request.isolation_level,
-        )
-        registered = self._ledger.register_intent(record)
-        if registered.state not in (ExecutionState.PREFLIGHT_CHECKING, ExecutionState.PENDING_CREATE):
-            raise SandboxError(
-                f"Execution ({request.run_id}, {request.execution_id}) is already in state {registered.state.value}"
-            )
-        if registered.state == ExecutionState.PREFLIGHT_CHECKING:
-            try:
-                await self._backend.preflight(request.isolation_level)
-            except BaseException:
-                self._ledger.transition(request.run_id, request.execution_id, ExecutionState.FAILED_PREFLIGHT)
-                raise
-            self._ledger.transition(request.run_id, request.execution_id, ExecutionState.PENDING_CREATE)
-
-        lease: EgressLease | None = None
-        egress_endpoint: str | None = None
-        egress_token: str | None = None
-        if request.network_mode == "egress-gateway" and self._vault is not None:
-            lease = self._vault.issue_lease(
-                run_id=request.run_id,
-                execution_id=request.execution_id,
-                allowed_domains=request.allowed_domains,
-                secret_bindings=request.secret_bindings,
-                max_calls=request.max_calls,
-                role_budgets=request.role_budgets,
-                allow_loopback_upstream=request.allow_loopback_upstream,
-                wire_api=request.wire_api,  # type: ignore[arg-type]
-                upstream_base_url=request.upstream_base_url,
-                upstream_api_key=request.upstream_api_key,
-                upstream_model=request.upstream_model,
-                deadline_at=deadline_at,
-            )
-            egress_endpoint = (
-                self._vault.container_endpoint if caps.backend_type.startswith("docker_") else self._vault.endpoint
-            )
-            egress_token = lease.lease_token
-
-        spec = SandboxSpec(
-            run_id=request.run_id,
-            execution_id=request.execution_id,
-            role=request.role,
-            isolation_level=request.isolation_level,
-            network_mode=request.network_mode,
-            cpu_quota_cores=request.cpu_quota_cores,
-            memory_limit_bytes=request.memory_limit_bytes,
-            pids_limit=request.pids_limit,
-            allowed_domains=request.allowed_domains,
-            env_whitelist=request.env_whitelist,
-            denied_paths=request.denied_paths,
-            image=request.image,
-            mounts=request.mounts,
-            egress_endpoint=egress_endpoint,
-            egress_token=egress_token,
-            working_dir=request.working_dir,
-            result_paths=tuple(request.result_paths),
-        )
-
+        ticket: PlacementTicket | None = None
+        active_backend = self._backend
         handle_id: str | None = None
         cleanup_confirmed = False
         receipt: MeteringReceipt | None = None
         audit_saved = False
+        lease: EgressLease | None = None
         exec_res: ExecResult | None = None
         result_files: dict[str, bytes] = {}
         manifest: dict[str, Any] = {"files": []}
+        body_completed = False
 
         try:
-            handle_id = await self._backend.create(spec)
+            if self._admission is not None:
+                queue_timeout = max(0.05, request.deadline_at - time.time()) if request.deadline_at > 0 else None
+                probe_spec = _build_sandbox_spec(request, isolation_level=request.isolation_level)
+                ticket = await self._admission.acquire(probe_spec, queue_timeout_sec=queue_timeout)
+
+            deadline_at = request.deadline_at if request.deadline_at > 0 else time.time() + 300.0
+            if time.time() >= deadline_at or cancelled():
+                raise TimeoutError("Sandbox deadline reached or cancelled before creation")
+
+            if ticket is not None:
+                active_backend = resolve_ticket_backend(self._backend, ticket)
+            effective_level = (
+                ticket.isolation_level if ticket is not None and ticket.isolation_level else request.isolation_level
+            )
+            caps = active_backend.capabilities()
+            if any(mount.kind == "bind" for mount in request.mounts) and not caps.supports_host_bind_mounts:
+                raise SandboxUnavailableError(
+                    f"Backend {caps.backend_type!r} does not support host bind mounts; use copy_in files instead"
+                )
+
+            record = ExecutionRecord(
+                run_id=request.run_id,
+                execution_id=request.execution_id,
+                role=request.role,
+                request_digest=_request_digest(request),
+                deadline_at=deadline_at,
+                state=ExecutionState.PREFLIGHT_CHECKING,
+                backend_type=caps.backend_type,
+                isolation_level=effective_level,
+                remote_instance_id=ticket.node_id if ticket is not None else None,
+                idempotency_key=ticket.ticket_id if ticket is not None else None,
+                run_scope=caps.backend_type,
+            )
+            registered = self._ledger.register_intent(record)
+            if registered.state not in (ExecutionState.PREFLIGHT_CHECKING, ExecutionState.PENDING_CREATE):
+                raise SandboxError(
+                    f"Execution ({request.run_id}, {request.execution_id}) is already in state {registered.state.value}"
+                )
+            if registered.state == ExecutionState.PREFLIGHT_CHECKING:
+                try:
+                    await active_backend.preflight(effective_level)
+                except BaseException:
+                    self._ledger.transition(request.run_id, request.execution_id, ExecutionState.FAILED_PREFLIGHT)
+                    raise
+                self._ledger.transition(request.run_id, request.execution_id, ExecutionState.PENDING_CREATE)
+
+            egress_endpoint: str | None = None
+            egress_token: str | None = None
+            if request.network_mode == "egress-gateway" and self._vault is not None:
+                lease = self._vault.issue_lease(
+                    run_id=request.run_id,
+                    execution_id=request.execution_id,
+                    allowed_domains=request.allowed_domains,
+                    secret_bindings=request.secret_bindings,
+                    max_calls=request.max_calls,
+                    role_budgets=request.role_budgets,
+                    allow_loopback_upstream=request.allow_loopback_upstream,
+                    wire_api=request.wire_api,  # type: ignore[arg-type]
+                    upstream_base_url=request.upstream_base_url,
+                    upstream_api_key=request.upstream_api_key,
+                    upstream_model=request.upstream_model,
+                    deadline_at=deadline_at,
+                )
+                egress_endpoint = (
+                    ticket.vault_endpoint
+                    if ticket is not None and ticket.vault_endpoint
+                    else self._vault.endpoint_for_reachability(caps.effective_vault_reachability)
+                )
+                egress_token = lease.lease_token
+
+            spec = _build_sandbox_spec(
+                request,
+                isolation_level=effective_level,
+                egress_endpoint=egress_endpoint,
+                egress_token=egress_token,
+            )
+
+            handle_id = await active_backend.create(spec)
             self._ledger.transition(
                 request.run_id,
                 request.execution_id,
@@ -233,9 +283,9 @@ class SandboxRunner:
             )
             if request.files:
                 tar_bytes = pack_relative_tar(dict(request.files))
-                await self._backend.copy_in(handle_id, tar_bytes, request.working_dir)
+                await active_backend.copy_in(handle_id, tar_bytes, request.working_dir)
             timeout_sec = max(0.05, deadline_at - time.time())
-            exec_res = await self._backend.exec(
+            exec_res = await active_backend.exec(
                 handle_id,
                 request.argv,
                 command_id=uuid.uuid4().hex,
@@ -248,27 +298,50 @@ class SandboxRunner:
                 ExecutionState.COLLECTING_ARTIFACTS,
             )
             if request.result_paths:
-                raw_out, manifest = await self._backend.copy_out(handle_id, request.result_paths)
+                raw_out, manifest = await active_backend.copy_out(handle_id, request.result_paths)
                 clean_tar, manifest = sanitize_copy_out_tar(raw_out)
                 result_files = extract_tar_to_bytes_map(clean_tar)
+            body_completed = True
         finally:
+            cleanup_errors: list[Exception] = []
             if lease is not None and self._vault is not None:
-                receipt = self._vault.revoke_lease(lease.lease_token)
-                self._ledger.save_metering(request.run_id, request.execution_id, receipt)
-                audit_saved = True
+                try:
+                    receipt = self._vault.revoke_lease(lease.lease_token)
+                    self._ledger.save_metering(request.run_id, request.execution_id, receipt)
+                    audit_saved = True
+                except Exception as exc:  # noqa: BLE001
+                    cleanup_errors.append(exc)
             if self._mailbox is not None:
-                self._mailbox.release(request.run_id, request.execution_id)
+                try:
+                    self._mailbox.release(request.run_id, request.execution_id)
+                except Exception as exc:  # noqa: BLE001
+                    cleanup_errors.append(exc)
             if handle_id is not None:
-                cur_record = self._ledger.get(request.run_id, request.execution_id)
-                if cur_record is not None and cur_record.state in (
-                    ExecutionState.PENDING_CREATE,
-                    ExecutionState.RUNNING,
-                    ExecutionState.COLLECTING_ARTIFACTS,
-                ):
-                    self._ledger.transition(request.run_id, request.execution_id, ExecutionState.DESTROYING)
-                cleanup_confirmed = await self._backend.destroy(handle_id)
-                if cleanup_confirmed:
-                    self._ledger.transition(request.run_id, request.execution_id, ExecutionState.CLEANUP_CONFIRMED)
+                try:
+                    cur_record = self._ledger.get(request.run_id, request.execution_id)
+                    if cur_record is not None and cur_record.state in (
+                        ExecutionState.PENDING_CREATE,
+                        ExecutionState.RUNNING,
+                        ExecutionState.COLLECTING_ARTIFACTS,
+                    ):
+                        self._ledger.transition(request.run_id, request.execution_id, ExecutionState.DESTROYING)
+                    cleanup_confirmed = await active_backend.destroy(handle_id)
+                    if cleanup_confirmed:
+                        self._ledger.transition(request.run_id, request.execution_id, ExecutionState.CLEANUP_CONFIRMED)
+                except Exception as exc:  # noqa: BLE001
+                    cleanup_errors.append(exc)
+            if ticket is not None and self._admission is not None:
+                try:
+                    await self._admission.release(ticket)
+                except Exception as exc:  # noqa: BLE001
+                    cleanup_errors.append(exc)
+            if cleanup_errors:
+                if body_completed:
+                    for extra_exc in cleanup_errors[1:]:
+                        _LOG.warning("Additional SandboxRunner cleanup error: %s", extra_exc)
+                    raise cleanup_errors[0]
+                for err in cleanup_errors:
+                    _LOG.warning("SandboxRunner cleanup error during active failure: %s", err)
 
         if exec_res is None:
             raise RuntimeError("SandboxRunner produced no ExecResult")
@@ -276,13 +349,15 @@ class SandboxRunner:
             run_id=request.run_id,
             execution_id=request.execution_id,
             backend_type=caps.backend_type,
-            isolation_level=request.isolation_level,
+            isolation_level=effective_level,
             exec_result=exec_res,
             result_files=result_files,
             manifest=manifest,
             cleanup_confirmed=cleanup_confirmed,
             metering_receipt=receipt,
             audit_saved=audit_saved,
+            node_id=ticket.node_id if ticket is not None else None,
+            ticket_id=ticket.ticket_id if ticket is not None else None,
         )
 
     async def run_agent(
@@ -327,10 +402,13 @@ class SandboxRunner:
         return await self.execute(req)
 
     async def reconcile(self, *, now: float | None = None) -> list[str]:
-        """Destroy any expired or dangling handles recorded in the ledger and confirm cleanup."""
+        """Destroy any expired or dangling handles belonging to this backend and confirm cleanup."""
         confirmed_ids: list[str] = []
+        local_type = self._backend.capabilities().backend_type
         for rec in self._ledger.list_expired(now=now):
             if not rec.handle_id:
+                continue
+            if rec.backend_type and rec.backend_type != local_type:
                 continue
             if rec.state in (
                 ExecutionState.PENDING_CREATE,

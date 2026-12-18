@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from pathlib import Path
 
 from corsi.substrate.evaluation.bundles import (
@@ -21,20 +22,15 @@ class RegradeError(ValueError):
     """Raised when a manifest is incomplete, tampered with, or mismatched for regrading."""
 
 
-async def regrade_from_manifest(
+def load_verified_manifest_artifacts(
     *,
     source_manifest: ArtifactManifest,
     source_artifacts_dir: Path,
-    verifier_bundle: VerifierBundle,
-    backend: SandboxBackend,
-    verifier_spec: SandboxSpec,
     task_id: str,
-    execution_id: str,
+    required_inputs: Sequence[str] = (),
     source_completed: bool = True,
-    verifier_timeout_sec: float = 120.0,
-    verifier_dest_dir: str = "/workspace",
-) -> EvaluationOutcome:
-    """Regrade a previously collected Stage A artifact set in an isolated Stage B sandbox."""
+) -> dict[str, bytes]:
+    """Verify manifest integrity, required inputs, and SHA-256 digests on disk before Stage B."""
     if not source_completed:
         raise RegradeError("Cannot regrade from an incomplete source execution")
 
@@ -44,7 +40,7 @@ async def regrade_from_manifest(
         )
 
     collected_by_path = {entry.path: entry for entry in source_manifest.collected}
-    for req_path in verifier_bundle.required_inputs:
+    for req_path in required_inputs:
         norm_req = normalize_rel_path(req_path)
         if norm_req not in collected_by_path:
             raise RegradeError(f"Required input missing from source manifest: {norm_req!r}")
@@ -63,6 +59,30 @@ async def regrade_from_manifest(
                 f"Artifact SHA-256 mismatch for {rel_path!r}: expected {entry.sha256}, got {actual_sha256}"
             )
         artifact_files[rel_path] = file_state.content
+    return artifact_files
+
+
+async def regrade_from_manifest(
+    *,
+    source_manifest: ArtifactManifest,
+    source_artifacts_dir: Path,
+    verifier_bundle: VerifierBundle,
+    backend: SandboxBackend,
+    verifier_spec: SandboxSpec,
+    task_id: str,
+    execution_id: str,
+    source_completed: bool = True,
+    verifier_timeout_sec: float = 120.0,
+    verifier_dest_dir: str = "/workspace",
+) -> EvaluationOutcome:
+    """Regrade a previously collected Stage A artifact set in an isolated Stage B sandbox."""
+    artifact_files = load_verified_manifest_artifacts(
+        source_manifest=source_manifest,
+        source_artifacts_dir=source_artifacts_dir,
+        task_id=task_id,
+        required_inputs=verifier_bundle.required_inputs,
+        source_completed=source_completed,
+    )
 
     return await run_stage_b_verification(
         backend=backend,

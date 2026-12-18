@@ -144,6 +144,14 @@ def test_harbor_loader_accepts_offline_task_and_forces_separate_no_network(tmp_p
     assert "verifier/test.sh" in pkg.verifier_bundle.verifier_files
     assert "tests/test_outputs.py" in pkg.verifier_bundle.verifier_files
     assert pkg.solution_script is not None
+    assert pkg.verifier_bundle.grading_command == ("/bin/sh", "verifier/test.sh")
+
+    bash_dir = tmp_path / "bash-shebang-task"
+    (bash_dir / "tests").mkdir(parents=True)
+    (bash_dir / "task.toml").write_text('version = "1.0"\n', encoding="utf-8")
+    (bash_dir / "tests" / "test.sh").write_text("#!/bin/bash\nset -euo pipefail\nexit 0\n", encoding="utf-8")
+    bash_pkg = HarborTaskLoader().load(bash_dir)
+    assert bash_pkg.verifier_bundle.grading_command == ("/bin/bash", "tests/test.sh")
 
 
 class _OracleSandboxInstance:
@@ -163,7 +171,7 @@ class _FakeOracleBackend:
     async def preflight(self, required_level: IsolationLevel) -> None:
         return None
 
-    def resource_capabilities(self) -> BackendCapabilities:
+    def capabilities(self) -> BackendCapabilities:
         return BackendCapabilities(
             backend_type="fake",
             isolation_level="runc",

@@ -145,7 +145,7 @@ def test_execute_enforces_policy_guard_and_sanitizes_restricted_env(monkeypatch,
         async def preflight(self, required_level):
             assert required_level == "os_light"
 
-        def resource_capabilities(self):
+        def capabilities(self):
             return BackendCapabilities("bwrap_linux", "os_light", False, True, False)
 
         async def create(self, spec):
@@ -202,7 +202,7 @@ def test_restricted_egress_gateway_wires_proxy_and_fails_closed_without_allowlis
         async def preflight(self, required_level):
             return None
 
-        def resource_capabilities(self):
+        def capabilities(self):
             return BackendCapabilities(
                 backend_type="seatbelt_darwin",
                 isolation_level="os_light",
@@ -322,7 +322,7 @@ def test_restricted_egress_gateway_rejects_backend_without_kernel_enforcement(mo
             del required_level
             return None
 
-        def resource_capabilities(self):
+        def capabilities(self):
             return BackendCapabilities(
                 backend_type="bwrap_linux",
                 isolation_level="os_light",

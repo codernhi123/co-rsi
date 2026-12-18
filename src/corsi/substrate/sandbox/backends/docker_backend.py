@@ -4,25 +4,30 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import io
 import json
 import logging
+import posixpath
 import re
 import struct
 import tarfile
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from urllib.parse import quote
 
 from corsi.substrate.sandbox.docker_api import DockerAPI, DockerError
+from corsi.substrate.sandbox.errors import SandboxError
+from corsi.substrate.sandbox.payload import relative_path
 
 from .protocol import (
     BackendCapabilities,
+    BackendCapacity,
     ExecResult,
     IsolationLevel,
     MountSpec,
@@ -198,6 +203,7 @@ class _DockerHandle:
     container_id: str
     spec: SandboxSpec
     image: str
+    working_dir: str = "/tmp/workspace"
 
 
 def _validate_dest_dir(dest_dir: str) -> str:
@@ -281,6 +287,75 @@ def _inject_egress_spec_env(merged_env: dict[str, str], spec: SandboxSpec) -> li
     return extra_hosts
 
 
+def _resolve_copy_out_target(working_dir: str, requested_path: str) -> tuple[str, str | None]:
+    if not isinstance(requested_path, str) or not requested_path or "\x00" in requested_path:
+        raise ValueError(f"Invalid copy_out path: {requested_path!r}")
+    if requested_path.startswith("/"):
+        posix = PurePosixPath(requested_path)
+        if ".." in posix.parts:
+            raise ValueError(f"Invalid copy_out path: {requested_path!r}")
+        clean_abs = posix.as_posix()
+        stripped = clean_abs.lstrip("/")
+        if not stripped:
+            return "/", "."
+        return clean_abs, relative_path(stripped)
+    stripped = requested_path.strip()
+    if stripped in (".", "./"):
+        return f"{working_dir.rstrip('/')}/.", "."
+    rel = relative_path(stripped)
+    return posixpath.join(working_dir, rel), rel
+
+
+def _rewrite_member_name(
+    norm: str,
+    requested_rel: str,
+    ws_base: str,
+    base: str,
+    is_single_file: bool,
+) -> str | None:
+    if requested_rel == ".":
+        if norm in ("", ".") or (ws_base and norm == ws_base):
+            return None
+        if ws_base and norm.startswith(f"{ws_base}/"):
+            trimmed = norm.removeprefix(f"{ws_base}/")
+            return trimmed or None
+        return norm
+    if is_single_file and norm == base:
+        return requested_rel
+    if norm == base:
+        return None
+    if norm.startswith(f"{base}/"):
+        return f"{requested_rel}/{norm.removeprefix(f'{base}/')}"
+    return norm or None
+
+
+def _rewrite_copy_out_archive(raw_tar: bytes, requested_rel: str | None, working_dir: str) -> bytes:
+    if requested_rel is None:
+        return raw_tar
+    extracted: list[tuple[tarfile.TarInfo, bytes | None]] = []
+    with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:*") as src:
+        for member in src:
+            fileobj = src.extractfile(member) if member.isfile() else None
+            data = fileobj.read() if fileobj is not None else None
+            extracted.append((member, data))
+
+    ws_base = PurePosixPath(working_dir).name
+    base = PurePosixPath(requested_rel).name if requested_rel != "." else "."
+    is_single_file = len(extracted) == 1 and extracted[0][0].isfile()
+
+    out_buf = io.BytesIO()
+    with tarfile.open(fileobj=out_buf, mode="w") as dst:
+        for member, data in extracted:
+            norm = member.name.lstrip("./")
+            new_name = _rewrite_member_name(norm, requested_rel, ws_base, base, is_single_file)
+            if not new_name:
+                continue
+            cloned = copy.copy(member)
+            cloned.name = new_name
+            dst.addfile(cloned, io.BytesIO(data) if data is not None else None)
+    return out_buf.getvalue()
+
+
 def _merge_tar_archives(archives: Sequence[bytes]) -> bytes:
     """Combine multiple tar byte streams into one tar stream for unified sanitization."""
     if len(archives) == 1:
@@ -326,12 +401,14 @@ class DockerSandboxBackend:
         self._event_log = event_log
         self._handles: dict[str, _DockerHandle] = {}
 
-    async def _engine_json(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _engine_json_raw(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         fn = self.engine.json
         if inspect.iscoroutinefunction(fn):
-            result = await fn(method, path, body)
-        else:
-            result = await asyncio.to_thread(fn, method, path, body)
+            return await fn(method, path, body)
+        return await asyncio.to_thread(fn, method, path, body)
+
+    async def _engine_json(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        result = await self._engine_json_raw(method, path, body)
         return result if isinstance(result, dict) else {}
 
     async def _engine_request(
@@ -341,12 +418,16 @@ class DockerSandboxBackend:
         body: bytes | dict[str, Any] | None = None,
         *,
         archive: bool = False,
+        timeout: float | None = None,
     ) -> bytes:
         fn = self.engine.request
+        req_kwargs: dict[str, Any] = {"archive": archive}
+        if timeout is not None and "timeout" in inspect.signature(fn).parameters:
+            req_kwargs["timeout"] = timeout
         if inspect.iscoroutinefunction(fn):
-            result = await fn(method, path, body, archive=archive)
+            result = await fn(method, path, body, **req_kwargs)
         else:
-            result = await asyncio.to_thread(fn, method, path, body, archive=archive)
+            result = await asyncio.to_thread(fn, method, path, body, **req_kwargs)
         if isinstance(result, bytes):
             return result
         if isinstance(result, str):
@@ -442,17 +523,67 @@ class DockerSandboxBackend:
         self._active_level = required_level
         await self._run_probe(required_level)
 
-    def resource_capabilities(self) -> BackendCapabilities:
+    def capabilities(self) -> BackendCapabilities:
         level = self._active_level if self._active_level is not None else self._default_level
         is_runsc = level == "runsc"
         return BackendCapabilities(
             backend_type="docker_runsc" if is_runsc else "docker_runc",
             isolation_level=level,
-            supports_offline_nic_removal=True,
+            supports_offline_nic_removal=False,
             supports_cgroup_v2_memory_current=True,
-            supports_snapshot_resume=False,
+            supports_snapshot_resume=True,
             supports_enforced_egress_gateway=True,
+            supports_host_bind_mounts=True,
+            vault_reachability="container_bridge",
         )
+
+    async def probe_capacity(self) -> BackendCapacity:
+        """Query Docker daemon info and running CO-RSI containers for node capacity headroom."""
+        try:
+            info = await self._engine_json("GET", "/info")
+            filters = quote(json.dumps({"label": ["corsi.execution"], "status": ["running"]}), safe="")
+            rows = await self._engine_json_raw("GET", f"/containers/json?filters={filters}")
+        except (DockerError, OSError, ValueError) as exc:
+            raise SandboxUnavailableError(f"Docker capacity probe failed: {exc}") from exc
+
+        info_map = info if isinstance(info, Mapping) else {}
+        raw_cpus = info_map.get("NCPU")
+        available_cpus = (
+            float(raw_cpus) if isinstance(raw_cpus, int) and not isinstance(raw_cpus, bool) and raw_cpus > 0 else None
+        )
+        raw_mem = info_map.get("MemTotal")
+        available_mem = (
+            int(raw_mem) if isinstance(raw_mem, int) and not isinstance(raw_mem, bool) and raw_mem > 0 else None
+        )
+        running_count = len(rows) if isinstance(rows, list) else len(self._handles)
+        raw_node = info_map.get("Name") or info_map.get("ID")
+        node_id = str(raw_node).strip() if isinstance(raw_node, str) and raw_node.strip() else None
+        return BackendCapacity(
+            backend_type=self.capabilities().backend_type,
+            available_cpu_cores=available_cpus,
+            available_memory_bytes=available_mem,
+            active_executions=running_count,
+            node_id=node_id,
+            healthy=True,
+        )
+
+    async def _ensure_network(self, network_name: str) -> None:
+        encoded = quote(network_name, safe="")
+        try:
+            await self._engine_json("GET", f"/networks/{encoded}")
+            return
+        except DockerError as exc:
+            if exc.status != 404:
+                raise
+        try:
+            await self._engine_json(
+                "POST",
+                "/networks/create",
+                {"Name": network_name, "Driver": "bridge", "CheckDuplicate": True},
+            )
+        except DockerError as exc:
+            if exc.status != 409:
+                raise
 
     async def create(self, spec: SandboxSpec) -> str:
         if spec.isolation_level not in _ALLOWED_LEVELS:
@@ -476,6 +607,8 @@ class DockerSandboxBackend:
         effective_image = spec.image or self._image
         working_dir = _validate_dest_dir(spec.working_dir or "/tmp/workspace")
         network_mode = "none" if spec.network_mode == "no-network" else self._egress_network
+        if network_mode not in ("none", "bridge", "host"):
+            await self._ensure_network(network_mode)
         mounts = [*self._trusted_mounts, *_mounts_from_spec(spec.mounts)]
         if spec.isolation_level == "runsc" and not any(m.get("Target") == working_dir for m in mounts):
             mounts.append({"Type": "volume", "Target": working_dir})
@@ -519,6 +652,7 @@ class DockerSandboxBackend:
             container_id=container_id,
             spec=spec,
             image=effective_image,
+            working_dir=working_dir,
         )
         return handle_id
 
@@ -605,7 +739,12 @@ class DockerSandboxBackend:
 
         try:
             raw_output = await asyncio.wait_for(
-                self._engine_request("POST", f"/exec/{eid}/start", {"Detach": False, "Tty": False}),
+                self._engine_request(
+                    "POST",
+                    f"/exec/{eid}/start",
+                    {"Detach": False, "Tty": False},
+                    timeout=max(5.0, float(timeout_sec) + 2.0),
+                ),
                 timeout=timeout_sec,
             )
         except TimeoutError:
@@ -648,15 +787,73 @@ class DockerSandboxBackend:
         cid = quote(handle.container_id, safe="")
         archives: list[bytes] = []
         for path in paths:
-            if not isinstance(path, str) or not path or "\x00" in path:
-                raise ValueError(f"Invalid copy_out path: {path!r}")
-            raw = await self._engine_request(
-                "GET",
-                f"/containers/{cid}/archive?path={quote(path, safe='/')}",
-            )
-            archives.append(raw)
+            target_path, requested_rel = _resolve_copy_out_target(handle.working_dir, path)
+            try:
+                raw = await self._engine_request(
+                    "GET",
+                    f"/containers/{cid}/archive?path={quote(target_path, safe='/')}",
+                )
+            except DockerError as exc:
+                if exc.status == 404:
+                    raise SandboxError(f"copy_out path does not exist: {path!r}") from exc
+                raise
+            archives.append(_rewrite_copy_out_archive(raw, requested_rel, handle.working_dir))
         combined = _merge_tar_archives(archives)
         return sanitize_copy_out_tar(combined)
+
+    async def snapshot(self, handle_id: str) -> str:
+        """Commit the running container's filesystem delta into an immutable snapshot image."""
+        handle = self._get_handle(handle_id)
+        cid = quote(handle.container_id, safe="")
+        tag = f"snap-{uuid.uuid4().hex[:16]}"
+        snapshot_ref = f"corsi-snap:{tag}"
+        body = {
+            "Labels": {
+                "corsi.managed": "true",
+                "corsi.kind": "snapshot",
+                "corsi.run": handle.spec.run_id,
+                "corsi.execution": handle.spec.execution_id,
+            }
+        }
+        res = await self._engine_json(
+            "POST",
+            f"/commit?container={cid}&repo=corsi-snap&tag={tag}&pause=true",
+            body,
+        )
+        if not isinstance(res, dict) or not res.get("Id"):
+            raise SandboxUnavailableError("Docker commit did not return a snapshot image Id")
+        return snapshot_ref
+
+    async def create_offline_from_snapshot(self, snapshot_id: str, spec: SandboxSpec) -> str:
+        """Launch a fresh strictly offline container from a committed snapshot image."""
+        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+            raise ValueError("snapshot_id must be a non-empty string")
+        if spec.network_mode != "no-network":
+            raise ValueError("Offline snapshot restore requires network_mode='no-network'")
+        if spec.egress_endpoint or spec.egress_token or spec.proxy_port is not None:
+            raise ValueError("Offline snapshot restore cannot configure egress proxy or credentials")
+        offline_spec = replace(
+            spec,
+            image=snapshot_id.strip(),
+            network_mode="no-network",
+            egress_endpoint=None,
+            egress_token=None,
+            proxy_port=None,
+        )
+        return await self.create(offline_spec)
+
+    async def delete_snapshot(self, snapshot_id: str) -> bool:
+        """Delete a committed snapshot image; return True if deleted or False if already absent."""
+        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+            raise ValueError("snapshot_id must be a non-empty string")
+        ref = quote(snapshot_id.strip(), safe="")
+        try:
+            await self._engine_request("DELETE", f"/images/{ref}?force=1")
+        except DockerError as exc:
+            if exc.status == 404:
+                return False
+            raise
+        return True
 
     async def destroy(self, handle_id: str) -> bool:
         handle = self._handles.get(handle_id)

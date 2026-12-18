@@ -64,7 +64,7 @@ class _FakeTwoStageBackend:
         if self._preflight_error is not None:
             raise self._preflight_error
 
-    def resource_capabilities(self) -> BackendCapabilities:
+    def capabilities(self) -> BackendCapabilities:
         return BackendCapabilities("fake", "runc", True, True, False)
 
     async def create(self, spec: SandboxSpec) -> str:

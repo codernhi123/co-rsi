@@ -3,10 +3,20 @@
 
 import http.client
 import json
+import os
 import socket
 from contextlib import contextmanager, suppress
 
 from .payload import MAX_INLINE_WIRE_BYTES
+
+
+def _docker_socket_path() -> str:
+    raw = os.environ.get("DOCKER_HOST", "").strip()
+    if raw.startswith("unix://"):
+        path = raw.removeprefix("unix://").strip()
+        if path:
+            return path
+    return "/var/run/docker.sock"
 
 
 class DockerError(RuntimeError):
@@ -19,7 +29,7 @@ class _Connection(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
-        self.sock.connect("/var/run/docker.sock")
+        self.sock.connect(_docker_socket_path())
 
 
 class DockerAPI:
@@ -45,8 +55,8 @@ class DockerAPI:
             connection.close()
 
     @staticmethod
-    def request(method, path, body=None, *, archive=False):
-        connection = _Connection("localhost", timeout=5)
+    def request(method, path, body=None, *, archive=False, timeout=5):
+        connection = _Connection("localhost", timeout=timeout)
         try:
             payload = body if archive else json.dumps(body).encode() if body is not None else None
             connection.request(

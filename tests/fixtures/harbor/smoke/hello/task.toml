@@ -1,0 +1,8 @@
+version = "1.0"
+
+[environment]
+docker_image = "debian:bookworm-slim"
+
+[verifier]
+allow_internet = false
+reward_path = "logs/verifier/reward.txt"

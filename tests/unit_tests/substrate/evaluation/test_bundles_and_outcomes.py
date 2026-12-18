@@ -112,7 +112,7 @@ def test_tar_roundtrip_sanitization_and_regrade_input_validation(tmp_path: Path)
 
     class _NoopBackend:
         async def preflight(self, required_level: str) -> None: ...
-        def resource_capabilities(self) -> BackendCapabilities:
+        def capabilities(self) -> BackendCapabilities:
             return BackendCapabilities("noop", "runc", True, True, False)
         async def create(self, spec: SandboxSpec) -> str:
             return "h"

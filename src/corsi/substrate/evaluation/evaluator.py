@@ -296,7 +296,10 @@ def _execution_result(result, task, snapshot_id, target, *, spec=None):
         if spec["result"]["kind"] == "git_patch":
             if "git_patch" not in named or "answer" in scoring:
                 raise ValueError("Target requires a named Git patch result")
-        elif "answer" not in scoring or "git_patch" in named:
+        elif spec["result"]["kind"] == "sandbox_artifacts":
+            if "sandbox_manifest" not in named or "answer" in scoring:
+                raise ValueError("Target requires a named sandbox manifest result")
+        elif "answer" not in scoring or "git_patch" in named or "sandbox_manifest" in named:
             raise ValueError("Target requires a text result")
     return scoring
 

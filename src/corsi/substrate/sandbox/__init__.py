@@ -11,7 +11,16 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from .backends import (
+    BackendCapacity as BackendCapacity,
+)
+from .backends import (
     BackendRegistry as BackendRegistry,
+)
+from .backends import (
+    CapacityProbeCapable as CapacityProbeCapable,
+)
+from .backends import (
+    ImageBuildCapable as ImageBuildCapable,
 )
 from .backends import (
     MountSpec as MountSpec,
@@ -23,8 +32,20 @@ from .backends import (
     isolation_level_for_backend,
     resolve_backend,
 )
+from .backends import (
+    SnapshotCapable as SnapshotCapable,
+)
+from .backends import (
+    VaultReachability as VaultReachability,
+)
 from .client import BrokerClient as BrokerClient
 from .client import SandboxError as SandboxError
+from .control import (
+    AdmissionController as AdmissionController,
+)
+from .control import (
+    AdmissionRegistry as AdmissionRegistry,
+)
 from .control import (
     AgentRuntimeSpec as AgentRuntimeSpec,
 )
@@ -33,6 +54,15 @@ from .control import (
 )
 from .control import (
     HostMailbox as HostMailbox,
+)
+from .control import (
+    LedgerStore as LedgerStore,
+)
+from .control import (
+    LocalDirectAdmission as LocalDirectAdmission,
+)
+from .control import (
+    PlacementTicket as PlacementTicket,
 )
 from .control import (
     SandboxRunner as SandboxRunner,
@@ -45,6 +75,15 @@ from .control import (
 )
 from .control import (
     active_sandbox_session,
+)
+from .control import (
+    create_admission as create_admission,
+)
+from .control import (
+    register_admission as register_admission,
+)
+from .control import (
+    registered_admissions as registered_admissions,
 )
 from .egress import (
     EgressLease as EgressLease,
@@ -59,6 +98,7 @@ from .egress import (
 from .egress import (
     MeteringReceipt as MeteringReceipt,
 )
+from .egress.metering import LeaseProvider as LeaseProvider
 from .payload import decode_files, extract_tar_to_bytes_map, pack_relative_tar, relative_path
 
 
@@ -192,7 +232,7 @@ async def _execute_restricted(request, decoded_files, backend, cancelled):
         proxy = None
         proxy_port = None
         if network_mode == "egress-gateway":
-            caps = backend.resource_capabilities()
+            caps = backend.capabilities()
             if not getattr(caps, "supports_enforced_egress_gateway", False):
                 raise SandboxUnavailableError(
                     f"Backend {caps.backend_type!r} cannot kernel-enforce 'egress-gateway'; "
@@ -243,7 +283,7 @@ async def _execute_restricted(request, decoded_files, backend, cancelled):
     payload = {
         "status": "timeout" if exec_res.timed_out else "completed",
         "cleanup_confirmed": cleanup_confirmed,
-        "backend_type": backend.resource_capabilities().backend_type,
+        "backend_type": backend.capabilities().backend_type,
         "isolation_level": "os_light",
         "command_id": exec_res.command_id,
         "result": {
@@ -382,10 +422,15 @@ def _execute_managed(request, *, directory=None, cancelled=lambda: False, policy
         ledger = ExecutionLedger(ledger_path)
         try:
             network_mode = request.get("network_mode", "no-network")
-            bind_host = (
-                "0.0.0.0" if backend.resource_capabilities().backend_type.startswith("docker_") else "127.0.0.1"
+            reachability = backend.capabilities().effective_vault_reachability
+            default_bind = "0.0.0.0" if reachability in ("container_bridge", "external") else "127.0.0.1"
+            bind_host = request.get("vault_bind_host") or default_bind
+            advertised = request.get("vault_advertised_endpoint")
+            vault = (
+                EgressVaultServer(host=bind_host, advertised_endpoint=advertised)
+                if network_mode == "egress-gateway"
+                else None
             )
-            vault = EgressVaultServer(host=bind_host) if network_mode == "egress-gateway" else None
             if vault is not None:
                 vault.start()
             try:

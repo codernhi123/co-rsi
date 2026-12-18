@@ -88,6 +88,9 @@ class LocalTarget(Target):
     @classmethod
     def validate_execution_spec(cls, config, spec):
         if "workspace" in spec:
+            kind = spec["workspace"].get("kind")
+            if kind != "git":
+                raise ValueError(f"LocalTarget does not support workspace kind: {kind!r}")
             validate_workspace_harness(harness(config.get("backend", "liteagent")))
             if not config.get("container_image"):
                 raise ValueError("Git workspace execution requires a Broker Task image")

@@ -22,6 +22,7 @@ from corsi.substrate.evaluation.bundles import (
 )
 from corsi.substrate.evaluation.outcomes import EvaluationOutcome
 from corsi.substrate.sandbox.backends.protocol import (
+    ExecutionRole,
     IsolationLevel,
     NetworkMode,
     SandboxBackend,
@@ -198,6 +199,7 @@ class HarborTaskPackage:
     candidate_bundle: CandidateBundle
     verifier_bundle: VerifierBundle
     solution_script: bytes | None = None
+    environment_image: str | None = None
 
 
 def _collect_tree_bytes(base_dir: Path, *, root_dir: Path, exclude_names: set[str] = frozenset()) -> dict[str, bytes]:
@@ -212,6 +214,13 @@ def _collect_tree_bytes(base_dir: Path, *, root_dir: Path, exclude_names: set[st
         rel = path.relative_to(root_dir).as_posix()
         files[rel] = path.read_bytes()
     return files
+
+
+def _verifier_shell_command(script_path: str, script_bytes: bytes) -> tuple[str, str]:
+    first_line = script_bytes.splitlines()[0].decode("utf-8", errors="replace").strip() if script_bytes else ""
+    if first_line.startswith("#!") and "bash" in first_line:
+        return ("/bin/bash", script_path)
+    return ("/bin/sh", script_path)
 
 
 class HarborTaskLoader:
@@ -250,13 +259,25 @@ class HarborTaskLoader:
 
         verifier_cfg = metadata.get("verifier")
         reward_path = "logs/verifier/reward.txt"
-        if isinstance(verifier_cfg, dict) and isinstance(verifier_cfg.get("reward_path"), str):
-            reward_path = verifier_cfg["reward_path"]
+        if isinstance(verifier_cfg, dict):
+            raw_reward_path = verifier_cfg.get("reward_path")
+            if isinstance(raw_reward_path, str) and raw_reward_path.strip():
+                reward_path = raw_reward_path
+
+        env_cfg = metadata.get("environment")
+        environment_image: str | None = None
+        if isinstance(env_cfg, dict):
+            raw_image = env_cfg.get("image") or env_cfg.get("docker_image")
+            if isinstance(raw_image, str) and raw_image.strip():
+                environment_image = raw_image.strip()
 
         if "verifier/test.sh" in verifier_files:
-            grading_command: tuple[str, ...] = ("/bin/sh", "verifier/test.sh")
+            grading_command: tuple[str, ...] = _verifier_shell_command(
+                "verifier/test.sh",
+                verifier_files["verifier/test.sh"],
+            )
         elif "tests/test.sh" in verifier_files:
-            grading_command = ("/bin/sh", "tests/test.sh")
+            grading_command = _verifier_shell_command("tests/test.sh", verifier_files["tests/test.sh"])
         else:
             grading_command = ("/bin/sh", "verifier/test.sh")
 
@@ -281,7 +302,54 @@ class HarborTaskLoader:
             candidate_bundle=candidate_bundle,
             verifier_bundle=verifier_bundle,
             solution_script=solution_script,
+            environment_image=environment_image,
         )
+
+    @staticmethod
+    def build_stage_specs(
+        task_package: HarborTaskPackage,
+        *,
+        run_id: str,
+        execution_id: str,
+        isolation_level: IsolationLevel = "runc",
+        candidate_network_mode: NetworkMode = "no-network",
+        candidate_role: ExecutionRole = "candidate",
+        image_override: str | None = None,
+        cpu_quota_cores: int = 1,
+        memory_limit_bytes: int = 512 * 1024 * 1024,
+        egress_endpoint: str | None = None,
+        egress_token: str | None = None,
+        allowed_domains: Sequence[str] = (),
+    ) -> tuple[SandboxSpec, SandboxSpec]:
+        """Build Stage A candidate/oracle and strictly offline Stage B verifier SandboxSpecs."""
+        resolved_image = image_override or task_package.environment_image
+        stage_a_spec = SandboxSpec(
+            run_id=run_id,
+            execution_id=execution_id,
+            role=candidate_role,
+            isolation_level=isolation_level,
+            network_mode=candidate_network_mode,
+            cpu_quota_cores=cpu_quota_cores,
+            memory_limit_bytes=memory_limit_bytes,
+            allowed_domains=tuple(allowed_domains),
+            image=resolved_image,
+            egress_endpoint=egress_endpoint,
+            egress_token=egress_token,
+        )
+        stage_b_spec = SandboxSpec(
+            run_id=run_id,
+            execution_id=execution_id,
+            role="verifier",
+            isolation_level=isolation_level,
+            network_mode="no-network",
+            cpu_quota_cores=cpu_quota_cores,
+            memory_limit_bytes=memory_limit_bytes,
+            allowed_domains=(),
+            image=resolved_image,
+            egress_endpoint=None,
+            egress_token=None,
+        )
+        return stage_a_spec, stage_b_spec
 
     async def run_oracle_calibration(
         self,
@@ -312,24 +380,16 @@ class HarborTaskLoader:
             public_tests=task_package.candidate_bundle.public_tests,
         )
 
-        stage_a_spec = candidate_spec or SandboxSpec(
+        default_a_spec, default_b_spec = self.build_stage_specs(
+            task_package,
             run_id=run_id,
             execution_id=execution_id,
-            role="oracle",
             isolation_level=isolation_level,
-            network_mode="no-network",
-            cpu_quota_cores=1,
-            memory_limit_bytes=512 * 1024 * 1024,
+            candidate_network_mode="no-network",
+            candidate_role="oracle",
         )
-        stage_b_spec = verifier_spec or SandboxSpec(
-            run_id=run_id,
-            execution_id=execution_id,
-            role="verifier",
-            isolation_level=isolation_level,
-            network_mode="no-network",
-            cpu_quota_cores=1,
-            memory_limit_bytes=512 * 1024 * 1024,
-        )
+        stage_a_spec = candidate_spec or default_a_spec
+        stage_b_spec = verifier_spec or default_b_spec
 
         evaluator = TwoStageEvaluator(backend)
         if artifacts_dir is not None:

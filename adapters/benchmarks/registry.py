@@ -43,6 +43,7 @@ BENCHMARKS = {
         dataset="adapters.benchmarks.swebench.data:SWEBENCH",
     ),
     "terminal_bench_2": Registration("adapters.benchmarks.terminal_bench.benchmark", "TerminalBench2"),
+    "harbor": Registration("adapters.benchmarks.harbor.benchmark", "HarborBenchmark"),
     "cannbench": {
         variant: Registration(
             "adapters.benchmarks.cannbench.benchmark",

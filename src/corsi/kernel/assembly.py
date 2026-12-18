@@ -228,7 +228,10 @@ def _validate_prepared(value, directory, config):
                 target_type = getattr(target_type, part)
             validate_spec = getattr(target_type, "validate_execution_spec", None)
             if not callable(validate_spec):
-                raise ValueError("Selected Target does not support a Git workspace")
+                kind = spec["workspace"].get("kind")
+                if kind == "git":
+                    raise ValueError("Selected Target does not support a Git workspace")
+                raise ValueError(f"Selected Target does not support workspace kind: {kind!r}")
             validate_spec(target["config"], spec)
     except ValueError as exc:
         raise RunConflict(str(exc)) from exc

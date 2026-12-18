@@ -215,6 +215,19 @@
       ],
       "live_env": []
     },
+    "adapters-benchmarks-harbor": {
+      "sources": [
+        "adapters/benchmarks/harbor/",
+        "adapters/targets/sandbox_agent.py",
+        "examples/harbor/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/adapters/benchmarks/test_harbor_sandbox_replay_e2e.py"
+      ],
+      "live_env": [
+        "tests/system_tests/adapters/benchmarks/test_harbor_docker_live.py"
+      ]
+    },
     "adapters-benchmarks-appworld": {
       "sources": [
         "adapters/benchmarks/appworld/",

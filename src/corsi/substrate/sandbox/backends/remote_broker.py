@@ -67,7 +67,7 @@ class RemoteBrokerBackend:
             raise SandboxUnavailableError(f"Remote Broker health check failed: {exc}") from exc
 
     @staticmethod
-    def resource_capabilities() -> BackendCapabilities:
+    def capabilities() -> BackendCapabilities:
         return BackendCapabilities(
             backend_type="remote_broker",
             isolation_level="runc",
@@ -75,6 +75,8 @@ class RemoteBrokerBackend:
             supports_cgroup_v2_memory_current=False,
             supports_snapshot_resume=False,
             supports_enforced_egress_gateway=True,
+            supports_host_bind_mounts=False,
+            vault_reachability="external",
         )
 
     async def create(self, spec: SandboxSpec) -> str:

@@ -467,3 +467,46 @@ def test_vault_connect_tunnel_query_injection_and_observation_audit() -> None:
     finally:
         upstream.shutdown()
         upstream.server_close()
+
+
+def test_vault_injects_upstream_model_when_missing_and_honors_timeout() -> None:
+    state = _MockUpstreamState()
+    upstream = _start_mock_upstream(state)
+    port = upstream.server_address[1]
+    try:
+        with EgressVaultServer(host="127.0.0.1", port=0, upstream_timeout=45.0) as vault:
+            assert vault._upstream_timeout == 45.0
+            lease = vault.issue_lease(
+                run_id="run-model-fallback",
+                execution_id="exec-model-fallback",
+                allow_loopback_upstream=True,
+                wire_api="chat",
+                upstream_base_url=f"http://127.0.0.1:{port}/v1",
+                upstream_api_key="sk-secret",
+                upstream_model="DeepSeek-V4.1-Flash-1017",
+            )
+            headers = {
+                "Authorization": f"Bearer {lease.lease_token}",
+                "Content-Type": "application/json",
+            }
+
+            st1, _ = _http_call(
+                f"{vault.endpoint}/v1/chat/completions",
+                headers=headers,
+                data=json.dumps({"model": "", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+            )
+            assert st1 == 200
+            sent1 = json.loads(state.requests[-1][3].decode())
+            assert sent1["model"] == "DeepSeek-V4.1-Flash-1017"
+
+            st2, _ = _http_call(
+                f"{vault.endpoint}/v1/chat/completions",
+                headers=headers,
+                data=json.dumps({"model": "custom-explicit", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+            )
+            assert st2 == 200
+            sent2 = json.loads(state.requests[-1][3].decode())
+            assert sent2["model"] == "custom-explicit"
+    finally:
+        upstream.shutdown()
+        upstream.server_close()

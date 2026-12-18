@@ -417,7 +417,7 @@ class BwrapLinuxBackend(PosixLightSandboxBase):
                     f"bwrap verify_exec probe failed (rc={proc.returncode}): {stderr.strip()}"
                 )
 
-    def resource_capabilities(self) -> BackendCapabilities:
+    def capabilities(self) -> BackendCapabilities:
         return BackendCapabilities(
             backend_type="bwrap_linux",
             isolation_level="os_light",
@@ -425,6 +425,8 @@ class BwrapLinuxBackend(PosixLightSandboxBase):
             supports_cgroup_v2_memory_current=True,
             supports_snapshot_resume=False,
             supports_enforced_egress_gateway=self._has_socat_bridge(),
+            supports_host_bind_mounts=True,
+            vault_reachability="loopback",
         )
 
     async def create(self, spec: SandboxSpec) -> str:

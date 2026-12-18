@@ -65,7 +65,7 @@ class _InMemoryBackend:
         if required_level != self.available_level:
             raise SandboxUnavailableError(f"Only {self.available_level} available")
 
-    def resource_capabilities(self) -> BackendCapabilities:
+    def capabilities(self) -> BackendCapabilities:
         return BackendCapabilities(
             backend_type=self.backend_type,
             isolation_level=self.available_level,
@@ -73,6 +73,7 @@ class _InMemoryBackend:
             supports_cgroup_v2_memory_current=False,
             supports_snapshot_resume=False,
             supports_enforced_egress_gateway=True,
+            supports_host_bind_mounts=True,
         )
 
     async def create(self, spec: SandboxSpec) -> str:
@@ -216,11 +217,11 @@ def test_backend_registry_plugins_and_fail_closed() -> None:
     registry = BackendRegistry()
     registry.register("mem", lambda **kw: _InMemoryBackend(**kw))
     inst = registry.create("mem", available_level="runsc")
-    assert inst.resource_capabilities().isolation_level == "runsc"
+    assert inst.capabilities().isolation_level == "runsc"
 
     # Load via module:attr import path.
     loaded = registry.create("tests.unit_tests.substrate.sandbox.test_sandbox_runner_and_registry:_InMemoryBackend")
-    assert loaded.resource_capabilities().backend_type == "in_memory_test"
+    assert loaded.capabilities().backend_type == "in_memory_test"
 
     with pytest.raises(SandboxUnavailableError, match="Unknown sandbox backend"):
         registry.create("missing-backend")
@@ -564,7 +565,7 @@ def test_remote_broker_forwards_result_paths_and_seatbelt_bwrap_mount_contracts(
     fake_bwrap = tmp_path / "bwrap"
     fake_bwrap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     bwrap_no_uds = BwrapLinuxBackend(bwrap_bin=str(fake_bwrap), platform="linux", enable_socat_egress=True)
-    assert bwrap_no_uds.resource_capabilities().supports_enforced_egress_gateway is False
+    assert bwrap_no_uds.capabilities().supports_enforced_egress_gateway is False
     bpf_strict = compile_seccomp_bpf("x86_64", allow_af_unix=False)
     bpf_bridge = compile_seccomp_bpf("x86_64", allow_af_unix=True)
     assert len(bpf_bridge) > 0 and len(bpf_bridge) < len(bpf_strict)
@@ -643,14 +644,14 @@ def test_docker_default_level_dev_mounts_standalone_bind_and_experiment_run_wiri
 
     # 1) resolve_backend & managed_sandbox_session propagate default_level="runsc" before preflight
     resolved_runsc = resolve_backend("runsc")
-    assert resolved_runsc.resource_capabilities().backend_type == "docker_runsc"
+    assert resolved_runsc.capabilities().backend_type == "docker_runsc"
 
     cfg_runsc = resolve_sandbox_environment(
         {"backend": "docker", "runtime": "runsc", "network": "no-network", "dev_mount_source": True},
         source_root=tmp_path,
     )
     with managed_sandbox_session(cfg_runsc, ledger_path=tmp_path / "runsc-ledger.sqlite3") as session_runsc:
-        assert session_runsc.backend.resource_capabilities().backend_type == "docker_runsc"
+        assert session_runsc.backend.capabilities().backend_type == "docker_runsc"
 
     # 2) dev_mounts() is forwarded automatically when reusing managed_sandbox_session
     cfg_dev = resolve_sandbox_environment(
@@ -727,7 +728,7 @@ def test_docker_default_level_dev_mounts_standalone_bind_and_experiment_run_wiri
         def run(self, **_recovery: Any) -> dict[str, Any]:
             sess = active_sandbox_session()
             observed_sessions.append(
-                None if sess is None else (sess.backend_name, sess.backend.resource_capabilities().backend_type)
+                None if sess is None else (sess.backend_name, sess.backend.capabilities().backend_type)
             )
             return {"selected_version": "v0"}
 

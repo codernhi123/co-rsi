@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from .guard import SecretBinding
 
@@ -55,6 +55,35 @@ class MeteringReceipt:
             "audit_complete": self.audit_complete,
             "unknown_usage": self.unknown_usage,
         }
+
+
+@runtime_checkable
+class LeaseProvider(Protocol):
+    """Plug-in control-plane protocol for host or cluster egress vault services."""
+
+    def issue_lease(
+        self,
+        *,
+        run_id: str,
+        execution_id: str,
+        allowed_domains: Sequence[str] = (),
+        secret_bindings: Sequence[SecretBinding] = (),
+        max_calls: int = 11,
+        role_budgets: Mapping[str, int] | None = None,
+        allow_loopback_upstream: bool = False,
+        wire_api: Literal["chat", "responses", "messages", "http"] = "chat",
+        upstream_base_url: str | None = None,
+        upstream_api_key: str | None = None,
+        upstream_model: str | None = None,
+        deadline_at: float | None = None,
+    ) -> EgressLease:
+        ...
+
+    def revoke_lease(self, lease_token: str) -> MeteringReceipt:
+        ...
+
+    def endpoint_for_reachability(self, reachability: str) -> str:
+        ...
 
 
 def _safe_int(value: Any) -> int | None:

@@ -25,6 +25,8 @@ def workspace_request(options):
     if "execution" not in options and "execution_input" not in options:
         return None, "text"
     spec = execution_spec(options.get("execution", {}))
+    if spec.get("workspace", {}).get("kind") != "git":
+        raise ValueError("Broker workspace request requires a Git workspace")
     workspace = validate_execution_input(spec, options.get("execution_input"))
     if workspace is None:
         raise ValueError("Broker workspace request requires a Git workspace")

@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import math
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal, Protocol
+from pathlib import Path
+from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from corsi.substrate.sandbox.errors import SandboxError as SandboxError
@@ -16,6 +19,7 @@ from corsi.substrate.sandbox.payload import sanitize_copy_out_tar as sanitize_co
 IsolationLevel = Literal["os_light", "runc", "runsc", "microvm"]
 NetworkMode = Literal["no-network", "egress-gateway"]
 ExecutionRole = Literal["candidate", "verifier", "oracle"]
+VaultReachability = Literal["loopback", "container_bridge", "external"]
 
 ISOLATION_RANK: dict[str, int] = {
     "os_light": 1,
@@ -108,6 +112,73 @@ class BackendCapabilities:
     supports_cgroup_v2_memory_current: bool
     supports_snapshot_resume: bool
     supports_enforced_egress_gateway: bool = False
+    supports_host_bind_mounts: bool = False
+    vault_reachability: VaultReachability | None = None
+
+    @property
+    def effective_vault_reachability(self) -> VaultReachability:
+        """Resolve how sandbox workloads reach host-side EgressVaultServer."""
+        if self.vault_reachability is not None:
+            return self.vault_reachability
+        if self.backend_type.startswith("docker_"):
+            return "container_bridge"
+        return "loopback"
+
+
+def _is_valid_number(value: object, *, strictly_positive: bool = False) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    num = float(value)
+    return math.isfinite(num) and (num > 0 if strictly_positive else num >= 0)
+
+
+def _is_nonneg_int(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 0
+
+
+@dataclass(frozen=True)
+class BackendCapacity:
+    """Point-in-time dynamic resource availability reported by CapacityProbeCapable."""
+
+    backend_type: str
+    available_cpu_cores: float | None = None
+    available_memory_bytes: int | None = None
+    available_gpu_count: int | None = None
+    available_slots: int | None = None
+    active_executions: int = 0
+    queue_depth: int = 0
+    node_id: str | None = None
+    cached_images: tuple[str, ...] = ()
+    sampled_at: float = field(default_factory=time.time)
+    healthy: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.backend_type, str) or not self.backend_type.strip():
+            raise ValueError("BackendCapacity.backend_type must be a non-empty string")
+        if self.available_cpu_cores is not None and not _is_valid_number(self.available_cpu_cores):
+            raise ValueError("BackendCapacity.available_cpu_cores must be finite and >= 0")
+        for field_name, value in (
+            ("available_memory_bytes", self.available_memory_bytes),
+            ("available_gpu_count", self.available_gpu_count),
+            ("available_slots", self.available_slots),
+        ):
+            if value is not None and not _is_nonneg_int(value):
+                raise ValueError(f"BackendCapacity.{field_name} must be an integer >= 0")
+        for field_name, value in (
+            ("active_executions", self.active_executions),
+            ("queue_depth", self.queue_depth),
+        ):
+            if not _is_nonneg_int(value):
+                raise ValueError(f"BackendCapacity.{field_name} must be an integer >= 0")
+        if self.node_id is not None and (not isinstance(self.node_id, str) or not self.node_id.strip()):
+            raise ValueError("BackendCapacity.node_id must be non-empty when set")
+        if not _is_valid_number(self.sampled_at, strictly_positive=True):
+            raise ValueError("BackendCapacity.sampled_at must be a finite positive timestamp")
+        if not isinstance(self.healthy, bool):
+            raise ValueError("BackendCapacity.healthy must be a boolean")
+        for img in self.cached_images:
+            if not isinstance(img, str) or not img.strip() or "\x00" in img:
+                raise ValueError("BackendCapacity.cached_images must contain non-empty strings")
 
 
 @dataclass(frozen=True)
@@ -179,7 +250,7 @@ class SandboxBackend(Protocol):
     async def preflight(self, required_level: IsolationLevel) -> None:
         """Run lightweight static checks plus a minimal verify_exec probe; raise SandboxUnavailableError."""
 
-    def resource_capabilities(self) -> BackendCapabilities:
+    def capabilities(self) -> BackendCapabilities:
         ...
 
     async def create(self, spec: SandboxSpec) -> str:
@@ -204,6 +275,36 @@ class SandboxBackend(Protocol):
 
     async def destroy(self, handle_id: str) -> bool:
         """Destroy sandbox resources and confirm absence before returning True."""
+
+
+@runtime_checkable
+class SnapshotCapable(Protocol):
+    """Optional capability for backends supporting point-in-time snapshot and offline clone."""
+
+    async def snapshot(self, handle_id: str) -> str:
+        """Capture an immutable point-in-time snapshot identifier for handle_id."""
+
+    async def create_offline_from_snapshot(self, snapshot_id: str, spec: SandboxSpec) -> str:
+        """Restore snapshot_id into a new strictly offline sandbox handle."""
+
+    async def delete_snapshot(self, snapshot_id: str) -> bool:
+        """Delete a point-in-time snapshot; return True if deleted or False if already absent."""
+
+
+@runtime_checkable
+class ImageBuildCapable(Protocol):
+    """Optional capability for backends capable of building frozen environment images."""
+
+    async def build_image(self, context_dir: Path, *, dockerfile: str = "Dockerfile", tag: str | None = None) -> str:
+        """Build and return an immutable environment image identifier from context_dir."""
+
+
+@runtime_checkable
+class CapacityProbeCapable(Protocol):
+    """Optional capability for backends reporting real-time capacity and concurrency headroom."""
+
+    async def probe_capacity(self) -> BackendCapacity:
+        """Sample live backend capacity, active execution count, and queue depth."""
 
 
 def cpu_quota_env(cpu_quota_cores: int) -> dict[str, str]:
