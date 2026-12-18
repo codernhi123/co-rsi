@@ -708,7 +708,43 @@ def test_wallace_proposer_validation_error_surfacing_and_digester_failure_report
                     "node_id": "seed",
                     "task_id": "t1",
                     "passed_episode": "",
-                    "item": {"task_id": "t1", "status": "graded", "scores": {"resolved": 0}},
+                    "item": {
+                        "task_id": "t1",
+                        "status": "graded",
+                        "scores": {"resolved": 0},
+                        "calls": [
+                            {
+                                "stage": "execute",
+                                "result": {
+                                    "output": {
+                                        "trace": [
+                                            {
+                                                "type": "message",
+                                                "message": {
+                                                    "role": "assistant",
+                                                    "content": "",
+                                                    "tool_calls": [
+                                                        {
+                                                            "id": "c1",
+                                                            "type": "function",
+                                                            "function": {
+                                                                "name": "shell",
+                                                                "arguments": '{"command":"pytest"}',
+                                                            },
+                                                        }
+                                                    ],
+                                                },
+                                            },
+                                            {
+                                                "type": "message",
+                                                "message": {"role": "tool", "tool_call_id": "c1", "content": "fail"},
+                                            },
+                                        ]
+                                    }
+                                },
+                            }
+                        ],
+                    },
                 }
             ],
         },

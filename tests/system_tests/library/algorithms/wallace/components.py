@@ -348,3 +348,60 @@ class NoChangeFirstWallaceModel(WallaceModel):
     """WallaceModel variant that returns zero edits on attempt-00000001, then edits normally."""
 
     _skip_first_edit = True
+
+
+class NullPublicFeedbackBenchmark(WallaceBinaryBenchmark):
+    """SearchQA-like benchmark that omits public_feedback (no execution_artifacts)."""
+
+    def grade(self, task, output, *, timeout):
+        _ = timeout
+        payload = output.get("payload") if isinstance(output, dict) else output
+        passed = int(payload.get("passed", 0)) if isinstance(payload, dict) else int(bool(payload))
+        return dict(scores={"score": passed}, artifacts=[])
+
+
+class LiteTraceTarget(WallaceTarget):
+    """Target returning LiteAgent-shaped execute traces (task_prompt, answer, trace) with tool calls."""
+
+    def execute(self, snapshot_id, task, *, timeout):
+        base = super().execute(snapshot_id, task, timeout=timeout)
+        passed = int(base["output"]["passed"])
+        task_id = task.task_id if hasattr(task, "task_id") else task["task_id"]
+        prompt = f"Answer briefly using context.\n\nContext:\nFact for {task_id}.\nQuestion:\nWhat solves {task_id}?"
+        answer = f"exact-{task_id}" if passed else f"verbose wrong answer for {task_id}"
+        trace = [
+            {
+                "type": "message",
+                "agent_id": "liteagent",
+                "message": {"role": "system", "content": "Solve LiteAgent tasks carefully."},
+            },
+            {"type": "message", "agent_id": "liteagent", "message": {"role": "user", "content": prompt}},
+            {
+                "type": "message",
+                "agent_id": "liteagent",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": f"Thinking about {task_id} before reading skill.",
+                    "tool_calls": [
+                        {
+                            "id": f"call-{task_id}",
+                            "type": "function",
+                            "function": {"name": "read_skill", "arguments": '{"skill":"main"}'},
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "message",
+                "agent_id": "liteagent",
+                "message": {"role": "tool", "tool_call_id": f"call-{task_id}", "content": "Check exact wording."},
+            },
+            {"type": "message", "agent_id": "liteagent", "message": {"role": "assistant", "content": answer}},
+            {"type": "runtime_event", "agent_id": "liteagent", "record": {"kind": "run_end"}},
+        ]
+        return dict(
+            status="completed",
+            output={"passed": passed, "task_prompt": prompt, "answer": answer, "trace": trace},
+            elapsed=0.01,
+        )

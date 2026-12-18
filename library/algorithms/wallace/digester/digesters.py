@@ -132,25 +132,30 @@ class DigesterSwarm:
                 self._digests[key] = existing
                 return existing
             record = await asyncio.to_thread(number_record, cleaned)
-            messages = [
-                {"role": "system", "content": DIGESTER_PROMPT},
-                {"role": "user", "content": record.text + _REPLY_REMINDER},
-            ]
             folder = self._folder(node_id, task_id, passed_episode)
-            self._write_log_json(folder, "prompt.json", {"messages": messages})
-            try:
-                texts, reply = await self._cut_replies(messages)
-            except Exception as exc:
-                logger.warning(
-                    "[DigesterSwarm] cut failed for node=%s task=%s episode=%s (%s: %s); skipping DB write",
-                    node_id,
-                    task_id,
-                    passed_episode or "failed",
-                    type(exc).__name__,
-                    exc,
-                )
-                raise
-            digest = await asyncio.to_thread(build_digest, record, reply)
+            needs_cut_call = record.count > 0 or any(step.role == "tool" for step in cleaned.steps)
+            if needs_cut_call:
+                messages = [
+                    {"role": "system", "content": DIGESTER_PROMPT},
+                    {"role": "user", "content": record.text + _REPLY_REMINDER},
+                ]
+                self._write_log_json(folder, "prompt.json", {"messages": messages})
+                try:
+                    texts, reply = await self._cut_replies(messages)
+                except Exception as exc:
+                    logger.warning(
+                        "[DigesterSwarm] cut failed for node=%s task=%s episode=%s (%s: %s); skipping DB write",
+                        node_id,
+                        task_id,
+                        passed_episode or "failed",
+                        type(exc).__name__,
+                        exc,
+                    )
+                    raise
+                digest = await asyncio.to_thread(build_digest, record, reply)
+            else:
+                texts = []
+                digest = await asyncio.to_thread(build_digest, record, Reply())
             self._digests[key] = digest
             for num, text in enumerate(texts, start=1):
                 fname = "reply.txt" if num == 1 else f"reply_{num}.txt"

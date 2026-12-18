@@ -8,6 +8,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from corsi.substrate.telemetry.log_redaction import redact_text, secrets_from
 from library.algorithms.wallace.surfaces import HarnessSurfaces
 
 from .cleaner import (
@@ -38,6 +39,23 @@ def _extract_reference_answer(feedback: Mapping[str, Any]) -> str:
     return str(feedback.get("reference_answer") or "")
 
 
+def _redact_str(value: Any, secrets: tuple[str, ...]) -> str:
+    text = str(value or "")
+    return redact_text(text, secrets) if text else ""
+
+
+def _redact_value(value: Any, secrets: tuple[str, ...]) -> Any:
+    if isinstance(value, str):
+        return _redact_str(value, secrets)
+    if isinstance(value, Mapping):
+        return {key: _redact_value(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(item, secrets) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_value(item, secrets) for item in value)
+    return value
+
+
 def extract_task_prompt(item: Mapping[str, Any]) -> str:
     """Extract the raw task prompt from a Co-RSI Train evaluation item for shared wrapper detection."""
     exec_out = _execute_output(item)
@@ -45,6 +63,12 @@ def extract_task_prompt(item: Mapping[str, Any]) -> str:
         prompt = exec_out.get("task_prompt")
         if isinstance(prompt, str) and prompt.strip():
             return prompt
+        raw_exec_msgs = exec_out.get("messages")
+        if isinstance(raw_exec_msgs, list):
+            for msg in raw_exec_msgs:
+                if isinstance(msg, Mapping) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
+                    if msg.get("content", "").strip():
+                        return str(msg.get("content"))
         trace = exec_out.get("trace")
         if isinstance(trace, list):
             for entry in trace:
@@ -60,7 +84,8 @@ def extract_task_prompt(item: Mapping[str, Any]) -> str:
             if isinstance(msg, Mapping) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
                 if msg.get("content", "").strip():
                     return str(msg.get("content"))
-    return str(feedback.get("input") or feedback.get("question") or "")
+    raw = str(feedback.get("input") or feedback.get("question") or "")
+    return _redact_str(raw, secrets_from()) if raw else ""
 
 
 def clean_corsi_episode(
@@ -205,15 +230,33 @@ def _execute_output(item: Mapping[str, Any]) -> Mapping[str, Any] | None:
     calls = item.get("calls")
     if not isinstance(calls, Sequence) or isinstance(calls, (str, bytes)):
         return None
-    for call in calls:
+    secrets = secrets_from()
+    for call in reversed(calls):
         if not isinstance(call, Mapping) or call.get("stage") != "execute":
             continue
-        result = call.get("result") or call.get("failure_facts") or {}
-        if isinstance(result, Mapping):
-            output = result.get("output")
-            if isinstance(output, Mapping):
-                return output
-            return result
+        result = call.get("result")
+        if not isinstance(result, Mapping):
+            result = call.get("failure_facts")
+        if not isinstance(result, Mapping):
+            if call.get("error"):
+                return _redact_value({"error": call.get("error")}, secrets)
+            continue
+        output = result.get("output")
+        payload: dict[str, Any] = {}
+        if isinstance(output, Mapping):
+            payload = dict(output)
+            if call.get("error") and not payload.get("error"):
+                payload["error"] = call.get("error")
+        elif isinstance(output, str) and output.strip():
+            payload = {"answer": output}
+            if call.get("error"):
+                payload["error"] = call.get("error")
+        elif call.get("error"):
+            payload = {"error": call.get("error")}
+        elif "output" not in result:
+            payload = dict(result)
+        if payload:
+            return _redact_value(payload, secrets)
     return None
 
 
@@ -263,6 +306,9 @@ def _parse_trace_messages_and_events(
     stop_reason = ""
     run_end_turns: int | None = None
 
+    if isinstance(exec_out, Mapping) and isinstance(exec_out.get("messages"), list):
+        raw_messages = list(exec_out.get("messages") or ())
+
     if isinstance(exec_out, Mapping) and isinstance(exec_out.get("trace"), list):
         msgs: list[Mapping[str, Any]] = []
         for entry in exec_out.get("trace") or ():
@@ -290,7 +336,7 @@ def _parse_trace_messages_and_events(
                     turns_val = rec.get("turns")
                     if isinstance(turns_val, int) and not isinstance(turns_val, bool):
                         run_end_turns = turns_val
-        if msgs:
+        if raw_messages is None and msgs:
             raw_messages = msgs
 
     if raw_messages is None and isinstance(feedback.get("messages"), list):

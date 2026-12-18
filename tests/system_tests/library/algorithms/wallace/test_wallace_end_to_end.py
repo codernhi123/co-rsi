@@ -99,3 +99,40 @@ def test_wallace_handles_no_candidate_change_without_crashing(recipe_config, tmp
     assert statuses["attempt-00000001"] == ("failed", "no_candidate_change")
     assert "attempt-00000002" in statuses
     assert result["selected_version"] == report["selected_version"]
+
+
+def test_wallace_liteagent_digests_execute_traces_when_public_feedback_is_none(recipe_config, tmp_path):
+    config = recipe(recipe_config, tmp_path, layout="liteagent", max_attempts=2)
+    config["evaluation"]["benchmark"]["name"] = "NullPublicFeedbackBenchmark"
+    config["target"]["adapter"]["name"] = "LiteTraceTarget"
+    directory = tmp_path / "run_null_feedback"
+
+    with create_run(normalize_recipe(config, base_dir=tmp_path), run_dir=directory) as run:
+        result = run.run()
+        assert result["reason"] == "wallace_search_done"
+
+    db_files = list(directory.glob("component-state/diagnose/*/wallace_db/proposer.db"))
+    assert len(db_files) == 1
+    conn = sqlite3.connect(str(db_files[0]))
+    try:
+        rows = conn.execute("SELECT taskID, digest FROM FailedEpisodeDigests;").fetchall()
+        assert rows
+        combined = "\n".join(digest for _, digest in rows)
+        assert "⟦Task · S001" in combined
+        assert "⟦Agent's thinking · S002⟧" in combined
+        assert "read_skill" in combined
+        assert "Final answer: verbose wrong answer for train-" in combined
+        assert "val-1" not in combined
+        assert "test-1" not in combined
+    finally:
+        conn.close()
+
+    hyp_files = list(directory.glob("component-state/optimize/*/draws/attempt-00000001/hypothesis_prompt.json"))
+    assert len(hyp_files) == 1
+    hyp_text = hyp_files[0].read_text(encoding="utf-8")
+    assert "verbose wrong answer for train-" in hyp_text
+    assert "Thinking about train-" in hyp_text
+
+    raw_log = _model_requests_text(tmp_path)
+    assert "val-1" not in raw_log
+    assert "test-1" not in raw_log

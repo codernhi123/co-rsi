@@ -290,3 +290,197 @@ def test_trace_adapter_reference_answers_and_recovered_runtime_events() -> None:
     assert len(tool_steps) == 1
     assert tool_steps[0].command == "pytest -q"
     assert tool_steps[0].status == "failed"
+
+
+def test_trace_adapter_liteagent_searchqa_redaction_and_retry_order(monkeypatch):
+    from library.algorithms.wallace.digester.assemble import build_digest, number_record, parse_reply
+    from library.algorithms.wallace.digester.trace_adapter import extract_task_prompt
+    from library.algorithms.wallace.surfaces import HarnessSurfaces, PromptSectionItem, SkillItem
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-wallace-secret-12345")
+    topics = (
+        "entity",
+        "alias",
+        "timeframe",
+        "location",
+        "unit",
+        "currency",
+        "title",
+        "acronym",
+        "spelling",
+        "punctuation",
+        "quote",
+        "parenthetical",
+        "article",
+        "plural",
+        "tense",
+        "number",
+        "date",
+        "century",
+        "author",
+        "inventor",
+        "company",
+        "country",
+        "state",
+        "river",
+        "mountain",
+        "treaty",
+        "award",
+        "film",
+        "album",
+        "song",
+    )
+    long_skill_body = "\n".join(
+        f"Check the {topic} carefully against every supplied passage before answering concisely." for topic in topics
+    )
+    long_tool_output = "\n".join(
+        f"passage about {topic}: historical notes regarding Boeing aerospace engineering division" for topic in topics
+    )
+    wrapper = find_wrapper(
+        [
+            "Answer concisely.\n\nContext:\nDoc A\nQuestion:\nQ1?",
+            "Answer concisely.\n\nContext:\nDoc B\nQuestion:\nQ2?",
+        ]
+    )
+    item = {
+        "task_id": "sqa-1",
+        "status": "graded",
+        "scores": {"correct": 0.0, "f1": 0.11},
+        "public_feedback": None,
+        "calls": [
+            {
+                "stage": "execute",
+                "result": {"output": {"task_prompt": "stale attempt", "answer": "stale"}},
+            },
+            {
+                "stage": "execute",
+                "result": {
+                    "output": {
+                        "task_prompt": "Answer concisely.\n\nContext:\nDoc A (sk-wallace-secret-12345)\nQuestion:\nQ1?",
+                        "answer": "**Boeing** via Authorization: Bearer tok-999",
+                        "model_patch": "https://user:pass123@example.com/repo",
+                        "trace": [
+                            {
+                                "type": "message",
+                                "agent_id": "liteagent",
+                                "message": {"role": "system", "content": "Be concise."},
+                            },
+                            {
+                                "type": "message",
+                                "agent_id": "liteagent",
+                                "message": {
+                                    "role": "user",
+                                    "content": "Answer concisely.\n\nContext:\nDoc A (sk-wallace-secret-12345)\nQuestion:\nQ1?",
+                                },
+                            },
+                            {
+                                "type": "message",
+                                "agent_id": "liteagent",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "reasoning_content": "Opening main skill (secret sk-wallace-secret-12345).",
+                                    "tool_calls": [
+                                        {
+                                            "id": "call-1",
+                                            "type": "function",
+                                            "function": {"name": "read_skill", "arguments": '{"skill":"main"}'},
+                                        }
+                                    ],
+                                },
+                            },
+                            {
+                                "type": "message",
+                                "agent_id": "liteagent",
+                                "message": {"role": "tool", "tool_call_id": "call-1", "content": long_skill_body},
+                            },
+                            {
+                                "type": "message",
+                                "agent_id": "liteagent",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [
+                                        {
+                                            "id": "call-2",
+                                            "type": "function",
+                                            "function": {"name": "search_docs", "arguments": '{"query":"Boeing"}'},
+                                        }
+                                    ],
+                                },
+                            },
+                            {
+                                "type": "message",
+                                "agent_id": "liteagent",
+                                "message": {"role": "tool", "tool_call_id": "call-2", "content": long_tool_output},
+                            },
+                            {
+                                "type": "message",
+                                "agent_id": "liteagent",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "**Boeing** via Authorization: Bearer tok-999",
+                                },
+                            },
+                            {"type": "runtime_event", "record": {"kind": "run_end"}},
+                        ],
+                    }
+                },
+            },
+        ],
+    }
+
+    assert "sk-wallace-secret-12345" not in extract_task_prompt(item)
+    surfaces = HarnessSurfaces(
+        layout="liteagent",
+        prompt_sections=(PromptSectionItem(name="system", priority=10, text="Be concise.", file="prompts/system.md"),),
+        skills=(
+            SkillItem(
+                name="main",
+                description="Main skill",
+                body=long_skill_body,
+                directory="skills/main",
+                files={"SKILL.md": long_skill_body},
+            ),
+        ),
+    )
+    cleaned = clean_corsi_episode(
+        task_id="sqa-1",
+        item=item,
+        primary_metric="correct",
+        surfaces=surfaces,
+        wrapper=wrapper,
+    )
+    record = number_record(cleaned)
+    assert record.count > 20
+    digest = build_digest(
+        record,
+        parse_reply(
+            '{"cuts": [{"lines": "L0001-L0025", "what": "search hits"}], '
+            '"actions": {"S003": "opened main skill", "S005": "searched docs"}}'
+        ),
+    )
+    assert "sk-wallace-secret-12345" not in digest
+    assert "tok-999" not in digest
+    assert "pass123" not in digest
+    assert "[REDACTED]" in digest
+    assert "stale attempt" not in digest
+    assert "Skill use: main: opened by the agent at S002" in digest
+    assert 'the prompt section "system" is left out' in digest
+    assert "⟦Task · S001" in digest
+    assert "task wrapper cut" in digest
+    assert "Opening main skill" in digest
+    assert "read_skill: opened main skill" in digest
+    assert 'the skill file "main" is left out' in digest
+    assert "search_docs: searched docs" in digest
+    assert "⟦cut:" in digest
+
+    # Plain string execute output falls back cleanly to Final answer.
+    str_item = {
+        "status": "graded",
+        "scores": {"correct": 0.0},
+        "calls": [{"stage": "execute", "result": {"output": "raw string reply with sk-wallace-secret-12345"}}],
+    }
+    str_cleaned = clean_corsi_episode(task_id="sqa-2", item=str_item, primary_metric="correct")
+    assert "[REDACTED]" in str_cleaned.outcome.output
+    assert "sk-wallace-secret-12345" not in str_cleaned.outcome.output

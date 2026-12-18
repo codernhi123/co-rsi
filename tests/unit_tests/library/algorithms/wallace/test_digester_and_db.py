@@ -335,14 +335,16 @@ def test_digester_sends_unclipped_input_does_not_poison_db_on_error_and_sanitize
                 ),
                 source="corsi_evaluation",
                 system_prompt="sys",
-                steps=(Step(step_id="S001", role="assistant", text="A" * 5000),),
+                steps=(
+                    Step(step_id="S001", role="tool", tool="bash", command="cat log.txt", text="A" * 5000, status="ok"),
+                ),
                 test_log=None,
             )
             bad_ep = CleanedRun(
                 outcome=RunOutcome(task_id="t_bad", resolved=False, score=0.0, reason="boom", result_type="answer"),
                 source="corsi_evaluation",
                 system_prompt="sys",
-                steps=(Step(step_id="S001", role="assistant", text="B" * 200),),
+                steps=(Step(step_id="S001", role="tool", tool="bash", command="pytest", text="B" * 200, status="ok"),),
                 test_log=None,
             )
             with caplog.at_level(logging.WARNING):
@@ -361,6 +363,59 @@ def test_digester_sends_unclipped_input_does_not_poison_db_on_error_and_sanitize
             assert any("summary check" in rec.message for rec in caplog.records)
             assert any("cut failed" in rec.message for rec in caplog.records)
             assert list((tmp_path / "logs").glob("node_1_a/org_repo_t_ok/*.json"))
+        finally:
+            db.close()
+
+    asyncio.run(_run())
+
+
+def test_digester_swarm_skips_cut_llm_call_when_no_cuttable_lines_or_tool_steps(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    async def tracking_chat(messages: list[dict[str, str]]) -> str:
+        if "Respond with ONE JSON object" in messages[0]["content"]:
+            calls.append("cut")
+            return json.dumps({"cuts": [], "actions": {}})
+        calls.append("summary")
+        return "⟦Task⟧ Question answered.\n⟦Judge⟧ Failed with wrong value."
+
+    async def _run() -> None:
+        db = TaskDatabase(tmp_path)
+        try:
+            swarm = DigesterSwarm(chat=tracking_chat, db_conn=db, log_dir=tmp_path / "logs", summary_chars=400)
+            short_single_turn = CleanedRun(
+                outcome=RunOutcome(
+                    task_id="t_short", resolved=False, score=0.0, reason="", result_type="answer", output="5"
+                ),
+                source="corsi_evaluation",
+                system_prompt="Be concise.",
+                steps=(
+                    Step(step_id="S001", role="user", text="What is 2+2?"),
+                    Step(step_id="S002", role="assistant", text="5"),
+                ),
+                test_log=None,
+            )
+            long_single_turn = CleanedRun(
+                outcome=RunOutcome(
+                    task_id="t_long", resolved=False, score=0.0, reason="", result_type="answer", output="5"
+                ),
+                source="corsi_evaluation",
+                system_prompt="Be concise.",
+                steps=(
+                    Step(step_id="S001", role="user", text="Context: " + ("word " * 200)),
+                    Step(step_id="S002", role="assistant", text="5"),
+                ),
+                test_log=None,
+            )
+            digests = await swarm.digest_episodes(
+                node_id="n1",
+                failed_runs={"t_short": short_single_turn, "t_long": long_single_turn},
+            )
+            assert "⟦Task · S001⟧\nWhat is 2+2?" in digests["t_short"]
+            assert "⟦Agent's reply · S002⟧\n5" in digests["t_short"]
+            # Zero cut LLM calls for both single-turn episodes; only long episode triggers summary LLM call.
+            assert calls == ["summary"]
+            assert await db.get_summary("n1", "t_long") == "⟦Task⟧ Question answered.\n⟦Judge⟧ Failed with wrong value."
         finally:
             db.close()
 
@@ -391,14 +446,18 @@ def test_digester_isolates_db_put_error_and_caches_passed_nodes(tmp_path: Path, 
                 outcome=RunOutcome(task_id="t_err", resolved=False, score=0.0, reason="f", result_type="answer"),
                 source="corsi_evaluation",
                 system_prompt="sys",
-                steps=(Step(step_id="S001", role="assistant", text="step"),),
+                steps=(
+                    Step(step_id="S001", role="tool", tool="bash", command="pytest", text="failed", status="failed"),
+                ),
                 test_log=None,
             )
             run_db_bad = CleanedRun(
                 outcome=RunOutcome(task_id="t_db_bad", resolved=False, score=0.0, reason="f", result_type="answer"),
                 source="corsi_evaluation",
                 system_prompt="sys",
-                steps=(Step(step_id="S001", role="assistant", text="step"),),
+                steps=(
+                    Step(step_id="S001", role="tool", tool="bash", command="pytest", text="failed", status="failed"),
+                ),
                 test_log=None,
             )
             run_pass = CleanedRun(

@@ -1018,7 +1018,33 @@ def test_d15_named_worker_models_and_run_seed_inheritance(tmp_path, monkeypatch)
         "task_id": "t1",
         "status": "graded",
         "scores": {"correct": 0},
-        "calls": [{"stage": "execute", "result": {"output": {"trace": [], "answer": "wrong"}}}],
+        "calls": [
+            {
+                "stage": "execute",
+                "result": {
+                    "output": {
+                        "trace": [
+                            {
+                                "type": "message",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [
+                                        {
+                                            "id": "c1",
+                                            "type": "function",
+                                            "function": {"name": "read_skill", "arguments": '{"skill":"main"}'},
+                                        }
+                                    ],
+                                },
+                            },
+                            {"type": "message", "message": {"role": "tool", "tool_call_id": "c1", "content": "guide"}},
+                        ],
+                        "answer": "wrong",
+                    }
+                },
+            }
+        ],
     }
     diag_ctx = DiagnoseContext(
         call_id="diag-1",
