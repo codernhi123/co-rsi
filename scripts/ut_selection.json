@@ -65,6 +65,15 @@
         "tests/unit_tests/orchestration/test_recipe_stages.py"
       ]
     },
+    "ahe-workspace-defaults": {
+      "sources": [
+        "config/defaults/ahe_workspace.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/library/algorithms/ahe/operators/optimize/test_ahe_liteagent.py",
+        "tests/unit_tests/library/domains/swebench/operators/optimize/test_jiuwenswarm_ahe.py"
+      ]
+    },
     "benchmark-short-name-resolution": {
       "sources": [
         "adapters/benchmarks/registry.py"
@@ -76,7 +85,8 @@
     },
     "broker-image-and-model-policy": {
       "sources": [
-        "config/broker.yaml"
+        "config/broker.yaml",
+        "config/defaults/broker.yaml"
       ],
       "tests": [
         "tests/unit_tests/adapters/broker/test_experiment_broker.py",
@@ -231,6 +241,7 @@
     },
     "jiuwenswarm-source-target-binding": {
       "sources": [
+        "config/defaults/jiuwenswarm_task.yaml",
         "examples/searchqa_harness/variants/jiuwenswarm-sampled/jiuwenswarm-hotpotqa-subtrees-ahe.yaml",
         "examples/swebench/jiuwenswarm-ahe-control-formal.yaml",
         "examples/swebench/jiuwenswarm-ahe-control-smoke.yaml",
@@ -641,6 +652,22 @@
       ],
       "tests": [
         "tests/unit_tests/experiments/test_public_research_recipes.py"
+      ]
+    },
+    "swebench-workspace-defaults": {
+      "sources": [
+        "config/defaults/swebench_workspace.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/test_swebench_workspace.py"
+      ]
+    },
+    "swebench-official-scoring": {
+      "sources": [
+        "adapters/benchmarks/swebench/data.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmarks/test_swebench_scoring.py"
       ]
     },
     "tank-private-role-declaration": {

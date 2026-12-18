@@ -20,7 +20,6 @@ from .official import EVALUATOR_VERSION, evaluate_patch
 from .scoring import DependencySetupError, ScoringError
 
 EXECUTION = {"workspace": {"kind": "git"}, "result": {"kind": "git_patch"}}
-TASK_PROTOCOL = "git_workspace_v1"
 
 
 class SWEBench:
@@ -48,11 +47,9 @@ class SWEBench:
 
     @classmethod
     def resolve_config(cls, config, *, base_dir):
-        options = fields(config, {"task_protocol": TASK_PROTOCOL}, required=("manifest",))
-        if options["task_protocol"] != TASK_PROTOCOL:
-            raise ValueError("Unsupported SWE-bench task protocol")
+        options = fields(config, {}, required=("manifest",))
         path = Path(text(options["manifest"], "manifest"))
-        return {"manifest": str((Path(base_dir) / path).resolve()), "task_protocol": TASK_PROTOCOL}
+        return {"manifest": str((Path(base_dir) / path).resolve())}
 
     @classmethod
     def input_resources(cls, config):
@@ -64,19 +61,10 @@ class SWEBench:
         rows = load_json_strict(read_regular(manifest.parent, manifest.name))
         if not isinstance(rows, list) or not rows:
             raise ValueError("Expected a nonempty SWE-bench instance manifest")
-        # Preparation on resume uses the archived binding, even when interrupted before its first call.
-        explicit = "task_protocol" in config
-        if explicit and config["task_protocol"] != TASK_PROTOCOL:
-            raise ValueError("Unsupported SWE-bench task protocol")
-        required = {"split", "instance"}
-        allowed = required | {"workspace_artifact"}
-        if explicit:
-            required = allowed
-        tasks, identities, private = [], [], {}
+        tasks, private = [], {}
         for item in rows:
-            if not isinstance(item, dict) or not required <= item.keys() <= allowed:
-                entry_fields = "split, instance and workspace artifact" if explicit else "split and instance"
-                raise ValueError(f"Expected {entry_fields} in every SWE-bench manifest entry")
+            if not isinstance(item, dict) or item.keys() != {"split", "instance", "workspace_artifact"}:
+                raise ValueError("Expected split, instance and workspace artifact in every SWE-bench manifest entry")
             row, split = item["instance"], item["split"]
             if not isinstance(row, dict) or split not in ("train", "val", "test"):
                 raise ValueError("Invalid SWE-bench instance or split")
@@ -90,27 +78,18 @@ class SWEBench:
                 raise ValueError("SWE-bench base_commit must be a full Git commit ID")
             prompt = text(row.get("problem_statement"), "problem_statement")
             repository = text(row.get("repo"), "repo")
-            # The previous identity includes the same repository and workspace binding.
-            # Keeping it stable lets new runs pair results with frozen DSH references.
-            identity = dict(prompt=prompt, repo=repository, base_commit=commit)
-            binding = None
-            if "workspace_artifact" in item:
-                workspace = dict(base_commit=commit, artifact=item["workspace_artifact"])
-                binding = {"workspace": workspace}
-                validate_execution_input(EXECUTION, binding)
-                identity["swebench_workspace"] = workspace
+            workspace = dict(base_commit=commit, artifact=item["workspace_artifact"])
+            binding = {"workspace": workspace}
+            validate_execution_input(EXECUTION, binding)
+            identity = dict(prompt=prompt, repo=repository, workspace=workspace)
             task = Task(
                 instance_id,
                 digest(encode(identity)),
                 split,
-                {"prompt": prompt} if explicit else identity,
-                execution_input=binding if explicit else None,
+                {"prompt": prompt},
+                execution_input=binding,
             )
-            record = task.to_record()
-            tasks.append(record)
-            frozen = dict(record, public_input=identity)
-            frozen.pop("execution_input", None)
-            identities.append(frozen)
+            tasks.append(task.to_record())
             private[instance_id] = dict(instance=row, content_id=task.content_id, split=split)
         reference = context.write_json("private/swebench-instances.json", private)
         return prepared_benchmark(
@@ -118,10 +97,10 @@ class SWEBench:
             private_artifacts=[reference],
             public_artifacts=[],
             grader_id=cls.grader_id,
-            runtime_id=digest(encode([cls.grader_id, reference["sha256"], identities])),
+            runtime_id=digest(encode([cls.grader_id, reference["sha256"], tasks])),
             metrics=cls.metrics,
             primary_metric="resolved",
-            execution=EXECUTION if explicit else {},
+            execution=EXECUTION,
             grading=dict(instances=reference),
         )
 
@@ -157,17 +136,12 @@ class SWEBench:
         expected_identity = (task.task_id, task.content_id, task.repetition)
         if identity != expected_identity:
             raise AdapterError(invalid_patch, fatal=True)
-        if task.execution_input is None:
-            patch = evidence.get("model_patch")
-            if not isinstance(patch, str):
-                raise AdapterError(invalid_patch, fatal=True)
-        else:
-            if tuple(output.get(key) for key in ("task_id", "content_id", "repetition")) != expected_identity:
-                raise AdapterError(invalid_patch, fatal=True)
-            try:
-                patch = self.context.read_execution_artifact(output, "git_patch").decode("utf-8")
-            except (OSError, ValueError, KeyError) as exc:
-                raise AdapterError(invalid_patch, fatal=True) from exc
+        if tuple(output.get(key) for key in ("task_id", "content_id", "repetition")) != expected_identity:
+            raise AdapterError(invalid_patch, fatal=True)
+        try:
+            patch = self.context.read_execution_artifact(output, "git_patch").decode("utf-8")
+        except (OSError, ValueError, KeyError) as exc:
+            raise AdapterError(invalid_patch, fatal=True) from exc
 
         invalid_billing = "SWE-bench Target billing incomplete"
         usage = evidence.get("usage")

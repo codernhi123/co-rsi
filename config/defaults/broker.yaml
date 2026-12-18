@@ -1,0 +1,7 @@
+resource_limits:
+  memory_mib: 2048
+  pids: 512
+max_artifact_bytes: 64 * 1024 * 1024
+artifact_retention_seconds: 86400
+max_model_tokens: 65536
+max_target_calls: 11

@@ -10,6 +10,7 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -19,6 +20,7 @@ from corsi.adapters.targets.harness import jiuwenswarm as entry
 from corsi.adapters.workers.client import AgentClient
 from corsi.agents.jiuwenswarm import materialize_smoke
 from corsi.agents.jiuwenswarm import runner as jiuwen
+from corsi.agents.jiuwenswarm.task_policy import ENVIRONMENT_RESPONSE_BYTES
 from corsi.agents.liteagent import LiteAgent, materialize
 from corsi.substrate.metering.external_usage import UsageStats
 from corsi.substrate.process.supervision import ProcessRun
@@ -197,3 +199,27 @@ def test_container_entry_projects_only_native_model_fields_and_fixed_environment
     assert observed["options"]["source_dir"] == metadata["source_dir"] and observed["options"]["allowed_tools"] == ()
     assert observed["options"]["python_executable"] == metadata["python_executable"]
     assert observed["ctx"]["deadline"] == observed["deadline"] == deadline
+
+
+def test_task_environment_uses_the_image_path_and_policy(tmp_path, monkeypatch):
+    environment = tmp_path / "configured-backend"
+    metadata = dict(ready=True, source_dir="verified-source", python_executable="verified-python")
+    monkeypatch.setenv("CORSI_JIUWEN_BACKEND", str(environment))
+    monkeypatch.setattr(entry, "time", lambda: 0)
+
+    class Process:
+        cleanup_error = None
+        process = SimpleNamespace(returncode=0)
+
+        async def execute(self, command, _payload, **settings):
+            assert command[-1] == str(environment)
+            assert settings["cwd"] == environment.parent
+            assert settings["timeout"] == 25
+            assert settings["output_limit"] == ENVIRONMENT_RESPONSE_BYTES
+            return json.dumps(metadata).encode(), b""
+
+    monkeypatch.setattr(entry, "ProcessRun", Process)
+    assert entry.checked_environment(25) == metadata
+    monkeypatch.setenv("CORSI_JIUWEN_BACKEND", "relative")
+    with pytest.raises(ValueError, match="absolute image path"):
+        entry.checked_environment(25)

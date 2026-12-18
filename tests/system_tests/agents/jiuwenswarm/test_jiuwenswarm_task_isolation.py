@@ -8,14 +8,17 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
 
+from corsi.adapters.workers.client import AgentClient
 from corsi.agents.jiuwenswarm import materialize_smoke
 from corsi.agents.jiuwenswarm.runner import JiuwenSwarmAdapter
 from corsi.substrate.sandbox.docker_api import DockerAPI
 from corsi.substrate.sandbox.payload import stdout_bytes
+from library.algorithms.ahe.operators.optimize.workspace_editor import WorkspaceEditor, run_workspace_turns
 from tests.support.liteagent_http import provider
 from tests.system_tests.agents.jiuwenswarm.jiuwenswarm_broker import assert_removed, jiuwenswarm_broker
 
@@ -50,34 +53,14 @@ def adapter(scene, **options):
     )
 
 
-@pytest.mark.parametrize("frozen", [False, True], ids=["current", "baseline-frozen"])
-def test_real_jiuwen_broker_prompt_answer_usage_and_cleanup(candidate, tmp_path, monkeypatch, frozen):
-    from corsi.agents.jiuwenswarm import baseline_runtime_identity, normalize_options
-
-    image = None
-    options = {}
-    if frozen:
-        image = os.environ.get("CORSI_JIUWEN_BASELINE_TASK_IMAGE")
-        if not image:
-            pytest.skip("Set CORSI_JIUWEN_BASELINE_TASK_IMAGE to the e79e6b48 Task image")
-        old = baseline_runtime_identity()
-        binding = normalize_options(
-            dict(
-                runtime_identity=old,
-                container_image=image,
-                model_only_network=True,
-                trusted_model_gateway=True,
-            )
-        )
-        assert binding["runtime_identity"] == old
-        options["runtime_identity"] = binding["runtime_identity"]
+def test_real_jiuwen_broker_prompt_answer_usage_and_cleanup(candidate, tmp_path, monkeypatch):
     marker = "JIUWEN_PUBLIC_CONTEXT_45bf"
     (candidate / "prompts/system.md").write_text("Answer with exactly 42. JIUWEN_SYSTEM_f3d1")
     with (
         provider(host="0.0.0.0") as (llm, calls),
-        jiuwenswarm_broker(tmp_path, monkeypatch, llm, image=image) as scene,
+        jiuwenswarm_broker(tmp_path, monkeypatch, llm) as scene,
     ):
-        output, trace, usage, error = adapter(scene, **options).run_task(candidate, marker, tmp_path / "unused")
+        output, trace, usage, error = adapter(scene).run_task(candidate, marker, tmp_path / "unused")
         assert error is None and output.strip() == "42", error
         assert any(
             marker in json.dumps(call["messages"]) and "JIUWEN_SYSTEM_f3d1" in json.dumps(call["messages"])
@@ -109,6 +92,52 @@ def test_real_jiuwen_broker_model_failure_keeps_unknown_usage_and_cleans(candida
         task = next(row for row in trace if row["type"] == "task_container")
         assert task["removed"]
         assert_removed(task["resources"])
+
+
+def test_ahe_workspace_turn_retries_with_a_fresh_jiuwen_broker_worker(tmp_path, monkeypatch):
+    path = "resource.py"
+    parent = {path: b"value = 1\n"}
+    workspace = SimpleNamespace(list_paths=lambda: [path], read_bytes=parent.__getitem__, access=lambda _: "editable")
+    manifest = dict(changes=[dict(path=path)])
+    reply = dict(actions=[dict(op="patch", path=path, old="value = 1", new="value = 2")], manifest=manifest)
+
+    def respond(response):
+        response["choices"][0]["message"]["content"] = json.dumps(reply)
+
+    artifacts = {}
+    with (
+        provider(host="0.0.0.0", failures=1, failure_status=502, transform=respond) as (llm, calls),
+        jiuwenswarm_broker(tmp_path, monkeypatch, llm, max_calls=1, timeout=120) as scene,
+    ):
+        for variable, value in dict(
+            OPENAI_API_KEY=scene.llm["api_key"],
+            OPENAI_BASE_URL=scene.llm["base_url"],
+            WORKER_MODEL_NAME=scene.llm["model_name"],
+        ).items():
+            monkeypatch.setenv(variable, value)
+        client = AgentClient(
+            backend="jiuwenswarm",
+            worker_execution="broker",
+            container_image=scene.image,
+            operations=["ask"],
+            upstream_stream=True,
+            model_env="WORKER_MODEL_NAME",
+            reasoning_effort="high",
+            max_calls=1,
+            max_turns=1,
+            max_tokens=16384,
+            timeout=120,
+        )
+        ctx = SimpleNamespace(model=client, record=artifacts.__setitem__)
+        result, changes = run_workspace_turns(WorkspaceEditor(workspace), ctx, "Edit the constant.", 1, operation="ask")
+
+    assert json.loads(result) == manifest and changes == {path: b"value = 2\n"}
+    assert parent == {path: b"value = 1\n"}
+    assert len(calls) == 2 and all(not call.get("tools") for call in calls)
+    original, retried = (artifacts[key] for key in ("ahe-workspace-round-0-retry-source", "ahe-workspace-round-0"))
+    assert [r["upstream_gateway"]["max_calls"] for r in (original, retried)] == [1, 1]
+    assert [r["upstream_gateway"]["records"][0]["status_code"] for r in (original, retried)] == [502, 200]
+    assert original["sandbox"]["execution_id"] != retried["sandbox"]["execution_id"]
 
 
 def test_production_jiuwen_task_has_no_host_secrets_or_direct_model_route(candidate, tmp_path, monkeypatch):

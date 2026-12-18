@@ -115,7 +115,13 @@ def _step(runtime, config, step, current, report, previous, declined, versions):
     if mutation["snapshot_id"] is None:
         decline = dict(runtime.artifact(f"{attempt}:optimize", "ahe-declined") or {"problem": "No actual diff"})
         reason = decline.pop("attempt_reason", decline["problem"])
-        runtime.finish_attempt(attempt, "no_change", reason, parent=current)
+        runtime.finish_attempt(
+            attempt,
+            "no_change",
+            reason,
+            parent=current,
+            parent_train_evaluation=report["evaluation_id"],
+        )
         declined = (declined + [dict(step=step, **decline)])[-4:]
     else:
         prediction = ArtifactRef(f"{attempt}:optimize", "ahe-manifest")

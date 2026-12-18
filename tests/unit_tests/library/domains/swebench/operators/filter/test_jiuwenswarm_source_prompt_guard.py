@@ -7,9 +7,11 @@ from corsi.contracts.interfaces import FilterContext
 from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.substrate.sandbox.gateways.chat import system_behavior_digest
 from library.domains.swebench.operators.filter.jiuwenswarm_source_prompt_guard import (
-    PROMPT_BUILDER,
     JiuwenSourcePromptGuard,
 )
+
+PROMPT_BUILDER = "harness/prompt.py"
+PROMPT_SOURCE = dict(path=PROMPT_BUILDER, symbols=["_task_execution_prompt"])
 
 
 def observation(identity, workspace, guidance="", *, runtime_directory="runs"):
@@ -73,7 +75,7 @@ def test_first_request_probe_ignores_runtime_paths_but_detects_real_prompt_chang
         return report(snapshot, digest)
 
     ctx = SimpleNamespace(inputs={"declared_paths": [PROMPT_BUILDER]}, probe=SimpleNamespace(run=run))
-    guard = JiuwenSourcePromptGuard()
+    guard = JiuwenSourcePromptGuard(PROMPT_SOURCE)
     if guidance is None:
         with pytest.raises(InvalidEvaluationResult, match="no trusted system request"):
             guard.check(parent, candidate, diff, rollout, ctx)
@@ -97,7 +99,7 @@ def test_incomplete_probe_distinguishes_failed_grading_from_changed_conditions()
     ctx = FilterContext(call_id="filter", probe=SimpleNamespace(run=lambda *_: probe))
 
     with pytest.raises(InvalidEvaluationResult, match=message):
-        JiuwenSourcePromptGuard().check(parent, candidate, diff, rollout, ctx)
+        JiuwenSourcePromptGuard(PROMPT_SOURCE).check(parent, candidate, diff, rollout, ctx)
 
 
 def test_unrelated_change_does_not_dispatch_a_prompt_probe():
@@ -105,7 +107,7 @@ def test_unrelated_change_does_not_dispatch_a_prompt_probe():
     candidate = SimpleNamespace(files={"source.py": b"x = 2"})
     diff = [SimpleNamespace(path="source.py", kind="modified")]
     ctx = FilterContext(call_id="filter")
-    assert JiuwenSourcePromptGuard().check(parent, candidate, diff, None, ctx).accepted
+    assert JiuwenSourcePromptGuard(PROMPT_SOURCE).check(parent, candidate, diff, None, ctx).accepted
 
 
 def test_invalid_manifest_is_rejected_before_identity_prompt_probe():
@@ -114,6 +116,6 @@ def test_invalid_manifest_is_rejected_before_identity_prompt_probe():
     candidate = SimpleNamespace(files={PROMPT_BUILDER: b"def _task_execution_prompt(): return 'b'\n"})
     diff = [SimpleNamespace(path=PROMPT_BUILDER, kind="modified")]
     ctx = FilterContext(call_id="filter", inputs={"declared_paths": paths})
-    verdict = JiuwenSourcePromptGuard().check(parent, candidate, diff, None, ctx)
+    verdict = JiuwenSourcePromptGuard(PROMPT_SOURCE).check(parent, candidate, diff, None, ctx)
     assert not verdict.accepted
     assert "AHE manifest" in verdict.reason

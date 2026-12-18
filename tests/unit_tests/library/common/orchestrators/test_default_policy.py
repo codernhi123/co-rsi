@@ -47,7 +47,7 @@ def test_default_baseline_and_budget(complete, stop, reason):
     rt.evaluate.return_value = {"complete": complete}
     rt.stop_reason.return_value = stop
     rt.terminal.return_value = None
-    DefaultOrchestrator().run(SimpleNamespace(runtime=rt, root="root"))
+    DefaultOrchestrator().run(SimpleNamespace(runtime=rt, root="root", config={}))
     rt.call.assert_not_called()
     rt.finish.assert_called_once_with(reason, ["root"] if complete else [])
 
@@ -57,7 +57,7 @@ def test_default_terminal_attempt_passes_history_to_next_attempt():
     rt.max_attempts = 2
     event = dict(status="promoted", parent={"snapshot_id": "root"}, candidate={"snapshot_id": "prior"})
     rt.terminal.side_effect = [event, None, dict(status="no_change")]
-    DefaultOrchestrator().run(SimpleNamespace(runtime=rt, root="root"))
+    DefaultOrchestrator().run(SimpleNamespace(runtime=rt, root="root", config={}))
     rt.start.assert_called_once_with("attempt-1")
     first = rt.call.call_args_list[0].kwargs["stage_input"]
     assert first["attempt"] == "attempt-1"
@@ -72,7 +72,7 @@ def test_default_budget_exception_finishes_without_later_calls():
     rt = scripted_runtime()
     rt.terminal.return_value = None
     rt.call.side_effect = BudgetExhausted("budget_exhausted")
-    DefaultOrchestrator().run(SimpleNamespace(runtime=rt, root="root"))
+    DefaultOrchestrator().run(SimpleNamespace(runtime=rt, root="root", config={}))
     assert rt.call.call_count == 1
     rt.finish.assert_called_once_with("budget_exhausted", ["root"])
     rt.gate_reports.assert_not_called()

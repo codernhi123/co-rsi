@@ -8,28 +8,27 @@ import hashlib
 import io
 import os
 import tarfile
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
 TRANSPORT = "corsi-stream-settlement-v1"
-MAX_BYTES = 16 * 1024 * 1024
-MAX_FILES = 4096
+TASK_DIRECTORY = "/tmp/task"
+TASK_REQUEST_NAME = "corsi-task-request.json"
+TASK_REQUEST_PATH = f"{TASK_DIRECTORY}/{TASK_REQUEST_NAME}"
+MAX_INLINE_BYTES = 16 * 1024 * 1024
+MAX_INLINE_FILES = 4096
+MAX_INLINE_WIRE_BYTES = 32 * 1024 * 1024
+MAX_CONTROL_RESPONSE_BYTES = 64 * 1024 * 1024
+# Allow the root directory and a directory for every permitted file.
+MAX_ARCHIVE_ENTRIES = 2 * MAX_INLINE_FILES + 1
 ARTIFACT_CHUNK = 1024 * 1024
-ARTIFACT_LIMIT = 64 * ARTIFACT_CHUNK
+MAX_EXECUTION_ARTIFACT_PATHS = 8
 ARTIFACT_LIMIT_CAPABILITY = "artifact_size_limit_v1"
-ARTIFACT_RETENTION = 24 * 60 * 60
 HISTORY_REQUEST_BYTES = 16 * 1024
 HISTORY_RESPONSE_BYTES = 128 * 1024
-
-
-def artifact_options(value):
-    if not isinstance(value, dict) or len(value) > 8:
-        raise ValueError("execution_artifacts accepts up to eight paths")
-    for path, required in value.items():
-        relative_path(path)
-        if path == "@logs" or len(path) > 512 or not isinstance(required, bool):
-            raise ValueError("Execution artifact paths map to required booleans")
-    return dict(value)
+SETTLEMENT_SECONDS = 30
+SETTLEMENT_CLIENT_GRACE_SECONDS = 2
 
 
 def relative_path(value):
@@ -43,26 +42,40 @@ def relative_path(value):
     return value
 
 
+def _validate_file_tree(entries, files):
+    ordered = sorted(entries)
+    for name in files:
+        descendants = name + "/"
+        position = bisect_left(ordered, descendants)
+        if position < len(ordered) and ordered[position].startswith(descendants):
+            raise ValueError("Sandbox contains overlapping files because a file path cannot contain descendants")
+
+
 def decode_files(files):
-    if not isinstance(files, dict) or len(files) > MAX_FILES:
+    if not isinstance(files, dict) or len(files) > MAX_INLINE_FILES:
         raise ValueError("Invalid sandbox file manifest")
     result, total = {}, 0
     for name, encoded in files.items():
         relative_path(name)
-        if not isinstance(encoded, str) or len(encoded) > MAX_BYTES * 2:
+        if not isinstance(encoded, str) or len(encoded) > MAX_INLINE_WIRE_BYTES:
             raise ValueError("Invalid sandbox file encoding")
         data = base64.b64decode(encoded, validate=True)
         total += len(data)
-        if total > MAX_BYTES:
+        if total > MAX_INLINE_BYTES:
             raise ValueError("Sandbox file payload exceeds limit")
         result[name] = data
+    _validate_file_tree(result, result)
     return result
+
+
+def _archive_root(name):
+    if "/" in relative_path(name):
+        raise ValueError("Sandbox archive root must be one path component")
 
 
 def pack_files(files, *, directory_name="task"):
     contents = decode_files(files)
-    if "/" in relative_path(directory_name):
-        raise ValueError("Sandbox archive root must be one directory")
+    _archive_root(directory_name)
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w") as archive:
         directory = tarfile.TarInfo(directory_name)
@@ -77,30 +90,37 @@ def pack_files(files, *, directory_name="task"):
 
 def unpack_files(raw, prefix):
     """Read without extracting to the host; reject links, devices and duplicates."""
-    if len(raw) > MAX_BYTES * 2:
+    _archive_root(prefix)
+    if len(raw) > MAX_INLINE_WIRE_BYTES:
         raise ValueError("Sandbox result archive exceeds limit")
     result, total = {}, 0
+    entries = set()
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
         for index, member in enumerate(archive):
-            if index >= MAX_FILES:
+            if index >= MAX_ARCHIVE_ENTRIES:
                 raise ValueError("Too many sandbox archive entries")
-            name = relative_path(member.name.rstrip("/"))
+            is_directory = member.isdir()
+            name = relative_path(member.name.rstrip("/") if is_directory else member.name)
             if name != prefix and not name.startswith(prefix + "/"):
                 raise ValueError("Sandbox archive escaped its result path")
-            if member.isdir():
+            if name in entries:
+                raise ValueError("Duplicate sandbox result path")
+            entries.add(name)
+            if is_directory:
                 continue
             if not member.isfile() or member.size < 0:
                 raise ValueError("Sandbox results must be regular files")
-            if name in result:
-                raise ValueError("Duplicate sandbox result path")
+            if len(result) >= MAX_INLINE_FILES:
+                raise ValueError("Too many sandbox result files")
             total += member.size
-            if total > MAX_BYTES:
+            if total > MAX_INLINE_BYTES:
                 raise ValueError("Sandbox results exceed limit")
             stream = archive.extractfile(member)
             data = stream.read(member.size + 1)
             if len(data) != member.size:
                 raise ValueError("Incomplete sandbox result file")
             result[name] = base64.b64encode(data).decode("ascii")
+    _validate_file_tree(entries, result)
     return result
 
 
@@ -108,7 +128,7 @@ def stdout_bytes(raw):
     """Decode bounded Docker non-TTY frames without trusting frame lengths."""
     import struct
 
-    if len(raw) > MAX_BYTES * 2:
+    if len(raw) > MAX_INLINE_WIRE_BYTES:
         raise ValueError("Sandbox logs exceed limit")
     output, offset = bytearray(), 0
     while offset < len(raw):
@@ -140,19 +160,6 @@ def audit_from_logs(raw, *, require_latest=False):
     if latest is None:
         raise ValueError("Gateway audit is unavailable")
     return {"corsi-gateway-audit.json": base64.b64encode(json.dumps(latest).encode()).decode()}
-
-
-class TaskCallBudgetError(ValueError):
-    """The selected Task requests a call budget the Broker cannot grant."""
-
-
-def validate_call_budget(max_turns, max_calls, cap):
-    """Validate the task's logical and physical limits against the service limit."""
-    for field, requested in (("max_turns", max_turns), ("max_calls", max_calls)):
-        if field == "max_turns" and requested is None:
-            continue  # Codex exposes a physical limit only.
-        if type(requested) is not int or not 0 < requested <= cap:
-            raise TaskCallBudgetError(f"Task {field} requested {requested}; Broker allows 1 through {cap}")
 
 
 def _canonical_tar_path(raw_name: str, *, is_dir: bool) -> str:
@@ -207,8 +214,8 @@ def sanitize_copy_out_tar(
     allowed_prefixes: Sequence[str] | None = None,
     allow_nested_git: bool = False,
     collect_rejected: bool = False,
-    max_bytes: int = MAX_BYTES,
-    max_files: int = MAX_FILES,
+    max_bytes: int = MAX_INLINE_BYTES,
+    max_files: int = MAX_INLINE_FILES,
 ) -> tuple[bytes, dict]:
     """Sanitize a sandbox copy-out tar stream: reject escapes/links/nested .git and strip SUID/SGID."""
     if len(raw) > max_bytes * 2:

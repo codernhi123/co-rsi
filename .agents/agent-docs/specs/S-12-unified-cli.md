@@ -55,9 +55,16 @@ Recipe 是声明配置；运行目录中的正式事实保存准备结果、演�
 
 `run --resume --output DIR` 使用保存的配置完成剩余准备并执行或恢复六步循环。已结束运行返回原结果；不存在可恢复身份时报告错误。并发占用同一运行的操作失败返回，不另起一次运行。
 
+
+
+
+
+
+
 ### 3.3 显式评估
 
 `evaluate --output DIR --snapshot ID --split train|val|test --evaluation-id ID` 评估指定的本运行已记录快照。Train、Validation 使用固定任务及条件；Test 仅在演进结束后评估最终可接受版本。评估遵守原运行预算与截止时间。
+
 
 评估 ID 为非空字符串，在运行内唯一标识评估请求；`baseline`、`test-audit` 和 `attempt-` 前缀由内核保留。相同 ID 与相同版本、划分、条件恢复或返回已存结果；不同请求复用同一 ID 时拒绝。新 ID 表示独立评估，原结果保留。显式评估与内核评估的 ID 冲突同样拒绝。
 
@@ -95,7 +102,7 @@ Experiment 在内存中生成派生 Recipe，通过校验后才冻结 YAML、创
 
 `agent check --backend liteagent|jiuwenswarm [--environment DIR]` 无模型检查主环境、平台和后端依赖；ready=false 返回 1。主依赖以随包的 A 项目声明为准。检查不等于模型服务认证。
 
-`agent setup --directory DIR [--source-cache DIR] [--offline]` 仅安装可选 JiuwenSwarm，限定 Linux x86_64 / Python 3.12；固定哈希依赖与六个上游源码提交。专用目录具有定义摘要、非阻塞安装锁和最终检查通过后的 backend.json。非受管目录拒绝，相同定义复用时重新核验，不重新安装；改变定义使用新目录。超时、取消、输出上限与进程清理沿用 ProcessRun。
+`agent setup --directory DIR [--source-cache DIR] [--offline]` 仅安装可选 JiuwenSwarm，限定 Linux x86_64 / Python 3.12；固定哈希依赖与六个上游源码提交。缓存优先按锁定清单 `path` 的末级目录选取组件仓库，缺少该目录时使用按上游仓库命名的镜像。每个选中的仓库须包含对应的锁定提交。专用目录具有定义摘要、非阻塞安装锁和最终检查通过后的 backend.json。非受管目录拒绝，相同定义复用时重新核验，不重新安装；改变定义使用新目录。超时、取消、输出上限与进程清理沿用 ProcessRun。
 
 `agent prepare` 已退役；固定数据与 harness 的正式准备统一使用 `prepare --config FILE --output DIR`。合成 smoke 准备仅作为内部测试 fixture，不提供另一个 CLI 入口。
 
@@ -192,6 +199,7 @@ Experiment schema、默认值和 benchmark/options 校验由 [S-11 §3.7](S-11-r
 ## 历史分支入口
 
 `corsi checkpoint list` 读取候选与轮末目录，`preview` 返回导入计划，`create` 发布新运行目录。用户用 `corsi run --resume` 从新目录读取新运行的有效 Recipe。Lab 的历史分支请求共用选择、预览和导入逻辑。 [CLI 操作](../../../docs/zh/reference/cli.md) · [编排契约](S-21-orchestration.md#15-轮末状态与分支导入)
+
 
 ## 运行进度
 

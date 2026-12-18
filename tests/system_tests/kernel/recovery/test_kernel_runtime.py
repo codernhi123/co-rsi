@@ -119,7 +119,7 @@ def test_rollout_reuse_preserves_original_ownership(tmp_path):
 def test_run_lock_and_scheduler_death_use_fresh_mutation_workspace(tmp_path):
     process = launch(tmp_path, mode="interrupt_optimize")
     try:
-        wait_for(lambda: (tmp_path / "ops.log.ready").exists())
+        wait_for((tmp_path / "ops.log.ready").exists, timeout=45)
         kernel, root = make_kernel(tmp_path, mode="interrupt_optimize")
         assert kernel.run(root)["status"] == "running"
         process.kill()
@@ -333,6 +333,8 @@ def test_recover_incomplete_test_audit_only_evaluates_missing_items(tmp_path, mo
 
 @pytest.mark.usefixtures("direct_evaluation")
 def test_recover_managed_train_preserves_rollout_and_resumes_after_binding(tmp_path, monkeypatch):
+    from corsi.views.reporting import _train_batches
+
     kernel, root = make_kernel(tmp_path, mode="no_change", primary_metric="score")
     more_tasks = tuple(Task(t, t, "train", {"input": t}) for t in ("train-2", "train-3"))
     kernel.tasks += more_tasks
@@ -370,6 +372,7 @@ def test_recover_managed_train_preserves_rollout_and_resumes_after_binding(tmp_p
     rollout_plan = kernel.journal.get("attempt-0:rollout")
     assert [item["status"] for item in train["items"]] == ["graded", "error", "not_started"]
     assert kernel.journal.get("call:attempt-0:rollout:terminal") is None
+    assert _train_batches(kernel.archive, kernel.archive.history(), []) == []
     assert ops_log.read_text().splitlines() == ["select", "rollout"]
     with pytest.raises(ValueError, match="distinct recovery ID"):
         run.run(recover_train=(source_id, "test-audit"))
@@ -438,6 +441,10 @@ def test_recover_managed_train_preserves_rollout_and_resumes_after_binding(tmp_p
     terminal = kernel.journal.get("call:attempt-0:rollout:terminal")
     assert terminal["status"] == "completed"
     assert decode(terminal["value"])["evaluation_id"] == destination
+    fields = dict(recovered, invocation="kernel")
+    assert _train_batches(kernel.archive, kernel.archive.history(), [fields]) == [
+        dict(attempt_id="attempt-0", evaluation_id=destination, source_run_id=kernel.archive.run_id, valid=3)
+    ]
     assert kernel.archive.evaluation(destination)["event"]["call_id"] == "attempt-0:rollout"
     assert kernel.archive.evaluation(destination)["event"]["attempt_id"] == "attempt-0"
     with pytest.raises(ValueError, match="reserved for managed Train recovery"):

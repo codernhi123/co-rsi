@@ -8,7 +8,12 @@ from pathlib import Path
 
 
 def http_failure(value):
-    match = re.search(r"Model HTTP (\d{3})\b", str(value))
+    text = str(value)
+    worker = re.findall(r"\b(upstream model|local model gateway) HTTP ([45]\d{2})\b", text)
+    if worker:
+        labels = {"upstream model": "上游模型", "local model gateway": "本地模型网关"}
+        return " · ".join(f"{labels.get(source)} HTTP {code}" for source, code in dict.fromkeys(worker))
+    match = re.search(r"Model HTTP (\d{3})\b", text)
     if not match:
         return None
     code = match.group(1)
@@ -18,7 +23,9 @@ def http_failure(value):
 
 def failure_reason(root, *, evaluation_ids=None, task_ids=None):
     """Only disclose allowlisted diagnostics, never provider bodies or task content."""
-    path = Path(root) / "run/logs/runtime.log"
+    root = Path(root)
+    run = root if (root / "archive.jsonl").is_file() else root / "run"
+    path = run / "logs/runtime.log"
     since = None
     try:
         command = json.loads((Path(root) / "logs/last-command.json").read_bytes())

@@ -1,0 +1,9 @@
+# Trusted JiuwenSwarm Task image policy.
+environment_response_bytes: 1048576
+resources:
+  declaration: agent.yaml
+  default_system_prompt: prompts/system.md
+workspace:
+  mode: agent.work.normal
+  tools: [read_file, write_file, list_files]
+  skill_instruction_bytes: 32768

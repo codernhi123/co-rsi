@@ -27,6 +27,8 @@ from corsi.contracts import interfaces, model_rsi, models
 from corsi.contracts.benchmark import Task
 from corsi.kernel.execution.output_capture import OutputCapture
 from corsi.substrate.evaluation.evaluator import ExecutionUncertain as ExecutionUncertain
+from corsi.substrate.process.environment import child_environment, environment_bindings
+from corsi.substrate.process.offline import OFFLINE_ENV, is_offline
 from corsi.substrate.process.process_scope import (
     ProcessProbe,
     close_admission,
@@ -416,6 +418,8 @@ def _work(directory):
 class ProcessExecutor:
     def __init__(self, directory, *, events=None):
         self.events = events
+        self.offline = is_offline()
+        self.environment_bindings = environment_bindings()
         self.run_id = events.archive.run_id if events is not None else None
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -531,11 +535,12 @@ class ProcessExecutor:
                 [sys.executable, "-m", "corsi.kernel.execution.supervisor", *arguments],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env=dict(
-                    os.environ,
+                env={
+                    **child_environment(self.environment_bindings),
                     **(environment or {}),
-                    PYTHONPATH=os.pathsep.join(filter(None, sys.path)),
-                ),
+                    OFFLINE_ENV: "1" if self.offline else "0",
+                    "PYTHONPATH": os.pathsep.join(filter(None, sys.path)),
+                },
                 **options,
             )
             if owner is not None:

@@ -2,7 +2,7 @@
 
 SWE-bench Verified 固定版本及单 Skill TSI 的接入方式见 [Verified 说明](VERIFIED.md)。
 
-本组配方用 SWE-bench 官方评分器评估 JiuwenSwarm 提交的补丁。自主组根据自己的 Train 轨迹演进。双轨迹组还会对同一批 Train 题生成并冻结 DSH 参考轨迹。Validation 用于准入，Test 用于最终审计。
+本组配方用 SWE-bench 官方评分器评估 JiuwenSwarm 提交的补丁。自主组根据自己的 Train 轨迹演进。双轨迹组还会对同一批 Train 题生成并冻结 DSH 参考轨迹。双轨迹源码 AHE 使用 JiuwenSwarm Worker，编辑时可以读取与评测版本对应的 DSH 源码。Validation 用于准入，Test 用于最终审计。
 
 ## 快速开始
 
@@ -19,7 +19,7 @@ uv run corsi run --config "$study/jiuwenswarm-trace-comparison-smoke.yaml" \
   --output local_runs/swebench/paired --audit-final
 ```
 
-首次运行按配方下载固定版本的数据和选中实例的基础提交。使用本机 Docker 时，CO-RSI 自动准备镜像和 Broker，并以只读方式挂载所需产物。双轨迹运行也会为 DSH 子评估准备 Messages 网关。数据和工作区缓存齐全时，可为准备阶段使用 `--offline`。官方评分还可能访问实例镜像和固定提交的依赖文件。
+首次运行按配方准备固定版本的数据、基础提交和官方评分需要的固定提交依赖文件。使用本机 Docker 时，CO-RSI 自动准备镜像和 Broker，并以只读方式挂载所需产物。双轨迹运行也会为 DSH 子评估准备 Messages 网关。数据、工作区和评分依赖缓存齐全时，可以使用 `--offline`。官方评分所需的 Docker 镜像及软件包由评分环境准备。
 
 ## 选择配方
 
@@ -35,15 +35,37 @@ uv run corsi run --config "$study/jiuwenswarm-trace-comparison-smoke.yaml" \
 | 源码 AHE 对照 | [配方](jiuwenswarm-ahe-control-smoke.yaml) | [配方](jiuwenswarm-ahe-control-formal.yaml) |
 | 双轨迹源码 AHE | [配方](jiuwenswarm-dsh-ahe-smoke.yaml) | [配方](jiuwenswarm-dsh-ahe-formal.yaml) |
 
-组件演进配方在 `target.environment` 指定进程 Worker 所需的本机 JiuwenSwarm 环境。源码 AHE 需要先用 `corsi agent setup --backend jiuwenswarm-source --directory PATH` 准备固定源码环境。将该目录填到所选配方的 `target.runtime.source_environment`，框架按 `broker.artifact_stores` 声明自动挂载产物。使用自备清单或外部 Broker 时，参阅[实验配置](../../docs/zh/reference/experiment-config.md)和 [JiuwenSwarm 源码环境](../../docs/zh/how-to/install.md#jiuwenswarm-源码与-worker)。自备清单中的每题都需提供已发布的 Git 工作区工件。使用外部 Broker 时，需使用支持 `task_workspace_v1` 的 Broker 和包含通用工作区入口的 Task 镜像。
+组件演进配方在 `target.environment` 指定进程 Worker 所需的本机 JiuwenSwarm 环境。源码 AHE 需要先用 `corsi agent setup --backend jiuwenswarm-source --directory PATH` 准备固定源码环境。将该目录填到所选配方的 `target.runtime.source_environment`，框架按 `broker.artifact_stores` 声明自动挂载产物。自备清单中的每题都需提供已发布的 Git 工作区工件。外部 Broker 必须支持 `task_workspace_v1`，通过 `CORSI_GIT_WORKSPACE_ARTIFACTS` 访问工件目录，并使用包含通用工作区入口的 Task 镜像。旧部署的 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS` 仍可用于查找工件。[实验配置](../../docs/zh/reference/experiment-config.md) · [JiuwenSwarm 源码环境](../../docs/zh/how-to/install.md#jiuwenswarm-源码与-worker)
 
-源码 AHE 需要复用历史双轨迹时，把 `trace_reference` 设为 `{archive_env: CORSI_SWEBENCH_PAIRED_ARCHIVE}`，并让该变量指向含 `run/` 和 `dsh-reference/run/` 的完整父归档。该入口同时复用历史 JiuwenSwarm Train 轨迹和 DSH Train 参考，组件演进配方使用其自身的受管 DSH 子评估。
+启用 DSH 源码参考时，控制端按 DSH 的固定发行提交获取上游 Git 源码。离线准备可设置 `CORSI_DSH_REFERENCE_CHECKOUT`，指向包含该提交的本地 Git 仓库绝对路径。显式指定 `--dataset-cache` 时可复用其中的 `dsh-reference-source` 缓存。参考覆盖 CLI、Python SDK、工具与会话等运行相关模块及许可文件，排除测试资料、构建产物和界面包。运行将参考归档保存在 `reports/dsh-source.json.gz`。编辑器通过 `optimize.config.reference_workspace_root` 声明的虚拟目录搜索和读取参考源码。
+
+源码 AHE 在 `diagnose.config.evidence` 中配置补丁摘录、补丁预览和每侧轨迹预览的字符数。双轨迹配方的 `diagnose.config.source_hints` 声明 DSH Bash 的参考文件和 JiuwenSwarm 读覆盖的候选入口。`filter.config.prompt_source` 声明需要核对首条系统消息的源码文件及函数。源码路径相对于各自工作区。配方中的 YAML 锚点让诊断和编辑共用参考目录，让诊断和筛选共用提示词构建入口。
+
+双轨迹源码 AHE 的 Smoke 和正式配方启用 `optimize.config.require_trace_evidence`。编辑器要求每个实际修改文件都引用已交付的 Train 事件，并填写冻结 Target 能验证的行为。阅读页的附加证据按同题对照父本与候选的观测值，包括首次成功写入、补丁是否非空、拒写次数和轮次上限。
+
+源码 AHE 对照组和双轨迹组的 Smoke、正式配方均允许编辑 JiuwenSwarm 的 `prompts/system.md`、`skills/repository_repair/SKILL.md` 和声明的 Python 模块。DSH 参考源码供只读查阅。新建运行使用当前编辑范围，恢复已有运行沿用归档中冻结的配方。
+
+复用已完成的双轨迹参考时，在 `trace_reference` 中以 `archive_env: CORSI_SWEBENCH_PAIRED_ARCHIVE` 代替 `target` 和 `system_prompt`，并将该环境变量设为包含 `run/` 和 `dsh-reference/run/` 的当前格式父归档绝对路径。使用新输出目录准备并启动实验。`trace_reference.max_frozen_events` 为每项 DSH 参考设置冻结的事件数上限，工具调用总数仍由完整轨迹计算。
+
+固定 Target 和源码 Target 的双轨迹组件演进都使用归档中的 DSH Train 轨迹作为参考。每轮评估当前 JiuwenSwarm 父本，包括首轮。
+
+## 逐轮验证的源码能力对照
+
+从双轨迹组件配方保留初始指令、题目、轮数和 `default` 编排。将 Target 切换为 `jiuwenswarm-source` 与 `swebench_source`，配置源码环境和 `agent.components.code`。沿用 `TraceComparisonDiagnose` 与 `AgentGate`，为 Optimize 绑定 `AHEJiuwenSwarmMutator` 和支持 `ask` 的 JiuwenSwarm Worker。源码提示构建走 `JiuwenSourcePromptGuard`。`require_trace_evidence` 使用默认关闭状态，逐题轨迹引用由 `TraceComparisonDiagnose` 校验。
+
+| 要开放的能力 | `evolution` | `trace_reference` |
+| --- | --- | --- |
+| 修改 JiuwenSwarm 源码 | `editable_components: [prompt, skill, code]`，`readonly_components: []` | DSH 轨迹 |
+| 查阅 DSH 源码 | `editable_components: [prompt, skill]`，`readonly_components: [code]` | DSH 轨迹，加上 `source` |
+| 修改 JiuwenSwarm 源码并查阅 DSH 源码 | `editable_components: [prompt, skill, code]`，`readonly_components: []` | DSH 轨迹，加上 `source` |
+
+启用 `source` 时配置 `orchestrator.operators.optimize.config.reference_workspace_root`。三组共用 `agent.components` 时，可省略 `evolution.modules`，以组件声明作为路径范围。使用 `run --audit-final` 评测各组选中版本，记录逐题新增和回退。通过候选 diff 核对是否实际改动 Python，通过 Optimize 的 `ahe-dsh-source` 工件核对实际读取的 DSH 文件。
 
 ## 比较正式 Test 结果
 
-两个组件演进组各安排 3 轮，每轮使用全部 24 道 Train 题。两个源码 AHE 组各最多执行 4 步。双轨迹组还调整了诊断指令、证据格式和取样或缺题处理，现有配方衡量整套方法的分差。若需单独测量 DSH 证据的贡献，应固定参考归档、选题规则、证据格式和模型设置，仅改变 Diagnose 是否接收 DSH 证据。
+两个组件演进组各安排 3 轮，每轮使用全部 24 道 Train 题。两个源码 AHE 组各最多执行 4 步。双轨迹源码组和自主源码组分别使用 JiuwenSwarm 和 LiteAgent Worker，也使用各自的诊断证据。两组分差衡量整套方法。单独测量 DSH 证据的贡献需要固定 Worker、模型、选题和诊断设置，再改变 DSH 证据输入。
 
-源码 AHE 正常结束后，在 12 道 Validation 题上比较初始快照和各个完成 Train 评估的保留快照。同分优先初始快照。每组最多增加 5 次 Validation 评估，即 60 个实例评估，随后仅对选中快照执行 Test。
+源码 AHE 正常结束后，在 12 道 Validation 题上比较初始快照和各个完成 Train 评估的保留快照。同分优先初始快照。每组最多增加 5 次 Validation 评估，即 60 个实例评估。双轨迹源码正式配方在选中初始快照时结束运行，并在报告中标记跳过 Test。若选中改进候选，则继续评估该候选。
 
 组件演进组与冻结基线比较，源码 AHE 组与源码冻结基线比较。源码组使用同一份已准备的源码环境和相同的 `source_layout: harness-subtrees`。在准备对照批次时固定实际 Target 镜像内容和模型版本，并核对归档记录。同一个镜像标签可以解析到不同镜像，网关记录的模型名也可能是供应商别名。
 
@@ -70,6 +92,8 @@ uv run corsi evaluate --config examples/swebench/dsh-baseline.yaml \
 
 使用 `corsi report --output DIR` 查看 Test 完整性、分数和用量。双轨迹组的参考结果位于 `dsh-reference/`。比较同规模的基线、自主组和双轨迹组时，使用同一演进方法下的三个目录。
 
+使用 `corsi report --refresh --output DIR` 更新源码 AHE 的阅读页。已提交的 Train 归因、轨迹对照和 Validation 排名会在阅读页中显示，也可以在 `reports/evolution.json` 的 `evidence` 字段读取。
+
 ```sh
 uv run python -m corsi.views.swebench_comparison \
   --baseline local_runs/swebench/baseline --autonomous local_runs/swebench/autonomous \
@@ -80,4 +104,4 @@ uv run python -m corsi.views.swebench_comparison \
 
 `python -m corsi.reports.swebench_evolution_summary --help` 列出演进汇总输入，`python -m corsi.reports.swebench_pilot --help` 列出先导运行报告输入。
 
-中断后使用原输出目录。基线用 `corsi evaluate --resume --output DIR`，演进用 `corsi run --resume --output DIR --audit-final`。恢复沿用归档中的配方和运行身份。 旧版归档可作为经校验的历史双轨迹参考。继续执行旧版运行时，请使用创建该归档的版本。
+中断后使用原输出目录运行 `corsi run --resume` 或 `corsi evaluate --resume`。恢复使用归档中的配方与运行身份。

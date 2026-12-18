@@ -11,11 +11,11 @@ from tempfile import TemporaryDirectory
 
 from corsi.substrate.json_io import load_json_strict, write_json_record
 from corsi.substrate.metering.external_usage import UsageStats
-from corsi.substrate.sandbox.payload import decode_files
+from corsi.substrate.sandbox.payload import TASK_REQUEST_NAME, decode_files
 
 
 def read_request(parse=json.loads):
-    path = Path(os.environ.get("CORSI_TASK_REQUEST", "/tmp/corsi-task-request.json"))
+    path = Path(os.environ.get("CORSI_TASK_REQUEST", f"/tmp/{TASK_REQUEST_NAME}"))
     request = parse(path.read_bytes())
     path.unlink()
     return request

@@ -19,7 +19,7 @@ from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 
 
-def identity(run_id, **evaluation):
+def identity(run_id, *, target=None, **evaluation):
     return dict(
         run_id=run_id,
         implementations={},
@@ -28,6 +28,7 @@ def identity(run_id, **evaluation):
             orchestrator={},
             evaluation=evaluation,
             loop=dict(budget=dict(currency="USD", cost_basis="estimate")),
+            **({"target": target} if target is not None else {}),
         ),
     )
 
@@ -62,7 +63,11 @@ def commit_preparation(root, counts, *, change=None, elapsed=False):
     journal = Journal(archive)
     journal.put(
         "recipe:identity",
-        identity("unit", benchmark={"module": "missing_grader", "name": "Grader"}),
+        identity(
+            "unit",
+            target=yaml.safe_load((root / "input/recipe.yaml").read_text())["target"],
+            benchmark={"module": "missing_grader", "name": "Grader"},
+        ),
     )
     journal.put("recipe:root", dict(root_id=snapshot.snapshot_id))
     journal.put("recipe:prepared", {})

@@ -8,12 +8,14 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from corsi.substrate.configuration import fields, integer, number, text
+import yaml
 
-from .payload import ARTIFACT_LIMIT, ARTIFACT_LIMIT_CAPABILITY, artifact_options
+from corsi.substrate.configuration import fields, integer, number, text
+from corsi.substrate.yaml_config import load_builtin_defaults
+
+from .payload import ARTIFACT_LIMIT_CAPABILITY, MAX_EXECUTION_ARTIFACT_PATHS, relative_path
 
 ROLE_UPSTREAM_CAPABILITY = "model_role_upstreams_v1"
-RESOURCE_DEFAULTS = {"memory_mib": 2048, "pids": 512}
 RESOURCE_ENV = {
     "memory_mib": "CORSI_BROKER_MAX_MEMORY_MIB",
     "pids": "CORSI_BROKER_MAX_PIDS",
@@ -60,8 +62,10 @@ def resource_options(value):
     return dict(value)
 
 
-def deployment_resources():
+def deployment_resources(overrides=None):
     limits = dict(RESOURCE_DEFAULTS)
+    if overrides is not None:
+        limits.update(resource_options(overrides))
     for key, name in RESOURCE_ENV.items():
         if name in os.environ:
             limits[key] = float(os.environ[name]) if key == "cpus" else int(os.environ[name])
@@ -137,8 +141,6 @@ def local_role_upstreams(roles):
         return {}
     config_path = os.environ.get("CORSI_BROKER_ROLE_UPSTREAMS_FILE")
     if config_path:
-        import yaml
-
         config = fields(yaml.safe_load(Path(config_path).read_text(encoding="utf-8")), {}, required=("model_bindings",))
         declared = config["model_bindings"]
     else:
@@ -149,7 +151,13 @@ def local_role_upstreams(roles):
     for name, source in role_upstreams(roles, declared).items():
         options = fields(
             source,
-            {"model_name": None, "model_env": None, "base_url": None, "base_url_env": None},
+            {
+                "model_name": None,
+                "model_env": None,
+                "base_url": None,
+                "base_url_env": None,
+                "max_tokens": DEFAULT_MODEL_MAX_TOKENS,
+            },
             required=("api_key_env",),
         )
         llm = {}
@@ -177,7 +185,7 @@ def local_role_upstreams(roles):
             }
         ):
             raise ValueError("Broker role upstream requires an HTTP(S) URL reachable from Docker")
-        selected[name] = dict(llm, max_tokens=65536)
+        selected[name] = dict(llm, max_tokens=integer(options["max_tokens"], "max_tokens", 1))
     return selected
 
 
@@ -187,6 +195,16 @@ def artifact_bytes(value, field):
             raise ValueError(f"{field} requires bytes or a product of positive integers")
         return math.prod(integer(int(part), field, 1) for part in value.split("*"))
     return integer(value, field, 1)
+
+
+def artifact_options(value):
+    if not isinstance(value, dict) or len(value) > MAX_EXECUTION_ARTIFACT_PATHS:
+        raise ValueError(f"execution_artifacts accepts up to {MAX_EXECUTION_ARTIFACT_PATHS} paths")
+    for path, required in value.items():
+        relative_path(path)
+        if path == "@logs" or len(path) > 512 or not isinstance(required, bool):
+            raise ValueError("Execution artifact paths map to required booleans")
+    return dict(value)
 
 
 def broker_options(config):
@@ -208,9 +226,37 @@ def broker_options(config):
     return values
 
 
-def deployment_artifact_limit():
+def deployment_artifact_limit(override=None):
     raw = os.environ.get("CORSI_BROKER_MAX_ARTIFACT_BYTES")
-    return ARTIFACT_LIMIT if raw is None else artifact_bytes(raw, "CORSI_BROKER_MAX_ARTIFACT_BYTES")
+    if raw is not None:
+        return artifact_bytes(raw, "CORSI_BROKER_MAX_ARTIFACT_BYTES")
+    return DEFAULT_ARTIFACT_BYTES if override is None else artifact_bytes(override, "max_artifact_bytes")
+
+
+def deployment_artifact_retention(override=None):
+    raw = os.environ.get("CORSI_BROKER_ARTIFACT_RETENTION_SECONDS")
+    if raw is not None:
+        if not raw.isdecimal():
+            raise ValueError("CORSI_BROKER_ARTIFACT_RETENTION_SECONDS requires a positive integer")
+        return integer(int(raw), "CORSI_BROKER_ARTIFACT_RETENTION_SECONDS", 1)
+    return DEFAULT_ARTIFACT_RETENTION if override is None else integer(override, "artifact_retention_seconds", 1)
+
+
+def deployment_options(config):
+    value = fields(config, dict(resource_limits={}, max_artifact_bytes=None, artifact_retention_seconds=None))
+    return dict(
+        resource_limits=deployment_resources(value["resource_limits"]),
+        max_artifact_bytes=deployment_artifact_limit(value["max_artifact_bytes"]),
+        artifact_retention_seconds=deployment_artifact_retention(value["artifact_retention_seconds"]),
+    )
+
+
+_DEFAULTS = load_builtin_defaults("broker")
+RESOURCE_DEFAULTS = resource_options(_DEFAULTS["resource_limits"])
+DEFAULT_ARTIFACT_BYTES = artifact_bytes(_DEFAULTS["max_artifact_bytes"], "max_artifact_bytes")
+DEFAULT_ARTIFACT_RETENTION = integer(_DEFAULTS["artifact_retention_seconds"], "artifact_retention_seconds", 1)
+DEFAULT_MODEL_MAX_TOKENS = integer(_DEFAULTS["max_model_tokens"], "max_model_tokens", 1)
+DEFAULT_TARGET_MAX_CALLS = integer(_DEFAULTS["max_target_calls"], "max_target_calls", 1)
 
 
 def effective_artifact_limit(options, limit):
@@ -219,6 +265,19 @@ def effective_artifact_limit(options, limit):
     if requested > limit:
         raise ValueError(f"Requested max_artifact_bytes={requested} exceeds Broker limit {limit}")
     return requested
+
+
+class TaskCallBudgetError(ValueError):
+    """The selected Task requests a call budget the Broker cannot grant."""
+
+
+def validate_call_budget(max_turns, max_calls, cap):
+    """Validate the task's logical and physical limits against the service limit."""
+    for field, requested in (("max_turns", max_turns), ("max_calls", max_calls)):
+        if field == "max_turns" and requested is None:
+            continue  # Codex exposes a physical limit only.
+        if type(requested) is not int or not 0 < requested <= cap:
+            raise TaskCallBudgetError(f"Task {field} requested {requested}; Broker allows 1 through {cap}")
 
 
 def request_options(config):

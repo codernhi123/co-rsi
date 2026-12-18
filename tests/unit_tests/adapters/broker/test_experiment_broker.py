@@ -16,7 +16,7 @@ from tests.support.paths import PROJECT
 from tests.support.sandbox_broker import SECRET, Engine, request, service
 
 
-@pytest.mark.parametrize("result_kind", ["git_patch"])
+@pytest.mark.parametrize("result_kind", ["text", "git_patch"])
 def test_git_workspace_request_mounts_both_verified_artifacts(tmp_path, monkeypatch, result_kind):
     from corsi.agents.jiuwenswarm import source
     from corsi.substrate.sandbox import git_workspace
@@ -34,17 +34,11 @@ def test_git_workspace_request_mounts_both_verified_artifacts(tmp_path, monkeypa
         return receipt, artifact
 
     candidate, candidate_archive = publish("CORSI_JIUWENSWARM_SOURCE_ARTIFACTS", "candidate")
-    frozen, frozen_archive = publish(git_workspace.LEGACY_WORKSPACE_STORE, "frozen")
     workspace, workspace_archive = publish(git_workspace.WORKSPACE_STORE, "workspace")
     broker = ExperimentBroker(tmp_path, SECRET, {}, ["local:test"], engine=Engine())
     payload = dict(backend="jiuwenswarm-source", source_artifact=candidate)
-    if result_kind == "legacy":
-        payload["swebench_workspace"] = dict(artifact=frozen, base_commit="a" * 40)
-        workspace_archive, target = frozen_archive, git_workspace.LEGACY_WORKSPACE_ARCHIVE
-    else:
-        payload["execution"] = dict(workspace={"kind": "git"}, result={"kind": result_kind})
-        payload["execution_input"] = {"workspace": dict(artifact=workspace, base_commit="a" * 40)}
-        target = git_workspace.WORKSPACE_ARCHIVE
+    payload["execution"] = dict(workspace={"kind": "git"}, result={"kind": result_kind})
+    payload["execution_input"] = {"workspace": dict(artifact=workspace, base_commit="a" * 40)}
 
     def mounts(task):
         data = base64.b64encode(json.dumps(task).encode()).decode()
@@ -52,13 +46,45 @@ def test_git_workspace_request_mounts_both_verified_artifacts(tmp_path, monkeypa
 
     assert mounts(payload) == [
         dict(Type="bind", Source=str(candidate_archive), Target=str(source.ARTIFACT), ReadOnly=True),
-        dict(Type="bind", Source=str(workspace_archive), Target=target, ReadOnly=True),
+        dict(Type="bind", Source=str(workspace_archive), Target=git_workspace.WORKSPACE_ARCHIVE, ReadOnly=True),
     ]
     with pytest.raises(ValueError, match="supported Harness Target"):
         mounts(dict(payload, worker_operation="edit"))
     workspace_archive.write_bytes(b"changed")
     with pytest.raises(ValueError, match="artifact content differs from receipt"):
         mounts(payload)
+
+
+def test_git_workspace_mounts_a_frozen_artifact_from_the_legacy_store(tmp_path, monkeypatch):
+    from corsi.substrate.sandbox import git_workspace
+
+    legacy = tmp_path / "legacy"
+    canonical = tmp_path / "canonical"
+    content = b"frozen checkout"
+    key = hashlib.sha256(content).hexdigest()
+    descriptor = dict(key=key, sha256=key)
+    task = dict(artifact=descriptor)
+    for root in (legacy, canonical):
+        root.mkdir()
+        (root / f"{key}.tar.gz").write_bytes(content)
+    (legacy / f"{key}.json").write_text(json.dumps(descriptor))
+    monkeypatch.setenv(git_workspace.LEGACY_WORKSPACE_STORE, str(legacy))
+    monkeypatch.delenv(git_workspace.WORKSPACE_STORE, raising=False)
+
+    def expected_mount(root):
+        return [
+            dict(Type="bind", Source=str(root / f"{key}.tar.gz"), Target=git_workspace.WORKSPACE_ARCHIVE, ReadOnly=True)
+        ]
+
+    assert git_workspace.workspace_mounts(task) == expected_mount(legacy)
+    monkeypatch.setenv(git_workspace.WORKSPACE_STORE, str(canonical))
+    assert git_workspace.workspace_mounts(task) == expected_mount(legacy)
+    receipt = canonical / f"{key}.json"
+    receipt.write_text(json.dumps(descriptor))
+    assert git_workspace.workspace_mounts(task) == expected_mount(canonical)
+    receipt.write_text("{}")
+    with pytest.raises(ValueError, match="artifact receipt is missing or differs"):
+        git_workspace.workspace_mounts(task)
 
 
 def test_gateway_audit_uses_complete_latest_docker_log_record(tmp_path):
@@ -97,7 +123,7 @@ def test_public_broker_policy_loads_runtime_references_without_model_calls(monke
         ("MODEL_NAME", "synthetic-model"),
     ]:
         monkeypatch.setenv(key, value)
-    images, gateways = configuration(PROJECT / "config/broker.yaml")
+    images, gateways, options = configuration(PROJECT / "config/broker.yaml")
     assert images == [
         "corsi-corsi:latest",
         "corsi-jiuwenswarm:latest",
@@ -109,6 +135,11 @@ def test_public_broker_policy_loads_runtime_references_without_model_calls(monke
     assert gateways["synthetic-model"]["llm"]["max_tokens"] == 65536
     assert gateways["synthetic-model"]["max_calls"] == 11
     assert gateways["synthetic-model"]["timeout"] == 900
+    assert options == dict(
+        resource_limits={"memory_mib": 2048, "pids": 512},
+        max_artifact_bytes=64 * 1024 * 1024,
+        artifact_retention_seconds=86400,
+    )
 
 
 def test_swebench_dsh_policy_uses_anthropic_environment(monkeypatch, tmp_path):

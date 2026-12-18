@@ -137,7 +137,14 @@ class SWEBenchData:
                 cancelled=context["cancelled"],
             )
         else:
+            from .official import prepare_dependencies
+
             content = _manifest(options, cancelled=context["cancelled"])
+            prepare_dependencies(
+                (row["instance"] for row in load_json_strict(content)),
+                offline=context["offline"],
+                cancelled=context["cancelled"],
+            )
             destination.mkdir()
             (destination / "manifest.json").write_bytes(content)
 

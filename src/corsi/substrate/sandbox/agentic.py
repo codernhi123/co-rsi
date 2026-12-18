@@ -7,10 +7,10 @@ import os
 import shutil
 import time
 import uuid
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from .client import client_from_environment
-from .payload import MAX_BYTES, decode_files, relative_path
+from .payload import MAX_INLINE_BYTES, decode_files, relative_path
 
 _RUNNER = """import json, os, pathlib, subprocess, sys
 request=json.loads(pathlib.Path('/tmp/task/command.json').read_text())
@@ -36,9 +36,9 @@ def execute_edit(config, command, root, context, *, client=None, task=None, reco
         if path.is_file():
             name = relative_path(path.relative_to(root).as_posix())
             with path.open("rb") as stream:
-                data = stream.read(MAX_BYTES - total + 1)
+                data = stream.read(MAX_INLINE_BYTES - total + 1)
             total += len(data)
-            if total > MAX_BYTES:
+            if total > MAX_INLINE_BYTES:
                 raise ValueError("Agent payload exceeds sandbox limit")
             if name == "state/TASK.md":
                 data = data.decode().replace(host_root, task_root).encode()
@@ -95,8 +95,6 @@ def execute_edit(config, command, root, context, *, client=None, task=None, reco
     for name in contents:
         if not name.startswith(("workspace/", "state/")):
             raise ValueError("Agent result escaped its staging trees")
-        if any(parent.as_posix() in contents for parent in PurePosixPath(name).parents):
-            raise ValueError("Agent result contains overlapping files")
     for name in ("workspace", "state"):
         shutil.rmtree(root / name)
         (root / name).mkdir()

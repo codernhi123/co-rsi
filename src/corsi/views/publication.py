@@ -11,9 +11,11 @@ from pathlib import Path
 
 from filelock import lock_descriptor
 
+from corsi.run.native_methods import recipe_method
 from corsi.substrate.storage._archive_storage import checked_path, durable_publish, read_regular
 from corsi.substrate.telemetry.log_redaction import redact_text, secrets_from
 from corsi.views.reading_view import read_report, scoped_reading
+from corsi.views.reporting import committed_evaluation, run_directory
 
 LAYOUT = "corsi.experiment.v1"
 BATCH_MARKER = "<!-- corsi:batch-index:v1 -->"
@@ -174,7 +176,7 @@ def _state(report, error, config=None):
 
 def _snapshot(root):
     # No adapter initialization or model environment access is needed to read facts.
-    run = root_path(root / "run")
+    run = root_path(run_directory(root))
     if not (run / "archive.jsonl").exists():
         return None, None
     try:
@@ -183,20 +185,54 @@ def _snapshot(root):
         return None, clean(f"{type(exc).__name__}: {exc}")
 
 
+def _selected_tests(report):
+    evaluations = report.get("evaluations", [])
+    selected = report.get("selected_version")
+    for evaluation in reversed(evaluations):
+        if selected and evaluation["split"] == "test" and evaluation["snapshot_id"] == selected:
+            yield evaluation
+
+
 def _final(report, config=None):
     from corsi.run.native_methods import audit_eligible
 
     if not report or not report.get("complete_read") or not audit_eligible(report, config):
         return None
-    for evaluation in reversed(report.get("evaluations", [])):
-        if evaluation["split"] != "test" or evaluation.get("complete") is not True:
+    for evaluation in _selected_tests(report):
+        if evaluation.get("complete") is not True:
             continue
         complete_coverage = evaluation.get("coverage") == 1
-        if not complete_coverage and evaluation.get("conditions", {}).get("require_all_attempted") is not True:
+        conditions = evaluation.get("conditions", {})
+        allows_failure_scores = (
+            conditions.get("require_all_attempted")
+            or conditions.get("score_on_model_call_budget")
+            or conditions.get("score_on_execution_timeout") is True
+        )
+        if not complete_coverage and not allows_failure_scores:
             continue
-        if evaluation["snapshot_id"] == report.get("selected_version"):
-            return evaluation
+        return evaluation
     return None
+
+
+def _test_with_execution_failures(report, config):
+    from corsi.run.native_methods import audit_eligible
+
+    if not report or not report.get("complete_read"):
+        return None
+    if report.get("mode") == "frozen_evaluation" and report.get("reason") == "evaluation_incomplete":
+        evaluation_id = "frozen-test"
+    elif audit_eligible(report, config):
+        evaluation_id = "test-audit"
+    else:
+        return None
+    return next(
+        (
+            evaluation
+            for evaluation in _selected_tests(report)
+            if evaluation["evaluation_id"] == evaluation_id and evaluation.get("task_execution_failures_only")
+        ),
+        None,
+    )
 
 
 def _pool(root, benchmark):
@@ -241,26 +277,51 @@ def _pool(root, benchmark):
 @scoped_reading
 def summarize(directory):
     root = root_path(directory)
+    if run_directory(root) == root:
+        return _render(root, None, *_snapshot(root))
     return _render(root, metadata(root), *_snapshot(root))
 
 
 def _render(root, meta, report, error):
-    config = clean(execution_config(meta))
     facts = report or {}
+    recipe_layout = meta is None
+    run = run_directory(root)
+    if recipe_layout:
+        recipe = facts.get("recipe", {})
+        config = dict(
+            name=recipe.get("name") or root.name,
+            loop=dict(max_attempts=recipe.get("max_attempts", 0)),
+            method=recipe_method(recipe.get("orchestrator")) or recipe.get("orchestrator"),
+            benchmark=dict(name=(recipe.get("grader") or "Benchmark").split(":", 1)[0]),
+        )
+    else:
+        config = clean(execution_config(meta))
     attempts = _attempts(facts)
     evaluations = facts.get("evaluations", [])
     metrics = sorted({k for e in evaluations for k in (e.get("metrics") or {})})
     final = _final(report, config)
+    scored_test = final or _test_with_execution_failures(report, config)
+    from corsi.run.native_methods import skips_initial_test_audit
+
+    skip_initial_audit = (
+        final is None
+        and skips_initial_test_audit(report, config)
+        and not any(
+            evaluation["split"] == "test" and evaluation.get("snapshot_id") == facts["selected_version"]
+            for evaluation in evaluations
+        )
+    )
+    final_status = {"final_skip_reason": "initial_version_selected"} if skip_initial_audit else {}
     evolution, detail_error = None, None
-    transfer = meta.get("transfer")
+    transfer = meta.get("transfer") if meta else None
     has_evolved_scope = bool(
-        config.get("scope") or config.get("evolution") or (transfer or {}).get("resources")
+        config.get("scope") or config.get("evolution") or (transfer or {}).get("resources") or recipe_layout
     )
     if report and has_evolved_scope:
         from corsi.views.evolution_details import details
 
         try:
-            evolution = clean(details(root / "run", report))
+            evolution = clean(details(run, report))
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             detail_error = clean(f"{type(exc).__name__}: {exc}")
     recent = None
@@ -293,14 +354,14 @@ def _render(root, meta, report, error):
                 if label is not None:
                     recognized.append(label)
             failure = "；".join(recognized) or "执行未完成，请查看阶段日志"
-    evaluation_rows, failure_rows = [], []
+    evaluation_rows, failure_rows, task_rows = [], [], []
     columns = ["evaluation_id", "split", "complete", "valid", "planned", *metrics]
     for e in evaluations:
         failure_rows.extend(
             dict(evaluation_id=e["evaluation_id"], split=e["split"], **f) for f in e.get("failures", [])
         )
         row = {k: e.get(k, "") for k in columns[:5]}
-        if e.get("complete"):
+        if e.get("complete") or e is scored_test:
             row.update(e.get("metrics") or {})
         coverage_fields = (
             "coverage",
@@ -313,8 +374,23 @@ def _render(root, meta, report, error):
         row.update({key: e.get(key, "") for key in coverage_fields})
         row["snapshot_id"] = e["snapshot_id"]
         evaluation_rows.append(row)
+    if recipe_layout and scored_test:
+        audit = committed_evaluation(root, report, scored_test["evaluation_id"])
+        if audit is not None:
+            from corsi.views.records import binary_score
+
+            scored_test = dict(scored_test, binary_score=binary_score(audit))
+            for item in audit.get("items", []):
+                task_rows.append(
+                    dict(
+                        item.get("scores") or {},
+                        task_id=item["task_id"],
+                        repetition=item["repetition"],
+                        status=item["status"],
+                    )
+                )
     from corsi.views.metrics import declaration
-    from corsi.views.reading import changes, overview, transfer_changes
+    from corsi.views.reading import benchmark_name, changes, condition, overview, transfer_changes
 
     has_transfer_cfg = has_transfer(meta)
     has_changes = bool(has_transfer_cfg or config["loop"]["max_attempts"] or attempts)
@@ -323,31 +399,29 @@ def _render(root, meta, report, error):
     if report:
         from corsi.views.usage import interpretation
 
-        usage_context = interpretation(root / "run", report)
+        usage_context = interpretation(run, report)
+    changes_path = "reports/changes.md" if recipe_layout else "changes.md"
     entry = overview(
         config,
         facts,
-        final,
+        scored_test,
         _state(report, error, config),
         attempts,
         evolution,
         recent,
         failure=failure,
-        pool=_pool(root, benchmark_cfg),
+        pool=() if recipe_layout else _pool(root, benchmark_cfg),
         has_changes=has_changes,
+        changes_path=changes_path,
         usage_context=usage_context,
-        composition=meta["experiment"].get("composition"),
+        composition=meta["experiment"].get("composition") if meta else None,
         transfer=transfer,
+        skip_initial_audit=skip_initial_audit,
+        recipe_layout=recipe_layout,
+        scored_tasks=bool(task_rows),
     )
     if detail_error:
         entry += "\n分项用量或资源差异暂不可读取：" + md(detail_error) + "\n"
-    change_text = (
-        transfer_changes(root, transfer=transfer)
-        if has_transfer_cfg
-        else changes(root, report, attempts)
-        if has_changes
-        else None
-    )
     with owner(root, "reports/.write.lock"):
         entry_name = "README.md"
         if (root / entry_name).exists():
@@ -358,10 +432,23 @@ def _render(root, meta, report, error):
                     "<!-- corsi:experiment-summary:v1 -->"
                 ):
                     raise ValueError("Experiment summary cannot overwrite a manually maintained reading page")
+        change_text = (
+            transfer_changes(root, transfer=transfer)
+            if has_transfer_cfg
+            else changes(root, report, attempts, entry_name="../" + entry_name if recipe_layout else entry_name)
+            if has_changes
+            else None
+        )
         publish(
             root,
             "reports/report.json",
-            json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+            json.dumps(
+                dict(report, **final_status) if final_status else report,
+                ensure_ascii=False,
+                indent=2,
+                allow_nan=False,
+            )
+            + "\n",
         )
         if evolution is not None:
             publish(
@@ -405,6 +492,7 @@ def _render(root, meta, report, error):
                 failure_rows,
             ),
             ("attempts.csv", ["attempt_id", "status", "reason", "parent", "candidate"], attempts),
+            ("test-items.csv", ["task_id", "repetition", "status", *metrics], task_rows),
         )
         for filename, fields, rows in exports:
             # Retain old export paths, but refresh stale contents to current facts.
@@ -419,16 +507,18 @@ def _render(root, meta, report, error):
         )
         publish(root, entry_name, entry)
         if change_text is not None:
-            publish(root, "changes.md", change_text)
+            publish(root, changes_path, change_text)
     return dict(
         directory=str(root),
         readme=str(root / entry_name),
         summary=str(root / "reports/summary.md"),
         status="unreadable" if error else facts.get("status", "not_initialized"),
         reason=facts.get("reason"),
+        title=f"{condition(config)} · {benchmark_name(config)}",
         final_complete=final is not None,
-        metrics=final["metrics"] if final else None,
-        metric_conditions=declaration(final.get("conditions")) if final else {},
+        **final_status,
+        metrics=scored_test["metrics"] if scored_test else None,
+        metric_conditions=declaration(scored_test.get("conditions")) if scored_test else {},
         usage=facts.get("usage", {}),
         usage_context=usage_context,
         report_error=error,

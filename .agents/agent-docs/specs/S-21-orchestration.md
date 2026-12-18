@@ -55,6 +55,8 @@ ACE 经验编号、去重、计数与 ADD 校验由 ACE Optimize 实现；共用
 
 内置 LiteAgent Optimize 在无实际改动时通过 `ahe-declined.attempt_reason` 区分清单未声明改动、编辑轮次用尽、清单无效和清单与交付不符。清单未声明改动时，终态附上有长度限制的编辑器说明。编排仅将 `attempt_reason` 用于本次 `no_change` 终态，下轮诊断使用原有 `problem` 反馈。旧归档和未提供 `attempt_reason` 的 Optimize 继续用 `problem` 作为终态原因。
 
+启用受管工作区编辑时，LiteAgent 和 JiuwenSwarm Optimize 在接受最终清单前校验字段和引用。清单无效时，编辑器保留暂存改动并把校验原因交给剩余轮次。轮次耗尽后仍未取得有效清单时，拒绝发布并保存 `ahe-declined`。Optimize 可用 `optimize-no-change` 工件的非空文本 `reason` 解释未修改原因。默认编排在没有实际候选时读取该原因，缺省显示 `No actual diff`。AHE 另行保留自己的诊断反馈。
+
 可选 `validate_loop(config, loop)` 在 Recipe 规范化后检查算法与运行轮数的组合约束。
 
 编排对象可选实现 `recover(ctx)`，在最终结果复用或新调用前投影已提交的算法决议；该钩子替代通用终态经验恢复。没有该钩子的编排器继续使用既有恢复路径。RRSI 据此只投影已提交轮次，保持未决议 sibling 的经验隔离。
@@ -62,6 +64,7 @@ ACE 经验编号、去重、计数与 ADD 校验由 ACE Optimize 实现；共用
 ## 2 状态与恢复约束
 
 默认尝试标识继续使用 `attempt-{index}`。已存在终态时，编排读取该终态，恢复历史与可选版本，不重新执行尝试。新尝试开始前检查停止条件；已开始尝试沿用底座的执行和截止时间检查。
+
 
 调用失败与预算耗尽保持原有区分。可归属于尝试的执行、评估、算子输出或 Scope 错误记录为尝试失败；预算耗尽结束运行。状态未知的执行异常继续向调用方传播，不被转为普通失败。只有 promoted 终态将候选加入默认算法的可选版本集合。
 

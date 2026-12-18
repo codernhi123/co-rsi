@@ -15,12 +15,20 @@ from time import time
 from adapters.workers.jiuwenswarm import execute_worker
 from corsi.adapters.shared.task_entry import run_prepared_task
 from corsi.agents.jiuwenswarm import runner as native
+from corsi.agents.jiuwenswarm.task_policy import (
+    AGENT_DECLARATION,
+    ENVIRONMENT_RESPONSE_BYTES,
+    WORKSPACE_MODE,
+    WORKSPACE_SKILL_INSTRUCTION_BYTES,
+    WORKSPACE_TOOLS,
+    skill_path,
+    system_prompt_path,
+)
 from corsi.substrate.json_io import load_json_strict
+from corsi.substrate.metering.external_usage import UsageStats, collect_usage, usage_is_complete
 from corsi.substrate.process.supervision import ProcessRun
-from corsi.substrate.sandbox.task_workspace import LEGACY_STOP_EVENT
-
-ENVIRONMENT = Path("/opt/corsi-backends/jiuwenswarm")
-WORKSPACE_TOOLS = ("read_file", "write_file", "list_files")
+from corsi.substrate.sandbox.gateways.local import TASK_MODEL_ADDRESS, TASK_MODEL_TOKEN
+from corsi.substrate.sandbox.task_workspace import WORKSPACE_STOP_EVENT
 
 
 def remaining(deadline):
@@ -32,6 +40,9 @@ def remaining(deadline):
 
 def checked_environment(deadline):
     """Bound the existing full environment check by the same Task deadline."""
+    environment = Path(os.environ.get("CORSI_JIUWEN_BACKEND", ""))
+    if not environment.is_absolute():
+        raise ValueError("CORSI_JIUWEN_BACKEND must be an absolute image path")
     code = (
         "import json,sys; from corsi.agents.jiuwenswarm.environment import check_environment; "
         "print(json.dumps(check_environment(sys.argv[1])))"
@@ -40,12 +51,12 @@ def checked_environment(deadline):
     async def check():
         run = ProcessRun()
         stdout, _ = await run.execute(
-            [sys.executable, "-B", "-c", code, str(ENVIRONMENT)],
+            [sys.executable, "-B", "-c", code, str(environment)],
             b"",
-            cwd=Path("/tmp"),
+            cwd=environment.parent,
             env=dict(os.environ),
             timeout=remaining(deadline),
-            output_limit=1024 * 1024,
+            output_limit=ENVIRONMENT_RESPONSE_BYTES,
             fail_on_output_limit=True,
         )
         if run.cleanup_error or run.process.returncode:
@@ -53,13 +64,8 @@ def checked_environment(deadline):
         return load_json_strict(stdout)
 
     metadata = asyncio.run(check())
-    environment_error = "Jiuwen Task environment paths differ from its fixed image profile"
     if not isinstance(metadata, dict) or metadata.get("ready") is not True:
-        raise ValueError(environment_error)
-    if metadata.get("source_dir") != str(ENVIRONMENT / "sources/jiuwenswarm") or metadata.get(
-        "python_executable"
-    ) != str(ENVIRONMENT / "venv/bin/python"):
-        raise ValueError(environment_error)
+        raise ValueError("Jiuwen Task environment is not ready")
     return metadata
 
 
@@ -73,26 +79,23 @@ def preflight(payload, *, source_build=False):
         "timeout",
         "enable_file_tools",
         "upstream_stream",
+        "runtime_identity",
     }
     optional = {
         "prompt_profile",
         "prompt_profile_identity",
         "worker_operation",
-        "runtime_identity",
     }
     if source_build:
         optional.add("source_artifact")
     if not isinstance(payload, dict) or not required <= payload.keys() or payload.keys() - required - optional:
         raise ValueError("Invalid Jiuwen Task payload fields")
-    if payload.get("runtime_identity") is not None:
-        from corsi.agents.jiuwenswarm import release_identity
+    from corsi.agents.jiuwenswarm import release_identity
 
-        if payload["runtime_identity"] != release_identity():
-            raise ValueError("Jiuwen Task runtime identity differs from its controller")
+    if payload["runtime_identity"] != release_identity():
+        raise ValueError("Jiuwen Task runtime identity differs from its controller")
     if source_build and ("source_artifact" not in payload or "worker_operation" in payload):
         raise ValueError("Jiuwen source Task requires an artifact and cannot provide a Worker")
-    if (source_build or payload.get("worker_operation") is not None) and payload.get("runtime_identity") is None:
-        raise ValueError("New Jiuwen source and Worker Tasks require a frozen runtime identity")
     if payload.get("prompt_profile") not in (None, "native", "qa_text_v1", "qa_skill_v1"):
         raise ValueError("Unsupported Jiuwen Task prompt_profile")
     if payload.get("prompt_profile") in ("qa_text_v1", "qa_skill_v1"):
@@ -116,7 +119,7 @@ def preflight(payload, *, source_build=False):
     gateway_error = "Jiuwen Task must use the trusted model gateway"
     if not isinstance(config, dict) or config.keys() - fields - {"reasoning_effort"} or not fields <= config.keys():
         raise ValueError(gateway_error)
-    if config["api_key"] != "task-local-placeholder" or config["base_url"] != "http://model-egress:8080/v1":
+    if config["api_key"] != TASK_MODEL_TOKEN or config["base_url"] != TASK_MODEL_ADDRESS:
         raise ValueError(gateway_error)
     deadline = min(payload["deadline"], time() + payload["timeout"])
     remaining(deadline)
@@ -190,11 +193,9 @@ def _select_workspace_tools(source):
 
     from corsi.agents.jiuwenswarm import validate_agent
 
-    declaration = source / "agent.yaml"
+    declaration = source / AGENT_DECLARATION
     selection = (
-        validate_agent(declaration.read_bytes())
-        if declaration.is_file()
-        else {"mode": "agent.work.normal", "skills": []}
+        validate_agent(declaration.read_bytes()) if declaration.is_file() else {"mode": WORKSPACE_MODE, "skills": []}
     )
     selection["tools"] = list(WORKSPACE_TOOLS)
     declaration.write_text(yaml.safe_dump(selection), encoding="utf-8")
@@ -208,15 +209,15 @@ def _bind_skill_instructions(source, skills):
 
     from corsi.agents.jiuwenswarm import validate_agent
 
-    declaration = source / "agent.yaml"
+    declaration = source / AGENT_DECLARATION
     selection = validate_agent(declaration.read_bytes())
-    prompt = source / selection.get("prompts", {}).get("system", "prompts/system.md")
+    prompt = source / system_prompt_path(selection)
     instructions = [prompt.read_text(encoding="utf-8").rstrip()]
     files = {}
     for skill in skills:
-        relative = f"skills/{skill}/SKILL.md"
+        relative = skill_path(skill)
         content = (source / relative).read_bytes()
-        if len(content) > 32 * 1024:
+        if len(content) > WORKSPACE_SKILL_INSTRUCTION_BYTES:
             raise ValueError("Jiuwen workspace Skill exceeds the instruction limit: " + relative)
         files[relative] = sha256(content).hexdigest()
         body = content.decode("utf-8").split("---", 2)[2].strip()
@@ -225,7 +226,6 @@ def _bind_skill_instructions(source, skills):
     prompt.write_bytes(assembled)
     selection["skills"] = []
     declaration.write_text(yaml.safe_dump(selection), encoding="utf-8")
-    # Historical evaluations read this trace event name.
     return dict(type="swebench_skill_instructions", files=files, instructions_sha256=sha256(assembled).hexdigest())
 
 
@@ -306,8 +306,7 @@ def _run_in_workspace(options, question, source, working, private, *, source_bui
     if stop == "pending_gateway_stop":
         steps.append(dict(type="jiuwen_workspace_settled", reason=stop))
     elif stop is not None:
-        # Runtime v2 emits the historical event. The controller normalizes it for explicit tasks.
-        steps.append(dict(type=LEGACY_STOP_EVENT, reason=stop))
+        steps.append(dict(type=WORKSPACE_STOP_EVENT, reason=stop))
         result["settled_error"] = True
     result["ready_for_result"] = closed and (result["error"] is None or stop is not None)
     return result
@@ -350,45 +349,159 @@ def workspace_patch_stop(steps, audit, _max_calls):
 
 def workspace_retry(error, trace, *, usage_complete):
     """Retry only after the native process and Broker confirm settlement."""
-    if usage_complete and (_settled_native_kill(error, trace) or _settled_broker_deadline(error, trace)):
+    if usage_complete and _settled_native_kill(error, trace):
         return True
-    return _settled_pre_model_timeout(error, trace)
-
-
-def _settled_broker_deadline(error, trace):
-    """Recognize a cleaned Docker deadline kill with settled model requests."""
-    if error != "Sandbox task failed or timed out" or not any(
-        row.get("type") == "task_container"
-        and row.get("removed") is True
-        and row.get("timed_out") is True
-        and row.get("exit_code") == 137
-        for row in trace
-    ):
-        return False
-    audit = next((row for row in trace if row.get("type") == "trusted_model_gateway"), {})
-    records = audit.get("records") or ()
-    return (
-        audit.get("violations") == []
-        and bool(records)
-        and all(
-            record.get("status_code") == 200
-            and not record.get("error")
-            and record.get("finish_reason") in ("stop", "tool_calls")
-            for record in records
-        )
+    return _settled_pre_model_timeout(error, trace) or any(
+        _verified_timeout_records(error, trace, broker=broker) is not None for broker in (False, True)
     )
+
+
+_BROKER_TASK_FAILURE = "Sandbox task failed or timed out"
+_GATEWAY_REJECTION = "Invalid request or trusted model budget exhausted"
+_CLOSED_GATEWAY_ERRORS = {
+    "Model request unsettled after Worker exit": "worker_exit",
+    "Model request unsettled after Target exit": "target_exit",
+}
+
+
+def _removed_at_broker_deadline(row):
+    return row.get("removed") is True and row.get("timed_out") is True and row.get("exit_code") == 137
+
+
+def _completed_gateway_request(row):
+    return row.get("status_code") == 200 and row.get("finish_reason") in ("stop", "tool_calls") and not row.get("error")
+
+
+def _accounted_output_limit(row, error):
+    finish = row.get("finish_reason")
+    expected_error = f"Model generation did not complete: {finish}"
+    return (
+        finish in ("length", "max_output_tokens")
+        and error == expected_error
+        and row.get("error") == expected_error
+        and row.get("status_code") == 200
+        and not any(row.get(key) for key in ("error_kind", "error_code"))
+        and usage_is_complete(collect_usage([row]))
+    )
+
+
+def _closed_gateway_request(row, error):
+    stage = _CLOSED_GATEWAY_ERRORS.get(error)
+    expected = dict(finish_reason=None, usage=None, error=error, error_kind="unsettled", error_stage=stage)
+    return (
+        stage is not None
+        and row.get("status_code") in (None, 200)
+        and all(row.get(key) == value for key, value in expected.items())
+    )
+
+
+def _verified_timeout_records(error, trace, *, broker, allow_accounted_output_limit=False):
+    if not isinstance(error, str) or not isinstance(trace, list):
+        return None
+    failure, _, gateway_error = error.partition("; TrustedModelGateway: ")
+    if broker:
+        containers = [row for row in trace if row.get("type") == "task_container"]
+        if failure != _BROKER_TASK_FAILURE or len(containers) != 1:
+            return None
+        if not _removed_at_broker_deadline(containers[0]):
+            return None
+    elif not _native_timeout_response(failure) or not _settled_native_exit(trace, 124):
+        return None
+    gateways = [row for row in trace if row.get("type") == "trusted_model_gateway"]
+    if len(gateways) != 1 or gateways[0].get("violations") != []:
+        return None
+    records = gateways[0].get("records")
+    if not isinstance(records, list) or not records or not all(isinstance(row, dict) for row in records):
+        return None
+    successful = records
+    if gateway_error:
+        final = records[-1]
+        accounted_limit = allow_accounted_output_limit and _accounted_output_limit(final, gateway_error)
+        if not accounted_limit and not _closed_gateway_request(final, gateway_error):
+            return None
+        successful = records[:-1]
+        if accounted_limit and not successful:
+            return records
+    if not usage_is_complete(collect_usage(successful)) or not all(
+        _completed_gateway_request(row) for row in successful
+    ):
+        return None
+    return records
+
+
+def _matches_timeout_usage(records, usage):
+    if records is None:
+        return False
+    if isinstance(usage, UsageStats):
+        usage = asdict(usage)
+    if not isinstance(usage, dict):
+        return False
+    observed = asdict(collect_usage(records))
+    observed.pop("latency_ms")
+    return all(usage.get(key) == value for key, value in observed.items())
+
+
+def retryable_jiuwen_native_timeout(error, trace, usage):
+    """Verify a closed native timeout from its archived gateway audit and usage."""
+    records = _verified_timeout_records(error, trace, broker=False)
+    if records is None and isinstance(trace, list) and _settled_pre_model_timeout(error, trace):
+        if sum(row.get("type") == "trusted_model_gateway" for row in trace) == 1:
+            records = []
+    return _matches_timeout_usage(records, usage)
+
+
+def retryable_jiuwen_broker_timeout(error, trace, usage):
+    """Verify a removed Broker timeout from its archived gateway audit and usage."""
+    return _matches_timeout_usage(_verified_timeout_records(error, trace, broker=True), usage)
+
+
+def scoreable_jiuwen_execution_timeout(error, trace, usage, *, run_id, execution_id):
+    """Verify this managed Task timed out without an independent gateway or cleanup failure."""
+    if not error or not execution_id or not isinstance(trace, list):
+        return False
+    containers = [row for row in trace if row.get("type") == "task_container"]
+    gateways = [row for row in trace if row.get("type") == "trusted_model_gateway"]
+    if len(containers) != 1 or len(gateways) != 1:
+        return False
+    container, audit = containers[0], gateways[0]
+    if container.get("run_id") != run_id or container.get("execution_id") != execution_id:
+        return False
+    if container.get("removed") is not True or container.get("cleanup_error"):
+        return False
+    artifacts = container.get("execution_artifacts")
+    if artifacts and artifacts["manifest"]["complete"] is not True:
+        return False
+    broker = container.get("timed_out") is True
+    if broker:
+        if container.get("failure_kind") not in (None, "execution_timeout"):
+            return False
+    else:
+        if container.get("timed_out") is not False or container.get("exit_code") != 0 or container.get("failure_kind"):
+            return False
+        if sum(row.get("type") == "process_lifecycle" for row in trace) != 1:
+            return False
+    if any(audit.get(key) for key in ("budget_exhausted", "role_budget_rejections", "task_budget_rejections")):
+        return False
+    records = audit.get("records")
+    limit = audit.get("max_calls")
+    if not isinstance(records, list) or type(limit) is not int or not 0 < len(records) <= limit:
+        return False
+    if any(isinstance(row, dict) and row.get("error_code") for row in records):
+        return False
+    verified = _verified_timeout_records(error, trace, broker=broker, allow_accounted_output_limit=True)
+    return _matches_timeout_usage(verified, usage)
 
 
 def _settled_pre_model_timeout(error, trace):
+    return _native_timeout_response(error) and _settled_native_exit(trace, 124, require_empty_audit=True)
+
+
+def _native_timeout_response(error):
     try:
         native_error = json.loads(error or "")
-    except ValueError:
+    except (TypeError, ValueError):
         return False
-    return (
-        isinstance(native_error, dict)
-        and native_error.get("code") == "TIMEOUT"
-        and _settled_native_exit(trace, 124, require_empty_audit=True)
-    )
+    return isinstance(native_error, dict) and native_error.get("code") == "TIMEOUT"
 
 
 def _settled_native_kill(error, trace):

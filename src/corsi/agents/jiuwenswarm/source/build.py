@@ -67,29 +67,8 @@ def load_environment(directory):
     if receipt.is_symlink():
         raise ValueError("JiuwenSwarm source environment receipt cannot be a symlink")
     identity = load_json_strict(receipt.read_bytes())
-    definition = identity.get("definition", {})
-    current = _definition()
-    if definition != current:
-        # The previous packager already froze the entire upstream source tree.
-        # Preserve the original environment value used in existing artifact keys.
-        previous_packaging = "3b2a8e90d639bb552f0ec93c14c8b11ed75202dce57e48c4a2cd3666435a4f13"
-        previous_release = definition.get("release", {})
-        from .. import archived_runtime_identities, pre_workspace_runtime_identity
-
-        supported = [dict(release=pre_workspace_runtime_identity(), packaging="1")]
-        supported.extend(
-            dict(release=release, packaging=release["runtime_files"]["source/build.py"])
-            for release in archived_runtime_identities()
-            if "runtime_files" in release
-        )
-        if definition not in supported and (
-            definition.get("packaging") != previous_packaging
-            or any(
-                previous_release.get(key) != current["release"][key]
-                for key in ("sources", "dependency_lock", "platform")
-            )
-        ):
-            raise ValueError("JiuwenSwarm source environment definition changed")
+    if identity.get("definition") != _definition():
+        raise ValueError("JiuwenSwarm source environment definition changed")
     for name in ("upstream", "artifacts", "locks", "artifact-identities"):
         if (root / name).is_symlink() or not (root / name).is_dir():
             raise ValueError("JiuwenSwarm source environment paths changed")

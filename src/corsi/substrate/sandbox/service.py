@@ -13,7 +13,8 @@ from pathlib import Path
 from corsi.substrate.telemetry.log_redaction import redact_text, secrets_from
 
 from .broker import Broker, BrokerUncertain, scope_token
-from .payload import MAX_BYTES
+from .options import deployment_options
+from .payload import MAX_INLINE_WIRE_BYTES
 
 _logger = logging.getLogger(__name__)
 _EXPIRY_WARNING_INTERVAL = 60
@@ -44,7 +45,7 @@ def handler(broker):
                 if self.headers.get("Transfer-Encoding"):
                     raise ValueError("Chunked control requests are not accepted")
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= MAX_BYTES * 2:
+                if not 0 < size <= MAX_INLINE_WIRE_BYTES:
                     raise ValueError("Invalid Broker request size")
                 request = json.loads(self.rfile.read(size))
                 if not isinstance(request, dict):
@@ -161,6 +162,7 @@ def main():
         secret,
         configuration["gateways"],
         configuration["images"],
+        **deployment_options(configuration.get("sandbox", {})),
     )
     stopped = threading.Event()
     watcher = threading.Thread(target=expire, args=(broker, stopped), daemon=True)

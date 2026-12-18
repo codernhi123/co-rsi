@@ -27,6 +27,49 @@ def running(pid):
     return bool(result.stdout.strip()) and not result.stdout.strip().startswith("Z")
 
 
+class OfflinePolicyProbe:
+    @staticmethod
+    def current():
+        from corsi.substrate.process.offline import is_offline
+
+        return is_offline()
+
+
+def test_managed_process_uses_its_own_runs_offline_policy(tmp_path, monkeypatch):
+    from corsi.substrate.process.offline import OFFLINE_ENV, offline_policy
+
+    monkeypatch.delenv(OFFLINE_ENV, raising=False)
+    with offline_policy(True):
+        offline = ProcessExecutor(tmp_path / "offline")
+    online = ProcessExecutor(tmp_path / "online")
+    probe = dict(module=__name__, name="OfflinePolicyProbe")
+    with offline_policy(True):
+        assert online.execute("policy", probe, "current", [], timeout=10)["value"] is False
+    assert offline.execute("policy", probe, "current", [], timeout=10)["value"] is True
+
+
+class StoreProbe:
+    @staticmethod
+    def current():
+        import os
+
+        return os.environ.get("CORSI_TEST_ARTIFACTS")
+
+
+def test_executor_uses_artifact_binding_captured_at_creation(tmp_path, monkeypatch):
+    from corsi.substrate.process.environment import bind_environment
+
+    name = "CORSI_TEST_ARTIFACTS"
+    monkeypatch.setenv(name, "host")
+    with bind_environment({name: "run-a"}):
+        executor = ProcessExecutor(tmp_path / "a")
+    with bind_environment({name: None}):
+        hidden = ProcessExecutor(tmp_path / "b")
+    probe = dict(module=__name__, name="StoreProbe")
+    assert executor.execute("store", probe, "current", [], timeout=10)["value"] == "run-a"
+    assert hidden.execute("store", probe, "current", [], timeout=10)["value"] is None
+
+
 @pytest.mark.parametrize("delay,status", [(60, "timeout"), (0, "completed")])
 def test_process_group_ends_including_background_child(tmp_path, delay, status):
     executor = ProcessExecutor(tmp_path / "executions")

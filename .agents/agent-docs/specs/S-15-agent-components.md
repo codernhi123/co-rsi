@@ -85,7 +85,7 @@ files:
 
 Harness 注册负责选择候选资源和后端。框架通过 `corsi experiment prepare` 装配 Recipe，交由公共 Target 或 Worker 执行。Benchmark 独立提供公开任务与评分。
 
-具体 Harness 的 Task 与 Worker 从 `adapters.targets.harness` 和 `adapters.workers` 加载。具体 Target 和内置连续会话 Driver 保留旧模块引用。直接引用六个具体 Worker 模块的配置和 Python 导入须改用 `adapters.workers.<后端>`。Broker 在镜像中优先选择当前入口，按顺序尝试历史入口。控制端保留迁移前冻结的 JiuwenSwarm 运行身份和源码环境收据。执行冻结的 Task 时，镜像内容须与所记录的运行身份一致。
+具体 Harness 的 Task 与 Worker 从 `adapters.targets.harness` 和 `adapters.workers` 加载。JiuwenSwarm Worker 提供 `adapters.workers.jiuwenswarm.session` 中的原生会话驱动，旧模块引用由兼容入口解析。JiuwenSwarm Task 核对控制端发送的当前发行身份，其中包含源清单、依赖锁和任务策略摘要。
 
 ## 官方 Harness 的角色与候选范围
 
@@ -101,7 +101,7 @@ agents/registry 显式登记资源声明、种子准备、任务执行器、可�
 
 Harness 可注册 `workspace_entry` 接收 Task 底座准备的 Git checkout，也可注册 `workspace_validate` 检查工作区任务使用的候选资源。入口按后端约束执行，返回输出、轨迹、用量、错误和布尔值 `ready_for_result`。只有入口确认工作区就绪时，Task 底座才按执行条件导出补丁。缺少就绪回执或完成状态不一致时，记录执行错误。
 
-后端可登记 `workspace_patch_stop`、`workspace_retry` 和 `workspace_round_interrupted`，分别解释原生补丁停止、可信用量核验后的重试及非交互回合中断。共享 Target 与 Broker 根据注册项调用，调用方继续负责校验用量、容器清理和结果完整性。显式 Git 工作区的停止事件使用 `workspace_stop`，历史事件继续可读。 [Broker 生命周期](S-31-broker-lifecycle.md)
+后端可登记 `workspace_patch_stop`、`workspace_retry` 和 `workspace_round_interrupted`，分别解释原生补丁停止、可信用量核验后的重试及非交互回合中断。需要按执行超时计分的后端登记 `scoreable_execution_timeout`，核对本次运行与执行身份以及超时和用量回执。共享 Target 与 Broker 根据注册项调用，调用方继续负责校验用量、容器清理和结果完整性。显式 Git 工作区的停止事件使用 `workspace_stop`，历史事件继续可读。 [Broker 生命周期](S-31-broker-lifecycle.md)
 
 ### 三种资源文件
 
@@ -186,7 +186,7 @@ Worker 用 `call_key` 去重。一个 attempt 内的不同 key 可顺序执行�
 
 `SessionDriver` 提供 `normalize_config`、`run_turn`、`capabilities` 和可选 `implementation_files`。
 Driver 源及额外运行依赖参与摘要绑定；扩展必须是宿主显式配置的可信 Python `adapter.module/name`。
-迁移兼容仅接受已核对的新旧摘要与对应 Driver 绑定。恢复沿用归档中的原绑定和摘要。
+旧模块引用解析到当前 Driver。恢复沿用归档中的绑定并核对实现摘要，实现身份不匹配时拒绝恢复。
 连续会话派发清除继承的仓库补丁任务观测压缩设置。
 仅内置 `jiuwenswarm`，其他 backend 未适配时立即拒绝，禁止退回独立会话。
 
@@ -218,9 +218,13 @@ run/preflight 时限、max_turns、max_tokens 与环境变量名列表。模型�
 
 已派发调用的恢复须沿原原生会话与已核对身份；新逻辑尝试仍须通过 Manager 的状态和重复身份检查。后端协议支持重连时，由 Worker 核对回执并在原调用身份下重连。当前 Jiuwen Driver 通过已确认回执复用原生会话处理下一轮；已派发且终态不明的 attempt 保持 blocked。Kernel 的重派许可独立按 S-07 检查。 [会话管理器](../../../src/corsi/adapters/workers/continuous_session/manager.py) · [Driver 测试](../../../tests/unit_tests/adapters/workers/continuous_session/test_continuous_session_driver.py) · [进程恢复测试](../../../tests/unit_tests/library/common/operators/optimize/test_agentic_worker_session.py)
 
+连续会话恢复核对当前实现摘要、会话配置、后端和 Scope 身份。实现摘要不匹配时拒绝恢复，需要用当前绑定新开运行。
+
 ## 3. Worker 计量与进程生命周期
 
 原生 Worker 适配器统一检查顶层和子记录失败、执行完成、用量完整与文本。受管层在校验前保存回执，失败同时保存原因。编辑后的文件字节经 CandidateWorkspace 交付。结构化算子收到普通模型的截断响应时，本次调用失败，保留响应和终止原因。
+
+JiuwenSwarm Worker 的固定询问与编辑提示放在[适配器模板](../../../adapters/workers/jiuwenswarm/prompts.py)，与实际工作路径和创建权限一起在派发前组装。
 
 AgentClient 声明 usage_protocol=corsi.external-agent.v1，由 worker_model.build_model 选择 BoundExternalAgent。包装器绑定 CallContext、预算和存储路径，每个逻辑 Agent 调用先持久化 receipt，再启动后端，最后以 aggregate 粒度和可观察的实际模型请求次数保存 UsageMeter 事实。未完成调用的 receipt 在执行器确认终止后由 collect_usage 转为未知事实；重复收集不重复计量。账单缺失或矛盾导致用量未知时，目标契约要求记录 usage_unknown、已知部分及 WARN，未知用量本身不耗尽全局预算。要求完整回执的阶段会拒绝本次结果，后续尝试按编排决定；metering=external/none 的未知同样不自动触发预算停止，标记与完整性语义沿用 S-06。是否晋升仍按 S-05 的 Gate policy 及 Target/场景显式契约判断，本条不修改 usage_complete 或 AgentGate 规则。预算沿用 S-06：本地 meter 在逻辑调用派发前检查已登记事实，Kernel 在阶段/评测项边界收集并持久化后检查 run 的 settled 可见用量；不要求 Worker 每请求向调度者申请许可，在途完成可能超额。
 
@@ -228,7 +232,7 @@ AgentClient 声明 usage_protocol=corsi.external-agent.v1，由 worker_model.bui
 
 宿主派发由 `src/corsi/adapters/targets/harness/dispatch.py` 选择本机 runner 或 Broker。容器使用注册的适配器入口和 `adapters/shared/task_entry.py` 读取任务包、展开候选和准备工作目录。适配器消费框架请求及角色字段，将候选资源、工作目录、工具限制、模型配置、冻结发布身份、超时及可选源码产物交给 runner。DSH、Pi、Claude Worker 的候选文件作为工作区数据，只有 Target 加载候选插件、扩展或 Skill。runner 装配上游环境，直接调用 SDK/CLI 或启动 `runtime/run_agent.py`。Codex 以隔离 Python 调用其 SDK，JiuwenSwarm 的 Target 和连续会话 Driver 共用后端脚本，继续加载上游 `machine_entry.py`。固定版与源码版保留各自的资源和产物选择。
 
-已冻结容器沿用原镜像及原发布身份，宿主派发可识别历史入口。JiuwenSwarm 新发布记录使用显式运行时版本，旧身份继续以原文件名和摘要读取。Task 校验所属镜像的精确发布身份，源码环境读取历史回执时保留原构建定义及产物键。
+已冻结容器沿用原镜像及原发布身份。宿主派发可识别历史入口。JiuwenSwarm Task 和源码环境核对发行身份，重派旧运行时使用与归档身份匹配的控制端、Task 镜像和源码环境。
 
 容器 Native Worker 使用共享 Broker 与可信模型网关。每次调用通过注册的 Harness 入口派发一个执行容器。Broker 执行身份绑定父快照与输入文件摘要，宿主按运行、执行、任务核对回执。编辑通过 Broker 的 `workspace` 文件通道返回，由宿主检查 Scope 后交给 CandidateWorkspace。Docker 报告的任务完成时间超过 deadline、回执身份不符或清理未确认时拒绝交付。网关审计提供实际模型请求数和用量。自动 Broker 的 Worker 默认物理调用上限来自角色的 `max_calls` 或有效轮数，显式 `CORSI_BROKER_MAX_CALLS` 作为服务上限。AHE 编辑使用独立的有效轮数和超时。
 
@@ -301,7 +305,7 @@ LiteAgent 的可信装配层只允许 `agent.yaml` 选择 `prompts`、`tools`、
 - **子 Agent。** `sub_agents/<name>.md` 的 frontmatter 提供 `name`、`description`、`tools`、`max_turns`。父请求只含名称和简介。同步 `delegate` 用 Markdown 正文作为子 `system`，用显式任务作为子 `user`。子工具取声明和父本轮公布工具的交集，其中不包含 `delegate`。子历史从空白开始。
 - **共享执行约束。** 每个子模型回合从任务的 `max_turns` 扣除一步。父内核预留一步处理工具结果，子上限同时受声明和剩余额度限制。子调用在原 Task 内执行，沿用截止时间、取消与可信网关物理请求额度。运行轨迹通过委派 ID、父回合和工具调用 ID 关联父子。任务取消或中断时，宿主为已观察到开始但缺少终态的委派补记中断事件，并标记为恢复所得。
 
-JiuwenSwarm登记项复用同一 AgentTarget。可信Process路径使用固定source_dir和独立python_executable；Broker路径由镜像内C入口核验/opt/corsi-backends/jiuwenswarm，再运行相同固定Process CLI。框架openjiuwen包不替代外部core，运行期不安装/联网修复。环境检查、源码预检、模型请求和CLI共同消耗同一剩余deadline，不能额外加预检时间。
+JiuwenSwarm 登记项复用同一 AgentTarget。受管进程按配置选用 `source_dir` 和独立 `python_executable`。Broker Task 从镜像配置的 `CORSI_JIUWEN_BACKEND` 读取受管环境位置，经同一环境检查后启动原生 Process CLI。环境检查、源码预检、模型请求和 CLI 共用任务剩余时限。
 
 固定Jiuwen Process CLI的JSONL信封计入4MiB输出硬限。C bootstrap仅在固定OneShotWriter观测边界按最多8192 UTF-8字节合并相邻chat.reasoning/chat.delta；按类型、阶段和非分片语义元数据分界，遇工具、错误、usage及其他事件先冲刷。文本内容与顺序不变，分片timestamp/output_order使用首片段；原Runtime/summary/limits仍逐原事件执行，原事件不可改写。原writer继续生成连续序号和真实终态；终态之前的corsi.output_projection显式标注C来源/策略/输入输出计数，不是原生usage或账单。启动失败不得虚构session/终态；硬杀或断管不保证尾片段和终态存在。stdout/stderr的4MiB硬限、超限失败及未知计量语义不变，非文本洪流不能用此投影绕过。适用依据及真实失败见[原生响应信封与正文语义的适配边界](../notes/N-20261119-component-diagnosis-envelope.md)，回归入口为test_jiuwenswarm_output单元与固定后端集成测试。
 
@@ -412,17 +416,21 @@ Anthropic 公开 SDK 发行与 CLI 发行物，闭源内核没有受支持的源
 
 ## JiuwenSwarm 统一 Broker Worker 与源码 Target
 
-`agent.target.source_layout` 可选 `entry`、`process-cli`、`harness-behavior` 或 `harness-subtrees`。子树布局从固定上游清单冻结初始 Python 文件和增删改范围，保留两个 Process CLI 入口以及受信 shell 环境、审批模块和同名包路径。构建以基线补齐布局外文件，以同一候选的文件内容和删除状态覆盖布局内的源码。未指定布局时沿用完整项目模式。联合编辑时，候选的系统提示词与 Skill 随源码快照评估。JiuwenSwarm 源码仓库补丁任务使用原生提示 profile。Harness 候选按源码快照准备。注册的 `workspace_entry` 接收 Task 底座已准备的 checkout 和执行时限，按后端策略装配工具与运行目录。[仓库任务及评分规约](S-38-swebench.md)
+`agent.target.source_layout` 可选 `entry`、`process-cli`、`harness-behavior` 或 `harness-subtrees`。子树布局从固定上游清单冻结初始 Python 文件和增删改范围，保留两个 Process CLI 入口以及受信 shell 环境、审批模块和同名包路径。构建以基线补齐布局外文件，以同一候选的文件内容和删除状态覆盖布局内的源码。未指定布局时沿用完整项目模式。联合编辑时，候选的系统提示词与 Skill 随源码快照评估。JiuwenSwarm 源码仓库补丁任务使用原生提示 profile。Harness 候选按源码快照准备。注册的 `workspace_entry` 接收 Task 底座已准备的 checkout 和执行时限。工具清单、Skill 注入上限和环境预检输出上限由镜像随包发行的任务策略指定。候选配置选择实际提示词和 Skill。[任务策略](../../../config/defaults/jiuwenswarm_task.yaml) · [仓库任务及评分规约](S-38-swebench.md)
 
 内置 AHE Optimize 配置 `workspace_rounds` 后，LiteAgent 通过受管 JSON 请求逐轮列出、查找、读取并编辑 Scope 内的临时候选。每轮调用单独计量，下一轮只带有界工具结果与进度。Optimize 在收到有效清单后提交候选文件，未完成的编辑留在临时状态。选用原生编辑入口时仍按 Worker 的编辑预算执行。
 
 原生 runner 从剩余截止时间和原生运行预算取较小值作为模型超时，首片段与空闲时限按该值的 0.9 和 0.8 计算。输出层将相邻兼容文本片段有界合并，仍由进程输出硬限约束整个协议流。前者处理未及时到达的片段，后者处理实际写入量。两类故障的具体证据分别见[相关设计](../designs/D-20261125-harness-integration/design.md)和[原生响应信封与正文语义的适配边界](../notes/N-20261119-component-diagnosis-envelope.md)。
 
+原生 runner 让 Core 的文件锁管理器单独管理进程内锁的生命周期，避免在后续读取或写入时复用已关闭的 SQLite 连接。仍使用原生的跨进程文件锁和覆盖前完整读取检查。Broker Task 使用含该 runner 的任务镜像。
+
+JiuwenSwarm Task 将空文本和越界读取记为返回零行，原生工具回执仍提供续读提示。写入保护以实际返回的文件行累计覆盖，补读缺少的行后才能覆写。
+
 
 1. JiuwenSwarm Worker 使用 `agent.worker.execution: broker|process`，生成 Recipe 冻结内部 `worker_execution`。省略时默认通过 Broker 使用 `corsi-jiuwenswarm:latest` 或配置选定的镜像。显式 Worker 本地环境使用进程，直接 Recipe 中声明的本地运行路径也进入同一进程配置校验。
 2. Broker Worker 由 Task 镜像提供原生环境，控制端不要求 source_dir/python_executable。显式 Worker environment 与 Broker 模式冲突。process 模式继续使用独立环境，连续会话保留原协议。AHE 的内置 LiteAgent editor 规则继续生效。
 3. Task 按 worker_operation 分流；Worker 只加载可信模板，候选文件作为工作区数据。回执声明 read/create/modify；删除未开放。最终差异通过 Scope 检查后才回写，失败和取消不提交候选。
-4. 容器 runtime_identity 冻结来源、依赖锁、平台和运行时版本。改变 Task 运行协议时更新运行时版本，改变源码打包协议时更新打包版本。控制端与 Task 在模型派发前比对。历史无新身份的 Target 请求保留原字段形态。网关物理调用与原生 max_turns 分别解释。
+4. 容器 Target 和 Worker 请求必填 `runtime_identity`，其中冻结来源、依赖锁、平台和运行时版本。当前工作区 Task 使用运行时版本 4。控制端与 Task 在模型派发前核对同一身份。源码环境收据同时核对当前运行时与打包定义。恢复旧 Task 身份的运行时使用与其归档匹配的发行版。网关物理调用与原生 `max_turns` 分别解释。
 5. `jiuwenswarm-source` 只提供 Target。显式 setup 在仓外私有目录准备；`source_environment` 和 `source_build_identity` 沿用源码后端配置契约。可编辑源码来自固定的 JiuwenSwarm 上游项目。同一快照还承载提示词、Skill 和配置。Core 与依赖使用冻结环境。基线文件清单记录内容 SHA-256 与可执行标记并独立保存，Recipe 仅保存清单摘要与环境身份。环境身份冻结 task_image 引用；实际镜像解析身份由 Broker 归档。
 6. Python 候选产物按有效源码与环境定位，每 key 使用 POSIX 锁。独立发布身份保存在 artifact-identities；产物和回执缺失不能抹去已发布事实。完整孤立产物可核验后补回执；已登记产物丢失、损坏或身份冲突时失败。准备和打包进入任务时限。
 7. Broker 校验并只读挂载 `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` 下的产物，Task 核对后解包到私有目录，显式绑定候选 Swarm 和固定 Core；启动及任务结束后的导入来源检查禁止宿主 fallback。源码组不提供 Worker，不改变评分与 Gate 职责。

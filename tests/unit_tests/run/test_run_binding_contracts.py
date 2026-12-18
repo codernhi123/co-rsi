@@ -9,7 +9,7 @@ import yaml
 
 from adapters.benchmarks.registry import BENCHMARKS
 from corsi.run.experiment import load_experiment
-from corsi.run.native_methods import audit_eligible, completed
+from corsi.run.native_methods import audit_eligible, completed, skips_initial_test_audit
 from tests.unit_tests.run.experiment_configurations import entry, write_single_config
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile
 
@@ -56,6 +56,18 @@ def test_deadline_allows_only_auditable_selected_result_and_legacy_ace_can_finis
         dict(deadline, reason="stream_finished"),
         dict(method="ace"),
     )
+
+
+@pytest.mark.parametrize("reason", ["max_steps", "deadline"])
+def test_automatic_initial_audit_policy_requires_a_valid_selection_and_explicit_opt_out(reason):
+    config = dict(loop=dict(max_attempts=1), method="ahe", audit_initial_version=False)
+    report = dict(reason=reason, root_id="initial", selected_version="initial", complete_read=True)
+    assert skips_initial_test_audit(report, config)
+    assert not skips_initial_test_audit(dict(report, selected_version="improved"), config)
+    assert not skips_initial_test_audit(dict(report, complete_read=False), config)
+    assert not skips_initial_test_audit(report, dict(config, loop=dict(max_attempts=0)))
+    assert not skips_initial_test_audit(report, dict(config, audit_initial_version=True))
+    assert not skips_initial_test_audit(report, dict(loop=dict(max_attempts=1), method="ahe"))
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Managed Kernel requires POSIX")

@@ -84,7 +84,11 @@ class Progress:
     def __exit__(self, kind, value, traceback):
         self.stop_event.set()
         if self.thread:
-            self.thread.join(timeout=1)
+            # The final poll can take longer than a normal tick while it reads
+            # newly committed evaluation reports. Let it flush before closing.
+            self.thread.join()
+        elif self.stage == "run":
+            self.poll()
         self.say(f"[{STAGES.get(self.stage, self.stage)}] " + ("失败，详见运行日志" if kind else "结束"))
         self.closed = True
 
@@ -238,17 +242,19 @@ class Progress:
         role = ROLES.get(row["role"], "评测")
         context = self._context(row)
 
-        def message(counts, scores=""):
+        def message(counts, scores="", *, reported=False):
             parts = [f"[{role}]", context]
             if counts["evaluated_questions"] is not None:
                 parts.append(f"已评 {counts['evaluated_questions']}/{row['question_count']} 题")
             if row["repetitions"] > 1:
                 parts.append(f"有效采样 {counts['valid_samples']}/{row['planned']}")
-            if counts["failed_samples"]:
+            if reported or counts["failed_samples"]:
                 parts.append(f"失败 {counts['failed_samples']}")
             pending = counts["cancelled"] + counts["not_started"]
             if pending:
                 parts.append(f"未完成 {pending}")
+            if reported and counts.get("coverage") is not None:
+                parts.append(f"覆盖率 {counts['coverage']:.2%}")
             if scores:
                 parts.append(f"成绩 {scores}")
             return " · ".join(filter(None, parts))
@@ -262,6 +268,9 @@ class Progress:
         for at, counts in updates[offset:]:
             changes.append((at, message(counts)))
         if row["reported"] and not (previous and previous["reported"]):
-            scores = self._scores(row.get("metrics", {}))
-            changes.append((row["reported_at"], message(row, scores)))
+            scores = self._scores(row.get("metrics", {})) if row.get("complete") is not False else ""
+            if scores and row.get("primary_binary"):
+                solved, denominator = row["primary_binary"]
+                scores = f"{solved}/{denominator} · {scores}"
+            changes.append((row["reported_at"], message(row, scores, reported=True)))
         return changes

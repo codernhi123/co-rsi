@@ -7,9 +7,11 @@ from decimal import Decimal
 from pathlib import Path
 
 from corsi.substrate.storage._archive_storage import read_regular
+from corsi.views.comparison import require
 from corsi.views.publication import metadata
+from corsi.views.reporting import committed_evaluation, run_directory
 from corsi.views.swebench_reference import read_evaluation, read_reference
-from corsi.views.swebench_trace import _is_grade_artifact, scored_execution
+from library.domains.swebench.trace import is_grade_artifact, scored_execution
 
 
 def _scored_runtime(run, items):
@@ -31,8 +33,10 @@ def _scored_runtime(run, items):
         images.update(image_ids)
         models.update(model_names)
 
+    root = Path(run)
+    receipt = "runtime/local-broker.json" if run_directory(root) == root else "reports/local-broker.json"
     try:
-        broker = json.loads(read_regular(Path(run), "reports/local-broker.json"))
+        broker = json.loads(read_regular(root, receipt))
     except FileNotFoundError:
         broker = {}
     return dict(
@@ -41,6 +45,42 @@ def _scored_runtime(run, items):
         broker_image=broker.get("broker_image"),
         items_without_runtime_evidence=missing,
     )
+
+
+def _swebench_evaluation(evaluation):
+    return bool(evaluation) and (evaluation.get("conditions") or {}).get("grader", "").partition(":")[0] == "swebench"
+
+
+def check_recipe_runtime(arms, output):
+    """Check the scored Task identities of a SWE-bench Recipe comparison."""
+    for label, (path, report, final) in zip(("baseline", "candidate"), arms, strict=True):
+        evaluations = report["evaluations"] if report else ()
+        selected = final or next((row for row in reversed(evaluations) if row.get("complete")), None)
+        if _swebench_evaluation(selected):
+            identity = selected["evaluation_id"]
+            evaluation = committed_evaluation(path, report, identity)
+            if evaluation:
+                output[label]["task_runtime"] = dict(
+                    evaluation_id=identity, split=evaluation["split"], **_scored_runtime(path, evaluation["items"])
+                )
+    left_runtime, right_runtime = (output[key].get("task_runtime", {}) for key in ("baseline", "candidate"))
+    for field, label in (("task_images", "Task 镜像"), ("model_names", "Task 模型")):
+        before, after = left_runtime.get(field, []), right_runtime.get(field, [])
+        if not before or not after:
+            output[field + "_match"] = "unknown"
+            continue
+        output[field + "_match"] = "matching" if before == after else "different"
+        require(before == after, f"实际 {label}不同：{', '.join(before)} / {', '.join(after)}")
+    finals = [final for _, _, final in arms]
+    if all(finals) and any(_swebench_evaluation(final) for final in finals):
+        require(
+            all(
+                len(runtime.get("task_images", [])) == len(runtime.get("model_names", [])) == 1
+                and runtime.get("items_without_runtime_evidence") == 0
+                for runtime in (left_runtime, right_runtime)
+            ),
+            "实际 Task 镜像或模型身份缺少逐题证据",
+        )
 
 
 def _runtime_match(arms):
@@ -162,7 +202,7 @@ def _verified_validation_recovery(run, run_id, source, destination):
         if (
             execution is None
             or grade is None
-            or not any(_is_grade_artifact(ref["path"]) for ref in grade.get("artifacts", ()))
+            or not any(is_grade_artifact(ref["path"]) for ref in grade.get("artifacts", ()))
         ):
             return False
     return True

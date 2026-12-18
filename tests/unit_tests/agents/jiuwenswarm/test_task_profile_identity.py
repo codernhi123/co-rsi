@@ -6,6 +6,7 @@ import time
 import pytest
 
 from corsi.adapters.targets.harness import jiuwenswarm as task_entry
+from corsi.agents.jiuwenswarm import release_identity
 
 pytestmark = pytest.mark.unit
 
@@ -26,6 +27,7 @@ def test_task_rejects_a_different_image_profile_before_environment_or_model(monk
         enable_file_tools=False,
         upstream_stream=True,
         prompt_profile="qa_text_v1",
+        runtime_identity=release_identity(),
     )
     if identity is not None:
         payload["prompt_profile_identity"] = identity

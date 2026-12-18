@@ -3,10 +3,11 @@
 
 import hashlib
 import json
-import os
 import re
 import tarfile
 from pathlib import Path
+
+from corsi.substrate.process.environment import environment_value
 
 
 def sha256_file(path):
@@ -67,7 +68,7 @@ def verified_artifact(descriptor, directory, *, label):
 
 
 def artifact_mounts(descriptor, *, environment, target, label):
-    directory = os.environ.get(environment)
+    directory = environment_value(environment)
     if not directory:
         raise ValueError(f"Broker has no trusted {label} source artifact directory")
     artifact = verified_artifact(descriptor, directory, label=label)

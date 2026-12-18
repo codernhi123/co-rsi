@@ -41,6 +41,7 @@ def _selection(raw, counts, seed):
 
 
 def prepare(destination, cache, instances, counts, seed, *, offline, cancelled):
+    from .official import prepare_dependencies
     from .workspace_source import cached_checkout
 
     raw = fetch_sources(definition(), cache, offline=offline, cancelled=cancelled)
@@ -53,6 +54,7 @@ def prepare(destination, cache, instances, counts, seed, *, offline, cancelled):
         cancelled=cancelled,
         workspace=lambda repo, commit: cached_checkout(repo, commit, offline=offline, cancelled=cancelled),
     )
+    prepare_dependencies((row["instance"] for row in rows), offline=offline, cancelled=cancelled)
     destination = Path(destination)
     destination.mkdir()
     (destination / "manifest.json").write_bytes(encode(rows))

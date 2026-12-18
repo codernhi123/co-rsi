@@ -1,6 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Shared test components for jiuwenswarm broker fixtures."""
 
+from corsi.agents.jiuwenswarm import release_identity
+
 
 def llm():
     return dict(
@@ -18,4 +20,5 @@ def task_payload():
         max_turns=1,
         max_calls=4,
         upstream_stream=True,
+        runtime_identity=release_identity(),
     )

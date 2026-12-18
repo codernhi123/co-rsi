@@ -23,26 +23,29 @@ MARKER = "REUSABLE_METHOD_RULE"
 
 @pytest.mark.usefixtures("local_component_checks")
 @pytest.mark.parametrize(
-    "profile",
+    ("profile", "changed"),
     [
-        pytest.param("process", marks=pytest.mark.replay_e2e),
-        pytest.param("container", marks=pytest.mark.live_env),
+        pytest.param("process", True, marks=pytest.mark.replay_e2e),
+        pytest.param("container", True, marks=pytest.mark.live_env),
+        pytest.param("process", False, marks=pytest.mark.replay_e2e),
     ],
 )
 @pytest.mark.usefixtures("offline_scene")
-def test_ahe_external_editor_manifest_resource_guard_final_and_resume(tmp_path, monkeypatch, profile):
+def test_ahe_external_editor_manifest_resource_guard_final_and_resume(tmp_path, monkeypatch, profile, changed):
     log = tmp_path / "editor-calls.jsonl"
     script = """import json,sys
 from pathlib import Path
-workspace,prompt,log=map(Path,sys.argv[1:])
+workspace,prompt,log=map(Path,sys.argv[1:4])
 text=prompt.read_text()
 assert all(marker not in text for marker in ('VAL_QUESTION_', 'TEST_QUESTION_', 'GATE\
 _QUESTION_', 'SEALED_QUESTION_'))
 with log.open('a') as stream: stream.write('edited\\n')
-(workspace/'prompts/system.md').write_text('Use a reusable strategy. REUSABLE_METHOD_RULE')
+changes=[]
+if sys.argv[4] == 'edit':
+    (workspace/'prompts/system.md').write_text('Use a reusable strategy. REUSABLE_METHOD_RULE')
+    changes.append(dict(path='prompts/system.md',fix_tasks=['train-0'],risk_tasks=[]))
 print('<MANIFEST>'+json.dumps(dict(failure_evidence=['train-0'],root_cause='instruction unclear',
- targeted_fix='reusable correction',changes=[dict(path='prompts/system.md',fix_tasks=\
-['train-0'],risk_tasks=[])]))+'</MANIFEST>')
+ targeted_fix='reusable correction',changes=changes))+'</MANIFEST>')
 """
     image = os.environ.get("CORSI_SANDBOX_TEST_IMAGE")
     if profile == "container" and not image:
@@ -59,6 +62,7 @@ print('<MANIFEST>'+json.dumps(dict(failure_evidence=['train-0'],root_cause='inst
             harness="liteagent",
             dataset="sampled",
             overrides=dict(
+                audit_initial_version=False,
                 benchmark=dict(config=dict(counts=dict(train=1, val=1, test=1))),
                 training=None,
                 loop=dict(max_attempts=1),
@@ -79,7 +83,14 @@ print('<MANIFEST>'+json.dumps(dict(failure_evidence=['train-0'],root_cause='inst
                                 agent=dict(
                                     backend="command",
                                     command=command,
-                                    args=["-c", script, "{workspace}", "{prompt_file}", log_path],
+                                    args=[
+                                        "-c",
+                                        script,
+                                        "{workspace}",
+                                        "{prompt_file}",
+                                        log_path,
+                                        "edit" if changed else "keep",
+                                    ],
                                 ),
                             ),
                         )
@@ -136,7 +147,19 @@ print('<MANIFEST>'+json.dumps(dict(failure_evidence=['train-0'],root_cause='inst
             monkeypatch.setenv("CORSI_BROKER_SECRET_FILE", str(auth))
 
         result, code = execute(root, config=config, offline=True, audit_final=True)
-        assert code == 0 and result["final_complete"] and result["metrics"]["correct"] == 1
+        assert code == 0
+        if changed:
+            assert result["final_complete"] and result["metrics"]["correct"] == 1
+        else:
+            report = json.loads((root / "reports/report.json").read_bytes())
+            assert report["root_id"] == report["selected_version"]
+            terminal = report["attempts"][0]["terminal"]["event"]
+            assert terminal["evaluation_refs"] == [dict(run_id=report["run_id"], evaluation_id="ahe:baseline")]
+            assert all(evaluation["split"] != "test" for evaluation in report["evaluations"])
+            assert result["final_skip_reason"] == "initial_version_selected"
+            assert report["final_skip_reason"] == result["final_skip_reason"]
+            assert result["metrics"] is None and not result["final_complete"]
+            assert "选中初始版本，跳过最终 Test" in (root / "README.md").read_text()
         assert result["usage"]["incomplete_usage"] > 0 and result["usage"]["unknown_call_counts"] > 0
         if profile == "container":
             receipts = list((root / "run").glob("executions/*/artifacts/agentic-sandbox.json"))
@@ -152,7 +175,8 @@ print('<MANIFEST>'+json.dumps(dict(failure_evidence=['train-0'],root_cause='inst
         assert optimize["config"]["agent"]["command"] == command
         assert "命令编辑器：command" in (root / "README.md").read_text()
         count = len(requests)
-        execute(root, resume=True, audit_final=True)
+        resumed, exit_code = execute(root, resume=True, audit_final=True)
+        assert exit_code == 0 and resumed.get("final_skip_reason") == result.get("final_skip_reason")
         assert len(requests) == count
         if profile == "container":
             assert list((root / "run").glob("executions/*/artifacts/agentic-sandbox.json")) == receipts
@@ -295,15 +319,15 @@ def test_builtin_ahe_edits_resources_with_metered_tool_calls_and_resume(tmp_path
         frozen = json.loads((root / "reports/experiment.json").read_bytes())["experiment"]["config"]
         frozen.pop("scope", None)
         frozen.pop("worker", None)
-        frozen.update(
-            transfer={"from": str(root / "run"), "resources": categories, "method": frozen["orchestrator"]["use"]},
-            orchestrator=dict(use="evaluation", config={}, operators={}),
-        )
+        frozen["orchestrator"] = dict(use="evaluation", config={}, operators={})
         frozen["loop"]["max_attempts"] = 0
         path = tmp_path / "rail-transfer.yaml"
         write_single_config(path, frozen)
         transferred = tmp_path / "rail-transfer"
-        measured, code = execute(transferred, config=path, offline=True, evaluate_only=True)
+        measured, code = execute(
+            transferred, config=path, offline=True, evaluate_only=True,
+            transfer={"from": str(root / "run"), "resources": categories},
+        )
         assert code == 0 and measured["metrics"]["correct"] == 1
         assert len(workers) == 2
         for path, content in edits.items():

@@ -6,7 +6,30 @@ from pathlib import Path
 
 from corsi.agents.registry import harness, resolve
 from corsi.substrate.configuration import text
+from corsi.substrate.sandbox.gateways.local import TASK_MODEL_ADDRESS, TASK_MODEL_TOKEN
 from corsi.substrate.sandbox.options import BROKER_OPTIONS, broker_options
+
+
+def normalize_native_target(config, base_dir):
+    """Validate Target failure policy separately from shared Harness options."""
+    if not isinstance(config, dict):
+        return normalize_native(config, base_dir)
+    options = dict(config)
+    task_failure_policies = {
+        key: options.pop(key, False) for key in ("score_on_model_call_budget", "score_on_execution_timeout")
+    }
+    result = normalize_native(options, base_dir)
+    for key, enabled in task_failure_policies.items():
+        if not isinstance(enabled, bool):
+            raise ValueError(f"{key} must be boolean")
+        if not enabled:
+            continue
+        if not result.get("container_image") or not result.get("trusted_model_gateway"):
+            raise ValueError(f"{key} requires a Broker Task with the trusted model gateway")
+        if key == "score_on_execution_timeout" and not harness(result["backend"]).scoreable_execution_timeout:
+            raise ValueError("Selected Harness cannot verify execution timeouts for scoring")
+        result[key] = True
+    return result
 
 
 def normalize_native(config, base_dir):
@@ -68,8 +91,8 @@ def native_llm(config):
             raise ValueError("Native backend paths differ from managed environment")
     if config.get("container_image"):
         llm = dict(
-            api_key="task-local-placeholder",
-            base_url="http://model-egress:8080/v1",
+            api_key=TASK_MODEL_TOKEN,
+            base_url=TASK_MODEL_ADDRESS,
             model_name=text(os.environ.get(config["model_env"]), "model_env"),
         )
     else:

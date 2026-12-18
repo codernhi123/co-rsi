@@ -13,10 +13,12 @@ from corsi.contracts.models import DiagnosisReport
 from library.algorithms.ahe.operators.optimize.ahe_liteagent_mutator import AHELiteAgentMutator
 from tests.support.liteagent_http import provider
 
+DEEPLY_NESTED_JSON = '{"nested":' + "[" * 10000 + "0" + "]" * 10000 + "}"
+
 
 @pytest.mark.parametrize(
     "case",
-    ["valid", "readonly"],
+    ["valid", "readonly", "deep_manifest_changed"],
 )
 def test_delivery_is_validated_before_any_candidate_write(case, tmp_path):
     files = {"tools/a.py": b"SOURCE_BODY_ONLY_IN_WORKSPACE", "prompts/system.md": b"fixed"}
@@ -33,6 +35,8 @@ def test_delivery_is_validated_before_any_candidate_write(case, tmp_path):
     )
     requests, writes, records = [], [], {}
     output = json.dumps(manifest)
+    if case == "deep_manifest_changed":
+        output = DEEPLY_NESTED_JSON
 
     async def invoke(**kwargs):
         requests.append(kwargs)
@@ -76,10 +80,59 @@ def test_delivery_is_validated_before_any_candidate_write(case, tmp_path):
     assert "SOURCE_BODY_ONLY_IN_WORKSPACE" not in instruction
     assert requests[0]["files"]["tools/a.py"] == b"SOURCE_BODY_ONLY_IN_WORKSPACE"
     assert requests[0]["editable"] == editable
+    if case == "deep_manifest_changed":
+        assert records["ahe-declined"] == {"problem": "nesting is too deep"}
 
 
-def test_workspace_records_why_no_edit_was_delivered(monkeypatch):
-    case = "invalid_manifest"
+@pytest.mark.parametrize("limit", [16000, 60000])
+def test_workspace_receives_bounded_structured_diagnosis(monkeypatch, limit):
+    from library.algorithms.ahe.operators.optimize import workspace_editor
+    from library.algorithms.ahe.operators.optimize.workspace_protocol import MAX_WORKSPACE_ACTIONS, WORKSPACE_ACTIONS
+
+    requests = []
+
+    def invoke(ctx, key, **request):
+        requests.append(request)
+        return '{"manifest":{}}', {}
+
+    monkeypatch.setattr(workspace_editor, "invoke_worker", invoke)
+    ctx = SimpleNamespace(
+        model=object(),
+        record=lambda *_: None,
+        config=dict(scope=json.dumps(dict(editable_globs=["src/**"]))),
+    )
+    candidate = SimpleNamespace(list_paths=lambda: [])
+    summary = dict(
+        patch_path_examples={"train-0": "details " * 2000},
+        agent_debugger_reports={"train-0": "KEPT_TASK_REPORT"},
+        rollouts={"train-0": "KEPT_TRACE"},
+    )
+    AHELiteAgentMutator(
+        objective="Improve repository repair",
+        optimization_object={"kind": "harness"},
+        workspace_rounds=1,
+        workspace_diagnosis_chars=limit,
+    ).optimize(candidate, DiagnosisReport("root", json.dumps(summary)), ctx)
+
+    prompt = requests[0]["instruction"]
+    examples = prompt.split("Actions:\n", 1)[1].split("\nUse the manifest schema", 1)[0]
+    operations = tuple(json.loads(line.removeprefix("- "))["op"] for line in examples.splitlines())
+    assert operations == WORKSPACE_ACTIONS == ("list", "search", "read", "patch", "diff", "create", "delete")
+    assert f"At most {MAX_WORKSPACE_ACTIONS} actions per turn." in prompt
+    assert "put this object inside the manifest field" in prompt
+    with pytest.raises(ValueError, match="Unknown workspace action"):
+        workspace_editor.WorkspaceEditor(candidate).act(dict(op="write"))
+    diagnosis_text = prompt.split("DIAGNOSIS:\n", 1)[1].split("\n\n## Delivery", 1)[0]
+    assert len(diagnosis_text) <= limit
+    delivered = json.loads(diagnosis_text)["summary"]
+    assert delivered["agent_debugger_reports"]["train-0"] == "KEPT_TASK_REPORT"
+    assert delivered["rollouts"]["train-0"] == "KEPT_TRACE"
+    if limit == 60000:
+        assert delivered == summary
+
+
+@pytest.mark.parametrize("case", ["nested_json", "invalid_manifest"])
+def test_workspace_records_why_no_edit_was_delivered(monkeypatch, case):
     from corsi.substrate.storage._archive_storage import encode_json
     from library.algorithms.ahe.operators.optimize import workspace_editor
 
@@ -107,12 +160,16 @@ def test_workspace_records_why_no_edit_was_delivered(monkeypatch):
             [dict(actions=[patch]), "not a workspace reply"],
             "The workspace editor reached its 2-turn limit without an accepted final manifest.",
         ),
+        "nested_json": (
+            [dict(actions=[patch]), DEEPLY_NESTED_JSON],
+            "The workspace editor reached its 2-turn limit without an accepted final manifest.",
+        ),
         "empty_diff": (
             [dict(actions=[dict(patch, new=patch["old"])], manifest=declared)],
             "The manifest declared edits and the delivered diff was empty.",
         ),
         "invalid_manifest": (
-            [dict(manifest=dict(manifest, targeted_fix=""))],
+            [dict(manifest=dict(manifest, targeted_fix=""))] * 2,
             "The editor delivered no changes and an invalid manifest (targeted_fix must be nonempty text).",
         ),
     }[case]
@@ -147,6 +204,7 @@ def test_workspace_records_why_no_edit_was_delivered(monkeypatch):
     assert not writes
     assert records == {
         "ahe-declined": dict(problem="the harness was left unchanged", attempt_reason=reason),
+        "optimize-no-change": dict(reason=reason),
     }
     assert json.loads(encode_json(records)) == records
 

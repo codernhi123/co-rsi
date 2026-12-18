@@ -13,6 +13,7 @@ from corsi.views.comparison import (
     benchmark_condition,
     check_actual_models,
     check_inputs,
+    has_single_final_test,
     prepared_target,
     require,
     same_benchmark_runtime,
@@ -27,6 +28,7 @@ from corsi.views.publication import (
     _render,
     _snapshot,
     _state,
+    _test_with_execution_failures,
     clean,
     execution_config,
     has_transfer,
@@ -91,6 +93,19 @@ def check_archived_root(root, report):
 
 
 def compare(baseline, candidate, reports):
+    if any((path / "archive.jsonl").is_file() for path in (baseline, candidate)):
+        from corsi.views.recipe_comparison import compare_recipe_runs
+
+        graders = {
+            (evaluation.get("conditions") or {}).get("grader", "").partition(":")[0]
+            for path in (baseline, candidate)
+            for evaluation in (reports.get(path) or {}).get("evaluations", ())
+        }
+        if "swebench" in graders:
+            from corsi.views.swebench_comparison import check_recipe_runtime
+
+            return compare_recipe_runs(baseline, candidate, reports, check_runtime=check_recipe_runtime)
+        return compare_recipe_runs(baseline, candidate, reports)
     try:
         paths = (baseline, candidate)
         metas = {path: metadata(path) for path in paths}
@@ -113,7 +128,7 @@ def compare(baseline, candidate, reports):
             "执行流程不同；只允许零演进独立基线与完整演进配对",
         )
         require(
-            all(len([e for e in r["evaluations"] if e["split"] == "test"]) == 1 for r in (a, b)),
+            all(has_single_final_test(report) for report in readers),
             "存在多份最终评测记录，未自动选择成绩",
         )
         check_archived_root(baseline, a)
@@ -220,7 +235,7 @@ def _page(root, records, unmanaged, development):
         "",
         "从本页选择实验，再看单实验首页和实际修改。成绩按各次评测归档的指标与单位显示。",
         "",
-        "正常完成表示已经评分。尚未完成的评测显示为成绩缺失。",
+        "正常完成表示已经评分。单题执行失败按 Benchmark 规则计分时，成绩使用全部计划题目的分母。",
         "",
         "| 实验 | 条件／题量（训练／验证／最终） | 状态 | 最终成绩与失败 | 请求／Token |",
         "| --- | --- | --- | --- | --- |",
@@ -234,10 +249,12 @@ def _page(root, records, unmanaged, development):
         meta = metadata(path) if (path / "reports/experiment.json").is_file() else {}
         metas[path] = meta
         counts = benchmark_counts(report)
-        final = _final(report, config)
+        final = _final(report, config) or _test_with_execution_failures(report, config)
         usage = (report or {}).get("usage", {})
         result = score(final)
         if final:
+            if final.get("complete") is False:
+                result += "（执行失败题按失败计分）"
             result += (
                 f"；正常完成 {final.get('valid', '—')}/{final.get('planned', '—')}"
                 f"；失败 {final.get('failure_scored', 0)}"

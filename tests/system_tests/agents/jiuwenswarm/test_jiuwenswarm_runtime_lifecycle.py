@@ -4,8 +4,10 @@
 import asyncio
 import json
 import os
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
+from textwrap import dedent
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +18,7 @@ from corsi.adapters.workers.workspace.staging import ScopeSpec, tree
 from corsi.agents.jiuwenswarm import materialize_benchmark, materialize_smoke
 from corsi.agents.jiuwenswarm.environment import check_environment
 from corsi.agents.jiuwenswarm.runner import JiuwenSwarmAdapter
+from corsi.agents.jiuwenswarm.runtime import ENTRY
 from corsi.substrate.process.supervision import process_alive
 from tests.support.liteagent_http import provider
 from tests.support.paths import PROJECT
@@ -57,6 +60,90 @@ def call(response, name, arguments, index):
 
 def events(steps, kind):
     return [step["record"] for step in steps if step.get("record", {}).get("event_type") == kind]
+
+
+def test_native_filesystem_reopens_closed_lock_and_requires_full_read(native, tmp_path):
+    script = dedent("""
+        import asyncio
+        import runpy
+        import sys
+        from pathlib import Path
+
+        from openjiuwen.core.sys_operation import LocalWorkConfig, OperationMode, SysOperation, SysOperationCard
+        from openjiuwen.core.sys_operation.local import _rw_lock_manager
+        from openjiuwen.harness.tools.filesystem import ReadFileTool, WriteFileTool
+
+        async def exercise():
+            manager = _rw_lock_manager.ReadWriteLockManager
+            op = SysOperation(SysOperationCard(
+                id="test-write", mode=OperationMode.LOCAL, work_config=LocalWorkConfig(),
+            ))
+            path = Path("editable.txt").resolve()
+            path.write_text("first\\nsecond", encoding="utf-8")
+            inputs = {"file_path": str(path)}
+            reader = ReadFileTool(op)
+            writer = WriteFileTool(op)
+            # Keep the first lock alive after its lease closes to reproduce stale reuse.
+            first_lock = manager.get_lock(path)
+            try:
+                partial = await reader.invoke(dict(inputs, limit=1))
+                assert partial.success, partial.error
+                write = await writer.invoke(dict(inputs, content="updated"))
+                assert not write.success and "read 1 of 2" in write.error, write.error
+                assert path.read_text(encoding="utf-8") == "first\\nsecond"
+                last = await reader.invoke(dict(inputs, offset=1))
+                assert last.success, last.error
+                write = await writer.invoke(dict(inputs, content="updated"))
+                assert write.success, write.error
+                assert path.read_text(encoding="utf-8") == "updated"
+
+                blank_window = Path("blank-window.txt").resolve()
+                blank_window.write_text("\\n  \\nlast", encoding="utf-8")
+                inputs = {"file_path": str(blank_window)}
+                tail = await reader.invoke(dict(inputs, offset=2))
+                assert tail.success and tail.data["line_count"] == 1
+                rejected = await writer.invoke(dict(inputs, content="updated"))
+                assert not rejected.success and "read 1 of 3" in rejected.error
+                blanks = await reader.invoke(dict(inputs, offset=0, limit=2))
+                assert blanks.success and blanks.data["line_count"] == 2, blanks.data
+                assert [line.split("\\t", 1)[1] for line in blanks.data["content"].splitlines()] == ["", "  "]
+                allowed = await writer.invoke(dict(inputs, content="updated"))
+                assert allowed.success and blank_window.read_text(encoding="utf-8") == "updated"
+
+                tail_first = Path("tail-first.txt").resolve()
+                tail_first.write_text("first\\n" + "line\\n" * 1695, encoding="utf-8")
+                inputs = {"file_path": str(tail_first)}
+                last = await reader.invoke(dict(inputs, offset=1))
+                assert last.success and last.data["line_count"] == 1695
+                for offset in (1860, 2140):
+                    past_end = await reader.invoke(dict(inputs, offset=offset))
+                    assert past_end.success and past_end.data["line_count"] == 0
+                    assert f"no content was returned at offset {offset}" in past_end.data["content"]
+                rejected = await writer.invoke(dict(inputs, content="updated"))
+                assert not rejected.success and "read 1695 of 1696" in rejected.error, rejected.error
+                assert "offset=0" in rejected.error
+                first = await reader.invoke(dict(inputs, offset=0, limit=1))
+                assert first.success and first.data["line_count"] == 1
+                allowed = await writer.invoke(dict(inputs, content="updated"))
+                assert allowed.success and tail_first.read_text(encoding="utf-8") == "updated"
+            finally:
+                await manager.stop()
+            assert first_lock.file_lock.lock_file == str(manager.get_lock_file(path))
+
+        runtime = runpy.run_path(sys.argv[1])
+        runtime["configure_filesystem_locks"](_rw_lock_manager)
+        runtime["configure_filesystem_read_coverage"](ReadFileTool)
+        asyncio.run(exercise())
+    """)
+    result = subprocess.run(
+        [native["python_executable"], "-I", "-B", "-c", script, str(ENTRY)],
+        cwd=tmp_path,
+        env={"PATH": os.defpath, "HOME": str(tmp_path), "TMPDIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_prompt_loading_and_session_isolation(native, candidate, tmp_path, monkeypatch):
@@ -152,7 +239,9 @@ def test_selected_skill_is_read_and_preserved(native, candidate, tmp_path, label
     )
 
 
-def test_worker_ask_edit_readback_and_replay(native, candidate, tmp_path):
+def test_worker_ask_edit_readback_and_replay(native, candidate, tmp_path, monkeypatch):
+    # Core stores its SQLite file locks under the native process's temp root.
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
     (candidate / "notes.txt").write_text("Read-only note")
     (candidate / "no_access.txt").write_text("NoAccess sentinel")
     before = tree(candidate)
@@ -182,8 +271,10 @@ def test_worker_ask_edit_readback_and_replay(native, candidate, tmp_path):
                 ["no_access.txt", "agent.yaml", "config/**", "components.yaml"],
             ),
         ) == ["prompts/system.md"]
-        names = [row["payload"]["tool_call"]["name"] for row in events(worker.records[-1]["steps"], "chat.tool_call")]
+        steps = worker.records[-1]["steps"]
+        names = [row["payload"]["tool_call"]["name"] for row in events(steps, "chat.tool_call")]
         assert names == ["read_file", "write_file", "read_file"]
+        assert [row["payload"]["success"] for row in events(steps, "chat.tool_result")] == [True, True, True]
         assert all(not row["usage"].usage_unknown and row["error"] is None for row in worker.records)
         phase[0] = "replay"
         work = tmp_path / "replay"

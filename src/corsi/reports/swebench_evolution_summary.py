@@ -8,9 +8,9 @@ import sys
 from hashlib import sha256
 from pathlib import Path
 
-from adapters.benchmarks.swebench.official import EVALUATOR_VERSION
 from corsi.substrate.storage._archive_storage import read_regular
 from corsi.substrate.storage.snapshot_manifest import decode_manifest
+from library.domains.swebench.identity import EVALUATOR_VERSION
 
 
 def read_json(path):

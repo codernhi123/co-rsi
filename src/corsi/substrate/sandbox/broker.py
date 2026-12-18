@@ -17,6 +17,8 @@ import time
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlencode
 
+from corsi.substrate.configuration import integer
+
 from .backends.docker_backend import (
     build_hardened_host_config,
     delete_docker_resource_and_confirm,
@@ -27,31 +29,49 @@ from .backends.docker_backend import (
 from .backends.protocol import cpu_quota_env
 from .docker_api import DockerAPI, DockerError
 from .execution_artifacts import collect, start_log_capture
+from .gateways.local import TASK_MODEL_ADDRESS, TASK_MODEL_TOKEN
 from .options import (
     RESOURCE_DEFAULTS,
     broker_options,
     deployment_artifact_limit,
+    deployment_artifact_retention,
     deployment_resources,
     docker_resources,
     effective_artifact_limit,
     effective_resources,
     resource_options,
+    validate_call_budget,
 )
 from .payload import (
     ARTIFACT_CHUNK,
-    ARTIFACT_LIMIT,
     ARTIFACT_LIMIT_CAPABILITY,
-    ARTIFACT_RETENTION,
     HISTORY_REQUEST_BYTES,
     HISTORY_RESPONSE_BYTES,
+    MAX_INLINE_BYTES,
+    MAX_INLINE_FILES,
+    MAX_INLINE_WIRE_BYTES,
+    TASK_DIRECTORY,
+    TASK_REQUEST_NAME,
+    TASK_REQUEST_PATH,
     audit_from_logs,
     decode_files,
     pack_files,
     pack_relative_tar,
     relative_path,
     unpack_files,
-    validate_call_budget,
 )
+
+# Executions created before these limits were captured still use their original values.
+_LEGACY_ARTIFACT_BYTES = 64 * ARTIFACT_CHUNK
+_LEGACY_ARTIFACT_RETENTION_SECONDS = 24 * 60 * 60
+
+
+def _artifact_expiry(record):
+    expires_at = record.get("artifacts_expire_at")
+    retained_at = record.get("artifacts_retained_at")
+    if expires_at is None and retained_at is not None:
+        return retained_at + _LEGACY_ARTIFACT_RETENTION_SECONDS
+    return expires_at
 
 
 class BrokerUncertain(RuntimeError):
@@ -104,7 +124,7 @@ def validate_request(request):
         raise ValueError("Invalid sandbox argv")
     files = decode_files(request["files"])
     if "worker_history" in request:
-        task = json.loads(files.get("corsi-task-request.json", "{}"))
+        task = json.loads(files.get(TASK_REQUEST_NAME, "{}"))
         history_enabled = (
             request["worker_history"] is True and isinstance(task, dict) and task.get("worker_history") is True
         )
@@ -139,6 +159,7 @@ class Broker:
         engine=None,
         resource_limits=None,
         max_artifact_bytes=None,
+        artifact_retention_seconds=None,
         gateway_image=None,
         image_policy="audited",
     ):
@@ -161,6 +182,11 @@ class Broker:
             deployment_artifact_limit()
             if max_artifact_bytes is None
             else effective_artifact_limit({}, max_artifact_bytes)
+        )
+        self.artifact_retention_seconds = (
+            deployment_artifact_retention()
+            if artifact_retention_seconds is None
+            else integer(artifact_retention_seconds, "artifact_retention_seconds", 1)
         )
         self.images = dict(images) if isinstance(images, dict) else dict.fromkeys(images)
         self.engine = engine if engine is not None else DockerAPI()
@@ -325,6 +351,7 @@ class Broker:
             if "execution_artifacts" in request:
                 record["execution_artifacts"] = request["execution_artifacts"]
                 record["max_artifact_bytes"] = artifact_limit
+                record["artifact_retention_seconds"] = self.artifact_retention_seconds
             if request.get("worker_history"):
                 record["worker_history"] = True
             if sandbox_hook:
@@ -437,11 +464,11 @@ class Broker:
                         []
                         if sandbox_hook
                         else [
-                            "OPENAI_API_KEY=task-local-placeholder",
-                            "OPENAI_BASE_URL=http://model-egress:8080/v1",
+                            f"OPENAI_API_KEY={TASK_MODEL_TOKEN}",
+                            f"OPENAI_BASE_URL={TASK_MODEL_ADDRESS}",
                         ]
                     ),
-                    "CORSI_TASK_REQUEST=/tmp/task/corsi-task-request.json",
+                    f"CORSI_TASK_REQUEST={TASK_REQUEST_PATH}",
                 ]
                 if "cpus" in resources_config:
                     quota_cores = max(1, int(math.ceil(resources_config["cpus"])))
@@ -449,8 +476,8 @@ class Broker:
                 task_resources = docker_resources(resources_config)
                 use_task_volume = sandbox_hook or runtime == "runsc"
                 task_mounts = list(mounts)
-                if use_task_volume and not any(m.get("Target") == "/tmp/task" for m in task_mounts):
-                    task_mounts.append({"Type": "volume", "Target": "/tmp/task"})
+                if use_task_volume and not any(m.get("Target") == TASK_DIRECTORY for m in task_mounts):
+                    task_mounts.append({"Type": "volume", "Target": TASK_DIRECTORY})
                 task_host_config = build_hardened_host_config(
                     network_mode="none" if sandbox_hook else resources["network"],
                     runtime=runtime,
@@ -473,7 +500,7 @@ class Broker:
                         Image=image,
                         Entrypoint=request["argv"],
                         Cmd=[],
-                        WorkingDir="/tmp/task",
+                        WorkingDir=TASK_DIRECTORY,
                         Env=task_env,
                         HostConfig=task_host_config,
                         Labels=dict(labels, **{"corsi.role": "task"}),
@@ -484,7 +511,7 @@ class Broker:
                         self.engine,
                         resources["task"],
                         pack_relative_tar(decode_files(request["files"])),
-                        dest_dir="/tmp/task",
+                        dest_dir=TASK_DIRECTORY,
                     )
                 else:
                     upload_container_archive(
@@ -522,7 +549,7 @@ class Broker:
                     record["resources"]["task"],
                     self._artifact_directory(key),
                     timeout=max(30, record["deadline"] - time.time() + 5),
-                    limit=record.get("max_artifact_bytes", ARTIFACT_LIMIT),
+                    limit=record.get("max_artifact_bytes", _LEGACY_ARTIFACT_BYTES),
                 )
             self.engine.json("POST", f"/containers/{record['resources']['task']}/start")
             record["status"] = "running"
@@ -556,8 +583,6 @@ class Broker:
             self._finish_log_capture(key)
             from datetime import datetime
 
-            from .payload import MAX_BYTES
-
             finished_at = state.get("FinishedAt")
             if finished_at:
                 finished = datetime.fromisoformat(finished_at.replace("Z", "+00:00"))
@@ -571,19 +596,19 @@ class Broker:
                     record["resources"]["task"],
                     self._artifact_directory(key),
                     record["execution_artifacts"],
-                    limit=record.get("max_artifact_bytes", ARTIFACT_LIMIT),
+                    limit=record.get("max_artifact_bytes", _LEGACY_ARTIFACT_BYTES),
                 )
             else:
                 logs = self.engine.request(
                     "GET",
                     f"/containers/{record['resources']['task']}/logs?stdout=1&stderr=1&tail=10000",
                 )
-            if len(logs) > MAX_BYTES:
+            if len(logs) > MAX_INLINE_BYTES:
                 raise ValueError("Sandbox logs exceed limit")
 
-            files = {}
+            files, encoded_size = {}, 0
             for path in record["result_paths"]:
-                archive_path = quote(PurePosixPath("/tmp/task", relative_path(path)).as_posix(), safe="")
+                archive_path = quote(PurePosixPath(TASK_DIRECTORY, relative_path(path)).as_posix(), safe="")
                 raw = self.engine.request(
                     "GET",
                     f"/containers/{record['resources']['task']}/archive?path={archive_path}",
@@ -594,9 +619,12 @@ class Broker:
                     target = path + name.removeprefix(basename)
                     if target in files:
                         raise ValueError("Overlapping sandbox result paths")
-                    files[target] = value
-                    if sum(len(v) for v in files.values()) > MAX_BYTES * 2:
+                    if len(files) >= MAX_INLINE_FILES:
+                        raise ValueError("Too many sandbox result files")
+                    encoded_size += len(value)
+                    if encoded_size > MAX_INLINE_WIRE_BYTES:
                         raise ValueError("Combined sandbox result payload exceeds limit")
+                    files[target] = value
             decode_files(files)
             if "gateway" in record["resources"]:
                 audit = self._gateway_audit(record)
@@ -650,7 +678,7 @@ class Broker:
                 return {}
             root = f"/containers/{record['resources']['task']}/archive"
             stem = f"{sequence:04d}"
-            mailbox = root + "?path=/tmp/task/history/"
+            mailbox = f"{root}?path={TASK_DIRECTORY}/history/"
             name = stem + ".request.json"
             if response is not None:
                 if not isinstance(response, dict):
@@ -658,7 +686,7 @@ class Broker:
                 data = json.dumps(response, ensure_ascii=False, allow_nan=False).encode()
                 if len(data) > HISTORY_RESPONSE_BYTES:
                     raise ValueError("Worker history reply exceeds limit")
-                for path in ("/tmp/task", "/tmp/task/history"):
+                for path in (TASK_DIRECTORY, f"{TASK_DIRECTORY}/history"):
                     with self.engine.stream(root + "?path=" + path, method="HEAD") as stat:
                         info = json.loads(base64.b64decode(stat.headers["X-Docker-Container-Path-Stat"]))
                         if info["linkTarget"] or not info["mode"] & (1 << 31):
@@ -687,7 +715,7 @@ class Broker:
                 files = {stem + ".response.json": base64.b64encode(data).decode(), ready: ""}
                 self.engine.request(
                     "PUT",
-                    root + "?path=/tmp/task",
+                    f"{root}?path={TASK_DIRECTORY}",
                     pack_files(files, directory_name="history"),
                     archive=True,
                 )
@@ -743,7 +771,8 @@ class Broker:
             key, record = self._load(run_id, execution_id)
             if not record["cleanup_confirmed"] or "execution_artifacts" not in record:
                 raise ValueError("Execution artifacts cannot be released")
-            if expired and time.time() - record.get("artifacts_retained_at", time.time()) < ARTIFACT_RETENTION:
+            expires_at = _artifact_expiry(record)
+            if expired and (expires_at is None or time.time() < expires_at):
                 return {}
             if not record.get("artifacts_released"):
                 record["artifacts_released"] = True
@@ -755,8 +784,8 @@ class Broker:
             return dict(artifacts_released=True)
 
     def expire_artifacts(self, record):
-        retained_at = record.get("artifacts_retained_at")
-        if retained_at is not None and time.time() - retained_at >= ARTIFACT_RETENTION:
+        expires_at = _artifact_expiry(record)
+        if expires_at is not None and time.time() >= expires_at:
             scope = record["run_id"], record["execution_id"]
             if not record.get("artifacts_released") or self._artifact_directory(self._key(*scope)).exists():
                 self.release_artifacts(*scope, expired=True)
@@ -854,7 +883,7 @@ class Broker:
                     record["resources"]["task"],
                     self._artifact_directory(key),
                     record["execution_artifacts"],
-                    limit=record.get("max_artifact_bytes", ARTIFACT_LIMIT),
+                    limit=record.get("max_artifact_bytes", _LEGACY_ARTIFACT_BYTES),
                     inline=False,
                 )
                 if any(record.get(reason) for reason in ("task_interrupted", "timed_out", "gateway_failed")):
@@ -877,6 +906,7 @@ class Broker:
             record.update(status="deleted", cleanup_confirmed=True)
             self.log_captures.pop(key, None)
             if "execution_artifacts" in record:
-                record["artifacts_retained_at"] = time.time()
+                retention = record.get("artifact_retention_seconds", _LEGACY_ARTIFACT_RETENTION_SECONDS)
+                record["artifacts_expire_at"] = time.time() + retention
             self._save(key, record)
             return self._view(record)

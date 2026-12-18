@@ -5,17 +5,8 @@ import json
 import re
 
 from corsi.substrate.configuration import ConfigurationError, fields
+from library.algorithms.ahe.operators.optimize.prompt_templates import AHE_MANIFEST_INSTRUCTIONS
 from library.common.operators.optimize.agentic_mutator import AgenticMutator, normalize
-
-AHE_MANIFEST_INSTRUCTIONS = """[AHE: evolve]
-Inspect the declared harness and make evidence-backed general improvements. Use the previous
-change verdicts to KEEP, IMPROVE or ROLLBACK prior changes; rollback is your later edit, never
-automatic. When done, return a final <MANIFEST> JSON </MANIFEST>, with nothing after it:
-{"failure_evidence":["task and trace evidence"],"root_cause":"why", "targeted_fix":"what changed",
- "changes":[{"path":"relative/file", "fix_tasks":["task-id"], "risk_tasks":["task-id"]}]}
-List every added, modified or deleted file and no untouched paths. Predict categorical passing
-flips, not merely score gains. Files remain subject to the platform Editable Scope.
-"""
 
 
 class AHEAgenticMutator(AgenticMutator):
@@ -52,10 +43,18 @@ class AHEAgenticMutator(AgenticMutator):
                 raise ManifestError("edit changed a non-editable path")
             manifest = parse_manifest(agent_reply(state, log, self.config["max_log_bytes"]))
         except ManifestError as exc:
-            ctx.record("ahe-declined", dict(problem=str(exc)))
+            record_decline(ctx, problem=str(exc))
             return before
         ctx.record("ahe-manifest", manifest)
         return after
+
+
+def record_decline(ctx, *, problem, attempt_reason=None):
+    decline = dict(problem=problem)
+    if attempt_reason:
+        decline["attempt_reason"] = attempt_reason
+    ctx.record("ahe-declined", decline)
+    ctx.record("optimize-no-change", dict(reason=attempt_reason or problem))
 
 
 def runtime_path(path):
@@ -90,6 +89,8 @@ def parse_manifest(reply):
     text = tagged[-1] if tagged else reply.strip()
     try:
         value = json.loads(text)
+    except RecursionError:
+        raise ManifestError("nesting is too deep") from None
     except (ValueError, TypeError):
         raise ManifestError("manifest is not valid JSON") from None
     if not isinstance(value, dict):

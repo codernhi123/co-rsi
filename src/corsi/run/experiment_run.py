@@ -407,8 +407,10 @@ def execute(
     with owner(root, ".experiment.lock"), ExitStack() as runtime:
         try:
             from corsi.run.broker_environment import experiment_environment
+            from corsi.substrate.process.offline import offline_policy
 
             runtime.enter_context(experiment_environment(source_config, root, dataset_cache))
+            runtime.enter_context(offline_policy(offline))
             if evaluate_only and not prepare_only and not (root / "run/archive.jsonl").is_file():
                 receipt = json.loads(read_regular(root, "reports/experiment.json"))
                 if receipt.get("operation") != "evaluate":
@@ -430,9 +432,20 @@ def execute(
                 if prepare_only and "archive_env" not in source_config["trace_reference"]:
                     raise ValueError("Use corsi run to prepare and evaluate the DSH reference")
                 if not (root / "input/recipe.yaml").is_file():
-                    from corsi.run.swebench_reference import bind_reference, prepare_reference
+                    from corsi.run.swebench_reference import (
+                        bind_reference,
+                        prepare_reference,
+                        prepare_source,
+                    )
 
                     with stage(root, "reference"):
+                        source = prepare_source(
+                            root,
+                            source_config,
+                            dataset_cache=dataset_cache,
+                            offline=offline,
+                            cancelled=cancelled,
+                        )
                         reference = prepare_reference(
                             root,
                             source_config,
@@ -440,7 +453,7 @@ def execute(
                             offline=offline,
                             cancelled=cancelled,
                         )
-                        bind_reference(plan, reference, cancelled=cancelled)
+                        bind_reference(plan, reference, cancelled=cancelled, source=source)
                         checked = plan["checked_recipe"]
             _prepare(root, dataset_cache=dataset_cache, offline=offline, cancelled=cancelled, plan=plan)
             if not resume and plan is not None:
@@ -497,14 +510,16 @@ def execute(
                 summarize(root)
                 with context as run:
                     result = run.evaluate_frozen() if evaluate_only else run.run(**recovery)
-                    from corsi.run.native_methods import audit_eligible, completed
+                    from corsi.run.native_methods import audit_eligible, completed, skips_initial_test_audit
 
                     config = effective_experiment_config(source_config, _action(False, evaluate_only))
                     complete = completed(result, config)
                     from corsi.run.game_finish import selected_game, showcase
 
                     game_selected = not evaluate_only and selected_game(run_dir, result)
-                    final_required = audit_final or game_selected
+                    final_required = game_selected or (
+                        audit_final and not skips_initial_test_audit(result, config, root_id=run.root_id)
+                    )
                     if final_required and not evaluate_only and audit_eligible(result, config):
                         complete = run.audit(result["selected_version"]).get("complete") is True
                         if complete and game_selected:
@@ -512,7 +527,6 @@ def execute(
                 # Completion becomes visible only after the final reading views
                 # have been published; batch consumers must not see stale costs.
                 summary = summarize(root)
-            final_required = audit_final or (not evaluate_only and game_selected)
             successful = (
                 complete
                 and not summary["report_error"]

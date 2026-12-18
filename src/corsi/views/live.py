@@ -1,6 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Incremental, read-only view of a run's committed facts and observations."""
 
+from datetime import datetime
 from pathlib import Path
 
 from corsi.substrate.storage.archive import Archive, ArchiveError
@@ -20,6 +21,7 @@ class LiveRun:
         self.archive_stamp = None
         self.evaluations = {}
         self.evaluation_refs = {}
+        self.evaluation_times = {}
         self.context = RunContext(self.directory)
 
     def _open(self):
@@ -48,7 +50,10 @@ class LiveRun:
             for row in rows:
                 event = row["event"]
                 if event["kind"] == "evaluation_recorded":
-                    self.evaluation_refs[event["evaluation_id"]] = event["artifacts"]
+                    identity = event["evaluation_id"]
+                    self.evaluation_refs[identity] = event["artifacts"]
+                    if event.get("source") != "legacy" and event.get("observed_at"):
+                        self.evaluation_times[identity] = datetime.fromisoformat(event["observed_at"]).timestamp()
                 yield self.context.project(event)
             if len(rows) < 100:
                 break
@@ -96,6 +101,7 @@ class LiveRun:
                 self.directory,
                 self.service.archive.run_id,
                 references=self.evaluation_refs,
+                recorded_times=self.evaluation_times,
                 cache=self.evaluations,
                 history=True,
             ),

@@ -64,9 +64,9 @@ Task 结束后最多进行 30 秒的有界结算，回收已经派发请求的�
 
 ### Git 工作区能力
 
-显式 Git 工作区调用要求 Broker 提供 `task_workspace_v1`，并使用含所选 Harness 工作区入口的 Task 镜像。Broker 按受信工件回执校验来源及摘要，只读挂载工作区归档。Task 在自己的运行目录准备可写副本。通用工件存储使用 `CORSI_GIT_WORKSPACE_ARTIFACTS`，沿用旧存储配置时接受 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS`。冻结旧调用沿用其 Broker 传输和匹配的镜像。[工作区与评分契约](S-38-swebench.md)
+Git 工作区调用要求 Broker 提供 `task_workspace_v1`，并使用含所选 Harness 工作区入口的 Task 镜像。Broker 从 `CORSI_GIT_WORKSPACE_ARTIFACTS` 指定的受信工件存储核对回执和摘要，只读挂载工作区归档。沿用旧部署时也可从 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS` 查找受信工件。两个目录均配置时，优先使用当前配置，工件回执缺失时查询旧目录。Task 在自己的运行目录准备可写副本。[工作区与评分契约](S-38-swebench.md)
 
-Harness 的工作区回调解释后端原生终态。Broker 确认容器回收与可信网关审计，并核对本次应回收的产物。补丁导出错误按失败保留。显式工作区的停止原因归档为 `workspace_stop`，旧 Task 回执由宿主在归档前归一化。冻结旧协议沿用原事件名称。
+Harness 的工作区回调解释后端原生终态。Broker 确认容器回收与可信网关审计，并核对本次应回收的产物。补丁导出错误按失败保留。工作区的停止原因归档为 `workspace_stop`。
 
 ### 可信模型流传输
 
@@ -92,7 +92,7 @@ Harness 的工作区回调解释后端原生终态。Broker 确认容器回收�
 
 具备 `execution_artifacts_v1` 的 Broker 接受 `execution_artifacts` 映射。每次执行采集合并日志和最多八个相对于 `/tmp/task` 的普通文件，单项默认保留开头最多 64 MiB。运行与部署的产物限额接受字节数或正整数乘积，解析后按字节校验。部署可以设置 `CORSI_BROKER_MAX_ARTIFACT_BYTES`，Target 可通过 `max_artifact_bytes` 申请部署额度内的单项字节上限。显式申请要求 Broker 提供 `artifact_size_limit_v1`，超出部署额度的申请在派发前拒绝。产物超过留存上限时，清单记录原始长度、保留长度、保留前缀的摘要及原因 `size_limit`。可选产物截断可随成功结果归档。内联日志、文件及消息保护继续使用既有传输上限。Broker 在启动 Task 前连接输出流。采集连接中断时清单报告已保留的日志前缀。缺失、截断、执行中断及留存过期分别记录。必需文件证据不完整时，该次评测不得标为完整。
 
-`artifact` 使用既有执行身份认证，单次读取最多 1 MiB。确认资源清理后仍可重试下载。归档校验长度和摘要并发布私有清单后，客户端调用 `release_artifacts`。在缺少确认时，资源清理确认后的留存期为 24 小时。已提交评测引用永久清单和已发布文件，Archive 按记录 ID、路径及字节范围读取。摘要用于内容校验，访问资格由记录关联和授权控制。
+`artifact` 使用既有执行身份认证，单次读取最多 1 MiB。确认资源清理后仍可重试下载。归档校验长度和摘要并发布私有清单后，客户端调用 `release_artifacts`。Broker 创建执行时固定留存期，资源清理确认后开始计时，缺少客户端确认时在到期后清除副本。默认 24 小时，可在外部 Broker 的 `sandbox.artifact_retention_seconds` 设置，也可通过 `CORSI_BROKER_ARTIFACT_RETENTION_SECONDS` 覆盖。旧执行缺少固定留存期时使用 24 小时。清理已经确认的旧执行沿用当时记录的清理时间。已提交评测引用永久清单和已发布文件，Archive 按记录 ID、路径及字节范围读取。摘要用于内容校验，访问资格由记录关联和授权控制。
 
 ### 编辑 Worker 历史查询
 

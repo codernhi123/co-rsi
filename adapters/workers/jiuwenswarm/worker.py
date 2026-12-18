@@ -10,6 +10,13 @@ from time import perf_counter
 
 import yaml
 
+from adapters.workers.jiuwenswarm.prompts import (
+    ASK_SYSTEM_PROMPT,
+    EDIT_EXISTING_ONLY,
+    EDIT_MAY_CREATE,
+    EDIT_SYSTEM_PROMPT,
+    EDIT_USER_PROMPT_SUFFIX,
+)
 from corsi.adapters.shared.request_options import validate_execution_options
 from corsi.adapters.workers.container import ContainerWorker
 from corsi.adapters.workers.workspace.staging import ScopeSpec, edit_existing
@@ -116,8 +123,9 @@ class JiuwenSwarmWorker:
         return await self._invoke(prompt, stage)
 
     async def _invoke(self, prompt, stage=None, record=None):
+        editing = stage is not None
         if record is None:
-            record = self._new_record(stage is not None)
+            record = self._new_record(editing)
         started = perf_counter()
         try:
             with TemporaryDirectory(prefix="jww-") as temporary:
@@ -125,7 +133,7 @@ class JiuwenSwarmWorker:
                 harness = root / "h"
                 (harness / "prompts").mkdir(parents=True)
                 (harness / "config").mkdir()
-                tools = ["read_file", "write_file"] if stage is not None else []
+                tools = ["read_file", "write_file"] if editing else []
                 (harness / "agent.yaml").write_text(
                     yaml.safe_dump({"mode": "agent.work.normal", "tools": tools, "skills": []}),
                     encoding="utf-8",
@@ -133,20 +141,13 @@ class JiuwenSwarmWorker:
                 (harness / "config/config.yaml").write_text(
                     "preferred_language: en\nprogressive_tool_enabled: false\n", encoding="utf-8"
                 )
-                (harness / "prompts/system.md").write_text(
-                    "You are the CO-RSI Worker. Follow the requested scope exactly. "
-                    "For file edits, use native read_file and"
-                    " write_file: read existing targets first, "
-                    "make only the requested changes, then read back to verify. "
-                    "Do not invent extra mathematical rules. Do not use shell or delegate. "
-                    + (
-                        "You may create requested files. Deletion is unsupported; report it explicitly.\n"
-                        if self.allow_create
-                        else "Do not create or delete files.\n"
-                    ),
-                    encoding="utf-8",
-                )
-                working = Path(stage) if stage is not None else root / "w"
+                instructions = ASK_SYSTEM_PROMPT
+                if editing:
+                    instructions = EDIT_SYSTEM_PROMPT.format(
+                        file_creation_guidance=EDIT_MAY_CREATE if self.allow_create else EDIT_EXISTING_ONLY,
+                    )
+                (harness / "prompts/system.md").write_text(instructions, encoding="utf-8")
+                working = Path(stage) if editing else root / "w"
                 working.mkdir(exist_ok=True)
                 adapter = JiuwenSwarmAdapter(
                     self.llm_config,
@@ -223,7 +224,7 @@ class JiuwenSwarmWorker:
 
         async def invoke(stage, prompt):
             return await self._invoke(
-                prompt + " Read back the changed files. Workspace: " + str(stage),
+                prompt + EDIT_USER_PROMPT_SUFFIX.format(workspace=stage),
                 stage,
                 record=record,
             )

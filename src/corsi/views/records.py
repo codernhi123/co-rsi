@@ -15,6 +15,7 @@ import re
 import stat
 from collections import deque
 from copy import deepcopy
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -195,6 +196,7 @@ def _evaluation(event):
         call_id=event.get("call_id"),
         execution_id=event.get("execution_id"),
         at=event.get("occurred_at"),
+        recorded_at=event.get("observed_at"),
         is_probe=event.get("purpose") == "train" and ":probe:" in str(event.get("evaluation_id")),
         is_showcase=str(event.get("evaluation_id", "")).endswith(":showcase"),
         invocation=metadata.get("invocation"),
@@ -417,7 +419,7 @@ def _overview_index(run_dir, modified_ns, size):
     # must pass the same integrity checks on every list/detail observation.
     attempts, evaluations, seen = set(), [], set()
     results, metering, errors = [], [], []
-    updated = None
+    updated, latest = None, None
     root_selection, promotions, commits = [], [], []
     round_numbers = set()
     parallel = False
@@ -426,7 +428,14 @@ def _overview_index(run_dir, modified_ns, size):
         if identity in seen:
             continue
         seen.add(identity)
-        updated = event.get("occurred_at") or updated
+        timestamp = event.get("observed_at") or event.get("occurred_at")
+        if isinstance(timestamp, str):
+            try:
+                instant = datetime.fromisoformat(timestamp)
+                if instant.tzinfo is not None and (latest is None or instant > latest):
+                    updated, latest = timestamp, instant
+            except ValueError:
+                pass
         kind = event.get("kind")
         metadata = event.get("metadata") or {}
         runtime_key = metadata.get("key")
@@ -1104,7 +1113,7 @@ def evaluation_role(split, evaluation_id, attempt_id):
     return split
 
 
-def evaluation_progress(run_dir, run_id=None, *, references=None, cache=None, history=False):
+def evaluation_progress(run_dir, run_id=None, *, references=None, cache=None, history=False, recorded_times=None):
     """Read durable item counts without loading a runtime or disclosing tasks."""
     run_id = run_id or _run_id(run_dir)
     root = run_dir / "evaluations"
@@ -1115,6 +1124,8 @@ def evaluation_progress(run_dir, run_id=None, *, references=None, cache=None, hi
         if isinstance(identity, str):
             report = _committed_progress(root, run_id, identity, refs)
             if report is not None:
+                if identity in (recorded_times or {}):
+                    report["reported_at"] = recorded_times[identity]
                 committed[identity] = report
     rows = dict(committed)
     for directory in root.glob("*"):
@@ -1267,6 +1278,9 @@ def _committed_progress(root, run_id, identity, references):
                 **metrics,
                 completed=metrics["graded"] + metrics["error"],
                 metrics=numeric_metrics(report.get("metrics")),
+                complete=report.get("complete"),
+                coverage=report.get("coverage"),
+                primary_binary=binary_score(report),
                 reported=True,
                 reported_at=reported_at,
                 updates=[],
@@ -1274,6 +1288,25 @@ def _committed_progress(root, run_id, identity, references):
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return None
+
+
+def binary_score(report):
+    conditions = report["conditions"]
+    primary = conditions.get("primary_metric")
+    definition = conditions.get("metrics", {}).get(primary, {})
+    items = report.get("items")
+    denominator = report.get("denominator")
+    if definition.get("aggregation") != "mean" or definition.get("unit") != "fraction":
+        return None
+    if not isinstance(items, list) or type(denominator) is not int or denominator <= 0:
+        return None
+    scores = [(item.get("scores") or {}).get(primary) for item in items]
+    known_scores = [score for score in scores if score is not None]
+    if len(known_scores) != denominator or any(score not in (0, 1) for score in known_scores):
+        return None
+    total = sum(known_scores)
+    score = numeric_metrics(report.get("metrics")).get(primary)
+    return (int(total), denominator) if score is not None and math.isclose(score, total / denominator) else None
 
 
 def _evaluation_progress(directory, run_id, paths):

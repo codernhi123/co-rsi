@@ -112,6 +112,8 @@ Diagnose 保存完整反馈。提示词长度控制由 Optimize 在组装模型�
 
 AHE 的 LiteAgent 工作区编辑可用 `workspace_diagnosis_chars` 限定每轮提示中的诊断序列化长度。设置该项时，按字段分配结构化诊断预算，保留可解析的 JSON。编辑轮数由 `workspace_rounds` 决定，各轮继续使用受管调用预算。
 
+受管工作区编辑器从同一份协议声明生成动作示例并校验请求。Diagnose 引用这份声明中的动作名。具体文件操作仍受当前工作区 Scope 约束。
+
 文件引用表示证据位置；单次模型请求没有文件读取工具时，引用不代表模型已读取文件内容。模型输入的组织遵守 Scope 与评估反馈可见性，不因提示词组装扩大访问范围。
 
 #### 3.4.2 文件操作格式
@@ -182,9 +184,9 @@ components 是组件名到显式相对路径列表的映射。基础诊断的空
 
 高阶诊断及定向修改的共享文本调用支持字符串、content 响应对象和 AgentClient 的 output 聚合结果。原生响应须无执行错误且 agent_usage.complete 严格为 true；原始响应保留其记录与用量证据，缺失正文、无效/未知用量和 finish_reason=length 不作为有效正文。模型调用异常保持原异常传播；用量仍由绑定 ModelCalls 独立归账，不由文本解析器推算。
 
-C 侧共享 call_worker 对现有 summary/findings 结构化诊断请求补充六字段示例及本次 files、components、Train task_id 的精确引用列表，区分父本资源路径与执行日志路径；WorkerText沿用该入口，GEPA投影后的输入使用当前保留的任务集合。补强后的实际请求另存 diagnosis-effective-input-* 阶段产物，不改变原输入、不修复错误响应、不增加模型重试或放宽解析器。既有 Train 隔离仍由诊断入口保证。参见 B_20261123_1920_worker-diagnosis-references。
+结构化 Diagnose 依据实际 finding 类型生成输出示例，并从可见文件、组件声明和本次公开 Train 投影收集允许的引用。普通诊断使用六字段。SWE-bench 双轨迹诊断要求 `trace_references`，其领域算子提供事件引用示例。提示与解析沿用同一 finding 类型。显式诊断入口在派发前校验 Train 投影。GEPA 使用当前保留的任务集合。
 
-C 侧共享 structured_prompt.invoke 对已通过 call_worker 原生回执验证的诊断处理完整JSON Markdown代码块外壳；component保留既有_ComponentText入口。原始响应及计量先由call_worker保存和验证，封装解码另记diagnosis-envelope；只解码整个响应构成的完整JSON对象，不补字段、提取夹杂正文片段、删除错误引用或增加调用。原生schema、重复键、当前资源/Train引用及历史权限校验继续执行，不恢复已删除的MethodDiagnose包装器或改写旧归档。
+`WorkerText` 装配原生指引后，共享 Worker 入口追加调用方明确提供的系统提示后缀，并将实际投递的消息另存 `diagnosis-effective-input-*` 阶段产物。直接提交消息沿用调用方提供的内容。诊断在原始响应与计量保存并验证后，继续解码完整 JSON Markdown 代码块外壳，另记 `diagnosis-envelope`。响应字段、重复键、当前资源与 Train 引用及历史权限由诊断入口校验。参见 B_20261123_1920_worker-diagnosis-references。
 
 `OPROHistoryDiagnoser` 按主指标方向选择可比历史前 `history_limit` 条记录，按成绩从差到好输出，并附固定 Train 计划中的少量公开示例。示例包含公开输入、逐题状态、分数和可见输出。`OPROTextOptimizer` 将初始全文、已评分历史、公开 Train 示例和目标交给 Worker。响应须包含同一组路径及各路径的完整 UTF-8 替换文本。原始评估与 Worker 响应保存在归档。
 

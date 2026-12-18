@@ -72,7 +72,7 @@ def execute(args, cancelled):
     transfer = _transfer_request(args)
     if args.command == "evaluate" and args.snapshot is not None:
         if managed:
-            from corsi.reports.publication import owner
+            from corsi.views.publication import owner
 
             with owner(directory, ".experiment.lock"):
                 return _recipe(args, directory / "run", cancelled, experiment_root=directory)
@@ -152,6 +152,9 @@ def _recipe(args, directory, cancelled, *, experiment_root=None, recipe_path=Non
             warning_log.warning("%s", format_warning(item))
 
     with ExitStack() as stack:
+        from corsi.substrate.process.offline import offline_policy
+
+        stack.enter_context(offline_policy(args.offline))
         # Assembly requires a pristine directory. Its own runtime log owns
         # initialization detail after validation creates the directory.
         with Progress(directory, "init", sys.stderr, run_dir=directory):
@@ -189,7 +192,8 @@ def _recipe(args, directory, cancelled, *, experiment_root=None, recipe_path=Non
         from corsi.views.reporting import read_report
 
         # Audit usage is committed separately from the immutable evolution result.
-        payload = dict(result, final_audit=audit, usage=read_report(run.directory)["usage"])
+        report = read_report(run.directory)
+        payload = dict(result, final_audit=audit, usage=report["usage"], usage_context=report["usage_context"])
         if showcase is not None:
             payload["game_showcase"] = showcase
         return payload, 0 if audit.get("complete") else 1

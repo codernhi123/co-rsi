@@ -51,7 +51,7 @@ def _canonicalize_override(overrides):
     if canonical_only and not ({"agent", "benchmark", "evolution", "system_prompt"} & set(raw)):
         return raw
     out = {}
-    for key in ("name", "loop", "orchestrator", "trace_reference"):
+    for key in ("name", "loop", "orchestrator", "trace_reference", "audit_initial_version"):
         if key in raw:
             out[key] = raw[key]
     target = deepcopy(raw.get("target") or {})

@@ -90,6 +90,7 @@ src/corsi/substrate/sandbox/
 ├── experiment_broker.py     # Harness 策略、受信产物挂载、流结算与模型角色网关
 ├── client.py                # BrokerClient HTTP 控制面、sandbox-scopes 登记与对账恢复
 ├── payload.py               # 全仓唯一权威相对路径、tar 打包与 sanitize_copy_out_tar 清洗原语
+├── options.py               # Broker 请求校验与部署配置
 ├── process.py               # 可信本地进程包装（无文件/网络隔离）
 ├── local_broker.py          # 本机自动 Broker 服务与凭据准备（仅支持 Linux/macOS/WSL2，拒纯原生 Windows）
 ├── service.py               # Broker HTTP 控制服务端协议与到期产物清理
@@ -166,6 +167,8 @@ sequenceDiagram
 
 `SeatbeltDarwinBackend` 使用 `os.path.realpath` 规范化 `/var` 等 macOS 符号链接路径后，由 `build_sbpl_profile` 生成默认拒绝（`(deny default)`）的 SBPL 策略：仅开放系统目录、Python 解释器前缀与工作区读写，显式 `(deny file-write* ...)` 锁定 `denied_paths`，`no-network` 下全面 `(deny network*)`，`egress-gateway` 下仅允许访问环回代理端口。若宿主已处于外层 Seatbelt 沙箱内导致嵌套 `sandbox_apply` 返回 `Operation not permitted`，`preflight` 立即抛出 `SandboxUnavailableError`，绝不退化执行。
 
+Experiment 从自己的目录回执绑定制品存储。数据准备器与本地 Broker 策略使用同一份运行绑定，受管执行器在创建时保存绑定，派发子进程时将它写入子进程环境。并发 Experiment 各自选择工作区目录，进入和退出运行都保留宿主进程原有的环境变量。
+
 在容器与协议层，`cpu_quota_env(cpu_quota_cores)` 统一向 Task 环境注入 8 项并发对齐变量（`GOMAXPROCS`、`MAKEFLAGS`、`CMAKE_BUILD_PARALLEL_LEVEL`、`RAYON_NUM_THREADS`、`OMP_NUM_THREADS`、`UV_CONCURRENCY`、`OPENBLAS_NUM_THREADS`、`MKL_NUM_THREADS`），防止容器误按宿主机核数并发编译导致虚假 OOM。当 `Broker` 启用 `sandbox_hook=True` 或 `runtime="runsc"`（为 `/tmp/task`），以及 `DockerSandboxBackend` 启用 `isolation_level="runsc"`（为 `/tmp/workspace`）时，均统一为容器工作目录自动挂载匿名 Docker 卷并在销毁时通过 `?force=1&v=1` 连带回收，使 `ReadonlyRootfs=True` 下的启动前载荷上传与 gVisor 默认 `--overlay2=root:self` 下的 `copy_in`/`copy_out` 均保持原生 Docker `/archive` 一致语义。`Broker` 除默认 `runtime="runc"` 与显式 `runtime="runsc"` 外，还支持 `ExperimentBroker` 的受信 `task_mounts`（如 [Codex 产物传输](../../../../src/corsi/agents/codex/source/transport.py) 只读挂载校验后的构建产物）、外部 Target 的 `broker_requirements`（`CORSI_BROKER_MAX_CALLS` 默认上限 11）、共享额度与具名角色子额度（`role_budget_rejections` / `budget_exhausted`）、`worker_history_v1` 有界 mailbox（单次请求 ≤ 16 KiB、响应 ≤ 128 KiB）及 `execution_artifacts_v1`（每项默认保留 64 MiB、清理后保留 24 小时、单次分块 1 MiB）。
 
 ### 3. 防 CVE 出口代理、持久终端与统一观测流
@@ -187,6 +190,10 @@ sequenceDiagram
 | `copy_out` 归档越界或含链接 | `sanitize_copy_out_tar` 拒绝符号链接/硬链接/设备/`..`/嵌套 `.git` | 剥离 SUID/SGID 位并校验文件数（≤ 4096）与总字节（≤ 16 MiB） |
 
 客户端仅对幂等操作（`wait`、`delete`、`logs`、`artifact`、`release_artifacts`、`worker_history`）在暂时 HTTP 状态（408/429/500/502/503/504）或连接异常下最多尝试 3 次（每次连接超时 15 秒）；`create`、`start` 与鉴权/载荷冲突绝不自动重发。`ExperimentBroker` 的 `corsi-stream-settlement-v1` 在 Task 结束后最多提供 30 秒有界结算窗口，仅回收已派发请求，不延长原回答 `deadline` 也不接收迟到答案。
+
+传输模块分别限制解码后的普通文件与包含目录的 tar 条目。Broker 的选项模块校验产物声明和 Task 调用预算，从[内置 Broker 默认值](../../../../config/defaults/broker.yaml)加载部署默认值。外部 Broker 的 `sandbox` 配置和部署环境变量可以覆盖资源、产物字节上限和留存期。Broker 在创建时记录生效的产物额度和留存期，在清理确认后计算到期时刻。大文件下载使用固定的分块上限。
+
+受管进程把产物写入 Run Archive，校验长度和摘要后原子发布。清单提交后确认释放 Broker 副本。进程退出时复用已有 sandbox-scope 回执恢复交接，控制端只向相同的受信归档补写。Broker 的容器和网络清理与产物留存分别确认，远端下载可在执行资源释放后继续。
 
 ## 关键选择与适用边界
 

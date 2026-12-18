@@ -2,7 +2,8 @@
 """Deliver usable Worker text while retaining the original receipt."""
 
 import asyncio
-import json
+import os
+import time
 from copy import deepcopy
 from types import SimpleNamespace
 from uuid import uuid4
@@ -30,18 +31,35 @@ async def call_worker(
     omit_files=False,
     error_artifact=None,
     require_record=True,
+    system_prompt_suffix="",
+    effective_input_artifact=None,
     **request,
 ):
     """Archive the reply before validation. Candidate bytes use the workspace channel."""
     record = ctx.record
     if ctx.model is None or (require_record and record is None):
         raise ValueError("Managed model and artifact capabilities are required")
-    if "messages" in request:
-        prepared = _diagnosis_request(request["messages"])
-        if prepared is not request["messages"]:
-            if record is not None:
-                record("diagnosis-effective-input-" + uuid4().hex, dict(messages=prepared))
-            request = dict(request, messages=prepared)
+    if system_prompt_suffix:
+        if isinstance(ctx.model, WorkerText):
+            # Apply the caller's suffix only after native wrappers finish.
+            request = dict(
+                request,
+                system_prompt_suffix=system_prompt_suffix,
+                effective_input_artifact=effective_input_artifact,
+            )
+        else:
+            messages = deepcopy(request.get("messages"))
+            system = messages[0] if isinstance(messages, (list, tuple)) and messages else None
+            if (
+                not isinstance(system, dict)
+                or system.get("role") != "system"
+                or not isinstance(system.get("content"), str)
+            ):
+                raise ValueError("A Worker prompt suffix requires an initial system message")
+            system["content"] += system_prompt_suffix
+            if record is not None and effective_input_artifact:
+                record(effective_input_artifact, dict(messages=messages))
+            request = dict(request, messages=messages)
     try:
         receipt = await ctx.model.invoke(**request)
     except Exception as exc:
@@ -90,6 +108,14 @@ def invoke_worker(ctx, artifact, **options):
     return asyncio.run(call_worker(ctx, artifact, **options))
 
 
+def within_worker_deadline():
+    """Check whether the supervised operator has time for another Worker call."""
+    try:
+        return time.time() < float(os.environ.get("CORSI_EXECUTION_DEADLINE", "inf"))
+    except ValueError:
+        return False
+
+
 def ask_resource_worker(ctx, instruction):
     """Issue the resource editing text request and return its validated receipt."""
     _, receipt = invoke_worker(
@@ -102,49 +128,17 @@ def ask_resource_worker(ctx, instruction):
     return receipt
 
 
-def _diagnosis_request(messages):
-    # Match the managed diagnosis protocol, not arbitrary JSON/patch requests.
-    if len(messages) != 2:
-        return messages
-    if messages[0].get("role") != "system" or messages[1].get("role") != "user":
-        return messages
-    if "Return only JSON with summary and findings." not in messages[0].get("content", ""):
-        return messages
-    try:
-        data = json.loads(messages[1]["content"])
-        files, components, rollout = data["files"], data["components"], data["rollout"]
-        # Native GEPA projects Train to task IDs/evidence and omits split.
-        if not isinstance(files, dict) or not isinstance(components, dict) or rollout.get("split", "train") != "train":
-            return messages
-        references = dict(
-            paths=sorted(files),
-            components=sorted(components),
-            task_ids=sorted({item["task_id"] for item in rollout["items"]}),
-        )
-    except (KeyError, TypeError, ValueError):
-        return messages
-    result = deepcopy(messages)
-    result[0]["content"] += (
-        "\n## Exact final diagnosis contract\n"
-        'Return {"summary":"nonempty summary","findings":[{"observation":"nonempty observation",'
-        '"hypothesis":"nonempty hypothesis","task_ids":[],"paths":[],"components":[],"insufficient_evidence":""}]}. '
-        "Every finding must include all six keys, including components even when empty. "
-        "Use [] for an unsupported reference, never omit its key. "
-        "Each reference list must contain unique strings only from its corresponding allowlist below. "
-        "paths refers only to visible parent resource files, never execution logs, output artifacts, "
-        "trace paths, historical files or paths mentioned inside file contents. "
-        "Describe other evidence in observation/hypothesis text. An empty findings list is valid. "
-        "This constrains the final diagnosis; existing permitted history queries remain available.\n"
-        + json.dumps(references, ensure_ascii=False)
-        + "\n"
-    )
-    return result
-
-
 class WorkerText:
     def __init__(self, ctx):
         self.ctx = ctx
 
-    async def invoke(self, *, messages):
-        content, _ = await call_worker(self.ctx, "resource-call-" + uuid4().hex, messages=messages, require_native=True)
+    async def invoke(self, *, messages, system_prompt_suffix="", effective_input_artifact=None):
+        content, _ = await call_worker(
+            self.ctx,
+            "resource-call-" + uuid4().hex,
+            messages=messages,
+            require_native=True,
+            system_prompt_suffix=system_prompt_suffix,
+            effective_input_artifact=effective_input_artifact,
+        )
         return SimpleNamespace(content=content)

@@ -23,7 +23,7 @@ from corsi.substrate.metering.llm_meter import CallContext, UsageMeter, UsageRec
 from corsi.substrate.storage.archive import EventValidationError
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from corsi.views.reporting import read_report
-from tests.support.benchmark import evaluation_prepared
+from tests.support.benchmark import evaluation_prepared, prepare_benchmark
 from tests.support.evaluation import Benchmark, Target
 from tests.support.recipe_components import Benchmark as RecipeBenchmark
 from tests.support.recipe_components import Target as RecipeTarget
@@ -107,9 +107,14 @@ class PreScoredTarget(PublicMeteredTarget):
     def execute(self, snapshot_id, task, *, timeout):
         result = super().execute(snapshot_id, task, timeout=timeout)
         result["score_receipt"] = dict(
-            schema_version=1, snapshot_id=snapshot_id, task_id=task.task_id, content_id=task.content_id,
-            repetition=task.repetition, conditions_id=self.runtime["evaluation_conditions"]["runtime_id"],
-            scores={"score": 1}, artifacts=[],
+            schema_version=1,
+            snapshot_id=snapshot_id,
+            task_id=task.task_id,
+            content_id=task.content_id,
+            repetition=task.repetition,
+            conditions_id=self.runtime["evaluation_conditions"]["runtime_id"],
+            scores={"score": 1},
+            artifacts=[],
         )
         return result
 
@@ -124,8 +129,9 @@ class ReceiptBenchmark(PublicMeteredBenchmark):
     def grade(self, task, output, *, timeout):
         from corsi.contracts.external_score import validate_score_receipt
 
-        receipt = validate_score_receipt(output["score_receipt"], output, output["artifacts"],
-                                         conditions_id=self.conditions_id, metrics={"score"})
+        receipt = validate_score_receipt(
+            output["score_receipt"], output, output["artifacts"], conditions_id=self.conditions_id, metrics={"score"}
+        )
         report = super().grade(task, output, timeout=timeout)
         assert report["scores"] == receipt["scores"]
         return report
@@ -461,6 +467,47 @@ def evaluate(evaluator, root, **kwargs):
     return evaluator.evaluate(run_id="run", evaluation_id="eval", snapshot_id=root.snapshot_id, split="train", **kwargs)
 
 
+@pytest.mark.parametrize("failure_kind", ["model_call_budget", "execution_timeout"])
+def test_train_recovery_keeps_scored_execution_failure(tmp_path, failure_kind):
+    kernel, root = make_kernel(tmp_path)
+    target = Target()
+    target.requires_usage = True
+    setattr(target, f"score_on_{failure_kind}", True)
+    dispatches = []
+    options = dict(
+        run_id="run", snapshot_id=root.snapshot_id, split="train", attempt_id="attempt-0", recovery=Recovery(1)
+    )
+    kernel.journal.event("attempt-0:started", "attempt_started", attempt_id="attempt-0")
+    usage = dict(
+        provider="fixture", model="target", complete=True, call_count=1, usage=dict(input_tokens=1, output_tokens=1)
+    )
+    retryable_timeout = failure_kind == "execution_timeout"
+
+    def execute(snapshot_id, task, *, timeout):
+        dispatches.append(task.task_id)
+        if task.task_id == "a":
+            raise AdapterError(
+                failure_kind, retryable=retryable_timeout, facts=dict(task_failure_kind=failure_kind, token_usage=usage)
+            )
+        if dispatches.count("b") == 1:
+            raise AdapterError("Unrelated facility error", fatal=True)
+        return dict(status="completed", output=task.public_input, elapsed=0.1, token_usage=usage)
+
+    target.execute = execute
+    source_id = "attempt-0:train"
+    original = make_evaluator(kernel.archive, target, Benchmark(), sleep=lambda _: None).evaluate(
+        evaluation_id=source_id, **options
+    )
+    assert not original["complete"] and original["failure_scored"] == 2
+    assert original["items"][0]["failure_kind"] == failure_kind
+    recovered = make_evaluator(kernel.archive, target, Benchmark()).evaluate(
+        evaluation_id="attempt-0:train:recovery:1", recover_from=source_id, **options
+    )
+    assert dispatches == ["a"] * (2 if retryable_timeout else 1) + ["b", "b"]
+    assert recovered["complete"] and recovered["failure_scored"] == 1
+    assert recovered["items"][0] == original["items"][0]
+
+
 def test_resume_uses_saved_output_and_completed_items(tmp_path):
     kernel, root = make_kernel(tmp_path)
     archive = kernel.archive
@@ -518,8 +565,12 @@ def test_swebench_resume_preserves_grades_and_backs_off_after_gateway_failure(tm
             return "answer", [], UsageStats(2, 1, 3, llm_calls=1), None
 
     monkeypatch.setattr(target, "_adapter", lambda *_: TaskAdapter())
-    tasks = tuple(Task(key, key, "val", dict(prompt=key, swebench_workspace={})) for key in "ab")
+    target.execution = {"workspace": {"kind": "git"}, "result": {"kind": "text"}}
+    workspace = {"workspace": dict(base_commit="a" * 40, artifact=dict(key="b" * 64, sha256="c" * 64))}
+    tasks = tuple(Task(key, key, "val", dict(prompt=key), execution_input=workspace) for key in "ab")
     benchmark = Benchmark()
+    prepared = prepare_benchmark(benchmark, tasks, execution=target.execution)
+    prepared["conditions"]["grading_metering"] = dict(mode="none", no_model=False)
     options = dict(
         run_id="run", evaluation_id="val", snapshot_id=root.snapshot_id, split="val", recovery=Recovery(max_retries=2)
     )
@@ -530,7 +581,7 @@ def test_swebench_resume_preserves_grades_and_backs_off_after_gateway_failure(tm
             target,
             benchmark,
             recorder,
-            prepared=evaluation_prepared(benchmark, tasks),
+            prepared=prepared,
             wall_clock=lambda: now,
             sleep=waits.append,
             jitter=lambda *_: 0,

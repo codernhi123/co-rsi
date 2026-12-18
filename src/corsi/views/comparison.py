@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from corsi.run.target_identity import frozen_target_binding, target_reference
 from corsi.substrate.storage._archive_storage import read_regular
 from corsi.views.reading_view import reading_directory, scoped_reading
 from corsi.views.reporting import (
@@ -14,12 +15,19 @@ from corsi.views.reporting import (
     committed_runtime,
     open_committed_archive,
     prepared_declaration,
+    run_directory,
 )
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def has_single_final_test(report):
+    """Require a single recorded Test for an unambiguous final comparison."""
+    evaluations = [e for e in report["evaluations"] if e["split"] == "test"]
+    return len(evaluations) == 1
 
 
 def tree(directory):
@@ -47,26 +55,35 @@ def snapshot(directory, version):
 
 
 def prepared_target(root):
-    from corsi.run.experiment import _target_reference
-
     target = yaml.safe_load(read_regular(root, "input/recipe.yaml"))["target"]
     adapter = target["adapter"]
-    adapter["module"], adapter["name"] = _target_reference(adapter)
+    adapter["module"], adapter["name"] = target_reference(adapter)
     return target
+
+
+def _committed_recipe(root, report):
+    from corsi.run.run_format import validate
+
+    directory = reading_directory(run_directory(root), sequence=report.get("sequence"))
+    require((directory / "archive.jsonl").is_file(), "Missing committed Recipe archive")
+    archive = open_committed_archive(directory, run_id=report.get("run_id"))
+    identity = committed_runtime(archive, "recipe:identity")
+    require(identity is not None, "Missing committed Recipe identity")
+    validate(archive.directory, identity)
+    return archive, identity
+
+
+@scoped_reading
+def committed_target(root, report):
+    """Read the frozen execution binding without opening a backend environment."""
+    _, identity = _committed_recipe(root, report)
+    return frozen_target_binding(identity)
 
 
 @scoped_reading
 def benchmark_condition(root, report=None, *, evaluation=None):
     """Compare frozen tasks and conditions without reading private task inputs."""
-    from corsi.run.run_format import validate
-
-    report = report or {}
-    directory = reading_directory(Path(root) / "run", sequence=report.get("sequence"))
-    require((directory / "archive.jsonl").is_file(), "Missing committed Benchmark preparation")
-    archive = open_committed_archive(directory, run_id=report.get("run_id"))
-    identity = committed_runtime(archive, "recipe:identity")
-    require(identity is not None, "Missing committed Recipe identity")
-    validate(archive.directory, identity)
+    archive, identity = _committed_recipe(root, report or {})
     prepared = committed_prepared(archive)
     require(prepared is not None, "Missing committed Benchmark preparation")
     conditions = dict(prepared["conditions"])
@@ -138,6 +155,17 @@ def same_benchmark_runtime(left, right):
     return digest == wrapped["runtime"]
 
 
+def check_benchmark_pair(left, right):
+    for field, error in (
+        ("members", "Paired task members or public inputs differ"),
+        ("private", "Paired private scoring material differs"),
+        ("public", "Paired public Benchmark artifacts differ"),
+        ("conditions", "Paired Benchmark scoring or execution conditions differ"),
+    ):
+        require(left[field] == right[field], error)
+    require(same_benchmark_runtime(left, right), "Paired Benchmark runtime identities differ")
+
+
 @scoped_reading
 def actual_target_models(directory, report):
     """Read actual model identities from trusted metering, never environment names."""
@@ -182,7 +210,6 @@ def transfer_inputs(candidate, config, *, source_run=None, transfer=None):
     """Revalidate a frozen transfer's source and bytes; stored audits are not authority."""
 
     from corsi.adapters.shared.harness_options import normalize_native
-    from corsi.run.experiment import _target_reference
     from corsi.run.resource_transfer import rebase_source_export, resolve_source_run, selected_resources
     from corsi.views.publication import metadata
 
@@ -206,7 +233,7 @@ def transfer_inputs(candidate, config, *, source_run=None, transfer=None):
     provenance, exported, initial = selected_resources(source, transfer_resources)
     adapter = prepared_target(candidate)["adapter"]
     require(
-        _target_reference(adapter) == _target_reference(provenance["target_adapter"])
+        target_reference(adapter) == target_reference(provenance["target_adapter"])
         and normalize_native(adapter["config"], candidate_root / "input") == provenance["target_adapter"]["config"],
         "Target adapter/model/budget differs from source",
     )
@@ -262,16 +289,6 @@ def check_inputs(baseline, candidate, *, reports=None, finals=None):
         benchmark_condition(root, (reports or {}).get(root), evaluation=(finals or {}).get(root))
         for root in (baseline, candidate)
     ]
-    for field, error in (
-        ("members", "Paired task members or public inputs differ"),
-        ("private", "Paired private scoring material differs"),
-        ("public", "Paired public Benchmark artifacts differ"),
-        ("conditions", "Paired Benchmark scoring or execution conditions differ"),
-    ):
-        require(
-            prepared[0][field] == prepared[1][field],
-            error,
-        )
-    require(same_benchmark_runtime(*prepared), "Paired Benchmark runtime identities differ")
+    check_benchmark_pair(*prepared)
     require(prepared_target(baseline) == prepared_target(candidate), "Prepared Task adapters differ")
     return configs, tree(baseline / "input/source"), tree(candidate / "input/source")

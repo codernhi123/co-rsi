@@ -11,6 +11,8 @@ Co-RSI 通过 Recipe 组合演进策略、任务评分和执行后端。新增�
 
 以下路径相对仓库根目录。先按[安装指南](install.md#从源码安装)准备开发环境；接口与执行机制可查阅[模块参考](../reference/README.md)和[受管执行与恢复](../explanation/execution-and-recovery.md)。
 
+框架随发行包提供的默认策略放在 `config/defaults/`。部署配置由服务入口读取，例如 `config/broker.yaml`。在 `examples/` 的场景配方中指定任务成员、模型预算和源码范围。SWE-bench 专项研究配方位于 `examples/swebench/`。后端的种子和资源清单随对应后端维护。修改默认策略后，从安装包运行实际消费者，核对配置已经随 wheel 发布。
+
 ## 1 新增算法：Operator 与 Orchestrator
 
 ```text
@@ -414,6 +416,7 @@ adapters/
 └── workers/
     └── jiuwenswarm/
         ├── worker.py                    # Worker 调用与编辑回执
+        ├── prompts.py                   # Worker 提示模板
         └── session.py                   # 原生连续会话驱动
 tests/
 ├── unit_tests/

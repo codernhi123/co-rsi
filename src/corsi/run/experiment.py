@@ -18,9 +18,10 @@ from corsi.adapters.benchmarks.binding import (
     resolve_type,
     verify_dataset_inputs,
 )
-from corsi.adapters.shared.harness_options import normalize_native
+from corsi.adapters.shared.harness_options import normalize_native_target
 from corsi.agents.registry import harness, load_managed_environment
 from corsi.run.profiles import profile_path
+from corsi.run.target_identity import target_reference
 from corsi.substrate.configuration import integer, number
 
 TOP_LEVEL_KEYS = (
@@ -34,6 +35,7 @@ TOP_LEVEL_KEYS = (
     "broker",
     "sandbox",
     "trace_reference",
+    "audit_initial_version",
 )
 TARGET_KEYS = ("kind", "backend", "environment", "resources", "components", "system_prompt", "runtime")
 EPOCH_BATCH_SAMPLER = ("library.common.operators.rollout.epoch_batch", "EpochBatchSampler")
@@ -303,7 +305,7 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
             config.update(source_dir=".", python_executable="python")
         if role == "target":
             try:
-                normalized = normalize_native(config, base_dir)
+                normalized = normalize_native_target(config, base_dir)
             except FileNotFoundError as exc:
                 if backend != "jiuwenswarm-source" or not config.get("source_environment"):
                     raise
@@ -366,6 +368,8 @@ def _validate_config(value, path, sources):
     _keys(value, TOP_LEVEL_KEYS, "experiment")
     if not isinstance(value.get("name"), str) or not value["name"].strip():
         raise ExperimentError("Experiment name is required")
+    if "audit_initial_version" in value and not isinstance(value.get("audit_initial_version"), bool):
+        raise ExperimentError("audit_initial_version must be a boolean")
     if "broker" in value and value["broker"] is not None:
         broker = value["broker"]
         _keys(broker, ("max_calls", "artifact_stores"), "broker")
@@ -685,7 +689,7 @@ def plan_experiment(
             transfer["from"], transfer.get("resources")
         )
         source_target = transfer_meta["target_adapter"]
-        target_config = normalize_native(
+        target_config = normalize_native_target(
             target_configuration(target["backend"], native, runtime),
             Path(path).resolve().parent,
         )
@@ -942,18 +946,8 @@ def prepare_validated_experiment(plan, destination, *, dataset_cache=None, offli
     (recipe_path.parent / "resolved-experiment.json").write_text(
         json.dumps(resolved, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    if resource_transfer and _target_reference(prepared.config["target"]["adapter"]) != _target_reference(
+    if resource_transfer and target_reference(prepared.config["target"]["adapter"]) != target_reference(
         transfer_meta["target_adapter"]
     ):
         raise ExperimentError("Frozen transfer requires the original Target adapter")
     return recipe_path
-
-
-def _target_reference(reference):
-    pair = reference["module"], reference["name"]
-    if pair in {
-        ("corsi.adapters.targets.harness.legacy", "SnapshotHarness"),
-        ("corsi.adapters.targets.harness.agent", "AgentTarget"),
-    }:
-        return "corsi.adapters.targets.local", "LocalTarget"
-    return pair

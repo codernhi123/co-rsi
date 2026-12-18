@@ -289,6 +289,7 @@ class UsageMeter:
         automatic=False,
         metering="external",
         role_usage=None,
+        deterministic_grading=False,
     ):
         if context.run_id != self.run_id or not call_id:
             raise ValueError("Usage identity does not belong to this run")
@@ -340,7 +341,8 @@ class UsageMeter:
                     raise ValueError("Conflicting usage for the same call id")
                 return copy.deepcopy(old)
             if metering == "none":
-                logging.getLogger(__name__).warning("unmetered: call %s has no metering source", call_id)
+                if not (deterministic_grading and context.purpose == "grading_usage"):
+                    logging.getLogger(__name__).warning("unmetered: call %s has no metering source", call_id)
             elif not usage["complete"]:
                 logging.getLogger(__name__).warning("usage_unknown: call %s has incomplete usage", call_id)
             self._pending[call_id] = fact

@@ -2,30 +2,43 @@
 """Screen shared JiuwenSwarm identity prompt edits on the actual SWE-bench Target."""
 
 import ast
+import keyword
 import re
 
 from corsi.contracts.interfaces import FilterOperator
-from corsi.contracts.models import Decision
+from corsi.contracts.models import Decision, validate_relative_path
 from corsi.contracts.validation import InvalidEvaluationResult
-from corsi.views.swebench_trace import scored_execution
+from corsi.substrate.configuration import ConfigurationError, fields
 from library.algorithms.ahe.operators.filter.ahe_manifest_filter import check_manifest_paths
 from library.common.operators.filter.resource_guard import (
     check_syntax,
     normalize_syntax_options,
     validate_syntax_options,
 )
-
-PROMPT_BUILDER = "sources/jiuwenswarm/jiuwenswarm/agents/harness/common/prompt/prompt_builder.py"
-IDENTITY_FUNCTIONS = {"build_agent_identity_prompt", "_identity_prompt", "_task_execution_prompt"}
+from library.domains.swebench.trace import scored_execution
 
 
-def _identity_functions(source):
+def _prompt_source(value):
+    source = fields(value, {}, required=("path", "symbols"))
+    validate_relative_path(source["path"])
+    symbols = source["symbols"]
+    if not isinstance(symbols, list) or not symbols:
+        raise ConfigurationError("prompt_source.symbols", "Expected a nonempty list")
+    valid_symbols = all(
+        isinstance(symbol, str) and symbol.isidentifier() and not keyword.iskeyword(symbol) for symbol in symbols
+    )
+    if not valid_symbols or len(set(symbols)) != len(symbols):
+        raise ConfigurationError("prompt_source.symbols", "Expected distinct Python identifiers")
+    return source
+
+
+def _identity_functions(source, symbols):
     if source is None:
         return {}
     return {
         node.name: ast.dump(node)
         for node in ast.parse(source).body
-        if isinstance(node, ast.FunctionDef) and node.name in IDENTITY_FUNCTIONS
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in symbols
     }
 
 
@@ -52,9 +65,12 @@ class JiuwenSourcePromptGuard(FilterOperator):
 
     @classmethod
     def normalize_config(cls, config, *, base_dir):
-        return normalize_syntax_options(config)
+        options = dict(config)
+        source = _prompt_source(options.pop("prompt_source", None))
+        return dict(normalize_syntax_options(options), prompt_source=source)
 
-    def __init__(self, required_entries=None, python_version=None):
+    def __init__(self, prompt_source, required_entries=None, python_version=None):
+        self.prompt_source = _prompt_source(prompt_source)
         self.required_entries = required_entries or {}
         validate_syntax_options(self.required_entries, python_version)
 
@@ -66,9 +82,10 @@ class JiuwenSourcePromptGuard(FilterOperator):
             manifest = check_manifest_paths(ctx.inputs["declared_paths"], diff)
             if not manifest.accepted:
                 return manifest
-        if _identity_functions(parent.files.get(PROMPT_BUILDER)) == _identity_functions(
-            candidate.files.get(PROMPT_BUILDER)
-        ):
+        path, symbols = self.prompt_source["path"], self.prompt_source["symbols"]
+        before = _identity_functions(parent.files.get(path), symbols)
+        after = _identity_functions(candidate.files.get(path), symbols)
+        if before == after:
             return syntax
 
         if ctx.probe is None or rollout["snapshot_id"] != parent.snapshot_id or rollout["split"] != "train":

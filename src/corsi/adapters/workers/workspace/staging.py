@@ -7,7 +7,7 @@ and model accounting remain in each backend; this is not an OS sandbox or transa
 
 import asyncio
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -23,6 +23,7 @@ class ScopeSpec:
     editable_globs: list[str]
     readonly_globs: list[str]
     no_access_globs: list[str]
+    allow_executable_agent_config: list[str] = field(default_factory=list)
 
 
 def tree(root, *, allow_readonly_hardlink=None):
@@ -59,7 +60,16 @@ def checked_changes(before, after, editable):
 
 def scope_guard(scope):
     """Use the public permission matcher for existing and future paths alike."""
-    return ScopeGuard(FrozenScopeSpec(scope.editable_globs, scope.readonly_globs, scope.no_access_globs))
+    if scope.allow_executable_agent_config:
+        raise ValueError("Editable executable Agent configuration requires a sandbox-only Worker")
+    return ScopeGuard(
+        FrozenScopeSpec(
+            scope.editable_globs,
+            scope.readonly_globs,
+            scope.no_access_globs,
+            scope.allow_executable_agent_config,
+        )
+    )
 
 
 def scoped_changes(before, after, scope):

@@ -16,7 +16,7 @@ from corsi.contracts.models import FileState, validate_relative_path
 from corsi.substrate.storage._archive_storage import open_regular
 
 from .client import SandboxError
-from .payload import MAX_BYTES, decode_files, pack_files
+from .payload import MAX_INLINE_BYTES, decode_files, pack_files
 
 _LOG = logging.getLogger(__name__)
 _INPUT = "hook-input.json"
@@ -113,7 +113,7 @@ def _run_local(files, entrypoint, function_name, timeout):
             check=True,
         )
         with open_regular(root, _RESULT) as stream:
-            return stream.read(MAX_BYTES + 1)
+            return stream.read(MAX_INLINE_BYTES + 1)
 
 
 def run_sandbox_hook(
@@ -146,7 +146,7 @@ def run_sandbox_hook(
             if result.get("timed_out") or result["exit_code"] != 0:
                 raise SandboxHookError("Broker hook failed or timed out")
             raw = decode_files(result["files"])[_RESULT]
-        if len(raw) > MAX_BYTES:
+        if len(raw) > MAX_INLINE_BYTES:
             raise ValueError("Hook result exceeds the sandbox file limit")
         result = json.loads(raw.decode("utf-8"))
         json.dumps(result, allow_nan=False)

@@ -13,6 +13,7 @@ from corsi.adapters.shared.candidate_artifact import pack_candidate_files
 from corsi.adapters.workers.workspace.staging import edit_scoped
 from corsi.substrate.metering.external_agent_meter import external_agent_call
 from corsi.substrate.metering.external_usage import UsageStats
+from corsi.substrate.process.environment import environment_value
 
 
 class CandidateWorkerError(RuntimeError):
@@ -127,7 +128,7 @@ class ContainerWorker:
         record = self._record("edit")
         if worker_snapshot_id is not None:
             record["worker_snapshot_id"] = worker_snapshot_id
-        artifact_dir = os.environ.get("CORSI_CANDIDATE_WORKER_ARTIFACTS")
+        artifact_dir = environment_value("CORSI_CANDIDATE_WORKER_ARTIFACTS")
         needs_pack = worker_source_artifact is None and worker_source_files is not None
         if needs_pack and not artifact_dir and not getattr(self, "container_image", None):
             raise ValueError("Candidate worker source files require CORSI_CANDIDATE_WORKER_ARTIFACTS or container mode")

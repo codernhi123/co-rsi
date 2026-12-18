@@ -5,6 +5,7 @@ from corsi.agents.components import component_for
 from corsi.substrate.metering.llm_meter import UsageMeter
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
+from corsi.views.evolution_evidence import collect_evolution_evidence
 from corsi.views.reading_view import reading_directory, scoped_reading
 
 
@@ -55,13 +56,13 @@ def details(directory, report):
         before, after = store.load(report["root_id"]), store.load(report["selected_version"])
         from corsi.agents.components import snapshot_rules
 
-        declarations = snapshot_rules(before.files)
+        declarations = snapshot_rules(before.files) if "components.yaml" in before.files else None
         for path in sorted(set(before.files) | set(after.files)):
             if before.files.get(path) != after.files.get(path):
                 changes.append(
                     dict(
                         path=path,
-                        component=component_for(path, declarations) or "fixed",
+                        component=(component_for(path, declarations) or "fixed") if declarations is not None else None,
                         kind="added"
                         if path not in before.files
                         else "deleted"
@@ -87,12 +88,14 @@ def details(directory, report):
         for node in report.get("evolution_tree", {}).get("nodes", [])
         if node.get("generation")
     ]
+    evidence = collect_evolution_evidence(archive, report)
     return dict(
         cost_groups=costs,
         selected_changes=changes,
         generations=generations,
         selected_evaluation=report.get("selected_evaluation"),
         **({"selected_search": report["selected_search"]} if "selected_search" in report else {}),
+        **({"evidence": evidence} if evidence else {}),
         model_identities=[dict(purpose=purpose, provider=provider, model=model) for purpose, provider, model in models],
         budget_semantics="observed soft limit; no hard monetary cap",
         full_skillopt=False,

@@ -5,19 +5,24 @@ import hashlib
 import json
 import struct
 import subprocess
+import sys
 import tarfile
 from contextlib import nullcontext
+from dataclasses import replace
 from time import time
 from types import SimpleNamespace
 
 import pytest
 
+from adapters.benchmarks.swebench import workspace_source
 from adapters.targets.harness import dsh, jiuwenswarm
 from corsi.adapters.shared import broker_task
+from corsi.adapters.shared.harness_options import normalize_native
 from corsi.adapters.targets.harness.agent import (
     AgentTarget,
     classify_failure,
 )
+from corsi.agents.dsh.failures import dsh_version_probe_timed_out
 from corsi.agents.jiuwenswarm import (
     SWEBENCH_RESOURCE_PROFILE,
     materialize_benchmark,
@@ -26,6 +31,7 @@ from corsi.agents.jiuwenswarm import (
 from corsi.agents.jiuwenswarm.runner import load_agent_resources
 from corsi.agents.jiuwenswarm.source import task as source_task
 from corsi.substrate.evaluation.evaluator import AdapterError
+from corsi.substrate.metering.external_usage import collect_usage
 from corsi.substrate.sandbox import git_workspace, task_workspace
 from corsi.substrate.sandbox.git_workspace import export_patch
 from tests.support.paths import git_executable
@@ -90,8 +96,8 @@ def test_jiuwen_repository_runner_keeps_runtime_files_outside_patch(
         def verify_artifact_tree(self):
             pass
 
-    def write_patch(task, path, *, timeout, legacy):
-        assert task == descriptor and not legacy
+    def write_patch(task, path, *, timeout):
+        assert task == descriptor
         patches.append(export_patch(path, base, timeout=timeout))
 
     monkeypatch.setattr(git_workspace, "WORKSPACE_ARCHIVE", archive)
@@ -135,6 +141,235 @@ def test_jiuwen_repository_runner_keeps_runtime_files_outside_patch(
         ]
     else:
         assert result["error"] == error and not patches
+
+
+def test_dsh_repository_entry_exports_after_native_turn(tmp_path, monkeypatch, capsys):
+    from adapters.targets.harness import dsh
+    from corsi.adapters.shared import task_entry
+
+    archive = dict(base_commit="a" * 40, artifact=dict(key="b" * 64, sha256="c" * 64))
+    receipt = dict(output="patched", steps=[], usage={}, error=None)
+    events = []
+    request = dict(
+        backend="dsh",
+        execution={"workspace": {"kind": "git"}, "result": {"kind": "git_patch"}},
+        execution_input={"workspace": archive},
+        question="Repair formatting.",
+        files={"AGENTS.md": base64.b64encode(b"fixture").decode()},
+        deadline=time() + 10,
+        timeout=10,
+        config={},
+        runtime_identity={"version": "fixture"},
+    )
+    monkeypatch.setattr(task_entry, "read_request", lambda _: request)
+
+    def prepare(descriptor, checkout, *, timeout):
+        assert descriptor == archive
+        assert checkout.name == "repository" and checkout.parent != tmp_path
+        events.append("checkout")
+        checkout.mkdir()
+        return checkout
+
+    def native(question, source, working, private, *, settle, **kwargs):
+        assert question == request["question"]
+        assert (source / "AGENTS.md").read_text() == "fixture"
+        assert working == private / "repository"
+        assert 0 < kwargs["timeout"] <= request["timeout"]
+        (working / "example.txt").write_text("changed")
+        events.append("turn")
+        settle()
+        return receipt
+
+    def export(descriptor, checkout, *, timeout):
+        assert descriptor == archive
+        assert (checkout / "example.txt").read_text() == "changed"
+        events.append("patch")
+
+    monkeypatch.setattr(git_workspace, "stage_workspace", prepare)
+    monkeypatch.setattr(git_workspace, "write_patch_result", export)
+    monkeypatch.setattr(dsh, "run_task", native)
+    runner = task_entry.run_prepared_task
+    monkeypatch.setattr(
+        task_entry,
+        "run_prepared_task",
+        lambda execute, **options: runner(
+            execute,
+            task_root=tmp_path,
+            temporary_root=tmp_path,
+            **options,
+        ),
+    )
+
+    task_workspace.main()
+    assert events == ["checkout", "turn", "patch"]
+    assert json.loads(capsys.readouterr().out) == receipt
+
+
+def test_registered_harness_processes_git_workspace_as_text(tmp_path, monkeypatch):
+    from corsi.agents import registry
+
+    descriptor = dict(base_commit="a" * 40, artifact=dict(key="b" * 64, sha256="c" * 64))
+    source = tmp_path / "candidate"
+    source.mkdir()
+    (source / "instructions.txt").write_text("Use the prepared checkout.")
+    private = tmp_path / "private"
+    private.mkdir()
+
+    def stage(workspace, destination, *, timeout):
+        assert workspace == descriptor
+        assert destination == private / "repository"
+        destination.mkdir()
+        (destination / "input.txt").write_text("hello")
+        return destination
+
+    def run(options, question, resources, working, runtime):
+        assert options["backend"] == "fixture-target"
+        assert "execution_input" not in options
+        assert question == "Read input.txt."
+        assert runtime == private and working == private / "repository"
+        assert resources == source and (resources / "instructions.txt").is_file()
+        answer = (working / "input.txt").read_text().upper()
+        (working / "input.txt").write_text(answer)
+        return dict(output=answer, steps=[], usage={}, error=None, ready_for_result=True)
+
+    monkeypatch.setattr(sys.modules[__name__], "run_workspace_fixture", run, raising=False)
+    monkeypatch.setitem(
+        registry.HARNESSES,
+        "fixture-target",
+        replace(
+            registry.harness("dsh"),
+            workspace_entry=f"{__name__}:run_workspace_fixture",
+        ),
+    )
+    monkeypatch.setattr(git_workspace, "stage_workspace", stage)
+    monkeypatch.setattr(
+        git_workspace,
+        "write_patch_result",
+        lambda *args, **kwargs: pytest.fail("Unexpected patch export"),
+    )
+    request = dict(
+        backend="fixture-target",
+        timeout=10,
+        deadline=time() + 10,
+        execution={"workspace": {"kind": "git"}, "result": {"kind": "text"}},
+        execution_input={"workspace": descriptor},
+    )
+
+    checked = task_workspace._prepare(request)
+    result = task_workspace._execute(request, "Read input.txt.", source, tmp_path, private, checked)
+
+    assert result == dict(output="HELLO", steps=[], usage={}, error=None)
+    assert (private / "repository" / "input.txt").read_text() == "HELLO"
+
+
+def test_patch_export_timeout_preserves_native_receipt(tmp_path, monkeypatch, capsys):
+    from corsi.adapters.shared import task_entry
+
+    request = dict(question="Repair", files={}, deadline=time() + 10, timeout=10)
+    steps = [{"type": "dsh_workspace_settled", "finish_reason": "max-tokens"}]
+    usage = {"llm_calls": 1, "prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+
+    def run(*_):
+        return dict(
+            output="", steps=steps, usage=usage, error="Native output limit", ready_for_result=True, settled_error=True
+        )
+
+    def export(*_, **kwargs):
+        raise subprocess.TimeoutExpired("git diff", kwargs["timeout"])
+
+    monkeypatch.setattr(task_entry, "read_request", lambda _: request)
+    monkeypatch.setattr(git_workspace, "stage_workspace", lambda *_args, **_kwargs: tmp_path)
+    monkeypatch.setattr(git_workspace, "write_patch_result", export)
+    task_entry.run_prepared_task(
+        task_workspace._execute,
+        preflight=lambda _: ({}, "git_patch", run),
+        task_root=tmp_path,
+        temporary_root=tmp_path,
+        error_label="TaskWorkspaceSetupError",
+    )
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["error"].startswith("GitPatchExportError: TimeoutExpired:")
+    assert receipt["steps"] == steps and receipt["usage"] == usage
+    assert set(receipt) == {"output", "steps", "usage", "error"}
+
+
+def test_repository_workspace_is_rejected_before_worker_dispatch(tmp_path):
+    adapter = SimpleNamespace(name="jiuwenswarm")
+    with pytest.raises(ValueError, match="supported Harness Target"):
+        asyncio.run(
+            broker_task.run_task(
+                adapter,
+                tmp_path,
+                "Repair",
+                {"repository_workspace": {}},
+                worker_operation="edit",
+            )
+        )
+
+
+def test_repository_workspace_requires_a_broker_target(tmp_path):
+    from corsi.adapters.targets.harness.dispatch import dispatch_task
+
+    adapter = SimpleNamespace(container_image=None)
+    with pytest.raises(ValueError, match="requires a Broker Task image"):
+        asyncio.run(
+            dispatch_task(
+                adapter,
+                tmp_path,
+                "Repair",
+                tmp_path,
+                {"repository_workspace": {}},
+            )
+        )
+
+
+@pytest.mark.parametrize("timeouts", [1, 3])
+def test_workspace_fetch_retries_timeouts(monkeypatch, tmp_path, timeouts):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    executable = git_executable()
+    subprocess.run([executable, "-C", str(checkout), "init", "-q"], check=True)
+    subprocess.run(
+        [
+            executable,
+            "-C",
+            str(checkout),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ],
+        check=True,
+    )
+    commit = subprocess.check_output(
+        [executable, "-C", str(checkout), "rev-parse", "HEAD"],
+        text=True,
+    ).strip()
+    run = subprocess.run
+    fetches = []
+
+    def fetch(command, **kwargs):
+        if "fetch" in command:
+            fetches.append(command)
+            if len(fetches) <= timeouts:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(workspace_source.subprocess, "run", fetch)
+    monkeypatch.setattr(workspace_source, "sleep", lambda _: None)
+    destination = tmp_path / "artifacts"
+    if timeouts == 3:
+        with pytest.raises(ValueError, match=f"{commit}: Git fetch timed out"):
+            workspace_source.publish_workspace(checkout, commit, destination)
+        assert not list(destination.iterdir())
+    else:
+        artifact = workspace_source.publish_workspace(checkout, commit, destination)
+        assert (destination / f"{artifact['key']}.tar.gz").is_file()
+    assert len(fetches) == min(timeouts + 1, 3)
 
 
 def test_patch_applies_and_leaves_checkout_index_unchanged(tmp_path, monkeypatch):
@@ -216,19 +451,28 @@ def test_swebench_candidate_keeps_the_selected_repair_skill(tmp_path):
     )
 
 
-def test_swebench_skill_change_reaches_instructions_without_changing_tools(tmp_path):
+def test_swebench_prompt_and_skill_changes_reach_instructions_without_changing_tools(tmp_path):
     evidence = []
     tools = jiuwenswarm.WORKSPACE_TOOLS
     for name in ("first", "second"):
         root = materialize_benchmark(tmp_path / name, profile=SWEBENCH_RESOURCE_PROFILE)
         path = root / "skills/repository_repair/SKILL.md"
         with path.open("a", encoding="utf-8") as stream:
-            stream.write(f"\n{name} candidate marker.\n")
+            stream.write(f"\n{name} candidate skill marker.\n")
+        prompt = root / "prompts/system.md"
+        with prompt.open("a", encoding="utf-8") as stream:
+            stream.write(f"\n{name} candidate prompt marker.\n")
         jiuwenswarm._select_workspace_tools(root)
         _, skills = load_agent_resources(root, tools)
         bound = jiuwenswarm._bind_skill_instructions(root, skills)
-        instructions = (root / "prompts/system.md").read_bytes()
-        assert f"{name} candidate marker".encode() in instructions
+        instructions = prompt.read_bytes()
+        assert f"{name} candidate prompt marker".encode() in instructions
+        assert f"{name} candidate skill marker".encode() in instructions
+        assert b"inside the checked-out repository" in instructions
+        assert b"paths relative to the checkout root" in instructions
+        assert b"Reserve calls to write and verify the patch" in instructions
+        assert b"use consecutive `read_file` windows with `offset` and `limit`" in instructions
+        assert b"re-read the changed region to verify the file contents" in instructions
         assert bound["instructions_sha256"] == hashlib.sha256(instructions).hexdigest()
         assert load_agent_resources(root, tools) == (list(tools), [])
         evidence.append(bound)
@@ -351,7 +595,165 @@ def test_swebench_timeout_retry_requires_empty_gateway_audit(has_model_request):
     assert jiuwenswarm.workspace_retry(error, trace, usage_complete=False) is (not has_model_request)
 
 
-@pytest.mark.parametrize("case", ["settled_stop", "unclean_patch"])
+@pytest.mark.parametrize("missing", [None, "cleanup", "audit", "no_dispatch", "version_timeout"])
+def test_dsh_version_probe_timeout_requires_settled_startup(missing):
+    error = str(subprocess.TimeoutExpired(["/opt/runtime/deepseek-harness-sdk-runtime-linux-x64", "--version"], 15))
+    trace = [
+        dict(type="task_container", removed=missing != "cleanup"),
+        dict(
+            type="trusted_model_gateway",
+            violations=[],
+            records=[{"status_code": 200}] if missing == "no_dispatch" else [],
+        ),
+    ]
+    if missing == "audit":
+        trace.pop()
+    if missing == "version_timeout":
+        error = "DSH executable version differs from the frozen release"
+    assert dsh_version_probe_timed_out(error, trace) is (missing is None)
+    target = AgentTarget.__new__(AgentTarget)
+    target.config = {"backend": "dsh"}
+    assert (target._failure_kind(error, trace, workspace={}, usage_complete=False) == "transient") is (missing is None)
+
+
+@pytest.mark.parametrize("kind", ["native", "broker"])
+@pytest.mark.parametrize("role", ["Worker", "Target"])
+def test_jiuwen_timeout_retry_preserves_unsettled_final_gateway_bill(kind, role):
+    gateway_error = f"Model request unsettled after {role} exit"
+    records = [
+        dict(
+            status_code=200,
+            finish_reason="tool_calls",
+            usage=dict(prompt_tokens=2, completion_tokens=1, total_tokens=3),
+        ),
+        dict(error=gateway_error, error_kind="unsettled", error_stage=f"{role.lower()}_exit"),
+    ]
+    container = dict(type="task_container", removed=True, timed_out=kind == "broker", exit_code=137)
+    trace = [container, dict(type="trusted_model_gateway", violations=[], records=records)]
+    if kind == "native":
+        failure = '{"code":"TIMEOUT"}'
+        verify = jiuwenswarm.retryable_jiuwen_native_timeout
+        trace.append(
+            dict(type="process_lifecycle", lifecycle=dict(returncode=124, process_exited=True, scope_closed=True))
+        )
+    else:
+        failure = "Sandbox task failed or timed out"
+        verify = jiuwenswarm.retryable_jiuwen_broker_timeout
+    error = f"{failure}; TrustedModelGateway: {gateway_error}"
+    usage = collect_usage(records)
+    assert jiuwenswarm.workspace_retry(error, trace, usage_complete=False)
+    assert verify(error, trace, usage)
+    assert not verify(error, trace, replace(usage, llm_calls=1))
+    container["removed"] = False
+    assert not jiuwenswarm.workspace_retry(error, trace, usage_complete=False)
+
+
+@pytest.mark.parametrize("duplicate_evidence", [None, "task_container", "trusted_model_gateway"])
+def test_jiuwen_broker_timeout_checks_trusted_usage_when_target_usage_is_complete(duplicate_evidence):
+    record = dict(status_code=200, finish_reason="tool_calls")
+    trace = [
+        dict(type="task_container", removed=True, timed_out=True, exit_code=137),
+        dict(type="trusted_model_gateway", violations=[], records=[record]),
+    ]
+    error = "Sandbox task failed or timed out"
+    assert not jiuwenswarm.workspace_retry(error, trace, usage_complete=True)
+    record["usage"] = dict(prompt_tokens=2, completion_tokens=1, total_tokens=3)
+    if duplicate_evidence is not None:
+        trace.append(dict(type=duplicate_evidence))
+    assert jiuwenswarm.workspace_retry(error, trace, usage_complete=True) is (duplicate_evidence is None)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "settled",
+        "native_pending",
+        "broker_pending",
+        "accounted_length",
+        "later_transport_error",
+        "unaccounted_length",
+        "upstream_502",
+        "upstream_429",
+        "upstream_403",
+        "unfinished",
+        "earlier_pending",
+        "native_scope_open",
+        "cleanup_unknown",
+        "identity_conflict",
+        "usage_mismatch",
+        "no_timeout",
+    ],
+)
+def test_jiuwen_task_timeout_scoring_requires_bound_receipts(case):
+    usage = dict(prompt_tokens=8, completion_tokens=2, total_tokens=10)
+    first = dict(status_code=200, finish_reason="tool_calls", usage=usage)
+    final = dict(first, finish_reason="stop")
+    records = [first, final]
+    container = dict(
+        type="task_container", run_id="run", execution_id="call", timed_out=True, exit_code=137, removed=True
+    )
+    audit = dict(type="trusted_model_gateway", violations=[], records=records, max_calls=48)
+    trace = [container, audit]
+    error = "Sandbox task failed or timed out"
+    if case in ("native_pending", "native_scope_open"):
+        container.update(timed_out=False, exit_code=0)
+        lifecycle = dict(returncode=124, process_exited=True, scope_closed=case == "native_pending")
+        trace.append(dict(type="process_lifecycle", lifecycle=lifecycle))
+        error = '{"code":"TIMEOUT","message":"Command timed out."}'
+    if case in ("native_pending", "native_scope_open", "broker_pending", "earlier_pending"):
+        gateway_error = "Model request unsettled after Worker exit"
+        final.update(
+            usage=None, error=gateway_error, finish_reason=None, error_kind="unsettled", error_stage="worker_exit"
+        )
+        error += f"; TrustedModelGateway: {gateway_error}"
+        if case == "earlier_pending":
+            records.insert(0, dict(final))
+    if case in ("accounted_length", "unaccounted_length", "later_transport_error", "no_timeout"):
+        gateway_error = "Model generation did not complete: length"
+        final.update(finish_reason="length", error=gateway_error, usage=None if case == "unaccounted_length" else usage)
+        error += f"; TrustedModelGateway: {gateway_error}"
+        if case == "later_transport_error":
+            error += "; Model HTTP 500"
+    if case.startswith("upstream_"):
+        code = int(case.removeprefix("upstream_"))
+        final.update(status_code=code, usage=None, error=f"Model HTTP {code}", finish_reason=None)
+        error += f"; TrustedModelGateway: Model HTTP {code}"
+    if case == "unfinished":
+        final.update(usage=None, finish_reason=None)
+    if case == "no_timeout":
+        container.update(timed_out=False, exit_code=0)
+    if case == "cleanup_unknown":
+        container["removed"] = False
+    if case == "identity_conflict":
+        container["execution_id"] = "old-call"
+    billed = collect_usage(records)
+    if case == "usage_mismatch":
+        billed.llm_calls += 1
+
+    assert jiuwenswarm.scoreable_jiuwen_execution_timeout(error, trace, billed, run_id="run", execution_id="call") is (
+        case in ("settled", "native_pending", "broker_pending", "accounted_length")
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "settled_stop",
+        "settled_tool_calls",
+        "accounted_length",
+        "legacy_accounted_length",
+        "not_timed_out",
+        "other_exit",
+        "unclean",
+        "unclean_patch",
+        "unsettled",
+        "missing_finish",
+        "missing_usage",
+        "violation",
+        "gateway_error",
+        "not_swebench",
+    ],
+)
 def test_workspace_failure_requires_clean_container_and_settled_audit(
     tmp_path,
     monkeypatch,
@@ -377,6 +779,8 @@ def test_workspace_failure_requires_clean_container_and_settled_audit(
         records[-1]["usage"] = None
     if case == "gateway_error":
         records[-1].update(status_code=402, error="Model HTTP 402")
+    if case in ("accounted_length", "legacy_accounted_length"):
+        records[-1].update(finish_reason="length", error="Model generation did not complete: length")
     error = "Sandbox task failed or timed out"
     timed_out, exit_code, logs, patch = case != "not_timed_out", 1 if case == "other_exit" else 137, "", b"\x00"
     if case == "unclean_patch":
@@ -395,14 +799,16 @@ def test_workspace_failure_requires_clean_container_and_settled_audit(
         logs = base64.b64encode(struct.pack(">BxxxI", 1, len(native)) + native).decode()
         patch = b"--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+after\n"
         records[-1].update(finish_reason="length", error="Model generation did not complete: length")
-    audit = dict(records=records, violations=["policy violation"] if case == "violation" else [])
+    audit = dict(records=records, max_calls=24, violations=["policy violation"] if case == "violation" else [])
     result = dict(
         timed_out=timed_out,
         exit_code=exit_code,
         logs=logs,
-        files={task_workspace.LEGACY_PATCH_RESULT: base64.b64encode(patch).decode()},
+        files={task_workspace.PATCH_RESULT: base64.b64encode(patch).decode()},
         audit={"corsi-gateway-audit.json": base64.b64encode(json.dumps(audit).encode()).decode()},
     )
+    if case in ("accounted_length", "legacy_accounted_length"):
+        result["failure_kind"] = "execution_timeout"
 
     def execute(request, *, cancelled):
         return dict(
@@ -414,6 +820,7 @@ def test_workspace_failure_requires_clean_container_and_settled_audit(
         )
 
     backend = "jiuwenswarm-source"
+    monkeypatch.setenv("CORSI_EXECUTION_ID", "evaluation:test-call")
     monkeypatch.setattr(broker_task, "client_from_environment", lambda: SimpleNamespace(execute=execute))
     llm = dict(api_key="test-key", base_url="http://localhost", model_name="test-model", max_tokens=32)
     broker_adapter = SimpleNamespace(
@@ -429,8 +836,12 @@ def test_workspace_failure_requires_clean_container_and_settled_audit(
         return asyncio.run(broker_task.run_task(broker_adapter, resources, prompt, ctx))
 
     target = AgentTarget.__new__(AgentTarget)
-    target.config = dict(backend=backend, failure_policy="fail", provider="test")
+    target.config = dict(
+        backend=backend, failure_policy="fail", provider="test", score_on_execution_timeout=case == "accounted_length"
+    )
     target.run_id = "test-run"
+    if case != "not_swebench":
+        target.execution = {"workspace": {"kind": "git"}, "result": {"kind": "git_patch"}}
     adapter = SimpleNamespace(run_task=run_task)
     resources = materialize_benchmark(tmp_path / "candidate")
     store = SimpleNamespace(materialize=lambda _: nullcontext(resources))
@@ -439,25 +850,28 @@ def test_workspace_failure_requires_clean_container_and_settled_audit(
         task_id="task",
         content_id="content",
         repetition=0,
-        public_input={} if case == "not_swebench" else {"swebench_workspace": {}},
+        execution_input=(
+            None
+            if case == "not_swebench"
+            else {"workspace": dict(base_commit="a" * 40, artifact=dict(key="b" * 64, sha256="c" * 64))}
+        ),
     )
     archive = SimpleNamespace(write_json_artifact=lambda path, _: {"path": path})
 
     with pytest.raises(AdapterError, match=error) as raised:
         target._execute(adapter, store, snapshot, archive, task, "task", llm, ())
 
-    retryable = case in ("settled_stop", "settled_tool_calls")
+    retryable = case in ("settled_stop", "settled_tool_calls", "accounted_length")
     assert raised.value.retryable is retryable
     assert raised.value.fatal is not retryable
     facts = raised.value.facts
     assert facts["status"] == "failed"
     assert "model_patch" not in facts["output"]
-    assert not any(
-        step.get("type") in (task_workspace.LEGACY_STOP_EVENT, task_workspace.WORKSPACE_STOP_EVENT)
-        for step in facts["output"]["trace"]
-    )
+    assert not any(step.get("type") == task_workspace.WORKSPACE_STOP_EVENT for step in facts["output"]["trace"])
+    assert facts.get("task_failure_kind") == ("execution_timeout" if case == "accounted_length" else None)
     if retryable:
-        assert facts["output"]["failure_kind"] == "transient"
+        expected_kind = "execution_timeout" if case == "accounted_length" else "transient"
+        assert facts["output"]["failure_kind"] == expected_kind
         assert facts["token_usage"]["usage"] == dict(input_tokens=16, output_tokens=4)
     container = next(step for step in facts["output"]["trace"] if step["type"] == "task_container")
     assert container["timed_out"] is result["timed_out"]
@@ -495,3 +909,129 @@ def test_swebench_incomplete_run_recovers_only_a_settled_noninteractive_round(mi
     assert target._failure_kind(error, trace, workspace=None, usage_complete=True) == "execution"
     target.config = dict(backend="dsh")
     assert target._failure_kind(error, trace, workspace={}, usage_complete=True) == "execution"
+
+
+@pytest.mark.parametrize("key", ["score_on_model_call_budget", "score_on_execution_timeout"])
+def test_task_failure_score_option_is_target_only_and_preserves_the_default(key):
+    options = dict(
+        backend="jiuwenswarm",
+        container_image="test-image",
+        model_only_network=True,
+        trusted_model_gateway=True,
+    )
+    expected = AgentTarget.normalize_config(options, base_dir=None)
+    assert key not in expected
+    assert AgentTarget.normalize_config(dict(options, **{key: False}), base_dir=None) == expected
+    assert AgentTarget.normalize_config(dict(options, **{key: True}), base_dir=None) == dict(expected, **{key: True})
+    with pytest.raises(ValueError, match=f"{key} must be boolean"):
+        AgentTarget.normalize_config(dict(options, **{key: "true"}), base_dir=None)
+    with pytest.raises(ValueError, match="requires a Broker Task"):
+        AgentTarget.normalize_config({key: True}, base_dir=None)
+    with pytest.raises(ValueError, match=key):
+        normalize_native(dict(options, **{key: True}), base_dir=None)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "exhausted",
+        "structured_rejection",
+        "legacy",
+        "invalid_request",
+        "role_budget",
+        "upstream_error",
+        "unsettled",
+        "timeout",
+        "unclean",
+        "evidence",
+    ],
+)
+def test_swebench_target_fails_only_the_task_for_settled_model_call_budget(tmp_path, monkeypatch, case):
+    usage = dict(prompt_tokens=8, completion_tokens=2, total_tokens=10)
+    records = [dict(status_code=200, error=None, finish_reason="tool_calls", usage=usage)]
+    violations = ["Invalid request or trusted model budget exhausted"]
+    audit = dict(records=records, max_calls=1, budget_exhausted=case != "invalid_request", violations=violations)
+    if case == "structured_rejection":
+        audit.update(violations=[], task_budget_rejections={"default": 1})
+    if case == "role_budget":
+        audit.update(violations=[], budget_exhausted=False, role_budget_rejections={"default": {"count": 1}})
+    if case == "upstream_error":
+        records[0].update(status_code=502, error="Model HTTP 502")
+    if case == "unsettled":
+        records[0].update(usage=None, finish_reason=None)
+    native = json.dumps(dict(output="", error="Native model request failed", steps=[])).encode()
+    timed_out = case == "timeout"
+    result = dict(
+        timed_out=timed_out,
+        exit_code=137 if timed_out else 0,
+        logs=base64.b64encode(struct.pack(">BxxxI", 1, len(native)) + native).decode(),
+        audit={"corsi-gateway-audit.json": base64.b64encode(json.dumps(audit).encode()).decode()},
+    )
+
+    def execute(request, *, cancelled):
+        return dict(
+            run_id=request["run_id"],
+            resources={"task": "task-container"},
+            image_id="test-image",
+            cleanup_confirmed=case != "unclean",
+            result=result,
+            **(
+                {"archived_execution_artifacts": {"manifest": {"complete": False}, "references": []}}
+                if case == "evidence"
+                else {}
+            ),
+        )
+
+    target = AgentTarget.__new__(AgentTarget)
+    target.config = dict(
+        backend="jiuwenswarm-source",
+        failure_policy="stop",
+        provider="test",
+        score_on_model_call_budget=case != "legacy",
+    )
+    target.run_id = "test-run"
+    target.execution = {"workspace": {"kind": "git"}, "result": {"kind": "git_patch"}}
+    llm = dict(api_key="test-key", base_url="http://localhost", model_name="test-model", max_tokens=32)
+    broker_adapter = SimpleNamespace(
+        name="jiuwenswarm-source",
+        llm_config=llm,
+        timeout=10,
+        upstream_stream=True,
+        max_calls=1,
+        container_image="test-image",
+    )
+    monkeypatch.setattr(broker_task, "client_from_environment", lambda: SimpleNamespace(execute=execute))
+
+    def run_task(resources, prompt, working, *, ctx):
+        return asyncio.run(broker_task.run_task(broker_adapter, resources, prompt, ctx))
+
+    resources = materialize_benchmark(tmp_path / "candidate")
+    task = SimpleNamespace(
+        task_id="task",
+        content_id="content",
+        repetition=0,
+        execution_input={"workspace": dict(base_commit="a" * 40, artifact=dict(key="b" * 64, sha256="c" * 64))},
+    )
+    with pytest.raises(AdapterError) as raised:
+        target._execute(
+            SimpleNamespace(run_task=run_task),
+            SimpleNamespace(materialize=lambda _: nullcontext(resources)),
+            SimpleNamespace(snapshot_id="candidate"),
+            SimpleNamespace(write_json_artifact=lambda path, _: {"path": path}),
+            task,
+            "task",
+            llm,
+            (),
+        )
+
+    failure = raised.value
+    scoreable = case in ("exhausted", "structured_rejection")
+    assert not failure.retryable
+    assert failure.fatal is not scoreable
+    assert failure.facts.get("task_failure_kind") == ("model_call_budget" if scoreable else None)
+    assert failure.facts["status"] == "failed"
+    assert "model_patch" not in failure.facts["output"]
+    if scoreable:
+        assert failure.facts["output"]["failure_kind"] == "model_call_budget"
+        assert failure.facts["token_usage"]["complete"] is True
+        assert failure.facts["token_usage"]["usage"] == dict(input_tokens=8, output_tokens=2)

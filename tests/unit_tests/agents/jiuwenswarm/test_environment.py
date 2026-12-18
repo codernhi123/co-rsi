@@ -11,11 +11,51 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from corsi.agents.jiuwenswarm.environment import SOURCES, _fetch_source, _inputs, load_environment
+from corsi.agents.jiuwenswarm.environment import (
+    SOURCES,
+    _fetch_source,
+    _inputs,
+    _source_cache_checkout,
+    load_environment,
+)
 from corsi.cli import main
 
 
 class SourceFetchTests(unittest.TestCase):
+    def test_source_cache_prefers_component_checkouts_for_shared_upstream(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            mirror = root / "agent-protocol"
+            mirror.mkdir()
+            for role, path in (("a4p", "agent-protocol-a4p"), ("intelli-router", "agent-protocol-router")):
+                reference = dict(path=f"RSI/code/{path}", url="https://example.test/agent-protocol.git")
+                component = root / path
+                component.mkdir()
+                with self.subTest(role=role):
+                    self.assertEqual(_source_cache_checkout(root, role, reference), component)
+                    component.rmdir()
+                    self.assertEqual(_source_cache_checkout(root, role, reference), mirror)
+
+    def test_timeout_removes_its_shallow_lock_before_retry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            lock = source / ".git/shallow.lock"
+            lock.parent.mkdir()
+            attempts = []
+
+            def fetch(*args, **kwargs):
+                self.assertFalse(lock.exists())
+                attempts.append(args)
+                if len(attempts) == 1:
+                    lock.touch()
+                    raise TimeoutError()
+
+            with patch("corsi.agents.jiuwenswarm.environment._git", side_effect=fetch):
+                with redirect_stderr(io.StringIO()):
+                    _fetch_source(source, "jiuwenswarm", "https://example.test/repo", "pinned", cancelled=lambda: False)
+            self.assertEqual(len(attempts), 2)
+            self.assertFalse(lock.exists())
+
     def test_fetch_preserves_preexisting_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary)

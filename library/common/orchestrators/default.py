@@ -65,7 +65,7 @@ class DefaultOrchestrator:
             key=f"{attempt}:select",
             stage_input=dict(
                 attempt=attempt,
-                versions=runtime.versions(versions),
+                versions=runtime.selection_versions(attempt, versions),
                 history=tuple(history),
                 ctx=ctx,
             ),
@@ -85,7 +85,11 @@ class DefaultOrchestrator:
         )
         candidate = mutation["snapshot_id"]
         if candidate is None and "benchmark_tool_artifacts" not in mutation:
-            runtime.finish_attempt(attempt, "no_change", "No actual diff", parent=parent)
+            decline = runtime.artifact(f"{attempt}:optimize", "optimize-no-change")
+            reason = decline.get("reason") if isinstance(decline, dict) else None
+            if not isinstance(reason, str) or not reason.strip():
+                reason = "No actual diff"
+            runtime.finish_attempt(attempt, "no_change", reason, parent=parent)
             return
         if candidate is not None:
             runtime.record_candidate(attempt, parent, mutation, report)

@@ -18,7 +18,8 @@ def command(args):
         from corsi.views.publication import _snapshot
 
         baseline, candidate = root_path(args.compare), root_path(directory)
-        result = compare(baseline, candidate, {path: _snapshot(path)[0] for path in (baseline, candidate)})
+        reports = {path: _snapshot(path)[0] for path in (baseline, candidate)}
+        result = compare(baseline, candidate, reports)
         return result, 0 if result["passed"] else 1
     if (directory / "reports/experiment.json").is_file():
         directory = directory / "run"

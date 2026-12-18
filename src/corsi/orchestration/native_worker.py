@@ -19,6 +19,7 @@ class CapabilityWorker:
         self.records = []
 
     def edit(self, root, instruction, scope, *, allow_create_delete=False):
+        guard = scope_guard(scope)
         files = tree(root)
         history_query = getattr(self.ctx, "history_query", None)
         extra = {}
@@ -39,7 +40,6 @@ class CapabilityWorker:
             **extra,
         )
         after = result["files"]
-        guard = scope_guard(scope)
         if not allow_create_delete and set(after) != set(files):
             raise ValueError("Agent added or deleted files")
         for deleted in sorted(set(files) - set(after)):

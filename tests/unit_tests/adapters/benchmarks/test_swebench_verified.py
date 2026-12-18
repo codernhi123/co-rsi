@@ -60,7 +60,7 @@ def test_verified_rejects_cached_parquet_with_wrong_checksum(tmp_path):
 
 
 def test_verified_sampling_is_repeatable_and_private(tmp_path, monkeypatch):
-    from adapters.benchmarks.swebench import workspace_source
+    from adapters.benchmarks.swebench import official, workspace_source
 
     raw = _raw(tmp_path, _rows())
     monkeypatch.setattr(verified, "fetch_sources", lambda *args, **kwargs: raw)
@@ -78,6 +78,13 @@ def test_verified_sampling_is_repeatable_and_private(tmp_path, monkeypatch):
     plan = SWEBENCH.plan_dataset(config, {"cancelled": lambda: False})
     assert plan["data"] == verified.definition()
     observed = []
+    prepared_dependencies = []
+
+    def freeze_dependencies(rows, *, offline, cancelled):
+        assert offline and not cancelled()
+        prepared_dependencies.append([row["instance_id"] for row in rows])
+
+    monkeypatch.setattr(official, "prepare_dependencies", freeze_dependencies)
     for name in ("first", "second"):
         root = tmp_path / name
         root.mkdir()
@@ -92,7 +99,7 @@ def test_verified_sampling_is_repeatable_and_private(tmp_path, monkeypatch):
         assert len(set(ids)) == 4
         observed.append(ids)
         prepared = SWEBench.prepare(
-            {"manifest": str(manifest), "task_protocol": "git_workspace_v1"},
+            {"manifest": str(manifest)},
             PreparationContext(root, name, "prepare", None),
         )
         assert prepared["conditions"]["primary_metric"] == "resolved"
@@ -104,10 +111,11 @@ def test_verified_sampling_is_repeatable_and_private(tmp_path, monkeypatch):
         assert private["sha256"] == sha256((root / private["path"]).read_bytes()).hexdigest()
         assert "PRIVATE TEST PATCH" in (root / private["path"]).read_text()
     assert observed[0] == observed[1]
+    assert prepared_dependencies == observed
 
 
 def test_verified_explicit_membership_and_invalid_requests(tmp_path, monkeypatch):
-    from adapters.benchmarks.swebench import workspace_source
+    from adapters.benchmarks.swebench import official, workspace_source
 
     raw = _raw(tmp_path, _rows())
     monkeypatch.setattr(verified, "fetch_sources", lambda *args, **kwargs: raw)
@@ -116,6 +124,7 @@ def test_verified_explicit_membership_and_invalid_requests(tmp_path, monkeypatch
         "cached_checkout",
         lambda repo, commit, **kwargs: {"key": "b" * 64, "sha256": "b" * 64},
     )
+    monkeypatch.setattr(official, "prepare_dependencies", lambda *args, **kwargs: None)
     instances = {"train": ["demo__repo-4"], "val": [], "test": ["demo__repo-2"]}
     counts = {"train": 1, "val": 0, "test": 1}
     config = {"source": "swebench_verified_v1", "seed": 1, "counts": counts, "instances": instances}

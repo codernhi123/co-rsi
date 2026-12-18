@@ -20,6 +20,7 @@ pytestmark = pytest.mark.unit
         (("evaluation", "benchmark"), "scoring", "text_em_f1", "requires either use/variant or module/name"),
         (("target", "runtime"), "max_tokens", True, "max_tokens: Invalid integer or range"),
         ((), "typo_field", 4, r"experiment\.typo_field=4"),
+        ((), "audit_initial_version", "false", "audit_initial_version must be a boolean"),
         (
             ("orchestrator", "operators", "gate"),
             "use",

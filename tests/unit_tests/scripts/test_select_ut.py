@@ -320,6 +320,26 @@ def test_gepa_recipe_change_selects_real_binding_test():
             "agents/jiuwenswarm/test_source_target",
             "adapters/test_swebench_workspace",
         ),
+        (
+            "config/defaults/ahe_workspace.yaml",
+            "library/algorithms/ahe/operators/optimize/test_ahe_liteagent",
+            "orchestration/test_recipe_stages",
+        ),
+        (
+            "config/defaults/broker.yaml",
+            "adapters/broker/test_experiment_broker",
+            "reports/test_epoch_coverage",
+        ),
+        (
+            "config/defaults/jiuwenswarm_task.yaml",
+            "agents/jiuwenswarm/test_source_target",
+            "adapters/test_swebench_workspace",
+        ),
+        (
+            "config/defaults/swebench_workspace.yaml",
+            "adapters/test_swebench_workspace",
+            "agents/jiuwenswarm/test_source_target",
+        ),
     ],
 )
 def test_repository_rules_run_related_dynamic_consumers(source, expected, unrelated):

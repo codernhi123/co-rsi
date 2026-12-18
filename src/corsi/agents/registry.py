@@ -176,6 +176,7 @@ class Harness:
     workspace_entry: str | None = None
     workspace_validate: str | None = None
     workspace_patch_stop: str | None = None
+    scoreable_execution_timeout: str | None = None
     workspace_retry: str | None = None
     workspace_round_interrupted: str | None = None
 
@@ -266,6 +267,7 @@ HARNESSES = {
         container_entry="adapters.targets.harness.dsh:run_pinned_task",
         workspace_entry="adapters.targets.harness.dsh:run_in_workspace",
         workspace_patch_stop="adapters.targets.harness.dsh:workspace_patch_stop",
+        workspace_retry="corsi.agents.dsh.failures:workspace_retry",
         archived_container_entries=(
             "corsi.agents.dsh.runner:run_pinned_task",
             "corsi.agents.dsh.container_entry:run_pinned_task",
@@ -379,6 +381,7 @@ HARNESSES = {
         workspace_entry="adapters.targets.harness.jiuwenswarm:run_in_workspace",
         workspace_validate="adapters.targets.harness.jiuwenswarm:validate_workspace_resources",
         workspace_patch_stop="adapters.targets.harness.jiuwenswarm:workspace_patch_stop",
+        scoreable_execution_timeout="adapters.targets.harness.jiuwenswarm:scoreable_jiuwen_execution_timeout",
         workspace_retry="adapters.targets.harness.jiuwenswarm:workspace_retry",
         workspace_round_interrupted="adapters.targets.harness.jiuwenswarm:workspace_round_interrupted",
         archived_container_entries=(
@@ -428,6 +431,7 @@ HARNESSES = {
         workspace_entry="adapters.targets.harness.jiuwenswarm:run_source_in_workspace",
         workspace_validate="adapters.targets.harness.jiuwenswarm:validate_source_workspace_resources",
         workspace_patch_stop="adapters.targets.harness.jiuwenswarm:workspace_patch_stop",
+        scoreable_execution_timeout="adapters.targets.harness.jiuwenswarm:scoreable_jiuwen_execution_timeout",
         workspace_retry="adapters.targets.harness.jiuwenswarm:workspace_retry",
         workspace_round_interrupted="adapters.targets.harness.jiuwenswarm:workspace_round_interrupted",
         archived_container_entries=(

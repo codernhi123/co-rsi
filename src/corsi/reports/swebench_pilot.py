@@ -8,10 +8,10 @@ from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
-from adapters.benchmarks.swebench.official import EVALUATOR_VERSION
 from adapters.benchmarks.swebench.scoring import prediction, scoring_identity
 from corsi.adapters.benchmarks.binding import experiment_name
-from corsi.views.swebench_trace import workspace_stop_reasons
+from library.domains.swebench.identity import EVALUATOR_VERSION
+from library.domains.swebench.trace import workspace_stop_reasons
 
 
 def read_json(path):

@@ -27,7 +27,13 @@ from corsi.contracts.benchmark import (
     validate_execution_input,
     validate_metrics,
 )
-from corsi.contracts.evaluation import EvalReport, validate_report
+from corsi.contracts.evaluation import (
+    TASK_EXECUTION_FAILURE_KINDS,
+    EvalReport,
+    evaluation_complete,
+    scored_task_execution_failure,
+    validate_report,
+)
 from corsi.contracts.evaluation import validate_comparable as validate_comparable
 from corsi.substrate.evaluation.outcomes import verdict_summary_from_items
 from corsi.substrate.metering.llm_meter import BudgetExhausted, CallContext
@@ -541,6 +547,10 @@ class Evaluator:
             conditions["require_all_attempted"] = True
         elif getattr(self.target, "requires_usage", False):
             conditions["require_all_graded"] = True
+        for kind in TASK_EXECUTION_FAILURE_KINDS:
+            field = f"score_on_{kind}"
+            if getattr(self.target, field, False):
+                conditions[field] = True
         if not conditions["metrics"] or any(
             not isinstance(name, str)
             or not name
@@ -810,15 +820,7 @@ class Evaluator:
             errors=statuses.count("error"),
             cancelled=statuses.count("cancelled"),
             not_started=statuses.count("not_started"),
-            complete=(
-                bool(items)
-                and not any(item.get("evidence_incomplete") for item in items)
-                and (not conditions.get("require_all_graded", False) or graded_count == len(items))
-                and (
-                    not conditions.get("require_all_attempted", False)
-                    or all(status in ("graded", "error") for status in statuses)
-                )
-            ),
+            complete=evaluation_complete(conditions, items),
             failure_scored=len(items) - graded_count,
             coverage=graded_count / len(items) if items else 0,
             denominator=len(scores),
@@ -1100,6 +1102,7 @@ class Evaluator:
                         normalization=report_usage.get("normalization"),
                         complete=report_usage.get("complete", True) is True,
                         metering=receipt_part.get("metering", metering),
+                        deterministic_grading=stage == "grade" and conditions["grading_metering"]["no_model"],
                         **({"role_usage": report_usage["role_usage"]} if report_usage.get("role_usage") else {}),
                     )
             if failure is None:
@@ -1143,6 +1146,12 @@ class Evaluator:
                     failed_stage=stage,
                     retries=retries,
                 )
+                kind = failure.facts.get("task_failure_kind")
+                exhausted = kind != "execution_timeout" or (not retry_excluded and retries == recovery.max_retries)
+                if kind in TASK_EXECUTION_FAILURE_KINDS and exhausted:
+                    scored_failure = dict(item, failure_kind=kind)
+                    if scored_task_execution_failure(conditions, scored_failure):
+                        item["failure_kind"] = kind
                 return failure.cancelled or failure.fatal
             restored_recovery = previous_recoveries.get(ordinal)
             if restored_recovery is not None:

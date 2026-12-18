@@ -62,6 +62,18 @@ def _git(directory, *arguments, cancelled=lambda: False):
     )
 
 
+def _source_cache_checkout(cache, name, reference):
+    """Resolve the local component checkout or a shared upstream mirror."""
+    directory = Path(os.path.abspath(cache))
+    component = directory / Path(reference["path"]).name
+    if component.is_dir():
+        return component
+    mirror = directory / Path(reference["url"]).stem
+    if mirror.is_dir():
+        return mirror
+    raise ValueError(f"Source cache is missing: {name}")
+
+
 def _fetch_source(source, name, remote, commit, *, cancelled):
     from corsi.substrate.process.supervision import ExecutionUncertain
 
@@ -263,9 +275,7 @@ def setup_environment(directory, *, source_cache=None, offline=False, cancelled=
                 if any(path.name != ".git" for path in source.iterdir()):
                     raise ValueError("Incomplete checkout contains files; choose a new directory")
                 if source_cache is not None:
-                    remote = Path(os.path.abspath(source_cache)) / Path(reference["url"]).stem
-                    if not remote.is_dir():
-                        raise ValueError(f"Source cache is missing: {name}")
+                    remote = _source_cache_checkout(source_cache, name, reference)
                 elif offline:
                     raise ValueError("Offline setup requires --source-cache")
                 else:

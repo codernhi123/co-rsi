@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.adapters.workers.workspace.staging import ScopeSpec, edit_existing
+from corsi.adapters.workers.workspace.staging import ScopeSpec, edit_existing, scope_guard
 
 
 def test_worker_overlap_default_deny_and_hidden_files(tmp_path):
@@ -42,3 +42,23 @@ def test_worker_rejects_editable_readonly_overlap_write(tmp_path):
     with pytest.raises(ValueError, match="outside editable scope"):
         asyncio.run(edit_existing(tmp_path, "", scope, record, invoke, lambda: []))
     assert (tmp_path / "read").read_text() == "original"
+
+
+def test_worker_scope_accepts_canonical_scope_without_executable_opt_in():
+    scope = ScopeSpec(
+        editable_globs=[".git/config", ".mcp.json", "prompt.txt"],
+        readonly_globs=[],
+        no_access_globs=[],
+        allow_executable_agent_config=[],
+    )
+    guard = scope_guard(scope)
+
+    assert guard.resolve(".git/config") == "no_access"
+    assert guard.resolve(".mcp.json") == "readonly"
+    assert guard.resolve("prompt.txt") == "editable"
+
+
+def test_worker_scope_rejects_editable_executable_config_without_sandbox_only_execution():
+    scope = ScopeSpec([".mcp.json"], [], [], allow_executable_agent_config=[".mcp.json"])
+    with pytest.raises(ValueError, match="requires a sandbox-only Worker"):
+        scope_guard(scope)

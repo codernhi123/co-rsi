@@ -8,8 +8,8 @@ from corsi.adapters.targets.harness.agent import AgentTarget
 from corsi.adapters.targets.local import LocalTarget
 from corsi.agents.registry import harness, resolve
 from corsi.run.broker_environment import NATIVE_TYPES
-from corsi.run.experiment import _target_reference
 from corsi.run.harness import bind_target_scoped_filter
+from corsi.run.target_identity import target_reference
 
 
 def test_native_default_and_compatibility_share_one_implementation():
@@ -30,4 +30,4 @@ def test_native_and_old_bindings_keep_backend_filter_and_transfer(module, name):
     operators = {"filter": {"use": "resource_guard"}}
     bind_target_scoped_filter({"adapter": binding}, operators)
     assert operators["filter"]["config"]["backend"] == "jiuwenswarm"
-    assert _target_reference(binding) == ("corsi.adapters.targets.local", "LocalTarget")
+    assert target_reference(binding) == ("corsi.adapters.targets.local", "LocalTarget")

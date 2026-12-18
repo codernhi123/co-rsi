@@ -17,7 +17,7 @@ from corsi.contracts.records import ArtifactRef, ExecutionArtifactManifest
 
 from .errors import SandboxError
 from .options import ROLE_UPSTREAM_CAPABILITY, effective_artifact_limit, uses_role_upstreams
-from .payload import ARTIFACT_CHUNK, ARTIFACT_LIMIT, ARTIFACT_LIMIT_CAPABILITY, MAX_BYTES
+from .payload import ARTIFACT_CHUNK, ARTIFACT_LIMIT_CAPABILITY, MAX_CONTROL_RESPONSE_BYTES, MAX_EXECUTION_ARTIFACT_PATHS
 
 
 class _TransientBrokerError(SandboxError):
@@ -111,7 +111,7 @@ class BrokerClient:
                 {"Content-Type": "application/json", "Authorization": "Bearer " + token},
             )
             response = connection.getresponse()
-            response_limit = (ARTIFACT_CHUNK * 4 // 3 + 128) if operation == "artifact" else MAX_BYTES * 4
+            response_limit = (ARTIFACT_CHUNK * 4 // 3 + 128) if operation == "artifact" else MAX_CONTROL_RESPONSE_BYTES
             raw = response.read(response_limit + 1)
             if len(raw) > response_limit:
                 raise SandboxError("Broker response exceeds limit")
@@ -210,10 +210,10 @@ class BrokerClient:
         rows = (receipt.get("result") or {}).get("execution_artifacts")
         if rows is None:
             rows = receipt["interrupted_artifacts"]
-        if not isinstance(rows, list) or not 1 <= len(rows) <= 9:
+        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_EXECUTION_ARTIFACT_PATHS + 1:
             raise ValueError("Invalid execution artifact manifest")
         entries = []
-        limit = effective_artifact_limit({}, receipt.get("max_artifact_bytes", ARTIFACT_LIMIT))
+        limit = effective_artifact_limit({}, receipt.get("max_artifact_bytes"))
         for artifact_id, row in enumerate(rows):
             if expired and row["sha256"] is not None:
                 row = dict(row, retained_bytes=0, sha256=None, complete=False, reason="retention_expired")

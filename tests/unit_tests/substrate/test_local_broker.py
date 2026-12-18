@@ -2,11 +2,16 @@
 """Host-side Docker endpoint selection and diagnostic behavior."""
 
 import csv
+import hashlib
+import hmac
 import json
+import shutil
+import subprocess
 
 import pytest
 
 from corsi.substrate.sandbox import local_broker
+from tests.support.paths import git_executable
 
 
 @pytest.fixture
@@ -20,6 +25,7 @@ def docker_source(tmp_path):
         "examples/hello_world/recipe.yaml",
         "examples/paper_refinement/recipe.yaml",
         "library/__init__.py",
+        "apps/rsi_lab/frontend/app.js",
         "adapters/benchmarks/searchqa/assets/source.json",
         "adapters/benchmarks/registry.py",
         "apps/rsi_lab/__init__.py",
@@ -63,6 +69,8 @@ def test_automatic_docker_build_receives_only_runtime_sources(
         "examples/cannbench/grading.ssh.yaml",
         "examples/paper_refinement/.paper_cache/paper.pdf",
         "examples/.cache/data.json",
+        "apps/rsi_lab/.env",
+        "apps/rsi_lab/__pycache__/server.pyc",
         "src/corsi/__pycache__/code.pyc",
         "src/corsi/code.pyc",
     ):
@@ -104,40 +112,49 @@ def test_automatic_docker_build_receives_only_runtime_sources(
     assert local_broker.image(target, "linux/arm64", root, digest, lambda: False, False, probe=False) == "image-id"
 
 
-def test_docker_build_digest_includes_benchmark_inputs_and_licenses(docker_source):
-    root, _ = docker_source
-    for name in (
+@pytest.mark.parametrize(
+    "name",
+    [
         "LICENSE",
         "Third_Party_Open_Source_Software_Notice.txt",
         "adapters/benchmarks/searchqa/assets/source.json",
         "adapters/benchmarks/registry.py",
-    ):
-        original = local_broker.source_digest(root)
-        (root / name).write_text(f"changed {name}", encoding="utf-8")
-        assert local_broker.source_digest(root) != original
+        "apps/rsi_lab/frontend/app.js",
+    ],
+)
+def test_docker_build_digest_includes_runtime_inputs_and_licenses(docker_source, name):
+    root, _ = docker_source
+    original = local_broker.source_digest(root)
+    (root / name).write_text("changed build input", encoding="utf-8")
+    assert local_broker.source_digest(root) != original
 
 
-def test_broker_reports_missing_source_input_before_preparing_image(docker_source, monkeypatch):
+def test_docker_build_source_respects_checkout_ignore_rules(docker_source):
+    root, required = docker_source
+    git = git_executable()
+    subprocess.run([git, "init", "--quiet", str(root)], check=True)
+    (root / ".git" / "info" / "exclude").write_text("apps/rsi_lab/local-report.txt\n", encoding="utf-8")
+    original = local_broker.source_digest(root)
+    (root / "apps/rsi_lab/local-report.txt").write_text("local output", encoding="utf-8")
+    assert local_broker.source_digest(root) == original
+    assert {path.as_posix() for path in local_broker.source_inputs(root)} == required
+
+
+@pytest.mark.parametrize("missing", ["LICENSE", "uv.lock", "containers/agents/Dockerfile", "config"])
+def test_broker_reports_missing_source_input_before_preparing_image(docker_source, monkeypatch, missing):
     root, _ = docker_source
     monkeypatch.setattr(local_broker, "SOURCE", root)
     monkeypatch.setattr(local_broker, "engine", lambda: ("engine", "linux/arm64", "/dev/socket"))
     monkeypatch.setenv("CORSI_RUNTIME_DIR", str(root / "broker"))
     monkeypatch.setattr(local_broker, "image", lambda *_, **__: pytest.fail("Image preparation started"))
-    for missing in ("LICENSE", "config"):
-        path = root / missing
-        if path.is_dir():
-            (path / "official_cases.json").unlink()
-            path.rmdir()
-        else:
-            path.unlink()
-        with pytest.raises(RuntimeError, match="Required CO-RSI Docker build input") as error:
-            local_broker.prepare([], set(), {}, probe=True)
-        assert str(error.value).endswith(f": {missing}")
-        if missing == "config":
-            path.mkdir()
-            (path / "official_cases.json").write_text("config/official_cases.json", encoding="utf-8")
-        else:
-            path.write_text(missing, encoding="utf-8")
+    path = root / missing
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+    with pytest.raises(RuntimeError, match="Required CO-RSI Docker build input") as error:
+        local_broker.prepare([], set(), {}, probe=True)
+    assert str(error.value).endswith(f": {missing}")
 
 
 def test_broker_distinguishes_installed_wheel_from_source_checkout(tmp_path, monkeypatch):
@@ -276,8 +293,6 @@ def test_broker_prepare_lock_is_released_on_process_exit(tmp_path):
 
 @pytest.mark.parametrize(("unsafe", "probe"), [("directory", True), ("link", False)])
 def test_existing_broker_rejects_unsafe_credentials(tmp_path, monkeypatch, unsafe, probe):
-    import hashlib
-    import hmac
     import os
 
     if os.name != "posix":

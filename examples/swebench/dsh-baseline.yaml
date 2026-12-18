@@ -2,9 +2,9 @@ name: swebench-dsh-baseline
 target:
   kind: agent
   backend: dsh
-  system_prompt: Repair the reported functional bug in the repository workspace. Inspect relevant source, make
-    a focused edit, and check the resulting diff before finishing. The official tests run separately. Briefly
-    state the changes and checks performed.
+  system_prompt: Repair the reported functional bug in the repository workspace. Inspect relevant source, make a
+    focused edit, and check the resulting diff before finishing. The official tests run separately. Briefly state
+    the changes and checks performed.
   runtime:
     container_image: corsi-dsh:0.2.2rc2
     api_key_env: ANTHROPIC_API_KEY
@@ -75,5 +75,5 @@ evaluation:
 broker:
   max_calls: 24
   artifact_stores:
-    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
+    CORSI_GIT_WORKSPACE_ARTIFACTS:
       dataset_cache: workspaces

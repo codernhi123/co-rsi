@@ -33,6 +33,8 @@ Use `evaluation.benchmark.use: swebench` for official patch scoring. For SWE-ben
 
 Set `broker.max_calls` to limit the number of model requests per task through the local gateway. The run checks Target and Worker requests against this limit before dispatch.
 
+Set `target.runtime.score_on_execution_timeout: true` for a JiuwenSwarm Target that uses a Broker Task and the trusted model gateway. The Target verifies that the task timed out, exited and was cleaned up. If its evaluation retries are exhausted, the Benchmark's failure score applies to that task and the evaluation continues with the remaining tasks. The report retains the timeout, the original denominator, and known and unknown usage. The policy is recorded in the evaluation conditions.
+
 Use `broker.artifact_stores` to mount trusted artifact directories read-only in the local Broker. Keys use the `CORSI_*_ARTIFACTS` environment variable names. A value of `{dataset_cache: SUBDIRECTORY}` selects a directory under the dataset cache. Use `{target_source: artifacts}` to select the artifact directory under `target.runtime.source_environment`. The run records the resolved absolute paths for resume.
 
 Declare frozen resource transfer under top-level `transfer: {from, resources, method?}` with `loop.max_attempts: 0` and `orchestrator.use: evaluation`.

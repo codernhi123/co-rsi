@@ -5,7 +5,71 @@ import importlib.util
 import os
 import sys
 from contextlib import redirect_stdout
+from functools import partial
 from pathlib import Path
+
+
+def configure_filesystem_locks(lock_manager):
+    # Pinned Core evicts closed locks from a subclass registry, while filelock
+    # caches them in the base class. Core's manager already shares live leases
+    # by path, so leave locking to it and SQLite without caching closed handles.
+    lock_manager.HybridAsyncReadWriteLock = partial(lock_manager.HybridAsyncReadWriteLock, is_singleton=False)
+
+
+def configure_filesystem_read_coverage(read_file_tool):
+    """Feed Core the numbered text window before adding empty-read diagnostics."""
+    from openjiuwen.core.common.exception.codes import StatusCode
+    from openjiuwen.harness.tools.filesystem import MaxFileReadTokenExceededError
+
+    invoke = read_file_tool.invoke
+
+    def empty_read_message(offset):
+        if offset == 0:
+            return "Warning: the file exists but the contents are empty."
+        return (
+            f"Error: The file exists but no content was returned at offset {offset}. "
+            "Use a smaller offset or read from the beginning."
+        )
+
+    class CountableReadFileTool(read_file_tool):
+        async def read_countable_text(self, file_path, offset, limit, apply_size_cap=True):
+            # Pinned Core replaces whitespace-only windows with an EOF message after
+            # formatting. Keep its read bounds and limits, and return the numbered rows.
+            start = max(0, offset) + 1
+            result = await self.operation.fs().read_file(file_path, line_range=(start, start + max(0, limit) - 1))
+            if result.code != StatusCode.SUCCESS.code:
+                raise RuntimeError(result.message)
+            content = result.data.content or ""
+            if isinstance(content, bytes):
+                content = content.decode("utf-8", errors="replace")
+            if apply_size_cap:
+                size = len(content.encode("utf-8", errors="replace"))
+                if size > self.MAX_SIZE_BYTES:
+                    raise RuntimeError(
+                        f"Error: File content ({size // 1024} KB) exceeds maximum allowed size "
+                        f"({self.MAX_SIZE_BYTES // 1024} KB). "
+                        "Use grep for specific content or read a smaller offset/limit range."
+                    )
+            tokens = self._estimate_tokens(content)
+            if tokens > self.MAX_TOKENS:
+                raise MaxFileReadTokenExceededError(tokens, self.MAX_TOKENS)
+            return self._cat_n(content)
+
+        async def invoke_with_empty_read_message(self, inputs, **kwargs):
+            result = await invoke(self, inputs, **kwargs)
+            if (
+                result.success
+                and result.data["content"] == ""
+                and self._is_text_read_for_edit(result.data["file_path"])
+            ):
+                result.data["content"] = empty_read_message(int(inputs.get("offset", 0)))
+            return result
+
+    # The upstream CLI constructs the pinned class directly. Install the
+    # subclass implementations on that class to preserve its normal entry point.
+    method_name = "_read_text"
+    setattr(read_file_tool, method_name, CountableReadFileTool.read_countable_text)
+    read_file_tool.invoke = CountableReadFileTool.invoke_with_empty_read_message
 
 
 def verify_origins():
@@ -30,6 +94,8 @@ def main():
     # Core imports can emit diagnostics; stdout must remain the native JSONL pipe.
     with redirect_stdout(sys.stderr):
         from openjiuwen.core.common.logging.log_config import configure_log_config
+        from openjiuwen.core.sys_operation.local import _rw_lock_manager
+        from openjiuwen.harness.tools.filesystem import ReadFileTool
 
         configure_log_config(
             {
@@ -48,6 +114,8 @@ def main():
 
         projecting_writer = importlib.import_module(".output", __package__ or "runtime").projecting_writer
     verify_origins()
+    configure_filesystem_locks(_rw_lock_manager)
+    configure_filesystem_read_coverage(ReadFileTool)
     manifest = os.environ.get("CORSI_JIUWEN_PROMPT_PROFILE_MANIFEST")
     if manifest:
         # This independent SDK guard is required even if the native optional

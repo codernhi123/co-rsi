@@ -19,9 +19,9 @@ target:
   system_prompt: Repair the reported functional bug in the repository workspace. Apply the selected repository_repair
     guidance in your instructions. Use list_files, read_file and write_file to inspect and edit relevant source.
     Keep the patch focused and read the changed region after editing. The official tests run separately. Briefly
-    state the changes and the checks you performed. Use only the workspace tools list_files, read_file and
-    write_file. Shell, bash, terminal and test tools are unavailable. After checking the changed source, finish
-    without requesting any other tool.
+    state the changes and the checks you performed. Use only the workspace tools list_files, read_file and write_file.
+    Shell, bash, terminal and test tools are unavailable. After checking the changed source, finish without requesting
+    any other tool.
   runtime:
     container_image: corsi-jiuwenswarm:latest
     max_calls: 24
@@ -52,9 +52,9 @@ worker:
 scope:
   editable:
   - code
-  readonly:
   - prompt
   - skill
+  readonly: []
   modules:
     process_cli:
     - sources/jiuwenswarm/jiuwenswarm/channels/process_cli/machine_entry.py
@@ -67,6 +67,10 @@ scope:
     - sources/jiuwenswarm/jiuwenswarm/server/runtime/agent_adapter/user_turn.py
     answer_assembly:
     - sources/jiuwenswarm/jiuwenswarm/channels/process_cli/machine_result.py
+    repository_repair_skill:
+    - skills/repository_repair/SKILL.md
+    system_prompt:
+    - prompts/system.md
 orchestrator:
   config:
     target_score: 1.0
@@ -77,6 +81,11 @@ orchestrator:
     diagnose:
       module: library.domains.swebench.operators.diagnose.swebench_ahe
       name: SwebenchPatchDebugger
+      config:
+        evidence:
+          patch_excerpt_chars: 1000
+          patch_preview_chars: 240
+          trace_preview_chars: 256
     filter:
       module: library.domains.swebench.operators.filter.jiuwenswarm_source_prompt_guard
       name: JiuwenSourcePromptGuard
@@ -84,6 +93,12 @@ orchestrator:
         required_entries:
           sources/jiuwenswarm/jiuwenswarm/channels/process_cli/machine_entry.py: true
           sources/jiuwenswarm/jiuwenswarm/channels/process_cli/machine_io.py: true
+        prompt_source:
+          path: sources/jiuwenswarm/jiuwenswarm/agents/harness/common/prompt/prompt_builder.py
+          symbols:
+          - build_agent_identity_prompt
+          - _identity_prompt
+          - _task_execution_prompt
     optimize:
       config:
         optimization_object:
@@ -91,18 +106,17 @@ orchestrator:
         workspace_rounds: 14
         workspace_diagnosis_chars: 60000
         objective: Improve reusable repository repair behavior using the Train diagnosis. Inspect the AHE workspace
-          and select the source file or files that own the observed behavior. SWE-bench launches agent.work.normal.
-          Trace the affected behavior to a consumer in this mode and name that execution path in the final
-          manifest. The shared agent identity prompt and the Process CLI user-turn envelope are observed in
-          the first model request. Code-mode prompt sections and Work plan-mode prompts are inactive here.
-          Use the complete workspace as context and choose a change that reaches an active consumer. Prefer
-          a runtime behavior change that can be checked from tool or model observations. Verify the type and
-          public interface of each value the edit changes. PromptSection content is a language-to-text mapping.
-          Use its normal constructor and rendering APIs. Consider the transition from inspection to editing
-          when the evidence supports it. Preserve the public Process CLI protocol, tool permissions, execution
-          budgets and normal termination. Keep the system prompt and repository skill fixed. Do not hardcode
-          task identifiers, repositories or answers. Decline the edit if the evidence does not support a change
-          within the editable source modules.
+          and select the editable source files, system prompt or repository repair Skill that govern the observed
+          behavior. SWE-bench launches agent.work.normal. Trace the affected behavior to a consumer in this mode
+          and name that execution path in the final manifest. The shared agent identity prompt and the Process CLI
+          user-turn envelope are observed in the first model request. Code-mode prompt sections and Work plan-mode
+          prompts are inactive here. Use the complete workspace as context and choose a change that reaches an active
+          consumer. Prefer a runtime behavior change that can be checked from tool or model observations. Verify
+          the type and public interface of each value the edit changes. PromptSection content is a language-to-text
+          mapping. Use its normal constructor and rendering APIs. Consider the transition from inspection to editing
+          when the evidence supports it. Preserve the public Process CLI protocol, tool permissions, execution budgets
+          and normal termination. Do not hardcode task identifiers, repositories or answers. Decline the edit if
+          the evidence does not support a change within the editable scope.
       module: library.algorithms.ahe.operators.optimize.ahe_liteagent_mutator
       name: AHELiteAgentMutator
       workspace:
@@ -152,7 +166,7 @@ evaluation:
 broker:
   max_calls: 24
   artifact_stores:
-    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
-      dataset_cache: workspaces
     CORSI_JIUWENSWARM_SOURCE_ARTIFACTS:
       target_source: artifacts
+    CORSI_GIT_WORKSPACE_ARTIFACTS:
+      dataset_cache: workspaces

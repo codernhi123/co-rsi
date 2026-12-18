@@ -122,6 +122,10 @@ Filter --> 正式评估与Gate
 
 通用策略位于 common，GEPA、ACE、AHE、OPRO、RRSI 等方法实现随 algorithms 维护，领域知识和任务函数随案例维护。Agentic 模板负责暂存、进程、交付协议与真实 Diff；领域任务不复制这套执行循环。Filter 提供策略判断，不能替代 Scope、正式评估或 Gate。
 
+通用算子、AHE、SWE-bench 和 Model-Harness RSI 在所属阶段的 `prompt_templates.py` 维护固定提示词。预算、目标和组件范围等实验参数由配方配置。算子组装本次的评估证据、可编辑范围和轨迹位置。诊断算子依据 finding 类型和公开 Train 投影生成结构约束，通过显式后缀交给 Worker 入口。Worker 在原生包装结束后追加后缀，并记录实际投递的消息。提示中的字段与响应解析共用诊断声明的类型。
+
+AHE 工作区的列表、搜索、读取和回执尺寸由[默认配置](../../../../config/defaults/ahe_workspace.yaml)管理。配方可通过 `workspace_limits` 覆盖工作区限制，通过 `workspace_diagnosis_chars` 设置交接证据的字符预算。工作区的操作名称、请求形状和每轮操作数是 Worker 交付协议的一部分。
+
 SkillOpt 的反思与更新由 `library/algorithms/skillopt/operators/diagnose/skillopt_reflection.py` 与 `operators/optimize/skillopt_update.py` 维护，复用 Skill 文本补丁协议。原版完整提示词按 MIT 许可保存在 `prompt_templates.py`。快速阶段先分成功／失败再洗牌切组、分层合并并排序至当步预算内；元经验传入反思、合并和排序，生成下一份时提供旧元经验。epoch 步骤缓冲提供训练失败模式、拒绝补丁和 Validation 聚合分数，不提供 Validation 逐题事实。慢速阶段生成受保护指导及优化者元经验。独立编排传入方法配置；旧快速策略及专属算子已移除，共享文本补丁工具与 BoundedPatchOptimize 保留。[支持清单](../../../../docs/zh/reference/supported-components.md)
 
 连续会话由具体绑定的 `config.session.enabled` 启用。Agentic Optimize 提供 `session_scope(ctx)` 并使用当前父本及诊断组织请求。

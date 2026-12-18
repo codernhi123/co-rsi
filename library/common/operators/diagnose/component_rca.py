@@ -9,6 +9,7 @@ from corsi.contracts.interfaces import DiagnoseOperator
 from corsi.orchestration.worker_capability import WorkerText
 from library.common.operators._shared.component_strategy import _Config
 from library.common.operators._shared.evidence import bounded_evidence
+from library.common.operators.diagnose.prompt_templates import NATIVE_COMPONENT_REFERENCES_FORMAT
 from library.common.operators.diagnose.structured_rca_diagnoser import StructuredRCADiagnoser
 
 
@@ -18,30 +19,25 @@ class _ComponentText(WorkerText):
         self.diagnosis_components = diagnosis_components
         self.patch_envelope = patch_envelope
 
-    async def invoke(self, *, messages):
+    async def invoke(self, *, messages, system_prompt_suffix="", effective_input_artifact=None):
         if self.diagnosis_components is not None:
             messages = deepcopy(messages)
-            messages[0]["content"] += (
-                "\n## Native diagnosis reference contract\n"
-                "Each finding.components entry must be an exact component name from: "
-                + json.dumps(sorted(self.diagnosis_components))
-                + ". These are mapping keys, not file paths or resource category names. "
-                "Put file paths only in finding.paths. "
-                "Never substitute a path for a component name. "
-                "Return the JSON object directly, without Markdown fences or surrounding prose.\n"
+            messages[0]["content"] += NATIVE_COMPONENT_REFERENCES_FORMAT.format(
+                component_names=json.dumps(sorted(self.diagnosis_components)),
             )
-        response = await super().invoke(messages=messages)
+        response = await super().invoke(
+            messages=messages,
+            system_prompt_suffix=system_prompt_suffix,
+            effective_input_artifact=effective_input_artifact,
+        )
         content = response.content
-        if self.diagnosis_components is not None or self.patch_envelope:
+        if self.patch_envelope:
             stripped = content.strip()
             if stripped.startswith(("```json\n", "```\n")) and stripped.endswith("\n```"):
                 from library.common.operators.optimize.skill_patch import document
 
                 content = json.dumps(document(stripped), ensure_ascii=False)
-                self.ctx.record(
-                    "patch-envelope" if self.patch_envelope else "diagnosis-envelope",
-                    dict(kind="complete_json_fence"),
-                )
+                self.ctx.record("patch-envelope", dict(kind="complete_json_fence"))
         return SimpleNamespace(content=content)
 
 

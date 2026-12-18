@@ -342,15 +342,14 @@ class Kernel:
         self.round_configuration = RoundConfiguration(self)
 
     def close(self):
-        try:
+        with contextlib.ExitStack() as cleanup:
+            ledger = getattr(self, "scheduling_ledger", None)
+            if ledger is not None:
+                cleanup.callback(ledger.close)
+            cleanup.callback(self.events.close)
             coordinator = getattr(self, "coordinator", None)
             if coordinator is not None:
                 coordinator.close()
-        finally:
-            self.events.close()
-            ledger = getattr(self, "scheduling_ledger", None)
-            if ledger is not None:
-                ledger.close()
 
     def stop_reason(self):
         """Return the current cancellation or budget stop reason."""

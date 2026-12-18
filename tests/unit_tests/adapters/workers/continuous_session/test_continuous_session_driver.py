@@ -132,15 +132,41 @@ def test_shipped_recipe_fragment_resolves_jiuwen_without_dispatch(recipe_config,
     assert not (tmp_path / "model.jsonl").exists()
 
 
+def test_jiuwen_driver_restores_the_current_frozen_binding(tmp_path):
+    from corsi.adapters.workers.continuous_session.turn import normalize_session
+
+    _, current = resolve_driver("jiuwenswarm")
+    session = dict(
+        directory=str(tmp_path),
+        scope_id="archive-scope-0001",
+        backend="jiuwenswarm",
+        model="fixture",
+        input_fingerprint="a" * 64,
+        adapter=current,
+        driver=dict(
+            source_dir=str(tmp_path),
+            core_source_dir=str(tmp_path),
+            python_executable=sys.executable,
+            api_key_env="TEST_KEY",
+            base_url_env="TEST_URL",
+        ),
+    )
+    frozen = normalize_session(session, base_dir=None)
+    assert frozen["adapter"] == current
+    assert normalize_session(frozen, base_dir=None) == frozen
+
+
 @pytest.mark.parametrize(
     ("module_prefix", "frozen"),
     [
         ("corsi.", "f54de572270d36b816966059b6cf0f252db2999893b3c56db8f0831d32fd7822"),
         ("corsi.", "928f79bb659c82a53f3f92cfa9af5328ae51bfbf0e7a849eaa4cc72fa5b4e56a"),
+        ("", "1e6ffc635820c275df9bbee5937c11d933a44eede2796f21113a300d867c011e"),
     ],
     ids=[
         "pre-relocation",
         "pre-rebase-managed-search-alias",
+        "managed-search",
     ],
 )
 def test_relocated_jiuwen_driver_loads_frozen_binding(tmp_path, module_prefix, frozen):
@@ -209,7 +235,6 @@ def test_container_session_interoperates_with_old_image_receipts(tmp_path, monke
     payload = json.loads((state / "broker-session.json").read_bytes())
     assert payload["adapter"] == dict(current, module="corsi.adapters.workers.continuous_session.drivers.jiuwenswarm")
     assert instance.session["adapter"] == current
-
 
     (state / "conversation").rename(tmp_path / "conversation")
     receipt = {key: turn[key] for key in (*TURN_IDENTITY, "parent_snapshot") if key != "call_key"}

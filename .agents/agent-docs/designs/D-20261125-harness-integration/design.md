@@ -169,6 +169,7 @@ adapters/
 
 装配、执行与资源检查的入口分别见[配方准备](../../../../src/corsi/run/harness.py)、[注册表](../../../../src/corsi/agents/registry.py)、[执行派发](../../../../src/corsi/adapters/targets/harness/dispatch.py)、[Task 入口](../../../../src/corsi/adapters/shared/task_entry.py)。
 
+
 ### 仓库补丁任务
 
 Benchmark 的执行条件声明 Git 工作区后，装配核对所选 Harness 的 `workspace_entry`。Broker 从可信存储只读挂载工件，Task 底座按逐题回执核对工件并准备私有 checkout，再调用该入口。入口装配候选资源、工作目录与后端工具策略，runner 返回执行终态及证据。Harness 通过注册的回调解释后端终态与重试证据，Broker 负责确认回收和可信网关证据，并记录通用终态。Task 底座按声明导出补丁，由 Target 发布命名输出工件，Benchmark 负责评分。[任务及兼容规约](../../specs/S-38-swebench.md)
@@ -205,6 +206,8 @@ JiuwenSwarm 由可信 profile 选择原生运行条件。候选 YAML 可以在�
 ## 恢复时的所有权与发布身份
 
 Worker 按受管运行、阶段、算子绑定和作用域管理原生会话。启用会话后，算子每轮仍提交当前父本对应的任务，Worker 校验旧会话身份并刷新工作区。Broker 检查点绑定外层执行身份，归档中的执行结果决定下一轮是否保留该检查点。
+
+源码 AHE 的工作区协议由宿主保存编辑状态，Worker 的只读 `ask` 只返回下一轮待执行的动作。算子可以沿用同一请求重新派发已确认的单次上游 HTTP 502，受管模型能力保存两次回执并独立计量。整个 Optimize 共用一次重发额度，确保编辑轮数、候选提交和阶段截止时间仍由原调用控制。
 
 首次会话同步失败只有在派发前、目录所有权与设备号/inode 未变时才允许有限回收；未知非空目录或已经派发的会话不能自动清空重建。源码产物的发布身份独立于公开归档和回执保存，才能识别两者同时丢失或被替换，恢复应补回原文件而非静默重建。Jiuwen 的模型、首 Token 与空闲超时从当前运行预算派生，避免隐藏的常量上限早于公开时限；失败后没有 provider 用量仍保持未知。详见 [S-15](../../specs/S-15-agent-components.md) 与 [S-19](../../specs/S-19-agentic-mutator.md)。
 

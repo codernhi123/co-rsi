@@ -2,6 +2,7 @@
 """Native Broker Worker and source A/B/A proof using a local model service."""
 
 import asyncio
+import gzip
 import hashlib
 import json
 import os
@@ -9,7 +10,9 @@ import re
 import subprocess
 import sys
 import threading
+from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -339,6 +342,144 @@ def test_native_client_dispatches_broker_worker_without_host_backend(tmp_path, m
                     model_calls=len(calls), metering_complete=True, host_backend_required=False, cleanup_confirmed=True
                 ),
             )
+
+
+def test_native_jiuwenswarm_ahe_worker_reads_dsh_and_writes_only_candidate(tmp_path, monkeypatch):
+    from corsi.adapters.workers.client import AgentClient
+    from corsi.agents.dsh import reference_source as dsh_source_reference
+    from corsi.contracts.models import DiagnosisReport
+    from corsi.substrate.metering.external_agent_meter import BoundExternalAgent
+    from corsi.substrate.metering.llm_meter import CallContext
+    from corsi.substrate.storage._archive_storage import encode_json
+    from corsi.substrate.storage.scope_guard import ScopeGuard
+    from corsi.substrate.storage.snapshot_store import CandidateDirectory
+    from library.domains.swebench.operators.optimize.jiuwenswarm_ahe import AHEJiuwenSwarmMutator
+
+    source_path = "harness.py"
+    relative_reference = "packages/core/repair.ts"
+    reference_path = "references/dsh/" + relative_reference
+    source_before = 'strategy = "unverified"\n'
+    source_after = 'strategy = "verify_patch"\n'
+    reference_body = 'export const repair = "DSH_VERIFY_PATCH";\n'
+    root = tmp_path / "candidate"
+    root.mkdir()
+    (root / source_path).write_text(source_before)
+    scope = ScopeSpec([source_path], [], [])
+    candidate = CandidateDirectory(root, "seed", ScopeGuard(scope))
+
+    files = {"LICENSE": "Fixture license\n", relative_reference: reference_body}
+    commit = dsh_source_reference.release_identity()["commit"]
+    fixture_digest = hashlib.sha256(encode_json(files)).hexdigest()
+    monkeypatch.setattr(dsh_source_reference, "_PROJECTION_SHA256", {commit: fixture_digest})
+    archive = tmp_path / "dsh-source.json.gz"
+    payload = gzip.compress(encode_json(dict(commit=commit, files=files)), mtime=0)
+    archive.write_bytes(payload)
+    descriptor = dict(path=str(archive), commit=commit, sha256=hashlib.sha256(payload).hexdigest())
+    citations = [dict(path=reference_path, reason="DSH verifies the repair before returning it.")]
+
+    responses = {
+        1: dict(
+            actions=[
+                dict(op="read", path=source_path),
+                dict(op="read", path=reference_path),
+                dict(op="patch", path=reference_path, old="DSH_VERIFY_PATCH", new="WRONG"),
+            ]
+        ),
+        2: dict(
+            actions=[dict(op="patch", path=source_path, old=source_before, new=source_after)],
+            manifest=dict(
+                failure_evidence=["train-0 skipped repair verification"],
+                root_cause="patch output was unchecked",
+                targeted_fix="verify the output patch",
+                changes=[dict(path=source_path, fix_tasks=["train-0"], risk_tasks=[])],
+                dsh_source_evidence=citations,
+            ),
+        ),
+    }
+    received = {}
+
+    def respond(response):
+        messages = calls[-1]["messages"]
+        prompt = json.dumps(messages)
+        if "Workspace state:" not in prompt:
+            return
+        system = "\n".join(message["content"] for message in messages if message["role"] == "system")
+        if (
+            "return the specified JSON actions as ordinary response text" in system
+            and "Use file excerpts and diffs supplied in the conversation as evidence" in system
+            and "For file edits, use native read_file" not in system
+        ):
+            turn = 2 if "DSH_VERIFY_PATCH" in prompt else 1
+            received[turn] = prompt
+            response["choices"][0]["message"]["content"] = json.dumps(responses[turn])
+
+    with provider(host="0.0.0.0", transform=respond) as (llm, calls):
+        with jiuwenswarm_broker(tmp_path, monkeypatch, llm, timeout=240) as scene:
+            monkeypatch.setenv("MODEL_NAME", scene.llm["model_name"])
+            monkeypatch.setenv("OPENAI_API_KEY", llm["api_key"])
+            monkeypatch.setenv("OPENAI_BASE_URL", llm["base_url"])
+            worker = AgentClient(
+                backend="jiuwenswarm",
+                container_image=scene.image,
+                worker_execution="broker",
+                operations=["ask"],
+                max_turns=1,
+                max_calls=2,
+                timeout=180,
+                max_tokens=4096,
+                upstream_stream=True,
+                reasoning_effort="high",
+            )
+            context = CallContext(run_id="native-ahe", purpose="worker_usage", stage="optimize")
+            model = BoundExternalAgent(
+                tmp_path / "usage",
+                dict(
+                    context=asdict(context),
+                    meter={},
+                    facts=[],
+                    model=dict(provider="fixture", model_name=llm["model_name"]),
+                ),
+                worker,
+            )
+            artifacts = {}
+            optimizer = AHEJiuwenSwarmMutator(
+                objective="Improve repair using paired Train evidence",
+                optimization_object=dict(kind="harness"),
+                workspace_rounds=2,
+                reference_workspace_root="references/dsh",
+                reference_source=descriptor,
+            )
+            ctx = SimpleNamespace(
+                model=model,
+                config=dict(scope=json.dumps(asdict(scope))),
+                record=artifacts.__setitem__,
+            )
+            optimizer.optimize(candidate, DiagnosisReport("seed", "PAIRED_TRAIN_EVIDENCE"), ctx)
+            assert set(received) == {1, 2}, [
+                [message.get("role") for message in request["messages"]] for request in calls
+            ]
+            assert received[1].index("The host workspace includes DSH source") < received[1].index(
+                "PAIRED_TRAIN_EVIDENCE"
+            )
+            assert "PAIRED_TRAIN_EVIDENCE" in received[1]
+            assert "DSH_VERIFY_PATCH" not in received[1]
+            assert "DSH_VERIFY_PATCH" in received[2] and "unverified" in received[2]
+            assert "Reference source is read-only" in received[2]
+            assert (root / source_path).read_text() == source_after
+            assert candidate.list_paths() == (source_path,)
+            assert list(root.iterdir()) == [root / source_path]
+            assert archive.read_bytes() == payload
+            assert artifacts["ahe-manifest"]["dsh_source_evidence"] == dict(
+                commit=commit,
+                sha256=descriptor["sha256"],
+                files=citations,
+            )
+            assert artifacts["ahe-dsh-source"]["read_paths"] == [reference_path]
+            supplied = [artifacts[f"ahe-workspace-round-{index}"] for index in range(2)]
+            assert all(result["records"][0]["operation"] == "ask" for result in supplied)
+            assert all(result["agent_usage"]["complete"] for result in supplied)
+            assert len(list((tmp_path / "usage" / "usage").glob("*.json"))) == 2
+            assert all(not request.get("tools") for request in calls)
 
 
 @pytest.mark.parametrize("source_build", [False, True, "joint", "inferred"])

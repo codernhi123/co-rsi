@@ -13,10 +13,16 @@ from pathlib import Path
 
 from corsi.substrate.metering.external_usage import UsageStats, collect_usage
 from corsi.substrate.sandbox.client import BrokerClient, SandboxError
+from corsi.substrate.sandbox.gateways.local import TASK_MODEL_ADDRESS, TASK_MODEL_TOKEN
 from corsi.substrate.sandbox.payload import (
     HISTORY_RESPONSE_BYTES,
-    MAX_BYTES,
-    MAX_FILES,
+    MAX_INLINE_BYTES,
+    MAX_INLINE_FILES,
+    SETTLEMENT_CLIENT_GRACE_SECONDS,
+    SETTLEMENT_SECONDS,
+    TASK_DIRECTORY,
+    TASK_REQUEST_NAME,
+    TASK_REQUEST_PATH,
     TRANSPORT,
     decode_files,
     relative_path,
@@ -24,10 +30,6 @@ from corsi.substrate.sandbox.payload import (
 )
 from corsi.substrate.sandbox.task_workspace import (
     EXECUTION_CONTEXT,
-    LEGACY_CAPABILITIES,
-    LEGACY_PATCH_RESULT,
-    LEGACY_STOP_EVENT,
-    LEGACY_WORKSPACE,
     PATCH_EXPORT_ERROR,
     PATCH_RESULT,
     WORKSPACE_CAPABILITY,
@@ -36,10 +38,10 @@ from corsi.substrate.sandbox.task_workspace import (
     validate_workspace_harness,
 )
 
-TASK_BOOTSTRAP = """import os
+TASK_BOOTSTRAP = f"""import os
 from pathlib import Path
-source = Path('/tmp/task/corsi-task-request.json')
-destination = Path('/tmp/corsi-task-request.json')
+source = Path('{TASK_REQUEST_PATH}')
+destination = source.parent.parent / source.name
 source.replace(destination)
 os.environ['CORSI_TASK_REQUEST'] = str(destination)
 """
@@ -62,8 +64,13 @@ class ExperimentClient(BrokerClient):
         if history_query is not None and "worker_history_v1" not in self.health().get("capabilities", ()):
             raise SandboxError("Broker lacks worker_history_v1")
         self.cancelled = cancelled
-        self.wait_deadline = time.monotonic() + max(0, request["deadline"] - time.time()) + 32
-        task = decode_files(request["files"]).get("corsi-task-request.json")
+        self.wait_deadline = (
+            time.monotonic()
+            + max(0, request["deadline"] - time.time())
+            + SETTLEMENT_SECONDS
+            + SETTLEMENT_CLIENT_GRACE_SECONDS
+        )
+        task = decode_files(request["files"]).get(TASK_REQUEST_NAME)
         task = json.loads(task) if task is not None else {}
         self.required_capabilities = set()
         self.history_query, self.history_sequence = history_query, 1
@@ -95,10 +102,6 @@ class ExperimentClient(BrokerClient):
             self.required_capabilities.add("jiuwenswarm_worker")
         if "execution" in task:
             self.required_capabilities.add(WORKSPACE_CAPABILITY)
-        elif LEGACY_WORKSPACE in task:
-            self.required_capabilities.add(LEGACY_CAPABILITIES[0])
-            if backend == "jiuwenswarm-source":
-                self.required_capabilities.add(LEGACY_CAPABILITIES[1])
         if selected.wire_api == "responses":
             self.required_capabilities.update(("responses_sse", "physical_max_calls", "responses_tool_policy"))
         if selected.wire_api == "messages":
@@ -210,8 +213,8 @@ async def run_task(
     if workspace_task is not None:
         validate_workspace_harness(selected, worker=worker_operation is not None)
         if execution is None:
-            patch_result = LEGACY_PATCH_RESULT
-        elif execution["result"]["kind"] == "git_patch":
+            raise ValueError("Git workspace requires a Benchmark execution contract")
+        if execution["result"]["kind"] == "git_patch":
             patch_result = PATCH_RESULT
     validation_options = {}
     if backend in {"jiuwenswarm", "jiuwenswarm-source"}:
@@ -238,15 +241,15 @@ async def run_task(
         if path.is_symlink():
             raise ValueError("Sandbox resources cannot contain links")
         if path.is_file():
-            if editing and len(files) == MAX_FILES:
-                raise _worker_scope_limit(f"the {MAX_FILES}-file request limit")
+            if editing and len(files) == MAX_INLINE_FILES:
+                raise _worker_scope_limit(f"the {MAX_INLINE_FILES}-file request limit")
             name = relative_path(path.relative_to(root).as_posix())
             with path.open("rb") as stream:
-                data = stream.read(MAX_BYTES - size + 1)
+                data = stream.read(MAX_INLINE_BYTES - size + 1)
             size += len(data)
-            if size > MAX_BYTES:
+            if size > MAX_INLINE_BYTES:
                 if editing:
-                    raise _worker_scope_limit(f"the {MAX_BYTES}-byte workspace limit")
+                    raise _worker_scope_limit(f"the {MAX_INLINE_BYTES}-byte workspace limit")
                 raise ValueError("Sandbox resources exceed the payload limit")
             files[name] = base64.b64encode(data).decode()
     execution_id = context.get("execution_id") or os.environ.get("CORSI_EXECUTION_ID") or uuid.uuid4().hex
@@ -259,7 +262,7 @@ async def run_task(
         time.time() + (adapter.timeout if remaining_timeout is None else remaining_timeout),
         float(context.get("deadline", os.environ.get("CORSI_EXECUTION_DEADLINE", "inf"))),
     )
-    llm = dict(adapter.llm_config, api_key="task-local-placeholder", base_url="http://model-egress:8080/v1")
+    llm = dict(adapter.llm_config, api_key=TASK_MODEL_TOKEN, base_url=TASK_MODEL_ADDRESS)
     if selected.model_api:
         llm["model_api"] = llm.get("model_api", selected.wire_api) if worker_operation else selected.wire_api
     elif getattr(adapter, "gateway_reasoning_effort", None) is not None:
@@ -296,10 +299,7 @@ async def run_task(
     if getattr(adapter, "runtime_identity", None) is not None:
         payload["runtime_identity"] = adapter.runtime_identity
     if workspace_task is not None:
-        if execution is None:
-            payload[LEGACY_WORKSPACE] = workspace_task
-        else:
-            payload.update(execution=execution, execution_input={"workspace": workspace_task})
+        payload.update(execution=execution, execution_input={"workspace": workspace_task})
     if source_artifact is not None:
         payload["source_artifact"] = source_artifact
     if worker_operation is not None:
@@ -348,9 +348,7 @@ async def run_task(
         archived_entries = ("corsi." + entry, *archived_entries)
     entries = (entry, *archived_entries)
     if workspace_task is not None:
-        workspace_entry = "corsi.substrate.sandbox.task_workspace:main"
-        # An explicit execution contract requires its matching Task image.
-        entries = (workspace_entry, *entries) if execution is None else (workspace_entry,)
+        entries = ("corsi.substrate.sandbox.task_workspace:main",)
     if len(entries) == 1:
         module, function = entries[0].split(":")
         entry_code = f"from {module} import {function} as main"
@@ -375,14 +373,14 @@ async def run_task(
         )
     if worker_operation == "edit":
         # Broker collects this path even when the Task image lacks the registered entry.
-        entry_code = "Path('/tmp/task/workspace').mkdir(exist_ok=True)\n" + entry_code
+        entry_code = f"Path('{TASK_DIRECTORY}/workspace').mkdir(exist_ok=True)\n" + entry_code
     if patch_result is not None:
-        entry_code = f"Path('/tmp/task/{patch_result}').write_bytes(b'\\x00')\n" + entry_code
+        entry_code = f"Path('{TASK_DIRECTORY}/{patch_result}').write_bytes(b'\\x00')\n" + entry_code
     if history_query is not None:
         entry_code = "import corsi.agents.liteagent.runtime.history_tool\n" + entry_code
     encoded_task = json.dumps(payload).encode()
-    if editing and len(encoded_task) > MAX_BYTES:
-        raise _worker_scope_limit(f"the {MAX_BYTES}-byte serialized Task limit")
+    if editing and len(encoded_task) > MAX_INLINE_BYTES:
+        raise _worker_scope_limit(f"the {MAX_INLINE_BYTES}-byte serialized Task limit")
     from corsi.substrate.sandbox.options import request_options
 
     policy = getattr(adapter, "broker_options", {})
@@ -407,7 +405,7 @@ async def run_task(
             "-c",
             TASK_BOOTSTRAP + entry_code + "\nmain()\n",
         ],
-        files={"corsi-task-request.json": base64.b64encode(encoded_task).decode()},
+        files={TASK_REQUEST_NAME: base64.b64encode(encoded_task).decode()},
         result_paths=(
             [patch_result] if patch_result is not None else ["workspace"] if worker_operation == "edit" else []
         ),
@@ -482,13 +480,7 @@ async def run_task(
     if not isinstance(value.get("output"), str) or not isinstance(value.get("steps"), list):
         raise ValueError("Invalid sandbox task output")
     trusted_types = ("model_usage", "trusted_model_gateway", "task_container")
-    stop_event = LEGACY_STOP_EVENT if execution is None else WORKSPACE_STOP_EVENT
-    steps = []
-    for step in value["steps"]:
-        if isinstance(step, dict) and step.get("type") not in trusted_types:
-            if workspace_task is not None and step.get("type") in (LEGACY_STOP_EVENT, WORKSPACE_STOP_EVENT):
-                step = dict(step, type=stop_event)
-            steps.append(step)
+    steps = [step for step in value["steps"] if isinstance(step, dict) and step.get("type") not in trusted_types]
     steps.extend(dict(type="model_usage", agent_id="trusted-gateway", **r) for r in audit["records"])
     steps.append(
         dict(
@@ -539,7 +531,7 @@ async def run_task(
     if can_settle and selected.workspace_patch_stop and not task_error.startswith(PATCH_EXPORT_ERROR):
         stop = resolve(selected.workspace_patch_stop)(steps, audit, max_calls)
         if stop:
-            steps.append(dict(type=stop_event, reason=stop))
+            steps.append(dict(type=WORKSPACE_STOP_EVENT, reason=stop))
             errors.clear()
     if execution_artifacts and not execution_artifacts["manifest"]["complete"]:
         errors.append("Required execution evidence is incomplete")
@@ -547,10 +539,8 @@ async def run_task(
         patch = decode_files(result["files"]).get(patch_result)
         if patch is None or patch == b"\x00":
             errors.append("Repository Target did not export a patch")
-        elif patch_result == PATCH_RESULT:
-            context[PATCH_RESULT] = patch
         else:
-            context["model_patch"] = patch.decode("utf-8")
+            context[PATCH_RESULT] = patch
     if worker_operation == "edit" and not errors:
         from corsi.adapters.workers.container import restore_workspace
 

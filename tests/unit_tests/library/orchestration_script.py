@@ -23,8 +23,10 @@ def scripted_runtime(*, candidate="child", guard=True, gate=True):
         spec=[
             "operators",
             "call",
+            "artifact",
             "context",
             "versions",
+            "selection_versions",
             "rollout_input",
             "record_candidate",
             "finish_attempt",
@@ -57,6 +59,7 @@ def scripted_runtime(*, candidate="child", guard=True, gate=True):
         ]
     )
     rt.operators = ops
+    rt.artifact.return_value = None
 
     def call_result(op, **kwargs):
         return results[op]
@@ -68,6 +71,8 @@ def scripted_runtime(*, candidate="child", guard=True, gate=True):
         return tuple(VersionSummary(v, val_score=0.5) for v in ids)
 
     rt.versions.side_effect = versions
+    rt.selection_versions.side_effect = lambda attempt, ids: versions(ids)
+    rt.load_record.return_value = None
     rt.gate_reports.return_value = ({"child": True}, {"parent": True})
     rt.evaluate.return_value = {"complete": True}
     rt.import_round.return_value = (0, None)

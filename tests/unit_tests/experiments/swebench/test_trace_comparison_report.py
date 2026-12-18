@@ -151,7 +151,7 @@ def test_comparison_aggregates_child_usage_without_zeroing_unknown_cost(comparis
     assert result["dsh_reference"]["source"] == "verified_archive"
 
 
-@pytest.mark.parametrize("field", ["run_id", "grade"])
+@pytest.mark.parametrize("field", ["run_id", "snapshot_id", "patch_sha256", "trace", "grade"])
 def test_comparison_checks_child_against_committed_recipe_reference(comparison, field):
     arms, compare = comparison
     _, view, report = arms["dsh-reference"]
@@ -187,10 +187,29 @@ def test_historical_ahe_reference_can_be_reported_without_local_child(comparison
     assert result["paired"]["usage"]["known_tokens"] == 100
 
 
+def test_incomplete_validation_limits_comparison(comparison):
+    arms, compare = comparison
+    arms["paired"][1]["evaluations"].append(
+        dict(
+            evaluation_id="candidate-val",
+            split="val",
+            complete=False,
+            metrics={},
+            snapshot_id="candidate",
+        )
+    )
+    result = compare()
+    assert result["incomplete_validation"] == {"autonomous": [], "paired": ["candidate-val"]}
+    assert result["paired_gains"] == 1
+    assert not result["observed_gain"]
+
+
 @pytest.mark.parametrize(
     "change",
     [
         None,
+        "old_grade_path",
+        "conditions",
         "manual",
     ],
 )
@@ -200,9 +219,7 @@ def test_only_verified_ahe_recovery_supersedes_incomplete_validation(comparison,
     source, destination = "ahe:validation:candidate", "ahe:validation:candidate:recovery:1"
     conditions = dict(test["conditions"], tasks=[["task", "content"], ["missing", "content-2"]], repetitions=1)
     inherited = deepcopy(test["items"][0])
-    grade_directory = "swebench-grades"
-    if change == "managed_grade":
-        grade_directory = f"grading-evidence/call/{grade_directory}"
+    grade_directory = "grading-evidence/call/swebench-grades" if change != "old_grade_path" else "swebench-grades"
     inherited["calls"].append(
         dict(
             stage="grade",
@@ -243,7 +260,7 @@ def test_only_verified_ahe_recovery_supersedes_incomplete_validation(comparison,
     result = compare()
     original, recovered = result["paired"]["validation"]
     assert original["id"] == source and original["complete"] is False
-    if change in (None, "managed_grade"):
+    if change is None:
         assert result["incomplete_validation"]["paired"] == []
         assert original["superseded_by"] == destination and recovered["recovered_from"] == source
         assert result["observed_gain"]

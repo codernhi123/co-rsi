@@ -17,7 +17,7 @@ files:
 
 模块机制与相邻边界见[Design](../designs/D-20261105-run-entry/design.md)。
 
-运行入口在持有 `run.lock` 时发布 `run-format.json`。标记记录 `schema_version: 1`、`record_format: recipe-v1-benchmark-v2` 和独立的 `framework_version`。恢复校验标记与 Recipe 身份，错误给出字段、期望值和实际值。无标记运行按当前 Recipe 身份结构校验。身份发布前中断时，调用方可提供原 Recipe 继续准备。
+运行入口在持有 `run.lock` 时发布 `run-format.json`。标记记录 `schema_version: 1`、`record_format: recipe-v1-benchmark-v2` 和独立的 `framework_version`。恢复、报告、比较和 SWE-bench 参考导入使用同一格式校验，错误给出字段、期望值和实际值。无标记运行按当前 Recipe 身份结构校验。身份发布前中断时，调用方可提供原 Recipe 继续准备。
 
 当前归档使用 Optimize 和 Filter 阶段以及 `orchestrator.operators`。已有当前格式记录中的源码摘要只在读取视图中省略，原记录字节和产物引用保持有效。恢复核对冻结绑定、输入、运行模式和归档引用。
 

@@ -33,22 +33,23 @@ CMD ["--help"]
 
 FROM scratch AS jiuwenswarm-source-cache
 FROM framework AS jiuwenswarm
+ENV CORSI_JIUWEN_BACKEND=/opt/corsi-backends/jiuwenswarm
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,from=jiuwenswarm-source-cache,target=/opt/corsi-source-cache,readonly \
     set --; \
     if [ -d /opt/corsi-source-cache/jiuwenswarm ]; then \
         set -- --source-cache /opt/corsi-source-cache; \
     fi; \
-    corsi agent setup --backend jiuwenswarm --directory /opt/corsi-backends/jiuwenswarm --format json "$@"
-RUN corsi agent check --backend jiuwenswarm --environment /opt/corsi-backends/jiuwenswarm --format json
+    corsi agent setup --backend jiuwenswarm --directory "$CORSI_JIUWEN_BACKEND" --format json "$@"
+RUN corsi agent check --backend jiuwenswarm --environment "$CORSI_JIUWEN_BACKEND" --format json
 # Tasks run with -B in fresh containers: retain read-only import caches in the
 # image rather than parsing the large native dependency tree for every question.
 # Checked-hash caches retain CPython's source validation; source pins, locks and
 # the full per-Task environment checks remain authoritative.
 # Keep caches outside all pinned Git checkouts, including those without ignore rules.
 ENV PYTHONPYCACHEPREFIX=/opt/corsi-python-cache
-RUN /opt/corsi-backends/jiuwenswarm/venv/bin/python -c \
-    'import compileall, pathlib, py_compile, re, site; roots = [*map(pathlib.Path, site.getsitepackages()), pathlib.Path("/opt/corsi-backends/jiuwenswarm/sources")]; excluded = re.compile(r"/(?:tests|examples|docs|\.git)/"); assert all(compileall.compile_dir(str(root), quiet=1, rx=excluded, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH) for root in roots)'
+RUN "$CORSI_JIUWEN_BACKEND/venv/bin/python" -c \
+    'import compileall, os, pathlib, py_compile, re, site; roots = [*map(pathlib.Path, site.getsitepackages()), pathlib.Path(os.environ["CORSI_JIUWEN_BACKEND"]) / "sources"]; excluded = re.compile(r"/(?:tests|examples|docs|\.git)/"); assert all(compileall.compile_dir(str(root), quiet=1, rx=excluded, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH) for root in roots)'
 
 # Optional Codex dependencies do not change the framework/LiteAgent image.
 FROM framework AS codex

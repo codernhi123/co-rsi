@@ -3,7 +3,6 @@
 
 import asyncio
 import inspect
-import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,6 +23,7 @@ from corsi.agents.registry import harness
 from corsi.contracts.models import validate_relative_path
 from corsi.substrate.configuration import text
 from corsi.substrate.metering.external_usage import usage_is_complete
+from corsi.substrate.process.environment import environment_value
 from corsi.substrate.telemetry.log_redaction import redact
 
 
@@ -287,7 +287,7 @@ class AgentClient:
                         permissions.readonly_globs = sorted(p for p in files if guard.resolve(p) != "editable")
                     elif any(guard.resolve(p) not in ("editable", "readonly") for p in files):
                         raise ValueError("Worker received an invisible resource")
-                    artifact_dir = os.environ.get("CORSI_CANDIDATE_WORKER_ARTIFACTS")
+                    artifact_dir = environment_value("CORSI_CANDIDATE_WORKER_ARTIFACTS")
                     worker_source_artifact = candidate_worker.source_artifact if candidate_worker else None
                     worker_source_files = candidate_worker.source_files if candidate_worker else None
                     worker_snapshot_id = candidate_worker.snapshot_id if candidate_worker else None

@@ -11,12 +11,19 @@ from pathlib import Path
 import yaml
 
 from adapters.benchmarks.swebench.data import LITE_SOURCE
+from corsi.substrate.configuration import integer
+from corsi.substrate.process.environment import child_environment
 from corsi.substrate.process.supervision import ProcessRun
+from corsi.substrate.storage._archive_storage import checked_path
 from corsi.views.publication import metadata, publish
 from corsi.views.swebench_reference import read_historical_parent, read_reference
 
 DIAGNOSE = ("library.domains.swebench.operators.diagnose.trace_comparison", "TraceComparisonDiagnose")
 AHE_DIAGNOSE = ("library.domains.swebench.operators.diagnose.swebench_ahe", "SwebenchAHEDebugger")
+SOURCE_EDITOR = (
+    "library.domains.swebench.operators.optimize.jiuwenswarm_ahe",
+    "AHEJiuwenSwarmMutator",
+)
 BROKER_REFERENCES = ("broker_url_env", "broker_secret_file_env")
 
 
@@ -24,20 +31,37 @@ def _environment_name(value):
     return isinstance(value, str) and re.fullmatch(r"[A-Z_][A-Z0-9_]*", value) is not None
 
 
+def _archive_from_environment(key):
+    value = os.environ.get(key)
+    if not value or not Path(value).is_absolute():
+        raise ValueError(f"Historical Train reference requires an absolute directory in {key}")
+    return Path(value).resolve(strict=True)
+
+
 def validate(config):
     """Check the reference declaration without preparing data or calling either model."""
     declaration = config.get("trace_reference")
-    diagnose = config["orchestrator"]["operators"].get("diagnose", {})
+    flow = config["orchestrator"]
+    diagnose = flow["operators"].get("diagnose", {})
     binding = (diagnose.get("module"), diagnose.get("name"))
     selected = binding in (DIAGNOSE, AHE_DIAGNOSE)
     if declaration is None and not selected:
         return
     target = config["target"]
     source = target["backend"] == "jiuwenswarm-source"
-    if source and binding != AHE_DIAGNOSE:
-        raise ValueError("Paired JiuwenSwarm source evolution requires SwebenchAHEDebugger")
-    if binding == AHE_DIAGNOSE and (not source or config["orchestrator"].get("use") != "ahe"):
+    optimize = flow["operators"].get("optimize", {})
+    source_editor = (optimize.get("module"), optimize.get("name")) == SOURCE_EDITOR
+    editor_config = optimize.get("config", {})
+    component = binding == DIAGNOSE and flow.get("use") == "default"
+    if source and binding != AHE_DIAGNOSE and not (component and source_editor):
+        raise ValueError(
+            "Paired JiuwenSwarm source evolution requires SwebenchAHEDebugger with the AHE flow, "
+            "or TraceComparisonDiagnose and AHEJiuwenSwarmMutator with the default flow"
+        )
+    if binding == AHE_DIAGNOSE and (not source or flow.get("use") != "ahe"):
         raise ValueError("Paired AHE diagnosis requires the JiuwenSwarm source Target and AHE flow")
+    if source and component and editor_config.get("require_trace_evidence"):
+        raise ValueError("TraceComparisonDiagnose requires Optimize require_trace_evidence to be disabled")
     benchmark = config["evaluation"]["benchmark"]
     selection = benchmark.get("config", {})
     invalid_reference = "Trace comparison requires a SWE-bench Lite JiuwenSwarm evolution and managed reference"
@@ -55,15 +79,42 @@ def validate(config):
         or diagnose.get("config", {}).get("reference") is not None
     ):
         raise ValueError(invalid_reference)
-    if isinstance(declaration, dict) and "archive_env" in declaration:
-        if not source or set(declaration) != {"archive_env"} or not _environment_name(declaration["archive_env"]):
+    if not isinstance(declaration, dict):
+        raise ValueError("Expected a DSH Target and system prompt")
+    fields = set(declaration) - {"source", "max_frozen_events"}
+    if "max_frozen_events" in declaration:
+        integer(declaration["max_frozen_events"], "trace_reference.max_frozen_events", 1)
+    reference_workspace_root = editor_config.get("reference_workspace_root")
+    if source_editor:
+        worker = config.get("worker", {})
+        operations = worker.get("operations", ["ask", "edit"])
+        if worker.get("backend") != "jiuwenswarm" or not isinstance(operations, list) or "ask" not in operations:
+            raise ValueError("AHEJiuwenSwarmMutator requires a JiuwenSwarm Worker with ask enabled")
+    if "reference_source" in editor_config:
+        raise ValueError("Experiment preparation binds the DSH reference source")
+    if "source" in declaration:
+        if not source_editor:
+            raise ValueError("DSH reference source requires AHEJiuwenSwarmMutator")
+        if not isinstance(reference_workspace_root, str) or not reference_workspace_root.strip():
+            raise ValueError("DSH reference source requires Optimize reference_workspace_root")
+        source_options = declaration["source"]
+        if not isinstance(source_options, dict) or set(source_options) - {"checkout_env"}:
+            raise ValueError("DSH reference source accepts only an optional checkout_env")
+        if "checkout_env" in source_options and not _environment_name(source_options["checkout_env"]):
+            raise ValueError("Invalid DSH source checkout environment variable name")
+    if source_editor:
+        hints = diagnose.get("config", {}).get("source_hints")
+        dsh_hint = hints.get("dsh_bash") if isinstance(hints, dict) else None
+        if isinstance(dsh_hint, dict) and dsh_hint.get("workspace_root") != reference_workspace_root:
+            raise ValueError(
+                "Diagnose source_hints.dsh_bash.workspace_root must match Optimize reference_workspace_root"
+            )
+    if "archive_env" in declaration:
+        if fields != {"archive_env"} or not _environment_name(declaration["archive_env"]):
             raise ValueError("Expected a historical archive environment reference for JiuwenSwarm source")
         return
     required = {"target", "system_prompt"}
-    if not isinstance(declaration, dict) or set(declaration) not in (
-        required,
-        required | set(BROKER_REFERENCES),
-    ):
+    if fields not in (required, required | set(BROKER_REFERENCES)):
         raise ValueError("Expected a DSH Target and system prompt, with optional Broker environment references")
     for key in BROKER_REFERENCES:
         if key in declaration and not _environment_name(declaration[key]):
@@ -190,27 +241,28 @@ def prepare_reference(root, config, *, dataset_cache, offline, cancelled):
     from corsi.run.experiment import load_experiment
 
     declaration = config["trace_reference"]
+    reference_options = {"max_frozen_events": declaration.get("max_frozen_events")}
+    if "source" in declaration:
+        from corsi.agents.dsh import release_identity
+
+        reference_options["expected_release"] = release_identity()
     if "archive_env" in declaration:
         if cancelled():
             raise InterruptedError("Historical Train reference preparation cancelled")
-        key = declaration["archive_env"]
-        value = os.environ.get(key)
-        if not value or not Path(value).is_absolute():
-            raise ValueError(f"Historical Train reference requires an absolute directory in {key}")
-        archive = Path(value).resolve(strict=True)
+        archive = _archive_from_environment(declaration["archive_env"])
         tasks = config["evaluation"]["benchmark"]["config"]["instances"]["train"]
-        return dict(
-            read_reference(archive / "dsh-reference", tasks, allow_subset=True),
-            historical_parent=read_historical_parent(archive, tasks),
-        )
+        reference = read_reference(archive / "dsh-reference", tasks, allow_subset=True, **reference_options)
+        if config["orchestrator"].get("use") == "default":
+            return reference
+        return dict(reference, historical_parent=read_historical_parent(archive, tasks))
 
     child = root / "dsh-reference"
     projection = child_config(config)
     config_path = root / "reports/dsh-reference.yaml"
-    publish(root, "reports/dsh-reference.yaml", yaml.safe_dump(projection, sort_keys=False))
-    expected = load_experiment(config_path)["config"]
-    saved = child / "reports/experiment.json"
-    if saved.is_file() and metadata(child)["experiment"]["config"] != expected:
+    projection_yaml = yaml.safe_dump(projection, sort_keys=False).encode("utf-8")
+    expected = load_experiment(config_path, content=projection_yaml)["config"]
+    resume = (child / "reports/experiment.json").is_file()
+    if resume and metadata(child)["experiment"]["config"] != expected:
         raise ValueError("Frozen DSH reference does not match the parent Train selection")
     tasks = projection["evaluation"]["benchmark"]["config"]["instances"]["test"]
     if (child / "run/archive.jsonl").is_file():
@@ -218,14 +270,16 @@ def prepare_reference(root, config, *, dataset_cache, offline, cancelled):
 
         view = read_report(child / "run")
         if any(e["evaluation_id"] == "frozen-test" and e.get("complete") for e in view["evaluations"]):
-            return read_reference(child, tasks)
+            return read_reference(child, tasks, **reference_options)
+    if not resume:
+        publish(root, "reports/dsh-reference.yaml", projection_yaml)
     command = [sys.executable, "-m", "corsi", "evaluate", "--output", str(child), "--format", "json"]
-    command += ["--resume"] if saved.is_file() else ["--config", str(config_path)]
+    command += ["--resume"] if resume else ["--config", str(config_path)]
     if offline:
         command.append("--offline")
     if dataset_cache is not None:
         command.extend(("--dataset-cache", str(Path(dataset_cache).resolve())))
-    environment = dict(os.environ)
+    environment = child_environment()
     for key, target in zip(BROKER_REFERENCES, BROKER_ENV, strict=True):
         name = declaration.get(key)
         if name is None:
@@ -243,14 +297,36 @@ def prepare_reference(root, config, *, dataset_cache, offline, cancelled):
             cancelled=cancelled,
         )
     )
-    return read_reference(child, tasks)
+    return read_reference(child, tasks, **reference_options)
 
 
-def bind_reference(plan, reference, *, cancelled):
+def prepare_source(root, config, *, dataset_cache, offline, cancelled):
+    """Freeze the matching upstream release as an Optimize input outside the candidate."""
+    declaration = config["trace_reference"]
+    if "source" not in declaration:
+        return None
+
+    from corsi.agents.dsh.reference_source import freeze_reference_source
+
+    variable = declaration["source"].get("checkout_env")
+    checkout = os.environ.get(variable) if variable else None
+    if checkout and not Path(checkout).is_absolute():
+        raise ValueError(f"DSH reference source requires an absolute Git checkout in {variable}")
+    destination = checked_path(root, "reports/dsh-source.json.gz", create_parents=True)
+    cache = Path(dataset_cache).resolve() / "dsh-reference-source" if dataset_cache else None
+    return freeze_reference_source(
+        destination, checkout=checkout, source_cache=cache, offline=offline, cancelled=cancelled
+    )
+
+
+def bind_reference(plan, reference, *, cancelled, source=None):
     """Publish the exact reference in the Recipe before declaring it prepared."""
     from corsi.kernel.recipe import normalize_recipe
 
     for definition in (plan["profile"], plan["recipe"]):
-        diagnose = definition["orchestrator"]["operators"]["diagnose"]
-        diagnose["config"]["reference"] = deepcopy(reference)
+        flow = definition["orchestrator"]
+        operators = flow["operators"]
+        operators["diagnose"]["config"]["reference"] = deepcopy(reference)
+        if source is not None:
+            operators["optimize"]["config"]["reference_source"] = deepcopy(source)
     plan["checked_recipe"] = normalize_recipe(plan["recipe"], base_dir=plan["base_dir"], cancelled=cancelled)

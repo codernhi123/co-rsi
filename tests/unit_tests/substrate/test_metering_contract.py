@@ -30,22 +30,50 @@ def test_unmetered_output_is_not_a_bill_and_cannot_bypass_prior_budget():
         meter.check_budget()
 
 
-def test_target_none_usage_retained_without_budget_stop():
-    for source in ("gateway", "external", "none"):
-        evaluator, target, _, _ = setup()
-        target.metering = source
+def test_deterministic_grading_keeps_raw_metering_facts_without_missing_usage_warning(caplog):
+    facts = []
+    meter = UsageMeter("run", facts.append)
+    grade = CallContext("run", "grading_usage", "grade")
+    target = CallContext("run", "target_usage", "execute")
+    for call, context, deterministic in (
+        ("deterministic-grade", grade, True),
+        ("unmetered-grade", grade, False),
+        ("unmetered-target", target, True),
+    ):
+        meter.record(
+            call,
+            context,
+            None,
+            provider="fixture",
+            model="fixture",
+            metering="none",
+            deterministic_grading=deterministic,
+        )
 
-        def execute(*args, **kwargs):
-            return dict(output="answer", elapsed=0, status="completed", token_usage=None)
+    warnings = [message for message in caplog.messages if message.startswith("unmetered:")]
+    assert len(warnings) == 2
+    assert "unmetered-grade" in warnings[0] and "unmetered-target" in warnings[1]
+    assert [fact["call_id"] for fact in facts] == ["deterministic-grade", "unmetered-grade", "unmetered-target"]
+    assert all(fact["metering"] == "none" and fact["call_count"] is None for fact in facts)
+    assert meter.summary()["unmetered"] == 3
 
-        target.execute = execute
-        meter = UsageMeter("run", lambda fact: None)
-        evaluator.usage_meter = meter
-        report = run(evaluator)
-        assert report["complete"]
-        summary = meter.summary(purpose="target_usage")
-        assert summary["known_tokens"] == 0 and summary["incomplete_usage"] == 10
-        assert summary["unmetered"] == (10 if source == "none" else 0)
+
+@pytest.mark.parametrize("source", ["gateway", "external", "none"])
+def test_target_none_usage_retained_without_budget_stop(source):
+    evaluator, target, _, _ = setup()
+    target.metering = source
+
+    def execute(*args, **kwargs):
+        return dict(output="answer", elapsed=0, status="completed", token_usage=None)
+
+    target.execute = execute
+    meter = UsageMeter("run", lambda fact: None)
+    evaluator.usage_meter = meter
+    report = run(evaluator)
+    assert report["complete"]
+    summary = meter.summary(purpose="target_usage")
+    assert summary["known_tokens"] == 0 and summary["incomplete_usage"] == 10
+    assert summary["unmetered"] == (10 if source == "none" else 0)
 
 
 def test_recipe_rejects_invalid_metering(recipe_config, tmp_path):

@@ -12,9 +12,9 @@ target:
   system_prompt: Repair the reported functional bug in the repository workspace. Apply the selected repository_repair
     guidance in your instructions. Use list_files, read_file and write_file to inspect and edit relevant source.
     Keep the patch focused and read the changed region after editing. The official tests run separately. Briefly
-    state the changes and the checks you performed. Use only the workspace tools list_files, read_file and
-    write_file. Shell, bash, terminal and test tools are unavailable. After checking the changed source, finish
-    without requesting any other tool.
+    state the changes and the checks you performed. Use only the workspace tools list_files, read_file and write_file.
+    Shell, bash, terminal and test tools are unavailable. After checking the changed source, finish without requesting
+    any other tool.
   runtime:
     container_image: corsi-jiuwenswarm:latest
     max_calls: 24
@@ -176,5 +176,5 @@ evaluation:
 broker:
   max_calls: 24
   artifact_stores:
-    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
+    CORSI_GIT_WORKSPACE_ARTIFACTS:
       dataset_cache: workspaces

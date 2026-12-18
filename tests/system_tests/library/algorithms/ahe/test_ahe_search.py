@@ -14,6 +14,7 @@ from corsi.kernel.recipe import normalize_recipe
 from corsi.orchestration.runtime import OrchestrationRuntime
 from corsi.substrate.reporting import read_report
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
+from corsi.views.publication import summarize
 from tests.support.paths import PROJECT
 from tests.support.recipe_components import Target as BaseTarget
 from tests.system_tests.library.algorithms.ahe.two_train_tasks import Benchmark
@@ -199,8 +200,11 @@ print("<MANIFEST>" + json.dumps(manifest) + "</MANIFEST>")
         assert archive.get("attempt-1:activate") == activation
         assert journal.get("call:attempt-1:gate:terminal") == gate_terminal
         assert archive.get("attempt-2:start") is None
-        round_file = directory / "checkpoints/round-2.json"
-        state = decode(json.loads(round_file.read_text())["state"])
+        from corsi.checkpoint.binding import checkpoint_for
+
+        checkpoint_manifest = json.loads((directory / "checkpoints/round-2.json").read_text())
+        payload = json.loads((directory / "checkpoints/round-2.state.json").read_text())
+        state = checkpoint_for("ahe").load(payload, checkpoint_manifest["algorithm"]["state_version"])
         saved = journal.get("ahe:step:1")
         assert state["current"] == saved["current_version"] == edit
         assert state["report"] == saved["evaluation_id"] == "attempt-1:candidate-train"
@@ -454,7 +458,7 @@ def test_ahe_selects_committed_candidate_on_validation(
         failure_evidence=["Train feedback"],
         root_cause="Existing rule",
         targeted_fix="New rule",
-        changes=[dict(path="solver.py", fix_tasks=[], risk_tasks=[])],
+        changes=[dict(path="solver.py", fix_tasks=["train-0"], risk_tasks=[])],
     )
     script = tmp_path / "edit.py"
     solver_text = f"def solve():\n    return {candidate}\n"
@@ -471,17 +475,61 @@ def test_ahe_selects_committed_candidate_on_validation(
     directory = tmp_path / "run"
     with create_run(normalize_recipe(config, base_dir=tmp_path), run_dir=directory) as run:
         result = run.run()
+        root_id = run.root_id
+        candidate_id = run.version_state()["current_version"]
         assert result["reason"] == "max_steps"
-        assert result["selected_version"] == run.root_id
-        assert run.version_state()["current_version"] != run.root_id
+        assert result["selected_version"] == root_id
+        assert candidate_id != root_id
         selection = run._kernel.journal.get("ahe:validation-selection")
-        assert selection["selected_version"] == run.root_id
+        assert selection["selected_version"] == root_id
         assert len(selection["ranking"]) == 2
     report = read_report(directory)
-    assert len(report["attempts"]) == 1
-    assert len(report["evaluations"]) == 4
+    assert "ahe" not in report
+    assert report["selected_version"] == root_id
+    (attempt,) = report["attempts"]
+    assert attempt["attempt_id"] == "attempt-0"
+    assert attempt["terminal"]["event"]["status"] == "updated"
+    nodes = {node["node_id"]: node for node in report["evolution_tree"]["nodes"]}
+    assert nodes["root"]["snapshot_id"] == root_id
+    assert nodes["attempt-0"]["snapshot_id"] == candidate_id
+    assert nodes["attempt-0"]["parent_snapshot_id"] == root_id
+    root_validation = "ahe:validation:root"
+    candidate_validation = f"ahe:validation:{candidate_id}"
+    assert {row["evaluation_id"]: row["snapshot_id"] for row in report["evaluations"]} == {
+        "ahe:baseline": root_id,
+        "attempt-0:candidate-train": candidate_id,
+        root_validation: root_id,
+        candidate_validation: candidate_id,
+    }
     assert len((directory / "target-calls.jsonl").read_text().splitlines()) == 4
     assert report["call_artifacts"]["attempt-0:gate"]
+
+    summary = summarize(directory)
+    assert summary["report_error"] is None
+    published = json.loads((directory / "reports/report.json").read_text(encoding="utf-8"))
+    assert "ahe" not in published
+    assert published["selected_version"] == root_id
+    evidence = json.loads((directory / "reports/evolution.json").read_text(encoding="utf-8"))["evidence"]
+    assert set(evidence) == {"train_attribution", "validation_ranking"}
+    (attribution,) = evidence["train_attribution"]
+    assert attribution["attempt_id"] == "attempt-0"
+    assert attribution["predicted_fixes"] == ["train-0"]
+    assert attribution["prediction_hits"] == (["train-0"] if maximize else [])
+    assert attribution["undeclared_regressions"] == ([] if maximize else ["train-0"])
+    assert [change["path"] for change in attribution["changes"]] == ["solver.py"]
+    assert evidence["validation_ranking"] == dict(
+        metric="score",
+        ranking=[
+            dict(snapshot_id=root_id, evaluation_id=root_validation, score=1),
+            dict(snapshot_id=candidate_id, evaluation_id=candidate_validation, score=1),
+        ],
+        incomplete=[],
+    )
+    markdown = Path(summary["readme"]).read_text(encoding="utf-8")
+    assert "### Train 归因" in markdown
+    assert "### Validation 选版证据" in markdown
+    assert root_validation in markdown and candidate_validation in markdown
+    assert "## AHE 搜索与选版" not in markdown
 
 
 @pytest.mark.usefixtures("direct_evaluation")
@@ -496,6 +544,7 @@ def test_ahe_rejects_manifest_mismatch_before_candidate_train(recipe_config, tmp
         dict(
             module="library.domains.swebench.operators.filter.jiuwenswarm_source_prompt_guard",
             name="JiuwenSourcePromptGuard",
+            config=dict(prompt_source=dict(path="solver.py", symbols=["solve"])),
         )
         if source_guard
         else dict(use="resource_guard")

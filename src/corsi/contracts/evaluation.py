@@ -22,6 +22,8 @@ class EvaluationConditions(TypedDict):
     grading_timeout: float
     require_all_graded: NotRequired[bool]
     require_all_attempted: NotRequired[bool]
+    score_on_model_call_budget: NotRequired[bool]
+    score_on_execution_timeout: NotRequired[bool]
 
 
 class TaskEvalResult(TypedDict):
@@ -66,6 +68,34 @@ def _is_bool(value):
 
 def _finite(value):
     return type(value) in (int, float) and isfinite(value)
+
+
+TASK_EXECUTION_FAILURE_KINDS = ("model_call_budget", "execution_timeout")
+
+
+def scored_task_execution_failure(conditions, item):
+    """Recognize a settled task failure accepted by a frozen scoring policy."""
+    kind = item.get("failure_kind")
+    if kind not in TASK_EXECUTION_FAILURE_KINDS or conditions.get(f"score_on_{kind}") is not True:
+        return False
+    if (item["status"], item.get("failed_stage")) != ("error", "execute"):
+        return False
+    if item.get("evidence_incomplete") or not item["calls"]:
+        return False
+    call = item["calls"][-1]
+    settled = call["stage"] == "execute" and not (call.get("fatal") or call.get("cancelled"))
+    retryable = call.get("retryable", False) is (kind == "execution_timeout")
+    return settled and retryable and (call.get("failure_facts") or {}).get("task_failure_kind") == kind
+
+
+def evaluation_complete(conditions, items):
+    if not items or any(item.get("evidence_incomplete") for item in items):
+        return False
+    if conditions.get("require_all_graded"):
+        return all(item["status"] == "graded" or scored_task_execution_failure(conditions, item) for item in items)
+    if conditions.get("require_all_attempted"):
+        return all(item["status"] in ("graded", "error") for item in items)
+    return True
 
 
 def validate_report(report: dict) -> None:
@@ -149,15 +179,20 @@ def validate_report(report: dict) -> None:
         raise ValueError("Invalid required execution policy")
     if not isinstance(conditions.get("require_all_attempted", False), bool):
         raise ValueError("Invalid attempted execution policy")
-    complete = (
-        bool(expected)
-        and not any(i.get("evidence_incomplete") for i in report["items"])
-        and (not conditions.get("require_all_graded", False) or all(i["status"] == "graded" for i in report["items"]))
-        and (
-            not conditions.get("require_all_attempted", False)
-            or all(i["status"] in ("graded", "error") for i in report["items"])
-        )
-    )
+    for kind in TASK_EXECUTION_FAILURE_KINDS:
+        if not isinstance(conditions.get(f"score_on_{kind}", False), bool):
+            raise ValueError(f"Invalid task failure policy for {kind}")
+    for item in report["items"]:
+        kind = item.get("failure_kind")
+        if kind == "model_call_budget" and not scored_task_execution_failure(conditions, item):
+            raise ValueError("Invalid scored model call budget failure")
+        if kind == "execution_timeout" and conditions.get("score_on_execution_timeout"):
+            recovery = report.get("recovery", {})
+            retries = item.get("retries")
+            exhausted = type(retries) is int and retries == recovery.get("max_retries")
+            if not exhausted or not scored_task_execution_failure(conditions, item):
+                raise ValueError("Invalid scored execution timeout")
+    complete = evaluation_complete(conditions, report["items"])
     if not isinstance(report["complete"], bool) or report["complete"] != complete:
         raise ValueError("Invalid completeness claim")
 

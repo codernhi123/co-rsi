@@ -8,6 +8,10 @@
 
 也可以在终端运行 `uv run corsi report --output ./runs/searchqa-baseline` 读取这份报告。
 
+直接 Recipe 运行或检查点接续分支完成后，运行 `uv run corsi report --refresh --output 分支目录` 生成或刷新阅读页。首页链接到最终 Test 的逐题成绩与候选相对父本的改动。命令只读取已提交归档，沿用同一目录恢复。
+
+冻结 Test 或最终 Test 审计中，若其余题均已完成评分，已结算的单题执行失败会按 Benchmark 规则计入全题集成绩。报告同时显示实评题数与失败计分数。历史实验也可通过 `corsi report --refresh --output 实验目录` 更新阅读页。
+
 ## 比较最终版本
 
 当前 Experiment 返回 `final_complete: true` 时，最终 Test 已完成，累计用量包含这次评测。两次运行都获得完整的 Test 结果后，用比较命令核对初始快照、Test 任务、评分协议和实际答题模型。条件一致时，再读两份报告的最终 Hard、完成题数和用量，并核对 `selected_version` 对应哪个版本。 [评估与版本比较](../explanation/evaluation-and-comparison.md)
@@ -15,6 +19,8 @@
 ```sh
 uv run corsi report --output ./runs/searchqa/evolution --compare ./runs/searchqa-baseline
 ```
+
+也可以把接续分支作为 `--output`。比较结果包含分支来源和检查点。SWE-bench 比较还核对评分轨迹记录的实际 Task 镜像，镜像不一致时会报告两边的镜像身份。
 
 一份实际生成的离线报告可以这样写。「第一次尝试改了 `prompts/system.md`，候选 Validation 从 0% 升至 100% 并被采用。基线和选中版本在同一题上的 Test 分别为 0% 与 100%，已知累计用量分别是 6 和 72 Token。」这份归档使用本地模型替身和一题 Test，结果用于演示怎样阅读报告。
 

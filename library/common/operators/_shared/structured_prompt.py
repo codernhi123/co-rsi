@@ -6,7 +6,7 @@ import json
 from corsi.orchestration.worker_capability import invoke_worker
 
 
-def invoke(ctx, name, template, data):
+def invoke_with_receipt(ctx, name, template, data, *, system_prompt_suffix="", effective_input_artifact=None):
     messages = [
         dict(role="system", content=template),
         dict(role="user", content=json.dumps(data, ensure_ascii=False)),
@@ -14,16 +14,16 @@ def invoke(ctx, name, template, data):
     if ctx.record is None:
         raise ValueError("Managed model and artifact capabilities are required")
     ctx.record(f"{name}-input", dict(messages=messages))
-    output, receipt = invoke_worker(ctx, f"{name}-response", messages=messages, error_artifact=f"{name}-error")
-    if (
-        isinstance(receipt, dict)
-        and "agent_usage" in receipt
-        and "Return only JSON with summary and findings." in template
-    ):
-        stripped = output.strip()
-        if stripped.startswith(("```json\n", "```\n")) and stripped.endswith("\n```"):
-            from library.common.operators.optimize.skill_patch import document
+    return invoke_worker(
+        ctx,
+        f"{name}-response",
+        messages=messages,
+        error_artifact=f"{name}-error",
+        system_prompt_suffix=system_prompt_suffix,
+        effective_input_artifact=effective_input_artifact,
+    )
 
-            output = json.dumps(document(stripped), ensure_ascii=False)
-            ctx.record("diagnosis-envelope", dict(kind="complete_json_fence"))
+
+def invoke(ctx, name, template, data):
+    output, _ = invoke_with_receipt(ctx, name, template, data)
     return output

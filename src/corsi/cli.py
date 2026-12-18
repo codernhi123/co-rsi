@@ -209,7 +209,7 @@ def _parser():
             report_mode.add_argument(
                 "--refresh",
                 action="store_true",
-                help="Regenerate reading pages for one managed Experiment.",
+                help="Regenerate reading pages for a managed Experiment or direct Recipe run.",
             )
             report_mode.add_argument(
                 "--index",
@@ -562,7 +562,7 @@ def _execute(args, cancelled):
     from corsi.kernel.execution.supervisor import ExecutionUncertain
     from corsi.kernel.recipe import RecipeError
     from corsi.run.command import RunInputError, execute
-    from corsi.substrate.sandbox.payload import TaskCallBudgetError
+    from corsi.substrate.sandbox.options import TaskCallBudgetError
 
     try:
         return execute(args, cancelled)
@@ -626,7 +626,8 @@ def main(argv=None):
             progress_logger(__name__, sys.stderr, terminator="").error("%s", detail)
         arguments = list(sys.argv[1:] if argv is None else argv)
         json_requested = "--format=json" in arguments or any(
-            arguments[i:i + 2] == ["--format", "json"] for i in range(len(arguments))
+            current == "--format" and following == "json"
+            for current, following in zip(arguments, arguments[1:], strict=False)
         )
         doctor_requested = arguments and arguments[0] == "doctor"
         if exc.code and doctor_requested and json_requested:

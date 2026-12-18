@@ -8,7 +8,6 @@ from pathlib import Path
 from corsi.agents.jiuwenswarm import (
     SWEBENCH_RESOURCE_PROFILE,
     _seed_skills,
-    pre_rename_runtime_identity,
 )
 from corsi.agents.jiuwenswarm import normalize_options as normalize_fixed
 from corsi.agents.project_source import materialize_project, project_files, snapshot_source_root
@@ -108,6 +107,17 @@ def validate_experiment_profile(profile, task_kind, scope, *, strategy=None):
         and isinstance(readonly, list)
         and all(component in readonly for component in ("prompt", "skill"))
     )
+    component_scopes = (
+        (["code", "prompt", "skill"], []),
+        (["prompt", "skill"], ["code"]),
+    )
+    valid_editable = isinstance(editable, list) and all(isinstance(name, str) for name in editable)
+    if (
+        strategy == "component_rca"
+        and valid_editable
+        and (sorted(editable), readonly) in component_scopes
+    ):
+        return
     if not (joint or code_only) or not scope.get("modules"):
         raise ValueError("SWE-bench source evolution requires explicit modules for code or joint AHE resources")
 
@@ -205,40 +215,6 @@ def load_environment(directory):
     return load(directory)
 
 
-def legacy_runtime_identity():
-    """Identity frozen before project editing widened the source Target’s control path."""
-    current = pre_rename_runtime_identity()
-    return dict(
-        current,
-        runtime_files=dict(
-            current["runtime_files"],
-            **{
-                "harness/task_entry.py": "3f2814cf2d5cdaef37cf25faa850bc41393bde46043b54fd24466287cfa6ad33",
-                "source/__init__.py": "232ab7009abece166f3e660cd96c8a5d393def09ff8f239e22420e5b741101be",
-                "source/build.py": "3b2a8e90d639bb552f0ec93c14c8b11ed75202dce57e48c4a2cd3666435a4f13",
-                "runner.py": "2ac3845e201e03bf9b89a21d7d8fa86f4713a5e61752a50e1a663c1a64acffaf",
-            },
-        ),
-    )
-
-
-def project_runtime_identity():
-    """Identify Task images frozen when the full tree lived under project/."""
-    current = pre_rename_runtime_identity()
-    return dict(
-        current,
-        runtime_files=dict(
-            current["runtime_files"],
-            **{
-                "harness/task_entry.py": "3f2814cf2d5cdaef37cf25faa850bc41393bde46043b54fd24466287cfa6ad33",
-                "source/__init__.py": "c415294034267b65e940c222d5fde530dbfd0fda950880ba224de8eea1021907",
-                "source/build.py": "7fec7df95138fbda93d0d28a5a080cdfde9623f81472bfaf57dc681891c32407",
-                "runner.py": "63141d976a46c9833dfe051b584dcb6387c38da22b454aef327c0091af4fe2be",
-            },
-        ),
-    )
-
-
 def normalize_options(config, *, base_dir=None):
     config = dict(config)
     resources = config.pop("source_resources", "text")
@@ -293,13 +269,7 @@ def normalize_options(config, *, base_dir=None):
         return identity
 
     source = source_options(config, base_dir, backend="jiuwenswarm-source", load_environment=environment_for_image)
-    runtime = config.get("runtime_identity")
-    legacy = runtime is not None and runtime in (legacy_runtime_identity(), project_runtime_identity())
-    if legacy:
-        config.pop("runtime_identity")
     result = normalize_fixed(config, base_dir=base_dir)
-    if legacy:
-        result["runtime_identity"] = runtime
     if not result.get("container_image"):
         raise ValueError("JiuwenSwarm source Target requires a Broker Task image")
     if resources != "text":

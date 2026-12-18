@@ -16,7 +16,7 @@ from corsi.contracts.records import ExecutionArtifact
 from corsi.substrate.storage._archive_storage import durable_publish, sync_directory
 
 from .docker_api import DockerError
-from .payload import ARTIFACT_CHUNK, MAX_BYTES
+from .payload import ARTIFACT_CHUNK, MAX_INLINE_BYTES, TASK_DIRECTORY
 
 
 class _Capture:
@@ -52,7 +52,7 @@ def _read_output(stream, *, capture=None, keep_tail=False):
         if len(header) != 8 or header[0] not in (1, 2) or header[1:4] != b"\0\0\0":
             raise ValueError("Invalid Docker output frame")
         remaining = int.from_bytes(header[4:], "big")
-        frame = bytearray(header) if keep_tail and remaining <= MAX_BYTES - 8 else None
+        frame = bytearray(header) if keep_tail and remaining <= MAX_INLINE_BYTES - 8 else None
         while remaining:
             data = stream.read(min(remaining, ARTIFACT_CHUNK))
             if not data:
@@ -68,7 +68,7 @@ def _read_output(stream, *, capture=None, keep_tail=False):
             continue
         tail.append(frame)
         size += len(frame)
-        while size > MAX_BYTES or len(tail) > 10000:
+        while size > MAX_INLINE_BYTES or len(tail) > 10000:
             size -= len(tail.popleft())
     return b"".join(tail), size - 8 * len(tail)
 
@@ -146,7 +146,7 @@ def _read_capture(directory):
 
 
 def _collect_file(engine, container, name, capture):
-    path = PurePosixPath("/tmp/task", name)
+    path = PurePosixPath(TASK_DIRECTORY, name)
     # The stopped, owned Task cannot race the path checks and subsequent read.
     for part in [*reversed(path.parents[:-1]), path]:
         location = f"/containers/{container}/archive?path={quote(part.as_posix(), safe='')}"

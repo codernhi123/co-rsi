@@ -9,15 +9,10 @@ from corsi.contracts.benchmark import execution_spec, validate_execution_input
 WORKSPACE_CONTEXT = "repository_workspace"
 EXECUTION_CONTEXT = "execution"
 WORKSPACE_CAPABILITY = "task_workspace_v1"
+WORKSPACE_ARCHIVE = "/opt/corsi-git-workspace.tar.gz"
 PATCH_RESULT = "git_patch"
 PATCH_EXPORT_ERROR = "GitPatchExportError:"
 WORKSPACE_STOP_EVENT = "workspace_stop"
-LEGACY_STOP_EVENT = "swebench_stop"
-
-# Frozen runs and their original Broker/Task images use this wire protocol.
-LEGACY_WORKSPACE = "swebench_workspace"
-LEGACY_PATCH_RESULT = "swebench-model.patch"
-LEGACY_CAPABILITIES = ("swebench_workspace", "swebench_source_workspace")
 
 
 def validate_workspace_harness(selected, *, worker=False):
@@ -27,40 +22,31 @@ def validate_workspace_harness(selected, *, worker=False):
 
 def workspace_request(options):
     """Resolve a workspace request without trusting arbitrary host mount paths."""
-    explicit = "execution" in options or "execution_input" in options
-    if explicit:
-        if LEGACY_WORKSPACE in options:
-            raise ValueError("Multiple Git workspace descriptors")
-        spec = execution_spec(options.get("execution", {}))
-        workspace = validate_execution_input(spec, options.get("execution_input"))
-        if workspace is None:
-            raise ValueError("Broker workspace request requires a Git workspace")
-        return workspace, spec["result"]["kind"], False
-    if LEGACY_WORKSPACE not in options:
-        return None, "text", False
-    workspace = options[LEGACY_WORKSPACE]
-    if not isinstance(workspace, dict):
-        raise ValueError("Invalid legacy Git workspace descriptor")
-    return workspace, "git_patch", True
+    if "execution" not in options and "execution_input" not in options:
+        return None, "text"
+    spec = execution_spec(options.get("execution", {}))
+    workspace = validate_execution_input(spec, options.get("execution_input"))
+    if workspace is None:
+        raise ValueError("Broker workspace request requires a Git workspace")
+    return workspace, spec["result"]["kind"]
 
 
 def _prepare(options):
     from corsi.agents.registry import harness, resolve
 
-    workspace, result_kind, legacy = workspace_request(options)
+    workspace, result_kind = workspace_request(options)
     if workspace is None:
         raise ValueError("Missing Git workspace")
     selected = harness(options["backend"])
     validate_workspace_harness(selected, worker="worker_operation" in options or options.get("worker") is True)
-    for key in ("execution", "execution_input", LEGACY_WORKSPACE):
-        options.pop(key, None)
-    return workspace, result_kind, legacy, resolve(selected.workspace_entry)
+    del options["execution"], options["execution_input"]
+    return workspace, result_kind, resolve(selected.workspace_entry)
 
 
 def _execute(options, question, source, working, private, checked):
     from corsi.substrate.sandbox import git_workspace
 
-    workspace, result_kind, legacy, run = checked
+    workspace, result_kind, run = checked
     deadline = min(options["deadline"], time() + options["timeout"])
 
     def remaining():
@@ -73,7 +59,6 @@ def _execute(options, question, source, working, private, checked):
         workspace,
         private / "repository",
         timeout=remaining(),
-        legacy=legacy,
     )
     result = run(dict(options, deadline=deadline, timeout=remaining()), question, source, checkout, private)
     ready = result.pop("ready_for_result")
@@ -84,7 +69,7 @@ def _execute(options, question, source, working, private, checked):
         result["error"] = "Harness execution ended without a settled result"
     if ready and result_kind == "git_patch":
         try:
-            git_workspace.write_patch_result(workspace, checkout, timeout=remaining(), legacy=legacy)
+            git_workspace.write_patch_result(workspace, checkout, timeout=remaining())
         except (OSError, ValueError, SubprocessError) as error:
             result["error"] = f"{PATCH_EXPORT_ERROR} {type(error).__name__}: {error}"
         else:

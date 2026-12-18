@@ -591,6 +591,16 @@ class OrchestrationRuntime:
     def versions(self, ids):
         return self._kernel.version_summaries(ids)
 
+    def selection_versions(self, attempt, ids):
+        """Reuse the summaries visible when Select originally received these versions."""
+        saved = self._kernel.journal.get(f"call:{attempt}:select:identity")
+        if saved is None:
+            return self.versions(ids)
+        versions = decode(saved["input"])["versions"]
+        if tuple(version.snapshot_id for version in versions) != tuple(ids):
+            raise ValueError("Select replay differs from the original eligible versions")
+        return versions
+
     def rollout_input(self, attempt, parent, ctx, *, key=None):
         from corsi.contracts.models import TrainTask
         from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
@@ -798,7 +808,8 @@ class OrchestrationRuntime:
             conditions=parent_report["conditions"],
         )
 
-    def finish_attempt(self, attempt, status, reason, **fields):
+    def finish_attempt(self, attempt, status, reason, *, parent_train_evaluation=None, **fields):
+        """Record a terminal attempt with optional Train evidence for an unchanged parent."""
         if status not in ("no_change", "rejected_filter", "rejected_gate", "failed"):
             raise ValueError("Retained versions require a dedicated evidence check")
         registered = self.parent(attempt)
@@ -806,8 +817,16 @@ class OrchestrationRuntime:
             if fields.get("parent") not in (None, registered):
                 raise ValueError("Attempt result differs from the recorded parent")
             fields["parent"] = registered
-        if status == "no_change" and fields.get("parent"):
-            report = self.validation_report(fields["parent"])
+        parent = fields.get("parent")
+        if parent_train_evaluation is not None and (status != "no_change" or not parent):
+            raise ValueError("Train evidence for an unchanged attempt requires its parent")
+        if status == "no_change" and parent:
+            if parent_train_evaluation is None:
+                report = self.validation_report(parent)
+            else:
+                report = self.evaluation_report(parent_train_evaluation)
+                conditions = self._kernel.formal_evaluation_conditions("train")
+                _require_formal_report(self, report, parent, "train", conditions)
             fields["evaluation_refs"] = self.evaluation_refs([report])
         return self._kernel.record_terminal(attempt, status, reason, **fields)
 
@@ -1975,6 +1994,9 @@ class ScopedRuntime:
     def versions(self, ids):
         return self._base.versions(ids)
 
+    def selection_versions(self, attempt, ids):
+        return self._base.selection_versions(self._qualify_attempt(attempt), ids)
+
     def rollout_input(self, attempt, parent, ctx, *, key=None):
         q_key = self._qualify_key(key) if key is not None else None
         return self._base.rollout_input(self._qualify_attempt(attempt), parent, ctx, key=q_key)
@@ -2072,6 +2094,9 @@ class ScopedRuntime:
 
     def result(self, key):
         return self._base.result(self._qualify_key(key))
+
+    def artifact(self, call_key, name, **options):
+        return self._base.artifact(self._qualify_key(call_key), name, **options)
 
     @staticmethod
     def commit_round(method, index, state, snapshots, *, baseline="baseline"):

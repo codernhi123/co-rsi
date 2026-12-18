@@ -70,9 +70,11 @@ CallContext 绑定运行、尝试、评估及用途。UsageMeter 保存归一化
 | --- | --- | --- |
 | `gateway` | 本地模型网关逐次提供调用事实及原始 usage | 缺失或部分缺失记 `usage_unknown`、已知小计和 WARN，不因缺失本身停止 |
 | `external` | 适配器可提供最终汇总，声明明细或汇总粒度 | 完整时记实测；缺失或不完整记 unknown/WARN；不可见内部调用次数保持未知 |
-| `none` | 纯黑盒，不将任意输出解释为计量事实 | WARN 并标 `unmetered`，不贡献预算停止依据，报告未覆盖范围 |
+| `none` | 纯黑盒或已声明的无模型判分 | 记 `unmetered`，不贡献预算停止依据。未计量的模型调用仍发出 WARN |
 
 未标记第三方适配器默认 `none` 并 WARN；内置适配器必须逐个核实和标注，未确认前采用 `none`，不能批量假定为 gateway。非法标记按配置错误拒绝。网关明细与同作用域外部汇总只选一个计账来源，不重复累加；不要求追索不可见内部明细。`none` 不绕过 run 已因其他已计量调用耗尽预算而停止的状态。
+
+冻结的评分计量声明为 `mode=none, no_model=true` 时，对应的 `grading_usage` 调用保留原始 `unmetered` 账目，省略缺用量告警。`usage_context` 将这些记录解释为确定性评分。声明仅作用于相应的评分调用，Target、Worker 和其他评分的真实用量缺失仍按原计量方式告警。
 
 `requires_usage` 是 Target 独立输出契约，不是预算开关，不由 metering 推断或自动设置。`true` 时缺用量可按 Target 契约判定结果失败，预算层仍按 WARN/unknown 处理；纯黑盒 Target 应声明 false。完整的零用量必须有可见协议事实支持，不能与缺 usage 混同。
 
@@ -175,7 +177,7 @@ Task 网关的共享 `max_calls` 涵盖主请求和具名角色请求，已派�
 
 - Diagnose、Target 执行和模型判分分别归入 worker、target、grading；并发运行之间不会串账。
 - 两种原始缓存口径归一化后得到相同总输入；缓存和推理 Token 不重复累加。
-- gateway/external 缺 usage（含 `token_usage=None`）记录 unknown/WARN；none 及未标记插件为 unmetered/WARN；标记不自动切换，不估算、不补零。
+- gateway/external 缺 usage（含 `token_usage=None`）记录 unknown 并告警。`none` 及未标记插件记录 unmetered，按冻结声明核对确定性评分的告警例外。计量标记保持原声明，账本保留未知用量。
 - 同一调用的多次事件、明细与汇总、历史结果引用均不重复计量；实际重试产生独立消耗。
 - 输出校验失败仍保留已经返回的用量；流式累计事件不重复加账，中断后的部分用量明确标注。
 - 已知模型按固定价格计算并保存依据；未知价格、必要分类缺失保持未知或不完整；服务方费用不与估算叠加。

@@ -10,10 +10,11 @@ from corsi.substrate.reporting import read_report
 from corsi.substrate.sandbox.gateways.chat import system_behavior_digest
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from library.domains.swebench.operators.filter.jiuwenswarm_source_prompt_guard import (
-    PROMPT_BUILDER,
     JiuwenSourcePromptGuard,
 )
 from tests.support.recipe_components import Benchmark, Target
+
+PROMPT_BUILDER = "harness/prompt.py"
 
 pytestmark = pytest.mark.replay_e2e
 
@@ -60,7 +61,8 @@ def test_managed_prompt_guard_dispatches_one_probe_before_candidate_validation(r
     recipe_config["evaluation"]["benchmark"].update(module=__name__, name="PromptFixtureBenchmark")
     recipe_config["orchestrator"]["operators"].update(
         optimize=dict(module=__name__, name="EditFixturePrompt", config=dict(active=active)),
-        filter=dict(module=JiuwenSourcePromptGuard.__module__, name="JiuwenSourcePromptGuard"),
+        filter=dict(module=JiuwenSourcePromptGuard.__module__, name="JiuwenSourcePromptGuard",
+                    config=dict(prompt_source=dict(path=PROMPT_BUILDER, symbols=["_task_execution_prompt"]))),
     )
     with create_run(normalize_recipe(recipe_config, base_dir=tmp_path), run_dir=tmp_path / "run") as run:
         result = run.run()

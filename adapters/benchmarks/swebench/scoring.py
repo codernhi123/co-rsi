@@ -13,6 +13,10 @@ class DependencySetupError(ScoringError):
     """The evaluator stopped while fetching dependencies before container launch."""
 
 
+class OfflineDependencyError(ScoringError):
+    """A required frozen scoring dependency is unavailable with networking disabled."""
+
+
 def prediction(instance_id: str, patch: str) -> dict:
     """Return the prediction consumed by the official SWE-bench evaluator."""
     return {

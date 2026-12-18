@@ -10,7 +10,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from corsi.contracts.evaluation import validate_report
+from corsi.contracts.evaluation import scored_task_execution_failure, validate_report
 from corsi.substrate.storage._archive_storage import read_regular
 from corsi.substrate.storage.archive import Archive, EventValidationError
 
@@ -175,11 +175,18 @@ class EvaluationRecorder:
         if committed_items != items.keys():
             raise ValueError(f"{source_label} is missing committed items")
 
-        recovered = {key: item for key, item in items.items() if item["status"] == "graded"}
+        recovered = {
+            key: item
+            for key, item in items.items()
+            if item["status"] == "graded" or scored_task_execution_failure(report["conditions"], item)
+        }
         committed_references = tuple(references)
         for item in recovered.values():
             grade = item["calls"][-1] if item["calls"] else {}
-            if grade.get("stage") != "grade" or grade.get("error") or not isinstance(grade.get("result"), dict):
+            valid_grade = (
+                grade.get("stage") == "grade" and not grade.get("error") and isinstance(grade.get("result"), dict)
+            )
+            if item["status"] == "graded" and not valid_grade:
                 raise ValueError(f"{source_label} has no successful grading call for a graded item")
             for call in item["calls"]:
                 for ref in (call.get("result") or {}).get("artifacts", []):

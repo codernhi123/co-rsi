@@ -6,6 +6,7 @@ import math
 import pytest
 
 from corsi.contracts.benchmark import AdapterError, Task, metric, prepared_benchmark
+from corsi.contracts.evaluation import validate_report
 from corsi.substrate.evaluation.evaluator import Evaluator, Recovery, operator_feedback
 from tests.support.benchmark import evaluation_prepared
 from tests.support.evaluation import Benchmark, Target, run, setup
@@ -62,6 +63,104 @@ def test_exhaustion_continues_and_preserves_failure_scoring():
     assert report["errors"] == 1 and report["valid"] == 9
     assert report["coverage"] == 0.9 and report["denominator"] == 10
     assert report["complete"] and report["failure_scored"] == 1
+
+
+@pytest.mark.parametrize("other_failure", [False, True])
+@pytest.mark.parametrize("kind", ["model_call_budget", "execution_timeout"])
+def test_scored_task_failure_keeps_remaining_tasks_and_full_denominator(kind, other_failure):
+    evaluator, target, benchmark, _ = setup("test")
+    target.requires_usage = True
+    field = f"score_on_{kind}"
+    setattr(target, field, True)
+    retries = 3 if kind == "execution_timeout" else 0
+    dispatches = []
+
+    def execute(snapshot_id, task, *, timeout):
+        dispatches.append(task.task_id)
+        if task.task_id == "0":
+            raise AdapterError("Settled task failure", retryable=bool(retries), facts={"task_failure_kind": kind})
+        if task.task_id == "1" and other_failure:
+            raise AdapterError("Other execution failed")
+        return dict(
+            status="completed",
+            output=task.public_input,
+            elapsed=0.1,
+            token_usage=dict(
+                provider="fixture",
+                model="target",
+                complete=True,
+                call_count=1,
+                usage=dict(input_tokens=1, output_tokens=1),
+            ),
+        )
+
+    target.execute = execute
+    benchmark.grade = lambda *args, **kwargs: dict(scores={"score": 1}, artifacts=[])
+    report = run(evaluator, split="test", recovery=Recovery(max_retries=3, initial_delay=0, max_delay=0))
+
+    assert set(dispatches) == {str(task) for task in range(10)}
+    assert len(dispatches) == 10 + retries and dispatches.count("0") == 1 + retries
+    assert report["conditions"]["require_all_graded"] is True
+    assert report["conditions"][field] is True
+    assert report["complete"] is not other_failure
+    assert report["denominator"] == 10 and report["not_started"] == 0
+    expected_graded = 8 if other_failure else 9
+    assert report["valid"] == expected_graded
+    assert report["failure_scored"] == 10 - expected_graded
+    assert report["metrics"]["score"] == pytest.approx(expected_graded / 10)
+    capped = next(item for item in report["items"] if item["task_id"] == "0")
+    assert (capped["status"], capped["failure_kind"], capped["score_source"]) == (
+        "error",
+        kind,
+        "failure",
+    )
+    assert capped["scores"] == {"score": 0} and capped["retries"] == retries
+    if retries:
+        capped["retries"] -= 1
+        with pytest.raises(ValueError, match="Invalid scored execution timeout"):
+            validate_report(report)
+
+
+def test_execution_timeout_scoring_does_not_override_fatal_facility_failure():
+    evaluator, target, benchmark, _ = setup("test")
+    target.requires_usage = True
+    target.score_on_execution_timeout = True
+    dispatched = []
+
+    def execute(snapshot_id, task, *, timeout):
+        dispatched.append(task.task_id)
+        raise AdapterError(
+            "Sandbox cleanup unconfirmed",
+            fatal=True,
+            facts={"task_failure_kind": "execution_timeout"},
+        )
+
+    target.execute = execute
+    report = run(evaluator, split="test")
+
+    assert len(dispatched) == 1 and benchmark.calls == 0
+    assert not report["complete"] and report["not_started"] == 9
+    first = next(item for item in report["items"] if item["task_id"] == dispatched[0])
+    assert first["failure_kind"] == "facility"
+
+
+@pytest.mark.parametrize("max_retries", [0, 2])
+def test_excluded_timeout_preserves_failure_without_scoring(max_retries):
+    from corsi.substrate.scheduling.retry_policy import RetryPolicy
+
+    evaluator, target, _, _ = setup("test")
+    target.requires_usage = True
+    target.score_on_execution_timeout = True
+    evaluator.retry_policy = RetryPolicy(max_retries=max_retries)
+
+    def execute(snapshot_id, task, *, timeout):
+        raise AdapterError("working_limit", retryable=True, facts={"task_failure_kind": "execution_timeout"})
+
+    target.execute = execute
+    report = run(evaluator, split="test", recovery=Recovery(max_retries=max_retries))
+    validate_report(report)
+    assert not report["complete"]
+    assert all((item["failure_kind"], item["retries"]) == ("permanent", 0) for item in report["items"])
 
 
 def test_failure_score_completes_gate_without_changing_coverage():
@@ -670,9 +769,9 @@ def _incomplete_evaluation(tmp_path, split, *, invocation=None):
     benchmark.grade = lambda *a, **kw: dict(scores={"score": 1}, artifacts=[grade_ref])
     options = dict(run_id="run", snapshot_id=root.snapshot_id, split=split)
     evaluation_id = "test-audit"
-    if split == "train":
+    if split in ("train", "val"):
         options["attempt_id"] = "attempt-1"
-        evaluation_id = "attempt-1:train"
+        evaluation_id = "attempt-1:train" if split == "train" else "attempt-1:candidate-val"
         archive.append(
             dict(
                 kind="attempt_started",

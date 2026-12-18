@@ -10,6 +10,7 @@ import pytest
 
 from adapters.benchmarks.swebench.scoring import (
     DependencySetupError,
+    OfflineDependencyError,
     ScoringError,
     prediction,
     score_report,
@@ -114,8 +115,10 @@ def test_official_cli_surfaces_transient_http_errors_for_nested_requirements(
 @pytest.fixture
 def django_checkout(tmp_path, monkeypatch):
     """Publish a small checkout using the production store layout."""
+    from corsi.substrate.sandbox.git_workspace import WORKSPACE_STORE
+
     repo, commit = "django/django", "a" * 40
-    monkeypatch.setenv("CORSI_SWEBENCH_WORKSPACE_ARTIFACTS", str(tmp_path))
+    monkeypatch.setenv(WORKSPACE_STORE, str(tmp_path))
 
     def publish(*, head=commit, link=None, digest_mismatch=False):
         archive = tmp_path / "checkout.tar.gz"
@@ -173,7 +176,156 @@ def test_official_cli_loads_fixed_dependency_includes_without_network(monkeypatc
         test_spec.get_requirements_by_commit.cache_clear()
 
 
-@pytest.mark.parametrize("defect", ["symlink"])
+def test_lite_preparation_freezes_official_fallback_and_nested_setup_files(monkeypatch, django_checkout, tmp_path):
+    import runpy
+    from types import SimpleNamespace
+
+    pytest.importorskip("swebench")
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as parquet
+    import requests
+    from swebench.harness.test_spec import python as test_spec
+
+    from adapters.benchmarks.swebench import dependencies, lite, official, workspace_source
+    from corsi.substrate.process.offline import offline_policy
+
+    repo, commit, _ = django_checkout
+    base = "b" * 40
+    row = dict(repo=repo, base_commit=base, environment_setup_commit=commit, version="1.7")
+    selected = [dict(row, instance_id=f"django__django-{number}") for number in range(2)]
+    raw = tmp_path / "dataset"
+    raw.mkdir()
+    parquet.write_table(pa.Table.from_pylist(selected), raw / lite.FILENAME)
+    monkeypatch.setattr(lite, "fetch_sources", lambda *args, **kwargs: raw)
+    base_lookups = []
+
+    def workspace(repo, commit, **kwargs):
+        base_lookups.append((repo, commit))
+        return {"key": commit}
+
+    monkeypatch.setattr(workspace_source, "cached_checkout", workspace)
+    monkeypatch.setitem(test_spec.MAP_REPO_TO_REQS_PATHS, repo, ["absent.txt", "deps/requirements.txt"])
+    calls = []
+    files = {
+        "absent.txt": (404, "not found"),
+        "deps/requirements.txt": (200, "-r ./base.txt\nmain==1"),
+        "deps/base.txt": (200, "nested==2"),
+    }
+
+    def fetch(url, **kwargs):
+        prefix = f"https://raw.githubusercontent.com/{repo}/{commit}/"
+        assert url.startswith(prefix)
+        path = url.removeprefix(prefix)
+        calls.append(path)
+        status, body = files[path]
+        return SimpleNamespace(status_code=status, text=body)
+
+    monkeypatch.setattr(requests, "get", fetch)
+    instances = dict(train=[selected[0]["instance_id"]], val=[], test=[selected[1]["instance_id"]])
+    destination = tmp_path / "input"
+    lite.prepare(destination, tmp_path, instances, offline=False, cancelled=lambda: False)
+    persisted = json.loads((destination / "manifest.json").read_bytes())
+    assert [item["instance"] for item in persisted] == selected
+    assert base_lookups == [(repo, base)] * 2
+    assert calls == list(files)
+    assert len(list(tmp_path.glob("scoring-dependency-*.json"))) == len(files)
+
+    def reject_network(*args, **kwargs):
+        pytest.fail("Offline scoring must use the frozen response")
+
+    def reject_republish(*args, **kwargs):
+        pytest.fail("Existing response records must be reused without touching the store")
+
+    def dispatch(*args, **kwargs):
+        assert test_spec.get_requirements(row) == "nested==2\nmain==1"
+
+    monkeypatch.setattr(requests, "get", reject_network)
+    monkeypatch.setattr(runpy, "run_module", dispatch)
+    monkeypatch.setattr(dependencies, "durable_publish", reject_republish)
+    with offline_policy(True):
+        official.run_official_cli()
+    official.prepare_dependencies(selected, offline=True, cancelled=lambda: False)
+
+    for receipt in tmp_path.glob("scoring-dependency-*.json"):
+        record = json.loads(receipt.read_bytes())
+        if record["url"].endswith("/deps/base.txt"):
+            record["body"] = "changed==3"
+            receipt.write_text(json.dumps(record))
+    with offline_policy(True), pytest.raises(DependencySetupError, match="checksum changed"):
+        official.run_official_cli()
+
+
+def test_official_offline_environment_lookup_fails_closed_before_dispatch(monkeypatch, django_checkout):
+    import runpy
+
+    pytest.importorskip("swebench")
+    import requests
+    from swebench.harness.test_spec import python as test_spec
+
+    from adapters.benchmarks.swebench import official
+    from corsi.substrate.process.offline import offline_policy
+
+    _, commit, _ = django_checkout
+    repo = "pydata/xarray"
+    row = dict(repo=repo, instance_id="pydata__xarray-test", base_commit="b" * 40, environment_setup_commit=commit)
+
+    def reject_network(*args, **kwargs):
+        pytest.fail("Offline scoring must never fetch missing dependencies")
+
+    def dispatch(*args, **kwargs):
+        test_spec.get_environment_yml(row, "testbed")
+
+    monkeypatch.setattr(requests, "get", reject_network)
+    monkeypatch.setattr(runpy, "run_module", dispatch)
+    with offline_policy(True), pytest.raises(OfflineDependencyError, match=f"{repo}@{commit}"):
+        official.run_official_cli()
+    with pytest.raises(OfflineDependencyError, match=f"{repo}@{commit}"):
+        official.prepare_dependencies([dict(row, version="0.12")], offline=True, cancelled=lambda: False)
+
+
+def test_offline_scoring_dependency_failure_does_not_spend_retries(tmp_path, monkeypatch):
+    from adapters.benchmarks.swebench import official
+
+    calls = []
+    message = b"Offline SWE-bench scoring dependency is missing: django/django@" + b"a" * 40 + b"/requirements.txt"
+
+    def run(command, *, stderr, **kwargs):
+        calls.append(command)
+        stderr.write(official.OFFLINE_DEPENDENCY_ERROR_PREFIX + b" " + message + b"\n")
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(official.subprocess, "run", run)
+    with pytest.raises(OfflineDependencyError, match="/requirements.txt"):
+        official._run_evaluation(["scorer"], tmp_path, 30)
+    assert calls == [["scorer"]]
+
+
+def test_fresh_experiment_scopes_offline_dependency_policy_through_preparation(tmp_path, monkeypatch):
+    from corsi.run import experiment, experiment_run
+    from corsi.substrate.process.offline import OFFLINE_ENV, is_offline
+
+    config = dict(evaluation=dict(benchmark=dict(use="swebench")), loop=dict(max_attempts=0))
+    descriptor = dict(config=config)
+    plan = dict(resolved=descriptor, checked_recipe=None)
+    monkeypatch.delenv(OFFLINE_ENV, raising=False)
+    monkeypatch.setattr(experiment, "validate_experiment", lambda *args, **kwargs: plan)
+    monkeypatch.setattr(experiment_run, "_initialize", lambda *args, **kwargs: tmp_path)
+    monkeypatch.setattr(experiment_run, "_configuration", lambda path: None)
+    monkeypatch.setattr(experiment_run, "metadata", lambda *args, **kwargs: dict(experiment=descriptor))
+    monkeypatch.setattr(experiment_run, "_validate_action", lambda *args: None)
+    monkeypatch.setattr(experiment_run, "summarize", lambda path: dict(report_error=None))
+
+    def prepare(path, *, offline, **kwargs):
+        assert path == tmp_path and offline
+        assert is_offline() and OFFLINE_ENV not in os.environ
+
+    monkeypatch.setattr(experiment_run, "_prepare", prepare)
+    result, code = experiment_run.execute(tmp_path, config="fixture.yaml", prepare_only=True, offline=True)
+    assert code == 0 and result["model_calls"] == 0
+    assert OFFLINE_ENV not in os.environ
+
+
+@pytest.mark.parametrize("defect", ["symbolic_head", "different_commit", "symlink", "hardlink", "digest", "absent"])
 def test_official_cli_falls_back_to_bounded_http_for_unusable_cache(monkeypatch, django_checkout, defect):
     import runpy
     from types import SimpleNamespace
@@ -232,6 +384,21 @@ def test_dependency_cache_matches_only_canonical_fixed_github_file(django_checko
     assert all(cached_dependency(url) is None for url in requests)
 
 
+def test_preparation_reads_a_configured_legacy_workspace_store(tmp_path, monkeypatch, django_checkout):
+    from adapters.benchmarks.swebench.workspace_source import cached_checkout, cached_dependency
+    from corsi.substrate.sandbox.git_workspace import LEGACY_WORKSPACE_STORE, WORKSPACE_STORE
+
+    repo, commit, publish = django_checkout
+    publish()
+    frozen = cached_checkout(repo, commit, offline=True)
+    monkeypatch.delenv(WORKSPACE_STORE)
+    monkeypatch.setenv(LEGACY_WORKSPACE_STORE, str(tmp_path))
+
+    assert cached_checkout(repo, commit, offline=True) == frozen
+    url = f"https://raw.githubusercontent.com/{repo}/{commit}/tests/requirements/base.txt"
+    assert cached_dependency(url) == "dependency==2"
+
+
 def test_patch_and_evaluator_identity():
     first = prediction("demo__repo-1", "first patch")
     second = prediction("demo__repo-1", "second patch")
@@ -276,11 +443,23 @@ def test_invalid_or_failed_reports_do_not_produce_scores(report):
         score_report("demo", report)
 
 
-def test_experiment_uses_exact_manifest_and_rejects_changed_digest(tmp_path):
+def test_patch_application_error_is_scored_only_with_official_evidence():
+    report = {"submitted_ids": ["demo"], "error_ids": ["demo"]}
+    assert score_report("demo", report, patch_apply_failed=True) == {
+        "status": "patch_apply_failed",
+        "resolved": 0.0,
+    }
+    report["infra_failure_ids"] = ["demo"]
+    with pytest.raises(ScoringError):
+        score_report("demo", report, patch_apply_failed=True)
+
+
+def test_experiment_uses_exact_manifest_and_rejects_changed_digest(tmp_path, monkeypatch):
     from hashlib import sha256
 
     import yaml
 
+    from adapters.benchmarks.swebench import official
     from adapters.benchmarks.swebench.benchmark import SWEBench
     from corsi.adapters.benchmarks.binding import resolve_type
     from corsi.adapters.benchmarks.registration import registration
@@ -310,11 +489,14 @@ def test_experiment_uses_exact_manifest_and_rejects_changed_digest(tmp_path):
     assert resolve_type(binding) is SWEBench
     assert binding["config"] == {"manifest": "dataset/manifest.json"}
     dataset_plan = plan["profile"]["dataset_plan"]
+    verifications = []
+    monkeypatch.setattr(official, "prepare_dependencies", lambda rows, **kwargs: verifications.extend(rows))
     destination = tmp_path / "frozen"
     destination.mkdir()
     context = dict(root=destination, offline=True, cancelled=lambda: False)
     provider.materialize_dataset(dataset_plan, context)
     assert (destination / "dataset/manifest.json").read_bytes() == original
+    assert verifications == [{}]
     manifest.write_bytes(b"[]")
     with pytest.raises(ValueError, match="digest"):
         plan_experiment(experiment, tmp_path / "input")
@@ -371,17 +553,15 @@ def test_recipe_grader_keeps_private_rows_out_of_target_input(tmp_path, monkeypa
     }
     assert task.public_input == {"prompt": row["problem_statement"]}
     assert task.execution_input == {"workspace": descriptor}
-    frozen_public = dict(
-        prompt=row["problem_statement"], repo=row["repo"], base_commit=row["base_commit"], swebench_workspace=descriptor
+    assert task.content_id == digest(
+        encode(dict(prompt=row["problem_statement"], repo=row["repo"], workspace=descriptor))
     )
-    assert task.content_id == digest(encode(frozen_public))
-    frozen_task = replace(task, public_input=frozen_public, execution_input=None)
     assert prepared["conditions"]["runtime_id"] == digest(
         encode(
             [
                 cls.grader_id,
                 prepared["private_artifacts"][0]["sha256"],
-                [frozen_task.to_record()],
+                [task.to_record()],
             ]
         )
     )
@@ -452,7 +632,6 @@ def test_recipe_grader_keeps_private_rows_out_of_target_input(tmp_path, monkeypa
         grader.grade(replace(task, repetition=1), output, timeout=10)
     with pytest.raises(AdapterError, match="mismatched"):
         grader.grade(task, dict(output, result_artifacts={}), timeout=10)
-    assert grader.grade(frozen_task, dict(output, result_artifacts={}), timeout=10)["scores"] == result["scores"]
 
     manifest.write_text(json.dumps([dict(split="test", instance=row)]))
     with pytest.raises(ValueError, match="workspace artifact"):

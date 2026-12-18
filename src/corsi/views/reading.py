@@ -20,7 +20,7 @@ STATUS = {
     "pending": "尚未结束",
     "aborted": "已中止",
     "admitted": "已加入候选池",
-    "updated": "已更新当前版本",
+    "updated": "已保留候选更新",
 }
 GROUPS = {
     "worker_diagnose": "问题诊断",
@@ -31,6 +31,8 @@ GROUPS = {
     "test": "最终评测",
     "unclassified": "暂未归类",
 }
+
+TEST_SCORE_WITH_FAILURES = "Test 成绩（执行失败题按失败计分）"
 STOP_REASONS = {
     "budget_exhausted": "预算或用量保护触发",
     "cancelled": "已取消",
@@ -71,7 +73,11 @@ def decision_reason(reason):
 def _method_name(config):
     from corsi.run.config import infer_strategy
 
-    return infer_strategy(config.get("orchestrator")) or (config.get("evolution") or {}).get("strategy")
+    return (
+        infer_strategy(config.get("orchestrator"))
+        or (config.get("evolution") or {}).get("strategy")
+        or config.get("method")
+    )
 
 
 def _benchmark_ref(config):
@@ -125,6 +131,17 @@ def stage_label(evaluation):
     return prefix + who + "（Validation）" if role == "val" else str(role)
 
 
+def _evolution_evidence(evidence, metrics):
+    from corsi.views.ahe_evidence import sections
+    from corsi.views.swebench_reading import trace_sections
+
+    lines = [
+        *sections(evidence, metrics),
+        *trace_sections(evidence),
+    ]
+    return ["## 演进证据", "", *lines, "[演进明细 JSON](reports/evolution.json)", ""] if lines else []
+
+
 def overview(
     config,
     facts,
@@ -137,9 +154,13 @@ def overview(
     failure=None,
     pool=(),
     has_changes=True,
+    changes_path="changes.md",
     usage_context=None,
     composition=None,
     transfer=None,
+    skip_initial_audit=False,
+    recipe_layout=False,
+    scored_tasks=False,
 ):
     usage = facts.get("usage", {})
     billing = usage_context if usage_context is not None else usage
@@ -147,8 +168,12 @@ def overview(
     evolving = config["loop"]["max_attempts"] > 0
     if recent and recent.get("outcome") == "failed":
         state = "本次执行失败"
-    elif final:
+    elif final and final.get("complete") is not False:
         state = "优化达到总时限，Sealed 已完成" if facts.get("reason") == "deadline" else "已完成"
+    elif final:
+        state = "已结束，Test 含执行失败题"
+    elif skip_initial_audit:
+        state = "优化达到总时限，选中初始版本" if facts.get("reason") == "deadline" else "已结束，选中初始版本"
     elif recent and recent.get("outcome") == "started" and not facts.get("reason"):
         state = {"prepare": "数据准备中", "init": "初始化中", "run": "运行中"}.get(recent.get("stage"), "运行中")
     elif completed_search(facts, config):
@@ -162,6 +187,14 @@ def overview(
             else STOP_REASONS.get(facts["reason"], md(facts["reason"]))
         )
         state = "提前停止（" + reason + "）"
+    final_label = "选中初始版本，跳过最终 Test" if skip_initial_audit else "暂无完整最终成绩（不记为零分）"
+    if final:
+        final_label = score(final)
+        binary = final.get("binary_score")
+        if binary:
+            final_label = f"{binary[0]}/{binary[1]} · {final_label}"
+        if final.get("complete") is False:
+            final_label = TEST_SCORE_WITH_FAILURES + "：" + final_label
     lines = [
         "<!-- corsi:experiment-summary:v1 -->",
         f"# {md(config['name'])}",
@@ -170,10 +203,14 @@ def overview(
         "",
         "## 最终成绩",
         "",
-        f"**{score(final) if final else '暂无完整最终成绩（不记为零分）'}**",
+        f"**{final_label}**",
         "",
     ]
     benchmark_cfg = (_benchmark_ref(config).get("config") or {})
+    provenance = facts.get("branch", {})
+    if provenance.get("branched_from"):
+        source = provenance["branched_from"]
+        lines += [f"来源运行 `{md(source['source_run_id'])}`，检查点 `{md(source['checkpoint_id'])}`。", ""]
     if composition:
         modes = {"baseline": "初始基线", "evolution": "演进", "transfer": "冻结迁移"}
         data = {
@@ -235,17 +272,9 @@ def overview(
         if has_epoch_cfg and has_train_counts:
             batches = (counts["train"] + training["batch_size"] - 1) // training["batch_size"]
             expected = batches * training["num_epochs"]
-            completed = set()
-            for evaluation in facts.get("evaluations", []):
-                if evaluation.get("split") != "train" or not evaluation.get("complete"):
-                    continue
-                if evaluation.get("not_started"):
-                    continue
-                evaluation_id = evaluation.get("evaluation_id", "")
-                if re.fullmatch(r"attempt-\d+:train", evaluation_id):
-                    completed.add(evaluation_id)
+            completed = {batch["attempt_id"] for batch in facts.get("train_batches", [])}
             prefix = 0
-            while f"attempt-{prefix}:train" in completed and prefix < expected:
+            while f"attempt-{prefix}" in completed and prefix < expected:
                 prefix += 1
             label = "已完成配置的全部 Train epoch" if prefix == expected else "Train 遍历尚未完成"
             lines += [
@@ -257,14 +286,14 @@ def overview(
         promoted = sum(a["status"] == "promoted" for a in attempts)
         method = _method_name(config)
         if method in METHODS:
-            legacy = (config.get("evolution") or {}).get("search", {})
+            legacy = (config.get("evolution") or {}).get("search")
             options = config.get("orchestrator", {}).get("config") or legacy
             lines += [
                 f"算法：{method.upper()}；实际记录 {len(attempts)} 次候选操作。",
                 "",
-                "算法参数：`" + md(json.dumps(options, ensure_ascii=False, sort_keys=True)) + "`。",
-                "",
             ]
+            if options is not None:
+                lines += ["算法参数：`" + md(json.dumps(options, ensure_ascii=False, sort_keys=True)) + "`。", ""]
         else:
             lines += [
                 f"最多 {config['loop']['max_attempts']} 个候选，实际记录 {len(attempts)} 次，晋升 {promoted} 次。",
@@ -282,8 +311,10 @@ def overview(
             lines += [""]
     else:
         lines += ["本实验评测初始资源，没有运行演进。", ""]
+    if evolution:
+        lines += _evolution_evidence(evolution.get("evidence", {}), (facts.get("benchmark") or {}).get("metrics", {}))
     if has_changes:
-        lines += ["[查看实际资源修改与来源](changes.md)", ""]
+        lines += [f"[查看实际资源修改与来源]({changes_path})", ""]
     lines += [
         "## 用量",
         "",
@@ -337,7 +368,12 @@ def overview(
         "| --- | --- | --- | --- | --- |",
     ]
     for e in facts.get("evaluations", []):
-        value = score(e, details=True) if e.get("complete") else "未完成，暂无成绩"
+        if e.get("complete"):
+            value = score(e, details=True)
+        elif final and e.get("evaluation_id") == final.get("evaluation_id"):
+            value = score(e, details=True) + "（执行失败题按失败计分）"
+        else:
+            value = "未完成，暂无成绩"
         lines += [
             f"| {stage_label(e)} | {e.get('valid', '—')}/{e.get('planned', '—')} | "
             f"{e.get('errors', e.get('failure_scored', 0))} | {e.get('not_started', 0)} | {value} |"
@@ -359,7 +395,14 @@ def overview(
             "源演进的诊断、修改、候选审查、Train/Validation 与最终 Test 分开计量；"
             "历史基线的额外 Validation 用量也保留。",
         ]
-    lines += ["", "[冻结配置](reports/experiment.yaml) · [公开报告 JSON](reports/report.json)"]
+    lines += [
+        "",
+        "[公开报告 JSON](reports/report.json)"
+        if recipe_layout
+        else "[冻结配置](reports/experiment.yaml) · [公开报告 JSON](reports/report.json)",
+    ]
+    if scored_tasks:
+        lines += ["[最终 Test 逐题成绩](reports/test-items.csv)"]
     if facts.get("evaluations"):
         lines += ["[全部评测指标 CSV](reports/evaluations.csv)"]
     if attempts:
@@ -372,8 +415,12 @@ def overview(
         "",
         "## 排查与复现",
         "",
-        "- logs/prepare.log、init.log、run.log：各阶段进度与异常；更底层诊断见 run/logs/runtime.log。",
-        "- input/、run/：固定输入、快照、用量和恢复档案，勿移动或修改。",
+        "- logs/runtime.log：运行诊断。"
+        if recipe_layout
+        else "- logs/prepare.log、init.log、run.log：各阶段进度与异常；更底层诊断见 run/logs/runtime.log。",
+        "- archive.jsonl 及其引用的工件提供快照、用量和恢复依据。"
+        if recipe_layout
+        else "- input/、run/：固定输入、快照、用量和恢复档案，勿移动或修改。",
         "- 本页可用 `corsi report --refresh --output 本目录` 离线刷新，不运行模型。",
         "",
     ]
@@ -383,15 +430,13 @@ def overview(
 def console(result):
     from pathlib import Path
 
-    from corsi.views.publication import execution_config, metadata
-
     try:
-        config = clean(execution_config(metadata(Path(result["directory"]))))
-        lines = [f"{condition(config)} · {benchmark_name(config)}"]
+        lines = [result.get("title") or "运行报告"]
         if result.get("report_error"):
             lines += ["原始运行记录无法完整读取，暂无可信成绩。"]
-        elif result.get("final_complete"):
-            lines += ["最终成绩：" + score({"metrics": result["metrics"], "conditions": result["metric_conditions"]})]
+        elif result.get("metrics") is not None:
+            title = "最终成绩" if result.get("final_complete") else TEST_SCORE_WITH_FAILURES
+            lines += [title + "：" + score({"metrics": result["metrics"], "conditions": result["metric_conditions"]})]
             try:
                 for line in Path(result["readme"]).read_text(encoding="utf-8").splitlines():
                     if re.fullmatch(r"正常完成 \d+/\d+；失败计分 \d+；评分分母 \d+。", line):
@@ -399,6 +444,8 @@ def console(result):
                         break
             except OSError:
                 pass
+        elif result.get("final_skip_reason") == "initial_version_selected":
+            lines += ["选中初始版本，跳过最终 Test。"]
         elif result.get("reason"):
             lines += ["暂无完整最终成绩；终态：" + STOP_REASONS.get(result["reason"], str(result["reason"]))]
         else:
@@ -407,6 +454,8 @@ def console(result):
         billing = result.get("usage_context") or usage
         if usage:
             lines += [f"累计已知用量：{usage.get('known_calls', '—')} 请求 / {usage.get('known_tokens', '—')} Token"]
+            if billing.get("deterministic_grading_records"):
+                lines += [f"确定性评分 {billing['deterministic_grading_records']} 条。"]
             if billing.get("incomplete_usage") or billing.get("unknown_call_counts"):
                 lines += ["用量记录不完整。"]
             if billing.get("incomplete_cost"):
@@ -444,7 +493,7 @@ def transfer_changes(root, config=None, *, transfer=None):
     return "\n".join(lines)
 
 
-def changes(root, report, attempts):
+def changes(root, report, attempts, *, entry_name="README.md"):
     lines = ["# 实际资源修改", "", "> 仅比较已归档资源快照，不根据模型自述推断修改。", ""]
     lines += ["## 候选经过", "", "| 候选 | 结果 | 原因 |", "| --- | --- | --- |"]
     lines += [
@@ -456,8 +505,9 @@ def changes(root, report, attempts):
         return "\n".join(lines + ["", "尚无可读取的选中版本差异。", ""])
     try:
         from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
+        from corsi.views.reporting import run_directory
 
-        store = SnapshotStore(root / "run", FileRules(lambda _: True, "resource reading view"), create=False)
+        store = SnapshotStore(run_directory(root), FileRules(lambda _: True, "resource reading view"), create=False)
 
         def diff(before_id, after_id):
             before, after = store.load(before_id).files, store.load(after_id).files
@@ -504,4 +554,4 @@ def changes(root, report, attempts):
                 ]
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         lines += ["", "部分差异无法读取：" + md(clean(str(exc))), "原始运行状态和成绩不因此改写。"]
-    return "\n".join(lines + ["", "[返回实验首页](README.md)", ""])
+    return "\n".join(lines + ["", f"[返回报告首页]({entry_name})", ""])

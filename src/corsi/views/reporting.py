@@ -3,16 +3,20 @@
 
 import json
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
+from corsi.contracts.evaluation import scored_task_execution_failure
 from corsi.substrate.metering.llm_meter import UsageMeter, UsageRecorder
 from corsi.substrate.storage._archive_storage import read_regular
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from corsi.views.metrics import declaration, formatted_scores
+from corsi.views.records import binary_score
 
 
-def _failure_cause(item):
+def _failure_cause(item, conditions):
+    if scored_task_execution_failure(conditions, item):
+        return item["failure_kind"]
     for call in reversed(item["calls"]):
         if call.get("error"):
             output = call.get("failure_facts", {}).get("output")
@@ -20,6 +24,41 @@ def _failure_cause(item):
                 return output.get("failure_kind")
             return None
     return None
+
+
+def _settled_task_failure(conditions, item):
+    if scored_task_execution_failure(conditions, item):
+        return True
+    facts = item["calls"][-1].get("failure_facts") or {}
+    output = facts.get("output") or {}
+    if facts.get("http_status") or not isinstance(output, dict):
+        return False
+    return output.get("failure_kind") in ("output_limit", "filtered", "task_exit")
+
+
+def _task_execution_failures_only(report):
+    if (report["split"], report["complete"], report.get("missing_policy")) != ("test", False, "failure_score"):
+        return False
+    if not 0 < report["valid"] < report["planned"] == report["denominator"]:
+        return False
+    if report["valid"] + report["errors"] != report["planned"]:
+        return False
+    return all(
+        not item.get("evidence_incomplete")
+        and (
+            item["status"] == "graded"
+            or (
+                (item["status"], item.get("failed_stage")) == ("error", "execute")
+                and item.get("failure_kind") not in ("configuration", "facility")
+                and item["calls"]
+                and not any(call.get("fatal") for call in item["calls"])
+                and item["calls"][-1].get("stage") == "execute"
+                and not item["calls"][-1].get("cancelled")
+                and _settled_task_failure(report["conditions"], item)
+            )
+        )
+        for item in report["items"]
+    )
 
 
 def _evaluation_report(directory, event):
@@ -65,8 +104,18 @@ def open_committed_archive(directory, *, run_id=None):
     return Archive(directory, recorded_id, snapshots=snapshots, read_only=True)
 
 
-def committed_runtime(archive, key):
+def committed_call_artifact(archive, call_artifacts, call, name):
+    for ref in call_artifacts.get(call, ()):
+        if PurePosixPath(ref["path"]).name == name + ".json":
+            archive.validate_artifacts([ref])
+            return json.loads(read_regular(archive.directory, ref["path"]))
+    return None
+
+
+def committed_runtime(archive, key, *, sequence=None):
     for row in archive.query(kind="runtime_recorded"):
+        if sequence is not None and row["sequence"] > sequence:
+            break
         event = row["event"]
         if event.get("metadata", {}).get("key") == key:
             reference = event["artifacts"][0]
@@ -102,6 +151,69 @@ def prepared_declaration(prepared, identity):
     return public
 
 
+def run_directory(root):
+    root = Path(root)
+    return root if (root / "archive.jsonl").is_file() else root / "run"
+
+
+def committed_evaluation(root, report, evaluation_id):
+    from corsi.views.reading_view import reading_directory
+
+    directory = reading_directory(run_directory(root), sequence=report.get("sequence"))
+    archive = open_committed_archive(directory, run_id=report["run_id"])
+    return archive_evaluation(archive, evaluation_id)
+
+
+def archive_evaluation(archive, evaluation_id):
+    """Read the evaluation report identified by a committed Archive event."""
+    record = archive.evaluation(evaluation_id)
+    if record is None:
+        return None
+    return _evaluation_report(archive.directory, record["event"])
+
+
+def _train_batches(archive, rows, evaluations):
+    """Count completed Rollouts using their committed evaluation or same-run reuse reference."""
+    local = {e["evaluation_id"]: e for e in evaluations if e["split"] == "train" and e["invocation"] == "kernel"}
+    by_call = {}
+    references = {}
+    completed = {}
+    for row in rows:
+        event = row["event"]
+        call = event.get("call_id")
+        if event["kind"] == "evaluation_recorded" and event["evaluation_id"] in local:
+            if local[event["evaluation_id"]].get("complete"):
+                by_call[call] = event["evaluation_id"]
+        elif event["kind"] == "runtime_recorded":
+            key = event["metadata"].get("key", "")
+            if key.endswith(":rollout-reference"):
+                references[key] = event
+        elif event["kind"] == "call_result" and event["status"] == "completed":
+            attempt = event.get("attempt_id")
+            if attempt and call == f"{attempt}:rollout":
+                completed[call] = attempt
+
+    result = []
+    for call, attempt in completed.items():
+        reference = references.get(call + "-reference")
+        if call not in by_call and reference is not None:
+            ref = json.loads(read_regular(archive.directory, reference["artifacts"][0]["path"]))
+            if ref["run_id"] == archive.run_id:
+                by_call[call] = ref["evaluation_id"]
+        evaluation = local.get(by_call.get(call))
+        if not evaluation or not evaluation.get("complete") or not evaluation.get("planned"):
+            continue
+        if evaluation.get("not_started") or evaluation.get("cancelled"):
+            continue
+        result.append(dict(
+            attempt_id=attempt,
+            evaluation_id=evaluation["evaluation_id"],
+            source_run_id=archive.run_id,
+            valid=evaluation["valid"],
+        ))
+    return result
+
+
 def read_report(directory):
     from corsi.run.run_format import validate
     from corsi.views.usage import explain
@@ -118,6 +230,7 @@ def read_report(directory):
         "run",
         "run:finished",
         "run:mode",
+        "branch:import",
     }
     for row in rows:
         event = row["event"]
@@ -161,6 +274,7 @@ def read_report(directory):
     usage_facts = UsageRecorder(archive).facts()
     meter.restore(usage_facts)
     usage = meter.summary()
+    flow = identity["config"].get("orchestrator", {})
     evaluations = []
     for row in archive.query(kind="evaluation_recorded"):
         event = row["event"]
@@ -183,12 +297,21 @@ def read_report(directory):
             "denominator",
             "conditions",
         )
+        details = {key: report.get(key) for key in report_fields} if report else dict(event.get("metadata", {}))
+        if report and _task_execution_failures_only(report):
+            details["task_execution_failures_only"] = True
+            binary = binary_score(report)
+            if binary:
+                details["binary_score"] = binary
+        invocation = details.pop("invocation", event.get("metadata", {}).get("invocation", "kernel"))
         evaluations.append(
             dict(
                 evaluation_id=event["evaluation_id"],
                 snapshot_id=event["snapshot"]["snapshot_id"],
                 split=event["purpose"],
-                invocation=event.get("metadata", {}).get("invocation", "kernel"),
+                invocation=invocation,
+                started_at=event.get("occurred_at"),
+                recorded_at=event.get("observed_at"),
                 metrics=event["metrics"],
                 formatted_metrics=formatted_scores(report, details=True),
                 failures=[
@@ -198,19 +321,19 @@ def read_report(directory):
                         status=item["status"],
                         stage=item.get("failed_stage"),
                         retries=item.get("retries", 0),
-                        cause=_failure_cause(item),
+                        cause=_failure_cause(item, report["conditions"]),
                     )
                     for item in (report or {}).get("items", [])
                     if item["status"] != "graded"
                 ],
-                **({key: report.get(key) for key in report_fields} if report else event.get("metadata", {})),
+                **details,
             )
         )
     recorded_ids = {evaluation["evaluation_id"] for evaluation in evaluations}
     for key, request in runtime.items():
         if key.startswith("manual-evaluation:") and request["evaluation_id"] not in recorded_ids:
             evaluations.append(dict(request, invocation="manual", status="pending", metrics=None))
-    flow = identity["config"].get("orchestrator", {})
+    branch = runtime.get("branch:import") or {}
     call_artifacts = {}
     for row in rows:
         event = row["event"]
@@ -247,6 +370,12 @@ def read_report(directory):
         if archive.tail_offset is None
         else (f"Incomplete archive tail at byte {archive.tail_offset}; showing complete prefix"),
         root_id=runtime.get("recipe:root", {}).get("root_id"),
+        recipe=dict(
+            name=identity["config"].get("name"),
+            max_attempts=identity["config"]["loop"].get("max_attempts", 0),
+            orchestrator=flow.get("use"),
+            grader=(prepared or {}).get("conditions", {}).get("grader_id"),
+        ),
         selected_version=final.get("selected_version") if final else None,
         **{key: final[key] for key in ("selected_evaluation", "selected_search") if final and key in final},
         versions=[r["event"]["snapshot"] for r in archive.query(kind="snapshot_recorded")],
@@ -258,6 +387,16 @@ def read_report(directory):
         benchmark=benchmark,
         task_counts=task_counts,
         evaluations=evaluations,
+        train_batches=_train_batches(archive, rows, evaluations),
+        **(
+            {
+                "branch": {
+                    key: branch[key] for key in ("branched_from", "start_round") if key in branch
+                }
+            }
+            if branch
+            else {}
+        ),
         usage=usage,
         usage_context=explain(usage, usage_facts, benchmark.get("grading_metering")),
         **(

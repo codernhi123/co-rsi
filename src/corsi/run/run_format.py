@@ -21,7 +21,7 @@ def _expect(path, actual, expected):
 
 
 def validate(directory, identity):
-    """Validate the current run format."""
+    """Validate the current format and committed Recipe identity."""
     marker = directory / FORMAT_FILE
     if marker.exists() or marker.is_symlink():
         try:

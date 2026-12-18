@@ -56,6 +56,117 @@ def test_external_target_requirements_are_checked_component_metadata(tmp_path):
     assert error["reason"] == "Component check failed (ValueError)"
 
 
+def test_container_jiuwen_plan_does_not_require_a_host_backend(tmp_path):
+    plan = plan_experiment("builtin:hello_world/jiuwenswarm.yaml", tmp_path / "input")
+    config = plan["recipe"]
+    [(options, backend)] = list(requirements(config))
+    assert backend.container_entry
+    assert options["container_image"] == "corsi-jiuwenswarm:latest"
+    assert not options.get("environment")
+    checks = environment_checks(config, planned=True, include_host=False)
+    assert next(check for check in checks if check["id"] == "agent.backend")["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("workspace", "ambient_workspace"),
+    [
+        ("CORSI_GIT_WORKSPACE_ARTIFACTS", "CORSI_SWEBENCH_WORKSPACE_ARTIFACTS"),
+        ("CORSI_SWEBENCH_WORKSPACE_ARTIFACTS", "CORSI_GIT_WORKSPACE_ARTIFACTS"),
+    ],
+)
+def test_experiment_binds_and_restores_artifact_stores(tmp_path, monkeypatch, workspace, ambient_workspace):
+    from corsi.run.broker_environment import experiment_environment, local_request
+    from corsi.substrate.process.environment import child_environment
+    from corsi.substrate.sandbox.git_workspace import workspace_store_environment
+
+    source = "CORSI_SOURCE_ARTIFACTS"
+    monkeypatch.delenv(workspace, raising=False)
+    monkeypatch.delenv(source, raising=False)
+    ambient_path = str(tmp_path / "ambient-cache")
+    monkeypatch.setenv(ambient_workspace, ambient_path)
+    monkeypatch.setenv("CORSI_BROKER_MAX_CALLS", "11")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://provider.invalid")
+    monkeypatch.setenv("MODEL_NAME", "fixture")
+    checkout = tmp_path / "source"
+    (checkout / "artifacts").mkdir(parents=True)
+    cache = tmp_path / "cache"
+    config = {
+        "evaluation": {"benchmark": {"name": "fixture"}},
+        "broker": {
+            "max_calls": 24,
+            "artifact_stores": {
+                workspace: {"dataset_cache": "workspaces"},
+                source: {"target_source": "artifacts"},
+            },
+        },
+        "target": {"runtime": {"source_environment": str(checkout)}},
+    }
+    selected = [(dict(container_image="fixture:latest", max_calls=24, max_turns=24), None)]
+    expected = {workspace: str(cache / "workspaces"), source: str(checkout / "artifacts")}
+    for dataset_cache in (cache, tmp_path / "another-cache"):
+        with experiment_environment(config, tmp_path, dataset_cache):
+            child = child_environment()
+            assert {name: child[name] for name in expected} == expected
+            assert ambient_workspace not in child
+            assert os.environ[ambient_workspace] == ambient_path
+            assert not set(expected) & os.environ.keys()
+            assert workspace_store_environment() == workspace
+            _, _, policy = local_request(selected)
+            assert policy["artifact_stores"] == expected
+            assert policy["gateways"]["fixture"]["max_calls"] == 24
+        assert not set(expected) & os.environ.keys()
+        assert os.environ[ambient_workspace] == ambient_path
+    assert not (tmp_path / "another-cache").exists()
+
+
+@pytest.mark.parametrize("second_store", ["CORSI_GIT_WORKSPACE_ARTIFACTS", "CORSI_SWEBENCH_WORKSPACE_ARTIFACTS"])
+def test_concurrent_experiments_keep_their_frozen_workspace(tmp_path, monkeypatch, second_store):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from adapters.benchmarks.swebench.workspace_source import dependency_workspace
+    from corsi.run.broker_environment import experiment_environment, local_request
+    from corsi.substrate.sandbox.git_workspace import LEGACY_WORKSPACE_STORE, WORKSPACE_STORE
+
+    for name in (WORKSPACE_STORE, LEGACY_WORKSPACE_STORE):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://provider.invalid")
+    monkeypatch.setenv("MODEL_NAME", "fixture")
+    a_started, b_started, a_finished = Event(), Event(), Event()
+
+    def observe(root, store, first):
+        config = dict(
+            evaluation=dict(benchmark=dict(name="fixture")),
+            broker=dict(artifact_stores={store: dict(dataset_cache="workspace")}),
+        )
+        root.mkdir()
+        selected = [(dict(container_image="fixture:latest", max_calls=1, max_turns=1), None)]
+        if not first:
+            assert a_started.wait(10)
+        with experiment_environment(config, root, root):
+            if first:
+                a_started.set()
+                assert b_started.wait(10)
+            else:
+                b_started.set()
+                assert a_finished.wait(10)
+            observed = dependency_workspace()
+            _, _, policy = local_request(selected)
+        if first:
+            a_finished.set()
+        return observed, policy["artifact_stores"]
+
+    with ThreadPoolExecutor(2) as pool:
+        left = pool.submit(observe, tmp_path / "a", WORKSPACE_STORE, True)
+        right = pool.submit(observe, tmp_path / "b", second_store, False)
+        for task, label, store in ((left, "a", WORKSPACE_STORE), (right, "b", second_store)):
+            path = tmp_path / label / "workspace"
+            assert task.result() == (path, {store: str(path)})
+    assert not {WORKSPACE_STORE, LEGACY_WORKSPACE_STORE} & os.environ.keys()
+
+
 def test_local_dotenv_cannot_override_docker_control_plane(tmp_path, monkeypatch):
     file = tmp_path / "model.env"
     file.write_text(
@@ -213,3 +324,64 @@ def test_continuous_session_model_normalizes_to_existing_gateway_identity(tmp_pa
     raw["sandbox"]["gateway_ref"] = "other-model"
     with pytest.raises(ValueError, match="gateway_ref must match session.model"):
         AgenticMutator.normalize_config(raw, base_dir=tmp_path)
+
+
+def test_doctor_reports_invalid_container_worker_as_structured_check(tmp_path):
+    import yaml
+
+    from tests.support.paths import PROJECT
+
+    path = tmp_path / "invalid-worker.yaml"
+    recipe = yaml.safe_load((PROJECT / "examples/tetris_group/recipe.yaml").read_bytes())
+    recipe["worker"] = dict(
+        provider="fixture",
+        model_name="fixture",
+        client=dict(
+            module="corsi.adapters.workers.client",
+            name="AgentClient",
+            config=dict(container_image="worker:test", operations=["delete"]),
+        ),
+    )
+    path.write_text(yaml.safe_dump(recipe))
+    from corsi.doctor import diagnose
+
+    result = diagnose(recipe=path, offline=True)
+    broker = next(item for item in result["checks"] if item["id"] == "broker.readiness")
+    assert broker["status"] == "fail"
+    assert "Worker operations" in broker["remediation"]
+
+
+def test_configured_artifact_limit_is_admitted_by_local_and_external_broker(monkeypatch):
+    from types import SimpleNamespace
+
+    from corsi.run.broker_environment import check_external_budgets, local_request
+    from corsi.substrate.sandbox.payload import ARTIFACT_LIMIT_CAPABILITY, TRANSPORT
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://host.docker.internal:8080/v1")
+    monkeypatch.setenv("MODEL_NAME", "fixture")
+    monkeypatch.setenv("CORSI_BROKER_MAX_ARTIFACT_BYTES", "1024")
+    options = dict(container_image="fixture", max_turns=1, execution_artifacts={}, max_artifact_bytes=768)
+    selected = [(options, None)]
+    _, capabilities, policy = local_request(selected)
+    assert ARTIFACT_LIMIT_CAPABILITY in capabilities
+    assert policy["max_artifact_bytes"] == 1024
+
+    health = dict(
+        transport=TRANSPORT,
+        capabilities=sorted(capabilities),
+        gateway_max_calls={"fixture": 11},
+        max_artifact_bytes=1024,
+    )
+    client = SimpleNamespace(health=lambda: health)
+    check_external_budgets(client, selected)
+    health["max_artifact_bytes"] = 512
+    with pytest.raises(ValueError, match="max_artifact_bytes=768 exceeds Broker limit 512"):
+        check_external_budgets(client, selected)
+    health["capabilities"].remove(ARTIFACT_LIMIT_CAPABILITY)
+    with pytest.raises(ValueError, match=ARTIFACT_LIMIT_CAPABILITY):
+        check_external_budgets(client, selected)
+
+    monkeypatch.setenv("CORSI_BROKER_MAX_ARTIFACT_BYTES", "512")
+    with pytest.raises(ValueError, match="max_artifact_bytes=768 exceeds Broker limit 512"):
+        local_request(selected)

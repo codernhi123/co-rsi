@@ -37,190 +37,15 @@ def release_identity():
     import hashlib
 
     from corsi.agents.assets import asset
+    from corsi.agents.jiuwenswarm.task_policy import TASK_POLICY_SHA256
 
     return dict(
         sources=hashlib.sha256(asset("sources").read_bytes()).hexdigest(),
         dependency_lock=hashlib.sha256(asset("jiuwen-lock").read_bytes()).hexdigest(),
+        task_policy_sha256=TASK_POLICY_SHA256,
         platform="linux-x86_64-py312",
-        runtime_version="2",
+        runtime_version="4",
     )
-
-
-def pre_workspace_runtime_identity():
-    """Exact versioned release of the upstream Task images at 067ad9d."""
-    return dict(
-        sources="c77cde7630c1b604ddf5e3b9e90615f9a48e3175a5bf4877491a1720b8c704b6",
-        dependency_lock="30fd3d679bbd66caa062f4baa26e756132e573b13ade44f601d17f9bc60ba60a",
-        platform="linux-x86_64-py312",
-        runtime_version="1",
-    )
-
-
-def baseline_runtime_identity():
-    """Exact release identity from e79e6b48 before moving the Task adapter."""
-    return {
-        "sources": "c77cde7630c1b604ddf5e3b9e90615f9a48e3175a5bf4877491a1720b8c704b6",
-        "dependency_lock": "30fd3d679bbd66caa062f4baa26e756132e573b13ade44f601d17f9bc60ba60a",
-        "platform": "linux-x86_64-py312",
-        "runtime_files": {
-            "container_entry.py": "f862cc4f3d2b5cabc68b7bbee46f179a3184bf61ffb0e70ae416f8122bf51724",
-            "runner.py": "a90e7fdf439614b68b8f5136228eed355511a4aab001ff57290226d6915e70e4",
-            "runtime/__init__.py": "da842ec2b6fe0c4481a0ac3e71c5894bc02512b1e61a3e64eb30ac7dccaa130d",
-            "runtime/entry.py": "bafb3b56273b7e2f04e7bb61152df7c74a78db98d4d12073d665a68ba7f42bc2",
-            "runtime/output.py": "498df05abd709aef833a43e1f5c1a64868eb9bb0ff9bbd1189ba0b3a433df60d",
-            "runtime/profile.py": "c4955e2e7e24415769bc8e4f44ac8a6d2059bdf28501294eaded1c28ab2d8274",
-            "runtime/prompt_guard.py": "1621ac8880e0e690b2a9ca1df45ef223abd34274c9b9b66d54d359f4cb0a578f",
-            "runtime/skill_tools.py": "0a831dc71d8d2707aa5fb1d6c569a218cf640106740d48ca79ab16d4445c23be",
-            "source/__init__.py": "a23bb3d96cd7e4d4418ef270e27c85aa4c0d1def1cff470ff27ded326a2f3100",
-            "source/build.py": "3b2a8e90d639bb552f0ec93c14c8b11ed75202dce57e48c4a2cd3666435a4f13",
-            "source/runner.py": "d48f80f44443318bb7ad7a36ae0be8b3c0620f1dcc842a206337a412d785b797",
-            "source/task.py": "0997b9290bb49b9d9b9e1d787a5e11ee45d79b5ebab3c92df80c59b15325cfca",
-            "workers/jiuwenswarm.py": "773e7db518b0a74d6f3d3e55fe73fb495ad9e191ea9e35e54a7b8a321a4a95d2",
-        },
-    }
-
-
-def pre_rename_runtime_identity():
-    """Exact release frozen by Task images before the entry migration."""
-    return {
-        "sources": "c77cde7630c1b604ddf5e3b9e90615f9a48e3175a5bf4877491a1720b8c704b6",
-        "dependency_lock": "30fd3d679bbd66caa062f4baa26e756132e573b13ade44f601d17f9bc60ba60a",
-        "platform": "linux-x86_64-py312",
-        "runtime_files": {
-            "runner.py": "0942e0ada8eb8b003d513ecc80bbff507a4eed09b5d597c0e6e8d4a1107e953a",
-            "runtime/__init__.py": "da842ec2b6fe0c4481a0ac3e71c5894bc02512b1e61a3e64eb30ac7dccaa130d",
-            "runtime/entry.py": "bafb3b56273b7e2f04e7bb61152df7c74a78db98d4d12073d665a68ba7f42bc2",
-            "runtime/output.py": "498df05abd709aef833a43e1f5c1a64868eb9bb0ff9bbd1189ba0b3a433df60d",
-            "runtime/profile.py": "c4955e2e7e24415769bc8e4f44ac8a6d2059bdf28501294eaded1c28ab2d8274",
-            "runtime/prompt_guard.py": "1621ac8880e0e690b2a9ca1df45ef223abd34274c9b9b66d54d359f4cb0a578f",
-            "runtime/skill_tools.py": "0a831dc71d8d2707aa5fb1d6c569a218cf640106740d48ca79ab16d4445c23be",
-            "source/__init__.py": "99c552902a17f11c1a5dc6777a7ac0dfdb07a950bb05fb3f00f533a0f98d0dd5",
-            "source/build.py": "cb2b81b0c76af49d39ebd9896d576c8beaa06f3ab4202cc298b30e6803f62c6f",
-            "source/task.py": "0997b9290bb49b9d9b9e1d787a5e11ee45d79b5ebab3c92df80c59b15325cfca",
-            "workers/jiuwenswarm.py": "773e7db518b0a74d6f3d3e55fe73fb495ad9e191ea9e35e54a7b8a321a4a95d2",
-            "harness/task_entry.py": "f4a7a9ffcc0aec32bb94155ca45d4dec0f36994b93b2a966093ccdafa9a01495",
-        },
-    }
-
-
-def pre_codecheck_runtime_identity():
-    """Exact release frozen by JiuwenSwarm Task images at 2c526b78."""
-    return {
-        "sources": "c77cde7630c1b604ddf5e3b9e90615f9a48e3175a5bf4877491a1720b8c704b6",
-        "dependency_lock": "30fd3d679bbd66caa062f4baa26e756132e573b13ade44f601d17f9bc60ba60a",
-        "platform": "linux-x86_64-py312",
-        "runtime_files": {
-            "harness/task_entry.py": "c6d616adbbf2eafc90e2ce79d93c8a3d5ba1de862fac902382afea5fe323db52",
-            "runner.py": "2c3e6558e34d005b06f3da90801602cd9216d3d3d1a67de58f415c104ca4bfa5",
-            "runtime/__init__.py": "a5031dd7461c4321e814a2935475327faabdecbde957d786a26c2f0021e0b4ff",
-            "runtime/output.py": "498df05abd709aef833a43e1f5c1a64868eb9bb0ff9bbd1189ba0b3a433df60d",
-            "runtime/profile.py": "c4955e2e7e24415769bc8e4f44ac8a6d2059bdf28501294eaded1c28ab2d8274",
-            "runtime/prompt_guard.py": "1621ac8880e0e690b2a9ca1df45ef223abd34274c9b9b66d54d359f4cb0a578f",
-            "runtime/run_agent.py": "3f45021184b4dab4fa80cfa120d95871790120e824a1c92d7fcb725909fd98f2",
-            "runtime/skill_tools.py": "0a831dc71d8d2707aa5fb1d6c569a218cf640106740d48ca79ab16d4445c23be",
-            "source/__init__.py": "03887085aa26ffb0a0269aec09bb2a9644586db7c97a5e93494e1f1911de4cc7",
-            "source/build.py": "fb009037d2d1a928a017af52fe7b87da07ed69c03d3b735a8256d04cc2124f95",
-            "source/task.py": "0997b9290bb49b9d9b9e1d787a5e11ee45d79b5ebab3c92df80c59b15325cfca",
-            "targets/harness/jiuwenswarm.py": "5e9f874eed64680a6f55f667a8623b2c93903df09e7cacb0241d05305c025f3b",
-            "workers/jiuwenswarm.py": "2dc2b3d9cdb867213eeb462590d54183adb6c04139d11a206b51d59c3fb0b6af",
-        },
-    }
-
-
-def pre_relocation_runtime_identity():
-    """Exact release frozen by JiuwenSwarm Task images at 9acbe2d6."""
-    identity = pre_codecheck_runtime_identity()
-    identity["runtime_files"].update(
-        {
-            "runner.py": "f45c58b1c13d4368df0eb3fd8e471d2fe9a1c67dd7e307edc14cf4cb60e7e80b",
-            "source/build.py": "85b1343d0a46841d5de4c62831eda40da76123fdf0e96a7e527a4627e6bbfcf9",
-            "targets/harness/jiuwenswarm.py": "46a59dbde245137924f2f6efa99bae119ff4d4a85128e9d1cb11046d3d2f8c87",
-            "harness/task_entry.py": "ed3490683aa3c5ef019cd0ba8eb5b49e60f23a974f8b72f17de88da0648894c5",
-        }
-    )
-    return identity
-
-
-def pre_ruff_runtime_identity():
-    """Exact Task release before formatting the bundled JiuwenSwarm sources."""
-    identity = pre_relocation_runtime_identity()
-    identity["runtime_files"].update(
-        {
-            "runner.py": "26a6a0b1c882f97f381a6aa446f3ff0a091c96307886c41bb42b65b32740581d",
-            "source/__init__.py": "20b298c675b8f480c84e6cbb8e8baead942053c6df3931a3dc28c220978963c9",
-            "source/build.py": "03171d87e573eaa7a9bbb3da37c14c9861919763ab67f600a6bba5c37c39e71f",
-            "workers/jiuwenswarm.py": "50f77a5b004ec84615e31c7f4a9db876b296823153d1e78e147f790fd200cc00",
-            "targets/harness/jiuwenswarm.py": "42c8ca0e972dc0d88570fdc62988377f556162c5e9a8da1a0bd6632bf7c81abe",
-        }
-    )
-    return identity
-
-
-def pre_repository_patch_runtime_identity():
-    """Exact release frozen by JiuwenSwarm Task images at ab383f6."""
-    identity = pre_relocation_runtime_identity()
-    identity["runtime_files"].update(
-        {
-            "runner.py": "2691eff2ee604bd4f7be4be3d57db560b5aaee0669e5311c7efec771985eff68",
-            "runtime/output.py": "aae4bec667d0ea395edf79695072e2feba9f8542c8e30e8d69bbbaf9bc898a4d",
-            "runtime/run_agent.py": "45516014ca91215e3d0a7901ac03caa7f1a223c8aeba626ee8e52d6a62c1556c",
-            "source/__init__.py": "735950431ed3906eaa4d5e1a318f4f4d1b39872401a3e84fb66c06622616cecf",
-            "source/build.py": "6b24fdce3814fbb741c68d0b8359cda0f3ed6f39909692d4c4a00d43a3dcfa3e",
-            "source/task.py": "0476fc5e96a4088417085c4b2271adb58569cf1f257d45647f394c57e6f00ab3",
-            "targets/harness/jiuwenswarm.py": "5b5f92e84e27b55e95774ad7723f21b9ddf19872e73945766188efe322964bbc",
-            "workers/jiuwenswarm.py": "50f77a5b004ec84615e31c7f4a9db876b296823153d1e78e147f790fd200cc00",
-        }
-    )
-    return identity
-
-
-def previous_workspace_runtime_identity():
-    """Exact hashed workspace release frozen by the JiuwenSwarm images at 2068d4e."""
-    identity = pre_repository_patch_runtime_identity()
-    identity["runtime_files"].update(
-        {
-            "agents/source_artifact.py": "65de60df0a15705799608b680479c0795a16961ea31e6c15336b9320a0b0dcc0",
-            "contracts/benchmark.py": "c10d4d708fd42461c1155b3fd7fdafc373eac150e5235fc55a8ae7fc69523d09",
-            "runner.py": "076fc7ff61dccb6723a74303cae37c250ff14d73ca078255c020ff9ee3dee45a",
-            "source/__init__.py": "7a3f9c24d7db54cb41459ed870928b882a8ae156990ba9a895c81cf62c1ee86a",
-            "source/build.py": "41ae3f08c21b0d8c64985faaece5df99c6d0e2bf828b99b114cc647cd3639667",
-            "substrate/sandbox/git_workspace.py": "df8921aac96374108b1619a27c3a6b80af8e7ee9e97bc05485f0e9a9d208162f",
-            "substrate/sandbox/task_workspace.py": "21d70148324ba90acaf354c585c8a7a27cfab64144a0a4b902148934d65af3be",
-            "targets/harness/jiuwenswarm.py": "15c18925e6d054274ee33eb562e8600f82c11aa0c9ed46dc0b7e48402810bb03",
-        }
-    )
-    return identity
-
-
-def workspace_smoke_runtime_identity():
-    """Exact hashed release frozen in the five Git workspace smoke recipes."""
-    identity = previous_workspace_runtime_identity()
-    identity["runtime_files"].update(
-        {
-            "substrate/sandbox/git_workspace.py": "563aaafcbac974e686b479a6eb1011b21b9c45ad9365a56d5b16d9d4b5b42ae7",
-            "substrate/sandbox/task_workspace.py": "3992f41d104b1a3c7dcde6521b1bdfdfb5f11846749f1a66551f6cb1bea506c6",
-        }
-    )
-    return identity
-
-
-def archived_runtime_identities():
-    """Runtime receipts a controller can send unchanged to historical images."""
-    from .source import project_runtime_identity
-
-    releases = (
-        pre_workspace_runtime_identity,
-        previous_workspace_runtime_identity,
-        workspace_smoke_runtime_identity,
-        pre_repository_patch_runtime_identity,
-        pre_ruff_runtime_identity,
-        pre_relocation_runtime_identity,
-        pre_codecheck_runtime_identity,
-        pre_rename_runtime_identity,
-        baseline_runtime_identity,
-        project_runtime_identity,
-    )
-    return tuple(release() for release in releases)
 
 
 def benchmark_files(profile):
@@ -235,25 +60,11 @@ def benchmark_files(profile):
     return sorted(paths)
 
 
-def _validate_prompt_profile_identity(profile, identity, *, runtime_identity, container_image):
+def _validate_prompt_profile_identity(profile, identity):
     from .runner import prompt_profile_identity
-    from .runtime.profile import profile_file_names
 
-    if identity == prompt_profile_identity(profile):
-        return
-    # A versioned Task uses the new profile format. Hashed archival releases
-    # and historical host configurations used the original profile receipt.
-    versioned_task = isinstance(runtime_identity, dict) and "runtime_version" in runtime_identity
-    if profile in ("qa_text_v1", "qa_skill_v1") and not (container_image and versioned_task):
-        files = pre_ruff_runtime_identity()["runtime_files"]
-        archived = dict(
-            profile=profile,
-            profile_version="1",
-            runtime_files={name: files[f"runtime/{name}"] for name in profile_file_names(profile)},
-        )
-        if identity == archived:
-            return
-    raise ValueError("Jiuwen prompt profile runtime identity changed")
+    if identity != prompt_profile_identity(profile):
+        raise ValueError("Jiuwen prompt profile runtime identity changed")
 
 
 def execution_options(config):
@@ -264,12 +75,7 @@ def execution_options(config):
         profile = options["prompt_profile"] = config["prompt_profile"]
         if profile in ("qa_text_v1", "qa_skill_v1"):
             identity = config.get("prompt_profile_identity")
-            _validate_prompt_profile_identity(
-                profile,
-                identity,
-                runtime_identity=config.get("runtime_identity"),
-                container_image=config.get("container_image"),
-            )
+            _validate_prompt_profile_identity(profile, identity)
             options["frozen_prompt_profile_identity"] = identity
             options["allowed_tools"] = ("read_file",) if profile == "qa_skill_v1" else ()
     return options
@@ -341,19 +147,14 @@ def normalize_options(config, *, base_dir=None):
 
         profile = bridge["prompt_profile"]
         identity = bridge.get("prompt_profile_identity", prompt_profile_identity(profile))
-        _validate_prompt_profile_identity(
-            profile,
-            identity,
-            runtime_identity=bridge.get("runtime_identity"),
-            container_image=bridge.get("container_image"),
-        )
+        _validate_prompt_profile_identity(profile, identity)
         bridge["prompt_profile_identity"] = identity
     elif "prompt_profile_identity" in bridge:
         raise ValueError("Native Jiuwen profile has no text profile identity")
     if "runtime_identity" in bridge or bridge.get("container_image"):
         expected = release_identity()
         identity = bridge.get("runtime_identity", expected)
-        if identity != expected and identity not in archived_runtime_identities():
+        if identity != expected:
             raise ValueError("Frozen JiuwenSwarm runtime identity changed")
         bridge["runtime_identity"] = identity
     return dict(result, **bridge)
@@ -404,10 +205,12 @@ def validate_agent(content):
     from corsi.agents.components import read_yaml
     from corsi.contracts.models import validate_relative_path
 
+    from .task_policy import WORKSPACE_MODE
+
     agent = read_yaml(content)
     if (
         not isinstance(agent, dict)
-        or agent.get("mode") != "agent.work.normal"
+        or agent.get("mode") != WORKSPACE_MODE
         or set(agent) - {"mode", "tools", "skills", "prompts"}
     ):
         raise ValueError("agent.yaml permits native resource selections only")

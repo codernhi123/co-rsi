@@ -5,10 +5,17 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
-from adapters.benchmarks.swebench.official import EVALUATOR_VERSION
 from corsi.substrate.storage._archive_storage import artifact_digest, read_regular
 from corsi.views.reporting import committed_runtime, open_committed_archive, read_report
-from corsi.views.swebench_trace import git_patch_reference, scored_execution, scored_trace
+from library.domains.swebench.identity import EVALUATOR_VERSION
+from library.domains.swebench.trace import (
+    git_patch_reference,
+    scored_execution,
+    scored_trace,
+    trace_event_groups,
+    trace_group_priority,
+    trace_observations,
+)
 
 
 def _read_verified(root, ref):
@@ -18,12 +25,12 @@ def _read_verified(root, ref):
     return json.loads(data)
 
 
-def _patch_digest(root, item, trace):
+def _patch_digest(root, item):
     execution, _ = scored_execution(item)
     reference = git_patch_reference(execution)
-    if reference is not None:
-        return artifact_digest(root, reference["path"])
-    return sha256(trace["model_patch"].encode("utf-8")).hexdigest()
+    if reference is None:
+        raise ValueError("SWE-bench execution has no named Git patch")
+    return artifact_digest(root, reference["path"])
 
 
 def _read_evaluation(run, evaluation_id):
@@ -62,25 +69,22 @@ def read_evaluation(run, evaluation_id):
     return root, read_report(root), report
 
 
-def _freeze_reference_events(events):
-    """Keep a bounded head and tail, reserving space for explicit checks and outcomes."""
-    if len(events) <= 32:
+def _freeze_reference_events(events, limit):
+    """Keep related calls and outcomes together within the configured event limit."""
+    if len(events) <= limit:
         return events
-    by_check = {}
-    for index, event in enumerate(events):
-        if event.get("action") == "check":
-            by_check.setdefault(event.get("call_id", index), []).append(index)
-    checks = list(by_check.values())
-    verification = [index for group in checks[:4] + checks[-4:] for index in group]
-    edges = [index for offset in range(16) for index in (offset, len(events) - 1 - offset)]
-    selected = set(list(dict.fromkeys(verification + edges))[:32])
-    return [
-        dict(omitted_events=len(events) - len(selected)),
-        *(event for index, event in enumerate(events) if index in selected),
-    ]
+    groups = trace_event_groups(events)
+    edges = [index for offset in range((len(groups) + 1) // 2) for index in (offset, len(groups) - 1 - offset)]
+    priority = sorted(dict.fromkeys(edges), key=lambda index: trace_group_priority(groups[index]))
+    selected = []
+    for index in priority:
+        group = groups[index]
+        if len(selected) + len(group) <= limit:
+            selected.extend(group)
+    return [dict(omitted_events=len(events) - len(selected)), *sorted(selected, key=lambda event: event["trace_index"])]
 
 
-def read_reference(run, expected_tasks, *, allow_subset=False):
+def read_reference(run, expected_tasks, *, allow_subset=False, expected_release=None, max_frozen_events=None):
     """Verify every DSH score and executable trace against the official run archive."""
     root, archive, report = _read_evaluation(run, "frozen-test")
     conditions = report["conditions"]
@@ -94,22 +98,27 @@ def read_reference(run, expected_tasks, *, allow_subset=False):
         task = item["task_id"]
         if task not in expected_tasks:
             continue
-        evidence = scored_trace(item, backend="dsh", content_id=content_ids[task], private_grade=True)
+        content_id = content_ids.get(task)
+        evidence = scored_trace(item, backend="dsh", content_id=content_id, private_grade=True)
         if evidence is None:
             raise ValueError("DSH reference has no scored trace for " + task)
-        original = _read_verified(root, evidence["trace"])
+        trace = _read_verified(root, evidence["trace"])["trace"]
         grade = _read_verified(root, evidence["grade"])
-        if (
-            not any(event.get("agent_id") == "dsh" for event in original["trace"])
-            or _patch_digest(root, item, original) != evidence["patch_sha256"]
-            or grade["resolved"] != evidence["resolved"]
-        ):
+        if (not any(event.get("agent_id") == "dsh" for event in trace)
+            or _patch_digest(root, item) != evidence["patch_sha256"] or grade["resolved"] != evidence["resolved"]):
             raise ValueError("DSH reference output and official grade differ for " + task)
-        evidence["events"] = _freeze_reference_events(evidence["events"])
+        if expected_release is not None and not any(
+            event.get("type") == "runtime_identity" and event.get("agent_id") == "dsh"
+            and event.get("release") == expected_release and event.get("artifact") is None for event in trace
+        ):
+            raise ValueError("Scored DSH runtime differs from the reference source for " + task)
+        evidence.update(trace_observations(trace, "dsh"))
+        if max_frozen_events is not None:
+            evidence["events"] = _freeze_reference_events(evidence["events"], max_frozen_events)
         items.append(
             dict(
                 task_id=task,
-                content_id=content_ids[task],
+                content_id=content_id,
                 repetition=item["repetition"],
                 evidence=evidence,
             )
@@ -138,14 +147,17 @@ def read_historical_parent(run, expected_tasks):
         task = item["task_id"]
         if task not in expected_tasks:
             continue
-        evidence = scored_trace(item, backend="jiuwenswarm", content_id=content_ids[task], private_grade=True)
+        content_id = content_ids.get(task)
+        evidence = scored_trace(item, backend="jiuwenswarm", content_id=content_id, private_grade=True)
         if evidence is None:
             raise ValueError("Historical JiuwenSwarm report has no scored trace for " + task)
         trace = _read_verified(root, evidence["trace"])
         grade = _read_verified(root, evidence["grade"])
-        if _patch_digest(root, item, trace) != evidence["patch_sha256"] or grade["resolved"] != evidence["resolved"]:
+        if _patch_digest(root, item) != evidence["patch_sha256"] or grade["resolved"] != evidence["resolved"]:
             raise ValueError("Historical JiuwenSwarm trace or official grade changed for " + task)
-        items.append(dict(task_id=task, repetition=item["repetition"], content_id=content_ids[task], evidence=evidence))
+        if isinstance(trace.get("trace"), list):
+            evidence.update(trace_observations(trace["trace"], "jiuwenswarm"))
+        items.append(dict(task_id=task, repetition=item["repetition"], content_id=content_id, evidence=evidence))
     if {item["task_id"] for item in items} != expected_tasks:
         raise ValueError("Historical JiuwenSwarm Train evidence is incomplete")
     return dict(

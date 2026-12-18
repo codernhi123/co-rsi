@@ -22,6 +22,7 @@ files:
 
 运行入口只为当前启用且使用容器的组件计算 Broker 需求。零次演进不因未使用的 Worker 建立额外依赖。组件需求包含镜像、网关策略和能力集合，准备时检查实际服务支持所需协议。
 
+
 | 配置或环境 | 行为 |
 | --- | --- |
 | 同时设置 `CORSI_BROKER_URL` 与 `CORSI_BROKER_SECRET_FILE` | 使用外部 Broker 客户端 |
@@ -40,7 +41,9 @@ files:
 
 本机自动 Broker 优先使用 Experiment 的 `broker.max_calls`，其次使用宿主环境的 `CORSI_BROKER_MAX_CALLS`。显式上限必须为正整数，约束 Target 和 Worker。两者均未设置时，Target 的网关限额默认为 11，Recipe 显式声明更高的 `max_calls` 可提高限额，Worker 的网关限额取操作的 `max_calls` 或有效轮数。启动本机 Broker 前拒绝超限配置并报告请求值和允许值。连接外部 Broker 时，在派发前按服务公布的网关限额校验。
 
+
 `artifact_stores` 可声明数据缓存的子目录，或声明 Target 源码环境的 `artifacts` 目录。控制器记录解析后的目录，Broker 通过同一绝对路径只读访问。目录映射参与本地 Broker 的身份校验，恢复时沿用记录的映射。外部 Broker 由其部署方提供同样的受信目录。
+
 
 模型凭据不交给候选。Task、网络、审计与回收协议由[沙箱契约](S-31-broker-lifecycle.md)维护，宿主入口不能用退出本地上下文代替实际结束证明。
 

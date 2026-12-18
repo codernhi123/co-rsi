@@ -131,7 +131,17 @@ def test_gepa_admits_edit_probes_minibatch_and_stops_at_metric_budget(tmp_path, 
         assert MARKER.encode() in files["prompts/alternate.md"].content
         assert not (root / "input/source/prompts/system.md").exists()
         assert method.upper() in (root / "README.md").read_text()
+        from argparse import Namespace
+
         from corsi.reports.verify_experiment_pair import verify
+        from corsi.views import command
+
+        args = Namespace(output=root / "run", compare=baseline_root, index=False, refresh=False)
+        comparison, code = command(args)
+        assert code == 0 and comparison["delta"] == 1, comparison
+        args.refresh = True
+        direct, code = command(args)
+        assert code == 0 and direct["final_complete"] and direct["metrics"] == result["metrics"]
 
         proof = verify(baseline_root, root, require_complete=True)
         assert proof["passed"] and proof["comparison_ready"]

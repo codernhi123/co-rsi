@@ -2,11 +2,11 @@
 """Validate immutable source artifacts before exposing one binary to a Task."""
 
 import json
-import os
 import re
 from pathlib import Path
 
 from corsi.agents.codex.source.build import ARTIFACT_PATH, binary_sha256
+from corsi.substrate.process.environment import environment_value
 
 
 def task_mounts(descriptor):
@@ -16,7 +16,7 @@ def task_mounts(descriptor):
         or not all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) for value in descriptor.values())
     ):
         raise ValueError("Invalid Codex source artifact identity")
-    required_root = os.environ.get("CORSI_CODEX_SOURCE_ARTIFACTS")
+    required_root = environment_value("CORSI_CODEX_SOURCE_ARTIFACTS")
     if not required_root:
         raise ValueError("Broker has no trusted Codex source artifact directory")
     root = Path(required_root).resolve(strict=True)

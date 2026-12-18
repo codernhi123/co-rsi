@@ -6,7 +6,7 @@ import json
 import socket
 from contextlib import contextmanager, suppress
 
-from .payload import MAX_BYTES
+from .payload import MAX_INLINE_WIRE_BYTES
 
 
 class DockerError(RuntimeError):
@@ -56,8 +56,8 @@ class DockerAPI:
                 {"Content-Type": "application/x-tar" if archive else "application/json"},
             )
             response = connection.getresponse()
-            raw = response.read(MAX_BYTES * 2 + 1)
-            if len(raw) > MAX_BYTES * 2:
+            raw = response.read(MAX_INLINE_WIRE_BYTES + 1)
+            if len(raw) > MAX_INLINE_WIRE_BYTES:
                 raise ValueError("Docker response exceeds sandbox limit")
             if not 200 <= response.status < 300:
                 raise DockerError(response.status)

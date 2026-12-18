@@ -107,6 +107,74 @@ def test_progress_sink_failure_never_stops_work(tmp_path, monkeypatch):
     assert done == [True]
 
 
+def test_slow_final_poll_keeps_the_committed_score_before_exit(tmp_path, monkeypatch):
+    import time
+    from threading import Event
+
+    output = io.StringIO()
+    progress = Progress(tmp_path, "run", output)
+    entered = Event()
+    started_at = progress.started.timestamp()
+    row = dict(
+        evaluation_id="test-audit",
+        split="test",
+        role="test",
+        reported=True,
+        started_at=started_at,
+        reported_at=started_at + 1,
+        updates=[],
+        question_count=24,
+        evaluated_questions=24,
+        repetitions=1,
+        failed_samples=0,
+        cancelled=0,
+        not_started=0,
+        coverage=1.0,
+        metrics={"resolved": 19 / 24},
+        primary_binary=(19, 24),
+    )
+
+    def read():
+        if not entered.is_set():
+            entered.set()
+            time.sleep(1.05)
+        return [], [], [row]
+
+    monkeypatch.setattr(progress.view, "read", read)
+    with progress:
+        assert entered.wait(1)
+    lines = output.getvalue().splitlines()
+    assert lines[-1] == "[运行] 结束"
+    scores = [line for line in lines[:-1] if "成绩" in line]
+    assert len(scores) == 1
+    assert "成绩 19/24" in scores[0] and "覆盖率 100.00%" in scores[0] and "失败 0" in scores[0]
+
+
+def test_overview_update_uses_recorded_test_time_without_regressing_for_old_events(tmp_path):
+    from corsi.views.records import overview
+
+    initial = dict(kind="attempt_started", run_id="run", record_id="init", occurred_at="2026-12-09T07:20:00+00:00")
+    test = dict(
+        kind="evaluation_recorded",
+        run_id="run",
+        record_id="test",
+        occurred_at="2026-12-09T06:17:12+00:00",
+        evaluation_id="test-audit",
+        purpose="test",
+        snapshot={"snapshot_id": "source"},
+        metrics={"resolved": 19 / 24},
+    )
+    path = tmp_path / "archive.jsonl"
+
+    def write(last):
+        path.write_text("".join(json.dumps(dict(sequence=i, event=e)) + "\n" for i, e in enumerate((initial, last), 1)))
+
+    write(dict(test, observed_at="2026-12-09T07:40:52+00:00"))
+    assert overview(tmp_path)["updated_at"] == "2026-12-09T07:40:52+00:00"
+    write(test)
+    assert overview(tmp_path)["updated_at"] == initial["occurred_at"]
+
+
 def test_progress_does_not_split_streaming_secret_redaction(monkeypatch):
     monkeypatch.setenv("DIAGNOSTIC_API_KEY", "abcdef-test-secret")
     stream = io.StringIO()

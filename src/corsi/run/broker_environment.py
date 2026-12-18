@@ -12,10 +12,16 @@ from urllib.parse import urlsplit
 from corsi.adapters.workers.client import AgentClient
 from corsi.agents.registry import HARNESSES
 from corsi.substrate.configuration import active_reference
+from corsi.substrate.process.environment import bind_environment, environment_value
 from corsi.substrate.sandbox.options import (
+    DEFAULT_ARTIFACT_BYTES,
+    DEFAULT_ARTIFACT_RETENTION,
+    DEFAULT_MODEL_MAX_TOKENS,
+    DEFAULT_TARGET_MAX_CALLS,
     RESOURCE_DEFAULTS,
     ROLE_UPSTREAM_CAPABILITY,
     deployment_artifact_limit,
+    deployment_artifact_retention,
     deployment_resources,
     effective_artifact_limit,
     effective_model_options,
@@ -24,12 +30,11 @@ from corsi.substrate.sandbox.options import (
     model_timeout_limit,
     request_options,
     uses_role_upstreams,
+    validate_call_budget,
 )
 from corsi.substrate.sandbox.payload import (
-    ARTIFACT_LIMIT,
     ARTIFACT_LIMIT_CAPABILITY,
     TRANSPORT,
-    validate_call_budget,
 )
 
 WORKER_TYPE = (AgentClient.__module__, AgentClient.__name__)
@@ -41,6 +46,7 @@ NATIVE_TYPES = {
 }
 NATIVE_OPTIMIZE = ("library.common.operators.optimize.native_agent", "NativeOptimize")
 BROKER_ENV = "CORSI_BROKER_URL", "CORSI_BROKER_SECRET_FILE"
+ARTIFACT_STORES_RECEIPT = "reports/artifact-stores.json"
 _CONNECTION_POLICY = ContextVar("corsi_broker_connection_policy", default=None)
 _ARTIFACT_STORES = ContextVar("corsi_broker_artifact_stores", default=None)
 _MODEL_CALL_CAP = ContextVar("corsi_broker_model_call_cap", default=None)
@@ -92,7 +98,7 @@ def artifact_store_paths(config, dataset_cache):
                 raise ValueError(f"Configure target.runtime.source_environment for {name}")
             directory = Path(source) / declaration["target_source"]
         else:
-            directory = Path(os.environ.get(name) or cache / declaration["dataset_cache"])
+            directory = Path(environment_value(name) or cache / declaration["dataset_cache"])
         resolved[name] = str(directory.resolve())
     return resolved
 
@@ -107,7 +113,7 @@ def experiment_artifact_stores(config, root, dataset_cache):
     from corsi.substrate.storage._archive_storage import ensure_directory, read_regular
     from corsi.views.publication import publish
 
-    receipt = "reports/artifact-stores.json"
+    receipt = ARTIFACT_STORES_RECEIPT
     if (root / receipt).is_file():
         resolved = json.loads(read_regular(root, receipt))
         if set(resolved) != set(declarations):
@@ -121,23 +127,29 @@ def experiment_artifact_stores(config, root, dataset_cache):
             elif not directory.is_dir():
                 raise ValueError(f"Prepare the declared artifact store for {name}")
         publish(root, receipt, json.dumps(resolved, indent=2))
-    previous = {name: os.environ.get(name) for name in resolved}
+    with _bound_artifact_stores(resolved):
+        yield
+
+
+@contextmanager
+def _bound_artifact_stores(resolved):
+    from corsi.substrate.sandbox.git_workspace import LEGACY_WORKSPACE_STORE, WORKSPACE_STORE
+
+    workspace_names = {WORKSPACE_STORE, LEGACY_WORKSPACE_STORE}
+    declared_workspaces = workspace_names & resolved.keys()
+    shadowed = workspace_names - declared_workspaces if declared_workspaces else set()
     for name, directory in resolved.items():
-        if previous[name] is not None and Path(previous[name]).resolve() != Path(directory):
+        previous = environment_value(name)
+        if previous is not None and Path(previous).resolve() != Path(directory):
             raise ValueError(f"Restore the recorded {name} before resuming")
         if not Path(directory).is_dir():
             raise ValueError(f"Restore the recorded artifact store for {name}")
-    token = _ARTIFACT_STORES.set(resolved)
-    os.environ.update(resolved)
-    try:
-        yield
-    finally:
-        _ARTIFACT_STORES.reset(token)
-        for name, previous_value in previous.items():
-            if previous_value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = previous_value
+    with bind_environment({**dict.fromkeys(shadowed), **resolved}):
+        token = _ARTIFACT_STORES.set(resolved)
+        try:
+            yield
+        finally:
+            _ARTIFACT_STORES.reset(token)
 
 
 def hotfix_environment(kernel, role):
@@ -207,7 +219,8 @@ def requirements(config):
     edit_history = (optimize.get("module"), optimize.get("name")) == NATIVE_OPTIMIZE and optimize.get("config", {}).get(
         "history_enabled"
     ) is True
-    external = config.get("target", {}).get("broker_requirements")
+    target = config.get("target", {})
+    external = target.get("broker_requirements")
     if external is not None:
         yield dict(external, external_target=True), None
 
@@ -257,9 +270,10 @@ def gateway_policy(selected):
     gateways = {}
     resources = deployment_resources()
     artifact_limit = deployment_artifact_limit()
+    artifact_retention = deployment_artifact_retention()
     raw_cap = _MODEL_CALL_CAP.get() or os.environ.get("CORSI_BROKER_MAX_CALLS")
     try:
-        cap = 11 if raw_cap is None else int(raw_cap)
+        cap = DEFAULT_TARGET_MAX_CALLS if raw_cap is None else int(raw_cap)
         if cap <= 0:
             raise ValueError
     except ValueError as exc:
@@ -295,7 +309,7 @@ def gateway_policy(selected):
             raise ValueError("Broker model gateway requires an HTTP(S) base URL")
         if endpoint.hostname in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("Set a model base URL reachable from Docker, such as host.docker.internal")
-        llm.update(max_tokens=65536, reasoning_effort=options.get("reasoning_effort"))
+        llm.update(max_tokens=DEFAULT_MODEL_MAX_TOKENS, reasoning_effort=options.get("reasoning_effort"))
         binding = options.get("gateway_binding", llm["model_name"])
         entry = dict(llm=llm, timeout=min(900, model_timeout_limit(900)))
         if "CORSI_BROKER_MAX_MODEL_REQUEST_TIMEOUT" in os.environ:
@@ -305,7 +319,9 @@ def gateway_policy(selected):
             upstreams = local_role_upstreams(entry["model_roles"])
             if upstreams:
                 entry["role_upstreams"] = upstreams
-        effective_model_options(options, entry, max_calls=task_calls, max_tokens=options.get("max_tokens", 65536))
+        effective_model_options(
+            options, entry, max_calls=task_calls, max_tokens=options.get("max_tokens", DEFAULT_MODEL_MAX_TOKENS)
+        )
         roles = entry.pop("model_roles", {})
         upstreams = entry.pop("role_upstreams", {})
         if binding in gateways:
@@ -336,8 +352,10 @@ def gateway_policy(selected):
     policy = dict(gateways=gateways)
     if resources != RESOURCE_DEFAULTS:
         policy["resource_limits"] = resources
-    if artifact_limit != ARTIFACT_LIMIT:
+    if artifact_limit != DEFAULT_ARTIFACT_BYTES:
         policy["max_artifact_bytes"] = artifact_limit
+    if artifact_retention != DEFAULT_ARTIFACT_RETENTION:
+        policy["artifact_retention_seconds"] = artifact_retention
     return policy
 
 

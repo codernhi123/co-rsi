@@ -25,9 +25,7 @@ pytestmark = pytest.mark.replay_e2e
         pytest.param("git_patch", "café".encode(), False, None, id="git-patch-utf8"),
         pytest.param("git_patch", b"caf\xe9", False, None, id="git-patch-latin1"),
         pytest.param("git_patch", b"new", True, None, id="git-patch-export-failure"),
-        ("legacy", b"new", False, None),
         pytest.param("git_patch", b"new", False, ("workspace_stop", "turn_limit"), id="git-patch-settled-turn"),
-        pytest.param("legacy", b"new", False, ("swebench_stop", "turn_limit"), id="legacy-settled-turn"),
         pytest.param("git_patch", b"new", False, ("workspace_stop", "output_limit"), id="git-patch-trusted-limit"),
     ],
 )
@@ -50,17 +48,11 @@ def test_repository_target_keeps_the_broker_wire_contract(
     workspace_store.mkdir()
     (workspace_store / f"{digest}.json").write_text(json.dumps(receipt))
     (workspace_store / f"{digest}.tar.gz").write_bytes(archive_content)
-    for name in (git_workspace.WORKSPACE_STORE, git_workspace.LEGACY_WORKSPACE_STORE):
-        monkeypatch.setenv(name, str(workspace_store))
+    monkeypatch.setenv(git_workspace.WORKSPACE_STORE, str(workspace_store))
     public_input = {"prompt": "Repair formatting."}
-    if result_kind == "legacy":
-        public_input[task_workspace.LEGACY_WORKSPACE] = descriptor
-        spec, execution_input = None, None
-        patch_path = task_workspace.LEGACY_PATCH_RESULT
-    else:
-        spec = {"workspace": {"kind": "git"}, "result": {"kind": result_kind}}
-        execution_input = {"workspace": descriptor}
-        patch_path = task_workspace.PATCH_RESULT if result_kind == "git_patch" else None
+    spec = {"workspace": {"kind": "git"}, "result": {"kind": result_kind}}
+    execution_input = {"workspace": descriptor}
+    patch_path = task_workspace.PATCH_RESULT if result_kind == "git_patch" else None
     task = Task("repair", "input", "test", public_input, execution_input=execution_input)
     model = dict(api_key="test-key", base_url="https://model.invalid", model_name="model", max_tokens=32)
     expected_patch = b"--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+" + patch_line + b"\n"
@@ -71,7 +63,7 @@ def test_repository_target_keeps_the_broker_wire_contract(
     gateway_call = dict(usage=usage)
     settled_reason = settled_event[1] if settled_event is not None else None
     if settled_reason == "turn_limit":
-        native["steps"].append(dict(type="swebench_stop", reason="turn_limit"))
+        native["steps"].append(dict(type="workspace_stop", reason="turn_limit"))
     if export_fails or settled_reason == "output_limit":
         native.update(
             error=(
@@ -131,7 +123,7 @@ def test_repository_target_keeps_the_broker_wire_contract(
 
     target = AgentTarget.__new__(AgentTarget)
     target.directory, target.run_id = tmp_path, "run"
-    target.execution = spec or {}
+    target.execution = spec
     target.config = dict(
         backend="jiuwenswarm", provider="test", max_retry_tokens=None, max_tokens=32, failure_policy="stop"
     )
@@ -167,29 +159,19 @@ def test_repository_target_keeps_the_broker_wire_contract(
     assert not engine.resources
     command = request["argv"][-1]
     assert "jiuwenswarm_sse" in capabilities
-    if result_kind == "legacy":
-        assert wire["swebench_workspace"] == descriptor
-        assert "execution" not in wire and "execution_input" not in wire
-        assert "swebench_workspace" in capabilities
-        current = "('corsi.substrate.sandbox.task_workspace', 'main')"
-        archived = "('adapters.targets.harness.jiuwenswarm', 'main')"
-        assert command.index(current) < command.index(archived)
-    else:
-        assert wire["execution"] == spec and wire["execution_input"] == execution_input
-        assert "swebench_workspace" not in wire
-        assert task_workspace.WORKSPACE_CAPABILITY in capabilities
-        assert "swebench_workspace" not in capabilities
-        assert "from corsi.substrate.sandbox.task_workspace import main" in command
-        assert "adapters.targets.harness.jiuwenswarm" not in command
+    assert wire["execution"] == spec and wire["execution_input"] == execution_input
+    assert task_workspace.WORKSPACE_CAPABILITY in capabilities
+    assert "from corsi.substrate.sandbox.task_workspace import main" in command
+    assert "adapters.targets.harness.jiuwenswarm" not in command
     compile(command, "<repository Task command>", "exec")
     assert result["status"] == ("failed" if export_fails else "completed")
     if settled_event is not None:
-        stops = [step for step in result["payload"]["trace"] if step["type"] in {"swebench_stop", "workspace_stop"}]
+        stops = [step for step in result["payload"]["trace"] if step["type"] == "workspace_stop"]
         assert stops == [dict(type=settled_event[0], reason=settled_reason)]
     if export_fails:
         assert "result_artifacts" not in result and "model_patch" not in result["payload"]
         assert native["steps"][0] in result["payload"]["trace"]
-        assert not any(step["type"] in {"swebench_stop", "workspace_stop"} for step in result["payload"]["trace"])
+        assert not any(step["type"] == "workspace_stop" for step in result["payload"]["trace"])
     elif result_kind == "git_patch":
         ref = result["result_artifacts"]["git_patch"]
         assert ref in result["artifacts"]
@@ -200,12 +182,8 @@ def test_repository_target_keeps_the_broker_wire_contract(
         else:
             assert result["payload"]["model_patch"] == expected_patch.decode("utf-8")
         assert "answer" not in result
-    elif result_kind == "text":
+    else:
         assert result["answer"] == "patched"
         assert "model_patch" not in execution["output"]
-        assert "result_artifacts" not in result
-    else:
-        assert result["payload"]["model_patch"] == expected_patch.decode("utf-8")
-        assert result["payload"]["answer"] == "patched"
         assert "result_artifacts" not in result
     assert execution["token_usage"]["usage"] == {"input_tokens": 7, "output_tokens": 3}

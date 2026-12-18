@@ -151,59 +151,13 @@ def test_source_configuration_freezes_image_and_environment(tmp_path, monkeypatc
     frozen = normalize_native(config, tmp_path)
     assert frozen["source_build_identity"]["task_image"] == "fixture:jiuwen"
     assert normalize_native(frozen, tmp_path) == frozen
-    from corsi.agents.jiuwenswarm import (
-        baseline_runtime_identity,
-        pre_codecheck_runtime_identity,
-        pre_relocation_runtime_identity,
-        pre_rename_runtime_identity,
-        pre_repository_patch_runtime_identity,
-        pre_ruff_runtime_identity,
-        pre_workspace_runtime_identity,
-        previous_workspace_runtime_identity,
-        workspace_smoke_runtime_identity,
-    )
+    from corsi.agents.jiuwenswarm import release_identity
     from corsi.agents.jiuwenswarm.runner import JiuwenSwarmSourceAdapter
     from tests.unit_tests.agents.jiuwenswarm.broker_payload import llm
 
-    assert frozen["runtime_identity"]["runtime_version"] == "2"
-    assert "runtime_files" not in frozen["runtime_identity"]
-    previous = pre_codecheck_runtime_identity()
-    assert previous != frozen["runtime_identity"]
-    pre_relocation = pre_relocation_runtime_identity()
-    frozen_record = json.dumps(pre_relocation, sort_keys=True) + "\n"
-    assert hashlib.sha256(frozen_record.encode()).hexdigest() == (
-        "f881754b7589d8d260a2d45d535e24fc53d8afb6bf291b7ff3a1d64b134ef139"
-    )
-    pre_ruff = pre_ruff_runtime_identity()
-    pre_repository_patch = pre_repository_patch_runtime_identity()
-    checked_releases = (
-        (pre_ruff, "e2ed52d29a4f3fa3fc16d04273aba6117c7ec2b8aad786946c5a2f418f94ee6c"),
-        (pre_repository_patch, "e27002c297afed5518b9ecf5bdc6281cdd5aeb513f7c146fd07ebea2ed3a5bd2"),
-        (pre_workspace_runtime_identity(), "600e34cebe177654ae788bc064d43559e894c44e948ea18b17a31748345a6427"),
-        (previous_workspace_runtime_identity(), "61e4ef3a3999e07d6eb0526d79cfece9942196211cb46f3faf05d66e3b341bd2"),
-        (workspace_smoke_runtime_identity(), "136c99ca100cefd18370a00e879f42b415abe3d5374fd1d3091293974a18af78"),
-    )
-    for identity, digest in checked_releases:
-        frozen_record = json.dumps(identity, sort_keys=True) + "\n"
-        assert hashlib.sha256(frozen_record.encode()).hexdigest() == digest
-        assert identity != frozen["runtime_identity"]
-    legacy = (
-        source.legacy_runtime_identity(),
-        source.project_runtime_identity(),
-        baseline_runtime_identity(),
-        pre_rename_runtime_identity(),
-    )
-    for identity in legacy:
-        assert "runtime/entry.py" in identity["runtime_files"]
-    archives = (*legacy, previous, pre_relocation, *(identity for identity, _ in checked_releases))
-    for identity in archives:
-        archived = dict(frozen, runtime_identity=identity)
-        assert normalize_native(archived, tmp_path) == archived
-        archived_options = native_options(archived)
-        assert archived_options["runtime_identity"] == identity
-        assert JiuwenSwarmSourceAdapter(llm(), **archived_options).runtime_identity == identity
-    drifted = pre_repository_patch_runtime_identity()
-    drifted["runtime_files"]["runner.py"] = "0" * 64
+    assert frozen["runtime_identity"] == release_identity()
+    assert JiuwenSwarmSourceAdapter(llm(), **native_options(frozen)).runtime_identity == release_identity()
+    drifted = dict(release_identity(), runtime_version="3")
     with pytest.raises(ValueError, match="Frozen JiuwenSwarm runtime identity changed"):
         normalize_native(dict(frozen, runtime_identity=drifted), tmp_path)
     with pytest.raises(ValueError, match="Frozen JiuwenSwarm runtime identity changed"):
@@ -223,58 +177,33 @@ def test_source_configuration_freezes_image_and_environment(tmp_path, monkeypatc
         normalize_native(frozen, tmp_path)
 
 
-@pytest.mark.parametrize("profile", ["qa_skill_v1"])
-def test_jiuwen_frozen_prompt_profile_keeps_exact_old_image_receipt(tmp_path, profile):
+@pytest.mark.parametrize("profile", ["qa_text_v1", "qa_skill_v1"])
+def test_jiuwen_frozen_prompt_profile_uses_current_identity(tmp_path, profile):
     from corsi.adapters.shared.harness_options import native_options, normalize_native
-    from corsi.agents.jiuwenswarm import pre_repository_patch_runtime_identity
     from corsi.agents.jiuwenswarm.runner import JiuwenSwarmAdapter
-    from corsi.agents.jiuwenswarm.runtime.profile import profile_file_names, prompt_profile_identity
+    from corsi.agents.jiuwenswarm.runtime.profile import prompt_profile_identity
     from tests.unit_tests.agents.jiuwenswarm.broker_payload import llm
 
-    identity = pre_repository_patch_runtime_identity()
-    archived = dict(
-        profile=profile,
-        profile_version="1",
-        runtime_files={name: identity["runtime_files"][f"runtime/{name}"] for name in profile_file_names(profile)},
-    )
     config = dict(
         backend="jiuwenswarm",
-        container_image="fixture:old-jiuwen",
+        container_image="fixture:jiuwen",
         model_only_network=True,
         trusted_model_gateway=True,
-        runtime_identity=identity,
         prompt_profile=profile,
-        prompt_profile_identity=archived,
     )
-    frozen = normalize_native(config, tmp_path)
-    assert frozen["prompt_profile_identity"] == archived
-    assert JiuwenSwarmAdapter(llm(), **native_options(frozen)).profile_identity == archived
-
-    drifted = json.loads(json.dumps(archived))
-    drifted["runtime_files"]["profile.py"] = "0" * 64
-    with pytest.raises(ValueError, match="prompt profile runtime identity changed"):
-        normalize_native(dict(config, prompt_profile_identity=drifted), tmp_path)
-    current = normalize_native(
-        {key: value for key, value in config.items() if key not in ("runtime_identity", "prompt_profile_identity")},
-        tmp_path,
-    )
+    current = normalize_native(config, tmp_path)
     expected = prompt_profile_identity(profile)
-    assert current["prompt_profile_identity"] == expected == dict(profile=profile, profile_version="2")
+    assert current["prompt_profile_identity"] == expected
+    assert JiuwenSwarmAdapter(llm(), **native_options(current)).profile_identity == expected
     with pytest.raises(ValueError, match="prompt profile runtime identity changed"):
-        normalize_native(dict(current, prompt_profile_identity=archived), tmp_path)
+        normalize_native(dict(current, prompt_profile_identity=dict(expected, profile_version="1")), tmp_path)
 
 
-@pytest.mark.parametrize(
-    "identity_factory",
-    [
-        "pre_repository_patch_runtime_identity",
-    ],
-)
-def test_jiuwen_source_image_preflight_requires_matching_runtime_release(monkeypatch, identity_factory):
+def test_jiuwen_source_image_preflight_requires_matching_runtime_release(monkeypatch):
     from adapters.targets.harness import jiuwenswarm as target
-    from corsi.agents import jiuwenswarm
+    from corsi.agents.jiuwenswarm import release_identity
 
-    archived = getattr(jiuwenswarm, identity_factory)()
+    current = release_identity()
     payload = dict(
         backend="jiuwenswarm-source",
         config=dict(
@@ -290,25 +219,40 @@ def test_jiuwen_source_image_preflight_requires_matching_runtime_release(monkeyp
         enable_file_tools=False,
         upstream_stream=False,
         source_artifact={},
-        runtime_identity=archived,
+        runtime_identity=current,
     )
     monkeypatch.setattr(target, "time", lambda: 0)
     monkeypatch.setattr(target, "checked_environment", lambda deadline: {"deadline": deadline})
 
-    with pytest.raises(ValueError, match="runtime identity differs from its controller"):
+    assert target.preflight(payload, source_build=True)[1:] == ({"deadline": 3}, 3)
+    for drifted in (dict(current, runtime_version="3"), dict(current, task_policy_sha256="0" * 64)):
+        with pytest.raises(ValueError, match="runtime identity differs from its controller"):
+            target.preflight(dict(payload, runtime_identity=drifted), source_build=True)
+    payload.pop("runtime_identity")
+    with pytest.raises(ValueError, match="Invalid Jiuwen Task payload fields"):
         target.preflight(payload, source_build=True)
-    monkeypatch.setattr(jiuwenswarm, "release_identity", lambda: archived)
-    assert target.preflight(payload, source_build=True) == (payload["config"], {"deadline": 3}, 3)
-
-    drifted = dict(archived, dependency_lock="0" * 64)
-    with pytest.raises(ValueError, match="runtime identity differs from its controller"):
-        target.preflight(dict(payload, runtime_identity=drifted), source_build=True)
 
 
 @pytest.mark.parametrize(
     ("error", "closed", "ready", "settled_event"),
     [
-        ({"code": "TURN_LIMIT_EXCEEDED"}, True, True, ("swebench_stop", "turn_limit")),
+        (None, True, True, None),
+        (None, False, False, None),
+        ({"code": "TURN_LIMIT_EXCEEDED"}, True, True, ("workspace_stop", "turn_limit")),
+        ({"code": "TURN_LIMIT_EXCEEDED"}, False, False, None),
+        (
+            {"code": "RUNTIME_ERROR", "message": "Agent tool allowlist denied: bash"},
+            True,
+            True,
+            ("workspace_stop", "tool_denied"),
+        ),
+        (
+            {"code": "RUNTIME_ERROR", "message": "APIError: Incomplete model response"},
+            True,
+            True,
+            ("jiuwen_workspace_settled", "pending_gateway_stop"),
+        ),
+        ({"code": "RUNTIME_ERROR", "message": "Unexpected process output"}, True, False, None),
     ],
 )
 def test_source_workspace_reports_settlement_separately_from_native_error(
@@ -356,7 +300,7 @@ def test_source_workspace_reports_settlement_separately_from_native_error(
     result = target.run_source_in_workspace(options, "answer", source, working, tmp_path)
     assert result["error"] == native_error
     assert result["ready_for_result"] is ready
-    assert result.get("settled_error", False) is bool(settled_event and settled_event[0] == "swebench_stop")
+    assert result.get("settled_error", False) is bool(settled_event and settled_event[0] == "workspace_stop")
     steps = [lifecycle]
     if settled_event:
         steps.append(dict(type=settled_event[0], reason=settled_event[1]))
@@ -516,47 +460,8 @@ def source_environment(tmp_path):
     return tmp_path, dict(identity, task_image="fixture:jiuwen")
 
 
-@pytest.mark.parametrize(
-    "archived",
-    [
-        "current",
-    ],
-)
-def test_source_publication_reuses_and_restores_receipt(source_environment, archived):
+def test_source_publication_reuses_and_restores_receipt(source_environment):
     root, identity = source_environment
-    if archived != "current":
-        from corsi.agents.jiuwenswarm import (
-            baseline_runtime_identity,
-            pre_codecheck_runtime_identity,
-            pre_relocation_runtime_identity,
-            pre_rename_runtime_identity,
-            pre_repository_patch_runtime_identity,
-            pre_ruff_runtime_identity,
-            pre_workspace_runtime_identity,
-            previous_workspace_runtime_identity,
-            workspace_smoke_runtime_identity,
-        )
-
-        releases = {
-            "upstream-v1": pre_workspace_runtime_identity,
-            "previous-workspace": previous_workspace_runtime_identity,
-            "workspace-smoke": workspace_smoke_runtime_identity,
-            "pre-ruff": pre_ruff_runtime_identity,
-            "baseline": baseline_runtime_identity,
-            "pre-rename": pre_rename_runtime_identity,
-            "pre-codecheck": pre_codecheck_runtime_identity,
-            "pre-relocation": pre_relocation_runtime_identity,
-            "pre-repository-patch": pre_repository_patch_runtime_identity,
-        }
-        release = releases[archived]()
-        identity["definition"] = dict(
-            release=release,
-            packaging="1" if archived == "upstream-v1" else release["runtime_files"]["source/build.py"],
-        )
-        (root / "environment.json").write_text(
-            json.dumps({key: value for key, value in identity.items() if key != "task_image"})
-        )
-        assert build.load_environment(root)["definition"] == identity["definition"]
 
     async def run():
         first, second = await asyncio.gather(
@@ -583,18 +488,15 @@ def test_source_publication_reuses_and_restores_receipt(source_environment, arch
         asyncio.run(build.candidate_artifact(root, identity, b"candidate", 30))
 
 
-def test_source_environment_rejects_drift_from_pre_repository_patch(source_environment):
-    from corsi.agents.jiuwenswarm import pre_repository_patch_runtime_identity
-
+@pytest.mark.parametrize("field", ["release", "packaging"])
+def test_source_environment_rejects_an_old_definition(source_environment, field):
     root, _ = source_environment
     receipt = root / "environment.json"
     identity = json.loads(receipt.read_bytes())
-    release = pre_repository_patch_runtime_identity()
-    identity["definition"] = dict(
-        release=release,
-        packaging=release["runtime_files"]["source/build.py"],
-    )
-    release["runtime_files"]["runner.py"] = "0" * 64
+    if field == "release":
+        identity["definition"]["release"]["runtime_version"] = "3"
+    else:
+        identity["definition"]["packaging"] = "1"
     receipt.write_text(json.dumps(identity))
     with pytest.raises(ValueError, match="JiuwenSwarm source environment definition changed"):
         build.load_environment(root)
@@ -664,12 +566,63 @@ def test_source_cancellation_waits_for_packaging_thread(source_environment, monk
     assert asyncio.run(build.candidate_artifact(root, identity, b"candidate", 30)) == first
 
 
-@pytest.mark.parametrize("arm,diagnose", [("dsh-ahe", "SwebenchAHEDebugger")])
-@pytest.mark.parametrize("scale", ["formal"])
+@pytest.mark.parametrize("edit_code", [True, False])
+def test_swebench_source_component_scope_uses_declared_paths(edit_code):
+    from corsi.agents.jiuwenswarm.source import (
+        SWEBENCH_SKILL,
+        SWEBENCH_SOURCE_PROFILE,
+        SYSTEM_PROMPT,
+        validate_experiment_profile,
+    )
+    from corsi.contracts.models import ScopeSpec
+    from corsi.run.evolution import compile_policy
+    from corsi.substrate.storage.scope_guard import ScopeGuard
+
+    declarations = dict(prompt=[SYSTEM_PROMPT], skill=[SWEBENCH_SKILL], code=[CORE_FILE, IO_FILE])
+    policy = dict(
+        editable=["prompt", "skill", "code"] if edit_code else ["prompt", "skill"],
+        readonly=[] if edit_code else ["code"],
+    )
+    validate_experiment_profile(SWEBENCH_SOURCE_PROFILE, "repository_patch", policy, strategy="component_rca")
+
+    profile = dict(
+        scope=policy,
+        target=dict(runtime=dict(trusted_model_gateway=True)),
+        orchestrator=dict(use="default", operators=dict(
+            diagnose=dict(module="library.common.operators.diagnose.component_rca", name="ComponentDiagnose"),
+            optimize=dict(module="library.common.operators.optimize.component_rca", name="ComponentOptimize"),
+            filter=dict(use="resource_guard"),
+        )),
+    )
+    scope, _ = compile_policy(profile, [], declarations, backend="jiuwenswarm-source")
+    guard = ScopeGuard(ScopeSpec(scope["editable"], scope["readonly"], scope["no_access"]))
+    resources = [SYSTEM_PROMPT, SWEBENCH_SKILL, CORE_FILE, IO_FILE]
+    assert guard.visible_paths(resources) == tuple(resources)
+    assert guard.resolve(SYSTEM_PROMPT) == guard.resolve(SWEBENCH_SKILL) == "editable"
+    assert guard.resolve(CORE_FILE) == guard.resolve(IO_FILE) == ("editable" if edit_code else "readonly")
+    assert guard.resolve("components.yaml") == "no_access"
+    if edit_code:
+        profile["target"]["runtime"]["trusted_model_gateway"] = False
+        with pytest.raises(ValueError, match="Executable/config resources require trusted_model_gateway"):
+            compile_policy(profile, [], declarations, backend="jiuwenswarm-source")
+
+
+def test_swebench_source_joint_ahe_still_requires_explicit_modules():
+    from corsi.agents.jiuwenswarm.source import SWEBENCH_SOURCE_PROFILE, validate_experiment_profile
+
+    policy = dict(strategy="ahe", editable_components=["code", "prompt", "skill"], readonly_components=[])
+    with pytest.raises(ValueError, match="requires explicit modules"):
+        validate_experiment_profile(SWEBENCH_SOURCE_PROFILE, "repository_patch", policy)
+
+
+@pytest.mark.parametrize("arm,diagnose", [("dsh-ahe", "SwebenchAHEDebugger"), ("ahe-control", "SwebenchPatchDebugger")])
+@pytest.mark.parametrize("scale", ["smoke", "formal"])
 def test_swebench_source_uses_ahe(source_environment, arm, diagnose, scale):
     import yaml
 
+    from corsi.contracts.models import ScopeSpec
     from corsi.run.experiment import load_experiment, plan_experiment
+    from corsi.substrate.storage.scope_guard import ScopeGuard
     from tests.support.paths import PROJECT
 
     root, _ = source_environment
@@ -688,22 +641,105 @@ def test_swebench_source_uses_ahe(source_environment, arm, diagnose, scale):
     )
     identity = source["target"]["runtime"]["source_build_identity"]
     assert identity["source_layout"]["name"] == ahe["target"]["runtime"]["source_layout"]
+    prompt = "prompts/system.md"
+    skill = "skills/repository_repair/SKILL.md"
     assert source["scope"]["modules"] == {
-        name: paths
-        for name, paths in ahe["scope"]["modules"].items()
-        if all(path.startswith("sources/") for path in paths)
+        **{
+            name: paths
+            for name, paths in ahe["scope"]["modules"].items()
+            if all(path.startswith("sources/") for path in paths)
+        },
+        "system_prompt": [prompt],
+        "repository_repair_skill": [skill],
     }
     frozen = root / "frozen.yaml"
     frozen.write_text(yaml.safe_dump(source), encoding="utf-8")
     assert load_experiment(frozen)["sha256"] == resolved["sha256"]
     recipe = plan_experiment(frozen, root / "prepare")["recipe"]
-    assert recipe["scope"]["readonly"] == ["prompts/system.md", "skills/repository_repair/SKILL.md"]
+    guard = ScopeGuard(ScopeSpec(**{key + "_globs": value for key, value in recipe["scope"].items()}))
+    for path in (prompt, skill, CORE_FILE, IO_FILE):
+        assert guard.resolve(path) == "editable"
+    assert guard.resolve("components.yaml") == "no_access"
     assert recipe["orchestrator"]["use"] == "ahe"
     operators = recipe["orchestrator"]["operators"]
-    assert operators["optimize"]["name"] == ahe["orchestrator"]["operators"]["optimize"]["name"]
+    if arm == "dsh-ahe":
+        assert operators["optimize"]["name"] == "AHEJiuwenSwarmMutator"
+        policy = operators["diagnose"]["config"]["policy"]
+        assert policy["editable"] == ["code", "prompt", "skill"]
+        assert not policy["readonly"]
+        options = recipe["worker"]["client"]["config"]
+        assert (options["backend"], options["worker_execution"]) == ("jiuwenswarm", "broker")
+        assert options["operations"] == ["ask"]
+    else:
+        assert operators["optimize"]["name"] == ahe["orchestrator"]["operators"]["optimize"]["name"]
     assert operators["filter"]["name"] == "JiuwenSourcePromptGuard"
     assert operators["diagnose"]["name"] == diagnose
     assert "gate" not in operators  # AHE owns its attribution gate.
+
+
+def test_formal_plan_binds_dsh_source_only_to_optimize(source_environment):
+    from copy import deepcopy
+
+    import yaml
+
+    from corsi.agents.dsh import release_identity
+    from corsi.run.experiment import plan_experiment
+    from corsi.run.swebench_reference import bind_reference, child_config
+    from tests.support.paths import PROJECT
+
+    root, _ = source_environment
+    path = PROJECT / "examples/swebench/jiuwenswarm-dsh-ahe-formal.yaml"
+    original = yaml.safe_load(path.read_bytes())
+    original["target"]["runtime"]["source_environment"] = str(root)
+    path = root / "experiment.yaml"
+    path.write_text(yaml.safe_dump(original), encoding="utf-8")
+    plan = plan_experiment(path, root / "input", operation="run")
+    target = deepcopy(plan["recipe"]["target"])
+    scope = deepcopy(plan["recipe"]["scope"])
+    child = child_config(plan["resolved"]["config"])
+    assert child["target"]["backend"] == "dsh"
+    assert (
+        child["evaluation"]["benchmark"]["config"]["instances"]["test"]
+        == original["evaluation"]["benchmark"]["config"]["instances"]["train"]
+    )
+
+    reference = dict(
+        run_id="dsh", evaluation_id="frozen-test", snapshot_id="dsh-seed", items=[dict(task_id="task", repetition=0)]
+    )
+    descriptor = dict(
+        path=str(root / "reports/dsh-source.json.gz"), sha256="a" * 64, commit=release_identity()["commit"]
+    )
+    bind_reference(plan, reference, source=descriptor, cancelled=lambda: False)
+    checked = plan["checked_recipe"]
+    operators = checked.config["orchestrator"]["operators"]
+    assert operators["diagnose"]["config"]["reference"] == reference
+    assert "reference_source" not in operators["diagnose"]["config"]
+    assert operators["optimize"]["config"]["reference_source"] == descriptor
+    stage = "orchestrator.operators.optimize"
+    assert checked.implementations[stage]["required_worker_backend"] == "jiuwenswarm"
+    assert checked.input_resources[stage] == [dict(field="reference_source.path", path=descriptor["path"], kind="file")]
+    assert plan["recipe"]["target"] == target
+    assert plan["recipe"]["scope"] == scope
+
+
+def test_multi_file_publication_tracks_both_overrides(source_environment):
+    root, identity = source_environment
+    identity = dict(identity, source_layout="process-cli")
+    both = {CORE_FILE: b"candidate entry", IO_FILE: b"candidate io"}
+
+    async def run():
+        candidate = await build.candidate_artifact(root, identity, both, 30)
+        for path in both:
+            changed = await build.candidate_artifact(root, identity, dict(both, **{path: b"other"}), 30)
+            assert changed["key"] != candidate["key"]
+        assert await build.candidate_artifact(root, identity, both, 30) == candidate
+        with tarfile.open(root / "artifacts" / (candidate["key"] + ".tar.gz")) as archive:
+            for path, content in both.items():
+                assert archive.extractfile(path).read() == content
+
+    asyncio.run(run())
+    assert (root / "upstream" / CORE_FILE).read_bytes() == b"baseline"
+    assert (root / "upstream" / IO_FILE).read_bytes() == b"baseline io"
 
 
 def test_subtree_experiment_and_artifact_roundtrip(source_environment):

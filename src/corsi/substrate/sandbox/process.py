@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from .payload import MAX_BYTES, decode_files, relative_path
+from .payload import MAX_INLINE_BYTES, decode_files, relative_path
 
 
 class Command:
@@ -38,10 +38,10 @@ class Command:
                     data = stream.read(65536)
                     if not data:
                         break
-                    if len(output) + len(data) > MAX_BYTES:
+                    if len(output) + len(data) > MAX_INLINE_BYTES:
                         truncated[index] = True
-                    if len(output) < MAX_BYTES:
-                        output.extend(data[: MAX_BYTES - len(output)])
+                    if len(output) < MAX_INLINE_BYTES:
+                        output.extend(data[: MAX_INLINE_BYTES - len(output)])
 
         output_streams = zip((process.stdout, process.stderr), outputs, strict=True)
         threads = [
@@ -63,8 +63,8 @@ class Command:
                     raise ValueError("Sandbox result contains links")
                 if item.is_file():
                     with item.open("rb") as stream:
-                        data = stream.read(MAX_BYTES + 1)
-                    if len(data) > MAX_BYTES:
+                        data = stream.read(MAX_INLINE_BYTES + 1)
+                    if len(data) > MAX_INLINE_BYTES:
                         raise ValueError("Sandbox result exceeds limit")
                     files[item.relative_to(root).as_posix()] = base64.b64encode(data).decode()
                     decode_files(files)

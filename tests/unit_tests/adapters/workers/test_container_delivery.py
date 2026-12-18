@@ -175,13 +175,13 @@ def test_project_worker_scope_and_writeback(tmp_path, monkeypatch, limit):
     editable = [manifest, added]
     readonly = [neighboring]
     if limit == "file request":
-        monkeypatch.setattr(bridge, "MAX_FILES", 2)
+        monkeypatch.setattr(bridge, "MAX_INLINE_FILES", 2)
         editable, readonly = ["project/**"], []
     elif limit == "workspace":
-        monkeypatch.setattr(bridge, "MAX_BYTES", 20)
+        monkeypatch.setattr(bridge, "MAX_INLINE_BYTES", 20)
         parent[manifest] = b"x" * 21
     elif limit == "serialized Task":
-        monkeypatch.setattr(bridge, "MAX_BYTES", 1024)
+        monkeypatch.setattr(bridge, "MAX_INLINE_BYTES", 1024)
         parent[manifest] = b"x" * 900
 
     dispatches = []

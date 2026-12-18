@@ -46,7 +46,8 @@ print("first line", flush=True)
 time.sleep(1.5)
 block = (b'x' * 1599 + b'\n') * 11001
 sys.stdout.buffer.write(block)
-print("terminal line", file=sys.stderr, flush=True)
+sys.stderr.buffer.write(b"terminal line\n")
+sys.stderr.buffer.flush()
 Path("result.bin").write_bytes(block)
 Path("/tmp/outside").mkdir()
 Path("/tmp/outside/result.bin").write_text("outside Task result scope")
@@ -140,8 +141,8 @@ def test_external_broker_recovers_long_execution_artifacts(tmp_path, monkeypatch
     block = (b"x" * 1599 + b"\n") * 11001
     log = rows["@logs"]["reference"]["path"]
     combined = (archive.directory / log).read_bytes()
-    # Docker multiplexes the two streams independently. The stderr frame can
-    # arrive before the last stdout frames despite the Task's write order.
+    # The Task writes the marker in one operation. Docker can still place it
+    # before the last stdout frame because it multiplexes the streams.
     stderr = b"terminal line\n"
     assert combined.count(stderr) == 1
     assert combined.replace(stderr, b"") == b"first line\n" + block
@@ -175,12 +176,13 @@ def test_scoped_artifact_retention_limits(tmp_path, monkeypatch, required, reque
     import base64
 
     from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
-    from corsi.substrate.sandbox.payload import ARTIFACT_LIMIT, MAX_BYTES, stdout_bytes
+    from corsi.substrate.sandbox.options import DEFAULT_ARTIFACT_BYTES
+    from corsi.substrate.sandbox.payload import MAX_INLINE_BYTES, stdout_bytes
     from tests.support.sandbox_broker import service
 
     image = os.environ["CORSI_TASK_IMAGE"]
     # Exercise a deployment setting above the historical client and Broker limit.
-    deployment_limit = ARTIFACT_LIMIT + ARTIFACT_CHUNK
+    deployment_limit = DEFAULT_ARTIFACT_BYTES + ARTIFACT_CHUNK
     monkeypatch.setenv("CORSI_BROKER_MAX_ARTIFACT_BYTES", str(deployment_limit))
     size = 1024 if requested else deployment_limit
     captured = requested or deployment_limit
@@ -224,7 +226,7 @@ with Path("result.bin").open("wb") as output:
     assert_removed(broker.engine, receipt["resources"])
     result = receipt["result"]
     inline = base64.b64decode(result["logs"])
-    assert len(inline) <= MAX_BYTES
+    assert len(inline) <= MAX_INLINE_BYTES
     assert stdout_bytes(inline) == b"x" * 1024 + b"\n"
     failed = requested is not None and required
     assert result.get("failure_kind") == ("evidence_incomplete" if failed else None)

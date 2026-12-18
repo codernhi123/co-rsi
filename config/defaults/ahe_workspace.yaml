@@ -1,0 +1,20 @@
+diagnosis_chars: 10000
+workspace_limits:
+  inventory_paths: 24
+  list_page_size: 24
+  search_query_chars: 120
+  search_matches: 12
+  search_before_chars: 40
+  search_after_chars: 140
+  read_default_lines: 30
+  read_max_lines: 40
+  line_chars: 240
+  read_excerpt_chars: 2400
+  diff_context_lines: 2
+  diff_max_lines: 24
+  diff_chars: 2000
+  edit_field_chars: 4000
+  tracked_reads: 12
+  result_chars: 2700
+  error_chars: 240
+  note_chars: 600

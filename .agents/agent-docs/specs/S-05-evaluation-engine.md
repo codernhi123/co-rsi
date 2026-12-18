@@ -23,6 +23,10 @@ files:
 
 原生 Agent Target 可声明 `requires_usage=true`：成功输出要求明确完整的 token_usage，被终止而缺账单的调用记录未知。默认在 conditions 固定 require_all_graded=true，逐题成功方可 complete。显式 allow_failure_scores 的 Target 则固定 require_all_attempted=true：每项 graded 或 error 后可完成全题集处理；失败采用 Benchmark 固定 failure_scores，分母不缩小。cancelled/not_started 不称 complete；coverage 始终为 graded/planned。历史报告不补条件，两种条件都参与身份和可比性校验。执行失败与计量不完整分别记录，成功重试不抹除此前未知用量。
 
+启用 `score_on_model_call_budget` 时，评估条件保存这一例外。Target 确认单题共享调用额度耗尽、已派发请求完成结算且执行已清理后，提交非致命、不可重试的 `model_call_budget` 失败。该题使用 Benchmark 的固定失败分和全部计划项分母，保留错误、用量和实际判分覆盖率。其余项目继续执行。逐题身份、终态和回执有效时，这类失败计分满足评估完整性，并在接续评估时复用。其他失败沿用原条件与恢复规则。
+
+启用 `score_on_execution_timeout` 时，评估条件冻结单题执行超时的失败计分策略。Target 核对执行身份、超时、退出、资源清理和网关回执后，提交可重试、非致命的超时。Evaluator 用尽原重试额度后，将仍超时的题记为 `execution_timeout`，按 Benchmark 规则计分并继续下一题。实际判分覆盖率、重试和已知或未知用量分别保留。已完成的超时计分项进入接续评估的可复用集合，恢复仅重派其余符合条件的项。
+
 MiniAgent Gateway 将上游的 `content_filter` 和 `content_policy_violation` 记录为受信审计中的 `error_code`。允许失败计分的 Target 将这两类失败记为 `filtered`，单题直接按 Benchmark 的失败分计入汇总并继续处理其他题。缺少该分类的 HTTP 400 仍按配置错误处理。
 
 可选 execute_with_recovery(snapshot_id, task, timeout, previous_failures) 接收本题已持久化的执行失败 facts；ManagedEvaluation 只为实现该能力的 Target 转发，其他 Target 契约不变。预算增长由 Target 根据冻结配置决定，调度、退避、次数、执行 ID 和计量仍属于 Evaluator。每次失败执行均记录用量；确认终止的超时在显式失败计分策略下可有限重试，未确认终止仍抛 ExecutionUncertain。Target 可通过 usage_metric 声明将本题所有执行请求的已知 Token 总和用于成功项成本指标，避免只计算最终成功请求。
@@ -48,6 +52,7 @@ Rollout 算子选择 Train 任务或申请复用已有反馈，底座校验后�
 根版本基线和最终 Test 审计可以没有 `attempt_id`。其他 attempt 复用评估结果时增加引用，不改变原评估归属。未结束评估续跑沿用 `evaluation_id`；已保存评估终态后独立重评使用新标识。同一标识对应不同快照或评估计划时报告身份冲突。
 
 已提交且覆盖不完整的正式 Test、受管 Train 或 AHE 最终选版 Validation 可显式接续。接续在同一运行中使用新评估 ID，并以 `recovered_from` 记录来源评估。来源和接续必须有相同的快照、分割、题序及完整评估条件。Test 以终态选中的快照为准。Train 还要求同一个非空轮次，且来源与接续都属于该轮次的受管评估。AHE Validation 接续限于最终选版提交前的原受管评估，执行关联沿用最终选版的无轮次身份。
+
 
 已正式评分的题复用原逐题事实、执行产物和评分引用，其余题才派发新的执行。原终态、失败记录及用量保留。复用评分无需重新派发或计量，接续终态按冻结题序覆盖完整题集。
 

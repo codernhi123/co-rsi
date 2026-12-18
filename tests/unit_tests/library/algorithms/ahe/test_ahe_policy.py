@@ -29,6 +29,7 @@ def test_ahe_stops_and_returns_last_retained(monkeypatch):
     )
     rt.config = {"primary_metric": "score"}
     rt.evaluate.return_value = {
+        "evaluation_id": "ahe:baseline",
         "complete": True,
         "metrics": {"score": baseline},
         "conditions": {"metrics": {"score": {"direction": "maximize"}}},
@@ -82,6 +83,7 @@ def test_primary_direction_threshold_uses_committed_score(monkeypatch, direction
     runtime.rounds.return_value = (0,)
     runtime.stop_reason.return_value = None
     runtime.evaluate.return_value = {
+        "evaluation_id": "ahe:baseline",
         "complete": True,
         "metrics": {"score": initial},
         "conditions": {"metrics": {"score": {"direction": direction}}},

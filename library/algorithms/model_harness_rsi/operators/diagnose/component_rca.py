@@ -10,7 +10,12 @@ from types import SimpleNamespace
 from corsi.contracts.interfaces import DiagnoseOperator
 from corsi.orchestration.worker_capability import WorkerText
 from library.algorithms.model_harness_rsi.operators._shared.component_strategy import _Config
+from library.algorithms.model_harness_rsi.operators.diagnose.prompt_templates import (
+    DISAGREEMENT_DIAGNOSIS_PRIORITY,
+    REVERSE_PRUNING_DIRECTIVE_FORMAT,
+)
 from library.common.operators._shared.evidence import bounded_evidence
+from library.common.operators.diagnose.prompt_templates import NATIVE_COMPONENT_REFERENCES_FORMAT
 from library.common.operators.diagnose.structured_rca_diagnoser import StructuredRCADiagnoser
 
 
@@ -27,21 +32,20 @@ class _ComponentText(WorkerText):
         self.patch_envelope = patch_envelope
         self.coevolution_directive = coevolution_directive
 
-    async def invoke(self, *, messages):
+    async def invoke(self, *, messages, system_prompt_suffix="", effective_input_artifact=None):
         if self.diagnosis_components is not None or self.coevolution_directive:
             messages = deepcopy(messages)
             if self.coevolution_directive:
                 messages[0]["content"] += "\n" + self.coevolution_directive + "\n"
             if self.diagnosis_components is not None:
-                messages[0]["content"] += (
-                    "\n## Native diagnosis reference contract\n"
-                    "Each finding.components entry must be an exact component name from: "
-                    + json.dumps(sorted(self.diagnosis_components))
-                    + ". These are mapping keys, not file paths or resource category names. "
-                    "Put file paths only in finding.paths. Never substitute a path for a component name. "
-                    "Return the JSON object directly, without Markdown fences or surrounding prose.\n"
+                messages[0]["content"] += NATIVE_COMPONENT_REFERENCES_FORMAT.format(
+                    component_names=json.dumps(sorted(self.diagnosis_components)),
                 )
-        response = await super().invoke(messages=messages)
+        response = await super().invoke(
+            messages=messages,
+            system_prompt_suffix=system_prompt_suffix,
+            effective_input_artifact=effective_input_artifact,
+        )
         content = response.content
         if self.diagnosis_components is not None or self.patch_envelope:
             stripped = content.strip()
@@ -243,23 +247,10 @@ def _train(
 def _build_coevolution_directive(*, handoff: dict | None, has_disagreement: bool) -> str:
     parts: list[str] = []
     if has_disagreement:
-        parts.append(
-            "## Disagreement-Aware Diagnosis Priority\n"
-            "`train_diagnostics_summary.disagreement_vs_no_jev` lists Train tasks solved WITHOUT System-1 JEV "
-            "that FAILED with JEV enabled, and `near_miss_format_tasks` lists tasks with high F1 (>=0.45) "
-            "that missed Exact Match due to answer verbosity/prefix/yes-no framing. "
-            "Prioritize fixing over-gating (`after_tool:need_more_hops`, `before_final:continue`), "
-            "wasted Turn-1 commands (`ls`/unavailable `rg`), "
-            "and strict shortest-exact `<answer>...</answer>` formatting."
-        )
+        parts.append(DISAGREEMENT_DIAGNOSIS_PRIORITY)
     if handoff and handoff.get("m_to_h_pruning_active"):
         parts.append(
-            "## Explicit M -> H Reverse Pruning Directive\n"
-            f"The System-1 4B JEV model has been promoted ({handoff.get('model_promoted_total', 1)} time(s)). "
-            "Now perform explicit M -> H reverse pruning: remove redundant/defensive prompt & skill instructions "
-            "that inflate turns or tokens, tighten `middleware/jev_gate*` thresholds/guards so `after_tool` stops "
-            "triggering redundant `need_more_hops` loops after evidence is gathered, "
-            "and drive down Mean Turns while preserving accuracy."
+            REVERSE_PRUNING_DIRECTIVE_FORMAT.format(model_promoted_total=handoff.get("model_promoted_total", 1)),
         )
     return "\n".join(parts)
 

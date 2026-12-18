@@ -10,9 +10,15 @@ from pathlib import Path
 import pytest
 
 from corsi.contracts.benchmark import metric, observed_tokens
+from corsi.contracts.evaluation import validate_report
+from corsi.kernel.state.journal import Journal
 from corsi.reports import publication as output
+from corsi.reports.reading import console
 from corsi.run import experiment_run as workflow
-from tests.unit_tests.reports.pair_conditions import config, prepared, score_conditions
+from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+from corsi.substrate.storage.archive import Archive
+from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
+from tests.unit_tests.reports.pair_conditions import commit_preparation, config, prepared, score_conditions
 
 pytestmark = pytest.mark.unit
 
@@ -223,6 +229,27 @@ def test_batch_preserves_metric_protocol(tmp_path, report, monkeypatch):
         assert "EM=" not in text
 
 
+@pytest.mark.parametrize(
+    "policy", ["require_all_attempted", "score_on_model_call_budget", "score_on_execution_timeout"]
+)
+def test_failure_scored_final_shows_fixed_denominator(directory, report, monkeypatch, policy):
+    report.update(reason="evaluation_only", mode="frozen_evaluation")
+    report["evaluations"][-1].update(
+        coverage=0.5,
+        valid=4,
+        failure_scored=4,
+        denominator=8,
+        conditions=dict(report["evaluations"][-1]["conditions"], **{policy: True}),
+    )
+    monkeypatch.setattr(output, "read_report", lambda _: report)
+    result = output.summarize(directory)
+    assert result["final_complete"] and result["metrics"]["correct"] == 0.75
+    summary = (directory / "README.md").read_text()
+    assert "失败计分 4" in summary and "评分分母 8" in summary
+    rows = list(csv.DictReader(io.StringIO((directory / "reports/evaluations.csv").read_text())))
+    assert rows[-1]["denominator"] == "8" and rows[-1]["coverage"] == "0.5"
+
+
 def pure_baseline(directory, report, monkeypatch):
     meta = output.metadata(directory)
     meta["experiment"]["config"]["loop"]["max_attempts"] = 0
@@ -230,6 +257,135 @@ def pure_baseline(directory, report, monkeypatch):
     report.update(reason="evaluation_only", mode="frozen_evaluation", attempts=[], selected_version="root")
     report["evaluations"] = [dict(report["evaluations"][-1], snapshot_id="root")]
     monkeypatch.setattr(output, "read_report", lambda _: report)
+
+
+def commit_task_failures(tmp_path, barrier=None, *, evaluation_id="frozen-test"):
+    frozen = evaluation_id == "frozen-test"
+    value = config(attempts=0 if frozen else 1)
+    value["benchmark"] = dict(use="swebench", config=dict(source="swebench_lite_v1"))
+    directory = prepared(tmp_path / "experiment", value, commit=False)
+    snapshot = commit_preparation(directory, dict(train=24, val=12, test=35))
+    run = directory / "run"
+    store = SnapshotStore(run, FileRules(lambda _: True, "fixture"))
+    archive = Archive(run, "unit", snapshots={"unit": store})
+    journal = Journal(archive)
+    if frozen:
+        journal.put("run:mode", "frozen_evaluation")
+    journal.put(
+        "run:finished",
+        dict(
+            reason="evaluation_incomplete" if frozen else "attempt_limit",
+            selected_version="unselected" if barrier == "wrong_snapshot" else snapshot,
+            versions=[snapshot],
+        ),
+    )
+    items = [
+        dict(
+            task_id=f"test-{index}",
+            repetition=0,
+            snapshot_id=snapshot,
+            status="graded",
+            calls=[],
+            score_source="graded",
+            scores=dict(resolved=int(index < 24)),
+        )
+        for index in range(35)
+    ]
+    items[-2].update(
+        status="error",
+        failed_stage="execute",
+        failure_kind="execution_timeout",
+        retries=0,
+        calls=[dict(stage="execute", retryable=True, failure_facts=dict(task_failure_kind="execution_timeout"))],
+        score_source="failure",
+    )
+    last_status = barrier if barrier in ("cancelled", "not_started") else "error"
+    last_stage = "grade" if barrier == "grade_failure" else "execute"
+    failure_facts = dict(output=dict(failure_kind="task_exit"))
+    if barrier == "gateway_503":
+        failure_facts = dict(http_status=503, output=dict(failure_kind="transient"))
+    elif barrier == "unknown":
+        failure_facts = {}
+    items[-1].update(
+        status=last_status,
+        failed_stage=last_stage,
+        calls=[dict(stage=last_stage, error="fixture failure", fatal=barrier == "facility", failure_facts=failure_facts)],
+        score_source="failure",
+    )
+    report = dict(
+        run_id="unit",
+        evaluation_id=evaluation_id,
+        snapshot_id=snapshot,
+        attempt_id=None,
+        split="test",
+        conditions_id="frozen-conditions",
+        complete=False,
+        planned=35,
+        valid=33,
+        errors=1 + int(last_status == "error"),
+        failure_scored=2,
+        cancelled=int(last_status == "cancelled"),
+        not_started=int(last_status == "not_started"),
+        denominator=35,
+        coverage=33 / 35,
+        missing_policy="failure_score",
+        metrics=dict(resolved=24 / 35),
+        items=items,
+        recovery=dict(max_retries=0),
+        conditions=dict(
+            grader="swebench:4.1.0",
+            runtime="fixture",
+            tasks=[[item["task_id"], item["task_id"]] for item in items],
+            repetitions=1,
+            grading_metering=dict(mode="none", no_model=True),
+            primary_metric="resolved",
+            metrics=dict(resolved=metric("Resolved", "Fraction of instances resolved", failure_score=0)),
+            failure_scores=dict(resolved=0),
+            require_all_graded=True,
+            score_on_model_call_budget=True,
+            score_on_execution_timeout=True,
+        ),
+    )
+    validate_report(report)
+    EvaluationRecorder(archive, invocation="manual" if frozen else None)(dict(kind="report", report=report))
+    return directory
+
+
+@pytest.mark.parametrize("evaluation_id", ["frozen-test", "test-audit"])
+def test_test_execution_failures_show_score_with_original_denominator(tmp_path, evaluation_id):
+    directory = commit_task_failures(tmp_path, evaluation_id=evaluation_id)
+    before = (directory / "run/archive.jsonl").read_bytes()
+    result = output.summarize(directory)
+
+    assert not result["final_complete"]
+    assert result["metrics"]["resolved"] == pytest.approx(24 / 35)
+    entry = (directory / "README.md").read_text()
+    score_label = "Test 成绩（执行失败题按失败计分）"
+    assert f"{score_label}：24/35 · Resolved=68.57%" in entry
+    assert "正常完成 33/35" in entry and "失败计分 2" in entry and "评分分母 35" in entry
+    assert f"{score_label}：Resolved=68.57%" in console(result)
+    rows = list(csv.DictReader(io.StringIO((directory / "reports/evaluations.csv").read_text())))
+    assert rows[0]["complete"] == "False" and rows[0]["denominator"] == "35"
+    assert float(rows[0]["resolved"]) == pytest.approx(24 / 35)
+    public_report = json.loads((directory / "reports/report.json").read_text())
+    assert public_report["reason"] == ("evaluation_incomplete" if evaluation_id == "frozen-test" else "attempt_limit")
+    assert public_report["evaluations"][0]["complete"] is False
+    index = output.batch_index(tmp_path)
+    assert index["experiments"] == 1 and index["comparisons"] == []
+    assert "Resolved=68.57%（执行失败题按失败计分）" in Path(index["readme"]).read_text()
+    assert (directory / "run/archive.jsonl").read_bytes() == before
+
+
+@pytest.mark.parametrize("barrier", ["cancelled", "not_started", "wrong_snapshot", "grade_failure", "facility", "gateway_503", "unknown"])
+def test_incomplete_frozen_evaluation_with_unscored_work_hides_score(tmp_path, barrier):
+    directory = commit_task_failures(tmp_path, barrier)
+    result = output.summarize(directory)
+
+    assert not result["final_complete"] and result["metrics"] is None
+    assert "Resolved=68.57%" not in (directory / "README.md").read_text()
+    assert "Resolved=68.57%" not in console(result)
+    rows = list(csv.DictReader(io.StringIO((directory / "reports/evaluations.csv").read_text())))
+    assert rows[0]["resolved"] == ""
 
 
 def test_frozen_evaluation_publishes_resource_origin(directory, report, monkeypatch):

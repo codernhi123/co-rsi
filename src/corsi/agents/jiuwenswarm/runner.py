@@ -19,6 +19,7 @@ import yaml
 from corsi.adapters.shared.request_options import validate_execution_options
 from corsi.adapters.targets.harness.dispatch import HarnessTaskRunner, dispatch_task
 from corsi.adapters.targets.harness.source import SourceArtifactTarget
+from corsi.agents.assets import asset
 from corsi.agents.jiuwenswarm import materialize_benchmark
 from corsi.agents.jiuwenswarm.source import CORE_FILE
 from corsi.agents.jiuwenswarm.source.build import candidate_artifact
@@ -31,9 +32,11 @@ from corsi.substrate.telemetry.log_redaction import redact
 from .runtime import ENTRY
 from .runtime.profile import AUDIT_ENV, MANIFEST_ENV, deploy_profile, validate_profile
 from .runtime.profile import prompt_profile_identity as prompt_profile_identity
+from .task_policy import AGENT_DECLARATION, WORKSPACE_MODE, skill_path, system_prompt_path
 
-SWARM_PIN = "241c9a42badb2ef9dfd26592f5ad18ab1d936160"
-CORE_PIN = "c8c621b22f1ad5da6acee0ceee33778007c06efb"
+_SOURCE_REFERENCES = load_json_strict(asset("sources").read_bytes())
+SWARM_PIN = _SOURCE_REFERENCES["jiuwenswarm"]["commit"]
+CORE_PIN = _SOURCE_REFERENCES["agent-core"]["commit"]
 
 
 def validate_model_options(config):
@@ -133,8 +136,8 @@ def final_answer(records):
 def _agent_selection(paths, read, allowed_tools):
     from corsi.agents.jiuwenswarm import validate_agent
 
-    if "agent.yaml" in paths:
-        return validate_agent(read("agent.yaml"))
+    if AGENT_DECLARATION in paths:
+        return validate_agent(read(AGENT_DECLARATION))
     skills = sorted(
         path.split("/")[1]
         for path in paths
@@ -147,7 +150,7 @@ def _agent_selection(paths, read, allowed_tools):
 
 def _resource_selection(paths, read, allowed_tools):
     agent = _agent_selection(paths, read, allowed_tools)
-    prompt = agent.get("prompts", {}).get("system", "prompts/system.md")
+    prompt = system_prompt_path(agent)
     if not read(prompt).decode("utf-8").strip():
         raise ValueError("Missing or empty selected system instruction")
     tools, skills = agent.get("tools"), agent.get("skills")
@@ -162,7 +165,7 @@ def _resource_selection(paths, read, allowed_tools):
     if len(set(skills)) != len(skills):
         raise ValueError("Duplicate Skill selection")
     for name in skills:
-        skill = f"skills/{name}/SKILL.md"
+        skill = skill_path(name)
         if skill not in paths:
             raise ValueError(f"Missing selected Skill: {name}")
         text = read(skill).decode("utf-8")
@@ -382,24 +385,19 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
         self.timeout = timeout
         self.allowed_tools = frozenset(allowed_tools)
         self.prompt_profile = validate_profile(prompt_profile)
-        if runtime_identity is not None:
-            from corsi.agents.jiuwenswarm import archived_runtime_identities, release_identity
+        if runtime_identity is not None or container_image:
+            from corsi.agents.jiuwenswarm import release_identity
 
-            if runtime_identity != release_identity() and runtime_identity not in archived_runtime_identities():
+            expected = release_identity()
+            if runtime_identity is not None and runtime_identity != expected:
                 raise ValueError("Frozen JiuwenSwarm runtime identity changed")
+            runtime_identity = expected
         self.runtime_identity = runtime_identity
         self._profile_identity = prompt_profile_identity(self.prompt_profile)
         if frozen_prompt_profile_identity is not None:
             from corsi.agents.jiuwenswarm import _validate_prompt_profile_identity
 
-            _validate_prompt_profile_identity(
-                self.prompt_profile,
-                frozen_prompt_profile_identity,
-                runtime_identity=runtime_identity,
-                container_image=container_image,
-            )
-            if container_image:
-                self._profile_identity = deepcopy(frozen_prompt_profile_identity)
+            _validate_prompt_profile_identity(self.prompt_profile, frozen_prompt_profile_identity)
         if self.prompt_profile == "qa_skill_v1" and self.allowed_tools != {"read_file"}:
             raise ValueError("The Skill prompt profile requires only read_file")
         if self.prompt_profile == "qa_text_v1" and self.allowed_tools:
@@ -611,11 +609,9 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
             request_id = uuid.uuid4().hex
             from corsi.agents.jiuwenswarm import validate_agent
 
-            selection_path = candidate / "agent.yaml"
+            selection_path = candidate / AGENT_DECLARATION
             selection = validate_agent(selection_path.read_bytes()) if selection_path.is_file() else {}
-            instructions = (candidate / selection.get("prompts", {}).get("system", "prompts/system.md")).read_text(
-                encoding="utf-8"
-            )
+            instructions = (candidate / system_prompt_path(selection)).read_text(encoding="utf-8")
             profile_env = deploy_profile(
                 data,
                 profile=execution["prompt_profile"],
@@ -629,7 +625,7 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
                 "type": "run",
                 "request_id": request_id,
                 "input": task_prompt,
-                "mode": "agent.work.normal",
+                "mode": WORKSPACE_MODE,
                 "skills": skills,
                 "mcp": [],
                 "agent": {
@@ -768,19 +764,7 @@ class JiuwenSwarmSourceAdapter(SourceArtifactTarget, JiuwenSwarmAdapter):
             options.update(prompt_profile="qa_skill_v1", allowed_tools=("read_file",))
         if source_build_identity.get("task_image") != options.get("container_image"):
             raise ValueError("Frozen JiuwenSwarm source Task image differs from its build identity")
-        from corsi.agents.jiuwenswarm.source import (
-            legacy_runtime_identity,
-            project_runtime_identity,
-        )
-
-        runtime = options.get("runtime_identity")
-        legacy = runtime is not None and runtime in (legacy_runtime_identity(), project_runtime_identity())
-        if legacy:
-            options.pop("runtime_identity")
         super().__init__(llm_config, source_build_identity=source_build_identity, **options)
-        if legacy:
-            # Broker sends the archived identity to the matching archived Task image.
-            self.runtime_identity = runtime
 
     async def build_legacy_candidate(self, root, timeout):
         if "source_layout" not in self.source_build_identity:
@@ -816,10 +800,10 @@ class JiuwenSwarmSourceAdapter(SourceArtifactTarget, JiuwenSwarmAdapter):
             copyfile(root / path, target)
         tools, skills = load_agent_resources(destination, ("read_file",))
         # Derive selection from the edited candidate, including newly created Skills.
-        (destination / "agent.yaml").write_text(
+        (destination / AGENT_DECLARATION).write_text(
             yaml.safe_dump(
                 dict(
-                    mode="agent.work.normal",
+                    mode=WORKSPACE_MODE,
                     tools=tools,
                     skills=skills,
                 )

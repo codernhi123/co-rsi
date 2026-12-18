@@ -25,7 +25,7 @@ files:
 
 模块机制与相邻边界见[Design](../designs/D-20261105-operator-library/design.md)。
 
-JiuwenSwarm 会话驱动由 `adapters.workers.continuous_session.drivers.jiuwenswarm` 提供。旧会话配置保留原驱动引用和 bundle digest。恢复时仅对已核对的目录迁移版本接受原 digest，其他实现变化继续触发身份检查。
+JiuwenSwarm Worker 提供 `adapters.workers.jiuwenswarm.session` 中的会话驱动。加载旧驱动模块路径时解析到当前驱动。恢复时校验绑定的实现摘要，身份不匹配时使用当前配置新开运行。
 
 ## 报告式 AgenticDiagnoser 模板
 

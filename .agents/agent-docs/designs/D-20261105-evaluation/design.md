@@ -83,11 +83,25 @@ adapters/benchmarks/harbor/
 
 `EvaluationOutcome` 在 `__post_init__` 中强制状态与字段互斥不变量：`GRADED` 必须 `has_verdict=True`、有限 `score` 且 `failure_category=None`；`NO_VERDICT` 必须 `has_verdict=False`、`score=None` 且显式携带 6 种 `NoVerdictCategory` 之一（`PREFLIGHT_UNAVAILABLE`、`SANDBOX_OOM`、`EXEC_TIMEOUT_124`、`EGRESS_VAULT_FAULT`、`VERIFIER_OUTPUT_INVALID`、`ARTIFACT_COLLECTION_FAILED`）；`GUARDRAIL_REJECTED` 必须 `has_verdict=False` 且 `score=None`。
 
+单题模型调用额度由可信网关核对，Target 负责验证拒绝、结算和清理回执。启用额度失败计分后，评估条件冻结策略，Evaluator 按单题结算，恢复路径复用这条终态。覆盖率继续反映官方判分数量，汇总使用全计划分母。确认单题执行超时后，评估器先用完冻结的重试额度，再确认本题是否按超时计分。接续评估保存这条终态及其重试事实。 [失败与完整性契约](../../specs/S-05-evaluation-engine.md)
+
+[评估器](../../../../src/corsi/substrate/evaluation/evaluator.py) · [受管评估](../../../../src/corsi/kernel/evaluation/managed.py) · [单题恢复测试](../../../../tests/unit_tests/kernel/evaluation/test_evaluation_recovery.py)
+
 ## 一次完整运行
 
 ### 1. 任务准备与三分评估主链
 
 准备过程固定数据来源、成员、顺序、分割及评分协议，将题面与判分资料分开。抽样、全量与固定包具有不同身份；固定包校验预期成员和摘要。QA 的上下文、答案规约和评分细则随基准适配器维护。SearchQA 的文本 EM/F1 与 SkillOpt Hard/F1 保持独立，HotpotQA 只按所选答案评分协议汇总。协议、任务成员、执行条件或 grader 变化时，保留为独立比较条件。Train 提供允许的逐题反馈，Gate 比较父子报告并向普通优化输入投影公开字段，Test 用于最终审计。独立基线或冻结迁移可以走 `evaluate`，Sealed-only 的真实分割保留为零 Train、零 Gate。[评分契约](../../specs/S-05-evaluation-engine.md) · [Benchmark 注册](../../../../adapters/benchmarks/registry.py) · [相关设计](../D-20261105-benchmark-integration/design.md)
+
+
+
+
+JiuwenSwarm 连续遇到已归档的网关 502 并在重试中超时时，内核分别核对原生进程、Task 和网关的清理与结算证据。恢复保留原末尾请求的未知用量和已有评分，按同一评估计划补齐。
+
+
+
+
+验收时模拟首次 grade 失败和重启，核对 Target 执行次数、已存输出与恢复报告；改变 grader 或题目身份时检查复用边界，检查 Test 项是否流入训练输入。
 
 一道题从执行到分数在主评估器遵循四步持久化顺序：
 1. 评估层固定快照、任务、分割、重复序号、Target 和 grader 条件，受管执行取得候选物化视图和公开题面。

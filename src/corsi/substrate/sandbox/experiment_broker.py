@@ -18,21 +18,23 @@ from corsi.substrate.sandbox.broker import Broker, BrokerUncertain, validate_req
 from corsi.substrate.sandbox.docker_api import DockerAPI, DockerError
 from corsi.substrate.sandbox.options import (
     ROLE_UPSTREAM_CAPABILITY,
+    deployment_options,
     effective_model_options,
     model_timeout_limit,
     role_options,
     role_upstreams,
+    validate_call_budget,
 )
 from corsi.substrate.sandbox.payload import (
     ARTIFACT_LIMIT_CAPABILITY,
+    SETTLEMENT_SECONDS,
+    TASK_REQUEST_NAME,
     TRANSPORT,
     decode_files,
-    validate_call_budget,
 )
 from corsi.substrate.sandbox.service import handler
 from corsi.substrate.sandbox.service_network import service_routes
 from corsi.substrate.sandbox.task_workspace import (
-    LEGACY_CAPABILITIES,
     WORKSPACE_CAPABILITY,
     validate_workspace_harness,
     workspace_request,
@@ -55,7 +57,6 @@ CAPABILITIES = (
     "jiuwenswarm_source_artifact",
     "jiuwenswarm_worker",
     WORKSPACE_CAPABILITY,
-    *LEGACY_CAPABILITIES,
     "jiuwenswarm_sse",
     "physical_max_calls",
     "responses_sse",
@@ -183,13 +184,13 @@ def pending(audit):
 
 
 class ExperimentBroker(Broker):
-    settlement_seconds = 30
+    settlement_seconds = SETTLEMENT_SECONDS
 
     def __init__(self, *args, engine=None, **kwargs):
         super().__init__(*args, engine=GatewayEngine(engine), **kwargs)
 
     def task_mounts(self, request):
-        payload = decode_files(request["files"]).get("corsi-task-request.json")
+        payload = decode_files(request["files"]).get(TASK_REQUEST_NAME)
         if payload is not None:
             task = json.loads(payload)
             from corsi.agents.registry import harness, resolve
@@ -204,7 +205,7 @@ class ExperimentBroker(Broker):
                 from corsi.adapters.shared.candidate_artifact import candidate_worker_mounts
 
                 mounts.extend(candidate_worker_mounts(task["worker_source_artifact"]))
-            workspace, _, legacy = workspace_request(task)
+            workspace, _ = workspace_request(task)
             if workspace is not None:
                 from corsi.substrate.sandbox.git_workspace import workspace_mounts
 
@@ -212,7 +213,7 @@ class ExperimentBroker(Broker):
                     selected,
                     worker="worker_operation" in task or task.get("worker") is True,
                 )
-                mounts.extend(workspace_mounts(workspace, legacy=legacy))
+                mounts.extend(workspace_mounts(workspace))
             if mounts:
                 return mounts
         return super().task_mounts(request)
@@ -275,10 +276,10 @@ class ExperimentBroker(Broker):
         web = gateway.pop("web", {})
         services = {}
         files = decode_files(request["files"])
-        if "corsi-task-request.json" in files:
+        if TASK_REQUEST_NAME in files:
             if "max_calls" in request:
                 raise ValueError("Registered Harness tasks set their budget in the Harness payload")
-            task = json.loads(files["corsi-task-request.json"])
+            task = json.loads(files[TASK_REQUEST_NAME])
             if task.get("worker_history") is not request.get("worker_history"):
                 raise ValueError("Worker history capability is not bound to the Task")
             options = task["config"]
@@ -536,7 +537,11 @@ def expire(broker, stopped):
 def configuration(path):
     import yaml
 
-    value = fields(yaml.safe_load(Path(path).read_text()), {"model": None, "model_bindings": None}, ("images",))
+    value = fields(
+        yaml.safe_load(Path(path).read_text(encoding="utf-8")),
+        {"model": None, "model_bindings": None, "sandbox": {}},
+        ("images",),
+    )
     if not isinstance(value["images"], (list, dict)) or not value["images"]:
         raise ValueError("Broker images must be a nonempty list or image mapping")
     for image in value["images"]:
@@ -559,7 +564,7 @@ def configuration(path):
         selected = role_upstreams(policy.get("model_roles", {}), upstreams)
         if selected:
             policy["role_upstreams"] = selected
-    return value["images"], gateways
+    return value["images"], gateways, deployment_options(value["sandbox"])
 
 
 def configured_gateway(model):
@@ -615,9 +620,15 @@ def main():
     if local_policy:
         policy = json.loads(Path(local_policy).read_text())
         images, gateways = policy["images"], policy["gateways"]
+        options = {
+            key: policy[key]
+            for key in ("resource_limits", "max_artifact_bytes", "artifact_retention_seconds")
+            if key in policy
+        }
     else:
-        policy = {}
-        images, gateways = configuration(os.environ.get("CORSI_BROKER_CONFIG", "/opt/corsi-build/config/broker.yaml"))
+        images, gateways, options = configuration(
+            os.environ.get("CORSI_BROKER_CONFIG", "/opt/corsi-build/config/broker.yaml")
+        )
     secret_file = Path(os.environ["CORSI_BROKER_SECRET_FILE"])
     secret_file.parent.mkdir(parents=True, exist_ok=True)
     if not secret_file.exists():
@@ -634,8 +645,7 @@ def main():
         secret_file.read_text().strip(),
         gateways,
         images,
-        resource_limits=policy.get("resource_limits"),
-        max_artifact_bytes=policy.get("max_artifact_bytes"),
+        **options,
     )
     stopped = threading.Event()
     watcher = threading.Thread(target=expire, args=(broker, stopped), daemon=True)

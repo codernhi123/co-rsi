@@ -228,21 +228,22 @@ def test_named_patch_crosses_grading_boundary_and_reuses_durable_execution(tmp_p
         context.read_execution_artifact(result, "git_patch")
 
 
-def test_git_broker_finds_a_verified_receipt_in_its_legacy_store(tmp_path, monkeypatch):
-    from corsi.substrate.sandbox.git_workspace import workspace_mounts
+def test_git_broker_uses_only_its_configured_store_and_verifies_receipts(tmp_path, monkeypatch):
+    from corsi.substrate.sandbox.git_workspace import WORKSPACE_STORE, workspace_mounts
 
     primary = tmp_path / "current"
     primary.mkdir()
-    legacy = tmp_path / "archive"
-    legacy.mkdir()
     patch_input = b"workspace archive"
     key = sha256(patch_input).hexdigest()
     artifact = dict(key=key, sha256=key)
-    (legacy / f"{key}.json").write_text(json.dumps(artifact))
-    archive = legacy / f"{key}.tar.gz"
+    monkeypatch.delenv(WORKSPACE_STORE, raising=False)
+    with pytest.raises(ValueError, match="no trusted Repository workspace source artifact directory"):
+        workspace_mounts({"artifact": artifact})
+
+    monkeypatch.setenv(WORKSPACE_STORE, str(primary))
+    (primary / f"{key}.json").write_text(json.dumps(artifact))
+    archive = primary / f"{key}.tar.gz"
     archive.write_bytes(patch_input)
-    monkeypatch.setenv("CORSI_GIT_WORKSPACE_ARTIFACTS", str(primary))
-    monkeypatch.setenv("CORSI_SWEBENCH_WORKSPACE_ARTIFACTS", str(legacy))
     assert workspace_mounts({"artifact": artifact})[0]["Source"] == str(archive)
 
     (primary / f"{key}.json").write_text(json.dumps(dict(artifact, sha256="0" * 64)))

@@ -21,7 +21,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from filelock import lock_descriptor
 
-from corsi.substrate.process.command import run, run_supervised
+from corsi.substrate.process.command import run, run_binary, run_supervised
 from corsi.substrate.sandbox.client import BrokerClient, SandboxError
 from corsi.substrate.sandbox.payload import TRANSPORT
 
@@ -100,17 +100,42 @@ def source_inputs(root):
         entry = root / name
         if not entry.is_dir() or entry.is_symlink():
             raise RuntimeError(f"Required CO-RSI Docker build input is missing or not a directory: {name}")
-        for path in sorted(entry.rglob("*")):
-            relative = path.relative_to(root)
+    for entries in _source_tree_paths(root, directories).values():
+        for relative in sorted(entries):
             if excluded_directories.intersection(relative.parts):
                 continue
-            if path.is_symlink() or not path.is_file() or path.suffix == ".pyc":
+            path = root / relative
+            if path.suffix == ".pyc" or not path.is_file():
+                continue
+            if any((root / component).is_symlink() for component in (relative, *relative.parents)):
                 continue
             if path.name.endswith(".local.yaml") or path.name in {"grading.ssh.yaml", ".env"}:
                 continue
             if path.name.startswith(".env.") and path.name != ".env.example":
                 continue
             yield relative
+
+
+def _source_tree_paths(root, directories):
+    if not (root / ".git").exists():
+        return {name: [path.relative_to(root) for path in (root / name).rglob("*")] for name in directories}
+    result = run_binary(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *directories],
+        cwd=root,
+        timeout=15,
+    )
+    if result["timed_out"] or result["code"]:
+        raise RuntimeError("Cannot enumerate CO-RSI Docker build inputs from the source checkout")
+    entries = {name: set() for name in directories}
+    for raw in result["stdout"].split(b"\0"):
+        if not raw:
+            continue
+        relative = Path(os.fsdecode(raw))
+        directory = relative.parts[0] if relative.parts else ""
+        if relative.is_absolute() or ".." in relative.parts or directory not in entries:
+            raise RuntimeError("Invalid CO-RSI Docker build input from Git")
+        entries[directory].add(relative)
+    return entries
 
 
 def source_digest(root):
@@ -317,8 +342,13 @@ def connect(name, identity, secret_file, capabilities, cancelled, *, probe):
             except (OSError, SandboxError):
                 pass
             else:
-                if reply.get("transport") != TRANSPORT or not capabilities <= set(reply["capabilities"]):
+                if reply.get("transport") != TRANSPORT:
                     raise RuntimeError("Local Broker is missing required Task capabilities")
+                missing = capabilities - set(reply["capabilities"])
+                if missing:
+                    raise RuntimeError(
+                        f"Local Broker is missing required Task capabilities: {', '.join(sorted(missing))}"
+                    )
                 return url
         if probe:
             return None

@@ -12,6 +12,7 @@ from corsi.reports import comparison as comparison
 from corsi.reports import publication
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 from tests.unit_tests.reports.pair_conditions import (
+    commit_preparation,
     config,
     finished,
     identities,
@@ -60,6 +61,102 @@ def test_two_output_budgets_find_their_own_baseline(tmp_path, monkeypatch):
         ("baseline-32768", "evolution-32768"),
     }
     assert "基线不唯一" not in text
+
+
+@pytest.mark.parametrize(
+    ("has_runtime_evidence", "image_match", "reason"),
+    [
+        (True, "different", "image-experiment / image-retry"),
+        (False, "unknown", "缺少逐题证据"),
+    ],
+)
+def test_recipe_branch_compare_requires_matching_scored_task_images(
+    tmp_path, monkeypatch, has_runtime_evidence, image_match, reason
+):
+    from corsi.views import swebench_comparison
+
+    baseline, candidate = tmp_path / "experiment", tmp_path / "retry"
+    for receipt, image in (
+        (baseline / "reports/local-broker.json", "baseline-broker"),
+        (candidate / "runtime/local-broker.json", "retry-broker"),
+    ):
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({"broker_image": image}), encoding="utf-8")
+    (candidate / "archive.jsonl").touch()
+    lineage = {"branched_from": {"source_run_id": "baseline", "checkpoint_id": "round:3"}}
+    reports = {}
+    for path, identity in ((baseline, "baseline"), (candidate, "retry")):
+        report = finished()
+        report["run_id"] = identity
+        report["evaluations"][0]["evaluation_id"] = "test-audit"
+        report["evaluations"][0]["conditions"]["grader"] = "swebench:4.1.0"
+        reports[path] = report
+    reports[candidate]["branch"] = lineage
+
+    def scored(root, report, evaluation_id):
+        if not has_runtime_evidence:
+            return None
+        trace = [
+            dict(type="task_container", image_id="image-" + root.name),
+            dict(type="trusted_model_gateway", records=[dict(model="model")]),
+        ]
+        item = dict(
+            status="graded",
+            score_source="graded",
+            calls=[dict(stage="execute", result=dict(output=dict(trace=trace))), dict(stage="grade", result={})],
+        )
+        return dict(split="test", items=[item])
+
+    monkeypatch.setattr(swebench_comparison, "committed_evaluation", scored)
+    result = catalog.compare(baseline, candidate, reports)
+    assert result["candidate"]["branch"] == lineage
+    if has_runtime_evidence:
+        assert result["baseline"]["task_runtime"]["broker_image"] == "baseline-broker"
+        assert result["candidate"]["task_runtime"]["broker_image"] == "retry-broker"
+    assert result["task_images_match"] == image_match
+    assert not result["passed"] and reason in result["message"]
+    assert "delta" not in result
+
+
+@pytest.mark.parametrize(
+    "change",
+    [None, "max_tokens", "max_calls", "max_turns", "timeout", "source_build_identity"],
+)
+def test_recipe_branch_compare_uses_the_committed_target_binding(tmp_path, monkeypatch, change):
+    value = config()
+    baseline, branch_root = (prepared(tmp_path / name, value, commit=False) for name in ("experiment", "recipe"))
+    for root in (baseline, branch_root):
+        path = root / "input/recipe.yaml"
+        recipe = yaml.safe_load(path.read_text())
+        recipe["target"]["source"] = str(root / "input/source")
+        adapter = recipe["target"]["adapter"]
+        if root == branch_root:
+            adapter.update(module="corsi.adapters.targets.local", name="LocalTarget")
+        adapter["config"].update(
+            backend="jiuwenswarm-source",
+            max_calls=10,
+            source_environment=str(root / "setup"),
+            source_build_identity={"files_sha256": "fixed"},
+        )
+        if root == branch_root and change:
+            old = adapter["config"][change]
+            adapter["config"][change] = old + 1 if isinstance(old, int) else {"files_sha256": "changed"}
+        path.write_text(yaml.safe_dump(recipe))
+        commit_preparation(root, value["benchmark"]["config"]["counts"])
+
+    # The generated YAML can change after the run without changing the committed execution binding.
+    (branch_root / "input/recipe.yaml").write_bytes((baseline / "input/recipe.yaml").read_bytes())
+    branch = branch_root / "run"
+    reports = {baseline: finished(frozen=True), branch: finished(0.75)}
+    for report in reports.values():
+        report["evaluations"][0]["evaluation_id"] = "test-audit"
+    monkeypatch.setattr(comparison, "actual_target_models", lambda *_: {("fixture", "same")})
+    result = catalog.compare(baseline, branch, reports)
+    if change is None:
+        assert result["passed"] and result["delta"] == 0.25
+    else:
+        assert not result["passed"] and "冻结的 Target 执行配置不同" in result["message"]
+        assert "delta" not in result
 
 
 @pytest.mark.parametrize(

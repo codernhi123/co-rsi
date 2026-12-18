@@ -133,7 +133,7 @@ def test_gateway_call_cap_is_independent_of_native_turn_cap(tmp_path):
     assert selected.delete(payload["run_id"], payload["execution_id"])["cleanup_confirmed"]
 
 
-@pytest.mark.parametrize("backend", ["jiuwenswarm"])
+@pytest.mark.parametrize("backend", ["jiuwenswarm", "liteagent"])
 def test_old_broker_cannot_ignore_explicit_physical_cap_before_start(tmp_path, backend):
     class OldBroker(ExperimentBroker):
         def create(self, value):

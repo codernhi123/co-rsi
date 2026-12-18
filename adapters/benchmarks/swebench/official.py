@@ -13,36 +13,56 @@ import uuid
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from .scoring import DependencySetupError, ScoringError, prediction, score_report, scoring_identity
-from .workspace_source import cached_dependency
+from corsi.substrate.process.environment import child_environment
+from corsi.substrate.process.offline import OFFLINE_ENV, is_offline
+from library.domains.swebench.identity import EVALUATOR_VERSION
 
-EVALUATOR_VERSION = "4.1.0"
+from .dependencies import DEPENDENCY_REQUEST_TIMEOUT, dependency_loader
+from .scoring import (
+    DependencySetupError,
+    OfflineDependencyError,
+    ScoringError,
+    prediction,
+    score_report,
+    scoring_identity,
+)
+
 SETUP_RETRY_DELAYS = (2, 5, 15)
-DEPENDENCY_REQUEST_TIMEOUT = (10, 30)
 DEPENDENCY_SETUP_ERROR_PREFIX = (f"{DependencySetupError.__module__}.{DependencySetupError.__qualname__}:").encode()
+OFFLINE_DEPENDENCY_ERROR_PREFIX = f"{OfflineDependencyError.__module__}.{OfflineDependencyError.__qualname__}:".encode()
+
+
+def _require_official_version():
+    try:
+        installed = version("swebench")
+    except PackageNotFoundError:
+        installed = None
+    if installed != EVALUATOR_VERSION:
+        raise ScoringError(f"Expected SWE-bench {EVALUATOR_VERSION}")
+
+
+def prepare_dependencies(rows, *, offline, cancelled):
+    """Freeze the dependency lookups made by the official environment script builder."""
+    rows = tuple(rows)
+    if not rows:
+        return
+    _require_official_version()
+    from swebench.harness.test_spec.create_scripts import make_env_script_list
+
+    with dependency_loader(offline=offline, prepare=True, cancelled=cancelled) as test_spec:
+        for row in rows:
+            if cancelled():
+                raise InterruptedError("SWE-bench scoring dependency preparation cancelled")
+            specs = test_spec.MAP_REPO_VERSION_TO_SPECS[row["repo"]][row["version"]]
+            make_env_script_list(row, specs, "testbed")
 
 
 def run_official_cli():
     """Reuse frozen dependencies and bound network fetches during test setup."""
     import runpy
-    from types import SimpleNamespace
 
-    import requests
-    from swebench.harness.test_spec import python as test_spec
-
-    def get_dependency(url, **kwargs):
-        cached = cached_dependency(url)
-        if cached is not None:
-            return SimpleNamespace(status_code=200, text=cached)
-        response = requests.get(url, timeout=DEPENDENCY_REQUEST_TIMEOUT, **kwargs)
-        status = response.status_code
-        if status in (408, 429) or 500 <= status < 600:
-            # The official loader silently skips an included requirement on non-200.
-            raise DependencySetupError(f"Transient HTTP {status} fetching a SWE-bench dependency")
-        return response
-
-    test_spec.requests = SimpleNamespace(get=get_dependency)
-    runpy.run_module("swebench.harness.run_evaluation", run_name="__main__", alter_sys=True)
+    with dependency_loader(offline=is_offline(), timeout=DEPENDENCY_REQUEST_TIMEOUT):
+        runpy.run_module("swebench.harness.run_evaluation", run_name="__main__", alter_sys=True)
 
 
 def _run_evaluation(command, directory, timeout):
@@ -57,7 +77,7 @@ def _run_evaluation(command, directory, timeout):
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=stderr,
-                env={**os.environ, "PYTHONUTF8": "1"},
+                env={**child_environment(), "PYTHONUTF8": "1", OFFLINE_ENV: "1" if is_offline() else "0"},
             )
             if result.returncode == 0:
                 return
@@ -65,6 +85,15 @@ def _run_evaluation(command, directory, timeout):
             stderr.seek(max(0, size - 16384))
             traceback = stderr.read().rstrip()
         last_line = traceback.rsplit(b"\n", 1)[-1]
+        if last_line.startswith(OFFLINE_DEPENDENCY_ERROR_PREFIX):
+            prefix_length = len(OFFLINE_DEPENDENCY_ERROR_PREFIX)
+            hint = re.fullmatch(
+                rb"Offline SWE-bench scoring dependency is missing"
+                rb"(?:: [A-Za-z0-9_./-]+@[a-f0-9]{40}/[A-Za-z0-9_./-]+)?",
+                last_line[prefix_length:].lstrip(),
+            )
+            message = hint[0].decode() if hint else "Offline SWE-bench scoring dependency is missing"
+            raise OfflineDependencyError(message)
         failed_setup_fetch = (
             not (directory / "logs" / "run_evaluation").exists()
             and b"in make_test_spec" in traceback
@@ -93,6 +122,8 @@ def _run_evaluation(command, directory, timeout):
             # Keep the exception class without archiving URLs, request headers, or test output.
             kind = re.match(rb"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?=:)", last_line)
             raise subprocess.CalledProcessError(result.returncode, command, stderr=kind[0].decode() if kind else None)
+        if is_offline():
+            raise OfflineDependencyError("Frozen SWE-bench dependencies could not prepare the scoring environment")
         if delay is None or time.monotonic() + delay >= deadline:
             raise DependencySetupError("SWE-bench dependency download failed during test setup")
         time.sleep(delay)
@@ -105,12 +136,7 @@ def evaluate_patch(row: dict, patch: str, *, timeout: float) -> dict:
     a fresh work directory and Docker run ID. An interrupted invocation can
     leave a Docker container behind and must be investigated before retrying.
     """
-    try:
-        installed = version("swebench")
-    except PackageNotFoundError:
-        installed = None
-    if installed != EVALUATOR_VERSION:
-        raise ScoringError(f"Expected SWE-bench {EVALUATOR_VERSION}")
+    _require_official_version()
     instance_id = row["instance_id"]
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", instance_id):
         raise ScoringError("Invalid SWE-bench instance ID")

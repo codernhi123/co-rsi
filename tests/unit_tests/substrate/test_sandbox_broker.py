@@ -99,6 +99,56 @@ def test_create_reuse_conflict_and_delete_before_create(broker):
         broker.create(late)
 
 
+@pytest.mark.parametrize("record_format", ["current", "legacy_pending", "legacy_cleaned"])
+def test_artifact_expiry_uses_the_policy_at_creation(tmp_path, monkeypatch, record_format):
+    monkeypatch.setenv("CORSI_BROKER_ARTIFACT_RETENTION_SECONDS", "20")
+
+    def deployed():
+        return Broker(
+            tmp_path,
+            SECRET,
+            {"model": dict(llm=dict(api_key="synthetic"))},
+            ["local:test"],
+            engine=engine,
+        )
+
+    engine = Engine()
+    broker = deployed()
+    payload = dict(request(), execution_artifacts={})
+    scope = (payload["run_id"], payload["execution_id"])
+    broker.create(payload)
+    key, record = broker._load(*scope)
+    retained = broker._artifact_directory(key)
+    retained.mkdir()
+    (retained / "0").write_bytes(b"retained output")
+    clock = 100
+    monkeypatch.setattr("corsi.substrate.sandbox.broker.time.time", lambda: clock)
+    if record_format == "legacy_cleaned":
+        broker.delete(*scope)
+        _, record = broker._load(*scope)
+        record.pop("artifacts_expire_at")
+        record["artifacts_retained_at"] = clock
+    if record_format != "current":
+        record.pop("artifact_retention_seconds")
+        record.pop("max_artifact_bytes")
+        broker._save(key, record)
+
+    monkeypatch.setenv("CORSI_BROKER_ARTIFACT_RETENTION_SECONDS", "1")
+    broker = deployed()
+    assert broker.delete(*scope)["cleanup_confirmed"]
+    _, record = broker._load(*scope)
+    expiry = clock + (20 if record_format == "current" else 24 * 60 * 60)
+    if record_format != "legacy_cleaned":
+        assert record["artifacts_expire_at"] == expiry
+    clock = expiry - 1
+    broker.expire_artifacts(record)
+    assert retained.exists()
+    clock = expiry
+    broker.expire_artifacts(record)
+    assert not retained.exists()
+    assert broker.logs(*scope)["artifacts_expired"]
+
+
 def test_worker_history_replies_require_matching_ordered_requests(broker, monkeypatch):
     task = dict(backend="liteagent", worker_operation="edit", worker_history=True)
     payload = dict(

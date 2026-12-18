@@ -219,6 +219,11 @@ def preflight(config):
         )
 
 
+def recipe_method(flow):
+    """Identify the built-in method behind a committed Recipe orchestrator."""
+    return {**FLOW_STRATEGIES, "hgm": "hgm", "batch": "opro"}.get(flow)
+
+
 def completed(report, config=None, *, recipe=None):
     if not report or report.get("complete_read") is False or not report.get("selected_version"):
         return False
@@ -232,7 +237,7 @@ def completed(report, config=None, *, recipe=None):
         method = infer_strategy(config.get("orchestrator"))
     if recipe:
         flow = recipe.get("orchestrator", {}).get("use")
-        method = {**FLOW_STRATEGIES, "hgm": "hgm", "batch": "opro"}.get(flow, method)
+        method = recipe_method(flow) or method
     return reason in NORMAL_ENDINGS.get(method, ())
 
 
@@ -245,3 +250,13 @@ def audit_eligible(report, config=None):
         and report.get("selected_version")
         and report.get("reason") == "deadline"
     )
+
+
+def skips_initial_test_audit(report, config, *, root_id=None):
+    """Apply the Experiment's automatic Test policy to the selected snapshot."""
+    if not report or not config.get("loop", {}).get("max_attempts"):
+        return False
+    if config.get("audit_initial_version") is not False:
+        return False
+    initial = root_id if root_id is not None else report.get("root_id")
+    return initial is not None and report.get("selected_version") == initial and audit_eligible(report, config)

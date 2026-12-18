@@ -10,14 +10,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from corsi.adapters.shared.backends import create_target
-from corsi.adapters.shared.harness_options import native_llm, native_options, normalize_native
+from corsi.adapters.shared.harness_options import native_llm, native_options, normalize_native_target
 from corsi.adapters.targets.base import Target
+from corsi.agents.registry import harness, resolve
 from corsi.contracts.benchmark import AdapterError, execution_spec, validate_execution_input
 from corsi.substrate.configuration import number, text
 from corsi.substrate.metering.external_usage import collect_usage, usage_is_complete
 from corsi.substrate.sandbox.task_workspace import (
     EXECUTION_CONTEXT,
-    LEGACY_WORKSPACE,
     PATCH_RESULT,
     WORKSPACE_CONTEXT,
     validate_workspace_harness,
@@ -59,6 +59,14 @@ class LocalTarget(Target):
         return self.config["failure_policy"] == "score"
 
     @property
+    def score_on_model_call_budget(self):
+        return self.config.get("score_on_model_call_budget") is True
+
+    @property
+    def score_on_execution_timeout(self):
+        return self.config.get("score_on_execution_timeout") is True
+
+    @property
     def usage_metric(self):
         return "tokens" if self.allow_failure_scores else None
 
@@ -72,7 +80,7 @@ class LocalTarget(Target):
 
     @classmethod
     def normalize_config(cls, config, *, base_dir):
-        value = normalize_native(config, base_dir)
+        value = normalize_native_target(config, base_dir)
         if value.get("upstream_stream") and not value.get("trusted_model_gateway"):
             raise ValueError("Target upstream streaming requires the trusted gateway")
         return value
@@ -80,8 +88,6 @@ class LocalTarget(Target):
     @classmethod
     def validate_execution_spec(cls, config, spec):
         if "workspace" in spec:
-            from corsi.agents.registry import harness
-
             validate_workspace_harness(harness(config.get("backend", "liteagent")))
             if not config.get("container_image"):
                 raise ValueError("Git workspace execution requires a Broker Task image")
@@ -131,11 +137,10 @@ class LocalTarget(Target):
 
     def _adapter(self, llm, timeout):
         options = native_options(self.config)
-        from corsi.agents.registry import harness
+        from corsi.agents.registry import harness as resolve_harness
 
-        options.update(
-            {key: self.config[key] for key in harness(self.config["backend"]).task_options if key in self.config}
-        )
+        task_options = resolve_harness(self.config["backend"]).task_options
+        options.update({key: self.config[key] for key in task_options if key in self.config})
         if self.config["backend"] == "liteagent" and not self.config.get("container_image"):
             from adapters.targets.harness.liteagent import web_options
 
@@ -148,8 +153,6 @@ class LocalTarget(Target):
         return adapter
 
     def validate_candidate(self, files):
-        from corsi.agents.registry import harness, resolve
-
         check = harness(self.config["backend"]).candidate_check
         if check:
             resolve(check)(files, self.config)
@@ -199,17 +202,12 @@ class LocalTarget(Target):
             TemporaryDirectory(prefix="corsi-agent-task-") as working,
         ):
             context = self._task_context(task, snapshot_id)
-            conditions = getattr(self, "execution", {})
-            spec = execution_spec(conditions)
+            spec = execution_spec(getattr(self, "execution", {}))
             workspace = validate_execution_input(spec, getattr(task, "execution_input", None))
-            explicit_workspace = workspace is not None
-            if explicit_workspace:
-                context[EXECUTION_CONTEXT] = spec
-            elif not {"workspace", "result"} & conditions.keys():
-                workspace = task.public_input.get(LEGACY_WORKSPACE)
             if workspace is not None:
+                context[EXECUTION_CONTEXT] = spec
                 context[WORKSPACE_CONTEXT] = workspace
-            collect_patch = workspace is not None and (not explicit_workspace or spec["result"]["kind"] == "git_patch")
+            collect_patch = workspace is not None and spec["result"]["kind"] == "git_patch"
             try:
                 result = adapter.run_task(
                     resources,
@@ -225,8 +223,8 @@ class LocalTarget(Target):
             answer, trace, usage, error = result
             complete = cancelled is None and usage_is_complete(usage)
             patch = context.get(PATCH_RESULT)
-            patch_text = context.get("model_patch")
-            if explicit_workspace and collect_patch:
+            patch_text = None
+            if collect_patch:
                 if isinstance(patch, bytes):
                     try:
                         patch_text = patch.decode("utf-8")
@@ -258,9 +256,8 @@ class LocalTarget(Target):
                     evidence["recovered_gateway_timeout"] = True
             output_id = uuid.uuid4().hex
             artifact = archive.write_json_artifact(f"agent-outputs/{output_id}.json", evidence)
-            if explicit_workspace and collect_patch:
-                if complete and error is None:
-                    patch_artifact = archive.write_patch(output_id, patch)
+            if collect_patch and complete and error is None:
+                patch_artifact = archive.write_patch(output_id, patch)
         missing_required_usage = self.requires_usage and not complete and not self.allows_incomplete_usage(evidence)
         from corsi.substrate.sandbox.audit import observed_model, role_totals, role_usage
 
@@ -306,6 +303,13 @@ class LocalTarget(Target):
                 facts=facts,
             ) from cancelled
         if error or missing_required_usage:
+            if (
+                self.score_on_model_call_budget
+                and kind == "model_call_budget"
+                and _settled_model_call_budget(trace, complete)
+            ):
+                facts["task_failure_kind"] = "model_call_budget"
+                raise AdapterError(error, facts=facts)
             # Target completeness is independent of the metering source.
             last_model_call = requests[-1] if requests else {}
             last_status = last_model_call.get("status_code")
@@ -341,6 +345,9 @@ class LocalTarget(Target):
                     (failure.get("output") or {}).get("failure_kind") == "transient" for failure in previous_failures
                 )
                 wait = (15, 45, 120)[min(transient_failures, 2)]
+            if self._scoreable_execution_timeout(error, trace, usage, context):
+                facts["task_failure_kind"] = "execution_timeout"
+                raise AdapterError(error, retryable=True, wait=wait, facts=facts)
             err = AdapterError(
                 error or "Agent external usage incomplete",
                 fatal=not (ordinary or settled_transport),
@@ -370,17 +377,62 @@ class LocalTarget(Target):
             facts["answer"] = evidence["answer"]
         return facts
 
+    def _scoreable_execution_timeout(self, error, trace, usage, context):
+        if not self.score_on_execution_timeout:
+            return False
+        callback = harness(self.config["backend"]).scoreable_execution_timeout
+        if callback is None:
+            return False
+        return resolve(callback)(
+            error, trace, usage, run_id=self.run_id, execution_id=context.get("execution_id")
+        )
+
     def _failure_kind(self, error, trace, *, workspace, usage_complete):
         if not error or workspace is None:
             return classify_failure(error, trace, model_request_timeout=self.config.get("model_request_timeout"))
-        from corsi.agents.registry import harness, resolve
-
         selected = harness(self.config["backend"])
         interrupted = resolve(selected.workspace_round_interrupted) if selected.workspace_round_interrupted else None
         kind = classify_failure(error, trace, scoreable_workspace=True, workspace_round_interrupted=interrupted)
         if selected.workspace_retry and resolve(selected.workspace_retry)(error, trace, usage_complete=usage_complete):
             return "transient"
         return kind
+
+
+def _settled_model_call_budget(trace, usage_complete):
+    if not usage_complete:
+        return False
+    containers = [row for row in trace if row.get("type") == "task_container"]
+    gateways = [row for row in trace if row.get("type") == "trusted_model_gateway"]
+    if len(containers) != 1 or len(gateways) != 1:
+        return False
+    container, audit = containers[0], gateways[0]
+    if (
+        container.get("removed") is not True
+        or container.get("timed_out") is not False
+        or container.get("exit_code") != 0
+    ):
+        return False
+    artifacts = container.get("execution_artifacts")
+    if container.get("failure_kind") or (artifacts and artifacts["manifest"]["complete"] is not True):
+        return False
+    if audit.get("budget_exhausted") is not True or audit.get("role_budget_rejections"):
+        return False
+    records = audit.get("records")
+    limit = audit.get("max_calls")
+    if type(limit) is not int or not isinstance(records, list) or not 0 < limit == len(records):
+        return False
+    # Older Chat gateways use this same rejection for malformed requests. A
+    # full, settled audit and its quota flag establish the quota cause.
+    violations = audit.get("violations")
+    if not (
+        violations == ["Invalid request or trusted model budget exhausted"]
+        or (violations == [] and audit.get("task_budget_rejections"))
+    ):
+        return False
+    return all(
+        isinstance(row, dict) and row.get("status_code") == 200 and row.get("finish_reason") and not row.get("error")
+        for row in records
+    ) and usage_is_complete(collect_usage(records))
 
 
 def classify_failure(

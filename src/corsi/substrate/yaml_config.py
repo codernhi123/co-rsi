@@ -1,6 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Strict YAML mappings with local alias and merge support."""
 
+from importlib.resources import files
+from pathlib import Path
+
 import yaml
 
 
@@ -34,3 +37,10 @@ def load_configuration(content):
         return loader.get_single_data()
     finally:
         loader.dispose()
+
+
+def load_builtin_defaults(name):
+    """Read a checked-in default from the checkout or the installed package."""
+    package = Path(__file__).resolve().parents[1]
+    root = package.parents[1] if package.parent.name == "src" else files("corsi")
+    return load_configuration(root.joinpath("config", "defaults", f"{name}.yaml").read_bytes())

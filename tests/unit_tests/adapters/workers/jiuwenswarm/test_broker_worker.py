@@ -10,6 +10,7 @@ import yaml
 
 from adapters.workers import jiuwenswarm as container_entry
 from adapters.workers.jiuwenswarm import JiuwenSwarmBrokerWorker
+from adapters.workers.jiuwenswarm import worker as native
 from corsi.adapters.shared import backends
 from corsi.adapters.shared.task_entry import prepare_task
 from corsi.adapters.workers.client import AgentClient
@@ -77,8 +78,6 @@ def test_broker_edits_verify_scope_before_writeback(tmp_path, monkeypatch, outsi
 
 
 def test_task_uses_trusted_template_not_candidate_agent(tmp_path, monkeypatch):
-    from adapters.workers.jiuwenswarm import worker as native
-
     observed = []
 
     async def run_task(adapter, harness, prompt, stage):
@@ -116,7 +115,54 @@ def test_task_uses_trusted_template_not_candidate_agent(tmp_path, monkeypatch):
     assert (observed[0] / "new.txt").read_text() == "edited"
 
 
-@pytest.mark.parametrize("failure", ["cancel"])
+@pytest.mark.parametrize("operation", ["ask", "edit"])
+def test_task_prompt_matches_native_tools_for_the_worker_operation(tmp_path, monkeypatch, operation):
+    working = tmp_path / "workspace"
+    working.mkdir()
+    (working / "agent.yaml").write_text("untrusted candidate config")
+    observed = {}
+
+    async def run_task(adapter, harness, instruction, stage):
+        observed.update(
+            system=(harness / "prompts/system.md").read_text(encoding="utf-8"),
+            tools=yaml.safe_load((harness / "agent.yaml").read_text(encoding="utf-8"))["tools"],
+            active_tools=adapter.allowed_tools,
+            same_workspace=stage == working,
+            instruction=instruction,
+        )
+        return "done", [], UsageStats(), None
+
+    monkeypatch.setattr(native.JiuwenSwarmAdapter, "arun_task", run_task)
+    payload = dict(config=llm(), worker_operation=operation, max_turns=1)
+    result = container_entry.execute_worker(
+        payload,
+        "Use the CO-RSI workspace protocol.",
+        working,
+        dict(source_dir="fixed", python_executable="fixed-python"),
+        30,
+    )
+    assert result["output"] == "done" and result["error"] is None
+    assert observed["instruction"] == "Use the CO-RSI workspace protocol."
+    system = observed["system"]
+    assert "untrusted candidate config" not in system
+    assert "Do not use shell or delegate." in system
+    if operation == "ask":
+        assert not observed["tools"] and not observed["active_tools"]
+        assert not observed["same_workspace"]
+        assert "Use file excerpts and diffs supplied in the conversation as evidence." in system
+        assert "return the specified JSON actions as ordinary response text." in system
+        assert "CO-RSI handles those requests outside this Agent" in system
+        assert "use native read_file and write_file" not in system
+    else:
+        assert observed["tools"] == ["read_file", "write_file"]
+        assert observed["active_tools"] == {"read_file", "write_file"}
+        assert observed["same_workspace"]
+        assert "For file edits, use native read_file and write_file" in system
+        assert "You may create requested files. Deletion is unsupported" in system
+        assert "JSON actions" not in system
+
+
+@pytest.mark.parametrize("failure", ["cancel", "timeout", "reported"])
 def test_broker_failure_or_cancellation_never_writes_back(tmp_path, monkeypatch, failure):
     from corsi.adapters.workers import container
 
