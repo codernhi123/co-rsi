@@ -87,7 +87,7 @@ uv run --all-extras pytest -m replay_e2e tests/system_tests/
 
 ### 运行、校验与重录 `replay_e2e`
 
-`CORSI_REPLAY_MODE` 默认为 `replay`（strict 离线模式，CI 禁止其他模式）。[选例规则](../scripts/ut_selection.json) 中的 `replay_e2e` 仅登记极简 PR CI 核心冒烟（网关重放、CLI 恢复与 `doctor`），完整离线重放集可在本地或 Nightly 通过 `pytest -m replay_e2e tests/system_tests/` 执行；日常 PR 通过 `verify_cassettes.py --check` 离线校验盒带结构与脱敏，Nightly 或手动联调可对接真实上游执行防漂移探测或批量重录：
+`CORSI_REPLAY_MODE` 默认为 `replay`（strict 离线模式，CI 禁止其他模式）。[ST 选例规则](../scripts/st_selection.json) 中的 `ci_smoke` 仅登记极简 PR CI 核心冒烟（网关重放、CLI 恢复与 `doctor`），由 ST CI 任务通过 `select_st.py --ci-run` 执行；完整离线重放集可在本地或 Nightly 通过 `pytest -m replay_e2e tests/system_tests/` 执行；日常 PR 通过 `verify_cassettes.py --check` 离线校验盒带结构与脱敏，Nightly 或手动联调可对接真实上游执行防漂移探测或批量重录：
 
 ```bash
 uv run python scripts/verify_cassettes.py --check
@@ -112,18 +112,18 @@ uv run --all-extras python scripts/select_ut.py --check-rules
 
 仓库中的规则组为正式配方、注册加载、随包资源及子进程入口补充候选依据。普通 Python 依赖由选例器按镜像路径和导入关系分析。具体适配器位于 `adapters/`，公共绑定与派发位于 `src/corsi/adapters/`，两者对应的 UT 均位于 `tests/unit_tests/adapters/`。迁移实现时，按实际加载路径更新动态规则。镜像构建、前端交互及真实后端行为仍按各自的验证入口检查。基础用例节点和功能组以[选例规则](../scripts/ut_selection.json)为准。
 
-受影响 ST 的补验依据见[全仓测试规范](../docs/testing.md#按变更选测并核对-ci-覆盖)。CI 的非重叠 Ruff 门禁由 [Ruff CI 脚本](../scripts/check_ruff_ci.py) 执行（测试检查 `F821,F823`、生产检查 `F821,F823,TID251`，仅在存在违例时生成 `.md` 报告）。RSI Lab 的 JavaScript 命令见[按场景查找](#按场景查找)。
+受影响 ST 的补验依据见[全仓测试规范](../docs/testing.md#按变更选测并核对-ci-覆盖)。CI 的非重叠 Ruff 门禁由 [Ruff CI 脚本](../scripts/cicd/check_ruff.py) 执行（测试检查 `F821,F823`、生产检查 `F821,F823,TID251`，仅在存在违例时生成 `.md` 报告）。RSI Lab 的 JavaScript 命令见[按场景查找](#按场景查找)。
 
 ### 生成与校验 PR ST 报告
 
 除 PR CI 冒烟已覆盖的 `replay_e2e` 用例外，提交 PR 前按 [ST 选例规则](../scripts/st_selection.json) 运行受影响模块的本地 ST 并把 4 列报告表格附入 PR 模板的「Associated ST Report」栏；`gitcode.py pr preview` / `publish` 会自动校验本地提交的报告覆盖与 `ST Commit` 一致性：
 
 ```bash
-uv run python scripts/check_pr_st.py --plan --base "$PR_BASE_SHA" --head HEAD
-uv run python scripts/check_pr_st.py --run-local --base "$PR_BASE_SHA" --head HEAD
-uv run python scripts/check_pr_st.py --verify-body pr_body.md --base "$PR_BASE_SHA" --head HEAD
-uv run python scripts/check_pr_st.py --check-pr --repo openJiuwen/co-rsi --pr "$PR_NUMBER"
-uv run python scripts/check_pr_st.py --check-rules
+uv run python scripts/select_st.py --plan --base "$PR_BASE_SHA" --head HEAD
+uv run python scripts/select_st.py --run-local --base "$PR_BASE_SHA" --head HEAD
+uv run python scripts/select_st.py --verify-body pr_body.md --base "$PR_BASE_SHA" --head HEAD
+uv run python scripts/select_st.py --check-pr --repo openJiuwen/co-rsi --pr "$PR_NUMBER"
+uv run python scripts/select_st.py --check-rules
 ```
 
 ## 常用验证命令

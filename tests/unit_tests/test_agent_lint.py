@@ -248,7 +248,7 @@ def test_example_lint_reports_broken_entries(project):
 
 def test_stop_hints_mapped_st_and_validates_st_rules(project):
     harness = ANTIGRAVITY
-    shutil.copyfile(ROOT / "scripts/check_pr_st.py", project / "scripts/check_pr_st.py")
+    shutil.copyfile(ROOT / "scripts/select_st.py", project / "scripts/select_st.py")
     st_file = "tests/system_tests/pkg/test_pkg.py"
     (project / "tests/system_tests/pkg").mkdir(parents=True)
     (project / st_file).write_text(
@@ -296,7 +296,7 @@ def test_stop_hints_mapped_st_and_validates_st_rules(project):
     stop = harness.make_stop(False)
     message = harness.notify(project, stop)["reason"]
     assert st_file in message
-    assert "check_pr_st.py --run-local" in message
+    assert "select_st.py --run-local" in message
 
     (project / "scripts/st_selection.json").write_text("invalid")
     rule_message = harness.notify(project, stop)["reason"]
@@ -777,7 +777,7 @@ def test_python_rules_cli_reports_plr6301_with_changed_lines(project):
 
 
 def test_stop_catches_stale_st_selection_on_file_deletion(project):
-    shutil.copyfile(ROOT / "scripts/check_pr_st.py", project / "scripts/check_pr_st.py")
+    shutil.copyfile(ROOT / "scripts/select_st.py", project / "scripts/select_st.py")
     removed = project / "src/removed.py"
     removed.parent.mkdir(parents=True)
     removed.write_text("VALUE = 1\n")

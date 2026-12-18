@@ -1,10 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Unit tests for scripts/check_pr_st.py and scripts/st_selection.json."""
+"""Unit tests for scripts/select_st.py and scripts/st_selection.json."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import check_pr_st as st
+from scripts import select_st as st
 from tests.support.paths import PROJECT
 
 pytestmark = pytest.mark.unit
@@ -478,4 +479,207 @@ def test_main_plan_json_writes_to_stdout(
     payload = json.loads(capsys.readouterr().out)
     assert payload["relevant_paths"] == ["src/pkg/mod.py"]
     assert payload["replay_e2e_local"] == [st_file]
+
+
+def test_ci_smoke_validation_and_plan_coverage(tmp_path: Path) -> None:
+    smoke_file = "tests/system_tests/cli/test_doctor.py"
+    smoke_node_file = "tests/system_tests/cli/test_cli.py"
+    smoke_node = smoke_node_file + "::test_prepare_resumes"
+    base_rules = {
+        "version": 1,
+        "ci_smoke": [smoke_file, smoke_node],
+        "exempt_prefixes": ["docs/"],
+        "exempt_files": [],
+        "groups": {
+            "cli": {
+                "sources": ["src/corsi/doctor.py", "src/corsi/cli.py"],
+                "replay_e2e": [smoke_file, smoke_node_file],
+                "live_env": [],
+            }
+        },
+    }
+    repo_paths = {smoke_file, smoke_node_file, "src/corsi/doctor.py", "src/corsi/cli.py"}
+    parsed = st.parse_st_rules(json.dumps(base_rules), repo_paths=repo_paths)
+    assert parsed["ci_smoke"] == [smoke_file, smoke_node]
+
+    plan = st.build_st_plan(
+        tmp_path,
+        [st.ChangedEntry("M", "src/corsi/doctor.py"), st.ChangedEntry("M", "src/corsi/cli.py")],
+        parsed,
+    )
+    assert plan.ci_covered == [smoke_file]
+    assert plan.replay_e2e_local == [smoke_node_file]
+
+    for bad_entry in (
+        "tests/unit_tests/test_x.py",
+        "tests/system_tests/cli/",
+        "tests/system_tests/cli/test_cli.py::",
+        "tests/system_tests/cli/test_missing.py",
+    ):
+        bad = {**base_rules, "ci_smoke": [bad_entry]}
+        with pytest.raises(st.RuleError, match="ci_smoke:"):
+            st.parse_st_rules(json.dumps(bad), repo_paths=repo_paths)
+
+
+def test_render_gate_html_matches_ci_label_regexes() -> None:
+    failed_re = re.compile(r"""<span\s+class=["']failed["']>\s*(\d+)\s*(?:Failed|Failure)[,：;]?\s*</span>""")
+    loose_re = re.compile(r"(\d+)\s*(?:Failed|Failure|Error|Errors)")
+
+    skip_html = st.render_gate_html("ST Skipped", passed=0, failed=0, errors=0, skipped=0, details=["exempt"])
+    assert [int(m.group(1)) for m in failed_re.finditer(skip_html)] == [0]
+    assert [int(m.group(1)) for m in loose_re.finditer(skip_html)] == [0, 0]
+
+    fail_html = st.render_gate_html("ST Failed", failed=2, errors=1, details=["<bad & detail>"])
+    assert [int(m.group(1)) for m in failed_re.finditer(fail_html)] == [2]
+    assert [int(m.group(1)) for m in loose_re.finditer(fail_html)] == [2, 1]
+    assert "&lt;bad &amp; detail&gt;" in fail_html
+
+
+def test_ci_run_executes_pr_gate_skip_and_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    smoke_file = "tests/system_tests/pkg/test_smoke.py"
+    local_st = "tests/system_tests/pkg/test_local.py"
+    repo, _, _ = _init_temp_git_repo(
+        tmp_path,
+        {
+            "scripts/st_selection.json": json.dumps(
+                {
+                    "version": 1,
+                    "ci_smoke": [smoke_file],
+                    "exempt_prefixes": ["docs/"],
+                    "exempt_files": [],
+                    "groups": {
+                        "pkg": {
+                            "sources": ["src/pkg/"],
+                            "replay_e2e": [local_st],
+                            "live_env": [],
+                        }
+                    },
+                }
+            ),
+            "src/pkg/mod.py": "VAL = 1\n",
+            smoke_file: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_smoke(): pass\n",
+            local_st: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_local(): pass\n",
+        },
+    )
+
+    head_sha = "7" * 40
+    pr_state = {"body": "", "files": [{"filename": "src/pkg/mod.py", "status": "modified"}]}
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            self.close_connection = True
+            if self.path == "/api/v5/repos/openJiuwen/co-rsi/pulls/77":
+                payload = {"number": 77, "body": pr_state["body"], "head": {"sha": head_sha}}
+            elif self.path.startswith("/api/v5/repos/openJiuwen/co-rsi/pulls/77/files"):
+                payload = pr_state["files"]
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            encoded = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+
+    pytest_calls: list[tuple[list[str], dict[str, str]]] = []
+    real_run = subprocess.run
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 3 and cmd[1:3] == ["-m", "pytest"]:
+            pytest_calls.append((cmd, dict(kwargs.get("env") or {})))
+            for arg in cmd:
+                if arg.startswith("--html="):
+                    Path(arg.split("=", 1)[1]).write_text(
+                        st.render_gate_html("pytest-html", passed=1),
+                        encoding="utf-8",
+                    )
+                elif arg.startswith("--junitxml="):
+                    st._write_minimal_junitxml(Path(arg.split("=", 1)[1]), name="ci_smoke")  # noqa: SLF001
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real_run(cmd, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(st, "ROOT", repo)
+    monkeypatch.setattr(st, "check_st_collection", lambda *_: None)
+    monkeypatch.setattr(st.subprocess, "run", fake_run)
+    monkeypatch.setenv("GITCODE_TOKEN", "pat-token")
+
+    html_out = tmp_path / "out/st_report.html"
+    xml_out = tmp_path / "out/st_result.xml"
+    api_base = f"http://127.0.0.1:{srv.server_port}/api/v5"
+    loose_re = re.compile(r"(\d+)\s*(?:Failed|Failure|Error|Errors)")
+
+    try:
+        # 1. Non-exempt PR missing ST report -> exit 1, fail HTML written, smoke pytest not invoked.
+        rc_missing = st.main(
+            ["--ci-run", "--repo", "openJiuwen/co-rsi", "--pr", "77", "--api-base", api_base,
+             "--html", str(html_out), "--junitxml", str(xml_out), "--skip-cassettes"]
+        )
+        assert rc_missing == 1
+        assert pytest_calls == []
+        assert [int(m.group(1)) for m in loose_re.finditer(html_out.read_text(encoding="utf-8"))] == [2, 0]
+
+        # 2. Exempt docs-only PR -> exit 0, 0-failed HTML written, smoke pytest skipped.
+        pr_state["files"] = [{"filename": "docs/guide.md", "status": "modified"}]
+        rc_exempt = st.main(
+            ["--ci-run", "--repo", "openJiuwen/co-rsi", "--pr", "77", "--api-base", api_base,
+             "--html", str(html_out), "--junitxml", str(xml_out), "--skip-cassettes"]
+        )
+        assert rc_exempt == 0
+        assert pytest_calls == []
+        assert [int(m.group(1)) for m in loose_re.finditer(html_out.read_text(encoding="utf-8"))] == [0, 0]
+
+        # 3. Non-exempt PR with valid ST report -> exit 0, smoke pytest runs with strict replay env.
+        pr_state["files"] = [{"filename": "src/pkg/mod.py", "status": "modified"}]
+        pr_state["body"] = st.render_report_markdown(
+            {
+                "head_sha": head_sha,
+                "replay_e2e": [
+                    {
+                        "target": local_st,
+                        "status": "passed",
+                        "passed": 1,
+                        "failed": 0,
+                        "errors": 0,
+                        "skipped": 0,
+                        "note": "-",
+                    }
+                ],
+                "live_env": [],
+            }
+        )
+        rc_ok = st.main(
+            ["--ci-run", "--repo", "openJiuwen/co-rsi", "--pr", "77", "--api-base", api_base,
+             "--html", str(html_out), "--junitxml", str(xml_out), "--skip-cassettes", "--", "--timeout=120"]
+        )
+        assert rc_ok == 0
+        assert len(pytest_calls) == 1
+        cmd, env = pytest_calls[0]
+        assert smoke_file in cmd
+        assert "--timeout=120" in cmd
+        assert env["CI"] == "true"
+        assert env["CORSI_REPLAY_MODE"] == "replay"
+
+        # 4. Broken st_selection.json -> exit 7 and error HTML written.
+        (repo / "scripts/st_selection.json").write_text("{", encoding="utf-8")
+        rc_rule = st.main(
+            ["--ci-run", "--repo", "openJiuwen/co-rsi", "--pr", "77", "--api-base", api_base,
+             "--html", str(html_out), "--junitxml", str(xml_out), "--skip-cassettes"]
+        )
+        assert rc_rule == st.RULE_FAILURE
+        assert [int(m.group(1)) for m in loose_re.finditer(html_out.read_text(encoding="utf-8"))] == [0, 1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
 

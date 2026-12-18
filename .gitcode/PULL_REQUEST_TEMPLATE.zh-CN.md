@@ -38,7 +38,7 @@ Fixes #
 
 **Associated ST Report**:
 <!-- 
-涉及非豁免代码或 ST 改动时，执行 `uv run python scripts/check_pr_st.py --run-local --base upstream/develop --head HEAD`，将生成的 ST 报告表格粘贴于下方；仅改文档、单测或脚本等豁免路径时可留空或注明不适用。
+涉及非豁免代码或 ST 改动时，执行 `uv run python scripts/select_st.py --run-local --base upstream/develop --head HEAD`，将生成的 ST 报告表格粘贴于下方；仅改文档、单测或脚本等豁免路径时可留空或注明不适用。
 -->
 
 ---

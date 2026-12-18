@@ -46,7 +46,7 @@ def python_diagnostic(root, paths):
 def _rule_diagnostics(root: Path, paths: set[Path]) -> list[str]:
     checks = (
         ("scripts/ut_selection.json", "scripts/select_ut.py", "UT 选例规则校验失败。"),
-        ("scripts/st_selection.json", "scripts/check_pr_st.py", "ST 选例规则校验失败。"),
+        ("scripts/st_selection.json", "scripts/select_st.py", "ST 选例规则校验失败。"),
     )
     has_deleted = any(not p.exists() for p in paths)
     items = []
@@ -82,7 +82,7 @@ def _direct_st_files(root: Path, paths: set[Path]) -> list[str]:
 
 
 def _mapped_st_hint(root: Path, direct_tests: list[str]) -> str:
-    checker = root / "scripts/check_pr_st.py"
+    checker = root / "scripts/select_st.py"
     rules = root / "scripts/st_selection.json"
     if not checker.is_file() or not rules.is_file():
         return ""
@@ -110,7 +110,7 @@ def _mapped_st_hint(root: Path, direct_tests: list[str]) -> str:
         return ""
     return (
         f"改动命中关联 ST（{', '.join(targets)}），提交 PR 前请运行生成 ST 报告：\n"
-        "uv run python scripts/check_pr_st.py --run-local --base upstream/develop --head HEAD"
+        "uv run python scripts/select_st.py --run-local --base upstream/develop --head HEAD"
     )
 
 

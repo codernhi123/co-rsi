@@ -27,11 +27,6 @@
     "tests/unit_tests/substrate/test_snapshot_store.py::test_interrupted_save_never_publishes_a_partial_snapshot",
     "tests/unit_tests/substrate/test_snapshot_store.py::test_load_validates_file_content_even_when_json_is_well_formed"
   ],
-  "replay_e2e": [
-    "tests/system_tests/substrate/sandbox/test_gateway_replay_e2e.py",
-    "tests/system_tests/cli/test_cli.py::test_prepare_resumes_before_recipe_identity_is_published",
-    "tests/system_tests/cli/test_doctor.py"
-  ],
   "groups": {
     "agent_lint": {
       "sources": [
@@ -873,7 +868,15 @@
         "scripts/st_selection.json"
       ],
       "tests": [
-        "tests/unit_tests/scripts/test_check_pr_st.py"
+        "tests/unit_tests/scripts/test_select_st.py"
+      ]
+    },
+    "cicd-scripts": {
+      "sources": [
+        "scripts/cicd/"
+      ],
+      "tests": [
+        "tests/unit_tests/scripts/test_cicd_scripts.py"
       ]
     },
     "adas-recipe-and-experiment": {

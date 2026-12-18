@@ -27,7 +27,7 @@ Fixes #
 
 **Associated ST Report**:
 <!-- 
-For non-exempt code or ST changes, run `uv run python scripts/check_pr_st.py --run-local --base upstream/develop --head HEAD` and paste the ST report table below. Leave blank or note N/A for exempt-only changes.
+For non-exempt code or ST changes, run `uv run python scripts/select_st.py --run-local --base upstream/develop --head HEAD` and paste the ST report table below. Leave blank or note N/A for exempt-only changes.
 -->
 
 

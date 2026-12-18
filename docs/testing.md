@@ -65,9 +65,9 @@ tests/
 
 沿实际差异追踪直接消费者，选择断言合起来能覆盖受影响行为的最小用例集合。内部实现变化可从对应节点开始；接口、持久化格式或启动入口变化时，补测承担交接的消费者。生产端恢复逻辑变了，即使恢复 ST 文件没有改动，也要核对该场景是否已执行。[当前 CI 选择规则](../tests/README.md#按变更选测)
 
-### PR UT、`replay_e2e` 与功能组
+### PR UT、`ci_smoke` 与功能组
 
-[规则文件](../scripts/ut_selection.json)的 `base` 仅保存跨层全局不变量的单个 pytest 用例节点（须为 `test_file.py::test_name` 形式，禁止登记整文件或目录，且不得与 `groups.*.tests` 重叠）；`replay_e2e` 保存纳入 PR CI 门禁的纯离线确定性端到端 ST 文件或节点（要求零 Docker、零 Node.js、零外网）。两类清单登记参数化函数时均覆盖其所有参数实例，测试须能在标准离线 CI 环境独立运行。
+[UT 规则文件](../scripts/ut_selection.json)仅保存 UT 选例规则：其中 `base` 保存跨层全局不变量的单个 pytest 用例节点（须为 `test_file.py::test_name` 形式，禁止登记整文件或目录，且不得与 `groups.*.tests` 重叠）。纳入 ST PR CI 门禁的纯离线确定性 `replay_e2e` 核心冒烟集中在 [ST 选例规则](../scripts/st_selection.json) 的 `ci_smoke` 字段（要求零 Docker、零 Node.js、零外网）。两类清单登记参数化函数时均覆盖其所有参数实例，测试须能在标准离线 CI 环境独立运行。
 
 `groups` 按可验证的功能命名。`sources` 登记静态导入难以覆盖的输入，例如正式 YAML、注册短名所在文件或子进程入口。`tests` 登记能直接观察该功能的 UT 文件、目录或单个 pytest 用例节点（如 `test_file.py::test_name`）。目录条目以 `/` 结尾，文件按完整路径匹配。同一变更可命中多个组，修改组内 UT 也会带上整组。移动目标、替换资源或增加动态消费者时，同一 PR 更新关联。用 `--check-rules` 校验路径与 pytest 收集，给每个试点保留一个代表性选例回归，并用可成功装配但绑定错误的实现验证目标断言。
 
@@ -75,13 +75,13 @@ tests/
 
 ### 按变更选测与全量回退
 
-每个产品文件都命中自动关联或功能组时，运行 `base`、`replay_e2e` 与命中 UT 的去重合集；其中自动 `two-hop` 导入仅在同子系统（或 `tests/support/`）且中间模块直接 UT 扇出 `<= 15` 个文件时展开（高扇出枢纽自身变更仍会命中其全部 1-hop 直接 UT）。缺少关联的路径单独记录，继续执行已选范围。修改选例器或全局测试配置时执行全量 UT 与 `replay_e2e`。规则无效时直接报告错误。PR CI 运行选中的 UT 与 `replay_e2e`；开发者在本地运行其余未入 `replay_e2e` 的 ST 或 `live_env` 交接用例。
+每个产品文件都命中自动关联或功能组时，UT CI 仅运行 `base` 与命中 UT 的去重合集；其中自动 `two-hop` 导入仅在同子系统（或 `tests/support/`）且中间模块直接 UT 扇出 `<= 15` 个文件时展开（高扇出枢纽自身变更仍会命中其全部 1-hop 直接 UT）。缺少关联的路径单独记录，继续执行已选范围。修改选例器或全局测试配置时执行全量 UT。规则无效时直接报告错误。PR CI 中的 UT 任务跑选中 UT，ST 任务通过 `scripts/select_st.py --ci-run` 校验盒带与 PR ST 报告并执行 `ci_smoke` 冒烟；开发者在本地运行其余未入 `ci_smoke` 的 ST 或 `live_env` 交接用例。
 
 优先回放有真实失败记录的历史 PR。固定比较基线、受测提交、运行环境和 worker 配置，对照候选与全量的失败节点、跳过项、pytest 耗时及含选例开销的总耗时。全绿的对照用于计时，历史失败或受控负向验证用于核对漏选。审阅规则更新频率和每个功能组额外带出的 UT；漏选时查明具体依赖，再修复分析、补组或继续保留全量。
 
 ### PR 局部 ST 映射与报告
 
-由于 CI 仅运行选中 UT 与极简 `replay_e2e` 核心冒烟，其余受影响模块的 ST 由开发者本地运行并贴入 PR 模板的「Associated ST Report」栏复核。[ST 选例规则](../scripts/st_selection.json) 按最长前缀精确度将产品模块映射到 1–2 个代表性 ST；[PR ST 校验脚本](../scripts/check_pr_st.py) 以纯 Markdown 输出 `ST Commit` 与 4 列结果表（通过数 `N passed` 或带原因的 `skipped`），通过比较 PR 最新 `HEAD` SHA 防止改代码后沿用旧报告。可用 `--plan` 预览、用 `--run-local`（需要说明环境缺口时加 `--skip-live-reason`）生成表格、用 `--verify-body` 本地校验正文（`gitcode.py pr preview` / `publish` 也会自动触发本地校验），检视 PR 时用 `--check-pr --repo owner/repo --pr <number>` 对接 GitCode API 复查，用 `--check-rules` 校验规则收集一致性。
+由于 ST PR CI 仅运行极简 `ci_smoke`（`replay_e2e` 核心冒烟），其余受影响模块的 ST 由开发者本地运行并贴入 PR 模板的「Associated ST Report」栏复核。[ST 选例规则](../scripts/st_selection.json) 按最长前缀精确度将产品模块映射到 1–2 个代表性 ST，并以 `ci_smoke` 声明 ST CI 门禁运行的冒烟集；[ST 选例与校验脚本](../scripts/select_st.py) 以纯 Markdown 输出 `ST Commit` 与 4 列结果表（通过数 `N passed` 或带原因的 `skipped`），通过比较 PR 最新 `HEAD` SHA 防止改代码后沿用旧报告。可用 `--plan` 预览、用 `--run-local`（需要说明环境缺口时加 `--skip-live-reason`）生成表格、用 `--verify-body` 本地校验正文（`gitcode.py pr preview` / `publish` 也会自动触发本地校验），检视 PR 时用 `--check-pr --repo owner/repo --pr <number>` 对接 GitCode API 复查，CI ST 任务通过 `--ci-run` 串联规则/盒带校验、PR 报告核验与 `ci_smoke` 执行。
 
 ## 解释结果与重验范围
 

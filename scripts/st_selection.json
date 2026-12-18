@@ -1,5 +1,10 @@
 {
   "version": 1,
+  "ci_smoke": [
+    "tests/system_tests/substrate/sandbox/test_gateway_replay_e2e.py",
+    "tests/system_tests/cli/test_cli.py::test_prepare_resumes_before_recipe_identity_is_published",
+    "tests/system_tests/cli/test_doctor.py"
+  ],
   "exempt_prefixes": [
     "docs/",
     ".agents/",

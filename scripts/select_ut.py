@@ -202,16 +202,11 @@ def parse_rules(content, paths=None):
     rules = json.loads(content, object_pairs_hook=unique_fields)
     if isinstance(rules, dict):
         rules.pop("enabled_scopes", None)  # Historical PR snapshots carried this rollout setting.
-    has_replay = isinstance(rules, dict) and "replay_e2e" in rules
-    expected_fields = {"base", "groups"} | ({"replay_e2e"} if has_replay else set())
-    fields(rules, expected_fields, RULES)
+        rules.pop("replay_e2e", None)  # Moved to scripts/st_selection.json ci_smoke.
+    fields(rules, {"base", "groups"}, RULES)
     entries(rules["base"], "base", paths, tests=True, empty=True)
     if any("::" not in target or not test_file(target.partition("::")[0], UT) for target in rules["base"]):
         raise RuleError("base: register individual test nodes (file.py::test_name), not whole files or directories")
-    if has_replay:
-        entries(rules["replay_e2e"], "replay_e2e", paths, tests=True, empty=True, test_prefix=ST)
-        if any(target.endswith("/") for target in rules["replay_e2e"]):
-            raise RuleError("replay_e2e: register individual ST files, not directories")
     groups = rules["groups"]
     if not isinstance(groups, dict):
         raise RuleError("groups: expected named groups")
@@ -227,7 +222,7 @@ def parse_rules(content, paths=None):
 
 
 def rule_targets(rules):
-    return set(rules["base"]).union(rules.get("replay_e2e", ()), *(g["tests"] for g in rules["groups"].values()))
+    return set(rules["base"]).union(*(g["tests"] for g in rules["groups"].values()))
 
 
 # Collect each declared target independently within one pytest process. A directory
@@ -333,7 +328,6 @@ class Plan:
     unmatched: list = field(default_factory=list)
     fallback: list = field(default_factory=list)
     system: set = field(default_factory=set)
-    replay_targets: list = field(default_factory=list)
     collection_targets: list = field(default_factory=list)
     rule_error: str | None = None
     product: bool = False
@@ -348,7 +342,7 @@ class Plan:
         if self.rule_error:
             return []
         if self.product and self.fallback:
-            return deduplicate([UT, *self.replay_targets]) if self.replay_targets else [UT]
+            return [UT]
         return unit
 
 
@@ -444,25 +438,18 @@ def check_group_overlap(root, paths, groups):
 
 
 def select(root, paths, changes, rules, rule_error=None):
-    replay_list = list(rules.get("replay_e2e", [])) if rules is not None else []
-    registered_replay = {item.partition("::")[0] for item in replay_list}
-    plan = Plan(replay_targets=replay_list, rule_error=rule_error)
+    plan = Plan(rule_error=rule_error)
     if changes is None:
         plan.product = True
         plan.fallback.append("incremental Git diff unavailable")
         return plan
     product = set()
-    replay_changed = False
     for status, path in changes:
         if test_file(path, ST):
             if status == "D":
                 PLAN_LOG.info("Deleted ST: %s", path)
             elif path in paths:
-                if path in registered_replay:
-                    plan.reasons[path].add(f"{path}: changed replay_e2e")
-                    replay_changed = True
-                else:
-                    plan.system.add(path)
+                plan.system.add(path)
             continue
         if status == "T" and not path.startswith(".agents/skills/"):
             plan.fallback.append(f"{path}: Git file type changed")
@@ -478,15 +465,12 @@ def select(root, paths, changes, rules, rule_error=None):
                 plan.fallback.append(f"{path}: shared test input")
             elif status != "D" and (status not in {"A", "M"} or path not in paths):
                 plan.fallback.append(f"{path}: unsupported or missing checkout file ({status})")
-    plan.product = bool(product or replay_changed or rule_error)
+    plan.product = bool(product or rule_error)
     if rules is None:
         return plan
 
     for target in rules["base"]:
         plan.reasons[target].add("base")
-    if plan.product:
-        for target in replay_list:
-            plan.reasons[target].add("replay_e2e")
     python_changes = {path for path in product if path.endswith(".py") and not shared(path)}
     reverse = {}
     if python_changes:
@@ -514,11 +498,10 @@ def select(root, paths, changes, rules, rule_error=None):
 
 def add_changed_rule_targets(plan, previous, current, paths):
     targets = set()
-    for key in ("base", "replay_e2e"):
-        targets.update(current.get(key, []))
-        for old in previous.get(key, []):
-            # A removed node may no longer collect. Exercise its surviving file.
-            targets.add(old if old in targets else old.partition("::")[0])
+    targets.update(current.get("base", []))
+    for old in previous.get("base", []):
+        # A removed node may no longer collect. Exercise its surviving file.
+        targets.add(old if old in targets else old.partition("::")[0])
     old_groups = previous.get("groups", {})
     for name in old_groups.keys() | current["groups"].keys():
         old = old_groups.get(name, {})

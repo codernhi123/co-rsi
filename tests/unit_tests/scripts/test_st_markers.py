@@ -68,7 +68,7 @@ def test_every_system_test_declares_a_single_tier_marker() -> None:
     assert not unmarked, f"Unmarked system tests ({len(unmarked)}): {unmarked[:10]}"
     assert not both, f"Dual-marked system tests ({len(both)}): {both[:10]}"
 
-    import scripts.check_pr_st as st
+    import scripts.select_st as st
 
     st_rules = st.load_st_rules(ROOT, repo_paths=st.repo_inventory(ROOT))
     mismatches = [
@@ -81,12 +81,14 @@ def test_every_system_test_declares_a_single_tier_marker() -> None:
     assert not mismatches, f"st_selection.json tier mismatches: {mismatches}"
 
     ut_rules = json.loads((ROOT / "scripts/ut_selection.json").read_text(encoding="utf-8"))
+    assert "replay_e2e" not in ut_rules, "scripts/ut_selection.json must stay UT-only; ci_smoke belongs in st_selection.json"
+
     ci_mismatches = []
-    for target in ut_rules.get("replay_e2e", ()):
+    for target in st_rules.get("ci_smoke", ()):
         matched = _matching_markers(records, target)
         if not matched or not all("replay_e2e" in markers for markers in matched):
             ci_mismatches.append(target)
-    assert not ci_mismatches, f"ut_selection.json replay_e2e tier mismatches: {ci_mismatches}"
+    assert not ci_mismatches, f"st_selection.json ci_smoke tier mismatches: {ci_mismatches}"
 
 
 def test_system_tests_do_not_define_adhoc_llm_http_stubs() -> None:

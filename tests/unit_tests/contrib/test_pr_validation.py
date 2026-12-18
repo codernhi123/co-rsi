@@ -222,7 +222,7 @@ def test_publish_rejects_mismatched_commit_id(monkeypatch):
 def test_pr_preview_st_receipt_gate(tmp_path):
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
-    shutil.copyfile(ROOT / "scripts/check_pr_st.py", repo / "scripts/check_pr_st.py")
+    shutil.copyfile(ROOT / "scripts/select_st.py", repo / "scripts/select_st.py")
     st_file = "tests/system_tests/pkg/test_pkg.py"
     (repo / "scripts/st_selection.json").write_text(
         json.dumps(
@@ -328,7 +328,7 @@ def test_pr_preview_st_receipt_gate(tmp_path):
     receipt_proc = subprocess.run(
         [
             sys.executable,
-            str(repo / "scripts/check_pr_st.py"),
+            str(repo / "scripts/select_st.py"),
             "--run-local",
             "--base",
             "develop",

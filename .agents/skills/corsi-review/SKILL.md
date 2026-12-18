@@ -16,4 +16,4 @@ description: 只读检视 CO-RSI 工作区、提交或分支变更，依据行�
 └─ 证据充分 → 报告位置、触发条件、预期和实际结果
 ```
 
-按[测试规范](../../../docs/testing.md)和 [corsi-test](../corsi-test/SKILL.md)选测。检视 GitCode PR 时执行 `scripts/check_pr_st.py --check-pr --repo <owner/repo> --pr <number>` 核对关联 ST 覆盖与提交 SHA 一致性，并人工复核是否存在不合理的 `live_env` 跳过说明或未覆盖的风险路径。候选更新后固定新版本，复查原问题及修复影响的路径。
+按[测试规范](../../../docs/testing.md)和 [corsi-test](../corsi-test/SKILL.md)选测。检视 GitCode PR 时执行 `scripts/select_st.py --check-pr --repo <owner/repo> --pr <number>` 核对关联 ST 覆盖与提交 SHA 一致性，并人工复核是否存在不合理的 `live_env` 跳过说明或未覆盖的风险路径。候选更新后固定新版本，复查原问题及修复影响的路径。

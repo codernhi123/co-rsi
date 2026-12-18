@@ -210,7 +210,7 @@ def check_st_receipt(args):
     if getattr(args, "skip_st_check", False):
         return
     root = SKILL_DIR.parents[2]
-    checker = root / "scripts/check_pr_st.py"
+    checker = root / "scripts/select_st.py"
     if not checker.is_file():
         return
     if _git_resolve_commit(root, args.sha) is None:

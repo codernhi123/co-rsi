@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import html as html_lib
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -45,15 +47,19 @@ import sys
 class Collector:
     def pytest_collection_finish(self, session):
         by_file = {}
+        by_node = {}
         for item in session.items:
             rel = item.nodeid.split("::", 1)[0]
             entry = by_file.setdefault(rel, {"replay_e2e": 0, "live_env": 0, "total": 0})
             entry["total"] += 1
+            markers = []
             for marker in ("replay_e2e", "live_env"):
                 if item.get_closest_marker(marker) is not None:
                     entry[marker] += 1
+                    markers.append(marker)
+            by_node[item.nodeid] = markers
         with open(sys.argv[1], "w", encoding="utf-8") as output:
-            json.dump(by_file, output)
+            json.dump({"by_file": by_file, "by_node": by_node}, output)
 
 sys.exit(pytest.main(["-o", "addopts=", "--collect-only", "-q", *sys.argv[2:]], plugins=[Collector()]))
 """
@@ -172,14 +178,40 @@ def _validate_entry_list(
     return list(value)
 
 
+def _validate_ci_smoke_list(value: Any, repo_paths: set[str] | None) -> list[str]:
+    if not isinstance(value, list):
+        raise RuleError("ci_smoke: expected a list")
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str) or not item:
+            raise RuleError(f"ci_smoke: invalid entry {item!r}")
+        if item in seen:
+            raise RuleError(f"ci_smoke: duplicate entry {item!r}")
+        seen.add(item)
+        if "" in item.split("::"):
+            raise RuleError(f"ci_smoke: invalid pytest node syntax {item!r}")
+        file_part = item.partition("::")[0]
+        _validate_canonical_path(file_part, "ci_smoke", allow_dir=False)
+        if not is_st_test_file(file_part):
+            raise RuleError(f"ci_smoke: expected an ST file or node under {ST_PREFIX}, got {item!r}")
+        if repo_paths is not None and file_part not in repo_paths:
+            raise RuleError(f"ci_smoke: no matching repository file for {item!r}")
+    return list(value)
+
+
 def parse_st_rules(content: str, repo_paths: set[str] | None = None) -> dict[str, Any]:
     """Parse and validate ST selection JSON rules."""
     rules = json.loads(content)
-    expected_top = {"version", "exempt_prefixes", "exempt_files", "groups"}
-    if not isinstance(rules, dict) or rules.keys() != expected_top:
-        raise RuleError(f"{ST_RULES_REL}: expected top-level fields {sorted(expected_top)}")
+    required_top = {"version", "exempt_prefixes", "exempt_files", "groups"}
+    allowed_top = required_top | {"ci_smoke"}
+    if not isinstance(rules, dict) or not (required_top <= rules.keys() <= allowed_top):
+        raise RuleError(f"{ST_RULES_REL}: expected top-level fields {sorted(allowed_top)}")
     if rules["version"] != 1:
         raise RuleError(f"{ST_RULES_REL}: expected version=1, got {rules['version']!r}")
+    if "ci_smoke" in rules:
+        rules["ci_smoke"] = _validate_ci_smoke_list(rules["ci_smoke"], repo_paths)
+    else:
+        rules["ci_smoke"] = []
     exempt_prefixes = _validate_entry_list(
         rules["exempt_prefixes"], "exempt_prefixes", None, allow_dir=True, allow_empty=False
     )
@@ -222,8 +254,22 @@ def load_st_rules(root: Path, repo_paths: set[str] | None = None) -> dict[str, A
         raise RuleError(f"{ST_RULES_REL}: {exc}") from exc
 
 
-def load_ci_smoke_files(root: Path) -> set[str]:
-    """Return full-file ST targets covered by PR CI smoke in scripts/ut_selection.json."""
+def load_ci_smoke_files(root: Path, rules: dict[str, Any] | None = None) -> set[str]:
+    """Return full-file ST targets covered by PR CI smoke."""
+    if rules is not None and "ci_smoke" in rules:
+        return {item for item in rules["ci_smoke"] if isinstance(item, str) and "::" not in item}
+
+    st_path = root / ST_RULES_REL
+    if st_path.is_file():
+        try:
+            st_data = json.loads(st_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            st_data = {}
+        if isinstance(st_data, dict):
+            ci_smoke = st_data.get("ci_smoke")
+            if isinstance(ci_smoke, list):
+                return {item for item in ci_smoke if isinstance(item, str) and "::" not in item}
+
     ut_path = root / UT_RULES_REL
     if not ut_path.is_file():
         return set()
@@ -243,14 +289,29 @@ def repo_inventory(root: Path) -> set[str]:
     return {path for path in paths if (root / path).is_file()}
 
 
+def _deduplicate_st_targets(targets: Sequence[str]) -> list[str]:
+    unique = set(targets)
+    files = {target for target in unique if "::" not in target}
+    return sorted(
+        target for target in unique if "::" not in target or target.partition("::")[0] not in files
+    )
+
+
+def _node_matches(nodeid: str, target: str) -> bool:
+    if "::" not in target:
+        return nodeid.partition("::")[0] == target
+    return nodeid == target or nodeid.startswith((target + "[", target + "::"))
+
+
 def check_st_collection(root: Path, rules: dict[str, Any]) -> None:
     """Verify every declared ST target collects >= 1 test with its declared tier marker."""
     replay_targets: set[str] = set()
     live_targets: set[str] = set()
+    smoke_targets: list[str] = list(rules.get("ci_smoke", []))
     for group in rules["groups"].values():
         replay_targets.update(group["replay_e2e"])
         live_targets.update(group["live_env"])
-    all_targets = sorted(replay_targets | live_targets)
+    all_targets = _deduplicate_st_targets([*replay_targets, *live_targets, *smoke_targets])
     if not all_targets:
         return
     with tempfile.TemporaryDirectory(prefix="corsi-st-rules-") as tmp:
@@ -264,7 +325,9 @@ def check_st_collection(root: Path, rules: dict[str, Any]) -> None:
         )
         if proc.returncode != 0 or not report.exists():
             raise RuleError(f"pytest collection failed (exit={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
-        counts = json.loads(report.read_text(encoding="utf-8"))
+        payload = json.loads(report.read_text(encoding="utf-8"))
+    counts = payload.get("by_file", {})
+    by_node = payload.get("by_node", {})
     problems: list[str] = []
     for target in sorted(replay_targets):
         if counts.get(target, {}).get("replay_e2e", 0) < 1:
@@ -272,6 +335,12 @@ def check_st_collection(root: Path, rules: dict[str, Any]) -> None:
     for target in sorted(live_targets):
         if counts.get(target, {}).get("live_env", 0) < 1:
             problems.append(f"{target}: expected >= 1 collected live_env item")
+    for target in smoke_targets:
+        matched = {node: markers for node, markers in by_node.items() if _node_matches(node, target)}
+        if not matched:
+            problems.append(f"ci_smoke: {target} collected 0 items")
+        elif not all("replay_e2e" in markers for markers in matched.values()):
+            problems.append(f"ci_smoke: {target} contains items without replay_e2e marker")
     if problems:
         raise RuleError("\n".join(problems))
 
@@ -327,7 +396,7 @@ def build_st_plan(
     ci_smoke_files: set[str] | None = None,
 ) -> StPlan:
     """Map changed entries to minimal scoped replay_e2e and live_env ST targets."""
-    ci_smoke = load_ci_smoke_files(root) if ci_smoke_files is None else ci_smoke_files
+    ci_smoke = load_ci_smoke_files(root, rules) if ci_smoke_files is None else ci_smoke_files
     deduped: dict[str, ChangedEntry] = {entry.path: entry for entry in changes}
     relevant: list[ChangedEntry] = []
     exempt: list[str] = []
@@ -945,6 +1014,284 @@ def _print_report(report: VerificationReport, as_json: bool) -> None:
         OUT_LOG.info("ERROR: %s", err)
 
 
+def render_gate_html(
+    title: str,
+    *,
+    passed: int = 0,
+    failed: int = 0,
+    errors: int = 0,
+    skipped: int = 0,
+    details: Sequence[str] = (),
+) -> str:
+    """Render a standalone HTML report compatible with pytest-html and CI regex gates."""
+    escaped_title = html_lib.escape(title)
+    body = html_lib.escape("\n".join(details) if details else title)
+    return "\n".join(
+        [
+            "<!DOCTYPE html>",
+            '<html lang="en">',
+            "<head>",
+            '  <meta charset="utf-8">',
+            f"  <title>{escaped_title}</title>",
+            "</head>",
+            "<body>",
+            f"  <h1>{escaped_title}</h1>",
+            '  <div class="summary">',
+            f'    <span class="passed">{passed} Passed</span>,',
+            f'    <span class="skipped">{skipped} Skipped</span>,',
+            f'    <span class="failed">{failed} Failed</span>,',
+            f'    <span class="error">{errors} Errors</span>',
+            "  </div>",
+            f"  <pre>{body}</pre>",
+            "</body>",
+            "</html>",
+            "",
+        ]
+    )
+
+
+def _write_minimal_junitxml(
+    path: Path,
+    *,
+    name: str,
+    failures: Sequence[str] = (),
+    errors: Sequence[str] = (),
+    skipped: str | None = None,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    suite = ET.Element(
+        "testsuite",
+        name=name,
+        tests="1",
+        failures=str(len(failures)),
+        errors=str(len(errors)),
+        skipped="1" if skipped else "0",
+    )
+    case = ET.SubElement(suite, "testcase", classname="select_st", name=name)
+    for msg in failures:
+        node = ET.SubElement(case, "failure", message=msg)
+        node.text = msg
+    for msg in errors:
+        node = ET.SubElement(case, "error", message=msg)
+        node.text = msg
+    if skipped and not failures and not errors:
+        node = ET.SubElement(case, "skipped", message=skipped)
+        node.text = skipped
+    ET.ElementTree(suite).write(path, encoding="utf-8", xml_declaration=True)
+
+
+def _write_gate_artifacts(
+    html_path: Path | None,
+    xml_path: Path | None,
+    *,
+    title: str,
+    case_name: str,
+    passed: int = 0,
+    failed: int = 0,
+    errors: int = 0,
+    skipped: int = 0,
+    details: Sequence[str] = (),
+    failure_messages: Sequence[str] = (),
+    error_messages: Sequence[str] = (),
+    skipped_reason: str | None = None,
+) -> None:
+    if html_path is not None:
+        html_path.parent.mkdir(parents=True, exist_ok=True)
+        html_path.write_text(
+            render_gate_html(
+                title,
+                passed=passed,
+                failed=failed,
+                errors=errors,
+                skipped=skipped,
+                details=details,
+            ),
+            encoding="utf-8",
+        )
+    if xml_path is not None:
+        _write_minimal_junitxml(
+            xml_path,
+            name=case_name,
+            failures=failure_messages,
+            errors=error_messages,
+            skipped=skipped_reason,
+        )
+
+
+def _run_cassette_check(root: Path) -> tuple[bool, list[str]]:
+    verifier = root / "scripts/verify_cassettes.py"
+    cassette_dir = root / "tests/cassettes"
+    if not verifier.is_file() or not cassette_dir.is_dir():
+        return True, []
+    proc = subprocess.run(
+        [sys.executable, str(verifier), "--check"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = [line for line in (proc.stdout + "\n" + proc.stderr).splitlines() if line.strip()]
+    return proc.returncode == 0, output
+
+
+def run_ci_st(
+    root: Path,
+    *,
+    repo: str | None = None,
+    owner: str | None = None,
+    pr_number: int | None = None,
+    token: str | None = None,
+    api_base: str = "https://api.gitcode.com/api/v5",
+    base: str | None = None,
+    head: str | None = None,
+    strict_live: bool = False,
+    skip_cassettes: bool = False,
+    skip_pr_check: bool = False,
+    html_path: Path | None = Path("outputs/st_report.html"),
+    xml_path: Path | None = None,
+    pytest_options: Sequence[str] = (),
+) -> int:
+    """Execute the PR CI ST workflow: rule/cassette checks, PR ST audit, and ci_smoke tests."""
+    try:
+        paths = repo_inventory(root)
+        rules = load_st_rules(root, repo_paths=paths)
+        check_st_collection(root, rules)
+    except (RuleError, OSError, subprocess.CalledProcessError) as exc:
+        msg = str(exc)
+        LOG.error("ST rule validation failed: %s", msg)
+        _write_gate_artifacts(
+            html_path,
+            xml_path,
+            title="ST Rules Validation Error",
+            case_name="st_rules",
+            errors=1,
+            details=[msg],
+            error_messages=[msg],
+        )
+        return RULE_FAILURE
+
+    if not skip_cassettes:
+        cassette_ok, cassette_lines = _run_cassette_check(root)
+        if not cassette_ok:
+            for line in cassette_lines:
+                OUT_LOG.info("%s", line)
+            _write_gate_artifacts(
+                html_path,
+                xml_path,
+                title="Replay Cassette Check Failed",
+                case_name="verify_cassettes",
+                failed=max(1, len(cassette_lines)),
+                details=cassette_lines or ["verify_cassettes.py --check failed"],
+                failure_messages=cassette_lines or ["verify_cassettes.py --check failed"],
+            )
+            return 1
+
+    should_run_smoke = True
+    if not skip_pr_check:
+        if not pr_number:
+            msg = "--ci-run requires --pr unless --skip-pr-check is specified"
+            LOG.error("PR ST audit failed: %s", msg)
+            _write_gate_artifacts(
+                html_path,
+                xml_path,
+                title="PR ST Audit Execution Error",
+                case_name="pr_st_audit",
+                errors=1,
+                details=[msg],
+                error_messages=[msg],
+            )
+            return 1
+        try:
+            resolved_repo = _resolve_repo_arg(repo, owner)
+            resolved_token = resolve_gitcode_token(root, explicit=token)
+            report = check_pr_remote(
+                root,
+                rules,
+                repo=resolved_repo,
+                pr_number=pr_number,
+                token=resolved_token,
+                api_base=api_base,
+                base=base,
+                head=head,
+                strict_live=strict_live,
+            )
+        except (HTTPError, URLError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+            msg = str(exc)
+            LOG.error("PR ST audit failed: %s", msg)
+            _write_gate_artifacts(
+                html_path,
+                xml_path,
+                title="PR ST Audit Execution Error",
+                case_name="pr_st_audit",
+                errors=1,
+                details=[msg],
+                error_messages=[msg],
+            )
+            return 1
+        _print_report(report, as_json=False)
+        if not report.ok:
+            remediation = (
+                "Fix: run `uv run python scripts/select_st.py --run-local --base upstream/develop --head HEAD` "
+                "locally and paste the generated report into the PR body's 'Associated ST Report' section."
+            )
+            details = [*report.errors, remediation]
+            _write_gate_artifacts(
+                html_path,
+                xml_path,
+                title="PR Associated ST Report Verification Failed",
+                case_name="pr_st_audit",
+                failed=max(1, len(report.errors)),
+                details=details,
+                failure_messages=report.errors,
+            )
+            return 1
+        should_run_smoke = bool(report.plan.relevant_paths)
+
+    smoke_targets = _deduplicate_st_targets(rules.get("ci_smoke", []))
+    if not should_run_smoke or not smoke_targets:
+        note = (
+            "Exempt PR change: ST report check passed and ci_smoke execution skipped."
+            if not should_run_smoke
+            else "No ci_smoke targets configured; ST gate passed."
+        )
+        OUT_LOG.info("%s", note)
+        _write_gate_artifacts(
+            html_path,
+            xml_path,
+            title="ST CI Gate Skipped",
+            case_name="ci_smoke",
+            details=[note],
+            skipped_reason=note,
+        )
+        return 0
+
+    cmd = [sys.executable, "-m", "pytest", "-v", "-n", "2", "--dist=worksteal", "-o", "addopts=-ra"]
+    if html_path is not None:
+        html_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd.extend([f"--html={html_path}", "--self-contained-html"])
+    if xml_path is not None:
+        xml_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd.append(f"--junitxml={xml_path}")
+    cmd.extend([*pytest_options, "--", *smoke_targets])
+
+    env = {**os.environ, "CI": "true", "CORSI_REPLAY_MODE": "replay"}
+    proc = subprocess.run(cmd, cwd=root, env=env, check=False)
+    if proc.returncode != 0:
+        fallback_msg = f"ci_smoke pytest exited with {proc.returncode}"
+        missing_html = html_path is not None and not html_path.is_file()
+        missing_xml = xml_path is not None and not xml_path.is_file()
+        _write_gate_artifacts(
+            html_path if missing_html else None,
+            xml_path if missing_xml else None,
+            title="ST CI Smoke Execution Error",
+            case_name="ci_smoke",
+            errors=1,
+            details=[fallback_msg],
+            error_messages=[fallback_msg],
+        )
+    return proc.returncode
+
+
 def _resolve_repo_arg(repo: str | None, owner: str | None) -> str:
     if repo and "/" in repo:
         return repo
@@ -961,6 +1308,7 @@ def _build_parser() -> argparse.ArgumentParser:
     modes.add_argument("--verify-body", type=Path, help="Verify ST report inside a local PR body file (- for stdin)")
     modes.add_argument("--check-pr", action="store_true", help="Fetch a GitCode PR and audit its ST report")
     modes.add_argument("--check-rules", action="store_true", help="Validate scripts/st_selection.json")
+    modes.add_argument("--ci-run", action="store_true", help="Audit PR ST report and run ci_smoke STs for CI")
     parser.add_argument("--light", action="store_true", help="Skip pytest collection in --check-rules")
     parser.add_argument("--base", help="Base commit/branch for local git diff")
     parser.add_argument("--head", help="Head commit/branch for local git diff")
@@ -972,9 +1320,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--strict-live", action="store_true", help="Reject skipped live_env entries during audit")
     parser.add_argument("--output", type=Path, help="Optional output file for --run-local Markdown report")
+    parser.add_argument("--html", type=Path, default=Path("outputs/st_report.html"), help="HTML report for --ci-run")
+    parser.add_argument("--junitxml", type=Path, help="Optional JUnit XML report path for --ci-run")
+    parser.add_argument("--skip-cassettes", action="store_true", help="Skip cassette check during --ci-run")
+    parser.add_argument("--skip-pr-check", action="store_true", help="Skip PR ST report check during --ci-run")
     parser.add_argument("--repo", help="GitCode repository (owner/repo, or repo when --owner is set)")
     parser.add_argument("--owner", help="GitCode repository owner when --repo omits owner")
-    parser.add_argument("--pr", type=int, help="GitCode PR number for --check-pr")
+    parser.add_argument("--pr", type=int, help="GitCode PR number for --check-pr or --ci-run")
     parser.add_argument("--token", help="GitCode API token override")
     parser.add_argument("--api-base", default="https://api.gitcode.com/api/v5", help="GitCode API v5 base URL")
     parser.add_argument("--json", action="store_true", help="Emit JSON output for --plan/--verify-body/--check-pr")
@@ -984,9 +1336,35 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
     _configure_cli_logging()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    pytest_options: list[str] = []
+    if "--" in raw_argv:
+        split = raw_argv.index("--")
+        after = split + 1
+        pytest_options, raw_argv = raw_argv[after:], raw_argv[:split]
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
+    if pytest_options and not args.ci_run:
+        parser.error("pytest options after '--' require --ci-run")
     try:
+        if args.ci_run:
+            return run_ci_st(
+                ROOT,
+                repo=args.repo,
+                owner=args.owner,
+                pr_number=args.pr,
+                token=args.token,
+                api_base=args.api_base,
+                base=args.base,
+                head=args.head,
+                strict_live=args.strict_live,
+                skip_cassettes=args.skip_cassettes,
+                skip_pr_check=args.skip_pr_check,
+                html_path=args.html,
+                xml_path=args.junitxml,
+                pytest_options=pytest_options,
+            )
+
         if args.check_rules:
             paths = repo_inventory(ROOT)
             rules = load_st_rules(ROOT, repo_paths=paths)
@@ -1043,7 +1421,7 @@ def main(argv: list[str] | None = None) -> int:
         LOG.error("Rule validation failed: %s", exc)
         return RULE_FAILURE
     except (HTTPError, URLError, ValueError, OSError, subprocess.CalledProcessError) as exc:
-        LOG.error("check_pr_st failed: %s", exc)
+        LOG.error("select_st failed: %s", exc)
         return 1
 
 

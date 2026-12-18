@@ -298,7 +298,7 @@ def test_gepa_recipe_change_selects_real_binding_test():
     rules = selection.load_rules(selection.ROOT, paths)
     plan = selection.select(selection.ROOT, paths, [("M", path)], rules)
     assert plan.reasons[test] == {f"{path}: group gepa-recipe-operator-binding"}
-    assert plan.targets == sorted({*rules["base"], *rules.get("replay_e2e", []), test})
+    assert plan.targets == sorted({*rules["base"], test})
 
 
 @pytest.mark.parametrize(
@@ -559,37 +559,35 @@ def test_ci_can_repair_invalid_baseline_rules(tmp_path, monkeypatch, caplog, old
     assert "Ignoring invalid baseline rules" in caplog.text
 
 
-def test_replay_e2e_runs_on_product_and_own_changes_but_not_docs_only(tmp_path):
+def test_st_changes_are_recorded_in_system_without_polluting_ut_targets(tmp_path):
     base = selection.UT + "test_base.py"
-    replay = selection.ST + "test_replay.py"
-    other_st = selection.ST + "test_other.py"
+    st_target = selection.ST + "test_replay.py"
     source = "library/mod.py"
-    paths = {base, replay, other_st, source, "docs/testing.md"}
-    rules = {"base": [base], "replay_e2e": [replay], "groups": {}}
+    for path in (base, st_target, source):
+        write(tmp_path, path)
+    paths = {base, st_target, source, "docs/testing.md"}
+    rules = {"base": [base], "groups": {}}
 
     doc_plan = selection.select(tmp_path, paths, [("M", "docs/testing.md")], rules)
     assert doc_plan.targets == sorted([base, selection.DOCUMENT_UT])
 
     product_plan = selection.select(tmp_path, paths, [("M", source)], rules)
-    assert replay in product_plan.targets
-    assert "replay_e2e" in product_plan.reasons[replay]
+    assert st_target not in product_plan.targets
+    assert product_plan.targets == [base]
 
-    replay_plan = selection.select(tmp_path, paths, [("M", replay)], rules)
-    assert replay_plan.targets == sorted([base, replay])
-    assert replay_plan.system == set()
-    assert replay_plan.unmatched == []
-
-    other_st_plan = selection.select(tmp_path, paths, [("M", other_st)], rules)
-    assert other_st_plan.targets == [base]
-    assert other_st_plan.system == {other_st}
+    st_plan = selection.select(tmp_path, paths, [("M", st_target)], rules)
+    assert st_plan.targets == [base]
+    assert st_plan.system == {st_target}
+    assert st_plan.unmatched == []
 
 
-def test_replay_e2e_rejects_non_st_or_directory_targets(tmp_path):
-    paths = {"tests/unit_tests/test_a.py", "tests/system_tests/demo/test_b.py"}
-    for bad_entry in ("tests/unit_tests/test_a.py", "tests/system_tests/demo/"):
-        write(tmp_path, selection.RULES, json.dumps({"base": [], "replay_e2e": [bad_entry], "groups": {}}))
-        with pytest.raises(selection.RuleError, match="replay_e2e:"):
-            selection.load_rules(tmp_path, paths)
+def test_legacy_replay_e2e_key_is_ignored_for_historical_snapshots(tmp_path):
+    base_node = selection.UT + "test_base.py::test_invariant"
+    st_target = selection.ST + "test_legacy_smoke.py"
+    paths = {base_node.partition("::")[0]}
+    write(tmp_path, selection.RULES, json.dumps({"base": [base_node], "replay_e2e": [st_target], "groups": {}}))
+    loaded = selection.load_rules(tmp_path, paths)
+    assert loaded == {"base": [base_node], "groups": {}}
 
 
 def test_base_and_groups_cannot_overlap(tmp_path, rules):
