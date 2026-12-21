@@ -84,7 +84,7 @@ Recipe 装配把用户配置编译成可执行、可恢复的运行输入。CLI 
 
 ## CLI、Compose、Doctor 与使用 Skill
 
-run --config 接收 Experiment，run --recipe 接收直接 Recipe；独立基线和迁移使用 evaluate。prepare 生成运行输入，report 从归档读取结果。Compose 管理镜像、环境变量、缓存及挂载，容器内调用同一 CLI。Doctor 检查本地依赖、凭据引用、镜像与输入，需外部副作用的探测遵循各自选项。预检在新运行持久化前尽早报告错误，正式准备仍有独立提交。运行者和适配器 Skill 分别提供操作入口与接入模板。 [CLI](../../../../src/corsi/run/command.py) · [Compose](../../../../docs/zh/how-to/install.md) · [Doctor](../../specs/S-20-doctor.md) · [实验 Skill](../../../skills/corsi-experiment/SKILL.md) · [接入 Skill](../../../skills/corsi-adapter/SKILL.md) · [S-12](../../specs/S-12-unified-cli.md)
+run --config 接收 Experiment，run --recipe 接收直接 Recipe；独立基线和迁移使用 evaluate。prepare 生成运行输入，report 从归档读取结果。Compose 管理镜像、环境变量、缓存及挂载，容器内调用同一 CLI。Doctor 检查本地依赖、凭据引用、镜像与输入，需外部副作用的探测遵循各自选项。预检在新运行持久化前尽早报告错误，正式准备仍有独立提交。运行者和适配器 Skill 分别提供操作入口与接入模板。 [CLI](../../../../src/corsi/run/command.py) · [Compose](../../../../docs/zh/how-to/setup/install.md) · [Doctor](../../specs/S-20-doctor.md) · [实验 Skill](../../../skills/corsi-experiment/SKILL.md) · [接入 Skill](../../../skills/corsi-adapter/SKILL.md) · [S-12](../../specs/S-12-unified-cli.md)
 
 ## 从方法和数据组合到冻结 Recipe
 

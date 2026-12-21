@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 520" width="1080" height="520" role="img" aria-labelledby="title" style="background:#FFFFFF;display:block;overflow:hidden;">
+  <title id="title">V2 三边界清洁沙箱：控制面、无密钥执行与可信出口网关</title>
+  <defs>
+    <style>
+      .f { font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif; }
+      .title { font-size: 22px; font-weight: 700; fill: #1E293B; }
+      .sub { font-size: 13px; fill: #64748B; }
+      .zone-blue { fill: #F8FCFF; stroke: #B8D6F2; stroke-width: 1.3; }
+      .zone-green { fill: #F6FCF9; stroke: #8CE0C4; stroke-width: 1.3; }
+      .zone-slate { fill: #F8FAFC; stroke: #CBD5E1; stroke-width: 1.3; }
+      .zt-blue { font-size: 14.5px; font-weight: 700; fill: #1D5BD6; text-anchor: middle; }
+      .zt-green { font-size: 14.5px; font-weight: 700; fill: #0F7B5C; text-anchor: middle; }
+      .zt-slate { font-size: 14.5px; font-weight: 700; fill: #334155; text-anchor: middle; }
+      .n-white { fill: #FFFFFF; stroke: #CBD5E1; stroke-width: 1.2; }
+      .n-blue { fill: #EFF7FF; stroke: #B8D6F2; stroke-width: 1.2; }
+      .n-green { fill: #E8FAF4; stroke: #8CE0C4; stroke-width: 1.2; }
+      .n-amber { fill: #FFFBF5; stroke: #F3CFA0; stroke-width: 1.2; }
+      .n-dash { fill: #FFFFFF; stroke: #64748B; stroke-width: 1.5; stroke-dasharray: 5 4; }
+      .nt-blue { font-size: 13.5px; font-weight: 700; fill: #1D5BD6; text-anchor: middle; }
+      .nt-green { font-size: 13.5px; font-weight: 700; fill: #0F7B5C; text-anchor: middle; }
+      .nt-slate { font-size: 13.5px; font-weight: 700; fill: #1E293B; text-anchor: middle; }
+      .ns { font-size: 11.5px; fill: #64748B; text-anchor: middle; }
+      .el { font-size: 10.5px; font-weight: 600; text-anchor: middle; }
+      .eb { stroke: #2867D6; stroke-width: 1.6; fill: none; }
+      .eg { stroke: #0F7B5C; stroke-width: 1.6; fill: none; }
+      .egd { stroke: #64748B; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+    </style>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#2867D6"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#0F7B5C"/></marker>
+    <marker id="as" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#64748B"/></marker>
+  </defs>
+
+  <rect width="1080" height="520" fill="#FFFFFF"/>
+
+  <rect x="33" y="24" width="4" height="26" rx="2" fill="#2867D6"/>
+  <text x="48" y="45" class="f title">V2 三边界清洁沙箱：控制面、无密钥执行与可信出口网关</text>
+  <text x="48" y="68" class="f sub">左：宿主机控制面与清理账本；中：无密钥隔离后端（缺失即中止不降级）；右：可信出口网关代持密钥并回收用量</text>
+
+  <!-- ZONE 1: Host Control Plane -->
+  <rect x="33" y="92" width="286" height="398" rx="10" class="zone-blue"/>
+  <text x="176" y="121" class="f zt-blue">1. 宿主机控制面</text>
+
+  <rect x="55" y="148" width="242" height="74" rx="8" class="n-blue"/>
+  <text x="176" y="178" class="f nt-blue">准入路由与调度</text>
+  <text x="176" y="200" class="f ns">校验隔离等级，缺失直接中止</text>
+
+  <path d="M 176 222 V 256" class="eb" marker-end="url(#ab)"/>
+
+  <rect x="55" y="260" width="242" height="78" rx="8" class="n-white"/>
+  <text x="176" y="290" class="f nt-slate">单向清理状态账本</text>
+  <text x="176" y="311" class="f ns">准备 → 运行 → 回收 → 销毁 → 确认</text>
+  <text x="176" y="328" class="f ns">未确认清理前禁止替代派发</text>
+
+  <path d="M 176 338 V 370" class="eb" marker-end="url(#ab)"/>
+
+  <rect x="55" y="374" width="242" height="74" rx="8" class="n-white"/>
+  <text x="176" y="404" class="f nt-slate">独立审计与脱敏日志</text>
+  <text x="176" y="426" class="f ns">持久化请求、退出证据与用量回执</text>
+
+  <!-- ZONE 2: Execution Backends -->
+  <rect x="347" y="92" width="376" height="398" rx="10" class="zone-green"/>
+  <text x="535" y="121" class="f zt-green">2. 隔离执行后端（沙箱内零密钥）</text>
+
+  <rect x="371" y="148" width="328" height="114" rx="8" class="n-dash"/>
+  <text x="535" y="182" class="f nt-slate">不可信候选执行环境</text>
+  <text x="535" y="206" class="f ns">执行候选代码、提示词、工具与命令</text>
+  <rect x="441" y="220" width="188" height="24" rx="12" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1"/>
+  <text x="535" y="236" class="f" font-size="11" font-weight="700" fill="#B91C1C" text-anchor="middle">环境内不注入任何上游 API Key</text>
+
+  <!-- 3 Backend Pills -->
+  <rect x="371" y="294" width="102" height="74" rx="8" class="n-blue"/>
+  <text x="422" y="324" class="f" font-size="12.5" font-weight="700" fill="#1D5BD6" text-anchor="middle">os_light</text>
+  <text x="422" y="346" class="f" font-size="10.5" fill="#475569" text-anchor="middle">bwrap / seatbelt</text>
+  <text x="422" y="360" class="f" font-size="10" fill="#64748B" text-anchor="middle">本地轻量隔离</text>
+
+  <rect x="484" y="294" width="102" height="74" rx="8" class="n-green"/>
+  <text x="535" y="324" class="f" font-size="12.5" font-weight="700" fill="#0F7B5C" text-anchor="middle">docker</text>
+  <text x="535" y="346" class="f" font-size="10.5" fill="#475569" text-anchor="middle">runc / runsc</text>
+  <text x="535" y="360" class="f" font-size="10" fill="#64748B" text-anchor="middle">容器强隔离</text>
+
+  <rect x="597" y="294" width="102" height="74" rx="8" class="n-white"/>
+  <text x="648" y="324" class="f" font-size="12.5" font-weight="700" fill="#334155" text-anchor="middle">remote_broker</text>
+  <text x="648" y="346" class="f" font-size="10.5" fill="#475569" text-anchor="middle">远端托管节点</text>
+  <text x="648" y="360" class="f" font-size="10" fill="#64748B" text-anchor="middle">跨机隔离执行</text>
+
+  <path d="M 422 262 V 290" class="eg"/>
+  <path d="M 535 262 V 290" class="eg"/>
+  <path d="M 648 262 V 290" class="eg"/>
+
+  <!-- Fail-closed rank bar -->
+  <rect x="371" y="396" width="328" height="52" rx="8" class="n-amber"/>
+  <text x="535" y="418" class="f" font-size="11.5" font-weight="700" fill="#B45309" text-anchor="middle">隔离等级严格定序 · 缺失绝不静默降级</text>
+  <text x="535" y="436" class="f" font-size="11" fill="#78350F" text-anchor="middle">os_light  &lt;  runc  &lt;  runsc  &lt;  microvm</text>
+
+  <!-- ZONE 3: Trusted Egress Vault -->
+  <rect x="751" y="92" width="296" height="398" rx="10" class="zone-slate"/>
+  <text x="899" y="121" class="f zt-slate">3. 可信出口网关（Egress Vault）</text>
+
+  <rect x="775" y="148" width="248" height="74" rx="8" class="n-green"/>
+  <text x="899" y="178" class="f nt-green">精确凭据注入</text>
+  <text x="899" y="200" class="f ns">按域名/协议/端口四元组绑定注入</text>
+
+  <path d="M 899 222 V 256" class="eg" marker-end="url(#ag)"/>
+
+  <rect x="775" y="260" width="248" height="78" rx="8" class="n-amber"/>
+  <text x="899" y="290" class="f" font-size="13.5" font-weight="700" fill="#B45309" text-anchor="middle">内网与元数据阻断</text>
+  <text x="899" y="311" class="f ns">拒绝云 IMDS 与私网地址访问</text>
+  <text x="899" y="328" class="f ns">跨源重定向自动剥离认证头</text>
+
+  <path d="M 899 338 V 370" class="eg" marker-end="url(#ag)"/>
+
+  <rect x="775" y="374" width="248" height="74" rx="8" class="n-white"/>
+  <text x="899" y="404" class="f nt-slate">脱敏转发与用量回执</text>
+  <text x="899" y="426" class="f ns">反向脱敏日志 · 回收 JSON/SSE Token</text>
+
+  <!-- Dashed feedback arrow Zone 3 -> Zone 1 -->
+  <path d="M 899 448 V 474 H 176 V 452" class="egd" marker-end="url(#as)"/>
+  <rect x="466" y="464" width="144" height="20" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="538" y="478" class="f el" fill="#475569">Token 用量回执与脱敏日志</text>
+
+  <!-- Top-layer cross-zone arrows & pills -->
+  <path d="M 297 185 H 369" class="eb" marker-end="url(#ab)"/>
+  <rect x="304" y="159" width="60" height="20" rx="10" fill="#EFF7FF" stroke="#B8D6F2" stroke-width="1"/>
+  <text x="334" y="173" class="f el" fill="#1D5BD6">下发任务</text>
+
+  <path d="M 699 185 H 773" class="eg" marker-end="url(#ag)"/>
+  <rect x="707" y="159" width="60" height="20" rx="10" fill="#E8FAF4" stroke="#8CE0C4" stroke-width="1"/>
+  <text x="737" y="173" class="f el" fill="#0F7B5C">受控出网</text>
+</svg>

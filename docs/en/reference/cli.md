@@ -1,9 +1,47 @@
 # Command line
 
-`corsi agent plan` · `corsi doctor` · `corsi evaluate` · `corsi run` · `corsi report`
+All user-facing commands run through `corsi` (or `uv run corsi` from a source checkout). Use `corsi COMMAND --help` for authoritative options and examples.
 
-```sh
-corsi evaluate --help
-corsi run --help
-corsi report --help
-```
+## Top-level commands
+
+| Command | Purpose | Primary options |
+| --- | --- | --- |
+| `corsi prepare` | Prepare inputs, validate data/config, and save the resolved Recipe without running evolution or evaluation | `--output`, `--config` / `--recipe`, `--resume`, `--dataset-cache`, `--offline`, `--from-run`, `--resources` |
+| `corsi run` | Start or resume an evolution run | `--output`, `--config` / `--recipe` / `--resume`, `--dataset-cache`, `--offline`, `--audit-final` |
+| `corsi evaluate` | Evaluate a baseline, frozen transfer candidate, or recorded snapshot | `--output`, `--config` / `--recipe` / `--resume`, `--from-run`, `--resources`, `--snapshot`, `--split {train,val,test}`, `--evaluation-id` |
+| `corsi report` | Read, refresh, index, or compare committed results | `--output`, `--refresh` / `--index` / `--compare BASELINE` |
+| `corsi doctor` | Inspect configuration and optionally probe supervision, components, Docker, or models | `--config` / `--recipe` / `--experiment`, `--active`, `--components`, `--deep`, `--probe-model`, `--strict`, `--offline`, `--image`, `--model-ref`, `--run-dir`, `--dataset-cache` |
+| `corsi agent` | Check local backends, expand experiment plans, or set up managed environments | Actions: `check`, `plan`, `setup` |
+| `corsi hotfix` | Inspect or queue a configuration patch for the next evolution round | `--output`, `--patch`, `--reason`, `--expected-revision` |
+| `corsi checkpoint` | List history or preview/create an independent branched run | Actions: `list`, `preview`, `create` |
+| `corsi meta-agent` | Monitor an experiment externally and submit bounded hotfix proposals | Actions: `monitor`, `tick`, `status`; options `--output`, `--workspace`, `--config` |
+
+## Subcommand details
+
+### `corsi agent`
+
+- `corsi agent check [--backend NAME] [--environment DIR] [--format {text,json}]`: check local backend resources and environment (`ready: true` means local checks passed; no model calls). Supported backends: `alfworld`, `appworld`, `liteagent`, `codex`, `dsh`, `claude`, `dsh-source`, `pi`, `pi-source`, `jiuwenswarm`, `jiuwenswarm-source`, `codex-source` (default: `liteagent`).
+- `corsi agent plan --config PATH [--format {text,json}]`: expand configuration and print source digests without downloading data or calling models. `--config` accepts a YAML path or `builtin:<case>/<config>.yaml`.
+- `corsi agent setup --directory DIR [--backend NAME] [--source-cache DIR] [--offline] [--format {text,json}]`: prepare or verify a managed backend environment (`dsh-source`, `pi-source`, `jiuwenswarm`, `jiuwenswarm-source`, `codex-source`, `claude-source`).
+
+### `corsi checkpoint`
+
+- `corsi checkpoint list --source RUN [--format {text,json}]`: list recorded candidate nodes and committed round checkpoints.
+- `corsi checkpoint preview --source RUN --source-run-id RUN_ID (--node-id ID | --checkpoint-id ID) [--snapshot-id ID] [--override FILE] [--output DIR] [--format {text,json}]`: preview start round, inherited evaluations, snapshots to re-evaluate, and logical size estimate without creating directories.
+- `corsi checkpoint create --source RUN --source-run-id RUN_ID (--node-id ID | --checkpoint-id ID) --output DIR [--snapshot-id ID] [--override FILE] [--format {text,json}]`: verify source manifests/digests and create an independent branched run.
+
+See [Checkpoints and branching](../how-to/operations/branch-from-checkpoint.md).
+
+### `corsi hotfix`
+
+`corsi hotfix --output RUN --patch PATCH.yaml [--reason TEXT] [--expected-revision N] [--format {text,json}]` queues a patch for the next round; omit `--patch` to inspect queued revisions and round bindings. See [Round-boundary hotfix guide](../how-to/operations/hotfix-config.md).
+
+### `corsi meta-agent`
+
+`corsi meta-agent {monitor,tick,status} --output RUN --workspace DIR --config META.yaml [--format {text,json}]`: `tick` performs one inspection, `monitor` loops continuously, and `status` reports current state. See [Meta Agent guide](../how-to/operations/monitor-with-meta-agent.md).
+
+## Output format and exit codes
+
+- Commands accepting `--format {text,json}` emit JSON to `stdout` and diagnostics to `stderr`.
+- Exit status `0` means the requested CLI operation succeeded. For `corsi report`, a readable run can still be incomplete or failed; inspect the report's terminal status fields.
+- See [Manage existing runs](../how-to/operations/manage-runs.md) for resume and comparison workflows.

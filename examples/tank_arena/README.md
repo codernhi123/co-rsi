@@ -77,4 +77,4 @@ uv run python -m pytest tests/system_tests/examples/tank_arena/test_tank_arena.p
 测试覆盖基础物理、观察隔离、策略故障、正式群体评测与评分后中断恢复。真实模型优化收益、AGX线上兼容性和跨平台资源上限一致性需要独立验证。
 
 
-接口、固定数据集、独立展示和用量口径见[统一游戏任务](../../docs/zh/how-to/games.md)。Agent可直接阅读工作区内的 `context/GAME_API.md`。
+接口、固定数据集、独立展示和用量口径见[统一游戏任务](../games/README.md)。Agent可直接阅读工作区内的 `context/GAME_API.md`。

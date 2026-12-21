@@ -13,8 +13,8 @@ files:
 - plugins/rsi-lab/frontend/dist/host-bridge.js
 - README.md
 - README.zh.md
-- docs/zh/how-to/run-in-browser.md
-- docs/en/how-to/run-in-browser.md
+- docs/zh/how-to/setup/run-in-browser.md
+- docs/en/how-to/setup/run-in-browser.md
 - apps/rsi_lab/README.md
 - plugins/rsi-lab/README.md
 - apps/rsi_lab/server.py

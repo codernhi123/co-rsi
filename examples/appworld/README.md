@@ -9,7 +9,7 @@
 
 真实环境使用 Linux/WSL 和 Python 3.11–3.13。AppWorld 0.1.3.post1 的单次代码超时
 依赖 `SIGALRM`，因此不支持 Windows 原生执行。CO-RSI 主环境按仓库
-[安装指南](../../docs/zh/how-to/install.md)准备。AppWorld 可放在独立环境，避免与 Agent
+[安装指南](../../docs/zh/how-to/setup/install.md)准备。AppWorld 可放在独立环境，避免与 Agent
 依赖混装；运行时不会自动下载、安装或启动共享 AppWorld 服务。
 
 ```bash

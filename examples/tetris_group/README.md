@@ -31,7 +31,7 @@ has a fresh private Worker and readonly history. Save training code and weights
 in the role's owned directory.
 
 Dataset sizes, final Test, independent showcase and token reporting follow the
-[shared game contract](../../docs/zh/how-to/games.md). Seed policies, optimization goals
+[shared game contract](../games/README.md). Seed policies, optimization goals
 and training helpers live under `seed/`.
 The engine and formal rules live under `adapters/benchmarks/games/tetris`. The Recipe
 captures both roots in the initial snapshot.

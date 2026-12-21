@@ -52,7 +52,7 @@ cd co-rsi
 uv sync --locked
 ```
 
-环境检查与配置预览见[安装指南](docs/zh/how-to/install.md)。
+环境检查与配置预览见[安装指南](docs/zh/how-to/setup/install.md)。
 
 ---
 
@@ -80,7 +80,7 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 
 **4. 查看记录。** 在「实验记录」打开本次运行，查看阶段进度、评分、用量和最终 Test 完成状态。列表先显示记录，再后台补齐摘要。
 
-[完整网页端指南](docs/zh/how-to/run-in-browser.md)包含基线与演进对比、历史记录继承和恢复。[服务与助手配置](apps/rsi_lab/README.md)说明端口、持久化 Agent 和启动方式。
+[完整网页端指南](docs/zh/how-to/setup/run-in-browser.md)包含基线与演进对比、历史记录继承和恢复。[服务与助手配置](apps/rsi_lab/README.md)说明端口、持久化 Agent 和启动方式。
 
 ### 自然语言规划
 
@@ -119,7 +119,7 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 
 ![演进详情中的选中版本和 Test](docs/zh/images/workswarm/workswarm-result.png)
 
-[完整网页端操作指南](docs/zh/how-to/run-in-browser.md)介绍进度跟踪、结果比较与恢复。
+[完整网页端操作指南](docs/zh/how-to/setup/run-in-browser.md)介绍进度跟踪、结果比较与恢复。
 
 ---
 

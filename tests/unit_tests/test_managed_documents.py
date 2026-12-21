@@ -23,3 +23,8 @@ def test_managed_document_metadata_and_references():
 def test_agent_lint_checks_pass():
     root = Path(__file__).resolve().parents[2]
     subprocess.run([sys.executable, "scripts/agent_lint/check.py"], cwd=root, check=True)
+
+
+def test_developer_docs_pass_verification():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run([sys.executable, "scripts/verify_docs.py", "--check"], cwd=root, check=True)

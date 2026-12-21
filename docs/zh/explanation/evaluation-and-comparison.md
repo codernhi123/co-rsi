@@ -1,57 +1,93 @@
-# 评估、版本比较与结果解释
+# 评估、版本比较、复评边界与双轨计量
 
-一份评分描述一个快照在一组固定任务和测量条件下的表现。只有知道使用了哪个版本、哪组题、什么评分规则和执行条件，才能判断这个数字能支持哪项决定。
+一份评分只有绑定到具体的快照版本、任务集合、评分协议与执行条件时才具有可比性；脱离这些条件直接对比两个数字，最容易把基础设施故障、失败替代分或数据泄漏误判为算法改进。总体架构与沙箱边界见 [Co-RSI 架构](architecture.md) 与 [V2 三边界清洁沙箱架构](sandbox-architecture.md)。
 
-## 一份评分描述什么
+---
 
-Benchmark 准备任务与划分，Target 用指定快照执行任务，然后 Benchmark 接收输出并按协议评分。Target 收到的是公开输入、任务与内容身份、划分及测量上下文。私有答案或参考资料由 Benchmark 持有。每个任务与测量序号都有独立结果，报告将这些结果关联到快照和评测条件。
+## 一、三态裁决与 `failure_score=0` 撞车陷阱
 
-Target 交回执行状态、输出和耗时，可附带用量或过程证据。候选失败可以按预先声明的失败分计入，设施故障由适配器明确分类。报告中的 `score_source` 区分实际判分与失败计分，失败原因继续保留。`complete` 表示计划项已有实际判分或固定失败分。`valid` 与 `coverage` 统计实际判分，`failure_scored` 统计失败计分。完整报告可以包含失败计分。
+只用一个平均分，无法区分“模型答错了”与“基础设施故障被填了 0 分”。假设 100 题中 90 题完成且均分 0.0、10 题因沙箱 OOM 被强行填 0，结果表面上与“100 题全部真实答错”完全一致——这就是 **`failure_score=0` 撞车陷阱**。
 
-指标定义包含名称、单位、方向和汇总规则。标为 `zero_is_failure` 的指标可使用默认零分。耗时等指标需要显式声明失败分，框架会将失败分计入评测条件。 [评测引擎](../../../src/corsi/substrate/evaluation/evaluator.py) · [报告契约](../../../src/corsi/contracts/evaluation.py) · [Benchmark 开发](../how-to/develop-corsi.md#2-新增-benchmark)
+Co-RSI 在两阶段评测层通过 `VerdictState` 显式拆分三态结果，并在 `outcomes.py` 中禁止把 `NO_VERDICT` 强行折算为 `0.0`：
 
-## 三分评估
+| `VerdictState` | 含义 | `has_verdict` | `score` |
+| --- | --- | --- | --- |
+| `GRADED` | 获得真实、有限数值判分 | `true` | 有限浮点数 |
+| `NO_VERDICT` | 基础设施或判分器异常，未产生有效裁决 | `false` | `null`（必填 `failure_category`） |
+| `GUARDRAIL_REJECTED` | 触发不可变护栏违规（如修改 `guardrails/**` 或 `SECURITY.md`） | `false` | `null` |
 
-| 划分 | 谁使用结果 | 支持的决定 |
+`NO_VERDICT` 细分 7 类 `NoVerdictCategory`：`PREFLIGHT_UNAVAILABLE`、`SANDBOX_OOM`、`EXEC_TIMEOUT_124`、`EGRESS_VAULT_FAULT`、`VERIFIER_OUTPUT_INVALID`、`ARTIFACT_COLLECTION_FAILED` 与 `CANCELLED`。
+
+汇总时同时保留固定计划分母与两种均值，避免静默掩盖缺失：
+
+- **常规任务报告**：用 `score_source` 区分真实判分与预声明失败分；`complete`、`valid` / `coverage`、`failure_scored` 各自独立统计。标为 `zero_is_failure` 的指标默认用 0，耗时等指标须显式声明失败分。
+- **两阶段评测聚合（`aggregate_outcomes`）**：输出 `total`、`graded_count`、`no_verdict_count`、`guardrail_rejected_count`、`no_verdict_rate`、`judged_mean_score`（仅对 `GRADED` 求均值）以及 `conservative_mean_score`（分母含 `GUARDRAIL_REJECTED`，仍排除 `NO_VERDICT` 设施故障）。
+
+源码入口：[三态裁决与聚合](../../../src/corsi/substrate/evaluation/outcomes.py) · [护栏校验](../../../src/corsi/substrate/evaluation/guardrail_check.py) · [评测引擎](../../../src/corsi/substrate/evaluation/evaluator.py) · [报告契约](../../../src/corsi/contracts/evaluation.py)
+
+---
+
+## 二、两阶段物理拆包与三层无重跑复评边界
+
+容器与工具类任务通过 `CandidateBundle` 与 `VerifierBundle` 将公开任务资产和私有判分脚本物理隔离，避免候选在执行阶段窥探或篡改评分逻辑：
+
+![两阶段隔离复评、三态裁决与双轨计量架构](../images/architecture/evaluation-two-stage-regrade.svg)
+
+`regrade_from_manifest` 基于已落盘的 `ArtifactManifest` 独立重跑 Stage B，并在血缘中记录 `source_execution_id` 与 `agent_execution=None`。开始判分前强制执行四项校验，任一失败抛出 `RegradeError`：源执行已完成（`source_completed=True`）、`task_id` 完全一致、必填输入齐全、以及每个产物磁盘字节的 SHA-256 与清单吻合。
+
+### 三层复评边界：什么时候允许无重跑复评
+
+| 证据层 | 依赖内容 | 允许无重跑复评的条件 | 必须拒绝或重跑的情形 |
+| --- | --- | --- | --- |
+| 答案层 | 已提交的模型文本回答 | 调整文本规则或补充 LLM/VLM 判分标准 | 缺失原始回答或答案被截断 |
+| 已采集产物层 | `ArtifactManifest` + 哈希校验产物目录 | 更换 `VerifierBundle`、重跑离线脚本 | 清单不完整、必填产物缺失或 SHA-256 不匹配 |
+| 补丁与环境层 | 源码补丁 + 当时的依赖与容器状态 | 运行时快照与依赖均已冻结且可复现 | 缺乏运行态现场（如远端临时数据库或外部动态状态） |
+
+源码入口：[两阶段拆包与清单](../../../src/corsi/substrate/evaluation/bundles.py) · [离线复评](../../../src/corsi/substrate/evaluation/regrade.py)
+
+---
+
+## 三、跨版本可比性四不变量与 Gate 防串话
+
+正式对比前，框架逐项核对四项硬条件；任意一项不匹配都拒绝给出改进结论，不做近似折算：
+
+| 不变量 | 核对内容 | 为什么不能放宽 |
 | --- | --- | --- |
-| Train | Rollout、Diagnose、Optimize，及获得受限 TrainProbe 能力的 Filter | 了解错误、定位改动方向、获取候选的训练反馈。 |
-| Validation | Orchestrator 与 Gate | 在固定条件下比较父版本与候选，决定候选是否可以进入有效版本，或用于搜索中的版本选择。 |
-| Test | 运行结束后的评测入口与报告读取者 | 检查最终选中版本在固定测试集上的表现。 |
+| 完成度 | 基线与候选都具备完整的最终 Test 结果 | 局部样本容易受任务顺序与难度分布偏差影响 |
+| 任务与快照 | 初始快照一致，任务成员及内容身份完全相同 | 增删题或改写题面会让前后分数失去共同基准 |
+| 协议与环境 | `grader_id`、指标、失败分、重复次数与 `runtime_id` 一致 | 更换评分脚本、失败分规则或运行时会引入系统性偏移 |
+| 实际模型 | 实际调用的答题模型一致（取自可信计量，而非环境变量名） | 同一个环境变量名在不同时间可能指向不同模型 |
 
-框架向算子提供经筛选的 Train 反馈和受限的 Validation 摘要。Test 不向演进算子提供反馈。训练探测使用 Train 任务，独立于 Gate 所用的正式 Validation。
+同时，Gate 对准入证据做严格身份核对：手动触发的 `audit` 报告或身份不匹配的外部报告不能绕过 Gate 校验直接进入晋升流；`guardrail_check` 确保不可变资产类别 `GUARDRAILS`（如 `guardrails/**`、`SECURITY.md`）未被候选篡改。
 
-CLI 启用 `--audit-final` 时，符合最终评测条件的运行会用 Test 评测选中版本。重复恢复到已保存完整 Test 的同一运行时，复用已有结果。基线或冻结评估也可以直接评测固定初始版本。 [运行演进和最终 Test](../tutorial/01-first-evolution.md#运行演进并读懂一次候选裁决) · [公开反馈](../../../src/corsi/substrate/evaluation/evaluator.py) · [评测恢复测试](../../../tests/system_tests/kernel/recovery/test_evaluation_recovery.py)
+对于允许单题超时按失败分结算的受管任务，`score_on_execution_timeout` 仅在**已确认清理且重试耗尽**后才放行计分；共享设施故障与未确认清理仍中止运行。
 
-## 两个版本何时可以比较
+> **三类易混结论的分界**：候选获得评分（仅证明已完成评测）≠ 候选被晋升（在 Validation 胜出）≠ 最终测试改善（必须由基线与最终选中版本在同条件下的两份完整 Test 报告共同证明）。
 
-先确认任务成员及内容身份一致，再核对评分协议、指标、失败分、重复次数和测量条件。评分规则变化应更新 `grader_id`，会影响结果的运行环境、SDK、并发、计时或硬件变化应反映在 `runtime_id`。运行恢复后仍沿用固定的 Validation 条件。
+源码入口：[Gate 输入校验](../../../src/corsi/contracts/validation.py) · [跨运行比较](../../../src/corsi/views/comparison.py)
 
-正式 Gate 入口核对父子快照、完整性与可比条件。父本报告缺失时，默认编排可请求同条件评测。条件不一致时，框架不会把已有分数直接交给 Gate 作改进判断。不同运行的最终 Test 对比还要检查冻结输入与实际答题模型等条件。 [Gate 输入校验](../../../src/corsi/contracts/validation.py) · [跨运行比较](../../../src/corsi/views/comparison.py) · [对照条件测试](../../../tests/unit_tests/reports/test_experiment_pair_conditions.py)
+---
 
-| 结论 | 所需证据 |
-| --- | --- |
-| 候选获得评分 | 与候选快照和规定任务关联的评测记录。 |
-| 候选被采用 | 对应的正式准入或晋升记录。 |
-| 最终测试表现改善 | 两次可比较且完整的 Test 结果，一次对应基线，另一次对应实际选中的版本。 |
+## 四、双轨遥测与真实计量不变量
 
-Validation 提高，只说明候选在验证条件下表现更好。最终 Test 的变化需要独立结果。 [候选与版本状态](evolution-process.md#准入裁决与正式晋升)
+运行观测与正式账本具有不同的可靠性要求。Co-RSI 将二者物理拆轨：
 
-## 报告怎样呈现质量、用量与费用
+| 轨道 | 实现模块 | 可靠性与边界 |
+| --- | --- | --- |
+| 观测流（可丢弃） | `ObservationStream` | 有界内存队列（默认 `1 MiB`）+ 分段轮转 JSONL（默认 `4 MiB`、保留 16 段）；队列满或写盘故障时记录 `dropped`/`losses`，**绝不反压阻塞或拖垮主实验** |
+| 正式归档与计量（强持久） | `Archive` / `metering/` | 独立持久化正式结果与 Token/费用回执，与观测流解耦 |
 
-报告从已保存的评测、轮次终态、版本和计量事实重建。重新读取或刷新报告无需启动模型或评分器。报告使用实际测量或已确认回执统计 Token。计价还需要匹配供应商渠道、模型与单价类型，所以已有 Token 时费用仍可能未知。已知小计继续保留，供应商回执和本地估算分别记录。限额判断依据已登记消耗，在途调用可能在限额到达后才入账。
+计量遵循四条硬约束：
 
-同一个模型响应流使用一份计量，默认合并累计用量。增量协议可配置 `usage_mode="delta"`。输入已包含缓存或输出已包含推理项时，避免重复加总。外部适配器用 `token_usage` 上报，使用稳定的 `scope_id` 关联明细与汇总，实际重试有各自的调用 ID。预算恢复使用原报价和已提交的用量。 [报告重建](../../../src/corsi/substrate/reporting.py) · [计量字段实现](../../../src/corsi/substrate/metering/agent_core_meter.py) · [报价配置](#配置模型报价) · [读取基线报告](../tutorial/01-first-evolution.md#读取基线报告)
+- **单一响应流一份计量**：避免网关层与调用层对同一批 Token 重复累计。
+- **未知绝不填 `0`**：缺失用量回执或缺少模型报价时，费用保留为未知并标记不完整，不伪造零成本。
+- **答案无效不抹除真实账单**：即便候选超时、解析失败或未通过护栏，已经发生的模型调用仍按真实回执入账。
+- **日志反向脱敏**：`log_redaction` 在观测与日志落盘前抹除凭据特征；报告刷新仅从已提交事实重建，无需重跑模型或评分器。
 
-## 配置模型报价
+报价文件查找顺序、档位规则与校验约束见[模型报价规范](../reference/model-pricing.md)。
 
-首次读取报价时，源码和 wheel 都在 `${XDG_CONFIG_HOME:-~/.config}/corsi/model_prices.yaml` 创建空表。该表含 `unit: per_million_tokens` 和 `providers: {}`。未匹配到价格时继续统计 Token，费用记为未知。[报价示例](../../../config/model_prices.example.yaml)
+源码入口：[观测流](../../../src/corsi/substrate/telemetry/observation_stream.py) · [日志脱敏](../../../src/corsi/substrate/telemetry/log_redaction.py) · [计量与报价](../../../src/corsi/substrate/metering/pricing.py)
 
-通过 Recipe 的 `loop.budget.price_file` 或 `UsageMeter(..., price_file="/path/to/prices.yaml")` 可显式指定文件。优先级为显式路径、`CORSI_PRICES_FILE`、用户空表。指定文件缺失或无效时，错误指出该路径。
+---
 
-配置按 `providers → 渠道 → models → 模型 → pricing` 组织，模型下声明 `currency`。单位固定为 `per_million_tokens`。`pricing` 内的 `rates` 包含 `input`、`cache_read`、`cache_write`、`output`，分别对应普通输入、缓存读取、缓存写入和输出。普通输入不含缓存部分；单价使用非负十进制字符串，`null` 表示未知，`"0"` 表示免费。分类用量为零时不需要该分类单价，否则未知单价导致费用不完整，并保留已知小计。
-
-`pricing.mode: fixed` 使用单组 `rates`；`request_tier` 使用按输入总量上限排列的 `tiers`。`up_to_input_tokens` 包含上界，必须严格递增；最后一档可以为 `null`，表示无上限。使用包含缓存的完整输入量选择档位，整次请求的四类 Token 均按该档单价计算，不做分段累进。输入量未知或超过有限末档时，费用未知。
-
-价格严格按渠道和模型匹配，不根据时段或请求方式自动切换。币种按模型配置保存，汇总按所选币种进行，不自动换汇。
-
-配置首次加载时完整校验并固定。新运行保存 `preparation/prices.yaml`，恢复使用保存的字节；费用事实保存实际价格依据及选中区间，无需手动版本号、来源或日期。配置使用当前的嵌套结构。旧的平铺结构和旧版档位格式须改写为上述结构。重复键、非法单价、缺失类别及无效区间明确报错。当前仅估算四类 Token 费用，不含缓存存储时长费或工具按次收费。
+**继续阅读** · [Co-RSI 架构](architecture.md) · [运行身份、调度、租约与恢复](execution-and-recovery.md) · [模型报价规范](../reference/model-pricing.md) · [配置声明式裁判](../how-to/configure/judge.md) · [查看、恢复和比较已有运行](../how-to/operations/manage-runs.md)

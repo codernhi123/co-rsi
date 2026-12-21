@@ -1,6 +1,6 @@
 # RSI Lab 网页端
 
-RSI Lab 是 CO-RSI 的独立网页界面，用于选择模板、配置和启动实验、查看归档、比较结果及恢复运行。默认在本机使用。实验操作见[网页端指南](../../docs/zh/how-to/run-in-browser.md)，安装环境见[仓库首页](../../README.zh.md#安装)。
+RSI Lab 是 CO-RSI 的独立网页界面，用于选择模板、配置和启动实验、查看归档、比较结果及恢复运行。默认在本机使用。实验操作见[网页端指南](../../docs/zh/how-to/setup/run-in-browser.md)，安装环境见[仓库首页](../../README.zh.md#安装)。
 
 ## Agent 首页与专业工作台
 

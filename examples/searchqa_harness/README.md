@@ -1,6 +1,6 @@
 # SearchQA Harness 示例
 
-本案例在同一组 SearchQA Test 题上比较同一个 Harness 的初始版本与演进选中的版本。首次运行可使用 [LiteAgent 抽样配方](searchqa.yaml)。选择 JiuwenSwarm、完整题池或其他演进方法时，见[变体与配对基线](#方法变体与配对基线)。[CLI 用户指南](../../docs/zh/tutorial/01-first-evolution.md) · [WorkSwarm 用户指南](../../docs/zh/how-to/run-in-workswarm.md)
+本案例在同一组 SearchQA Test 题上比较同一个 Harness 的初始版本与演进选中的版本。首次运行可使用 [LiteAgent 抽样配方](searchqa.yaml)。选择 JiuwenSwarm、完整题池或其他演进方法时，见[变体与配对基线](#方法变体与配对基线)。[CLI 用户指南](../../docs/zh/tutorial/01-first-evolution.md) · [网页与 WorkSwarm 使用指南](../../docs/zh/how-to/setup/run-in-browser.md)
 
 ## 固定数据和配置
 
@@ -27,7 +27,7 @@ WorkSwarm 从「API 与模型」保存答题配置，单独指定 Worker 时可�
 
 输出目录中的 `input/dataset/manifest.json` 保存固定题目成员和协议，`README.md` 是运行报告，`changes.md` 记录演进产生的资源差异。恢复和报告用法见 [CLI 用户指南](../../docs/zh/tutorial/01-first-evolution.md#恢复或另开一次运行)。
 
-可选的 [RRSI 演进示例](variants/liteagent-rrsi.yaml) 使用自己的任务条件。 [RRSI 运行说明](../../docs/zh/explanation/rrsi-search.md)
+可选的 [RRSI 演进示例](variants/liteagent-rrsi.yaml) 使用自己的任务条件。 [RRSI 操作指南](../../docs/zh/how-to/configure/search-strategies.md)
 
 要验证官方 Codex、DSH、Pi 或 Claude Code 的安装与运行链路，使用[单题自检](../hello_world/README.md)。
 
@@ -41,7 +41,7 @@ WorkSwarm 从「API 与模型」保存答题配置，单独指定 Worker 时可�
 | LiteAgent 全量 | 400/200/1400 | [基线](variants/liteagent-full/liteagent-searchqa-baseline-full.yaml)、[ACE](variants/liteagent-full/liteagent-searchqa-ace-full.yaml)、[GEPA](variants/liteagent-full/liteagent-searchqa-gepa-full.yaml)、[OPRO](variants/liteagent-full/liteagent-searchqa-opro-full.yaml)、[AHE](variants/liteagent-full/liteagent-searchqa-ahe-full.yaml) |
 | JiuwenSwarm 抽样 | 32/16/32 | [基线](variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-baseline.yaml)、[组件演进](variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-component.yaml)、[ACE](variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-ace.yaml)、[GEPA](variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-gepa.yaml)、[OPRO](variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-opro.yaml)、[AHE](variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-ahe.yaml) |
 
-JiuwenSwarm 的[仅编辑提示词](variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-component-prompt.yaml)使用同组基线。该配置将提示词设为可编辑，Skill 和配置设为只读，可以对照同组组件演进观察编辑范围收窄后的结果。使用进程 Worker 的配方在控制端需要 `/opt/corsi-backends/jiuwenswarm`。同组 AHE 使用 LiteAgent Worker。 [JiuwenSwarm 安装说明](../../docs/zh/how-to/install.md#jiuwenswarm-源码与-worker)
+JiuwenSwarm 的[仅编辑提示词](variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-component-prompt.yaml)使用同组基线。该配置将提示词设为可编辑，Skill 和配置设为只读，可以对照同组组件演进观察编辑范围收窄后的结果。使用进程 Worker 的配方在控制端需要 `/opt/corsi-backends/jiuwenswarm`。同组 AHE 使用 LiteAgent Worker。 [JiuwenSwarm 安装说明](../../docs/zh/how-to/setup/install.md#jiuwenswarm-源码与-worker)
 
 源码可直接传表中的 YAML 路径。wheel 和官方运行镜像可使用 `builtin:searchqa/variants/<分组>/<文件名>`。例如，全量组基线与 ACE 的命令如下。
 
@@ -66,6 +66,6 @@ JiuwenSwarm 抽样组使用 32/16/32 和 seed 42：component 为 batch 8 / 4 次
 
 [HotpotQA 子树配方](variants/jiuwenswarm-sampled/jiuwenswarm-hotpotqa-subtrees-ahe.yaml) 使用 `jiuwenswarm-source` 做题，使用 LiteAgent 编辑声明的 Python 子树、系统提示词和 Skill，最多演进两轮。
 
-1. 在 Linux 控制器准备源码环境，将实际路径填入配方副本的 `agent.target.source_environment`。使用本机 Broker 时，配方声明的源码产物目录会自动只读挂载。 [JiuwenSwarm 源码环境](../../docs/zh/how-to/install.md#jiuwenswarm-源码与-worker)
+1. 在 Linux 控制器准备源码环境，将实际路径填入配方副本的 `agent.target.source_environment`。使用本机 Broker 时，配方声明的源码产物目录会自动只读挂载。 [JiuwenSwarm 源码环境](../../docs/zh/how-to/setup/install.md#jiuwenswarm-源码与-worker)
 2. 按 `benchmark.config.splits` 提供 HotpotQA JSONL（相对路径从配方副本所在目录解析）。默认切分是 32 Train、16 Validation 和 32 Test，更换数据时同步更新计数及相关采样额度。 [JSONL 格式](../../docs/zh/tutorial/01-first-evolution.md#使用自己的问答数据)
 3. 对配方副本执行 `corsi doctor --experiment FILE --components`，再运行 `corsi run --config FILE --output local_runs/hotpotqa-ahe --audit-final`。

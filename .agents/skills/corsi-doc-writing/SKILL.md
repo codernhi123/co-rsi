@@ -13,6 +13,14 @@ description: 在 CO-RSI 编写、修订或核实 README、使用指南和工程�
 
 若实现偏离现行契约，指出条款和实际行为，交由开发处理。改变保证须有已确认的依据。读者可按原任务直接使用文档时，核对示例、链接及受影响的导航；存在对应语言版本时，检查本次事实变化是否也影响该页。
 
+## 用户与开发者文档（`docs/`）成稿要求
+
+编写或修订 `docs/zh/` 与 `docs/en/` 下的文档时，遵循[开发者文档风格与治理规范](references/docs-style-guide.md)，并按读者意图选用对应象限模板：[Tutorial](templates/tutorial.md)、[How-to](templates/how-to.md)、[Reference](templates/reference.md) 或 [Explanation](templates/explanation.md)。`docs/zh/` 为权威源，`docs/en/` 的 `tutorial/`、`reference/`（含 `reference/api/`）、`explanation/` 保持文件对称。
+
+面向扩展开发者的公开 API 参考统一维护在 `docs/{zh,en}/reference/api/`（纯 Markdown），只收录公开 SPI 与稳定 Python 入口，遵循“精简签名 + 语义参数/属性表 + 返回/异常 + 最小示例”体例。
+
+提交前运行 `python scripts/verify_docs.py --check`，核对链接、锚点、旧语法、注册表一致性、CLI 覆盖、公开 API 签名与风格规则；仓库 CI 通过 `tests/unit_tests/test_managed_documents.py` 在 `docs/**/*.md` 变更时自动触发该检查。
+
 ## 受管文档成稿要求
 
 按 [Design](templates/design.md)、[Spec](templates/spec.md) 或 [Note](templates/note.md) 模板写作。成稿删除填写说明、占位内容和不适用的空章节。核对正文、图表和示例中的角色、状态、条件与同版本实现是否一致。

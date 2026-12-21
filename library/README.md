@@ -223,7 +223,7 @@ Jiuwen 会固定首次绑定的项目路径，因此 Driver 使用会话自有�
 
 ## 可选 RRSI
 
-`latest_accepted`、`rrsi_patch`、`rrsi_critic`、`rrsi_gate` 配合显式 orchestrator.use=rrsi 使用。Critic 声明 model 能力，其调用同样归 Worker 计量；缺失证据或调用错误不放行。配置、质量/成本口径、轮次恢复及工程适配差异见 [RRSI 说明](../docs/zh/how-to/configure-rrsi.md)。单独替换 Gate 不等于完整轮次策略。
+`latest_accepted`、`rrsi_patch`、`rrsi_critic`、`rrsi_gate` 配合显式 orchestrator.use=rrsi 使用。Critic 声明 model 能力，其调用同样归 Worker 计量；缺失证据或调用错误不放行。配置、质量/成本口径、轮次恢复及工程适配差异见 [RRSI 说明](../docs/zh/how-to/configure/search-strategies.md)。单独替换 Gate 不等于完整轮次策略。
 
 RRSI 可组合失败优先采样和结构化诊断，proposer 接收摘要及全部 findings。高阶 Optimize / Filter 未提供 RRSI 专用证据，不能直接替换；其他 Gate 与 RRSI 编排规则取交集。组合边界与配置示例见上述说明。
 

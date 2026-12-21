@@ -9,7 +9,7 @@ Co-RSI 通过 Recipe 组合演进策略、任务评分和执行后端。新增�
 | 如何准备任务、解释输出并评分 | Benchmark | SearchQA |
 | 如何执行候选或完成编辑任务 | Harness 的 Target / Worker 接入 | JiuwenSwarm |
 
-以下路径相对仓库根目录。先按[安装指南](install.md#从源码安装)准备开发环境；接口与执行机制可查阅[模块参考](../reference/README.md)和[受管执行与恢复](../explanation/execution-and-recovery.md)。
+以下路径相对仓库根目录。先按[安装指南](setup/install.md#从源码安装)准备开发环境；接口与执行机制可查阅[模块参考](../reference/README.md)和[受管执行与恢复](../explanation/execution-and-recovery.md)。
 
 框架随发行包提供的默认策略放在 `config/defaults/`。部署配置由服务入口读取，例如 `config/broker.yaml`。在 `examples/` 的场景配方中指定任务成员、模型预算和源码范围。SWE-bench 专项研究配方位于 `examples/swebench/`。后端的种子和资源清单随对应后端维护。修改默认策略后，从安装包运行实际消费者，核对配置已经随 wheel 发布。
 
@@ -142,81 +142,7 @@ while pending:
 
 `submit_evaluation(key, snapshot_id, split, ...)` 使用与 `evaluate` 相同的评测参数。成功时从 `handle.result().value` 取得正式报告。使用 `cancel(handle)` 请求取消后，仍可用 `wait_any` 等待终态，已取消句柄的 `result()` 抛出 `CancelledError`。句柄只在当前进程中有效。发布运行终态前，等待所有在途句柄结束。需要整批按输入顺序返回时，继续使用 `map`。
 
-#### 恢复按完成顺序推进的搜索
-
-如果后继步骤依赖实际完成顺序，用 `runtime.search(name, initial)` 打开一个决策流。每次进入编排时，用相同的名称和根请求打开。返回的 `search.state` 是上次提交的算法状态，`search.pending` 是下一次可参与决策的逻辑请求键。
-
-```python
-search = runtime.search(
-    "tree",
-    [dict(kind="evaluation", key="A", snapshot_id=root, split="train")],
-)
-while search.pending:
-    completed = search.wait_completed()
-    state, successors, abandoned = decide(search.state, completed)
-    search.commit(state=state, successors=successors, cancel=abandoned)
-search.drain_cancelled()
-```
-
-`decide` 由算法实现。它可以把随机状态随树状态保存。每个后继请求在流中使用唯一键。评测请求使用 `kind="evaluation"` 与 `evaluate` 的参数。算子请求使用 `kind="call"`，指定 `operator` 的 Recipe 绑定名和 `stage_input`。查询调用记录或评测报告时，用 `search.managed_key(key)` 取得归档 ID。
-
-如果决定需要模型，调用 `search.call_for_decision(child_key, operator, stage_input=...)`，为每个逻辑模型步骤使用稳定的子键，并传入已配置模型能力的受管算子。恢复会重新运行尚未提交的决定计算，向它交付同一组完成结果，并复用已提交的子调用。决定一旦提交，恢复会从下一次决定继续并按原键核对后继执行。准备发布运行终态前，调用 `drain_cancelled()` 等待已取消工作完成结算。
-
-#### 记录候选来源与正式选择
-
-优化阶段仍从一个编辑基线创建候选。提交生成记录时，将实际采用材料的来源尝试与参考过的 Train 评测分别交给编排入口。
-
-```python
-runtime.record_candidate(
-    attempt,
-    edit_base,
-    mutation,
-    rollout_report,
-    additional_sources=[source_attempt],
-    reference_evaluations=[reference_train_evaluation_id],
-)
-```
-
-来源尝试必须已有生成记录，参考评测必须是当前运行已归档的非手工 Train 评测。相同快照可由多个尝试生成，各自保留自己的来源。报告的演进树和详情显示编辑基线、来源尝试、参考评测及正式裁决引用。
-
-顶层 Orchestrator 可把算法状态和参照写入正式尝试记录。例如，先用已冻结的 Train 任务 ID 对同一候选做初筛和复测，再提交裁决。
-
-```python
-runtime.commit_candidate_decision(
-    attempt,
-    candidate_id=candidate,
-    status="promoted",
-    reason="Won the retest",
-    candidate_evaluations=[triage_id, retest_id],
-    reference_evaluations=[reference_id],
-    attachments={"climb": reference_attempt},
-)
-runtime.finish_candidate_search(
-    "search_done",
-    retained_attempts=[attempt],
-    selected_attempt=attempt,
-    evaluation_id=retest_id,
-)
-```
-
-状态名由算法定义，例如 `dead`、`specialist` 或 `promoted`。挂载关系可指向另一个已生成的尝试，候选的编辑基线仍由原快照父本确定。复测报告必须与当前尝试和候选相符，参照报告必须来自另一个版本。搜索裁决只接受同一运行的受管 Train 子集或完整 Validation 报告。恢复时沿用调用键和评测 ID，已提交的裁决必须原样重放。通用报告在尝试上显示 `search_decision`，在最终结果上显示 `selected_search`。
-
-使用 `finish_selected(reason, versions, selected, selected_evaluation=val_id)` 发布带正式评测依据的选择时，`val_id` 必须指向所选版本的完整配方 Validation 报告。框架核对快照、split、任务内容身份、重复和评分条件，并从逐项分数重算聚合。Train 子集可用于算法内部搜索。默认 Gate 使用成对的完整 Validation 报告。ArtifactGroup 的角色比较使用它从冻结轮计划构造的完整座次任务集。
-
-#### 在 Optimize 查询训练反馈
-
-自定义 Optimize 的配置应接受 `history_enabled: true`，也可接受 `history_max_queries` 和 `history_max_chars`。算子通过 `ctx.history_query.query({"kind": "candidates"})` 查看候选摘要，从候选的 `evaluations` 取得 Train 评测 ID，再用 `{"kind": "evaluation", "evaluation_id": evaluation_id}` 读取逐题公开反馈。启用后，每个调用使用自己的预算，默认可查询 8 次，每次最多 12,000 字符。响应的 `next_offset` 可用于继续读同一查询。
-
-使用同一逻辑调用 key 恢复时继续读取调用开始时可见的历史。其他分支及已淘汰候选可以提供以下受限材料。用 `{"kind": "candidates", "status": "dead"}` 查找算法裁决为 `dead` 的候选。结果的 `status` 是框架终态，`search_status` 是算法状态。
-
-| 查询 | 必填选择字段 | 返回内容 |
-| --- | --- | --- |
-| `snapshot_view` | `snapshot_id` | 当前运行已有受管 Train 评测的快照中，运行 Scope 与本次编辑 Scope 均可读取的路径。传 `path` 读取该文件的脱敏文本。 |
-| `execution_artifacts` | `evaluation_id`、`task_id`、`repetition` | 该 Train 评分公布的摘要名称。传 `name` 读取对应脱敏文本。 |
-
-两项查询接受 `offset` 和 `limit` 字符范围，从返回的 `next_offset` 继续翻页。Benchmark 可在成功 Train 评分的 `TaskScore.public_feedback["execution_artifacts"]` 中发布名称到可披露文本的映射，例如 `{"compiler_summary": "Compilation succeeded"}`。评测侧保留完整工件，Optimize 查询只提供显式发布的摘要。手工评测、Validation、Test、私有评分内容、原始日志和归档引用均在此查询的授权范围之外。受管 Python 算子与容器内工具使用同样的权限与分页规则。
-
-将 Optimize 绑定为 `library.common.operators.optimize.native_agent` 模块的 `NativeOptimize`，在该绑定的 `config` 中配置 `history_enabled: true`，并选用 LiteAgent 容器 Worker。模型可在编辑过程中调用 `history_query`，使用算子的查询范围和预算。用 `corsi doctor --recipe recipe.yaml --components` 检查 Broker 就绪状态，确认 Broker 支持 `worker_history_v1`，并选用包含上述查询类型的 LiteAgent 镜像。编辑范围仍按 `NativeOptimize` 的 Scope 规则校验。
+依赖完成顺序的决策流（`runtime.search`）、候选来源与搜索裁决提交以及 `Optimize` 受限历史查询（`history_query`），详见下文 [5 高级编排与外部 Target 契约](#5-高级编排与外部-target-契约)。
 
 ### 1.4 注册并装配 Recipe
 
@@ -367,30 +293,7 @@ optimize:
 - **评分与汇总**：用已知结果核对单题分数、汇总值和执行失败时的处理，区分有效零分与失败替代分。
 - **仓外安装**：将数据、提示词等运行资源及许可随模块发布，从安装包加载正式名称并运行代表性任务。正式支持项同步到[支持清单](../reference/supported-components.md)。
 
-### 2.6 让外部 Target 声明 Broker 需求
-
-在独立环境中安装 CO-RSI，使自己的 Target 模块可被同一 Python 导入，然后在 Recipe 的 `target.adapter` 填写 `module`、`name` 和 Target 的 `config`。实现 `from_runtime(config, runtime)`、`execute(snapshot_id, task, *, timeout)`，并声明 `execution_timeout`。容器型 Target 还可通过类方法声明 Broker 需求。
-
-```python
-@classmethod
-def broker_requirements(cls, config):
-    return {
-        "container_image": config["image"],
-        "gateway_binding": "solver",
-        "max_calls": 1,
-        "execution_artifacts": {"result.json": True},
-    }
-```
-
-使用 `corsi doctor --recipe recipe.yaml --components` 检查组件声明及 Broker 能力。本机自动 Broker 需要匹配所安装版本的框架镜像，使用自备 Task 镜像时须将镜像名加入宿主的 `CORSI_TRUSTED_TASK_IMAGES`。外部 Broker 需提供 `external_tasks_v1`，并由服务部署允许声明的镜像和网关绑定。
-
-Target 可用 `BrokerClient.execute(request)` 启动原始容器 Task，向请求传递 `image`、`gateway_ref` 和 `max_calls`。原始 Task 使用 Chat Completions。可选的容器资源和模型请求期限沿用 Broker 的对应字段。要把示例声明的产物收回运行归档，在请求中传入同一份 `execution_artifacts`，并调用 `client.execute(request, artifact_archive=archive)`。`archive` 是用 `from_runtime` 收到的运行目录和运行 ID 打开的 `Archive`，其运行 ID 必须与请求一致。从回执的 `archived_execution_artifacts` 读取清单和归档引用，将它们作为执行事实交给评测。
-
-自备镜像需提供 `/opt/corsi-env/bin/python` 供 Broker 启动可信网关。构造 Task 请求时，将受管调用提供的 `CORSI_EXECUTION_ID` 用作 `execution_id`，在当前超时与 `CORSI_EXECUTION_DEADLINE` 之间取较早的截止时间。这样恢复时可以沿原执行身份核对回执、回收产物并对账。
-
-Benchmark 可将正常任务失败计为零分。容器设施故障通过 `AdapterError(..., fatal=True, facts=...)` 报告，并保留已知用量和已发布的产物引用。查阅评测记录的逐次结果，按 task ID 和 repetition 核对结果及用量。使用同一 `--evaluation-id` 重试时，框架复用已归档结果并保留设施错误。
-
-通过本地模型替身验证真实 Docker 时，可分别运行自动本地 Broker 与通过 `CORSI_BROKER_URL`、`CORSI_BROKER_SECRET_FILE` 接入的外部 Broker 路径。真实模型验证需要 Broker 能访问供应商网关、部署配置已批准模型绑定和额度，并提供相应凭据及可核对的用量单据。
+需要让容器型外部 Target 声明 `broker_requirements` 并回收产物时，见下文 [5.4 让外部 Target 声明容器 Broker 需求](#54-让外部-target-声明容器-broker-需求)。
 
 ## 3 新增 Harness：以 JiuwenSwarm 为例
 
@@ -483,5 +386,90 @@ JiuwenSwarm 的 [Worker 适配器](../../../adapters/workers/jiuwenswarm/worker.
 ### 3.5 接口与行为要求
 
 Harness 应加载实际选中的候选资源，按 Target 或 Worker 接口返回输出、用量和执行状态，并遵守编辑权限及进程清理约定。开发者负责所接后端的行为正确性。
+
+## 4 沙箱 SPI、模型演进与验收
+
+- **自定义沙箱与准入**：实现 `SandboxBackend`（`corsi.sandbox_backends`）或 `AdmissionController`（`corsi.sandbox_admissions`），详见[配置沙箱后端与隔离网络](configure/sandbox.md)与[沙箱与准入控制 SPI](../reference/api/sandbox-and-isolation.md)。
+- **声明式评分与 Harbor 两阶段**：`configured`（[ConfiguredBenchmark](../../../adapters/benchmarks/configured/benchmark.py)）支持规则/LLM/VLM 校验；`harbor`（[Harbor 案例](../../../examples/harbor/README.md)）采用 Stage A 沙箱执行 + Stage B 离线验证。
+- **模型参数演进（Model RSI）**：通过 `ModelRef` + `BlobStore` 与 `TrainerPort` 演进权重，详见[配置与运行模型参数演进](configure/model-rsi.md)与[适配器、评测与模型演进契约 API](../reference/api/adapters-and-harnesses.md)。
+
+验收扩展时依次运行对应离线单元测试与 `uv run corsi doctor --config <config.yaml> --components`，确认退出码为 `0` 且无绑定、能力或资源错误。
+
+## 5 高级编排与外部 Target 契约
+
+本节面向需要异步决策流、搜索裁决归档、`Optimize` 训练历史查询或独立容器 Broker 桥接的扩展开发者；前置条件为熟悉[受管运行时](../../../src/corsi/orchestration/runtime.py)的稳定调用键约定，并使用公布 `worker_history_v1` / `external_tasks_v1` 等能力标记的 Broker。
+
+### 5.1 恢复按完成顺序推进的搜索
+
+后继步骤依赖实际完成顺序时，使用 `runtime.search(name, initial)` 打开决策流，并在每次进入编排时保持相同名称与根请求：
+
+```python
+search = runtime.search(
+    "tree",
+    [dict(kind="evaluation", key="A", snapshot_id=root, split="train")],
+)
+while search.pending:
+    completed = search.wait_completed()
+    state, successors, abandoned = decide(search.state, completed)
+    search.commit(state=state, successors=successors, cancel=abandoned)
+search.drain_cancelled()
+```
+
+- 每个后继请求使用唯一键；评测请求设 `kind="evaluation"`，算子请求设 `kind="call"` 并指定 `operator` 与 `stage_input`。
+- 若决定本身需要模型，调用 `search.call_for_decision(child_key, operator, stage_input=...)` 并传入稳定子键。
+- 发布运行终态前调用 `drain_cancelled()` 等待已取消工作完成结算。
+
+### 5.2 记录候选来源与搜索裁决
+
+提交候选生成记录时，将采用的来源尝试与参考过的 Train 评测一并登记：
+
+```python
+runtime.record_candidate(
+    attempt,
+    edit_base,
+    mutation,
+    rollout_report,
+    additional_sources=[source_attempt],
+    reference_evaluations=[reference_train_evaluation_id],
+)
+```
+
+需要发布算法自定义裁决状态（如 `dead`、`specialist`、`promoted`）与参照关系时，调用 `runtime.commit_candidate_decision(...)` 与 `runtime.finish_candidate_search(...)`；发布带正式依据的最终选择时，调用 `finish_selected(reason, versions, selected, selected_evaluation=val_id)`，其中 `val_id` 必须指向完整配方 Validation 报告。
+
+### 5.3 在 Optimize 阶段查询受限训练历史
+
+在自定义 `Optimize` 配置中开启 `history_enabled: true`（可选 `history_max_queries` 默认 8、`history_max_chars` 默认 12000），算子可通过 `ctx.history_query.query(...)` 只读查询以下范围：
+
+| 查询类型 | 必填字段 | 返回内容 |
+| --- | --- | --- |
+| `candidates` | 无（可选 `status` 筛选） | 候选摘要及 Train 评测 ID |
+| `evaluation` | `evaluation_id` | 该 Train 评测的逐题公开反馈 |
+| `snapshot_view` | `snapshot_id`（可选 `path`） | 运行 Scope 与编辑 Scope 均允许读取的脱敏文本 |
+| `execution_artifacts` | `evaluation_id`、`task_id`、`repetition` | Benchmark 在 `public_feedback["execution_artifacts"]` 中发布的摘要 |
+
+手工评测、Validation、Test、私有评分内容、原始日志与归档引用均在授权范围之外。绑定 `NativeOptimize` 并选用 LiteAgent 容器 Worker 时，模型可直接调用 `history_query` 工具。
+
+### 5.4 让外部 Target 声明容器 Broker 需求
+
+容器型 Target 通过类方法 `broker_requirements(cls, config)` 声明镜像、网关绑定、请求额度与产物回收：
+
+```python
+@classmethod
+def broker_requirements(cls, config):
+    return {
+        "container_image": config["image"],
+        "gateway_binding": "solver",
+        "max_calls": 1,
+        "execution_artifacts": {"result.json": True},
+    }
+```
+
+- 自备镜像需提供 `/opt/corsi-env/bin/python` 并加入宿主 `CORSI_TRUSTED_TASK_IMAGES`。
+- 调用 `BrokerClient.execute(request, artifact_archive=archive)` 时，将受管环境提供的 `CORSI_EXECUTION_ID` 传入 `execution_id`，并在当前超时与 `CORSI_EXECUTION_DEADLINE` 之间取较早值。
+- 容器设施故障通过 `AdapterError(..., fatal=True, facts=...)` 报告，保留已知用量与已发布产物引用。
+
+预检命令 `uv run corsi doctor --recipe recipe.yaml --components` 返回 `0` 且确认 Broker 能力标记即表示就绪；若恢复时决策流报身份冲突，保持决定函数确定性并将随机状态随 `search.state` 持久化；若 `history_query` 拒绝访问，确认仅查询已归档的非手工 Train 评测及显式摘要。
+
+相关参考：[算子契约与受管运行时 API](../reference/api/operators-and-runtime.md) · [运行身份、提交与恢复](../explanation/execution-and-recovery.md)
 
 本文的目录与源码链接以仓库实现为例；Recipe 摘录需合入完整配置，自定义模块和资源需在实际运行环境中可用。示例用于说明扩展接口，开发者应根据自己的实现、依赖和部署方式完成验证。

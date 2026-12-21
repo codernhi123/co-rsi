@@ -11,11 +11,12 @@ A Target executes the evaluated candidate, while a Worker analyzes feedback or e
 | Harness | Target | Worker | Source Target | Runtime requirements and entry point |
 | --- | --- | --- | --- | --- |
 | LiteAgent | `liteagent` | `liteagent` | — | Python 3.11–3.13, OpenAI-compatible model endpoint; isolated execution requires Docker and Broker. [SearchQA example](../../../examples/searchqa_harness/README.md) |
+| ALFWorld Agent | `alfworld` | — | — | LiteAgent resources with the `alfworld_step` tool, paired with the `alfworld` Benchmark. [ALFWorld example](../../../examples/alfworld/README.md) |
 | AppWorld Agent | `appworld` | — | — | LiteAgent interactive loop, Linux/WSL, dedicated AppWorld environment; supports outer Docker, using an isolated host process per task. [Setup and validation scope](../../../examples/appworld/README.md) |
-| JiuwenSwarm | `jiuwenswarm` | `jiuwenswarm` | `jiuwenswarm-source` | Backend requires Linux x86_64 and Python 3.12; prepare an isolated environment or container per execution mode. [Environment and source setup](../how-to/install.md#run-a-jiuwenswarm-source-experiment) |
-| Codex | `codex` | `codex` | `codex-source` | Broker, Linux Task image, and streaming Responses endpoint; source mode also requires a Rust build environment. [Source setup](../../zh/how-to/install.md#codex-内核源码实验) |
-| DeepSeek Harness RC | `dsh` | `dsh` | `dsh-source` | Broker, Messages endpoint, and matching runtime image; source mode also requires a Node build environment. [Configuration entry](../../zh/how-to/install.md#dsh-内核源码实验) |
-| Pi Coding Agent | `pi` | `pi` | `pi-source` | Broker, Chat Completions endpoint, and matching runtime image; source mode also requires a Node build environment. [Configuration entry](../../zh/how-to/install.md#pi-内核源码实验) |
+| JiuwenSwarm | `jiuwenswarm` | `jiuwenswarm` | `jiuwenswarm-source` | Backend requires Linux x86_64 and Python 3.12; prepare an isolated environment or container per execution mode. [Environment and source setup](../how-to/setup/install.md#jiuwenswarm-source-and-worker) |
+| Codex | `codex` | `codex` | `codex-source` | Broker, Linux Task image, and streaming Responses endpoint; source mode also requires a Rust build environment. [Source setup](../how-to/setup/install.md#codex-kernel-source-experiments) |
+| DeepSeek Harness RC | `dsh` | `dsh` | `dsh-source` | Broker, Messages endpoint, and matching runtime image; source mode also requires a Node build environment. [Configuration entry](../how-to/setup/install.md#dsh-kernel-source-experiments) |
+| Pi Coding Agent | `pi` | `pi` | `pi-source` | Broker, Chat Completions endpoint, and matching runtime image; source mode also requires a Node build environment. [Configuration entry](../how-to/setup/install.md#pi-kernel-source-experiments) |
 | Claude Code | `claude` | `claude` | — | Broker, Anthropic Messages endpoint, and matching runtime image. [Runtime selection](../../../examples/hello_world/README.md#选择运行时) |
 
 ## Available benchmarks
@@ -29,6 +30,8 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | Aider Polyglot (`polyglot`) | Six languages, one submission per exercise | Local Docker toolchain and JiuwenSwarm Broker | [Single Skill TSI](../../../examples/polyglot/README.md) · [Custom task lists](../../../examples/task-lists.md) |
 | ALFWorld (`alfworld`) | Goal completion by independent episode replay | Isolated TextWorld environment and pinned game archive | [Single Skill TSI](../../../examples/alfworld/README.md) · [Custom task lists](../../../examples/task-lists.md) |
 | AppWorld (`appworld`) | Multi-turn code interaction with apps; official task completion and assertion pass rates | `appworld==0.1.3.post1`, official data, and dedicated `appworld` Target; supports Linux and outer Docker, with execution state scored by a separate official scoring process | [AppWorld example](../../../examples/appworld/README.md) |
+| Configured (`configured`) | Declarative rule/model/multimodal artifact checks (`quality_lower_bound`, `coverage`, `judgment_ready`, `required_pass`) | Check manifest JSON; judge model config required for `llm`/`vlm`/`agent` checks | [Configured implementation](../../../adapters/benchmarks/configured/benchmark.py) |
+| Harbor (`harbor`) | Two-stage sandbox execution (`sandbox_image` + `sandbox_artifacts`) with offline Stage B verifier scoring | Harbor task package and Docker or a supported `SandboxBackend` | [Harbor example](../../../examples/harbor/README.md) |
 | SearchQA (`searchqa`) | `skillopt-hard-f1` or `text-em-f1` | `skillopt2000` or compatible JSONL | [SearchQA example](../../../examples/searchqa_harness/README.md) |
 | `jev` (HarnessJevBench and DataJevBench) | Choice accuracy, probability distance, API validity rate, and latency | JEV choice manifest and matching model | [JEV recipe](../../../examples/jev_model_rsi/README.md) |
 | AIME (`aime`) | Integer-answer scoring for math problems | Pinned AIME problem pool or matching cache | [AIME example](../../../examples/aime_harness/README.md) |
@@ -45,42 +48,15 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | Multi-agent Tetris (`tetris`) | Match rank and survival duration | Tetris battle workspace | [Tetris example](../../../examples/tetris_group/README.md) |
 | Werewolf (`werewolf`) | Balanced win rate across both factions | Werewolf game and role environment | [Werewolf example](../../../examples/werewolf_arena/README.md) |
 
-## Algorithms and common orchestrators
+## Feature support summary
 
-`meta_prompt_repair` is an optional Optimize strategy: it consumes local prompt proposals submitted by an outer Meta Agent via hotfix, generates candidates protected by file digests and unique-match checks, and passes them to existing Filter/Gate stages. When no proposal is received, the candidate remains unchanged. [Configuration and limits](../../zh/how-to/meta-agent.md#局部-prompt-修复)
+The 24 built-in orchestrators and 18 algorithm directories are maintained exclusively in [Built-in orchestrators and algorithms](orchestrator-catalog.md). The 79 stage operator names live in [Operator catalog](operator-catalog.md). The table below summarizes cross-component capabilities.
 
-Algorithm recipes define strategy combinations, while experiment configurations select the corresponding Target, Scope, Benchmark, and Worker. Common orchestrators can compose the required stage strategies.
-
-| Algorithm | Purpose | Recipe |
+| Capability | Support scope | Guide |
 | --- | --- | --- |
-| GEPA | Evolve instructions with training reflection and Validation Pareto selection | [GEPA](../../../library/algorithms/gepa/recipe.yaml) |
-| ACE | Update a reusable Playbook from task feedback | [ACE](../../../library/algorithms/ace/recipe.yaml) |
-| SkillOpt | Upstream patch path, cosine edit budgets, and cross-epoch slow guidance; strict admission for fast updates, slow guidance injected into the current version by default, delivering the Validation-best snapshot | [SkillOpt configuration and protocol](../../../library/algorithms/skillopt/README.md) |
-| Evo-Harness | Batch execution reflection and two-level (topic + general) skill curation; supports `offline` Validation selection and `online` streaming updates | [Evo-Harness configuration and protocol](../../../library/algorithms/evo_harness/README.md) |
-| EvoPrompt | Population-based discrete prompt evolution connecting LLMs with GA and DE operators, paraphrase initialization, and held-out Validation selection | [EvoPrompt configuration and protocol](../../../library/algorithms/evoprompt/README.md) |
-| AHE | Modify the Harness from failure diagnosis with attribution-based admission | [AHE](../../../library/algorithms/ahe/recipe.yaml) |
-| OPRO | Generate new candidates from candidate text and training score history | [OPRO](../../../library/algorithms/opro/recipe.yaml) |
-| RRSI | Coordinate candidate proposal, critic filtering, and scoring feedback | [RRSI](../../../library/algorithms/rrsi/recipe.yaml) |
-| DGM | Open-ended archive evolution, score-and-children-weighted sampling, and staged Train evaluation | [DGM](../../../library/algorithms/dgm/recipe.yaml) |
-| HyperAgents | Metacognitive self-modification (Task + Meta co-evolution), dynamic top-k midpoint parent sampling, and two-stage Train evaluation | [HyperAgents](../../../library/algorithms/hyperagents/recipe.yaml) |
-| Meta-Harness | Full-history experience filesystem (source code, scores, execution traces), multi-candidate Pareto frontier search, and optional smoke screening | [Meta-Harness](../../../library/algorithms/meta_harness/recipe.yaml) |
-| Arbor | Persistent hypothesis tree (IdeaTree), first-principles ideation, bottom-up insight backpropagation, convergence detection, and held-out Validation merge gate | [Arbor configuration and protocol](../../../library/algorithms/arbor/README.md) |
-| ADAS | Code-space Meta Agent Search: ever-growing architecture archive (95% Bootstrap CI), multi-round self-reflection, and runtime-error / all-zero debug reflection loop | [ADAS configuration and protocol](../../../library/algorithms/adas/README.md) |
-| DarwinX | Natural-selection population evolution, preserve-and-extend contracts, anti-cheat/overfit guards, Reasoned Verifier verdicts, QD specialist archiving, and complementary recombination | [DarwinX configuration and protocol](../../../library/algorithms/darwinx/README.md) |
-| ModularRSI | Contrastive trajectory bucketing and memory, scope-isolated independent module evolution, two-lane rebase, three-stage validation gates, and cross-module integration | [ModularRSI configuration and protocol](../../../library/algorithms/modular_rsi/README.md) |
-| AutoSaddler | Offline mini-batch harness optimization from execution traces, phased Capability-to-Steering patch scheduling, causal reflection, and EvoDAG multi-parent composition | [AutoSaddler configuration and protocol](../../../library/algorithms/autosaddler/README.md) |
-| HGM (simplified) | Sample expansion parents using clade evidence and schedule asynchronous single-task binary Train evaluations | [HGM Recipe and limits](../../../library/algorithms/hgm/README.md) |
-
-| Common orchestrator | Purpose |
-| --- | --- |
-| `default` | Generate and process one candidate per round |
-| `multi_candidate` | Generate multiple candidates from the same parent, then filter and admit them separately |
-| `evaluation` | Execute evaluation |
-| `artifact_group` | Coordinate collaborative optimization of group artifacts |
-| `tree_exploration` | Organize multi-parent tree exploration |
-| `composite` | Compose multiple stages as a sequence, DAG, or agent router, applying each stage's Scope |
-
-See [Operator catalog](operator-catalog.md) for available stage strategies and [Orchestrator catalog](orchestrator-catalog.md) for orchestrator options.
+| Inter-round hotfix (`corsi hotfix`) | Adjust next-round operators, shared/role Workers, rounds, and resource limits for `default`, `multi_candidate`, `tree_exploration`, `artifact_group`, GEPA, ACE, AHE, RRSI, and OPRO | [Hotfix guide](../how-to/operations/hotfix-config.md) |
+| Local prompt repair (`meta_prompt_repair`) | Optional Optimize strategy consuming Meta Agent hotfix proposals protected by digests and unique-match checks | [Meta Agent guide](../how-to/operations/monitor-with-meta-agent.md) |
+| Model RSI | Supports `JevBatchServingTarget`, `HybridJevAgentTarget`, and `LocalCausalChatTarget`; Trainers load by module/class, with portable JEV on CPU | [Model RSI guide](../how-to/configure/model-rsi.md) |
 
 ## Official examples and integrations
 
@@ -94,17 +70,11 @@ Examples provide task materials and run configurations; specific setup steps are
 | AIME Harness | Evaluate and evolve a math-solving Harness | LiteAgent or JiuwenSwarm, model endpoint, pinned AIME problem pool, and Docker | [AIME](../../../examples/aime_harness/README.md) |
 | Paper refinement | Revise and review a paper based on evidence | LaTeX draft, evidence directory, TeX container, editing model, and judge model | [Paper refinement](../../../examples/paper_refinement/README.md) |
 | CANNBench operators | Evaluate or evolve Ascend C projects | Operator project, verification data, Ascend verification host, and supported build environment; SSH submission requires matching dependencies | [CANNBench](../../../examples/cannbench/README.md) |
-| Multi-agent Tetris optimization | Six-direction strategies, fixed holdout seeds, and best-version replay | Node, game runtime image, and optimizer model | [Unified game tasks](../../zh/how-to/games.md) |
+| Multi-agent Tetris optimization | Six-direction strategies, fixed holdout seeds, and best-version replay | Node, game runtime image, and optimizer model | [Unified game tasks](../../../examples/games/README.md) |
 | Tank Arena | Four-direction strategies, private practice, and competitive ranking | Node, Linux UID/Landlock, game image, and optimizer model | [Tank Arena](../../../examples/tank_arena/README.md) |
 | Cooperative Kitchen | Four-role independent strategies or four-seat shared strategies, native private practice, and cooperative score | Node, Linux UID/Landlock, game image, and optimizer model | [Cooperative Kitchen](../../../examples/kitchen_coop/README.md) |
 | Werewolf group optimization | Optimize Harnesses for multiple players | Matching backend, model endpoint, and example runtime environment | [Werewolf](../../../examples/werewolf_arena/README.md) |
-| Standalone RSI Lab web interface | Configure, launch, compare, and resume experiments in a browser | Python environment; Docker and example resources for execution; local Codex CLI for the assistant | [Browser guide](../how-to/run-in-browser.md) |
-| WorkSwarm RSI Lab (optional) | Configure, launch, and resume runs inside WorkSwarm | WorkSwarm, RSI Lab, platform source checkout, Docker, and selected example environment | [Plugin guide](../how-to/run-in-workswarm.md) |
+| Standalone RSI Lab web interface | Configure, launch, compare, and resume experiments in a browser | Python environment; Docker and example resources for execution; local Codex CLI for the assistant | [Browser guide](../how-to/setup/run-in-browser.md) |
+| WorkSwarm RSI Lab (optional) | Configure, launch, and resume runs inside WorkSwarm | WorkSwarm, RSI Lab, platform source checkout, Docker, and selected example environment | [Browser and WorkSwarm guide](../how-to/setup/run-in-browser.md#optional-connect-via-the-workswarm-plugin) |
 
 See [Official examples](../../../examples/README.md) for scenario configurations and comparison conditions, and [Evaluation and comparison](../explanation/evaluation-and-comparison.md) for result verification. Refer to the selected configuration and its guide for exact backend versions, platform support, and resource requirements.
-
-## Inter-round configuration hotfix
-
-`corsi hotfix` officially supports adjusting operators, shared or per-role Workers, round limits, and resource budgets during an active run. The current round keeps its fixed configuration and revisions take effect in the next round; terminal runs require starting a new run. Supported for `default`, `multi_candidate`, `tree_exploration`, `artifact_group`, GEPA, ACE, AHE, RRSI, and OPRO, while each algorithm's own stopping conditions remain active. See [Hotfix guide](../../zh/how-to/hotfix-run.md).
-
-Model recipes can use `JevBatchServingTarget`, `HybridJevAgentTarget`, or `LocalCausalChatTarget`. Trainers are selected by module and class name. The portable JEV path runs on CPU. Runtime requirements for LLaMA-Factory, verl, and real models depend on the trainer environment, base weights, and GPU. [Model evolution entry](../../../examples/jev_model_rsi/README.md)

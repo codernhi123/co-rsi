@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 520" width="1080" height="520" role="img" aria-labelledby="title" style="background:#FFFFFF;display:block;overflow:hidden;">
+  <title id="title">双线存储与受限工作区：代码快照、模型权重与权限隔离</title>
+  <defs>
+    <style>
+      .f { font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif; }
+      .title { font-size: 22px; font-weight: 700; fill: #1E293B; }
+      .sub { font-size: 13px; fill: #64748B; }
+      .zone-blue { fill: #F8FCFF; stroke: #B8D6F2; stroke-width: 1.3; }
+      .zone-green { fill: #F6FCF9; stroke: #8CE0C4; stroke-width: 1.3; }
+      .zone-slate { fill: #F8FAFC; stroke: #CBD5E1; stroke-width: 1.3; }
+      .zt-blue { font-size: 14.5px; font-weight: 700; fill: #1D5BD6; text-anchor: middle; }
+      .zt-green { font-size: 14.5px; font-weight: 700; fill: #0F7B5C; text-anchor: middle; }
+      .zt-slate { font-size: 14.5px; font-weight: 700; fill: #334155; text-anchor: middle; }
+      .n-white { fill: #FFFFFF; stroke: #CBD5E1; stroke-width: 1.2; }
+      .n-blue { fill: #EFF7FF; stroke: #B8D6F2; stroke-width: 1.2; }
+      .n-green { fill: #E8FAF4; stroke: #8CE0C4; stroke-width: 1.2; }
+      .n-gray { fill: #F1F5F9; stroke: #CBD5E1; stroke-width: 1.2; }
+      .n-amber { fill: #FFFBF5; stroke: #F3CFA0; stroke-width: 1.2; }
+      .n-dash { fill: #FFFFFF; stroke: #64748B; stroke-width: 1.4; stroke-dasharray: 5 4; }
+      .nt-blue { font-size: 13.5px; font-weight: 700; fill: #1D5BD6; text-anchor: middle; }
+      .nt-green { font-size: 13.5px; font-weight: 700; fill: #0F7B5C; text-anchor: middle; }
+      .nt-slate { font-size: 13.5px; font-weight: 700; fill: #1E293B; text-anchor: middle; }
+      .nt-amber { font-size: 13.5px; font-weight: 700; fill: #B45309; text-anchor: middle; }
+      .ns { font-size: 11.5px; fill: #64748B; text-anchor: middle; }
+      .el { font-size: 11px; font-weight: 600; text-anchor: middle; }
+      .eb { stroke: #2867D6; stroke-width: 1.6; fill: none; }
+      .eg { stroke: #0F7B5C; stroke-width: 1.6; fill: none; }
+      .es { stroke: #64748B; stroke-width: 1.5; fill: none; }
+      .egd { stroke: #0F7B5C; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+    </style>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#2867D6"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#0F7B5C"/></marker>
+    <marker id="as" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#64748B"/></marker>
+  </defs>
+
+  <rect width="1080" height="520" fill="#FFFFFF"/>
+
+  <rect x="33" y="24" width="4" height="26" rx="2" fill="#2867D6"/>
+  <text x="48" y="45" class="f title">双线存储与受限工作区：代码快照、模型权重与权限隔离</text>
+  <text x="48" y="68" class="f sub">左：按 Scope 过滤展开隔离工作区；中：提交时自动分流轻快照与大权重；右：运行时命令防护与数据防污染</text>
+
+  <!-- ZONE 1: Left -->
+  <rect x="33" y="92" width="320" height="398" rx="10" class="zone-blue"/>
+  <text x="193" y="121" class="f zt-blue">1. 按 Scope 展开隔离工作区</text>
+
+  <rect x="57" y="146" width="272" height="58" rx="8" class="n-white"/>
+  <text x="193" y="172" class="f nt-slate">原始版本文件</text>
+  <text x="193" y="191" class="f ns">源码 / 提示词 / 配置 / 隐藏评测集</text>
+
+  <path d="M 103 204 V 230" class="eg" marker-end="url(#ag)"/>
+  <path d="M 193 204 V 230" class="eb" marker-end="url(#ab)"/>
+  <path d="M 283 204 V 230" class="es" marker-end="url(#as)"/>
+
+  <!-- 3 Scope Pills -->
+  <rect x="57" y="234" width="88" height="58" rx="7" class="n-green"/>
+  <text x="101" y="259" class="f" font-size="12" font-weight="700" fill="#0F7B5C" text-anchor="middle">Editable</text>
+  <text x="101" y="279" class="f" font-size="11" fill="#475569" text-anchor="middle">允许修改</text>
+
+  <rect x="149" y="234" width="88" height="58" rx="7" class="n-blue"/>
+  <text x="193" y="259" class="f" font-size="12" font-weight="700" fill="#1D5BD6" text-anchor="middle">Readonly</text>
+  <text x="193" y="279" class="f" font-size="11" fill="#475569" text-anchor="middle">只读参考</text>
+
+  <rect x="241" y="234" width="88" height="58" rx="7" class="n-gray"/>
+  <text x="285" y="259" class="f" font-size="12" font-weight="700" fill="#475569" text-anchor="middle">NoAccess</text>
+  <text x="285" y="279" class="f" font-size="11" fill="#64748B" text-anchor="middle">隐藏保护</text>
+
+  <!-- Only Editable + Readonly enter workspace -->
+  <path d="M 101 292 V 350" class="eg" marker-end="url(#ag)"/>
+  <path d="M 193 292 V 350" class="eb" marker-end="url(#ab)"/>
+
+  <!-- Blocked badge under NoAccess -->
+  <rect x="241" y="308" width="88" height="24" rx="12" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1"/>
+  <text x="285" y="324" class="f" font-size="10.5" font-weight="700" fill="#B91C1C" text-anchor="middle">物理不落盘</text>
+
+  <rect x="57" y="354" width="196" height="84" rx="8" class="n-dash"/>
+  <text x="155" y="383" class="f nt-slate">隔离候选工作区</text>
+  <text x="155" y="404" class="f ns">每次尝试独立目录，互不串写</text>
+  <text x="155" y="423" class="f ns">仅含可见文件与轻量权重指针</text>
+
+  <text x="193" y="468" class="f" font-size="11.5" fill="#64748B" text-anchor="middle">锁定 .git / shell 配置，防越权修改宿主环境</text>
+
+  <!-- ZONE 2: Center -->
+  <rect x="377" y="92" width="340" height="398" rx="10" class="zone-green"/>
+  <text x="547" y="121" class="f zt-green">2. 提交分流：代码快照 vs 模型权重</text>
+
+  <rect x="403" y="146" width="288" height="70" rx="8" class="n-blue"/>
+  <text x="547" y="175" class="f nt-blue">差异核对与自动分流</text>
+  <text x="547" y="197" class="f ns">校验 Scope 越界 · 拒绝原始权重混入快照</text>
+
+  <!-- Branch A: Code / Prompts -->
+  <path d="M 476 216 V 262" class="eg" marker-end="url(#ag)"/>
+  <rect x="403" y="227" width="134" height="20" rx="10" fill="#FFFFFF" stroke="#8CE0C4" stroke-width="1"/>
+  <text x="470" y="241" class="f el" fill="#0F7B5C">代码/提示词 ≤ 1 MiB</text>
+
+  <rect x="403" y="266" width="288" height="74" rx="8" class="n-green"/>
+  <text x="547" y="295" class="f nt-green">SnapshotStore（轻快照池）</text>
+  <text x="547" y="317" class="f ns">内容哈希去重 · 不可变版本谱系与回退</text>
+
+  <!-- Branch B: Model Weights (routed cleanly in right gutter) -->
+  <path d="M 620 216 V 230 H 704 V 358 H 516 V 372" class="es" stroke-dasharray="4 3" marker-end="url(#as)"/>
+  <rect x="556" y="348" width="134" height="20" rx="10" fill="#FFFFFF" stroke="#B8D6F2" stroke-width="1"/>
+  <text x="623" y="362" class="f el" fill="#1D5BD6">权重指针 ≤ 16 KiB</text>
+
+  <rect x="403" y="374" width="288" height="74" rx="8" class="n-white"/>
+  <text x="547" y="403" class="f nt-slate">BlobStore（只读大权重池）</text>
+  <text x="547" y="425" class="f ns">按文件叶子去重 · 跨版本共享只读视图</text>
+
+  <text x="547" y="468" class="f" font-size="11.5" fill="#64748B" text-anchor="middle">两线同置 .corsi-store/，避免快照库膨胀</text>
+
+  <!-- ZONE 3: Right -->
+  <rect x="741" y="92" width="306" height="398" rx="10" class="zone-slate"/>
+  <text x="894" y="121" class="f zt-slate">3. 运行时安全与引用保护</text>
+
+  <rect x="765" y="146" width="258" height="90" rx="8" class="n-white"/>
+  <rect x="765" y="146" width="5" height="90" rx="2" fill="#2867D6"/>
+  <text x="896" y="177" class="f nt-blue">工具与命令拦截</text>
+  <text x="896" y="200" class="f ns">解包 shell 危险写入与重定向</text>
+  <text x="896" y="220" class="f ns">自动剥离 API 密钥与注入环境变量</text>
+
+  <rect x="765" y="256" width="258" height="90" rx="8" class="n-amber"/>
+  <rect x="765" y="256" width="5" height="90" rx="2" fill="#D97706"/>
+  <text x="896" y="287" class="f nt-amber">训练数据防污染</text>
+  <text x="896" y="310" class="f ns">13-gram 不可逆哈希比对题集</text>
+  <text x="896" y="330" class="f ns">不向优化进程暴露验证/盲测原文</text>
+
+  <rect x="765" y="366" width="258" height="90" rx="8" class="n-green"/>
+  <rect x="765" y="366" width="5" height="90" rx="2" fill="#0F7B5C"/>
+  <text x="896" y="397" class="f nt-green">活跃引用保护（Pin）</text>
+  <text x="896" y="420" class="f ns">登记正在评测与恢复中的对象</text>
+  <text x="896" y="440" class="f ns">防止垃圾回收误删在途快照或权重</text>
+
+  <!-- Top-layer cross-zone connectors -->
+  <path d="M 253 396 H 365 V 181 H 401" class="eb" marker-end="url(#ab)"/>
+  <rect x="335" y="278" width="60" height="20" rx="10" fill="#EFF7FF" stroke="#B8D6F2" stroke-width="1"/>
+  <text x="365" y="292" class="f el" fill="#1D5BD6">提交改动</text>
+
+  <!-- Small zone-green hop behind SnapshotStore pin exit across Branch B -->
+  <path d="M 699 303 H 709" stroke="#F6FCF9" stroke-width="5" fill="none"/>
+  <path d="M 691 303 H 729 V 402 H 763" class="egd" marker-end="url(#ag)"/>
+  <path d="M 691 418 H 763" class="es" marker-end="url(#as)"/>
+</svg>

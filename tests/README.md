@@ -137,7 +137,7 @@ uv run python scripts/select_st.py --check-rules
 
 ## 直接运行测试
 
-在仓库根目录运行。首次使用时，按[从源码安装](../docs/zh/how-to/install.md#从源码安装)准备开发环境。运行原生后端或容器用例前，先核对对应的[环境要求](../docs/zh/reference/supported-components.md)。
+在仓库根目录运行。首次使用时，按[从源码安装](../docs/zh/how-to/setup/install.md#从源码安装)准备开发环境。运行原生后端或容器用例前，先核对对应的[环境要求](../docs/zh/reference/supported-components.md)。
 
 从上表找到目标用例后，用 pytest 的节点名运行它。
 

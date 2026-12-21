@@ -15,7 +15,7 @@
 
 ## 运行
 
-在仓库根目录的 `.env` 中配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`MODEL_NAME` 和 `WORKER_MODEL_NAME`。两次运行使用相同的答题模型。首次运行需要取得固定题库。已有缓存时，运行命令可追加 `--offline --dataset-cache <缓存目录>`。 [模型配置](../../docs/zh/how-to/install.md#配置模型并检查运行环境)
+在仓库根目录的 `.env` 中配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`MODEL_NAME` 和 `WORKER_MODEL_NAME`。两次运行使用相同的答题模型。首次运行需要取得固定题库。已有缓存时，运行命令可追加 `--offline --dataset-cache <缓存目录>`。 [模型配置](../../docs/zh/how-to/setup/install.md#配置模型并检查运行环境)
 
 LiteAgent 使用正在运行的 Docker 和已准备好的框架镜像：
 
@@ -33,6 +33,6 @@ docker compose run --rm corsi-jiuwenswarm evaluate --config builtin:aime/jiuwens
 docker compose run --rm corsi-jiuwenswarm run --config builtin:aime/jiuwenswarm.yaml --output /work/aime-jiuwenswarm-evolution --audit-final
 ```
 
-安装 wheel 后也可使用两个 `builtin:aime/…` 配置。LiteAgent 将 `uv run corsi` 换成 `corsi`。运行 JiuwenSwarm 演进还需按配方准备进程 Worker 的托管环境。 [镜像安装和 JiuwenSwarm Worker 配置](../../docs/zh/how-to/install.md#jiuwenswarm-源码与-worker)
+安装 wheel 后也可使用两个 `builtin:aime/…` 配置。LiteAgent 将 `uv run corsi` 换成 `corsi`。运行 JiuwenSwarm 演进还需按配方准备进程 Worker 的托管环境。 [镜像安装和 JiuwenSwarm Worker 配置](../../docs/zh/how-to/setup/install.md#jiuwenswarm-源码与-worker)
 
 在输出目录的 `README.md` 核对 Test 是否完成，在 `input/dataset/manifest.json` 核对题目成员。`changes.md` 展示选中版本的资源修改。跨 Harness 比较时同时记录两者的原生资源、Worker 和模型接口。

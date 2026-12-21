@@ -23,8 +23,9 @@
 | [合作厨房](kitchen_coop/README.md) | 在本地厨房任务中运行和评估协作策略。 |
 | [坦克竞技场](tank_arena/README.md) | 运行本地对战并查看回放。 |
 | [六人狼人杀](werewolf_arena/README.md) | 运行多 Harness 对局与优化。 |
+| [统一游戏任务契约](games/README.md) | Tank、Tetris、Kitchen 与 Werewolf 的共享策略、固定种子与归档规范。 |
 
-比较不同案例配置及核对结果的方法见[查看、恢复和比较已有运行](../docs/zh/how-to/manage-runs.md#比较最终版本)。所有官方案例均通过 `corsi run/prepare/doctor --config <yaml>` 统一运行，无需声明 `schema_version`，并以 `target.kind`（`agent` 或 `workspace`）区分演化对象；通过 wheel 使用内置 benchmark 时，配置选择和单文件 YAML 示例见 [SearchQA 案例](searchqa_harness/README.md)。
+比较不同案例配置及核对结果的方法见[查看、恢复和比较已有运行](../docs/zh/how-to/operations/manage-runs.md#比较最终版本)。所有官方案例均通过 `corsi run/prepare/doctor --config <yaml>` 统一运行，无需声明 `schema_version`，并以 `target.kind`（`agent` 或 `workspace`）区分演化对象；通过 wheel 使用内置 benchmark 时，配置选择和单文件 YAML 示例见 [SearchQA 案例](searchqa_harness/README.md)。
 
 ## 维护案例
 

@@ -1,24 +1,41 @@
-# Built-in orchestrators
+# Built-in orchestrators and algorithms
 
-- `evaluation` · [library.common.orchestrators.evaluation](../../../library/common/orchestrators/evaluation.py)
-- `composite` · [library.common.orchestrators.composite](../../../library/common/orchestrators/composite.py)
-- `default` · [library.common.orchestrators.default](../../../library/common/orchestrators/default.py)
-- `artifact_group` · [library.common.orchestrators.artifact_group](../../../library/common/orchestrators/artifact_group.py)
-- `multi_candidate` · [library.common.orchestrators.multi_candidate](../../../library/common/orchestrators/multi_candidate.py)
-- `population` · [library.algorithms.gepa.orchestrator](../../../library/algorithms/gepa/orchestrator.py)
-- `ace` · [library.algorithms.ace.orchestrator](../../../library/algorithms/ace/orchestrator.py)
-- `ahe` · [library.algorithms.ahe.orchestrator](../../../library/algorithms/ahe/orchestrator.py)
-- `opro` · [library.algorithms.opro.orchestrator](../../../library/algorithms/opro/orchestrator.py)
-- `rrsi` · [library.algorithms.rrsi.orchestrator](../../../library/algorithms/rrsi/orchestrator.py)
-- `skillopt` · [library.algorithms.skillopt.orchestrator](../../../library/algorithms/skillopt/orchestrator.py)
-- `evo_harness` · [library.algorithms.evo_harness.orchestrator](../../../library/algorithms/evo_harness/orchestrator.py)
-- `evoprompt` · [library.algorithms.evoprompt.orchestrator](../../../library/algorithms/evoprompt/orchestrator.py)
-- `dgm` · [library.algorithms.dgm.orchestrator](../../../library/algorithms/dgm/orchestrator.py)
-- `hyperagents` · [library.algorithms.hyperagents.orchestrator](../../../library/algorithms/hyperagents/orchestrator.py)
-- `meta_harness` · [library.algorithms.meta_harness.orchestrator](../../../library/algorithms/meta_harness/orchestrator.py)
-- `arbor` · [library.algorithms.arbor.orchestrator](../../../library/algorithms/arbor/orchestrator.py)
-- `adas` · [library.algorithms.adas.orchestrator](../../../library/algorithms/adas/orchestrator.py)
-- `darwinx` · [library.algorithms.darwinx.orchestrator](../../../library/algorithms/darwinx/orchestrator.py)
-- `modular_rsi` · [library.algorithms.modular_rsi.orchestrator](../../../library/algorithms/modular_rsi/orchestrator.py)
-- `autosaddler` · [library.algorithms.autosaddler.orchestrator](../../../library/algorithms/autosaddler/orchestrator.py)
-- `hgm` · [library.algorithms.hgm.orchestrator](../../../library/algorithms/hgm/orchestrator.py)
+This page is the single source of truth for Co-RSI's 24 built-in orchestrators (`library.common.orchestrators.BUILTINS`) and 18 directories under `library/algorithms/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
+
+## General-purpose orchestrators
+
+| Name | Category | Purpose | Source |
+| --- | --- | --- | --- |
+| `default` | General | Generate and evaluate one candidate per round | [default.py](../../../library/common/orchestrators/default.py) |
+| `multi_candidate` | General | Share one diagnosis across multiple candidates, filtering and admitting separately | [multi_candidate.py](../../../library/common/orchestrators/multi_candidate.py) |
+| `evaluation` | General | Run evaluation only without evolution edits | [evaluation.py](../../../library/common/orchestrators/evaluation.py) |
+| `artifact_group` | General | Coordinate collaborative optimization of group artifacts | [artifact_group.py](../../../library/common/orchestrators/artifact_group.py) |
+| `tree_exploration` | General | Organize multi-parent tree exploration | [tree_exploration.py](../../../library/common/orchestrators/tree_exploration.py) |
+| `composite` | General | Compose stages as a sequence, DAG, or agent router with per-stage Scope | [composite.py](../../../library/common/orchestrators/composite.py) |
+| `pipeline` | Compat | Compatibility entry for legacy pipeline Recipes (new runs use platform execution) | [pipeline.py](../../../library/common/orchestrators/pipeline.py) |
+
+## Algorithm orchestrators
+
+Algorithm recipes define strategy combinations while experiment configs select Target, Scope, Benchmark, and Worker. `population` maps to the `gepa` algorithm directory.
+
+| Name | Algorithm | Purpose | Recipe & source |
+| --- | --- | --- | --- |
+| `ace` | ACE | Update a reusable Playbook from task feedback | [Recipe](../../../library/algorithms/ace/recipe.yaml) · [Source](../../../library/algorithms/ace/orchestrator.py) |
+| `adas` | ADAS | Code-space Meta Agent Search: architecture archive (95% Bootstrap CI), self-reflection, and debug loop | [Docs](../../../library/algorithms/adas/README.md) · [Source](../../../library/algorithms/adas/orchestrator.py) |
+| `ahe` | AHE | Modify the Harness from failure diagnosis with attribution-based admission | [Recipe](../../../library/algorithms/ahe/recipe.yaml) · [Source](../../../library/algorithms/ahe/orchestrator.py) |
+| `arbor` | Arbor | Persistent hypothesis tree (IdeaTree), bottom-up insight backpropagation, and held-out merge gate | [Docs](../../../library/algorithms/arbor/README.md) · [Source](../../../library/algorithms/arbor/orchestrator.py) |
+| `autosaddler` | AutoSaddler | Trace-driven mini-batch harness optimization, Capability-to-Steering scheduling, and EvoDAG composition | [Docs](../../../library/algorithms/autosaddler/README.md) · [Source](../../../library/algorithms/autosaddler/orchestrator.py) |
+| `darwinx` | DarwinX | Natural-selection population evolution, anti-cheat guards, semantic verifier, and QD archiving | [Docs](../../../library/algorithms/darwinx/README.md) · [Source](../../../library/algorithms/darwinx/orchestrator.py) |
+| `dgm` | DGM | Open-ended archive evolution, score-and-children-weighted sampling, and staged Train evaluation | [Recipe](../../../library/algorithms/dgm/recipe.yaml) · [Source](../../../library/algorithms/dgm/orchestrator.py) |
+| `evo_harness` | Evo-Harness | Batch execution reflection and two-level skill curation with `offline` and `online` modes | [Docs](../../../library/algorithms/evo_harness/README.md) · [Source](../../../library/algorithms/evo_harness/orchestrator.py) |
+| `evoprompt` | EvoPrompt | Discrete prompt population optimization with LLM-driven GA/DE operators and Validation selection | [Docs](../../../library/algorithms/evoprompt/README.md) · [Source](../../../library/algorithms/evoprompt/orchestrator.py) |
+| `hgm` | HGM (simplified) | Clade-evidence parent sampling with asynchronous single-task binary Train evaluations | [Docs](../../../library/algorithms/hgm/README.md) · [Source](../../../library/algorithms/hgm/orchestrator.py) |
+| `hyperagents` | HyperAgents | Metacognitive co-evolution (Task + Meta), dynamic top-k midpoint sampling, and staged Train eval | [Recipe](../../../library/algorithms/hyperagents/recipe.yaml) · [Source](../../../library/algorithms/hyperagents/orchestrator.py) |
+| `meta_harness` | Meta-Harness | Full-history experience filesystem, multi-candidate Pareto frontier search, and smoke screening | [Recipe](../../../library/algorithms/meta_harness/recipe.yaml) · [Source](../../../library/algorithms/meta_harness/orchestrator.py) |
+| `modular_rsi` | ModularRSI | Contrastive trajectory bucketing, scope-isolated module evolution, two-lane rebase, and triple gates | [Docs](../../../library/algorithms/modular_rsi/README.md) · [Source](../../../library/algorithms/modular_rsi/orchestrator.py) |
+| `opro` | OPRO | Generate new candidates from candidate text and training score history | [Recipe](../../../library/algorithms/opro/recipe.yaml) · [Source](../../../library/algorithms/opro/orchestrator.py) |
+| `population` | GEPA | Evolve instructions with training reflection and Validation Pareto selection | [Recipe](../../../library/algorithms/gepa/recipe.yaml) · [Source](../../../library/algorithms/gepa/orchestrator.py) |
+| `rrsi` | RRSI | Coordinate candidate proposal, critic filtering, and scoring feedback | [Recipe](../../../library/algorithms/rrsi/recipe.yaml) · [Source](../../../library/algorithms/rrsi/orchestrator.py) |
+| `skillopt` | SkillOpt | Patch path, cosine edit budgets, and cross-epoch slow guidance delivering Validation-best snapshots | [Docs](../../../library/algorithms/skillopt/README.md) · [Source](../../../library/algorithms/skillopt/orchestrator.py) |
+
+Note: `library/algorithms/model_harness_rsi/` provides Model RSI operator implementations (`jev_slice_diagnoser`, `jev_prob_guard`, `jev_hook_live_guard`, `model_recipe_optimizer`, `model_rsi_retention_cost_gate`) without registering a standalone orchestrator; see [Model RSI guide](../how-to/configure/model-rsi.md).

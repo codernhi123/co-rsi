@@ -23,4 +23,4 @@ uv run corsi evaluate --config builtin:hello_world/codex.yaml --output runs/code
 
 在 `runs/codex/README.md` 查看 Test 结果。重复执行使用新目录，恢复使用 `corsi evaluate --resume --output runs/codex`。
 
-需要评测修改过的内核时，参见[内核源码实验](../../docs/zh/how-to/install.md#内核源码实验)。
+需要评测修改过的内核时，参见[内核源码实验](../../docs/zh/how-to/setup/install.md#内核源码实验)。

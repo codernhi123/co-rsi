@@ -269,7 +269,7 @@ profile复用native初始资源字节；旧benchmark-initial仍强制零候选�
 
 `transfer-provenance.json` 记录来源运行、初始和选中快照、文件摘要与可执行位、删除路径和 Target 绑定。新运行以准备后的资源创建自己的初始快照，并以评估编排执行 Test。恢复依据该运行的提交记录。 [执行与恢复](S-12-unified-cli.md#310-experiment-执行模式与最终留出)
 
-当前配置入口与 SearchQA 到 NQ、SearchQA 到 TriviaQA、HotpotQA 到 MuSiQue 的历史配方位置见 [冻结迁移操作指南](../../../docs/zh/how-to/manage-runs.md#评估冻结-harness-的迁移)。冻结迁移统一通过 `transfer: {from, resources, method?}` 声明；指定 `transfer.method` 时必须同时声明 `transfer.resources`，框架核验源 Recipe 的方法并记录 `source_method`。
+当前配置入口与 SearchQA 到 NQ、SearchQA 到 TriviaQA、HotpotQA 到 MuSiQue 的历史配方位置见 [冻结迁移操作指南](../../../docs/zh/how-to/operations/transfer-candidates.md)。冻结迁移统一通过 `transfer: {from, resources, method?}` 声明；指定 `transfer.method` 时必须同时声明 `transfer.resources`，框架核验源 Recipe 的方法并记录 `source_method`。
 
 `transfer.from` 采用各配方中声明的源运行路径。Compose 路径 `/work` 指向宿主 `local_runs/`。源任务完成后，目标通过 `corsi evaluate` 执行 Test。
 

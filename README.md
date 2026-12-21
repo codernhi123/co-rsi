@@ -50,7 +50,7 @@ cd co-rsi
 uv sync --locked
 ```
 
-See the [installation guide](docs/en/how-to/install.md) for environment checks and configuration previews.
+See the [installation guide](docs/en/how-to/setup/install.md) for environment checks and configuration previews.
 
 ---
 
@@ -78,7 +78,7 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 
 **4. Open the record.** Under **Experiment records**, inspect stages, scores, usage and final Test completion. Records appear first; summaries load in the background.
 
-The [web interface guide](docs/en/how-to/run-in-browser.md) covers baseline comparison, existing records and recovery. See [service and assistant configuration](apps/rsi_lab/README.md) for ports and persistent Agent setup.
+The [web interface guide](docs/en/how-to/setup/run-in-browser.md) covers baseline comparison, existing records and recovery. See [service and assistant configuration](apps/rsi_lab/README.md) for ports and persistent Agent setup.
 
 ### Natural-language planning
 
@@ -117,13 +117,13 @@ If an attempt is rejected, check the selected version to identify which version 
 
 ![Selected version and Test results](docs/en/images/workswarm/workswarm-result.png)
 
-The [web interface guide](docs/en/how-to/run-in-browser.md) covers progress, comparison and recovery.
+The [web interface guide](docs/en/how-to/setup/run-in-browser.md) covers progress, comparison and recovery.
 
 ---
 
 ## Next steps
 
-- [Developing Co-RSI (Chinese)](docs/zh/how-to/develop-corsi.md): add algorithms, benchmarks and harnesses.
+- [Developing Co-RSI](docs/en/how-to/develop-corsi.md): add algorithms, benchmarks and harnesses.
 - [Full SearchQA experiment](examples/searchqa_harness/README.md): evaluate a baseline and compare evolution results.
 - [First experiment and CLI commands](docs/en/tutorial/01-first-evolution.md).
 - [Use your own question-answering data](docs/en/tutorial/01-first-evolution.md#use-your-own-question-answering-data).

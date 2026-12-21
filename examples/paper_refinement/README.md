@@ -86,7 +86,7 @@ flowchart LR
 
 ### 4.4 运行
 
-可按下面的命令启动，也可使用 [WorkSwarm 的论文修订入口](../../docs/zh/how-to/run-in-workswarm.md#运行论文修订)。保留本目录的初始文稿与冻结证据。Recipe 中 `target.source`、`evaluation.benchmark.config.paper` 和 Filter 的 `config.parameters.cache_dir` 都相对 Recipe 文件所在目录解析。复制到另一个目录时应更新相对路径。已安装 wheel 包含配方、初稿、证据和任务代码，可从 `importlib.resources.files("examples").joinpath("paper_refinement", "recipe.yaml")` 找到模板。建议将模板与初稿复制到可写目录，再填写模型端点和编译缓存路径。
+可按下面的命令启动，也可使用 [网页与 WorkSwarm 的论文修订入口](../../docs/zh/how-to/setup/run-in-browser.md#运行论文修订)。保留本目录的初始文稿与冻结证据。Recipe 中 `target.source`、`evaluation.benchmark.config.paper` 和 Filter 的 `config.parameters.cache_dir` 都相对 Recipe 文件所在目录解析。复制到另一个目录时应更新相对路径。已安装 wheel 包含配方、初稿、证据和任务代码，可从 `importlib.resources.files("examples").joinpath("paper_refinement", "recipe.yaml")` 找到模板。建议将模板与初稿复制到可写目录，再填写模型端点和编译缓存路径。
 
 在仓库根目录准备环境和本地 Recipe。
 

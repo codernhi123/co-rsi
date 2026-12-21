@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 540" width="1080" height="540" role="img" aria-labelledby="title" style="background:#FFFFFF;display:block;overflow:hidden;">
+  <title id="title">任务生命周期、双时钟预算与崩溃止损恢复</title>
+  <defs>
+    <style>
+      .f { font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif; }
+      .title { font-size: 22px; font-weight: 700; fill: #1E293B; }
+      .sub { font-size: 13px; fill: #64748B; }
+      .zone-blue { fill: #F8FCFF; stroke: #B8D6F2; stroke-width: 1.3; }
+      .zone-green { fill: #F6FCF9; stroke: #8CE0C4; stroke-width: 1.3; }
+      .zone-slate { fill: #F8FAFC; stroke: #CBD5E1; stroke-width: 1.3; }
+      .zt-blue { font-size: 14.5px; font-weight: 700; fill: #1D5BD6; text-anchor: start; }
+      .zt-green { font-size: 14.5px; font-weight: 700; fill: #0F7B5C; text-anchor: start; }
+      .zt-slate { font-size: 14.5px; font-weight: 700; fill: #334155; text-anchor: start; }
+      .n-white { fill: #FFFFFF; stroke: #CBD5E1; stroke-width: 1.2; }
+      .n-blue { fill: #EFF7FF; stroke: #B8D6F2; stroke-width: 1.2; }
+      .n-green { fill: #E8FAF4; stroke: #8CE0C4; stroke-width: 1.2; }
+      .n-amber { fill: #FFFBF5; stroke: #F3CFA0; stroke-width: 1.2; }
+      .nt-blue { font-size: 13.5px; font-weight: 700; fill: #1D5BD6; text-anchor: middle; }
+      .nt-green { font-size: 13.5px; font-weight: 700; fill: #0F7B5C; text-anchor: middle; }
+      .nt-slate { font-size: 13.5px; font-weight: 700; fill: #1E293B; text-anchor: middle; }
+      .nt-amber { font-size: 13px; font-weight: 700; fill: #B45309; text-anchor: middle; }
+      .ns { font-size: 11.5px; fill: #64748B; text-anchor: middle; }
+      .eb { stroke: #2867D6; stroke-width: 1.6; fill: none; }
+      .eg { stroke: #0F7B5C; stroke-width: 1.6; fill: none; }
+      .es { stroke: #64748B; stroke-width: 1.5; fill: none; }
+      .ea { stroke: #D97706; stroke-width: 1.5; fill: none; }
+    </style>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#2867D6"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#0F7B5C"/></marker>
+    <marker id="as" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#64748B"/></marker>
+    <marker id="aa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 2 L8 5 L1 8Z" fill="#D97706"/></marker>
+  </defs>
+
+  <rect width="1080" height="540" fill="#FFFFFF"/>
+
+  <rect x="33" y="24" width="4" height="26" rx="2" fill="#2867D6"/>
+  <text x="48" y="45" class="f title">任务生命周期、双时钟预算与崩溃止损恢复</text>
+  <text x="48" y="68" class="f sub">上：单向四阶段流转与双时钟规则（排队和 429 退避不扣工作时间）；左下：双账本与租约；右下：--resume 恢复裁决</text>
+
+  <!-- ZONE 1: Top full-width -->
+  <rect x="33" y="92" width="1014" height="222" rx="10" class="zone-blue"/>
+  <text x="53" y="120" class="f zt-blue">1. 四阶段生命周期与双时钟预算（排队与退避不误杀健康任务）</text>
+
+  <!-- Stage 1: Queued -->
+  <rect x="53" y="138" width="166" height="88" rx="8" class="n-white"/>
+  <text x="136" y="167" class="f nt-blue">排队 Queued</text>
+  <text x="136" y="189" class="f ns">配额/限流/依赖等待</text>
+  <text x="136" y="209" class="f ns">资源不可达时立即失败</text>
+
+  <path d="M 219 182 H 245" class="eb" marker-end="url(#ab)"/>
+
+  <!-- Stage 2: Acquiring -->
+  <rect x="249" y="138" width="154" height="88" rx="8" class="n-blue"/>
+  <text x="326" y="167" class="f nt-blue">申请资源 Acquiring</text>
+  <text x="326" y="189" class="f ns">获取计算槽位与独占卡</text>
+  <text x="326" y="209" class="f ns">默认上限 120s</text>
+
+  <path d="M 403 182 H 429" class="eb" marker-end="url(#ab)"/>
+
+  <!-- Stage 3: Running -->
+  <rect x="433" y="132" width="224" height="100" rx="8" class="n-green"/>
+  <text x="545" y="156" class="f nt-green">运行 Running</text>
+  <rect x="446" y="166" width="94" height="54" rx="6" fill="#FFFFFF" stroke="#8CE0C4" stroke-width="1.2"/>
+  <text x="493" y="189" class="f" font-size="12" font-weight="700" fill="#0F7B5C" text-anchor="middle">Active</text>
+  <text x="493" y="208" class="f" font-size="10.5" fill="#475569" text-anchor="middle">活跃执行</text>
+  <rect x="550" y="166" width="94" height="54" rx="6" class="n-amber"/>
+  <text x="597" y="189" class="f" font-size="12" font-weight="700" fill="#B45309" text-anchor="middle">Suspended</text>
+  <text x="597" y="208" class="f" font-size="10.5" fill="#78350F" text-anchor="middle">429 退避/等待</text>
+
+  <path d="M 657 182 H 683" class="eg" marker-end="url(#ag)"/>
+
+  <!-- Stage 4: Teardown -->
+  <rect x="687" y="138" width="154" height="88" rx="8" class="n-amber"/>
+  <text x="764" y="167" class="f nt-amber">收尾 Teardown</text>
+  <text x="764" y="189" class="f ns">排空进程 · 核验卡释放</text>
+  <text x="764" y="209" class="f ns">默认上限 30s</text>
+
+  <path d="M 841 182 H 867" class="es" marker-end="url(#as)"/>
+
+  <!-- Stage 5: Terminal -->
+  <rect x="871" y="138" width="156" height="88" rx="8" class="n-white"/>
+  <text x="949" y="162" class="f nt-slate">终态（5 类）</text>
+  <text x="949" y="182" class="f ns">Completed / Failed</text>
+  <text x="949" y="198" class="f ns">TimedOut / Cancelled</text>
+  <rect x="891" y="204" width="116" height="17" rx="8" fill="#FFFBF5" stroke="#F3CFA0" stroke-width="1"/>
+  <text x="949" y="216" class="f" font-size="10" font-weight="700" fill="#B45309" text-anchor="middle">Quarantined 隔离</text>
+
+  <!-- Dual-Clock Timeline Bars (exact stage alignment) -->
+  <text x="53" y="245" class="f" font-size="10.5" font-weight="700" fill="#334155">总墙钟（默认 1800s）</text>
+  <rect x="53" y="250" width="604" height="16" rx="8" fill="#DBEAFE" stroke="#60A5FA" stroke-width="1"/>
+  <text x="355" y="262" class="f" font-size="10" font-weight="700" fill="#1E40AF" text-anchor="middle">Queued → Running 全程走表，兜底总耗时</text>
+  <rect x="687" y="250" width="154" height="16" rx="8" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="764" y="262" class="f" font-size="10" fill="#64748B" text-anchor="middle">交由收尾超时</text>
+
+  <text x="53" y="282" class="f" font-size="10.5" font-weight="700" fill="#334155">工作时钟（默认 600s）</text>
+  <rect x="53" y="287" width="350" height="16" rx="8" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="228" y="299" class="f" font-size="10" fill="#64748B" text-anchor="middle">排队与申请期暂停</text>
+  <rect x="446" y="287" width="94" height="16" rx="8" fill="#D1FAE5" stroke="#10B981" stroke-width="1"/>
+  <text x="493" y="299" class="f" font-size="10" font-weight="700" fill="#065F46" text-anchor="middle">走表</text>
+  <rect x="550" y="287" width="94" height="16" rx="8" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="597" y="299" class="f" font-size="10" font-weight="700" fill="#92400E" text-anchor="middle">暂停</text>
+  <rect x="687" y="287" width="154" height="16" rx="8" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="764" y="299" class="f" font-size="10" fill="#64748B" text-anchor="middle">收尾期暂停</text>
+
+  <text x="949" y="269" class="f" font-size="10.5" fill="#64748B" text-anchor="middle">确定性失败不重试</text>
+  <text x="949" y="286" class="f" font-size="10.5" fill="#64748B" text-anchor="middle">429/5xx 指数退避</text>
+
+  <!-- ZONE 2: Bottom Left -->
+  <rect x="33" y="334" width="516" height="178" rx="10" class="zone-green"/>
+  <text x="53" y="362" class="f zt-green">2. 双账本拆账与独占硬件租约</text>
+
+  <rect x="53" y="380" width="230" height="110" rx="8" class="n-green"/>
+  <text x="168" y="408" class="f nt-green">调度账本 scheduling.sqlite3</text>
+  <text x="168" y="432" class="f ns">WAL 短事务 + 租约代际令牌</text>
+  <text x="168" y="452" class="f ns">阻止过期僵尸进程覆盖新状态</text>
+  <text x="168" y="472" class="f ns">发现野生进程只避让不误杀</text>
+
+  <rect x="299" y="380" width="230" height="110" rx="8" class="n-white"/>
+  <text x="414" y="408" class="f nt-slate">正式档案 archive.jsonl</text>
+  <text x="414" y="432" class="f ns">只追加保存版本谱系与正式报告</text>
+  <text x="414" y="452" class="f ns">高频心跳与租约不写入此文件</text>
+  <text x="414" y="472" class="f ns">崩溃仅修复单条未写完尾行</text>
+
+  <!-- ZONE 3: Bottom Right -->
+  <rect x="571" y="334" width="476" height="178" rx="10" class="zone-slate"/>
+  <text x="591" y="362" class="f zt-slate">3. 中断恢复三分支（corsi run --resume）</text>
+
+  <!-- Row 1 -->
+  <rect x="591" y="378" width="194" height="32" rx="6" class="n-white"/>
+  <text x="688" y="398" class="f" font-size="12" fill="#334155" text-anchor="middle">阶段已正式提交归档</text>
+  <path d="M 785 394 H 829" class="eg" marker-end="url(#ag)"/>
+  <rect x="833" y="378" width="194" height="32" rx="6" class="n-green"/>
+  <text x="930" y="398" class="f" font-size="12" font-weight="700" fill="#0F7B5C" text-anchor="middle">直接复用结果并跳过</text>
+
+  <!-- Row 2 -->
+  <rect x="591" y="418" width="194" height="32" rx="6" class="n-white"/>
+  <text x="688" y="438" class="f" font-size="12" fill="#334155" text-anchor="middle">旧任务已停且产物完整</text>
+  <path d="M 785 434 H 829" class="eb" marker-end="url(#ab)"/>
+  <rect x="833" y="418" width="194" height="32" rx="6" class="n-blue"/>
+  <text x="930" y="438" class="f" font-size="12" font-weight="700" fill="#1D5BD6" text-anchor="middle">核验摘要后补交归档</text>
+
+  <!-- Row 3 -->
+  <rect x="591" y="458" width="194" height="36" rx="6" class="n-white"/>
+  <text x="688" y="474" class="f" font-size="11.5" fill="#334155" text-anchor="middle">无法证明旧执行已停止</text>
+  <text x="688" y="488" class="f" font-size="10" fill="#64748B" text-anchor="middle">含远端 SSH 255 断连</text>
+  <path d="M 785 476 H 829" class="ea" marker-end="url(#aa)"/>
+  <rect x="833" y="458" width="194" height="36" rx="6" class="n-amber"/>
+  <text x="930" y="474" class="f" font-size="12" font-weight="700" fill="#B45309" text-anchor="middle">止损停机，禁止重派</text>
+  <text x="930" y="488" class="f" font-size="10" fill="#92400E" text-anchor="middle">保留待查凭证待人工核验</text>
+</svg>

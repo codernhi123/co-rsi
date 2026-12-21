@@ -14,7 +14,7 @@ uv run python plugins/rsi-lab/deploy.py
 
 更新时加 `--upgrade`，已有版本会自动备份并保留实例配置。安装或升级完成后，重新启动 WorkSwarm，点击侧栏 **CO-RSI**。连接时填 CO-RSI 项目根目录的绝对路径，也可提前设置 Gateway 的 `CO_RSI_ROOT` 或插件 `config.yaml` 的 `platform_root`。
 
-连接成功后，在 WorkSwarm 选择模板、启动运行和读取报告。 [WorkSwarm 用户指南](../../docs/zh/how-to/run-in-workswarm.md)
+连接成功后，在 WorkSwarm 选择模板、启动运行和读取报告。 [网页与 WorkSwarm 使用指南](../../docs/zh/how-to/run-in-browser.md#可选通过-workswarm-插件接入)
 
 ## 升级与维护
 

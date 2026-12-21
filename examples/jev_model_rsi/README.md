@@ -46,7 +46,7 @@ python -m examples.jev_model_rsi.official_eval.run_official_blind_eval \
 docker build --target framework -f containers/agents/Dockerfile -t corsi-hybrid-liteagent:local .
 ```
 
-准备可用的模型服务，并在环境中设置 `CORSI_EXAMPLE_API_KEY`、`CORSI_EXAMPLE_BASE_URL` 和 `CORSI_EXAMPLE_MODEL`。Broker 需允许所选 Task 镜像及模型，并启用 `liteagent_jev_service`。将 `CORSI_BROKER_JEV_HOST` 设为容器能访问的模型宿主地址，使用已有 Broker 时设置 `CORSI_BROKER_URL` 和 `CORSI_BROKER_SECRET_FILE`。[运行环境说明](../../docs/zh/how-to/manage-runs.md)
+准备可用的模型服务，并在环境中设置 `CORSI_EXAMPLE_API_KEY`、`CORSI_EXAMPLE_BASE_URL` 和 `CORSI_EXAMPLE_MODEL`。Broker 需允许所选 Task 镜像及模型，并启用 `liteagent_jev_service`。将 `CORSI_BROKER_JEV_HOST` 设为容器能访问的模型宿主地址，使用已有 Broker 时设置 `CORSI_BROKER_URL` 和 `CORSI_BROKER_SECRET_FILE`。[运行环境说明](../../docs/zh/how-to/operations/manage-runs.md)
 
 ```sh
 python -m examples.jev_model_rsi.prepare_hybrid ./hybrid-demo --task-image corsi-hybrid-liteagent:local
