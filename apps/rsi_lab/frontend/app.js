@@ -711,6 +711,11 @@ async function connect({ startup = false } = {}) {
     return;
   }
   if (state.root && state.root !== root) {
+    if (!closeModelSettings()) return;
+    state.modelConfig = null;
+    state.harnesses = null;
+    state.lastRouteHash = "";
+    window.rsiAgent?.leave();
     state.workspaceRequest = Symbol(root);
     state.routeRequest = null;
     state.catalog = null;
@@ -738,6 +743,9 @@ async function connect({ startup = false } = {}) {
     if (state.root !== root) return;
     state.catalog = payload;
     state.settings = payload.settings || {};
+    state.modelConfig = payload.model_config;
+    state.harnesses = payload.harnesses;
+    if (payload.capabilities) window.rsiLabHost.capabilities = payload.capabilities;
     state.health = payload.health || {};
     renderAgentBackends(payload.agent_backends);
     syncSettingsToForm(payload);
@@ -774,8 +782,24 @@ async function connect({ startup = false } = {}) {
   }
 }
 
+function assistantEnabled() {
+  const host = window.rsiLabHost;
+  return host.runtime !== "standalone" || host.capabilities?.assistant === true;
+}
+
+function assistantJobKey(root) {
+  return "rsiLabExperimentAssistant:" + root;
+}
+
 function currentRoute() {
   const hash = location.hash;
+  // Keep #/ (including old bookmarks) and the embedded plugin on the workbench.
+  const agent = /^#\/agent(?:\/([a-f0-9]{32}))?$/.exec(hash);
+  if (assistantEnabled() && (agent || (!hash && window.rsiLabHost.runtime === "standalone"))) {
+    return { page: "agent", jobId: agent?.[1] };
+  }
+  const settings = /^#\/settings(?:\/(harness|models|roles))?$/.exec(hash);
+  if (settings) return { page: "settings", tab: settings[1] || "models" };
   if (hash === "#/new") return { page: "new" };
   if (hash === "#/new/dataset") return { page: "dataset" };
   if (hash === "#/runs") return { page: "runs" };
@@ -807,8 +831,75 @@ function animateRoute(panel) {
   );
 }
 
+function closeModelSettings(saved = false) {
+  if (!state.modelEditor) return true;
+  if (!saved && state.modelEditor.isDirty() && !window.confirm("放弃尚未保存的模型和角色设置？")) return false;
+  state.modelEditor.destroy();
+  state.modelEditor = null;
+  return true;
+}
+
+function openModelSettings() {
+  if (state.modelEditor) return;
+  const root = state.root;
+  const back = state.lastRouteHash || (assistantEnabled() ? "#/agent" : "#/lab");
+  const editor = window.rsiModelSettings.mount($("modelSettingsPage"), {
+    config: state.modelConfig,
+    tab: currentRoute().tab,
+    onTab(tab) {
+      const hash = tab === "models" ? "#/settings" : `#/settings/${tab}`;
+      if (location.hash !== hash) history.replaceState(null, "", hash);
+    },
+    harnesses: state.harnesses,
+    runtimes: window.rsiLabHost?.capabilities?.planners?.runtimes || [],
+    async onHarness(change) {
+      if (root !== state.root) throw new Error("工作区已切换，请重新打开环境配置。");
+      const result = await post("/api/harnesses", {...change, root});
+      if (root !== state.root) throw new Error("请重新打开环境配置。");
+      const before = state.harnesses;
+      state.harnesses = result.harnesses;
+      window.rsiLabHost.capabilities = result.capabilities;
+      const available = h => h.items.filter(row => row.connected).map(row => [row.id, row.ready]);
+      if (JSON.stringify(available(before)) === JSON.stringify(available(result.harnesses))) return result.harnesses;
+      const previous = $("agentBackend").value;
+      renderAgentBackends(state.catalog.agent_backends);
+      if (previous && harnessReady(previous, "worker")) $("agentBackend").value = previous;
+      updateAgentHint();
+      if (!state.catalog.catalog_pending) renderExperimentSelectors();
+      if (state.page === "agent") window.rsiAgent.enter(root, currentRoute().jobId, true);
+      return result.harnesses;
+    },
+    async onSave(config) {
+      if (root !== state.root) throw new Error("工作区已切换，请重新打开模型设置。");
+      const result = await post("/api/settings", {root, model_config:config});
+      if (root !== state.root || state.modelEditor !== editor) return;
+      state.modelConfig = result.model_config;
+      state.settings = result.settings;
+      state.catalog.model_env = result.model_env;
+      renderModelEnv(result.model_env);
+      renderHealth(state.health || {}, state.catalog);
+      closeModelSettings(true);
+      location.hash = back;
+      toast("环境配置已保存", "ok");
+    },
+    onCancel() {
+      if (closeModelSettings()) location.hash = back;
+    },
+  });
+  state.modelEditor = editor;
+}
+
 async function showRoute() {
-  const { page, name, names } = currentRoute();
+  const { page, name, names, jobId } = currentRoute();
+  if (page !== "settings") {
+    if (!closeModelSettings()) {
+      history.replaceState(null, "", "#/settings");
+      return;
+    }
+    state.lastRouteHash = location.hash || (page === "agent" ? "#/agent" : "#/lab");
+  }
+  $("agentLink").hidden = !assistantEnabled();
+  if (page !== "agent") window.rsiAgent?.leave(page === "settings");
   const request = Symbol(page);
   state.routeRequest = request;
   state.page = page;
@@ -840,7 +931,12 @@ async function showRoute() {
   }
   window.scrollTo(0, 0);
   try {
+    if (page === "agent") {
+      window.rsiAgent.enter(state.root, jobId, Boolean(state.catalog));
+      return;
+    }
     if (!state.catalog) return;
+    if (page === "settings") return openModelSettings();
     if ((page === "new" || page === "dataset") && state.catalogReady) {
       const catalog = await state.catalogReady;
       if (!catalog || state.routeRequest !== request) return;
@@ -895,6 +991,16 @@ function renderHealth(health, payload) {
   $("configHint").innerHTML = chips.join(" ");
 }
 
+function harnessReady(id, role) {
+  return !id || !state.harnesses || state.harnesses.items.some(item =>
+    item.id === id && item.connected && item.ready.includes(role));
+}
+
+function templateAvailable(item) {
+  return !item.error && (isFileRecipe(item) || (harnessReady(item.backend, "target") &&
+    (item.frozen_only || harnessReady(item.worker_backend, "worker"))));
+}
+
 function renderAgentBackends(backends) {
   const list = backends && backends.length ? backends : [
     { id: "liteagent", label: "沿用算子配置" },
@@ -902,6 +1008,7 @@ function renderAgentBackends(backends) {
     { id: "workswarm", label: "workswarm" },
   ];
   $("agentBackend").innerHTML = list
+    .filter(item => item.id === "liteagent" || harnessReady(item.id, "worker"))
     .map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`)
     .join("");
   $("agentBackend").addEventListener("change", updateAgentHint);
@@ -921,10 +1028,8 @@ function updateAgentHint() {
 function syncSettingsToForm(payload) {
   const settings = payload.settings || {};
   if (settings.image) $("imageInput").value = settings.image;
-  if (settings.agent_backend) $("agentBackend").value = settings.agent_backend;
+  if (settings.agent_backend && harnessReady(settings.agent_backend, "worker")) $("agentBackend").value = settings.agent_backend;
   if (settings.agent_model) $("agentModel").value = settings.agent_model;
-  if (settings.base_url) $("apiBaseUrl").value = settings.base_url;
-  if (settings.model) $("apiModel").value = settings.model;
   updateAgentHint();
   renderModelEnv(payload.model_env);
 }
@@ -944,10 +1049,10 @@ function renderModelEnv(modelEnv) {
       : "启动真实运行前必须填 API_KEY，或在仓库根放一份 .env";
   if (hint) {
     hint.textContent = ready
-      ? `已写入 ${modelEnv.path}`
+      ? `默认连接 · ${state.settings?.model || "已配置"}`
       : fallback
         ? `未写入；将复用 ${modelEnv.repo_env_path}`
-        : "未写入；真实运行会被 ENV_FILE_MISSING 拦住";
+        : "请先添加模型连接再启动实验";
   }
 }
 
@@ -983,7 +1088,7 @@ function isFileRecipe(base) {
 }
 
 function renderExperimentSelectors() {
-  const experiments = (state.catalog.experiments || []).filter((item) => !item.error);
+  const experiments = (state.catalog.experiments || []).filter(templateAvailable);
   const select = $("benchmarkSelect");
   const previous = select.value;
   const currentObject = $("optimizationObject").value;
@@ -1028,7 +1133,7 @@ function renderBaseOptions(preferredPath = "") {
   const benchmark = $("benchmarkSelect").value;
   const object = $("optimizationObject").value;
   const candidates = (state.catalog.experiments || [])
-    .filter((item) => !item.error && (!benchmark || (item.benchmark || "未标注") === benchmark)
+    .filter((item) => templateAvailable(item) && (!benchmark || (item.benchmark || "未标注") === benchmark)
       && (item.optimization_objects || ["harness"]).includes(object));
   const artifact = object === "artifact" || object === "model" || (candidates.length > 0 && candidates.every(isFileRecipe));
   const harness = $("harnessBase");
@@ -1484,6 +1589,7 @@ function collectForm() {
   const payload = {
     root: state.root,
     base: $("baseSelect").value,
+    harness_revision: state.harnesses?.revision,
     method: $("methodSelect").value,
     optimization_object: $("optimizationObject").value,
     name,
@@ -1743,6 +1849,10 @@ async function cancelDatasetJob() {
 }
 
 async function startDatasetJob() {
+  if (window.rsiLabHost?.capabilities?.dataset_agent === false) {
+    $("datasetStatus").textContent = "生成数据集适配代码需要启用助手并配置 Codex CLI。使用现有模板进行规划不需要 Codex。";
+    return;
+  }
   $("datasetStart").disabled = true;
   $("datasetApply").hidden = true;
   $("datasetFiles").hidden = true;
@@ -1783,7 +1893,8 @@ async function applyDatasetJob() {
 async function createAndRun() {
   try {
     const payload = experimentPayload();
-    const runPreset = usesPresetDefaults(currentBase()) && !activeYaml() && !payload.method && !payload.counts_mode
+    const connection_revision = state.modelConfig?.revision || "";
+    const runPreset = !connection_revision && usesPresetDefaults(currentBase()) && !activeYaml() && !payload.method && !payload.counts_mode
       && payload.max_attempts === undefined && payload.token_limit === undefined
       && payload.max_operator_calls === undefined && payload.max_active_workers === undefined
       && !Object.keys(payload.operators).length
@@ -1797,6 +1908,8 @@ async function createAndRun() {
         run_name: payload.name,
         experiment: experiment.path,
         image: payload.image,
+        connection_revision,
+        harness_revision: state.harnesses?.revision,
         dry_run: true,
         steps: ["prepare", "init", "run"],
       }),
@@ -1820,6 +1933,8 @@ async function createAndRun() {
         run_name: payload.name,
         experiment: experiment.path,
         image: payload.image,
+        connection_revision,
+        harness_revision: state.harnesses?.revision,
         dry_run: false,
         confirm: true,
         steps: ["prepare", "init", "run"],
@@ -1835,9 +1950,6 @@ async function createAndRun() {
 async function saveApiSettings() {
   try {
     const body = withRoot({
-      api_key: $("apiKey").value,
-      base_url: $("apiBaseUrl").value.trim(),
-      model: $("apiModel").value.trim(),
       image: ($("imageInput").value === state.templateImage?.recommended
         ? state.templateImage.previous : $("imageInput").value).trim(),
       agent_backend: $("agentBackend").value,
@@ -1845,10 +1957,9 @@ async function saveApiSettings() {
     });
     const result = await post("/api/settings", body);
     state.settings = result.settings;
-    $("apiKey").value = "";
     renderModelEnv(result.model_env);
     renderHealth(state.health || {}, { model_env: result.model_env });
-    toast(result.model_env.has_key ? "已写入 model.env（内容不会回显）" : "设置已保存，但还没有 API_KEY", "ok");
+    toast("已保存镜像与算子偏好", "ok");
   } catch (error) {
     toast(error.message, "bad");
   }
@@ -2329,7 +2440,7 @@ function updateCard(id, metrics, definitions = {}) {
 }
 
 
-function renderPipeline(detail) {
+function pipelineStages(detail) {
   const calls = detail.calls || [];
   const operators = detail.config?.operators || {};
   const fixed = detail.config?.fixed_operator_stages || [];
@@ -2338,7 +2449,7 @@ function renderPipeline(detail) {
   const current = rounds.at(-1);
   const observed = new Set(calls.map(call => call.stage));
   const stages = STAGES.filter(([stage]) => Object.hasOwn(operators, stage) || observed.has(stage));
-  const stageCards = stages.map(([stage, label]) => {
+  return stages.map(([stage, label]) => {
     const grouped = calls.filter(call => call.stage === stage);
     const counts = current?.stages?.[stage] || {
       total: grouped.length,
@@ -2346,12 +2457,22 @@ function renderPipeline(detail) {
       completed: grouped.filter(call => call.finished_at).length,
       failed: grouped.filter(call => call.finished_at && ["failed", "error", "timeout", "cancelled"].includes(call.status)).length,
     };
-    const operator = operators[stage];
-    const binding = typeof operator === "string" && operator
-      ? `<code class="stage-operator" title="${escapeHtml(operator)}">${escapeHtml(operator.split(".").at(-1))}</code>` : "";
     const status = counts.total ? `${counts.running} 运行 · ${counts.completed}/${counts.total} 已结束${counts.failed ? ` · ${counts.failed} 失败` : ""}`
       : fixed.includes(stage) ? "由编排处理" : "暂无本轮调用";
-    return `<div class="stage ${counts.running ? "active" : counts.failed ? "failed" : counts.completed ? "done" : ""}"><span class="stage-label">${label}${fixed.includes(stage) ? "（固定）" : ""}</span>${binding}<span class="stage-state">${status}</span></div>`;
+    return {
+      label: label + (fixed.includes(stage) ? "（固定）" : ""),
+      operator: typeof operators[stage] === "string" ? operators[stage] : "",
+      tone: counts.running ? "active" : counts.failed ? "failed" : counts.completed ? "done" : "",
+      status,
+    };
+  });
+}
+
+function renderPipeline(detail) {
+  const stageCards = pipelineStages(detail).map(({label, operator, tone, status}) => {
+    const binding = operator
+      ? `<code class="stage-operator" title="${escapeHtml(operator)}">${escapeHtml(operator.split(".").at(-1))}</code>` : "";
+    return `<div class="stage ${tone}"><span class="stage-label">${label}</span>${binding}<span class="stage-state">${status}</span></div>`;
   }).join("");
   $("pipeline").innerHTML = stageCards;
 }
@@ -3417,13 +3538,7 @@ $("apiSave").addEventListener("click", saveApiSettings);
 $("configHint").addEventListener("click", (event) => {
   const trigger = event.target.closest("[data-open-api]");
   if (!trigger) return;
-  const box = $("apiBox");
-  if (box) {
-    box.open = true;
-    box.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }
-  const key = $("apiKey");
-  if (key) key.focus();
+  location.hash = "#/settings";
 });
 $("imageRefresh").addEventListener("click", () => loadImages(true));
 $("imageList").addEventListener("change", () => {
@@ -3532,7 +3647,7 @@ if (typeof ResizeObserver === "function") {
 
 async function initialWorkspaceRoot() {
   const fromUrl = new URLSearchParams(location.search).get("root");
-  if (fromUrl) return fromUrl;
+  if (fromUrl && window.rsiLabHost.runtime !== "standalone") return fromUrl;
   const stored = labStorage.getItem("rsiLabRoot");
   let configured;
   try {
@@ -3541,7 +3656,7 @@ async function initialWorkspaceRoot() {
     if (window.rsiLabHost.runtime !== "standalone" && stored) return stored;
     throw error;
   }
-  if (window.rsiLabHost.runtime === "standalone") return configured;
+  if (window.rsiLabHost.runtime === "standalone") return fromUrl || configured;
   const previousDefault = labStorage.getItem("rsiLabDefaultRoot");
   if (configured) labStorage.setItem("rsiLabDefaultRoot", configured);
   // A newly installed or reconfigured host must not inherit another workspace's
@@ -3552,6 +3667,11 @@ async function initialWorkspaceRoot() {
 (async function boot() {
   try {
     const root = await initialWorkspaceRoot();
+    if (window.rsiLabHost.runtime === "standalone" && assistantEnabled() && !labStorage.getItem("rsiLabTheme")) {
+      document.documentElement.dataset.theme = "light";
+      $("themeToggle").setAttribute("aria-pressed", "true");
+    }
+    window.dispatchEvent?.(new Event("rsi-lab-ready"));
     $("rootInput").value = root;
     await showRoute();
     if (root) await connect({ startup: true });

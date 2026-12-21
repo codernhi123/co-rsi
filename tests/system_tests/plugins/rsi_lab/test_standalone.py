@@ -119,6 +119,118 @@ def test_local_http_rejects_cross_origin_root_escape_and_static_escape(root):
         assert request(base + "/api/unknown")[0] == 400
 
 
+def test_standalone_harness_enrollment_is_explicit_per_role_and_persistent(root, monkeypatch):
+    server = make_server(root, 0)
+    core = server.api.load_core()
+    images = []
+    monkeypatch.setattr(core, "docker_text", lambda *args, **kwargs: "\n".join(images))
+    server.agent_enabled = True
+    server.planners = dict(
+        default="liteagent",
+        runtimes=[
+            dict(id="liteagent", available=True),
+            dict(id="jiuwenswarm", available=True),
+            dict(id="codex", available=False, reason="未安装 Codex CLI"),
+        ],
+    )
+    with serving(server) as base:
+        endpoint = base + "/api/harnesses"
+        first = request(base + "/api/bootstrap?light=1")[1]
+        assert [r["id"] for r in first["capabilities"]["planners"]["runtimes"]] == ["liteagent"]
+        assert [r["id"] for r in first["harnesses"]["items"] if r["connected"]] == ["liteagent"]
+        plan = dict(action="plan", planner_runtime="jiuwenswarm", prompt="SearchQA")
+        assert "未接入" in request(base + "/api/experiment-assistant", plan)[1]["error"]
+        assert request(endpoint, dict(action="disconnect", id="liteagent", revision=""))[0] == 400
+        assert request(endpoint, dict(action="connect", id="codex", revision=""))[0] == 400
+        connect = dict(action="connect", id="jiuwenswarm", revision="")
+        result = request(endpoint, connect)[1]
+        assert result["success"], result
+        assert request(endpoint, connect)[0] == 400
+        data = result["harnesses"]
+        assert next(row for row in data["items"] if row["id"] == "jiuwenswarm")["ready"] == ["planner"]
+        assert len(result["capabilities"]["planners"]["runtimes"]) == 2
+        config = dict(
+            revision="",
+            profiles=[dict(id="a", name="A", model="m", api_key="dummy-only", base_url="http://127.0.0.1:8787/v1")],
+            default_id="a",
+            roles={"target": {"backend": "jiuwenswarm"}},
+        )
+        assert request(base + "/api/settings", {"model_config": config})[0] == 400
+        images.append("corsi-jiuwenswarm-runtime:local")
+        checked = request(endpoint, dict(action="check"))[1]["harnesses"]
+        assert checked["revision"] == data["revision"]
+        assert request(base + "/api/settings", {"model_config": config})[0] == 200
+        assert request(endpoint, dict(action="disconnect", id="jiuwenswarm", revision=data["revision"]))[0] == 400
+        registry = root / "local_runs/.rsi_lab/harnesses.json"
+        assert "dummy-only" not in registry.read_text(encoding="utf-8")
+        images.clear()
+        server.planners["runtimes"][1]["available"] = False
+        stale = request(endpoint, {"action": "check"})[1]
+        assert len(stale["capabilities"]["planners"]["runtimes"]) == 1
+        assert next(row for row in stale["harnesses"]["items"] if row["id"] == "jiuwenswarm")["connected"]
+        assert request(base + "/api/start", dict(harness_revision="", confirm=True))[0] == 400
+    assert core.models.registry.get() is None
+
+
+def test_swarm_setup_requires_confirmation_and_does_not_enroll(root, monkeypatch):
+    from apps.rsi_lab import swarm_environment
+
+    server = make_server(root, 0)
+    installed = []
+    monkeypatch.setattr(swarm_environment, "install", lambda: installed.append(True))
+    monkeypatch.setattr(server.api.load_core(), "docker_text", lambda *args, **kwargs: "")
+    server.agent_client = AgentClient(root)
+    monkeypatch.setattr(
+        server.agent_client,
+        "request",
+        lambda *args: {"planners": dict(default="liteagent", runtimes=[dict(id="jiuwenswarm", available=True)])},
+    )
+    with serving(server) as base:
+        url = base + "/api/harnesses"
+        install = dict(id="jiuwenswarm", action="install", revision="")
+        assert request(url, install)[0] == 400
+        assert request(url, dict(install, id="other", confirm=True))[0] == 400
+        assert request(url, dict(install, confirm=True), {"Content-Type": "text/plain"})[0] == 400
+        assert not installed
+        result = request(url, dict(install, confirm=True))[1]
+        assert result["success"] and installed == [True]
+        assert result["capabilities"]["planners"]["runtimes"] == []
+        assert not (root / "local_runs/.rsi_lab/harnesses.json").exists()
+
+
+def test_harness_models_precedence_disconnect_and_frozen_worker(root, monkeypatch):
+    server = make_server(root, 0)
+    core, registry = server.api.load_core(), server.registry
+    monkeypatch.setattr(core, "docker_text", lambda *args, **kwargs: "corsi-jiuwenswarm-runtime:local")
+    try:
+        profiles = [dict(id=k, name=k, model=k, api_key="dummy", base_url="http://localhost:1234") for k in "abcd"]
+        data = dict(revision="", profiles=profiles, roles={}, default_id="a")
+        config = core.models.save(root, core.read_settings(root), data, core.write_managed_json)
+        change = dict(action="connect", id="jiuwenswarm", profile="b", revision="")
+        fresh = registry.change(change)
+        token = core.models.registry.set(registry)
+        try:
+
+            def selected(override=""):
+                return core.models.selected(config, "target", override, "jiuwenswarm")["id"]
+
+            assert selected() == "b"
+            config["roles"]["target"]["profile"] = "c"
+            assert selected() == "c"
+            assert selected("d") == "d"
+            registry.change(dict(action="disconnect", id="jiuwenswarm", revision=fresh["revision"]))
+            experiment = dict(target=dict(kind="agent", backend="liteagent"), worker=dict(backend="jiuwenswarm"))
+            with pytest.raises(ValueError, match="尚未接入"):
+                registry.validate_experiment(experiment)
+            registry.validate_experiment(dict(experiment, loop={"max_attempts": 0}))
+            with pytest.raises(ValueError, match="尚未接入"):
+                registry.validate_experiment(dict(agent=dict(backend="jiuwenswarm")))
+        finally:
+            core.models.registry.reset(token)
+    finally:
+        server.server_close()
+
+
 def test_workspace_owner_rejects_second_process(root):
     server = make_server(root, 0)
     try:

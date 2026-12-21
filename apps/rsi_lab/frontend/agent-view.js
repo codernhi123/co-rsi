@@ -1,0 +1,2198 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+(() => {
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  const CASE_CARDS = [
+    {
+      index: 0,
+      title: "昇腾算子 RSI",
+      meta: "Ascend C · CANNBench",
+      strategy: "算子性能加速 · 默认 3 轮",
+      icon: "code",
+      art: [
+        ["path", { d: "M24 4v48M35 4v48M46 4v48M57 4v48M12 17h56M12 28h56M12 39h56" }],
+        ["rect", { x: "17", y: "9", width: "46", height: "38", rx: "6" }],
+        ["rect", { x: "26", y: "16", width: "28", height: "24", rx: "3" }],
+        ["path", { d: "M35 16v24m10-24v24M26 28h28" }],
+      ],
+    },
+    {
+      index: 1,
+      title: "推理引擎 RSI",
+      meta: "批调度 · 流量回放",
+      strategy: "延迟约束有效吞吐 · 默认 3 轮",
+      icon: "versions",
+      art: [
+        ["path", { d: "M5 12h13q8 0 14 16t14 16h28M5 28h69M5 44h13q8 0 14-16t14-16h28M67 6l7 6-7 6m0 4 7 6-7 6m0 4 7 6-7 6" }],
+        ["circle", { cx: "10", cy: "12", r: "4" }],
+        ["circle", { cx: "10", cy: "28", r: "4" }],
+        ["circle", { cx: "10", cy: "44", r: "4" }],
+      ],
+    },
+    {
+      index: 2,
+      title: "Harness-Model 协同演进",
+      meta: "工具调用 · BFCL",
+      strategy: "Harness → 模型训练 → 联合复验",
+      icon: "swarm",
+      art: [
+        ["path", { d: "m8 38 32 14 32-14-32-14Z" }],
+        ["path", { d: "m8 28 32 14 32-14-32-14Z" }],
+        ["path", { d: "m8 18 32 14 32-14L40 4Z" }],
+        ["circle", { cx: "40", cy: "18", r: "4" }],
+      ],
+    },
+  ];
+
+  const STATUS_LABELS = {
+    idle: "等待输入",
+    planning: "规划中",
+    clarify: "等待补充",
+    review: "待确认方案",
+    failed: "规划失败",
+    started: "实验已创建",
+  };
+
+  function svgEl(tag, attrs = {}) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      el.setAttribute(k, String(v));
+    }
+    return el;
+  }
+
+  function iconSvg(name, cls = "") {
+    const svg = svgEl("svg", { "aria-hidden": "true" });
+    if (cls) svg.setAttribute("class", cls);
+    svg.appendChild(svgEl("use", { href: `#${name}` }));
+    return svg;
+  }
+
+  function createSprite() {
+    const svg = svgEl("svg", { class: "sprite", "aria-hidden": "true" });
+    const defs = svgEl("defs");
+
+    const symbols = {
+      plus: [["path", { d: "M5 12h14M12 5v14" }]],
+      history: [["path", { d: "M3 5v5h5M3.5 10A9 9 0 1 1 5 18M12 7v5l3 2" }]],
+      lab: [["path", { d: "M9 3h6m-5 0v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10" }]],
+      sliders: [
+        ["path", { d: "M4 6h16M4 12h16M4 18h16" }],
+        ["circle", { cx: "9", cy: "6", r: "2" }],
+        ["circle", { cx: "15", cy: "12", r: "2" }],
+        ["circle", { cx: "10", cy: "18", r: "2" }],
+      ],
+      moon: [["path", { d: "M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" }]],
+      sun: [
+        ["circle", { cx: "12", cy: "12", r: "4" }],
+        ["path", { d: "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1" }],
+      ],
+      arrow: [["path", { d: "M12 20V4m-7 7 7-7 7 7" }]],
+      refresh: [["path", { d: "M3 12a9 9 0 0 1 15.5-6.3L21 8m0-5v5h-5M21 12a9 9 0 0 1-15.5 6.3L3 16m0 5v-5h5" }]],
+      panel: [
+        ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "3" }],
+        ["path", { d: "M10 4v16" }],
+      ],
+      play: [["path", { d: "M6 4v16l14-8Z" }]],
+      stop: [["rect", { x: "6", y: "6", width: "12", height: "12", rx: "2" }]],
+      down: [["path", { d: "m6 9 6 6 6-6" }]],
+      check: [["path", { d: "m5 12 4.5 4.5L19 7" }]],
+      edit: [["path", { d: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" }]],
+      close: [["path", { d: "M18 6 6 18M6 6l12 12" }]],
+      alert: [
+        ["circle", { cx: "12", cy: "12", r: "9" }],
+        ["path", { d: "M12 8v5M12 16.5h.01" }],
+      ],
+      code: [["path", { d: "m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16" }]],
+      versions: [["path", { d: "m2 8 10-5 10 5-10 5Zm0 5 10 5 10-5M2 17l10 5 10-5" }]],
+      swarm: [
+        ["circle", { cx: "12", cy: "5", r: "3" }],
+        ["circle", { cx: "5", cy: "18", r: "3" }],
+        ["circle", { cx: "19", cy: "18", r: "3" }],
+        ["path", { d: "m10 8-4 7m8-7 4 7M8 18h8" }],
+      ],
+    };
+
+    const ribbon = svgEl("linearGradient", { id: "ribbon", x1: "0", y1: "0", x2: "1", y2: ".6" });
+    ribbon.append(
+      svgEl("stop", { "stop-color": "#14d8ff" }),
+      svgEl("stop", { offset: ".44", "stop-color": "#1476ff" }),
+      svgEl("stop", { offset: ".72", "stop-color": "#5244ef" }),
+      svgEl("stop", { offset: "1", "stop-color": "#9660ff" }),
+    );
+    const fold = svgEl("linearGradient", { id: "fold", x1: "0", y1: "0", x2: "1", y2: ".4" });
+    fold.append(
+      svgEl("stop", { "stop-color": "#1155d5" }),
+      svgEl("stop", { offset: ".5", "stop-color": "#33b5ff" }),
+      svgEl("stop", { offset: "1", "stop-color": "#714bff" }),
+    );
+    const mark = svgEl("symbol", { id: "mark", viewBox: "0 0 100 64" });
+    mark.append(
+      svgEl("path", {
+        fill: "url(#ribbon)",
+        "fill-rule": "evenodd",
+        d: "M50 22C42 12 36 6 25 6C10 6 1 18 1 32s9 26 24 26c11 0 17-7 25-17 8 10 14 17 25 17 15 0 24-12 24-26S90 6 75 6C64 6 58 12 50 22ZM42 32C35 41 31 46 25 46c-8 0-12-6-12-14s4-14 12-14c6 0 10 5 17 14Zm16 0c7-9 11-14 17-14 8 0 12 6 12 14s-4 14-12 14c-6 0-10-5-17-14Z",
+      }),
+      svgEl("path", {
+        fill: "url(#fold)",
+        d: "M25 6C45 6 59 46 75 46c7 0 12-6 12-14 0 15-8 26-18 25C53 54 37 18 25 18c-7 0-12 6-12 14C13 18 17 8 25 6Z",
+      }),
+    );
+    defs.append(ribbon, fold, mark);
+
+    for (const [id, paths] of Object.entries(symbols)) {
+      const sym = svgEl("symbol", { id, viewBox: "0 0 24 24" });
+      for (const [tag, attrs] of paths) sym.appendChild(svgEl(tag, attrs));
+      defs.appendChild(sym);
+    }
+
+    svg.appendChild(defs);
+    return svg;
+  }
+
+  function createRingController(canvas) {
+    const ctx = canvas.getContext ? canvas.getContext("2d") : null;
+    const motion = typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : { matches: false };
+    const tau = Math.PI * 2;
+    const { sin, cos } = Math;
+    let seed = 53;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const dust = Array.from({ length: 1350 }, () => ({
+      angle: random() * tau,
+      offset: (random() + random() - 1) * 83,
+      radius: 0.35 + random() ** 4 * 1.6,
+      speed: 0.04 + random() * 0.12,
+    }));
+    const samples = Array.from({ length: 241 }, (_, j) => {
+      const a = (j * tau) / 240;
+      return { a, x: cos(a), y: sin(a) };
+    });
+
+    let phase = 0;
+    let previous = 0;
+    let frame = 0;
+    let isDark = false;
+    let mode = "ambient"; // "ambient" | "active" | "static"
+    let destroyed = false;
+
+    function circle(x, y, r, fill) {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, tau);
+      if (fill) ctx.fill();
+      else ctx.stroke();
+    }
+
+    function draw() {
+      if (!ctx || destroyed) return;
+      const night = isDark;
+      ctx.clearRect(-240, -240, 480, 480);
+
+      const gradient = ctx.createLinearGradient(-146, -64, 145, 60);
+      gradient.addColorStop(0, night ? "#4be4ff" : "#00bfe9");
+      gradient.addColorStop(0.32, night ? "#529cff" : "#187aff");
+      gradient.addColorStop(0.64, night ? "#738cff" : "#5050ff");
+      gradient.addColorStop(1, night ? "#d790ff" : "#994dff");
+
+      const halo = ctx.createRadialGradient(0, 0, 25, 0, 0, 215);
+      halo.addColorStop(0, night ? "#3468f530" : "#fffffffa");
+      halo.addColorStop(0.39, night ? "#526bff16" : "#ffffffa0");
+      halo.addColorStop(0.64, night ? "#6357e761" : "#84a4ff40");
+      halo.addColorStop(0.83, night ? "#4675fc20" : "#85afff17");
+      halo.addColorStop(1, "#698cff00");
+
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = halo;
+      circle(0, 0, 215, true);
+
+      ctx.fillStyle = ctx.strokeStyle = gradient;
+      ctx.lineWidth = 0.6;
+      ctx.globalAlpha = 0.26;
+      for (const r of [79, 103, 184]) circle(0, 0, r, false);
+      ctx.setLineDash([1, 4]);
+      circle(0, 0, 199, false);
+      circle(0, 0, 97, false);
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      for (let j = 0; j < 160; j += 1) {
+        const a = (j / 160) * tau;
+        const r = j % 10 ? 189 : 194;
+        ctx.moveTo(185 * cos(a), 185 * sin(a));
+        ctx.lineTo(r * cos(a), r * sin(a));
+      }
+      ctx.stroke();
+
+      for (let layer = 0; layer < 3; layer += 1) {
+        const n = layer === 0 ? 46 : 24;
+        for (let i = 0; i < n; i += 1) {
+          const u = i / (n - 1) - 0.5;
+          const f = layer * 2.1 + phase;
+          ctx.globalAlpha = (layer === 0 ? 0.35 : 0.19) + 0.08 * cos(u * tau);
+          ctx.lineWidth = i % 7 === 0 ? 1.1 : 0.68;
+          ctx.beginPath();
+          for (const { a, x, y } of samples) {
+            const radius =
+              141 +
+              6 * sin(3 * a - phase) +
+              17 * sin(2 * a + f + u * 2.5) +
+              8 * cos(5 * a - f + u * 2) +
+              24 * u * sin(3 * a + f);
+            ctx.lineTo(x * radius, y * radius);
+          }
+          ctx.stroke();
+        }
+      }
+
+      for (const p of dust) {
+        const a = p.angle + phase * p.speed;
+        const r = 145 + p.offset + 10 * sin(4 * a - phase);
+        ctx.globalAlpha = 0.34 + 0.28 * sin(phase * 2 + p.angle * 9 + p.offset);
+        circle(r * cos(a), r * sin(a), p.radius, true);
+      }
+
+      for (let j = 0; j < 7; j += 1) {
+        const a = phase * 0.33 + j * 2.4;
+        const r = [184, 103, 165][j % 3];
+        ctx.globalAlpha = 0.16;
+        circle(r * cos(a), r * sin(a), 7, true);
+        ctx.globalAlpha = 0.9;
+        circle(r * cos(a), r * sin(a), 2.8, true);
+      }
+    }
+
+    function stopRaf() {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    }
+
+    function tick(now) {
+      if (destroyed) return;
+      if (!previous || now - previous >= 40) {
+        const speed = mode === "active" ? 0.00115 : 0.00032;
+        if (previous) phase += Math.min(80, now - previous) * speed;
+        previous = now;
+        draw();
+      }
+      frame = requestAnimationFrame(tick);
+    }
+
+    function update() {
+      if (!ctx || destroyed) return;
+      stopRaf();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const size = Math.round((canvas.clientWidth || 0) * dpr);
+      if (!size || document.hidden) return;
+      if (canvas.width !== size || canvas.height !== size) {
+        canvas.width = size;
+        canvas.height = size;
+      }
+      ctx.setTransform(size / 480, 0, 0, size / 480, size / 2, size / 2);
+      draw();
+      if (!motion.matches && mode !== "static") {
+        previous = 0;
+        frame = requestAnimationFrame(tick);
+      }
+    }
+
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
+    resizeObserver?.observe(canvas);
+    motion.addEventListener?.("change", update);
+    document.addEventListener("visibilitychange", update);
+
+    return {
+      setState(nextDark, nextMode) {
+        const changed = isDark !== nextDark || mode !== nextMode;
+        isDark = nextDark;
+        mode = nextMode;
+        if (changed) update();
+      },
+      resize: update,
+      destroy() {
+        destroyed = true;
+        stopRaf();
+        resizeObserver?.disconnect();
+        motion.removeEventListener?.("change", update);
+        document.removeEventListener("visibilitychange", update);
+      },
+    };
+  }
+
+  function formatCounts(counts) {
+    if (!counts || typeof counts !== "object") return "";
+    const parts = [];
+    if (counts.train != null) parts.push(`Train ${counts.train}`);
+    if (counts.val != null) parts.push(`Val ${counts.val}`);
+    else if (counts.gate != null) parts.push(`Gate ${counts.gate}`);
+    if (counts.test != null) parts.push(`Test ${counts.test}`);
+    else if (counts.sealed != null) parts.push(`Sealed ${counts.sealed}`);
+    return parts.join(" / ");
+  }
+
+  function harnessItemFor(harnesses, backendId) {
+    if (!harnesses || !Array.isArray(harnesses.items) || !backendId) return null;
+    return harnesses.items.find((item) => item && item.id === backendId) || null;
+  }
+
+  function isHarnessReadyForRole(harnesses, backendId, roleKey) {
+    if (!harnesses || !Array.isArray(harnesses.items)) return true;
+    const item = harnessItemFor(harnesses, backendId);
+    return Boolean(
+      item &&
+      item.connected === true &&
+      Array.isArray(item.ready) &&
+      item.ready.includes(roleKey) &&
+      (!Array.isArray(item.roles) || item.roles.includes(roleKey))
+    );
+  }
+
+  function harnessUnavailableReason(harnesses, backendId, roleKey) {
+    const item = harnessItemFor(harnesses, backendId);
+    if (!item) return "尚未接入";
+    if (item.reasons && typeof item.reasons[roleKey] === "string" && item.reasons[roleKey]) {
+      return item.reasons[roleKey];
+    }
+    return item.connected ? `当前不可用于 ${roleKey}` : "尚未接入";
+  }
+
+  function resolveDefaultRoleProfile(profiles, roleBindingProfile, harnessProfile, defaultProfileId) {
+    const list = Array.isArray(profiles) ? profiles : [];
+    const find = (id) => (id ? list.find((p) => p.id === id) || null : null);
+    return find(roleBindingProfile) || find(harnessProfile) || find(defaultProfileId) || null;
+  }
+
+  function summaryRows(summary, roles, harnesses = null) {
+    if (!summary || typeof summary !== "object") return [];
+    const backendMap = { liteagent: "LiteAgent", jiuwenswarm: "JiuwenSwarm" };
+    const optMap = { artifact: "产物 (Artifact)", harness: "Harness" };
+    const countsText = formatCounts(summary.counts);
+    const tokenText =
+      summary.token_limit === null
+        ? "未设上限"
+        : summary.token_limit !== undefined
+          ? Number(summary.token_limit).toLocaleString("zh-CN")
+          : null;
+
+    const describe = (name) => {
+      const role = roles[name];
+      if (!role) return summary[name];
+      return [backendDisplayLabel(role.backend, role, harnesses), role.model, role.source].filter(Boolean).join(" · ");
+    };
+    const candidates = [
+      { label: "优化目标 (Target)", value: describe("target") },
+      { label: "优化执行器 (Worker)", value: describe("worker") },
+      { label: "可修改范围 (Scope)", value: summary.scope },
+      { label: "数据集 / 场景", value: summary.dataset },
+      { label: "优化对象", value: optMap[summary.optimization_object] || summary.optimization_object },
+      { label: "Harness 底座", value: backendMap[summary.backend] || summary.backend },
+      { label: "优化方法", value: summary.method ? String(summary.method).toUpperCase() : "沿用模板" },
+      { label: "运行轮数", value: summary.max_attempts != null ? String(summary.max_attempts) : null },
+      { label: "数据划分", value: countsText || null },
+      { label: "Token 预算", value: tokenText },
+      { label: "费用上限", value: summary.cost_limit != null ? String(summary.cost_limit) : null },
+      { label: "实验模型", value: roles.target?.model || roles.worker?.model ? null : summary.model, mono: true },
+      { label: "运行镜像", value: summary.image, mono: true },
+      { label: "任务模板", value: summary.template, mono: true },
+    ];
+    return candidates.filter((item) => item.value !== null && item.value !== undefined && item.value !== "");
+  }
+
+  function noticeTone(model) {
+    if (model.disabled || model.status === "failed") return "bad";
+    if (model.runStatus === "失败") return "bad";
+    if (["待确认", "已停止", "执行已中断", "停止中"].includes(model.runStatus)) return "warn";
+    if (/^(?:状态待确认|无法|失败|错误|中断|无效)/.test(model.notice)) return "bad";
+    if (/警告|注意|受限|未连接|不可用|尚未接入/.test(model.notice)) return "warn";
+    if (model.status === "review" || model.status === "started") return "ok";
+    return "info";
+  }
+
+  function isCliManagedBackend(backendId, roleObj = null) {
+    // A Codex Harness can use the Broker, unlike an external CLI mutator.
+    return Boolean(roleObj?.external && (backendId === roleObj.backend || ["codex", "workswarm"].includes(backendId)));
+  }
+
+  function normalizeProfiles(rawProfiles) {
+    if (!Array.isArray(rawProfiles)) return [];
+    return rawProfiles
+      .filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
+      .map((item) => ({
+        id: item.id,
+        name: typeof item.name === "string" && item.name ? item.name : item.id,
+        model: typeof item.model === "string" ? item.model : "",
+      }));
+  }
+
+  function normalizeRole(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const backends = Array.isArray(raw.backends)
+      ? raw.backends
+          .filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
+          .map((item) => ({
+            id: item.id,
+            label: typeof item.label === "string" && item.label ? item.label : item.id,
+          }))
+      : [];
+    return {
+      backend: typeof raw.backend === "string" ? raw.backend : "",
+      model: typeof raw.model === "string" ? raw.model : "",
+      source: typeof raw.source === "string" ? raw.source : "",
+      profile: typeof raw.profile === "string" ? raw.profile : "",
+      backends,
+      editable: Boolean(raw.editable),
+      reason: typeof raw.reason === "string" ? raw.reason : "",
+      external: Boolean(raw.external),
+    };
+  }
+
+  function formatProfileOption(profile) {
+    return profile.model ? `${profile.name} (${profile.model})` : profile.name;
+  }
+
+  function backendDisplayLabel(backendId, roleObj, harnesses = null) {
+    if (!backendId) return "—";
+    const harnessItem = harnessItemFor(harnesses, backendId);
+    if (harnessItem?.label) return harnessItem.label;
+    const matched = roleObj?.backends?.find((b) => b.id === backendId);
+    if (matched) return matched.label;
+    const known = {
+      liteagent: "LiteAgent",
+      jiuwenswarm: "JiuwenSwarm",
+      codex: "Codex",
+      workswarm: "WorkSwarm",
+    };
+    return known[String(backendId).toLowerCase()] || backendId;
+  }
+
+  function formatRolePortMeta(roleObj, profiles, harnesses = null) {
+    if (!roleObj) return "";
+    const parts = [];
+    if (roleObj.backend) parts.push(backendDisplayLabel(roleObj.backend, roleObj, harnesses));
+    if (isCliManagedBackend(roleObj.backend, roleObj)) {
+      parts.push(roleObj.model ? `${roleObj.model} · CLI` : "CLI 管理");
+    } else if (roleObj.profile) {
+      const matched = profiles.find((p) => p.id === roleObj.profile);
+      parts.push(matched ? matched.name : roleObj.model || roleObj.profile);
+    } else if (roleObj.model) {
+      parts.push(roleObj.model);
+    }
+    return parts.join(" · ");
+  }
+
+  function button(text, iconName, cls = "") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    if (cls) btn.className = cls;
+    if (iconName) btn.appendChild(iconSvg(iconName));
+    if (text) {
+      btn.setAttribute("aria-label", text);
+      const span = document.createElement("span");
+      span.className = "btn-text";
+      span.textContent = text;
+      btn.appendChild(span);
+    }
+    return btn;
+  }
+
+  window.createAgentView = (host, onAction) => {
+    const shadow = host.attachShadow({ mode: "open" });
+
+    const stylesheet = document.createElement("link");
+    stylesheet.rel = "stylesheet";
+    stylesheet.href = "./agent-view.css?v=20261217-planner";
+
+    const shell = document.createElement("div");
+    shell.className = "shell is-home";
+
+    const sprite = createSprite();
+
+    // Header
+    const header = document.createElement("header");
+    header.className = "topbar";
+
+    const brandBtn = button("Co-RSI", "mark", "brand");
+    brandBtn.setAttribute("aria-label", "Co-RSI Agent 首页");
+
+    const envBadge = document.createElement("span");
+    envBadge.className = "env-badge";
+    envBadge.textContent = "Experiment Agent";
+
+    const nav = document.createElement("nav");
+    nav.className = "nav";
+    nav.setAttribute("aria-label", "Co-RSI Agent 导航");
+
+    const newBtn = button("新对话", "plus", "task-only");
+    const runsBtn = button("任务记录", "history");
+    const manualBtn = button("手动配置", "sliders");
+    const labBtn = button("RSI Lab", "lab", "lab-link");
+    const themeBtn = document.createElement("button");
+    themeBtn.type = "button";
+    themeBtn.className = "theme-btn";
+    themeBtn.setAttribute("aria-label", "切换深浅主题");
+    themeBtn.setAttribute("aria-pressed", "false");
+    themeBtn.appendChild(iconSvg("moon"));
+
+    nav.append(newBtn, runsBtn, manualBtn, labBtn, themeBtn);
+    header.append(brandBtn, envBadge, nav);
+
+    // Main dual-mode workspace
+    const main = document.createElement("main");
+
+    // Stage section
+    const stageSection = document.createElement("section");
+    stageSection.className = "stage";
+    stageSection.setAttribute("aria-label", "状态与方案画布");
+
+    const stageBar = document.createElement("div");
+    stageBar.className = "bar task-only";
+
+    const barLeft = document.createElement("div");
+    barLeft.className = "bar-left";
+    const panelToggleBtn = button("对话", "panel", "panel-toggle");
+    panelToggleBtn.setAttribute("aria-label", "展开或收起对话面板");
+    panelToggleBtn.setAttribute("aria-pressed", "true");
+    const statusPill = document.createElement("span");
+    statusPill.className = "status-pill";
+    statusPill.setAttribute("role", "status");
+    barLeft.append(panelToggleBtn, statusPill);
+
+    const barRight = document.createElement("div");
+    barRight.className = "bar-right";
+    const refreshBtn = button("刷新进度", "refresh", "secondary");
+    barRight.appendChild(refreshBtn);
+    stageBar.append(barLeft, barRight);
+
+    const engine = document.createElement("div");
+    engine.className = "engine";
+    const engineOrb = document.createElement("div");
+    engineOrb.className = "engine-orb";
+    const ringCanvas = document.createElement("canvas");
+    ringCanvas.className = "ring";
+    ringCanvas.setAttribute("aria-hidden", "true");
+    const core = document.createElement("div");
+    core.className = "core";
+    engineOrb.append(ringCanvas, core);
+
+    const enginePorts = document.createElement("div");
+    enginePorts.className = "engine-ports";
+    const portDefs = [
+      { icon: "swarm", roleKey: "target", roleTitle: "Target" },
+      { icon: "lab", roleKey: "", roleTitle: "Benchmark" },
+      { icon: "sliders", roleKey: "", roleTitle: "Scope" },
+      { icon: "versions", roleKey: "worker", roleTitle: "Worker" },
+    ];
+    const ports = portDefs.map(({ icon, roleKey, roleTitle }) => {
+      const port = document.createElement(roleKey ? "button" : "div");
+      if (roleKey) {
+        port.type = "button";
+        port.className = "port port-role";
+        port.dataset.role = roleKey;
+      } else {
+        port.className = "port";
+      }
+      const head = document.createElement("span");
+      head.className = "port-head";
+      const label = document.createElement("span");
+      label.className = "port-label";
+      const editTag = document.createElement("span");
+      editTag.className = "port-edit-tag";
+      editTag.hidden = true;
+      editTag.append(iconSvg("edit"), document.createTextNode("调整"));
+      head.append(label, editTag);
+      const value = document.createElement("strong");
+      const meta = document.createElement("span");
+      meta.className = "port-meta";
+      meta.hidden = true;
+      port.append(iconSvg(icon), head, value, meta);
+      if (roleKey) {
+        port.addEventListener("click", () => {
+          if (canEditRole(currentModel, roleKey)) {
+            openRoleModal(roleKey, port);
+          }
+        });
+      }
+      enginePorts.append(port);
+      return { port, label, editTag, value, meta, roleKey, roleTitle };
+    });
+    engine.append(engineOrb, enginePorts);
+
+    function canEditRole(model, roleKey) {
+      if (!roleKey || model.home || model.disabled || model.busy) return false;
+      if (model.status !== "review") return false;
+      return Boolean(model.roles?.[roleKey]?.editable);
+    }
+
+    function renderPorts(model) {
+      const plan = model.summary;
+      const targetRole = model.roles?.target || null;
+      const workerRole = model.roles?.worker || null;
+      const bindings = [
+        ["Target", plan?.target || plan?.backend || plan?.optimization_object || targetRole?.backend],
+        ["Benchmark", plan?.dataset],
+        ["Scope", plan?.scope],
+        ["Worker", plan?.worker || workerRole?.backend],
+      ];
+      let visibleCount = 0;
+      ports.forEach(({ port, label, editTag, value, meta, roleKey, roleTitle }, i) => {
+        const roleObj = roleKey ? model.roles?.[roleKey] || null : null;
+        const hasContent = Boolean(bindings[i][1]) || Boolean(roleObj);
+        port.hidden = !model.home && !hasContent;
+        if (!port.hidden) visibleCount += 1;
+
+        label.textContent = model.home ? ["评估", "分析", "验证", "优化"][i] : bindings[i][0];
+        if (!model.home && roleKey && roleObj?.backend) {
+          value.textContent = backendDisplayLabel(roleObj.backend, roleObj, model.harnesses);
+        } else {
+          value.textContent = model.home ? "" : bindings[i][1] || "";
+        }
+
+        if (roleKey) {
+          const editable = canEditRole(model, roleKey);
+          const lockedInReview = !model.home && model.status === "review" && Boolean(roleObj) && !roleObj.editable;
+          const roleBackendMissing = Boolean(
+            !model.home &&
+            model.status === "review" &&
+            editable &&
+            model.hasHarnessesMode &&
+            roleObj?.backend &&
+            !isHarnessReadyForRole(model.harnesses, roleObj.backend, roleKey)
+          );
+          port.disabled = !editable;
+          port.classList.toggle("is-editable", editable);
+          port.classList.toggle("is-locked-role", lockedInReview);
+          port.classList.toggle("is-unavailable-role", roleBackendMissing);
+          editTag.hidden = !editable;
+
+          const metaText = !model.home && roleObj
+            ? (lockedInReview && roleObj.reason
+              ? roleObj.reason
+              : roleBackendMissing
+                ? `不可用（${harnessUnavailableReason(model.harnesses, roleObj.backend, roleKey)}）`
+                : formatRolePortMeta(roleObj, model.profiles, model.harnesses))
+            : "";
+          meta.hidden = !metaText;
+          meta.textContent = metaText;
+          meta.dataset.tone = (lockedInReview && roleObj?.reason) || roleBackendMissing ? "warn" : "normal";
+
+          if (editable) {
+            port.setAttribute("aria-label", `调整 ${roleTitle} 覆盖设置`);
+            port.title = [value.textContent, metaText, roleObj?.reason, "点击调整本次实验覆盖"]
+              .filter(Boolean)
+              .join(" · ");
+          } else if (lockedInReview && roleObj?.reason) {
+            port.setAttribute("aria-label", `${roleTitle}（不可修改：${roleObj.reason}）`);
+            port.title = [value.textContent, roleObj.reason].filter(Boolean).join(" · ");
+          } else {
+            port.removeAttribute("aria-label");
+            port.title = [value.textContent, metaText].filter(Boolean).join(" · ");
+          }
+        } else {
+          editTag.hidden = true;
+          meta.hidden = true;
+          port.title = value.textContent;
+        }
+      });
+      enginePorts.hidden = !model.home && visibleCount === 0;
+    }
+
+    const heroTitle = document.createElement("h1");
+    heroTitle.className = "home-only";
+    heroTitle.textContent = "今天，你想让什么变得更好？";
+
+    const stageStack = document.createElement("div");
+    stageStack.className = "stage-stack task-only";
+
+    const noticeBanner = document.createElement("div");
+    noticeBanner.className = "notice-banner";
+    noticeBanner.setAttribute("role", "status");
+    noticeBanner.setAttribute("aria-live", "polite");
+    noticeBanner.hidden = true;
+    const noticeText = document.createElement("span");
+    noticeText.className = "notice-text";
+    const noticeActionBtn = button("前往接入 Harness", "", "notice-action");
+    noticeActionBtn.hidden = true;
+    noticeActionBtn.addEventListener("click", () => {
+      onAction("connect-harness", textarea.value);
+    });
+    noticeBanner.append(noticeText, noticeActionBtn);
+
+    // Review Card
+    const reviewCard = document.createElement("section");
+    reviewCard.className = "stage-card review-card";
+    reviewCard.setAttribute("aria-label", "完整实验方案审查");
+    reviewCard.hidden = true;
+
+    const reviewHead = document.createElement("div");
+    reviewHead.className = "card-head";
+    const reviewTitle = document.createElement("h2");
+    reviewTitle.textContent = "实验方案审查";
+    const reviewSub = document.createElement("span");
+    reviewSub.className = "card-sub";
+    reviewSub.textContent = "请完整核对配置、数据划分与预算上限后再启动";
+    reviewHead.append(reviewTitle, reviewSub);
+
+    const summaryList = document.createElement("dl");
+    summaryList.className = "summary-grid";
+
+    const yamlDetails = document.createElement("details");
+    yamlDetails.className = "yaml-details";
+    const yamlSummary = document.createElement("summary");
+    yamlSummary.textContent = "展开查看完整配置 YAML";
+    const yamlPre = document.createElement("pre");
+    yamlPre.className = "yaml-code";
+    yamlDetails.append(yamlSummary, yamlPre);
+
+    const reviewActions = document.createElement("div");
+    reviewActions.className = "actions";
+    const reviewNote = document.createElement("span");
+    reviewNote.className = "actions-note";
+    reviewNote.textContent = "如需调整，可在左侧对话输入修改意见。";
+    const startBtn = button("确认调用真实模型并运行", "play", "primary");
+    reviewActions.append(reviewNote, startBtn);
+    reviewCard.append(reviewHead, summaryList, yamlDetails, reviewActions);
+
+    // Run Progress Card
+    const runCard = document.createElement("section");
+    runCard.className = "stage-card run-card";
+    runCard.setAttribute("aria-label", "真实实验运行状态");
+    runCard.hidden = true;
+
+    const runHead = document.createElement("div");
+    runHead.className = "card-head";
+    const runNameEl = document.createElement("span");
+    runNameEl.className = "run-tag";
+    const runStatusEl = document.createElement("span");
+    runStatusEl.className = "status-pill";
+    runHead.append(runNameEl, runStatusEl);
+
+    const runStageLine = document.createElement("p");
+    runStageLine.className = "run-stage-line";
+
+    const statsGrid = document.createElement("div");
+    statsGrid.className = "stats-grid";
+    const emptyMetrics = document.createElement("p");
+    emptyMetrics.className = "empty-metrics";
+    emptyMetrics.textContent = "等待同步实验阶段与指标…";
+
+    const runActions = document.createElement("div");
+    runActions.className = "actions";
+    const stopBtn = button("停止运行", "stop", "danger-btn");
+    const resumeBtn = button("恢复运行", "play", "secondary");
+    const detailBtn = button("进入本次详情", "lab", "primary");
+    runActions.append(stopBtn, resumeBtn, detailBtn);
+    const pipeline = document.createElement("ol");
+    pipeline.className = "pipeline";
+    pipeline.setAttribute("aria-label", "实验阶段与调用情况");
+    runCard.append(runHead, runStageLine, pipeline, statsGrid, emptyMetrics, runActions);
+
+    // Non-review / non-run fallback actions
+    const stateActions = document.createElement("div");
+    stateActions.className = "state-actions";
+    const fallbackRefreshBtn = button("刷新状态", "refresh", "secondary");
+    const fallbackNewBtn = button("新对话", "plus", "secondary");
+    stateActions.append(fallbackRefreshBtn, fallbackNewBtn);
+
+    stageStack.append(noticeBanner, reviewCard, runCard, stateActions);
+    stageSection.append(stageBar, engine, heroTitle, stageStack);
+
+    // Conversation section
+    const convSection = document.createElement("section");
+    convSection.className = "conversation";
+    convSection.setAttribute("aria-label", "Co-RSI 对话");
+
+    const chatHead = document.createElement("div");
+    chatHead.className = "chat-head task-only";
+    const chatTitle = document.createElement("strong");
+    chatTitle.textContent = "任务对话";
+    const chatSub = document.createElement("span");
+    chatSub.textContent = "Co-RSI Agent";
+    chatHead.append(chatTitle, chatSub);
+
+    const messageLog = document.createElement("div");
+    messageLog.className = "messages task-only";
+    messageLog.setAttribute("role", "log");
+    messageLog.setAttribute("aria-label", "对话记录");
+
+    const pendingCard = document.createElement("section");
+    pendingCard.className = "pending-continue-card task-only";
+    pendingCard.setAttribute("aria-label", "待接入后继续的实验需求");
+    pendingCard.hidden = true;
+    const pendingHead = document.createElement("div");
+    pendingHead.className = "pending-continue-head";
+    const pendingBadge = document.createElement("span");
+    pendingBadge.className = "pending-continue-badge";
+    const pendingDismissBtn = button("", "close", "pending-dismiss");
+    pendingDismissBtn.setAttribute("aria-label", "取消保留需求");
+    pendingHead.append(pendingBadge, pendingDismissBtn);
+    const pendingPrompt = document.createElement("p");
+    pendingPrompt.className = "pending-continue-prompt";
+    const pendingGuide = document.createElement("p");
+    pendingGuide.className = "pending-continue-guide";
+    pendingGuide.hidden = true;
+    const pendingActions = document.createElement("div");
+    pendingActions.className = "pending-continue-actions";
+    const pendingPrimaryBtn = button("一键继续", "play", "primary pending-primary");
+    const pendingEditBtn = button("填回编辑", "edit", "secondary pending-edit");
+    pendingActions.append(pendingPrimaryBtn, pendingEditBtn);
+    pendingCard.append(pendingHead, pendingPrompt, pendingGuide, pendingActions);
+
+    const composerForm = document.createElement("form");
+    composerForm.className = "composer";
+    const textarea = document.createElement("textarea");
+    textarea.rows = 2;
+    textarea.maxLength = 6000;
+    textarea.setAttribute("aria-label", "描述实验优化目标或修改意见");
+    textarea.placeholder = "描述你的优化目标、评测基准与预算，或直接选择下方案例…";
+
+    const plannerToggle = button("", "swarm", "planner-toggle");
+    const plannerName = document.createElement("span");
+    plannerToggle.append(plannerName, iconSvg("down", "planner-chevron"));
+    plannerToggle.setAttribute("aria-expanded", "false");
+    plannerToggle.setAttribute("aria-controls", "planner-options");
+    const composerControls = document.createElement("div");
+    composerControls.id = "planner-options";
+    composerControls.className = "composer-controls";
+    composerControls.hidden = true;
+    const plannerHeading = document.createElement("strong");
+    plannerHeading.textContent = "本次对话的规划助手";
+
+    const runtimePicker = document.createElement("div");
+    runtimePicker.className = "runtime-picker";
+    runtimePicker.setAttribute("role", "group");
+    runtimePicker.setAttribute("aria-label", "选择规划助手");
+
+    const runtimeEmpty = document.createElement("p");
+    runtimeEmpty.className = "runtime-empty";
+    runtimeEmpty.textContent = "暂无已接入且就绪的规划助手";
+    runtimeEmpty.hidden = true;
+
+    const connectHarnessBtn = button("＋ 接入其他 Harness", "", "connect-harness");
+    connectHarnessBtn.setAttribute("aria-label", "接入其他 Harness");
+    connectHarnessBtn.hidden = true;
+
+    const profileField = document.createElement("label");
+    profileField.className = "profile-field";
+    profileField.hidden = true;
+    const profileLabel = document.createElement("span");
+    profileLabel.className = "model-label";
+    profileLabel.textContent = "模型连接";
+    const profileSelect = document.createElement("select");
+    profileSelect.className = "profile-select";
+    profileSelect.setAttribute("aria-label", "本次对话模型连接");
+    profileField.append(profileLabel, profileSelect);
+
+    const modelField = document.createElement("label");
+    modelField.className = "model-field";
+    const modelLabel = document.createElement("span");
+    modelLabel.className = "model-label";
+    modelLabel.textContent = "模型";
+    const modelInput = document.createElement("input");
+    modelInput.type = "text";
+    modelInput.className = "model-input";
+    modelInput.spellcheck = false;
+    modelInput.autocomplete = "off";
+    modelInput.setAttribute("aria-label", "规划模型，留空沿用 Lab");
+    modelInput.placeholder = "留空沿用 Lab";
+    modelField.append(modelLabel, modelInput);
+
+    const runtimeCliNote = document.createElement("span");
+    runtimeCliNote.className = "runtime-cli-note";
+    runtimeCliNote.textContent = "Codex 使用本地 CLI 配置";
+    runtimeCliNote.hidden = true;
+
+    const runtimeNote = document.createElement("p");
+    runtimeNote.className = "runtime-note";
+    runtimeNote.hidden = true;
+
+    const switchChat = button("新建对话并切换", "plus", "switch-chat");
+    composerControls.append(plannerHeading, runtimePicker, runtimeEmpty, connectHarnessBtn, profileField, modelField, runtimeCliNote, runtimeNote, switchChat);
+
+    const tools = document.createElement("div");
+    tools.className = "tools";
+    const settingsBtn = button("环境配置", "sliders", "composer-settings");
+    settingsBtn.setAttribute("aria-label", "环境配置");
+    const sendBtn = document.createElement("button");
+    sendBtn.type = "submit";
+    sendBtn.className = "send";
+    sendBtn.setAttribute("aria-label", "发送");
+    sendBtn.appendChild(iconSvg("arrow"));
+    tools.append(plannerToggle, composerControls, settingsBtn, sendBtn);
+    composerForm.append(textarea, tools);
+
+    convSection.append(chatHead, messageLog, pendingCard, composerForm);
+
+    const homeNotice = document.createElement("div");
+    homeNotice.className = "home-notice home-only";
+    homeNotice.setAttribute("role", "status");
+    homeNotice.setAttribute("aria-live", "polite");
+    homeNotice.hidden = true;
+
+    // 3 Case Cards
+    const caseShelf = document.createElement("section");
+    caseShelf.className = "case-shelf home-only";
+    caseShelf.setAttribute("aria-label", "典型案例（点击直接送规划）");
+
+    const caseButtons = CASE_CARDS.map((item) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "case-card";
+      card.setAttribute("aria-label", `${item.title}：点击将直接发送至规划助手`);
+
+      const art = svgEl("svg", { class: "case-art", viewBox: "0 0 80 56", "aria-hidden": "true" });
+      for (const [tag, attrs] of item.art) art.appendChild(svgEl(tag, attrs));
+
+      const meta = document.createElement("span");
+      meta.className = "case-meta";
+      const metaText = document.createElement("span");
+      metaText.textContent = item.meta;
+      meta.append(iconSvg(item.icon), metaText);
+
+      const title = document.createElement("strong");
+      title.textContent = item.title;
+
+      const foot = document.createElement("span");
+      foot.className = "case-foot";
+      const strat = document.createElement("span");
+      strat.textContent = item.strategy;
+      const actionTag = document.createElement("span");
+      actionTag.textContent = "一键适配";
+      actionTag.appendChild(iconSvg("arrow"));
+      foot.append(strat, actionTag);
+
+      card.append(art, meta, title, foot);
+      card.addEventListener("click", () => {
+        if (!currentModel.disabled && !currentModel.busy) {
+          flushModelInput();
+          onAction("case", item.index);
+        }
+      });
+      caseShelf.appendChild(card);
+      return card;
+    });
+
+    main.append(stageSection, convSection, homeNotice, caseShelf);
+
+    const footer = document.createElement("footer");
+    footer.className = "home-only";
+    footer.textContent = "规划使用已配置的助手模型，确认方案后才会启动实验。案例取决于当前工作区的模板与资源。";
+
+    // Role override modal (Target / Worker in review state)
+    const roleBackdrop = document.createElement("div");
+    roleBackdrop.className = "role-modal-backdrop";
+    roleBackdrop.hidden = true;
+
+    const roleModal = document.createElement("div");
+    roleModal.className = "role-modal";
+    roleModal.setAttribute("role", "dialog");
+    roleModal.setAttribute("aria-modal", "true");
+    roleModal.setAttribute("aria-labelledby", "roleModalTitle");
+    roleModal.tabIndex = -1;
+
+    const roleModalHead = document.createElement("div");
+    roleModalHead.className = "role-modal-head";
+    const roleModalTitles = document.createElement("div");
+    roleModalTitles.className = "role-modal-titles";
+    const roleModalEyebrow = document.createElement("span");
+    roleModalEyebrow.className = "role-modal-eyebrow";
+    roleModalEyebrow.textContent = "本次实验覆盖";
+    const roleModalTitle = document.createElement("h2");
+    roleModalTitle.id = "roleModalTitle";
+    roleModalTitles.append(roleModalEyebrow, roleModalTitle);
+    const roleModalClose = button("", "close", "role-modal-close");
+    roleModalClose.setAttribute("aria-label", "关闭");
+    roleModalHead.append(roleModalTitles, roleModalClose);
+
+    const roleCurrentBox = document.createElement("dl");
+    roleCurrentBox.className = "role-current-grid";
+    const roleCurrentItems = [
+      ["实际后端", false],
+      ["当前模型", true],
+      ["连接来源", false],
+    ].map(([labelText, mono]) => {
+      const item = document.createElement("div");
+      item.className = mono ? "role-current-item is-mono" : "role-current-item";
+      const dt = document.createElement("dt");
+      dt.textContent = labelText;
+      const dd = document.createElement("dd");
+      dd.textContent = "—";
+      item.append(dt, dd);
+      roleCurrentBox.append(item);
+      return dd;
+    });
+    const [roleCurrentBackend, roleCurrentModel, roleCurrentSource] = roleCurrentItems;
+
+    const roleAlert = document.createElement("div");
+    roleAlert.className = "role-alert";
+    roleAlert.setAttribute("role", "note");
+    roleAlert.hidden = true;
+    const roleAlertBody = document.createElement("div");
+    roleAlertBody.className = "role-alert-body";
+    const roleAlertText = document.createElement("span");
+    const roleAlertAction = button("前往接入 Harness", "", "role-alert-action");
+    roleAlertAction.hidden = true;
+    roleAlertAction.addEventListener("click", () => {
+      closeRoleModal(false);
+      onAction("connect-harness", textarea.value);
+    });
+    roleAlertBody.append(roleAlertText, roleAlertAction);
+    roleAlert.append(iconSvg("alert"), roleAlertBody);
+
+    const roleForm = document.createElement("form");
+    roleForm.className = "role-form";
+
+    const roleBackendField = document.createElement("label");
+    roleBackendField.className = "role-field";
+    const roleBackendLabel = document.createElement("span");
+    roleBackendLabel.className = "role-field-label";
+    roleBackendLabel.textContent = "执行后端";
+    const roleBackendSelect = document.createElement("select");
+    roleBackendSelect.className = "role-select";
+    const roleBackendStatic = document.createElement("span");
+    roleBackendStatic.className = "role-static-val";
+    roleBackendStatic.hidden = true;
+    roleBackendField.append(roleBackendLabel, roleBackendSelect, roleBackendStatic);
+
+    const roleProfileField = document.createElement("label");
+    roleProfileField.className = "role-field";
+    const roleProfileLabel = document.createElement("span");
+    roleProfileLabel.className = "role-field-label";
+    roleProfileLabel.textContent = "模型连接";
+    const roleProfileSelect = document.createElement("select");
+    roleProfileSelect.className = "role-select";
+    roleProfileField.append(roleProfileLabel, roleProfileSelect);
+
+    const roleCliNote = document.createElement("div");
+    roleCliNote.className = "role-cli-note";
+    roleCliNote.hidden = true;
+    roleCliNote.textContent = "模型由 CLI 管理（Codex / WorkSwarm 使用本地 CLI 配置）";
+
+    const roleModalFoot = document.createElement("div");
+    roleModalFoot.className = "role-modal-foot";
+    const roleModalNote = document.createElement("p");
+    roleModalNote.className = "role-modal-note";
+    roleModalNote.textContent = "应用仅提交方案修订，不会直接启动实验。";
+    const roleModalActions = document.createElement("div");
+    roleModalActions.className = "role-modal-actions";
+    const roleCancelBtn = button("取消", "", "secondary");
+    const roleConfirmBtn = document.createElement("button");
+    roleConfirmBtn.type = "submit";
+    roleConfirmBtn.className = "primary";
+    roleConfirmBtn.textContent = "确认更改";
+    roleModalActions.append(roleCancelBtn, roleConfirmBtn);
+    roleModalFoot.append(roleModalNote, roleModalActions);
+
+    roleForm.append(roleBackendField, roleProfileField, roleCliNote, roleModalFoot);
+    roleModal.append(roleModalHead, roleCurrentBox, roleAlert, roleForm);
+    roleBackdrop.append(roleModal);
+
+    shell.append(sprite, header, main, footer, roleBackdrop);
+    shadow.append(stylesheet, shell);
+
+    const ring = createRingController(ringCanvas);
+    stylesheet.addEventListener("load", () => ring.resize());
+
+    let currentModel = {
+      dark: false,
+      disabled: false,
+      busy: false,
+      home: true,
+      messages: [],
+      draft: "",
+      pendingContinue: null,
+      harnessGuidance: null,
+      status: "idle",
+      notice: "",
+      summary: null,
+      preview: "",
+      runName: "",
+      runStatus: "",
+      stage: "",
+      metrics: [],
+      stages: [],
+      canStart: false,
+      canStop: false,
+      canResume: false,
+      runtimes: [],
+      runtime: "",
+      staleRuntime: "",
+      staleRuntimeLabel: "",
+      staleReason: "",
+      hasHarnessesMode: false,
+      harnesses: null,
+      plannerModel: "",
+      defaultModel: "",
+      defaultProfileId: "",
+      defaultProfileSource: "",
+      modelConfigRoles: {},
+      runtimeLocked: false,
+      profiles: [],
+      plannerProfile: "",
+      roles: { target: null, worker: null },
+      events: [],
+    };
+    let collapsed = false;
+    let renderedMessages = [];
+    let renderedRuntimeKey = "";
+    let renderedProfileKey = "";
+    let runtimeChips = [];
+    let lastEmittedModel = "";
+    let modelComposing = false;
+    let lastPreviewKey = "";
+    let activeRoleKey = "";
+    let roleTriggerEl = null;
+    let roleDraftBackend = "";
+    let roleDraftProfile = "";
+    let destroyed = false;
+
+    function autoResizeTextarea() {
+      textarea.style.height = "auto";
+      textarea.style.height = `${Math.min(160, Math.max(44, textarea.scrollHeight))}px`;
+    }
+
+    function emitModel(rawValue) {
+      const nextValue = String(rawValue ?? "").trim();
+      if (nextValue === lastEmittedModel) return;
+      lastEmittedModel = nextValue;
+      onAction("model", nextValue);
+    }
+
+    function flushModelInput() {
+      if (destroyed || plannerToggle.hidden || modelField.hidden || modelInput.disabled) return;
+      modelComposing = false;
+      emitModel(modelInput.value);
+    }
+
+    function submitComposer() {
+      if (destroyed || currentModel.disabled || currentModel.busy) return;
+      flushModelInput();
+      const text = textarea.value.trim();
+      if (!text) {
+        textarea.focus();
+        return;
+      }
+      const accepted = onAction("send", text);
+      if (accepted !== false) {
+        textarea.value = "";
+        textarea.style.height = "";
+      }
+    }
+
+    modelInput.addEventListener("compositionstart", () => {
+      modelComposing = true;
+    });
+    modelInput.addEventListener("compositionend", () => {
+      modelComposing = false;
+      emitModel(modelInput.value);
+    });
+    modelInput.addEventListener("input", () => {
+      if (!modelComposing) emitModel(modelInput.value);
+    });
+    modelInput.addEventListener("change", () => {
+      modelComposing = false;
+      emitModel(modelInput.value);
+    });
+    function setPlannerOpen(open, restoreFocus = false) {
+      composerControls.hidden = !open;
+      plannerToggle.setAttribute("aria-expanded", String(open));
+      if (open) {
+        const rect = plannerToggle.getBoundingClientRect();
+        const below = rect.top < 300 && window.innerHeight - rect.bottom > rect.top;
+        composerControls.classList.toggle("opens-below", below);
+        const space = below ? window.innerHeight - rect.bottom : rect.top;
+        composerControls.style.maxHeight = `${Math.max(120, space - 18)}px`;
+      } else if (restoreFocus) {
+        plannerToggle.focus();
+      }
+    }
+
+    plannerToggle.addEventListener("click", () => setPlannerOpen(composerControls.hidden));
+    connectHarnessBtn.addEventListener("click", () => {
+      setPlannerOpen(false);
+      onAction("connect-harness", textarea.value);
+    });
+    pendingPrimaryBtn.addEventListener("click", () => {
+      if (destroyed || currentModel.busy) return;
+      onAction("continue-pending");
+    });
+    pendingEditBtn.addEventListener("click", () => {
+      if (destroyed || currentModel.busy) return;
+      onAction("edit-pending");
+      textarea.focus();
+    });
+    pendingDismissBtn.addEventListener("click", () => {
+      if (destroyed || currentModel.busy) return;
+      onAction("dismiss-pending");
+    });
+    switchChat.addEventListener("click", () => {
+      onAction("new");
+      plannerToggle.focus();
+    });
+    function dismissPlanner(event) {
+      if (composerControls.hidden || composerControls.contains(event.target) || plannerToggle.contains(event.target)) return;
+      setPlannerOpen(false);
+    }
+    shadow.addEventListener("pointerdown", dismissPlanner, true);
+    shadow.addEventListener("focusin", dismissPlanner);
+    tools.addEventListener("keydown", (event) => {
+      if (composerControls.hidden || event.isComposing) return;
+      if (event.key === "Escape" || (event.key === "Enter" && event.target === modelInput)) {
+        event.preventDefault();
+        setPlannerOpen(false, true);
+      }
+    });
+
+    profileSelect.addEventListener("change", () => {
+      if (
+        destroyed ||
+        currentModel.disabled ||
+        currentModel.busy ||
+        currentModel.runtimeLocked
+      ) {
+        return;
+      }
+      onAction("planner-profile", profileSelect.value);
+      setPlannerOpen(false, true);
+    });
+
+    function fillProfileOptions(selectEl, profiles, selectedId, defaultLabel, missingSuffix) {
+      const options = [];
+      const defOpt = document.createElement("option");
+      defOpt.value = "";
+      defOpt.textContent = defaultLabel;
+      options.push(defOpt);
+      for (const p of profiles) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = formatProfileOption(p);
+        options.push(opt);
+      }
+      if (selectedId && !profiles.some((p) => p.id === selectedId)) {
+        const extra = document.createElement("option");
+        extra.value = selectedId;
+        extra.textContent = `${selectedId}${missingSuffix}`;
+        options.push(extra);
+      }
+      selectEl.replaceChildren(...options);
+      selectEl.value = selectedId;
+    }
+
+    function syncRoleModalFields(roleObj) {
+      if (!roleObj) return;
+      const harnesses = currentModel.hasHarnessesMode ? currentModel.harnesses : null;
+      const roleLabel = activeRoleKey === "target" ? "Target（优化目标）" : "Worker（优化执行器）";
+      roleModalTitle.textContent = `${roleLabel} · 模型与后端`;
+
+      roleCurrentBackend.textContent = backendDisplayLabel(roleObj.backend, roleObj, harnesses);
+      roleCurrentModel.textContent = isCliManagedBackend(roleObj.backend, roleObj)
+        ? (roleObj.model ? `${roleObj.model}（CLI 管理）` : "由 CLI 管理")
+        : (roleObj.model || "—");
+      roleCurrentSource.textContent = roleObj.source || "—";
+
+      const hasBackends = roleObj.backends.length > 0;
+      const recipeBackends = roleObj.backends.map((b) => ({
+        id: b.id,
+        label: backendDisplayLabel(b.id, roleObj, harnesses),
+        ready: !harnesses || isHarnessReadyForRole(harnesses, b.id, activeRoleKey),
+      }));
+      const availableBackends = recipeBackends.filter((b) => b.ready);
+      let selectedBackendReady = true;
+
+      roleBackendSelect.hidden = !hasBackends;
+      roleBackendStatic.hidden = hasBackends;
+      if (hasBackends) {
+        if (!roleDraftBackend || !recipeBackends.some((b) => b.id === roleDraftBackend)) {
+          roleDraftBackend = recipeBackends.some((b) => b.id === roleObj.backend)
+            ? roleObj.backend
+            : (availableBackends[0]?.id || roleObj.backend || recipeBackends[0].id);
+        }
+        selectedBackendReady = availableBackends.some((b) => b.id === roleDraftBackend);
+        const options = [];
+        if (!selectedBackendReady && roleDraftBackend) {
+          const staleOpt = document.createElement("option");
+          staleOpt.value = roleDraftBackend;
+          staleOpt.textContent = `${backendDisplayLabel(roleDraftBackend, roleObj, harnesses)}（当前选择 · 不可用）`;
+          staleOpt.disabled = true;
+          options.push(staleOpt);
+        }
+        for (const b of availableBackends) {
+          const opt = document.createElement("option");
+          opt.value = b.id;
+          opt.textContent = b.label;
+          options.push(opt);
+        }
+        roleBackendSelect.replaceChildren(...options);
+        roleBackendSelect.value = roleDraftBackend;
+        roleBackendSelect.disabled = availableBackends.length === 0;
+      } else {
+        selectedBackendReady = !harnesses || !roleObj.backend || isHarnessReadyForRole(harnesses, roleObj.backend, activeRoleKey);
+        const staticLabel = backendDisplayLabel(roleObj.backend, roleObj, harnesses);
+        roleBackendStatic.textContent = selectedBackendReady ? staticLabel : `${staticLabel}（不可用）`;
+      }
+
+      const filteredCount = harnesses ? recipeBackends.length - availableBackends.length : 0;
+      let alertMessage = roleObj.reason || "";
+      if (!selectedBackendReady && roleDraftBackend) {
+        const reason = harnessUnavailableReason(harnesses, roleDraftBackend, activeRoleKey);
+        const label = backendDisplayLabel(roleDraftBackend, roleObj, harnesses);
+        alertMessage = availableBackends.length > 0
+          ? `当前后端「${label}」不可用：${reason}。请改选其他可用后端，或前往接入后使用。`
+          : `当前后端「${label}」不可用：${reason}，且暂无其他可用后端。请先前往接入。`;
+      } else if (!alertMessage && filteredCount > 0) {
+        alertMessage = "部分配方支持的后端尚未接入或未就绪，已从可选项中过滤。";
+      }
+      roleAlert.hidden = !alertMessage;
+      roleAlertText.textContent = alertMessage;
+      roleAlertAction.hidden = !(harnesses && (!selectedBackendReady || filteredCount > 0));
+
+      const cliManaged = isCliManagedBackend(roleDraftBackend, roleObj);
+      roleProfileField.hidden = cliManaged;
+      roleCliNote.hidden = !cliManaged;
+      if (!cliManaged) {
+        const roleBindingProfile = currentModel.modelConfigRoles?.[activeRoleKey]?.profile || "";
+        const draftHarnessProfile = harnesses
+          ? (harnessItemFor(harnesses, roleDraftBackend)?.profile || "")
+          : "";
+        const resolvedDefault = resolveDefaultRoleProfile(
+          currentModel.profiles,
+          roleBindingProfile,
+          draftHarnessProfile,
+          currentModel.defaultProfileId,
+        );
+        const defaultLabel = resolvedDefault
+          ? `沿用默认 (${formatProfileOption(resolvedDefault)})`
+          : "沿用默认";
+        fillProfileOptions(
+          roleProfileSelect,
+          currentModel.profiles,
+          roleDraftProfile,
+          defaultLabel,
+          " (当前覆盖)",
+        );
+      }
+      const canSubmit = canEditRole(currentModel, activeRoleKey) && Boolean(roleDraftBackend) && selectedBackendReady;
+      roleConfirmBtn.disabled = !canSubmit;
+    }
+
+    function openRoleModal(roleKey, triggerEl) {
+      const roleObj = currentModel.roles?.[roleKey];
+      if (!roleObj || !canEditRole(currentModel, roleKey)) return;
+      activeRoleKey = roleKey;
+      roleTriggerEl = triggerEl || null;
+      // Preserve the current backend on open without silently swapping unavailable choices.
+      roleDraftBackend = roleObj.backend || roleObj.backends[0]?.id || "";
+      roleDraftProfile = isCliManagedBackend(roleDraftBackend, roleObj) ? "" : roleObj.profile;
+      syncRoleModalFields(roleObj);
+      roleBackdrop.hidden = false;
+      const focusTarget = !roleBackendSelect.hidden && !roleBackendSelect.disabled
+        ? roleBackendSelect
+        : (!roleProfileSelect.hidden && !roleProfileSelect.disabled ? roleProfileSelect : roleCancelBtn);
+      focusTarget.focus();
+    }
+
+    function closeRoleModal(restoreFocus = true) {
+      if (roleBackdrop.hidden) return;
+      const trigger = roleTriggerEl;
+      activeRoleKey = "";
+      roleTriggerEl = null;
+      roleBackdrop.hidden = true;
+      if (restoreFocus && trigger && !trigger.disabled && !trigger.hidden && trigger.isConnected) {
+        trigger.focus();
+      }
+    }
+
+    roleBackendSelect.addEventListener("change", () => {
+      const roleObj = currentModel.roles?.[activeRoleKey];
+      if (!roleObj) return;
+      roleDraftBackend = roleBackendSelect.value;
+      if (isCliManagedBackend(roleDraftBackend, roleObj)) {
+        roleDraftProfile = "";
+      } else if (!roleDraftProfile && roleObj.profile) {
+        roleDraftProfile = roleObj.profile;
+      }
+      syncRoleModalFields(roleObj);
+    });
+
+    roleProfileSelect.addEventListener("change", () => {
+      roleDraftProfile = roleProfileSelect.value;
+    });
+
+    roleModalClose.addEventListener("click", () => closeRoleModal(true));
+    roleCancelBtn.addEventListener("click", () => closeRoleModal(true));
+    roleBackdrop.addEventListener("click", (event) => {
+      if (event.target === roleBackdrop) closeRoleModal(true);
+    });
+
+    roleModal.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeRoleModal(true);
+        return;
+      }
+      if (event.key === "Tab") {
+        const focusables = Array.from(
+          roleModal.querySelectorAll("button, select, input, [tabindex]:not([tabindex='-1'])"),
+        ).filter((el) => !el.disabled && !el.hidden && !el.closest("[hidden]"));
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = shadow.activeElement;
+        if (event.shiftKey && (active === first || !roleModal.contains(active))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    });
+
+    roleForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!activeRoleKey || !canEditRole(currentModel, activeRoleKey)) return;
+      const roleObj = currentModel.roles?.[activeRoleKey];
+      if (!roleObj) return;
+      const outBackend = roleObj.backends.length > 0 ? roleBackendSelect.value : roleObj.backend;
+      if (!outBackend) return;
+      if (currentModel.hasHarnessesMode && !isHarnessReadyForRole(currentModel.harnesses, outBackend, activeRoleKey)) {
+        return;
+      }
+      const outProfile = isCliManagedBackend(outBackend, roleObj) ? "" : roleProfileSelect.value;
+      const targetRole = activeRoleKey;
+      closeRoleModal(false);
+      onAction("role", {
+        role: targetRole,
+        backend: outBackend,
+        profile: outProfile,
+      });
+    });
+
+    textarea.addEventListener("input", () => {
+      autoResizeTextarea();
+      onAction("draft", textarea.value);
+    });
+    textarea.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        submitComposer();
+      }
+    });
+    composerForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitComposer();
+    });
+
+    brandBtn.addEventListener("click", () => {
+      if (!currentModel.home && !currentModel.disabled) onAction("new");
+    });
+    newBtn.addEventListener("click", () => onAction("new"));
+    fallbackNewBtn.addEventListener("click", () => onAction("new"));
+    runsBtn.addEventListener("click", () => onAction("runs"));
+    manualBtn.addEventListener("click", () => onAction("manual"));
+    settingsBtn.addEventListener("click", () => onAction("settings"));
+    labBtn.addEventListener("click", () => onAction("lab"));
+    detailBtn.addEventListener("click", () => onAction("lab"));
+    themeBtn.addEventListener("click", () => onAction("theme"));
+    refreshBtn.addEventListener("click", () => onAction("refresh"));
+    fallbackRefreshBtn.addEventListener("click", () => onAction("refresh"));
+    startBtn.addEventListener("click", () => {
+      if (currentModel.status === "review" && !currentModel.busy && !currentModel.disabled) {
+        onAction("start");
+      }
+    });
+    stopBtn.addEventListener("click", () => {
+      if (currentModel.canStop && !currentModel.busy && !currentModel.disabled) {
+        onAction("stop");
+      }
+    });
+    resumeBtn.addEventListener("click", () => {
+      if (currentModel.canResume && !currentModel.busy && !currentModel.disabled) {
+        onAction("resume");
+      }
+    });
+    panelToggleBtn.addEventListener("click", () => {
+      collapsed = !collapsed;
+      shell.classList.toggle("is-collapsed", collapsed);
+      panelToggleBtn.setAttribute("aria-pressed", String(!collapsed));
+      ring.resize();
+      if (!collapsed) messageLog.scrollTop = messageLog.scrollHeight;
+    });
+
+    function summarizeSteps(steps, streaming) {
+      if (!steps.length) return "";
+      if (streaming) {
+        const running = steps.findLast((item) => item.status === "running");
+        return running ? `正在规划 · ${steps.length} 步` : `执行中 · ${steps.length} 步`;
+      }
+      const skillStep = steps.find((item) => item.kind === "skill" || item.label.includes("技能"));
+      if (steps.length === 1) return steps[0].label;
+      if (skillStep) return `${skillStep.label} 等 ${steps.length} 步`;
+      return `已完成 ${steps.length} 步规划检查`;
+    }
+
+    function normalizeMsgSteps(msg) {
+      if (!Array.isArray(msg?.steps)) return [];
+      return msg.steps
+        .filter((item) => item && typeof item === "object" && item.label)
+        .map((item) => ({
+          id: String(item.id || ""),
+          kind: String(item.kind || "tool"),
+          label: String(item.label),
+          status: String(item.status || "done"),
+        }));
+    }
+
+    function createMessageNode(msg) {
+      const el = document.createElement("div");
+      if (msg.user) {
+        el.className = "message user";
+        el.appendChild(document.createTextNode(String(msg.text ?? "")));
+        return { el, user: true, text: String(msg.text ?? ""), stepsKey: "", reasoning: "", streaming: false, statusHint: "" };
+      }
+      el.className = "message assistant";
+      el.appendChild(iconSvg("mark", "logo"));
+
+      const traceDetails = document.createElement("details");
+      traceDetails.className = "msg-trace";
+      traceDetails.hidden = true;
+      const traceSummary = document.createElement("summary");
+      traceSummary.className = "msg-trace-summary";
+      const traceDot = document.createElement("span");
+      traceDot.className = "msg-trace-dot";
+      traceDot.setAttribute("aria-hidden", "true");
+      const traceLabel = document.createElement("span");
+      traceLabel.className = "msg-trace-label";
+      const traceChevron = iconSvg("down", "msg-trace-chevron");
+      traceSummary.append(traceDot, traceLabel, traceChevron);
+      const traceList = document.createElement("ul");
+      traceList.className = "msg-trace-list";
+      traceDetails.append(traceSummary, traceList);
+
+      const thinkingDetails = document.createElement("details");
+      thinkingDetails.className = "msg-thinking";
+      thinkingDetails.hidden = true;
+      const thinkingSummary = document.createElement("summary");
+      thinkingSummary.className = "msg-thinking-summary";
+      const thinkingLabel = document.createElement("span");
+      thinkingLabel.textContent = "思考过程";
+      thinkingSummary.append(thinkingLabel, iconSvg("down", "msg-trace-chevron"));
+      const thinkingBody = document.createElement("div");
+      thinkingBody.className = "msg-thinking-body";
+      thinkingDetails.append(thinkingSummary, thinkingBody);
+
+      const bodyWrap = document.createElement("div");
+      bodyWrap.className = "msg-body";
+      const bodyText = document.createTextNode("");
+      const cursorEl = document.createElement("span");
+      cursorEl.className = "stream-cursor";
+      cursorEl.setAttribute("aria-hidden", "true");
+      cursorEl.hidden = true;
+      bodyWrap.append(bodyText, cursorEl);
+
+      const hintWrap = document.createElement("div");
+      hintWrap.className = "msg-status-hint";
+      hintWrap.hidden = true;
+      const hintDots = document.createElement("span");
+      hintDots.className = "stream-dots";
+      hintDots.setAttribute("aria-hidden", "true");
+      const hintText = document.createElement("span");
+      hintWrap.append(hintDots, hintText);
+
+      el.append(traceDetails, thinkingDetails, bodyWrap, hintWrap);
+
+      const record = {
+        el,
+        user: false,
+        text: "",
+        stepsKey: "",
+        stepCount: 0,
+        reasoning: "",
+        streaming: false,
+        statusHint: "",
+        traceDetails,
+        traceLabel,
+        traceList,
+        thinkingDetails,
+        thinkingBody,
+        bodyWrap,
+        bodyText,
+        cursorEl,
+        hintWrap,
+        hintText,
+      };
+      patchAssistantNode(record, msg, true);
+      return record;
+    }
+
+    function patchAssistantNode(record, msg, isNew) {
+      const streaming = Boolean(msg.streaming);
+      const text = String(msg.text ?? "");
+      const reasoning = String(msg.reasoning ?? "");
+      const statusHint = String(msg.statusHint ?? "");
+      const steps = normalizeMsgSteps(msg);
+      const stepsKey = JSON.stringify(steps);
+      const finishedJustNow = record.streaming && !streaming;
+
+      record.el.dataset.streaming = streaming ? "true" : "false";
+
+      if (stepsKey !== record.stepsKey || streaming !== record.streaming) {
+        record.traceDetails.hidden = steps.length === 0;
+        record.traceDetails.classList.toggle("is-live", streaming && steps.some((s) => s.status === "running"));
+        if (steps.length > 0) {
+          record.traceLabel.textContent = summarizeSteps(steps, streaming);
+          record.traceList.replaceChildren(
+            ...steps.map((step) => {
+              const li = document.createElement("li");
+              li.className = "msg-trace-item";
+              li.dataset.status = step.status;
+              const marker = document.createElement("span");
+              marker.className = "msg-step-marker";
+              marker.setAttribute("aria-hidden", "true");
+              const span = document.createElement("span");
+              span.textContent = step.label;
+              li.append(marker, span);
+              return li;
+            }),
+          );
+          if (isNew) {
+            record.traceDetails.open = streaming;
+          } else if (finishedJustNow) {
+            record.traceDetails.open = false;
+          } else if (record.stepCount === 0 && streaming) {
+            record.traceDetails.open = true;
+          }
+        }
+        record.stepsKey = stepsKey;
+        record.stepCount = steps.length;
+      }
+
+      if (reasoning !== record.reasoning || streaming !== record.streaming) {
+        record.thinkingDetails.hidden = !reasoning;
+        if (reasoning) {
+          record.thinkingBody.textContent = reasoning;
+          if (isNew) {
+            record.thinkingDetails.open = streaming && !text;
+          } else if (finishedJustNow || (streaming && !record.text && text)) {
+            record.thinkingDetails.open = false;
+          } else if (!record.reasoning && streaming && !text) {
+            record.thinkingDetails.open = true;
+          }
+          if (record.thinkingDetails.open) {
+            record.thinkingBody.scrollTop = record.thinkingBody.scrollHeight;
+          }
+        }
+        record.reasoning = reasoning;
+      }
+
+      if (text !== record.text || streaming !== record.streaming) {
+        record.bodyText.nodeValue = text;
+        record.bodyWrap.hidden = !text && !streaming;
+        record.cursorEl.hidden = !(streaming && Boolean(text));
+        record.text = text;
+      }
+
+      if (statusHint !== record.statusHint || streaming !== record.streaming) {
+        record.hintWrap.hidden = !(streaming && Boolean(statusHint));
+        record.hintText.textContent = statusHint;
+        record.statusHint = statusHint;
+      }
+
+      record.streaming = streaming;
+    }
+
+    function syncMessages(nextMessages) {
+      const wasNearBottom =
+        messageLog.scrollHeight - messageLog.clientHeight - messageLog.scrollTop <= 48;
+      let prefixLen = 0;
+      while (
+        prefixLen < renderedMessages.length &&
+        prefixLen < nextMessages.length &&
+        renderedMessages[prefixLen].user === Boolean(nextMessages[prefixLen].user)
+      ) {
+        const prev = renderedMessages[prefixLen];
+        const next = nextMessages[prefixLen];
+        if (prev.user) {
+          if (prev.text !== String(next.text ?? "")) break;
+        } else if (
+          prev.text !== String(next.text ?? "") &&
+          !(prefixLen === nextMessages.length - 1 && (prev.streaming || Boolean(next.streaming)))
+        ) {
+          break;
+        }
+        prefixLen += 1;
+      }
+
+      if (prefixLen === renderedMessages.length && nextMessages.length >= renderedMessages.length) {
+        if (prefixLen > 0 && !renderedMessages[prefixLen - 1].user) {
+          patchAssistantNode(renderedMessages[prefixLen - 1], nextMessages[prefixLen - 1], false);
+        }
+        for (let i = renderedMessages.length; i < nextMessages.length; i += 1) {
+          const rec = createMessageNode(nextMessages[i]);
+          renderedMessages.push(rec);
+          messageLog.appendChild(rec.el);
+        }
+      } else {
+        renderedMessages = nextMessages.map((msg) => createMessageNode(msg));
+        messageLog.replaceChildren(...renderedMessages.map((rec) => rec.el));
+      }
+
+      if (wasNearBottom || prefixLen < nextMessages.length) {
+        messageLog.scrollTop = messageLog.scrollHeight;
+      }
+    }
+
+    function renderCore(model) {
+      core.replaceChildren();
+      if (model.home) {
+        core.appendChild(iconSvg("mark", "logo"));
+        return;
+      }
+      const eyebrow = document.createElement("span");
+      eyebrow.className = "core-eyebrow";
+      const title = document.createElement("span");
+      title.className = "core-title";
+      const sub = document.createElement("span");
+      sub.className = "core-sub";
+
+      if (model.runName) {
+        eyebrow.textContent = model.runStatus || "实验运行";
+        title.textContent = model.summary?.dataset || model.runName;
+        sub.textContent = model.stage || model.runName;
+      } else if (model.status === "review") {
+        eyebrow.textContent = "方案待确认";
+        title.textContent = model.summary?.dataset || model.summary?.template || "已生成配置";
+        sub.textContent = model.summary?.method ? String(model.summary.method).toUpperCase() : "请核对方案";
+      } else if (model.status === "planning" || model.busy) {
+        eyebrow.textContent = "Agent 规划中";
+        title.textContent = "正在解析需求";
+        sub.textContent = "请稍候或刷新状态";
+      } else if (model.status === "clarify") {
+        eyebrow.textContent = "需要补充";
+        title.textContent = "请回答问题";
+        sub.textContent = "在左侧对话继续";
+      } else if (model.status === "failed") {
+        eyebrow.textContent = "规划未完成";
+        title.textContent = "请调整或重试";
+        sub.textContent = "可修改描述或新建";
+      } else {
+        core.appendChild(iconSvg("mark", "logo"));
+        return;
+      }
+      core.append(eyebrow, title, sub);
+    }
+
+    function renderComposerControls(model) {
+      const hasRuntimes = model.runtimes.length > 0;
+      const showPlanner = model.hasHarnessesMode || hasRuntimes;
+      const hasProfiles = model.profiles.length > 0;
+      const isCodex = model.runtime.toLowerCase() === "codex";
+      plannerToggle.hidden = !showPlanner;
+      plannerToggle.disabled = model.disabled || model.busy;
+      if (!showPlanner || plannerToggle.disabled) setPlannerOpen(false);
+      if (!showPlanner) return;
+      const activeRuntime = model.runtimes.find(item => item.id === model.runtime);
+      plannerName.textContent = activeRuntime?.label || (hasRuntimes ? "选择助手" : "未接入助手");
+      const connection = model.profiles.find(item => item.id === model.plannerProfile);
+      const activeModel = !model.runtime ? "" : isCodex ? "本地 CLI" : model.plannerModel || connection?.model || model.defaultModel;
+      plannerToggle.title = [plannerName.textContent, activeModel, model.runtimeLocked ? "新建对话可切换" : "切换规划助手与模型"].filter(Boolean).join(" · ");
+      plannerToggle.setAttribute("aria-label", `规划助手：${plannerName.textContent}，查看或切换`);
+      switchChat.hidden = !model.runtimeLocked;
+      runtimeEmpty.hidden = !(model.hasHarnessesMode && !model.runtimeLocked && !hasRuntimes);
+      connectHarnessBtn.hidden = !model.hasHarnessesMode;
+      connectHarnessBtn.disabled = model.disabled || model.busy;
+
+      const nextKey = [
+        model.hasHarnessesMode ? "1" : "0",
+        model.runtimeLocked ? "1" : "0",
+        ...model.runtimes.map((r) => r.id),
+      ].join("\0");
+      if (nextKey !== renderedRuntimeKey) {
+        renderedRuntimeKey = nextKey;
+        runtimeChips = model.runtimes.map(({id}) => {
+          const chip = button("", "", "runtime-chip");
+          const textEl = document.createElement("span");
+          const reason = document.createElement("small");
+          chip.append(textEl, reason, iconSvg("check"));
+          chip.addEventListener("click", () => {
+            if (destroyed || chip.disabled) return;
+            if (id !== currentModel.runtime) {
+              flushModelInput();
+              onAction("runtime", id);
+            }
+            setPlannerOpen(false, true);
+          });
+          return { chip, reason, textEl };
+        });
+        runtimePicker.replaceChildren(...runtimeChips.map(({chip}) => chip));
+      }
+      runtimePicker.hidden = !hasRuntimes;
+      model.runtimes.forEach((item, index) => {
+        const { chip, reason, textEl } = runtimeChips[index];
+        const active = item.id === model.runtime;
+        textEl.textContent = item.label;
+        reason.textContent = item.available ? "" : item.reason || "不可用";
+        reason.hidden = item.available;
+        chip.classList.toggle("is-active", active);
+        chip.classList.toggle("is-unavailable", !item.available);
+        chip.setAttribute("aria-pressed", String(active));
+        chip.disabled = plannerToggle.disabled || model.runtimeLocked || !item.available;
+      });
+      if (model.runtimeLocked) {
+        const unavailableLocked = Boolean(activeRuntime && !activeRuntime.available);
+        runtimeNote.hidden = false;
+        runtimeNote.textContent = unavailableLocked
+          ? `原会话助手当前不可用（${activeRuntime.reason || "尚未接入"}），锁定会话不可切换。`
+          : "已发送的对话沿用原助手和模型。";
+        runtimeNote.dataset.tone = unavailableLocked ? "warn" : "locked";
+      } else if (model.staleRuntimeLabel) {
+        runtimeNote.hidden = false;
+        runtimeNote.textContent = `原配置「${model.staleRuntimeLabel}」不可用（${model.staleReason || "尚未接入"}），请切换或前往接入。`;
+        runtimeNote.dataset.tone = "warn";
+      } else if (model.hasHarnessesMode && !hasRuntimes) {
+        runtimeNote.hidden = false;
+        runtimeNote.textContent = "请先接入支持规划的 Harness 后使用。";
+        runtimeNote.dataset.tone = "warn";
+      } else {
+        runtimeNote.hidden = Boolean(activeRuntime?.available);
+        runtimeNote.textContent = "请切换到可用的规划助手。";
+        runtimeNote.dataset.tone = "warn";
+      }
+
+      const noRuntime = !model.runtime;
+      profileField.hidden = noRuntime || isCodex || !hasProfiles;
+      modelField.hidden = noRuntime || isCodex || hasProfiles;
+      runtimeCliNote.hidden = noRuntime || !isCodex;
+
+      if (!noRuntime && !isCodex && hasProfiles) {
+        const defaultHint = !model.plannerProfile && model.plannerModel
+          ? `沿用默认 (${model.plannerModel})`
+          : (model.defaultModel ? `沿用默认 (${model.defaultModel})` : "沿用默认");
+        const nextProfileKey = [
+          defaultHint,
+          model.plannerProfile,
+          ...model.profiles.map((p) => `${p.id}\0${p.name}\0${p.model}`),
+        ].join("\n");
+        if (nextProfileKey !== renderedProfileKey) {
+          renderedProfileKey = nextProfileKey;
+          fillProfileOptions(
+            profileSelect,
+            model.profiles,
+            model.plannerProfile,
+            defaultHint,
+            " (已保存)",
+          );
+        } else if (profileSelect.value !== model.plannerProfile) {
+          profileSelect.value = model.plannerProfile;
+        }
+        profileSelect.disabled = model.disabled || model.runtimeLocked || model.busy;
+        profileField.classList.toggle("is-locked", model.runtimeLocked);
+        profileSelect.title = model.runtimeLocked
+          ? "当前对话已锁定连接，新建对话可切换"
+          : "选择本次对话使用的模型连接";
+      } else if (!noRuntime && !isCodex) {
+        modelInput.disabled = model.disabled || model.runtimeLocked || model.busy;
+        modelInput.placeholder = model.defaultModel
+          ? `沿用 Lab（${model.defaultModel}）`
+          : "留空沿用 Lab";
+        modelInput.title = model.defaultModel
+          ? `留空表示沿用 Lab 默认模型：${model.defaultModel}`
+          : "留空表示沿用 Lab 默认模型";
+        if (shadow.activeElement !== modelInput && !modelComposing) {
+          if (modelInput.value !== model.plannerModel) {
+            modelInput.value = model.plannerModel;
+          }
+          lastEmittedModel = model.plannerModel;
+        }
+      }
+    }
+
+    function render(rawModel) {
+      if (destroyed) return;
+      const runtimes = Array.isArray(rawModel?.runtimes)
+        ? rawModel.runtimes
+            .filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
+            .map((item) => ({
+              id: item.id,
+              label: typeof item.label === "string" && item.label ? item.label : item.id,
+              available: item.available !== false,
+              reason: typeof item.reason === "string" ? item.reason : "",
+            }))
+        : [];
+      const model = {
+        dark: Boolean(rawModel?.dark),
+        disabled: Boolean(rawModel?.disabled),
+        busy: Boolean(rawModel?.busy),
+        home: Boolean(rawModel?.home),
+        messages: Array.isArray(rawModel?.messages) ? rawModel.messages : [],
+        draft: typeof rawModel?.draft === "string" ? rawModel.draft : "",
+        pendingContinue: rawModel?.pendingContinue && typeof rawModel.pendingContinue === "object"
+          ? rawModel.pendingContinue
+          : null,
+        harnessGuidance: rawModel?.harnessGuidance && typeof rawModel.harnessGuidance === "object"
+          ? rawModel.harnessGuidance
+          : null,
+        status: typeof rawModel?.status === "string" && rawModel.status ? rawModel.status : "idle",
+        notice: typeof rawModel?.notice === "string" ? rawModel.notice : "",
+        summary: rawModel?.summary && typeof rawModel?.summary === "object" ? rawModel.summary : null,
+        preview: rawModel?.status === "review" && typeof rawModel?.preview === "string" ? rawModel.preview : "",
+        runName: typeof rawModel?.runName === "string" ? rawModel.runName : "",
+        runStatus: typeof rawModel?.runStatus === "string" ? rawModel.runStatus : "",
+        stage: typeof rawModel?.stage === "string" ? rawModel.stage : "",
+        metrics: Array.isArray(rawModel?.metrics) ? rawModel.metrics : [],
+        stages: Array.isArray(rawModel?.stages) ? rawModel.stages : [],
+        canStart: Boolean(rawModel?.canStart),
+        canStop: Boolean(rawModel?.canStop),
+        canResume: Boolean(rawModel?.canResume),
+        runtimes,
+        runtime: typeof rawModel?.runtime === "string" ? rawModel.runtime : "",
+        staleRuntime: typeof rawModel?.staleRuntime === "string" ? rawModel.staleRuntime : "",
+        staleRuntimeLabel: typeof rawModel?.staleRuntimeLabel === "string" ? rawModel.staleRuntimeLabel : "",
+        staleReason: typeof rawModel?.staleReason === "string" ? rawModel.staleReason : "",
+        hasHarnessesMode: Boolean(rawModel?.hasHarnessesMode),
+        harnesses: rawModel?.harnesses && typeof rawModel.harnesses === "object" ? rawModel.harnesses : null,
+        plannerModel: typeof rawModel?.plannerModel === "string" ? rawModel.plannerModel : "",
+        defaultModel: typeof rawModel?.defaultModel === "string" ? rawModel.defaultModel : "",
+        defaultProfileId: typeof rawModel?.defaultProfileId === "string" ? rawModel.defaultProfileId : "",
+        defaultProfileSource: typeof rawModel?.defaultProfileSource === "string" ? rawModel.defaultProfileSource : "",
+        modelConfigRoles: rawModel?.modelConfigRoles && typeof rawModel.modelConfigRoles === "object"
+          ? rawModel.modelConfigRoles
+          : {},
+        runtimeLocked: Boolean(rawModel?.runtimeLocked),
+        profiles: normalizeProfiles(rawModel?.profiles),
+        plannerProfile: typeof rawModel?.plannerProfile === "string" ? rawModel.plannerProfile : "",
+        roles: {
+          target: normalizeRole(rawModel?.roles?.target),
+          worker: normalizeRole(rawModel?.roles?.worker),
+        },
+        events: Array.isArray(rawModel?.events)
+          ? rawModel.events.map((item) => String(item ?? "").trim()).filter(Boolean)
+          : [],
+      };
+      currentModel = model;
+
+      if (activeRoleKey) {
+        if (!canEditRole(model, activeRoleKey)) {
+          closeRoleModal(false);
+        } else {
+          syncRoleModalFields(model.roles[activeRoleKey]);
+        }
+      }
+
+      host.classList.toggle("dark", model.dark);
+      shell.classList.toggle("dark", model.dark);
+      shell.classList.toggle("is-home", model.home);
+      shell.classList.toggle("is-working", !model.home);
+      if (model.home && collapsed) {
+        collapsed = false;
+        shell.classList.remove("is-collapsed");
+        panelToggleBtn.setAttribute("aria-pressed", "true");
+      }
+
+      // Theme button
+      themeBtn.setAttribute("aria-pressed", String(model.dark));
+      themeBtn.setAttribute("aria-label", model.dark ? "切换浅色主题" : "切换深色主题");
+      themeBtn.replaceChildren(iconSvg(model.dark ? "sun" : "moon"));
+
+      // Environment badge & header nav
+      envBadge.textContent = model.disabled ? "工作区未连接" : model.busy ? "处理中" : "Experiment Agent";
+      envBadge.dataset.tone = model.disabled ? "warn" : "normal";
+      newBtn.disabled = model.disabled;
+      labBtn.querySelector(".btn-text").textContent = model.runName ? "本次详情" : "RSI Lab";
+      labBtn.setAttribute("aria-label", model.runName ? "在 RSI Lab 查看本次详情" : "RSI Lab");
+
+      // Ring state
+      const ringActive =
+        model.status === "planning" ||
+        model.busy ||
+        (Boolean(model.runName) && model.canStop);
+      const ringStatic = model.status === "failed" && !model.busy;
+      ring.setState(model.dark, ringActive ? "active" : ringStatic ? "static" : "ambient");
+      renderCore(model);
+      renderPorts(model);
+
+      // Composer & cases
+      renderComposerControls(model);
+      if (textarea.value !== model.draft) {
+        if (shadow.activeElement !== textarea || !textarea.value || model.draft === "") {
+          textarea.value = model.draft;
+          autoResizeTextarea();
+        }
+      }
+      const sendDisabled = model.disabled || model.busy;
+      sendBtn.disabled = sendDisabled;
+      textarea.placeholder = model.home
+        ? "描述你的优化目标、评测基准与预算，或直接选择下方案例…"
+        : model.status === "review"
+          ? "输入修改意见（如：改成 2 轮、Token 预算 50000）…"
+          : model.runName
+            ? "输入“进度”“停止”或“恢复”，或新建对话…"
+            : "继续补充需求或修改意见…";
+      textarea.title = model.disabled
+        ? "请先连接工作区"
+        : model.busy
+          ? "正在处理请求…"
+          : "Enter 发送 · Shift+Enter 换行";
+      for (const card of caseButtons) {
+        card.disabled = sendDisabled;
+      }
+
+      // Home notice
+      homeNotice.hidden = !(model.home && model.notice);
+      if (!homeNotice.hidden) {
+        homeNotice.textContent = model.notice;
+        homeNotice.dataset.tone = noticeTone(model) === "bad" ? "bad" : "warn";
+      }
+
+      // Working view details
+      if (!model.home) {
+        syncMessages(model.messages);
+
+        const pending = model.pendingContinue;
+        pendingCard.hidden = !pending;
+        if (!pendingCard.hidden) {
+          const connected = Boolean(pending.connected);
+          pendingCard.dataset.state = connected ? "ready" : "pending";
+          pendingBadge.textContent = connected
+            ? `${pending.harnessLabel || "Harness"} 已接入 · 可一键继续`
+            : `${pending.harnessLabel || "Harness"}${pending.role ? " · " + pending.role : ""} 待配置`;
+          pendingPrompt.textContent = pending.prompt || "";
+          const guideText = !connected ? (pending.reason || pending.guide || "") : "";
+          pendingGuide.hidden = !guideText;
+          pendingGuide.textContent = guideText;
+          pendingPrimaryBtn.disabled = model.disabled || model.busy;
+          pendingEditBtn.disabled = model.disabled || model.busy;
+          pendingDismissBtn.disabled = model.disabled || model.busy;
+          const primaryText = connected
+            ? "一键继续"
+            : `前往接入 ${pending.harnessLabel || "Harness"}`;
+          pendingPrimaryBtn.querySelector(".btn-text").textContent = primaryText;
+          pendingPrimaryBtn.setAttribute("aria-label", primaryText);
+        }
+
+        const pillText = model.runName
+          ? `${model.runStatus || STATUS_LABELS[model.status] || "已启动"}`
+          : STATUS_LABELS[model.status] || model.status;
+        statusPill.textContent = pillText;
+        const tone = noticeTone(model);
+        statusPill.dataset.tone = tone;
+
+        refreshBtn.disabled = model.disabled;
+
+        noticeBanner.hidden = !model.notice;
+        if (!noticeBanner.hidden) {
+          noticeText.textContent = model.notice;
+          noticeBanner.dataset.tone = tone;
+          const guidance = model.harnessGuidance;
+          noticeActionBtn.hidden = !guidance;
+          if (guidance) {
+            const actionText = guidance.harnessId
+              ? `前往接入 ${guidance.label || guidance.harnessId}`
+              : "前往接入 Harness";
+            noticeActionBtn.querySelector(".btn-text").textContent = actionText;
+            noticeActionBtn.setAttribute("aria-label", actionText);
+          }
+        }
+
+        const showReview = model.status === "review";
+        const showRun = !showReview && (Boolean(model.runName) || model.metrics.length > 0 || model.status === "started");
+        shell.classList.toggle("has-panel", showReview || showRun);
+
+        reviewCard.hidden = !showReview;
+        if (showReview) {
+          const rows = summaryRows(model.summary, model.roles, model.harnesses);
+          summaryList.replaceChildren(
+            ...rows.map((item) => {
+              const wrap = document.createElement("div");
+              wrap.className = item.mono ? "summary-item is-mono" : "summary-item";
+              const dt = document.createElement("dt");
+              dt.textContent = item.label;
+              const dd = document.createElement("dd");
+              dd.textContent = String(item.value);
+              wrap.append(dt, dd);
+              return wrap;
+            }),
+          );
+          yamlDetails.hidden = !model.preview;
+          if (model.preview) {
+            if (lastPreviewKey !== model.preview) {
+              yamlPre.textContent = model.preview;
+              yamlDetails.open = false;
+              lastPreviewKey = model.preview;
+            }
+          } else {
+            yamlPre.textContent = "";
+            lastPreviewKey = "";
+          }
+          const hasEditableRole =
+            canEditRole(model, "target") || canEditRole(model, "worker");
+          reviewNote.textContent = hasEditableRole
+            ? "点击环上 Target / Worker 可调整覆盖，或在左侧对话输入修改意见。"
+            : "如需调整，可在左侧对话输入修改意见。";
+          startBtn.disabled = !model.canStart;
+        } else {
+          lastPreviewKey = "";
+        }
+
+        runCard.hidden = !showRun;
+        if (showRun) {
+          runNameEl.textContent = model.runName || "实验任务";
+          runStatusEl.textContent = model.runStatus || STATUS_LABELS[model.status] || "运行中";
+          runStatusEl.dataset.tone = model.canStop ? "info" : model.canResume ? "warn" : tone;
+
+          runStageLine.hidden = !model.stage;
+          runStageLine.textContent = model.stage ? `当前阶段：${model.stage}` : "";
+          pipeline.hidden = !model.stages.length;
+          pipeline.replaceChildren(...model.stages.map(({label, operator, tone, status}) => {
+            const step = document.createElement("li");
+            step.className = tone;
+            const title = document.createElement("strong");
+            title.textContent = label;
+            step.title = [label, operator, status].filter(Boolean).join(" · ");
+            step.append(title, document.createTextNode(status));
+            return step;
+          }));
+
+          statsGrid.hidden = model.metrics.length === 0;
+          emptyMetrics.hidden = model.metrics.length > 0;
+          if (model.metrics.length > 0) {
+            statsGrid.replaceChildren(
+              ...model.metrics.map((m) => {
+                const box = document.createElement("div");
+                box.className = "stat-box";
+                const label = document.createElement("span");
+                label.textContent = String(m?.label ?? "");
+                const val = document.createElement("strong");
+                val.textContent = String(m?.value ?? "-");
+                box.append(label, val);
+                return box;
+              }),
+            );
+          }
+
+          stopBtn.hidden = !model.canStop;
+          stopBtn.disabled = !model.canStop || model.busy || model.disabled;
+          resumeBtn.hidden = !model.canResume;
+          resumeBtn.disabled = !model.canResume || model.busy || model.disabled;
+        }
+
+        stateActions.hidden = showReview || showRun;
+        fallbackRefreshBtn.disabled = model.disabled;
+        fallbackNewBtn.disabled = model.disabled;
+      } else {
+        shell.classList.remove("has-panel");
+      }
+
+      ring.resize();
+    }
+
+    function destroy() {
+      destroyed = true;
+      closeRoleModal(false);
+      ring.destroy();
+    }
+
+    return { render, destroy };
+  };
+})();

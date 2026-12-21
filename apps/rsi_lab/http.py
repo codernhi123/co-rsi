@@ -47,10 +47,31 @@ class JsonHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def begin_sse(self):
+        self._sse_started = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.wfile.flush()
+
+    def send_sse(self, event, data):
+        payload = json.dumps(data, ensure_ascii=False)
+        self.wfile.write(f"event: {event}\ndata: {payload}\n\n".encode())
+        self.wfile.flush()
+
+    def send_sse_comment(self, comment="ping"):
+        self.wfile.write(f": {comment}\n\n".encode())
+        self.wfile.flush()
+
     def log_message(self, *_args):
         pass
 
     def handle_request(self, method):
+        self._sse_started = False
         if not self.trusted():
             self.reply(dict(success=False, code="ORIGIN_INVALID", error="仅接受本地同源请求"), 403)
             return
@@ -58,6 +79,8 @@ class JsonHandler(BaseHTTPRequestHandler):
             parsed = urlsplit(self.path)
             self.route(method, parsed, self.body() if method == "POST" else {})
         except (ValueError, OSError, RuntimeError, KeyError, TypeError) as error:
+            if getattr(self, "_sse_started", False):
+                return
             self.reply(dict(success=False, code=getattr(error, "code", "REQUEST_FAILED"), error=str(error)), 400)
 
     # Bind the callback names required by BaseHTTPRequestHandler to one dispatcher.

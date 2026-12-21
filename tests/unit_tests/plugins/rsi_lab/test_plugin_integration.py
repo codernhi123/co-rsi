@@ -31,6 +31,7 @@ def test_api_and_chat_tools_share_only_their_own_installed_core(tmp_path, monkey
         for name in (
             "rsi_lab_api",
             "rsi_lab_core",
+            "rsi_lab_models",
             "rsi_lab_records",
             "rsi_lab_game",
             "rsi_lab_local_model",

@@ -28,7 +28,7 @@ uv run corsi-lab --root /absolute/path/to/co-rsi --no-agent
 docker buildx build --platform linux/amd64 --target framework -f containers/agents/Dockerfile -t corsi-corsi:latest --load .
 ```
 
-打开「新建实验」，在「API 与模型」填写答题模型的 API 地址、密钥和模型名，点击「保存 API 设置」。两次运行使用同一个答题模型。首次运行还需访问案例题库。 [镜像、题库和 Worker 模型配置](../../../examples/searchqa_harness/README.md#模型与运行环境)
+打开「模型设置」，填写连接名称、服务地址、密钥和模型名，点击「保存设置」。可为规划助手、Target 和 Worker 选择不同连接，未指定时共用默认连接。两次运行使用同一个答题模型。首次运行还需访问案例题库。 [镜像、题库和 Worker 模型配置](../../../examples/searchqa_harness/README.md#模型与运行环境)
 
 ## 选择 SearchQA 模板
 
@@ -83,11 +83,11 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 - 「高级选项 · 编辑 YAML」可以在启动前核对或调整生成的配置。 [SearchQA 的训练和尝试模式](../../../examples/searchqa_harness/README.md#固定数据和配置)
 - 「新建实验」还可导入 YAML、选择方法模板或收窄可编辑范围。算子并发上限和活跃 Worker 上限留空时继承模板。实际值见详情中的归档配置。
 - 点击「停止」后，等待「停止中」变成「已停止」。想继续时，回到详情页点击「恢复」。如果页面提示无法恢复，按详情给出的原因排查。 [中断后的恢复条件](../explanation/execution-and-recovery.md#中断发生在哪一步)
-- 「接入新数据集」和「实验助手」中的 Agent 能力需要独立持久化服务。先配置本机 Codex CLI 的认证和模型，再移除 `--no-agent` 重新启动。规划任务在页面查看，修订复用同一会话，核对方案和预算后再确认运行。实验模型设置与助手 CLI 配置分别管理。
+- 移除 `--no-agent` 重新启动后，默认进入 Co-RSI Agent。点「模型设置」保存支持工具调用的 Chat Completions 服务信息，内置 LiteAgent 即可规划，无需 Codex。新对话可在输入框旁选择规划连接或切换到已安装的 JiuwenSwarm、Codex。发送需求即会调用规划模型。审查时可点击环上标有「调整」的 Target 或 Worker 修改本次实验，核对新方案和预算后再确认运行。只有选择 Codex CLI 或让助手生成数据集适配代码时才需要配置 Codex CLI。
 
 ## 运行论文修订
 
-准备宿主 CLI 和 TeX 镜像后，在「新建实验」选择 **Artifact** 和论文模板。填写论文 Worker 的模型与 API 地址，在「API 与模型」保存凭据和裁判模型。选定可编辑章节和最大尝试次数后，点击「生成并运行」。论文详情提供选中快照、评分与 ZIP 导出。 [论文环境及评分说明](../../../examples/paper_refinement/README.md#44-运行)
+准备宿主 CLI 和 TeX 镜像后，在「新建实验」选择 **Artifact** 和论文模板。填写论文 Worker 的模型与 API 地址，在「模型设置」保存连接。选定可编辑章节和最大尝试次数后，点击「生成并运行」。论文详情提供选中快照、评分与 ZIP 导出。 [论文环境及评分说明](../../../examples/paper_refinement/README.md#44-运行)
 
 
 ## 继续查看旧实验

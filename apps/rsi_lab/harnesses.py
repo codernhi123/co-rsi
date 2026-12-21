@@ -1,0 +1,181 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Standalone Lab: explicit workspace registration, separate from environment discovery."""
+
+import json
+import time
+import uuid
+
+BUILTIN = "liteagent"
+IMAGES = {
+    "jiuwenswarm": "corsi-jiuwenswarm-runtime:local",
+    "codex": "corsi-codex:0.172.0",
+    "workswarm": "corsi-jiuwenswarm-runtime:local",
+    "dsh": "corsi-dsh:0.2.2rc2",
+    "pi": "corsi-pi:1.6.0",
+    "claude": "corsi-claude:2.1.332",
+}
+GUIDES = {
+    "liteagent": "内置实验适配器。规划需要在 Agent 服务环境安装项目依赖，运行实验还需 Docker 和配方资源。",
+    "jiuwenswarm": (
+        "规划：在单独环境中安装兼容 SDK，并用该环境启动 Agent 服务。候选版本："
+        'uv pip install -e . "workswarm==0.2.9b1"。实验：docker compose --profile jiuwenswarm build '
+        "corsi-jiuwenswarm，然后 docker tag corsi-jiuwenswarm:latest corsi-jiuwenswarm-runtime:local。"
+    ),
+    "codex": "规划：安装并登录 Codex CLI。实验：docker compose --profile codex build corsi-codex。",
+    "workswarm": "仅适用于 agentic_mutator；执行镜像还需在 PATH 提供 jiuwenswarm-process。",
+}
+
+
+def registry_path(root):
+    path = root / "local_runs/.rsi_lab/harnesses.json"
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError("Harness 接入记录不能指向其他位置")
+    return path
+
+
+def read(root):
+    path = registry_path(root)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"revision": "", "profiles": {BUILTIN: ""}}
+    except ValueError:
+        raise ValueError("无法读取 Harness 接入记录，请检查 harnesses.json") from None
+    if not isinstance(data, dict) or not isinstance(data.get("revision"), str):
+        raise ValueError("Harness 接入版本无效")
+    profiles = data.get("profiles")
+    if (
+        not isinstance(profiles, dict)
+        or BUILTIN not in profiles
+        or not all(key in (BUILTIN, *IMAGES) and isinstance(value, str) for key, value in profiles.items())
+    ):
+        raise ValueError("Harness 接入记录无效")
+    return data
+
+
+class Registry:
+    """One registry per Web server. Never infer registration from installed packages."""
+
+    def __init__(self, root, core, planners):
+        self.root = root
+        self.core = core
+        self.planners = planners
+        self.images = set()
+        self.expires = 0
+
+    def profile(self, backend):
+        return read(self.root)["profiles"].get(backend, "")
+
+    def revision(self):
+        return read(self.root)["revision"]
+
+    def probe_images(self, force=False):
+        if force or time.monotonic() >= self.expires:
+            output = self.core.docker_text(["images", "--format", "{{.Repository}}:{{.Tag}}"], timeout=3)
+            self.images = set((output or "").splitlines())
+            self.expires = time.monotonic() + 30
+        return self.images
+
+    def view(self, *, probe=False):
+        data = read(self.root)
+        profiles = data["profiles"]
+        runtime = self.planners(probe) or {}
+        planners = {item["id"]: item for item in runtime.get("runtimes", ())}
+        images = self.probe_images(probe) if probe or len(profiles) > 1 else self.images
+        items = []
+        for name, label in self.core.models.LABELS.items():
+            roles = [role for role, keys in self.core.models.BACKENDS.items() if name in keys]
+            planner = planners.get(name, {})
+            reasons = {}
+            if "planner" in roles and not planner.get("available"):
+                reasons["planner"] = planner.get("reason") or "未启用规划服务"
+            image = IMAGES.get(name)
+            if image and image not in images:
+                reason = f"未检测到实验镜像 {image}" if self.expires else "请检测本地实验镜像"
+                reasons.update({role: reason for role in roles if role != "planner"})
+            items.append(
+                dict(
+                    id=name,
+                    label=label,
+                    builtin=name == BUILTIN,
+                    connected=name in profiles,
+                    profile=profiles.get(name, ""),
+                    version=planner.get("version", ""),
+                    roles=roles,
+                    ready=[role for role in roles if role not in reasons],
+                    reasons=reasons,
+                    guide=GUIDES.get(name, f"实验：docker compose --profile {name} build corsi-{name}。"),
+                )
+            )
+        return dict(revision=data["revision"], items=items)
+
+    def change(self, params):
+        action, key = params.get("action"), params.get("id")
+        if action == "check":
+            return self.view(probe=True)
+        if action not in ("connect", "disconnect", "update") or key not in self.core.models.LABELS:
+            raise ValueError("不支持的 Harness 操作")
+        snapshot = self.view(probe=True) if action != "disconnect" else None
+        with self.core.models.LOCK:
+            data = read(self.root)
+            if params.get("revision") != data["revision"]:
+                raise ValueError("Harness 接入记录已更新，请重新检测")
+            profiles = data["profiles"]
+            if (action == "connect") == (key in profiles):
+                raise ValueError("Harness 接入状态已变化，请重新检测")
+            config = self.core.models.read(self.root)
+            if action == "disconnect":
+                if key == BUILTIN:
+                    raise ValueError("内置 Harness 不能断开")
+                if any(role.get("backend") == key for role in config["roles"].values()):
+                    raise ValueError("请先在角色配置中更换此 Harness 并保存")
+                del profiles[key]
+            else:
+                item = next(row for row in snapshot["items"] if row["id"] == key)
+                if not item["ready"]:
+                    raise ValueError("尚无可用角色，请按接入说明准备环境并重新检测")
+                profile = params.get("profile", "")
+                if profile != "" and profile not in {row["id"] for row in config["profiles"]}:
+                    raise ValueError("请先保存所选模型连接")
+                profiles[key] = profile
+            data["revision"] = uuid.uuid4().hex
+            self.core.write_managed_json(registry_path(self.root), data)
+            return self.view()
+
+    def require(self, role, key):
+        if not key or key == "inherit":
+            return
+        item = next((row for row in self.view()["items"] if row["id"] == key), None)
+        label = item["label"] if item else str(key)
+        if not item or not item["connected"]:
+            raise ValueError(f"{label} 尚未接入，请前往「环境配置 → Harness 管理」完成接入")
+        if role not in item["ready"]:
+            reason = item["reasons"].get(role, "不支持此角色")
+            raise ValueError(f"{label} 的 {role} 不可用：{reason}。请在 Harness 管理中重新检测")
+
+    def validate_settings(self, data):
+        roles = data.get("roles")
+        if isinstance(roles, dict):
+            for role, value in roles.items():
+                if isinstance(value, dict):
+                    self.require(role, value.get("backend"))
+        ids = {row.get("id") for row in data.get("profiles", []) if isinstance(row, dict)}
+        if any(key and key not in ids for key in read(self.root)["profiles"].values()):
+            raise ValueError("请先在 Harness 管理中更换仍在使用此模型的默认连接")
+
+    def validate_experiment(self, config):
+        target = config.get("target") or {}
+        legacy = config.get("agent") or {}
+        backend = target.get("backend") or legacy.get("backend")
+        if not backend:
+            return
+        self.require("target", backend)
+        flow = config.get("orchestrator") or {}
+        if (config.get("loop") or {}).get("max_attempts") == 0 or flow.get("use") == "evaluation":
+            return
+        optimize = (config.get("operators") or flow.get("operators") or {}).get("optimize") or {}
+        if isinstance(optimize, dict):
+            agent = (optimize.get("config") or {}).get("agent") or {}
+            self.require("worker", agent.get("backend"))
+        worker = self.core.models.worker_backend(config) or (legacy.get("worker") or {}).get("backend")
+        self.require("worker", worker)

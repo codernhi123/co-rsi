@@ -1,17 +1,23 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Plan a CO-RSI experiment with WorkSwarm, then start the reviewed plan."""
+"""Plan with a standalone runtime or WorkSwarm, then start the reviewed plan."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import shutil
 import threading
 import uuid
+from contextvars import copy_context
 
 _ID = re.compile(r"[0-9a-f]{32}")
+_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}(?:-source)?")
+_SCOPE_ITEM = re.compile(r"[\w./*-]+")
 _ACTIVE = set()
 _LOCK = threading.RLock()
+_STREAM_CV = threading.Condition(_LOCK)
+_LIVE_STREAMS = {}
 _PLAN_FIELDS = {
     "base",
     "max_attempts",
@@ -44,9 +50,37 @@ def _save(core, directory, state):
     core.write_managed_json(directory / "status.json", state)
 
 
+def _update_live_stream(job_id, revision, session_state):
+    if not isinstance(session_state, dict):
+        return
+    stream = session_state.get("stream") if isinstance(session_state.get("stream"), dict) else {}
+    steps = session_state.get("steps") if isinstance(session_state.get("steps"), list) else stream.get("steps", [])
+    events = session_state.get("events") if isinstance(session_state.get("events"), list) else []
+    with _LOCK:
+        prev = _LIVE_STREAMS.get(job_id)
+        seq = int(prev.get("seq", 0)) + 1 if isinstance(prev, dict) else 1
+        _LIVE_STREAMS[job_id] = {
+            "revision": revision,
+            "seq": seq,
+            "events": list(events),
+            "steps": list(steps),
+            "stream": {
+                "seq": int(stream.get("seq", seq)),
+                "text": str(stream.get("text", "")),
+                "reasoning": str(stream.get("reasoning", "")),
+                "reply": str(stream.get("reply", "")),
+                "steps": list(steps),
+            },
+        }
+        _STREAM_CV.notify_all()
+
+
 def _public(core, directory, state):
-    visible = ("id", "status", "message", "summary", "preview", "run_name")
+    visible = ("id", "status", "message", "reply", "summary", "preview", "run_name", "planner_runtime", "planner_model")
     result = {key: state[key] for key in visible if key in state}
+    for key in ("planner_profile", "roles", "steps"):
+        if key in state:
+            result[key] = state[key]
     native = (
         core.read_managed_json(directory / "agent-session.json")
         or core.read_managed_json(directory / "native-session.json")
@@ -54,14 +88,60 @@ def _public(core, directory, state):
     )
     result["native"] = {key: native[key] for key in ("project_id", "session_id", "title") if key in native}
     result["revision"] = state.get("revision", 1)
+    live = _LIVE_STREAMS.get(state.get("id", ""))
+    live_match = isinstance(live, dict) and live.get("revision") == result["revision"]
+    if native.get("provider") == "standalone":
+        result.setdefault("planner_runtime", native.get("planner_runtime", "codex"))
+        if native.get("revision", 1) == result["revision"]:
+            result["events"] = native.get("events", [])
+            if isinstance(native.get("steps"), list):
+                result["steps"] = native["steps"]
+            if isinstance(native.get("stream"), dict):
+                result["stream"] = native["stream"]
+    if live_match:
+        if live.get("events"):
+            result["events"] = list(live["events"])
+        if isinstance(live.get("steps"), list):
+            result["steps"] = list(live["steps"])
+        if isinstance(live.get("stream"), dict):
+            result["stream"] = dict(live["stream"])
+    if isinstance(state.get("stream"), dict) and "stream" not in result:
+        result["stream"] = state["stream"]
     result["can_revise"] = bool(
         state["status"] in ("review", "clarify", "failed") and native.get("project_id") and native.get("session_id")
     )
     if state["status"] == "planning":
-        progress = native.get("progress")
+        progress = result["events"][-1] if result.get("events") else native.get("progress")
         if isinstance(progress, str) and not progress.startswith("桌面任务已"):
             result["message"] = progress
     return {"success": True, **result}
+
+
+def stream_state(core, root, job_id, *, launcher=None, gateway_port=0):
+    payload = status(core, root, job_id, launcher=launcher, gateway_port=gateway_port)
+    with _LOCK:
+        live = _LIVE_STREAMS.get(job_id)
+        if isinstance(live, dict) and live.get("revision") == payload.get("revision"):
+            seq = int(live.get("seq", 0))
+        else:
+            seq = int(((payload.get("stream") or {}).get("seq")) or 0)
+    return payload, seq
+
+
+def wait_stream(core, root, job_id, last_seq, timeout=15.0):
+    directory = _directory(core, root, job_id)
+    with _LOCK:
+        state = _record(core, directory)
+        live = _LIVE_STREAMS.get(job_id)
+        current_seq = (
+            int(live.get("seq", 0))
+            if isinstance(live, dict) and live.get("revision") == state.get("revision", 1)
+            else 0
+        )
+        if state.get("status") != "planning" or current_seq != last_seq:
+            return stream_state(core, root, job_id)
+        _STREAM_CV.wait(timeout=timeout)
+        return stream_state(core, root, job_id)
 
 
 def status(core, root, job_id, *, launcher=None, gateway_port=0):
@@ -86,6 +166,9 @@ def _catalog(core, root):
         "name",
         "scenario_label",
         "backend",
+        "dataset_source",
+        "operators",
+        "worker_backend",
         "runtime_image",
         "optimization_objects",
         "counts",
@@ -99,15 +182,21 @@ def _catalog(core, root):
         "editable_files",
     )
     selected = {}
+    registry = core.models.registry.get()
+    if registry:
+        targets = {item["id"] for item in registry.view()["items"] if item["connected"] and "target" in item["ready"]}
     for row in rows:
         if row.get("error") or not row.get("benchmark"):
+            continue
+        harness = row.get("backend") and "artifact" not in row.get("optimization_objects", ())
+        if registry and harness and row["backend"] not in targets:
             continue
         if row.get("backend") or "artifact" in row.get("optimization_objects", ()):
             selected[row["path"]] = {key: row[key] for key in keys if key in row}
     return selected
 
 
-def _form(plan, catalog, method_ids, job_id):
+def validate_plan(plan, catalog, method_ids, job_id):
     if not isinstance(plan, dict) or plan.keys() - _PLAN_FIELDS:
         raise ValueError("Agent 返回的实验方案含有未知字段，请重新描述需求。")
     if not isinstance(plan.get("base"), str) or plan["base"] not in catalog:
@@ -175,101 +264,407 @@ def _preview(core, root, form):
 def _runtime(core, root, row, form):
     settings = core.read_settings(root)
     if form["optimization_object"] == "harness":
-        return row.get("runtime_image") or settings.get("image"), settings.get("model")
+        saved = core.models.read(root)
+        key = form.get("role_profiles", {}).get("target", "")
+        profile = core.models.selected(saved, "target", key, row.get("backend"))
+        return row.get("runtime_image") or settings.get("image"), profile["model"] if profile else settings.get("model")
     _, _, manifest = core.artifact_template(root, row["path"])
+    if core.models.artifact_worker(manifest):
+        key = form.get("role_profiles", {}).get("worker", "")
+        profile = core.models.selected(core.models.read(root), "worker", key)
+        if profile:
+            settings["model"] = profile["model"]
     return manifest.get("runtime_image") or core.ARTIFACT_IMAGE, settings.get("model")
+
+
+def _short_identifier(value):
+    if isinstance(value, str) and _IDENTIFIER.fullmatch(value):
+        return value
+    return None
+
+
+def _scope_summary(scope):
+    editable = scope.get("editable") if isinstance(scope, dict) else None
+    if not isinstance(editable, list):
+        return None
+    items = []
+    for item in editable:
+        if not isinstance(item, str) or not item.strip():
+            return None
+        if item not in items:
+            items.append(item)
+    if not items:
+        return "无可编辑项"
+    if len(items) <= 6 and all(_SCOPE_ITEM.fullmatch(item) for item in items):
+        labels = "、".join(items)
+        if len(labels) <= 48:
+            return f"可编辑：{labels}"
+    return f"{len(items)} 条可编辑规则"
+
+
+def _is_frozen_evaluation(config, attempts, row):
+    if type(attempts) is int and attempts == 0:
+        return True
+    flow = config.get("orchestrator")
+    if isinstance(flow, dict) and flow.get("use") == "evaluation":
+        return True
+    return bool(isinstance(row, dict) and row.get("frozen_only"))
+
+
+def _preview_bindings(config, attempts, row=None):
+    """Show explicit execution bindings only; the planning session is not a Worker."""
+    if not isinstance(config, dict):
+        return {}
+    result = {}
+    target = config.get("target")
+    if isinstance(target, dict):
+        adapter = target.get("adapter")
+        target_name = _short_identifier(target.get("backend"))
+        if not target_name and isinstance(adapter, dict):
+            target_name = _short_identifier(adapter.get("name"))
+        if target_name:
+            result["target"] = target_name
+    worker = config.get("worker")
+    if isinstance(worker, dict):
+        client = worker.get("client")
+        worker_name = _short_identifier(worker.get("backend"))
+        if not worker_name and isinstance(client, dict):
+            worker_name = _short_identifier(client.get("name"))
+        if worker_name:
+            result["worker"] = worker_name
+    if _is_frozen_evaluation(config, attempts, row):
+        result.pop("worker", None)
+        result["scope"] = "冻结评估（不可编辑）"
+    else:
+        scope = _scope_summary(config.get("scope"))
+        if scope:
+            result["scope"] = scope
+    return result
 
 
 def _summarize(core, preview, form, row, image, model):
     config = core.parse_experiment_yaml(preview)
     loop = config.get("loop") or {}
     budget = loop.get("budget") or {}
+    attempts = loop.get("max_attempts", form["max_attempts"])
     return {
         "dataset": row.get("scenario_label") or row["benchmark"],
         "template": form["base"],
         "optimization_object": form["optimization_object"],
-        "backend": row.get("backend"),
+        "backend": _short_identifier(row.get("backend")),
         "method": form.get("method") or row.get("method"),
-        "max_attempts": loop.get("max_attempts", form["max_attempts"]),
+        "max_attempts": attempts,
         "counts": (
-            (((config.get("evaluation") or {}).get("benchmark") or config.get("benchmark") or {}).get("config") or {})
-            .get("counts")
+            (
+                ((config.get("evaluation") or {}).get("benchmark") or config.get("benchmark") or {}).get("config") or {}
+            ).get("counts")
         ),
         "token_limit": budget.get("token_limit"),
         "cost_limit": budget.get("cost_limit"),
         "model": model,
         "image": image,
+        **_preview_bindings(config, attempts, row),
     }
+
+
+def _targets(row, catalog, attempts):
+    """Never exchange datasets or silently choose between competing variants."""
+    result = {row["backend"]: row["path"]}
+    matches = {}
+    for item in catalog.values():
+        backend = item.get("backend")
+        if not _short_identifier(backend) or backend in result:
+            continue
+        if attempts and item.get("frozen_only"):
+            continue
+        if all(item.get(k) == row.get(k) for k in ("benchmark", "scoring", "dataset_source", "method")):
+            matches.setdefault(backend, []).append(item["path"])
+    result.update({key: paths[0] for key, paths in matches.items() if len(paths) == 1})
+    return result
+
+
+def _role(models, saved, overrides, name, backend, choices, external=False):
+    override = overrides.get(name, {})
+    key = override.get("profile", "")
+    if external and key:
+        raise ValueError("当前执行后端自行管理模型")
+    registry = models.registry.get()
+    if registry and backend in models.LABELS:
+        registry.require(name, backend)
+        ready = {item["id"] for item in registry.view()["items"] if item["connected"] and name in item["ready"]}
+        choices = [choice for choice in choices if choice in ready]
+    connection = None if external else models.selected(saved, name, key, backend)
+    source = "本次实验" if key else "角色默认" if saved["roles"].get(name, {}).get("profile") else "共享默认"
+    if registry and source == "共享默认" and registry.profile(backend):
+        source = "Harness 默认"
+    if not connection:
+        source = "外部 CLI" if external else "模板环境"
+    if connection:
+        source += " · " + connection["name"]
+    return dict(
+        backend=backend,
+        profile=key,
+        external=external,
+        source=source,
+        model=connection["model"] if connection else "",
+        connection=connection["name"] if connection else "",
+        backends=[dict(id=k, label=models.LABELS.get(k, k)) for k in choices],
+        editable=len(choices) > 1 or bool(connection),
+        reason="" if len(choices) > 1 else "后端由当前模板与方法固定",
+    )
+
+
+def _configure_worker(form, row, overrides, saved):
+    if not form["max_attempts"] or row.get("frozen_only"):
+        return False
+    optimize = (form.get("operators") or {}).get("optimize") or (row.get("operators") or {}).get("optimize")
+    switch = overrides.get("worker", {}).get("backend")
+    default = saved["roles"].get("worker", {}).get("backend")
+    if not form.get("method") and optimize == "agentic_mutator":
+        if switch and switch not in ("codex", "workswarm"):
+            raise ValueError("当前 Optimize 仅支持 CLI 后端")
+        if (switch or default) in ("codex", "workswarm"):
+            form["agent_backend"] = switch or default
+        return True
+    if switch and switch == row.get("worker_backend"):
+        return False
+    if switch or (row.get("worker_backend") and default in ("liteagent", "jiuwenswarm", "dsh", "pi", "claude")):
+        form["worker_backend"] = switch or default
+    return False
+
+
+def _worker_role(core, saved, overrides, config, cli):
+    if cli:
+        operators = config.get("operators") or (config.get("orchestrator") or {}).get("operators", {})
+        binding = operators.get("optimize", {}).get("config", {})
+        worker = _short_identifier((binding.get("agent") or {}).get("backend")) or "inherit"
+        return _role(core.models, saved, overrides, "worker", worker, ("codex", "workswarm"), True)
+    worker = _short_identifier(core.models.worker_backend(config))
+    if worker:
+        choices = dict.fromkeys((worker, *core.models.BACKENDS["target"][1:]))
+        return _role(core.models, saved, overrides, "worker", worker, choices)
+    return None
+
+
+def _review(core, root, state, plan):
+    catalog = _catalog(core, root)
+    methods = {item["id"] for item in core.list_method_templates(root)}
+    form, row = validate_plan(plan, catalog, methods, state["id"])
+    saved = core.models.read(root)
+    registry = core.models.registry.get()
+    overrides = state.get("overrides", {})
+    harness = form["optimization_object"] == "harness" and _short_identifier(row.get("backend"))
+    roles = {}
+    if harness:
+        targets = _targets(row, catalog, form["max_attempts"])
+        change = overrides.get("target", {}).get("backend")
+        target = change or saved["roles"].get("target", {}).get("backend")
+        if change and change not in targets:
+            raise ValueError("当前任务没有唯一匹配的 Target 模板")
+        if target in targets:
+            form, row = validate_plan(dict(plan, base=targets[target]), catalog, methods, state["id"])
+        roles["target"] = _role(core.models, saved, overrides, "target", row["backend"], targets)
+        form["role_profiles"] = {name: item["profile"] for name, item in overrides.items()}
+        cli = _configure_worker(form, row, overrides, saved)
+    elif form["optimization_object"] == "artifact":
+        form["role_profiles"] = {"worker": overrides.get("worker", {}).get("profile", "")}
+    if state["revision"] > 1:
+        form["name"] += f"-v{state['revision']}"
+    form["connection_revision"] = saved["revision"]
+    if registry:
+        form["harness_revision"] = registry.revision()
+    preview = _preview(core, root, form)
+    image, model = _runtime(core, root, row, form)
+    summary = _summarize(core, preview, form, row, image, model)
+    config = core.parse_experiment_yaml(preview)
+    if form["optimization_object"] == "artifact" and summary.get("worker"):
+        _, _, manifest = core.artifact_template(root, row["path"])
+        if core.models.artifact_worker(manifest):
+            worker = summary["worker"]
+            roles["worker"] = _role(core.models, saved, overrides, "worker", worker, [worker])
+    if harness and not _is_frozen_evaluation(config, form["max_attempts"], row):
+        worker = _worker_role(core, saved, overrides, config, cli)
+        if cli:
+            form["role_profiles"]["worker"] = (
+                roles["target"]["profile"]
+                or saved["roles"].get("target", {}).get("profile")
+                or (registry and registry.profile(row["backend"]))
+                or saved["default_id"]
+            )
+        if worker:
+            roles["worker"] = worker
+            summary["worker"] = worker["backend"]
+        if saved["revision"]:
+            broker = (config["target"].get("runtime") or {}).get("container_image") or (config.get("worker") or {}).get(
+                "container_image"
+            )
+            core.models.run_environment(root, form, config, bool(broker))
+    state.pop("experiment", None)
+    state.update(
+        status="review",
+        message="方案已生成，请核对后确认运行。",
+        plan=plan,
+        form=form,
+        preview=preview,
+        summary=summary,
+        roles=roles,
+    )
+
+
+def change_role(core, root, job_id, params):
+    directory = _directory(core, root, job_id)
+    with _LOCK:
+        state = _record(core, directory)
+        revision = params.get("revision")
+        if state["status"] != "review" or type(revision) is not int or state["revision"] != revision:
+            raise ValueError("方案状态已变化，请先刷新后再修改")
+        name = params.get("role")
+        if name not in ("target", "worker"):
+            raise ValueError("无效的实验角色")
+        role = state.get("roles", {}).get(name)
+        if not role or not role["editable"]:
+            raise ValueError("当前方案不支持切换此角色")
+        backend = params.get("backend", "")
+        if backend and backend not in {item["id"] for item in role["backends"]}:
+            raise ValueError("当前方案不支持该后端")
+        state.setdefault("overrides", {})[name] = dict(backend=backend, profile=params.get("profile", ""))
+        state["revision"] += 1
+        _review(core, root, state, state["plan"])
+        state["message"] = f"已更新 {name.title()}，请核对第 {state['revision']} 版方案。"
+        _save(core, directory, state)
+        return _public(core, directory, state)
+
+
+def _accepts_on_update(launch_native):
+    try:
+        sig = inspect.signature(launch_native)
+    except (TypeError, ValueError):
+        return False
+    return "on_update" in sig.parameters or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+    )
 
 
 def _run(core, launch_native, root, directory, gateway_port):
     state = _record(core, directory)
     workspace = directory / "workspace"
+    job_id = state["id"]
+    revision = state.get("revision", 1)
     try:
-        revision = state.get("revision", 1)
-        code = (
-            launch_native(directory, gateway_port, action="revise")
-            if revision > 1
-            else launch_native(directory, gateway_port)
-        )
+        options = {"action": "revise"} if revision > 1 else {}
+        if state.get("planner_runtime"):
+            options.update(runtime=state["planner_runtime"], model=state["planner_model"], revision=revision)
+        if _accepts_on_update(launch_native):
+            def on_update(session_state):
+                _update_live_stream(job_id, revision, session_state)
+
+            options["on_update"] = on_update
+        code = launch_native(directory, gateway_port, **options)
         if code:
             raise ValueError("Agent 未完成规划，请查看对应任务日志。")
         plan_path = workspace / ("plan.json" if revision == 1 else f"plan-v{revision}.json")
         if not plan_path.is_file() or plan_path.is_symlink() or plan_path.stat().st_size > 32768:
             raise ValueError("Agent 没有生成可用的实验方案。")
         plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
+        session_receipt = core.read_managed_json(directory / "agent-session.json") or {}
+        session_stream = session_receipt.get("stream") if isinstance(session_receipt.get("stream"), dict) else {}
+        reply = str(session_stream.get("reply") or "").strip()
+        steps = session_receipt.get("steps") if isinstance(session_receipt.get("steps"), list) else []
+        reasoning = str(session_stream.get("reasoning") or "").strip()
+        if steps:
+            state["steps"] = steps
+        if reasoning or reply:
+            state["stream"] = {
+                "seq": int(session_stream.get("seq", 0)),
+                "text": str(session_stream.get("text", "")),
+                "reasoning": reasoning,
+                "reply": reply,
+                "steps": steps,
+            }
         question = plan.get("question") if isinstance(plan, dict) and plan.keys() == {"question"} else None
         if isinstance(question, str) and question.strip():
             state.update(status="clarify", message=question.strip()[:500])
+            if reply:
+                state["reply"] = reply[:16000]
         else:
-            catalog = _catalog(core, root)
-            form, row = _form(
-                plan,
-                catalog,
-                {method["id"] for method in core.list_method_templates(root)},
-                state["id"],
-            )
-            if revision > 1:
-                form["name"] += f"-v{revision}"
-            preview = _preview(core, root, form)
-            image, model = _runtime(core, root, row, form)
-            summary = _summarize(core, preview, form, row, image, model)
-            state.update(
-                status="review",
-                message="方案已生成，请核对后确认运行。",
-                form=form,
-                preview=preview,
-                summary=summary,
-            )
+            _review(core, root, state, plan)
+            if reply:
+                state["reply"] = reply[:16000]
     except Exception as error:
         state.update(status="failed", message=str(error) or "无法生成实验方案。")
     finally:
         with _LOCK:
             _save(core, directory, state)
             _ACTIVE.discard(directory)
+            _STREAM_CV.notify_all()
 
 
 def _start_planning(core, launch_native, root, directory, state, gateway_port):
     with _LOCK:
+        state.pop("reply", None)
+        state.pop("steps", None)
+        state.pop("stream", None)
+        _LIVE_STREAMS[state["id"]] = {
+            "revision": state.get("revision", 1),
+            "seq": 0,
+            "events": [],
+            "steps": [],
+            "stream": {"seq": 0, "text": "", "reasoning": "", "reply": "", "steps": []},
+        }
         _save(core, directory, state)
         _ACTIVE.add(directory)
         threading.Thread(
-            target=_run,
-            args=(core, launch_native, root, directory, gateway_port),
+            target=copy_context().run,
+            args=(_run, core, launch_native, root, directory, gateway_port),
             name=f"rsi-plan-{state['id'][:8]}",
             daemon=True,
         ).start()
+        _STREAM_CV.notify_all()
         return _public(core, directory, state)
 
 
-def plan_experiment(core, launch_native, root, prompt, gateway_port, job_id="", revision=None):
+def _native_request(turns, revision, previous):
+    context = {"revision": revision, "previous_plan": previous, "conversation": turns}
+    return "上一版方案与最近几轮对话（按时间顺序）：" + json.dumps(context, ensure_ascii=False)
+
+
+def plan_experiment(
+    core,
+    launch_native,
+    root,
+    prompt,
+    gateway_port,
+    job_id="",
+    revision=None,
+    *,
+    planner_runtime="",
+    planner_model="",
+    planner_profile="",
+):
     if not 1 <= len(prompt) <= 6000:
         raise ValueError("请输入实验需求，最多 6000 字符。")
+    if planner_runtime not in ("", "liteagent", "jiuwenswarm", "codex"):
+        raise ValueError("不支持的规划后端")
+    if not isinstance(planner_model, str) or not re.fullmatch(r"[\w.:/@+-]{0,160}", planner_model):
+        raise ValueError("无效的规划模型名称")
+    if planner_model and planner_runtime not in ("liteagent", "jiuwenswarm"):
+        raise ValueError("该后端不支持覆盖规划模型")
     if job_id:
         directory = _directory(core, root, job_id)
         with _LOCK:
             existing = _record(core, directory)
             view = _public(core, directory, existing)
+            saved = view.get("planner_runtime"), existing.get("planner_model")
+            if core.models.registry.get() and saved[0]:
+                core.models.registry.get().require("planner", saved[0])
+            if planner_profile and planner_profile != existing.get("planner_profile"):
+                raise ValueError("更换规划连接需要新建对话")
+            if existing.get("planner_runtime") in ("liteagent", "jiuwenswarm"):
+                current = core.models.planner_binding(root, saved[0], existing.get("planner_profile", ""))
+                if current.get("planner_version") != existing.get("planner_version"):
+                    raise ValueError("规划连接已更改，请新建对话")
+            if (planner_runtime or saved[0], planner_model or saved[1]) != saved:
+                raise ValueError("更换规划后端或模型需要新建对话")
             if not view["can_revise"]:
                 raise ValueError("当前任务无法继续修改方案。")
             if type(revision) is not int or revision != view["revision"]:
@@ -289,25 +684,36 @@ def plan_experiment(core, launch_native, root, prompt, gateway_port, job_id="", 
                 + "\n用户修改意见："
                 + json.dumps(prompt, ensure_ascii=False)
             )
+            if existing.get("planner_runtime") in ("liteagent", "jiuwenswarm"):
+                turns = existing["turns"][-10:]
+                if existing["status"] == "clarify":
+                    turns.append({"assistant": existing["message"]})
+                turns.append({"user": prompt})
+                existing["turns"] = turns
+                request = _native_request(turns, next_revision, previous)
             (directory / "request.txt").write_text(request, encoding="utf-8")
             existing.pop("experiment", None)
             existing.pop("preview", None)
             existing.pop("summary", None)
+            existing.pop("roles", None)
             existing.update(revision=next_revision, status="planning", message="Agent 正在修改实验方案。")
             return _start_planning(core, launch_native, root, directory, existing, gateway_port)
+    binding = core.models.planner_binding(root, planner_runtime, planner_profile)
     catalog = _catalog(core, root)
     if not catalog:
         raise ValueError("当前平台没有可用于规划的任务模板。")
     skills = core.platform_skills(root)
+    native = planner_runtime in ("liteagent", "jiuwenswarm")
     for name in ("corsi-experiment", "corsi-adapter"):
-        if not (skills / name / "SKILL.md").is_file():
+        source = skills / name / "SKILL.md"
+        if not source.is_file() or (native and source.resolve() != source):
             raise ValueError(f"仓库缺少 {name} skill")
     job_id = uuid.uuid4().hex
     directory = _directory(core, root, job_id)
     workspace = directory / "workspace"
     workspace.mkdir(parents=True)
     for name in ("corsi-experiment", "corsi-adapter"):
-        shutil.copytree(skills / name, workspace / ".agents" / "skills" / name)
+        shutil.copytree(skills / name, workspace / ".agents" / "skills" / name, symlinks=native)
     methods = [item["id"] for item in core.list_method_templates(root)]
     core.write_managed_json(workspace / "catalog.json", {"templates": list(catalog.values()), "methods": methods})
     request = (
@@ -323,7 +729,6 @@ def plan_experiment(core, launch_native, root, prompt, gateway_port, job_id="", 
         '只写 {"question":"一条简短的澄清问题"}。不写命令、路径覆盖或代码。'
         "\n\n用户需求：\n" + json.dumps(prompt, ensure_ascii=False)
     )
-    (directory / "request.txt").write_text(request, encoding="utf-8")
     state = {
         "id": job_id,
         "slug": "experiment",
@@ -332,6 +737,16 @@ def plan_experiment(core, launch_native, root, prompt, gateway_port, job_id="", 
         "status": "planning",
         "message": "Agent 正在整理实验方案。",
     }
+    if planner_runtime:
+        state.update(
+            planner_runtime=planner_runtime,
+            planner_model=planner_model or binding.get("planner_default", ""),
+            **binding,
+        )
+    if native:
+        state["turns"] = [{"user": prompt}]
+        request = _native_request(state["turns"], 1, {})
+    (directory / "request.txt").write_text(request, encoding="utf-8")
     return _start_planning(core, launch_native, root, directory, state, gateway_port)
 
 
@@ -355,6 +770,11 @@ def start_experiment(core, root, job_id, confirm, revision=None):
             state.update(status="started", run_name=run_name)
             _save(core, directory, state)
             return _public(core, directory, state)
+        if form.get("connection_revision", "") != core.models.read(root)["revision"]:
+            raise ValueError("模型设置已变更，请重新核对方案后再运行")
+        registry = core.models.registry.get()
+        if registry and form.get("harness_revision", "") != registry.revision():
+            raise ValueError("Harness 接入已变更，请重新生成方案后再运行")
         preview = _preview(core, root, form)
         row = _catalog(core, root).get(form["base"])
         if (
@@ -372,6 +792,8 @@ def start_experiment(core, root, job_id, confirm, revision=None):
                 "run_name": run_name,
                 "experiment": state["experiment"],
                 "image": state["summary"]["image"],
+                "connection_revision": form.get("connection_revision", ""),
+                "role_profiles": form.get("role_profiles", {}),
                 "dry_run": False,
                 "confirm": True,
             },

@@ -60,15 +60,15 @@ Use the standalone web interface by default; WorkSwarm is optional. Run these co
 
 ### Start the web interface
 
-**1. Start the service.** For the first run, use manual forms without the experiment assistant:
+**1. Start the service.** The default Co-RSI Agent does not require Codex:
 
 ```sh
-uv run corsi-lab --no-agent
+uv run corsi-lab
 ```
 
-Open **<http://127.0.0.1:8080>** in your browser. The page connects to the checkout where you started the service. Keep the terminal running; press `Ctrl+C` to stop the Web service.
+Open **<http://127.0.0.1:8080>** in your browser. The page connects to the checkout where you started the service. Keep the terminal running; press `Ctrl+C` to stop the Web service. Use `--no-agent` for the manual workbench only.
 
-**2. Prepare models and the runtime image.** Save the model connection settings under **API and models** on the New experiment page. Before running SearchQA, start Docker and build the framework image from the repository root:
+**2. Prepare models and the runtime image.** Open [Model settings](http://127.0.0.1:8080/#/settings) and save the endpoint, model name and key for a Chat Completions service with tool support. The planner, Target and Worker can share the default connection or use separate ones. Before running SearchQA, start Docker and build the framework image from the repository root:
 
 ```sh
 docker buildx build --platform linux/amd64 --target framework -f containers/agents/Dockerfile -t corsi-corsi:latest --load .
@@ -80,15 +80,13 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 
 The [web interface guide](docs/en/how-to/run-in-browser.md) covers baseline comparison, existing records and recovery. See [service and assistant configuration](apps/rsi_lab/README.md) for ports and persistent Agent setup.
 
-### Enable the experiment assistant
+### Natural-language planning
 
-For natural-language planning or Agent-assisted dataset integration, configure authentication and models in your local Codex CLI. Stop the previous Web service, then run:
+The built-in LiteAgent runs on openJiuwen and uses the Lab model by default. Planning may incur model charges before you approve an experiment. A new conversation can override the planning model or select an installed JiuwenSwarm or Codex backend. Only the Codex backend and Agent-assisted dataset adapter generation require the Codex CLI.
 
-```sh
-uv run corsi-lab
-```
+Open <http://127.0.0.1:8080> for Co-RSI Agent. Describe an experiment, review or revise the plan, then explicitly confirm the run. The homepage shows progress from Lab records. Open RSI Lab for that run's details, or go directly to the [workbench](http://127.0.0.1:8080/#/lab) for manual setup. Case shortcuts require matching workspace templates.
 
-The default ports are `8080` for Web and `8081` for the independent Agent service. Assistant settings come from the CLI; experiment Worker/Target settings still come from the selected recipe and model configuration.
+The default ports are `8080` for Web and `8081` for the independent Agent service. Selecting a planner does not change the recipe's Worker or Target.
 
 ### CLI
 

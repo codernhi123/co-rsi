@@ -26,7 +26,7 @@ Browsing local records does not require a model call. To run SearchQA, start Doc
 docker buildx build --platform linux/amd64 --target framework -f containers/agents/Dockerfile -t corsi-corsi:latest --load .
 ```
 
-On **New experiment**, save the answering model connection under **API and models**. Keep the same answering model and data splits for the baseline and evolution. See [SearchQA setup](../../../examples/searchqa_harness/README.md) for dataset and Worker settings.
+Open **Model settings** and save the answering model connection. The planner, Target and Worker share the default connection unless you assign separate ones. During plan review, select an editable Target or Worker on the loop to change it for this experiment only. Review the revised plan before confirming. Keep the same answering model and data splits for the baseline and evolution. See [SearchQA setup](../../../examples/searchqa_harness/README.md) for dataset and Worker settings.
 
 ## Launch a baseline and evolution
 
@@ -61,13 +61,13 @@ Records appear before scoring and usage enrichment completes. The overview reads
 
 ## Enable and stop the assistant
 
-Manual forms and record browsing work with `--no-agent`. To use experiment planning or Agent-assisted dataset integration, configure your local Codex CLI authentication and model settings, then restart without that flag:
+Manual forms and record browsing work with `--no-agent`. For natural-language planning, restart without that flag:
 
 ```sh
 uv run corsi-lab
 ```
 
-Web uses port `8080`; the persistent Agent service uses `8081`. Assistant configuration comes from the CLI, separately from experiment Worker/Target settings. Review a generated plan and budget before confirming the run.
+Web uses port `8080`; the persistent Agent service uses `8081`. Configure a Chat Completions endpoint with tool support in Lab for the default LiteAgent. A new conversation may override the planner model or use an installed JiuwenSwarm or Codex backend. Only the Codex backend and dataset adapter generation require Codex CLI setup. Planning itself makes model calls; review the plan and budget before confirming the experiment.
 
 Stopping Web with `Ctrl+C` leaves the Agent service available for reconnection. Stop an idle Agent explicitly:
 

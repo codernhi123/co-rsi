@@ -70,6 +70,11 @@ def load_ownership() -> Any:
     return _plugin_module("rsi_lab_ownership")
 
 
+def load_experiment_assistant() -> Any:
+    """Return the shared experiment assistant handler module."""
+    return _plugin_module("rsi_lab_experiment_assistant")
+
+
 def build_native_launcher(
     client: Any,
     loop: asyncio.AbstractEventLoop,
@@ -152,12 +157,26 @@ def dispatch(
             )
             payload["ui"] = {"mode": "sidebar"}
             payload["settings"] = core.read_settings(root)
+            payload["model_config"] = core.models.settings_view(root, payload["settings"])
             payload["model_env"] = core.model_env_state(root)
             payload["agent_backends"] = [
                 {"id": name, "label": core.AGENT_BACKEND_LABELS[name]} for name in core.AGENT_BACKENDS
             ]
             return payload
         if route == "/api/settings" and verb == "POST":
+            if "model_config" in params:
+                data = params["model_config"]
+                if not isinstance(data, dict):
+                    raise ValueError("无效的模型设置")
+                config = core.models.save(root, core.read_settings(root), data, core.write_managed_json)
+                return dict(
+                    success=True,
+                    model_config=config,
+                    settings=core.read_settings(root),
+                    model_env=core.model_env_state(root),
+                )
+            if core.models.read(root)["revision"] and any(k in params for k in ("api_key", "base_url", "model")):
+                raise ValueError("请在模型设置中修改连接")
             settings = core.write_settings(root, params)
             if any(key in params for key in ("api_key", "base_url", "model")):
                 core.save_model_env(root, params)
@@ -231,6 +250,10 @@ def dispatch(
                     return assistant.status(core, root, job_id, launcher=native_agent, gateway_port=gateway_port)
                 return assistant.status(core, root, job_id)
             if verb == "POST" and params.get("action") == "plan":
+                if native_agent is None and any(
+                    params.get(k) for k in ("planner_runtime", "planner_model", "planner_profile")
+                ):
+                    raise ValueError("插件规划由宿主管理，请在独立版选择规划后端")
                 return assistant.plan_experiment(
                     core,
                     native_agent or _dataset_module().launch_native_chat,
@@ -239,7 +262,12 @@ def dispatch(
                     gateway_port,
                     job_id,
                     params.get("revision"),
+                    planner_runtime=params.get("planner_runtime", ""),
+                    planner_model=params.get("planner_model", ""),
+                    planner_profile=params.get("planner_profile", ""),
                 )
+            if verb == "POST" and params.get("action") == "role":
+                return assistant.change_role(core, root, job_id, params)
             if verb == "POST" and params.get("action") == "start":
                 return assistant.start_experiment(core, root, job_id, params.get("confirm"), params.get("revision"))
             raise ValueError("未知的实验助手操作")

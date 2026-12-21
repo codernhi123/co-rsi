@@ -40,7 +40,7 @@
   }
 
   function updateRoute() {
-    bee.hidden = currentRoute().page !== "new";
+    bee.hidden = !assistantEnabled() || currentRoute().page !== "new";
     if (bee.hidden && dialog.open) dialog.close();
     if (!bee.hidden && Number.isFinite(position?.left) && Number.isFinite(position?.top)) {
       moveBee(position.left, position.top);
@@ -76,11 +76,8 @@
   bee.addEventListener("pointercancel", endDrag);
   window.addEventListener("resize", updateRoute);
   window.addEventListener("hashchange", updateRoute);
+  window.addEventListener("rsi-lab-ready", updateRoute);
   updateRoute();
-
-  function savedJobKey(root) {
-    return "rsiLabExperimentAssistant:" + root;
-  }
 
   function setStatus(message, invalid = false) {
     status.hidden = !message;
@@ -176,7 +173,7 @@
     revision++;
     updateButtons();
     dialog.showModal();
-    const id = labStorage.getItem(savedJobKey(activeRoot));
+    const id = labStorage.getItem(assistantJobKey(activeRoot));
     if (id) refresh(id);
   });
 
@@ -192,7 +189,7 @@
     job = null;
     feedback.value = "";
     revision++;
-    labStorage.removeItem(savedJobKey(activeRoot));
+    labStorage.removeItem(assistantJobKey(activeRoot));
     setStatus("");
     updateButtons();
   });
@@ -210,7 +207,7 @@
     updateButtons();
     try {
       const result = await post(endpoint, { root, action: "plan", prompt: description });
-      labStorage.setItem(savedJobKey(root), result.id);
+      labStorage.setItem(assistantJobKey(root), result.id);
       if (root === state.root && request === revision) renderJob(result);
     } catch (error) {
       if (request === revision) setStatus(error.message, true);

@@ -46,6 +46,332 @@ function app({blockedStorage = false, hostRoot} = {}) {
   return { element, run: (source) => vm.runInContext(source, context) };
 }
 
+test('standalone defaults to Agent without hijacking manual, embedded or saved Lab routes', () => {
+  const {run} = app();
+  run(`location.hash = ''; window.rsiLabHost.capabilities = {assistant:true}`);
+  assert.equal(run('currentRoute().page'), 'overview');
+  run(`window.rsiLabHost.runtime = 'standalone'`);
+  assert.equal(run('currentRoute().page'), 'agent');
+  for (const [hash, page] of [['#/', 'overview'], ['#/lab', 'overview'], ['#/new', 'new'],
+    ['#/runs/run-1', 'detail'], ['#/runs', 'runs'], ['#/compare?run=a&run=b', 'compare']]) {
+    assert.equal(run(`location.hash = '${hash}'; currentRoute().page`), page);
+  }
+  assert.equal(run(`location.hash = '#/agent/' + 'a'.repeat(32); currentRoute().jobId`), 'a'.repeat(32));
+  run('window.rsiLabHost.capabilities.assistant = false');
+  assert.equal(run('currentRoute().page'), 'overview');
+  assert.equal(run(`location.hash = ''; currentRoute().page`), 'overview');
+});
+
+function agent() {
+  const {run} = app({blockedStorage:true});
+  run(fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/agent.js'),'utf8'));
+  run(`
+    state.root = '/project'; state.catalog = {experiments:[
+      {path:'artifact:cannbench', benchmark:'cannbench', optimization_objects:['artifact']},
+    ]};
+    document.documentElement = {dataset:{theme:'light'}};
+    location.hash = '#/agent';
+    window.createAgentView = (_, callback) => {
+      act = callback;
+      return { render(value) { model = value; }, destroy() {} };
+    };
+    history = { replaceState(a,b,url) { location.hash = url; }, pushState(a,b,url) { location.hash = url; } };
+    requests = [];
+    review = {id:'a'.repeat(32), status:'review', revision:1, can_revise:true, preview:'name: sample'};
+    started = {...review, status:'started', run_name:'run-1', can_revise:false};
+    detail = { name:'run-1', status:'running', phase:{attempts_started:2, max_attempts:3, label:'验证'},
+      calls:[{stage:'gate',status:'running'}], config:{operators:{gate:'test.Gate'}},
+      usage:{summary:{tokens:1000,complete:false}} };
+    post = async (path, body) => {
+      requests.push({path,body});
+      if (body.action === 'plan') return {...review,revision:(body.revision || 0)+1};
+      return started;
+    };
+    api = async path => path.startsWith('/api/run?') ? detail : started;
+    window.rsiAgent.enter(state.root, '', true);
+  `);
+  return run;
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('Harness management deep link and manual experiment choices use per-role registrations', () => {
+  const {run, element} = app();
+  assert.equal(run(`location.hash='#/settings/harness'; currentRoute().tab`), 'harness');
+  run(`state.harnesses = {revision:'one',items:[
+    {id:'liteagent',connected:true,ready:['planner','target','worker']},
+    {id:'jiuwenswarm',connected:true,ready:['planner']},
+    {id:'codex',connected:false,ready:['planner','target','worker']}
+  ]}; renderAgentBackends()`);
+  assert.doesNotMatch(element('agentBackend').innerHTML, /codex|workswarm/);
+  assert.equal(run(`templateAvailable({backend:'jiuwenswarm'})`), false);
+  assert.equal(run(`templateAvailable({backend:'liteagent',worker_backend:'codex'})`), false);
+  assert.equal(run(`templateAvailable({backend:'liteagent',worker_backend:'codex',frozen_only:true})`), true);
+  assert.equal(run(`state.harnesses.items[1].ready.push('target'); templateAvailable({backend:'jiuwenswarm'})`), true);
+  assert.equal(run(`templateAvailable({path:'artifact:cannbench'})`), true);
+});
+
+test('an installed but disconnected planner cannot be selected until connected', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`window.rsiLabHost.capabilities = {planners:{default:'liteagent',runtimes:[
+    {id:'liteagent',available:true},{id:'jiuwenswarm',available:true}
+  ]}};
+  state.harnesses = {revision:'one',items:[
+    {id:'liteagent',label:'LiteAgent',connected:true,ready:['planner']},
+    {id:'jiuwenswarm',label:'JiuwenSwarm',connected:false,ready:['planner']}
+  ]}; act('new'); act('runtime','jiuwenswarm')`);
+  assert.equal(run(`model.runtime`), 'liteagent');
+  assert.equal(run(`model.runtimes.some(row=>row.id==='jiuwenswarm')`), false);
+  run(`state.harnesses = {revision:'two',items:state.harnesses.items.map(row=>({...row,connected:true}))};
+    window.rsiAgent.enter(state.root,'',true); act('runtime','jiuwenswarm'); act('send','帮我规划一轮')`);
+  await settle();
+  assert.equal(run('requests[0].body.planner_runtime'), 'jiuwenswarm');
+});
+
+test('adding a Target preserves the prompt and planner; SDK alone does not authorize a Target', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`state.harnesses = {revision:'1',items:[
+    {id:'liteagent',connected:true,ready:['planner','target','worker']},
+    {id:'jiuwenswarm',label:'JiuwenSwarm',connected:false,ready:['planner']}
+  ]}; act('new'); act('send','优化 JiuwenSwarm 的 Harness，用 SearchQA 跑一轮')`);
+  assert.equal(run('requests.length'), 0);
+  assert.equal(run('model.pendingContinue.role'), 'target');
+  run(`act('connect-harness'); window.rsiAgent.leave(true);
+    state.harnesses = {revision:'2',items:state.harnesses.items.map(r=>({...r,connected:true}))};
+    location.hash='#/agent'; window.rsiAgent.enter(state.root,'',true)`);
+  assert.equal(run('model.pendingContinue.connected'), false);
+  run(`state.harnesses.items[1].ready.push('target'); state.harnesses={...state.harnesses,revision:'3'};
+    window.rsiAgent.enter(state.root,'',true)`);
+  assert.equal(run('model.pendingContinue.connected'), true);
+  assert.equal(run('requests.length'), 0);
+  run(`act('continue-pending')`);
+  await settle();
+  assert.equal(run('requests.length'), 1);
+  assert.equal(run('requests[0].body.planner_runtime'), 'liteagent');
+  assert.equal(run('requests[0].body.prompt'), '优化 JiuwenSwarm 的 Harness，用 SearchQA 跑一轮');
+});
+
+test('standalone selects a planner once, restores events and keeps model overrides out of revisions', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`window.rsiLabHost = {capabilities:{planners:{default:'liteagent',runtimes:[
+    {id:'liteagent',available:true},{id:'jiuwenswarm',available:true},{id:'codex',available:false}
+  ]}}}; state.settings = {model:'experiment'}; act('new')`);
+  assert.equal(run('model.runtime'), 'liteagent');
+  assert.equal(run('model.defaultModel'), 'experiment');
+  assert.equal(run(`act('runtime','codex'); model.runtime`), 'liteagent');
+  run(`review.events=['读取技能 · corsi-experiment']; act('runtime','jiuwenswarm');
+    act('model',' planner-only '); act('send','规划实验')`);
+  await settle();
+  assert.equal(run('requests[0].body.planner_runtime'), 'jiuwenswarm');
+  assert.equal(run('requests[0].body.planner_model'), 'planner-only');
+  assert.equal(run('model.runtimeLocked'), true);
+  assert.equal(run('model.events[0]'), '读取技能 · corsi-experiment');
+  run(`act('runtime','liteagent'); act('model','replacement'); act('send','改为两轮')`);
+  await settle();
+  assert.equal(run('model.runtime'), 'jiuwenswarm');
+  assert.equal(run('model.plannerModel'), 'planner-only');
+  assert.equal(run(`'planner_runtime' in requests[1].body || 'planner_model' in requests[1].body`), false);
+  assert.equal(run(`act('settings'); location.hash`), '#/settings');
+});
+
+test('planner and experiment role overrides travel separately and require a new review', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`window.rsiLabHost = {capabilities:{planners:{default:'liteagent',runtimes:[{id:'liteagent',available:true}]}}};
+    state.modelConfig = {profiles:[{id:'main',model:'base'},{id:'aux',model:'other'}],default_id:'main',
+      roles:{planner:{backend:'liteagent',profile:'main'}}};
+    act('new'); act('planner-profile','aux'); act('send','试验')`);
+  await settle();
+  assert.equal(run('requests[0].body.planner_profile'), 'aux');
+  run(`post = async (path,body) => {requests.push({path,body}); return {...review,revision:2}};
+    act('role',{role:'worker',backend:'liteagent',profile:'main'})`);
+  await settle();
+  assert.equal(run('requests[1].body.revision'), 1);
+  assert.equal(run('requests[1].body.profile'), 'main');
+  assert.equal(run(`'planner_profile' in requests[1].body`), false);
+  run(`act('start')`);
+  await settle();
+  assert.equal(run('requests[2].body.revision'), 2);
+});
+
+test('standalone streams steps, reasoning and reply into an inline live message without exposing raw JSON fences', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`
+    class MockEventSource {
+      constructor(url) {
+        this.url = url;
+        this.listeners = new Map();
+        this.closed = false;
+        MockEventSource.instances.push(this);
+      }
+      addEventListener(name, fn) { this.listeners.set(name, fn); }
+      emit(name, payload) {
+        const fn = this.listeners.get(name);
+        if (fn) fn({ data: JSON.stringify(payload) });
+      }
+      close() { this.closed = true; }
+    }
+    MockEventSource.instances = [];
+    EventSource = MockEventSource;
+    window.rsiLabHost = {
+      runtime: 'standalone',
+      capabilities: { planners: { default: 'liteagent', runtimes: [{ id: 'liteagent', available: true }] } },
+    };
+    post = async (path, body) => {
+      requests.push({ path, body });
+      return { id: 'a'.repeat(32), status: 'planning', revision: 1, events: ['加载技能 · corsi-experiment'] };
+    };
+    act('new');
+    act('send', '流式规划 SearchQA');
+  `);
+  await settle();
+  assert.equal(run('MockEventSource.instances.length'), 1);
+  assert.equal(run('model.messages.at(-1).streaming'), true);
+  run(`MockEventSource.instances[0].emit('state', {
+    id: 'a'.repeat(32),
+    status: 'planning',
+    revision: 1,
+    steps: [
+      { id: 'skill-1', kind: 'skill', label: '加载技能 · corsi-experiment', status: 'done' },
+      { id: 'runtime-1', kind: 'model', label: '初始化 LiteAgent 运行时', status: 'running' }
+    ],
+    stream: { reasoning: '', text: '' }
+  })`);
+  assert.equal(run('model.messages.at(-1).statusHint'), '');
+  run(`MockEventSource.instances[0].emit('state', {
+    id: 'a'.repeat(32),
+    status: 'planning',
+    revision: 1,
+    steps: [
+      { id: 'skill-1', kind: 'skill', label: '读取技能 · corsi-adapter', status: 'done' },
+      { id: 'model-1', kind: 'model', label: 'LiteAgent · 第 1 次模型调用', status: 'running' }
+    ],
+    stream: {
+      reasoning: '先确认模板参数。',
+      text: '我将选用 SearchQA 模板。\\n\`\`\`json\\n{"base":"examples/search.yaml"}'
+    }
+  })`);
+  assert.equal(run('model.messages.at(-1).streaming'), true);
+  assert.equal(run('model.messages.at(-1).text'), '我将选用 SearchQA 模板。');
+  assert.equal(run('model.messages.at(-1).reasoning'), '先确认模板参数。');
+  assert.equal(run('model.messages.at(-1).statusHint'), '正在整理实验配置…');
+  assert.equal(run('model.messages.at(-1).steps.length'), 2);
+
+  run(`MockEventSource.instances[0].emit('done', {
+    id: 'a'.repeat(32),
+    status: 'review',
+    revision: 1,
+    can_revise: true,
+    preview: 'name: sample',
+    reply: '我将选用 SearchQA 模板运行 2 轮。',
+    steps: [
+      { id: 'skill-1', kind: 'skill', label: '读取技能 · corsi-adapter', status: 'done' },
+      { id: 'model-1', kind: 'model', label: 'LiteAgent · 第 1 次模型调用', status: 'running' }
+    ],
+    stream: { reasoning: '先确认模板参数。', text: '我将选用 SearchQA 模板运行 2 轮。' }
+  })`);
+  assert.equal(run('MockEventSource.instances[0].closed'), true);
+  assert.equal(run('model.messages.at(-1).streaming'), false);
+  assert.equal(run('model.messages.at(-1).text'), '我将选用 SearchQA 模板运行 2 轮。');
+  assert.equal(run('model.messages.at(-1).steps[1].status'), 'done');
+  assert.equal(run('model.messages.at(-1).statusHint'), '');
+});
+
+test('a missing case does not silently start a different experiment or invoke the planner', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`act('case', 2)`);
+  await settle();
+  assert.match(run('model.messages.at(-1).text'), /未识别.*BFCL/);
+  assert.equal(run('requests.length'), 0);
+});
+
+test('Agent revises by version, requires a click, suppresses duplicate starts and returns from Lab', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`act('case', 0)`);
+  await settle();
+  assert.match(run('requests[0].body.prompt'), /CANNBench/);
+  assert.equal(run('model.preview'), 'name: sample');
+  run(`act('send', '只运行一轮')`);
+  await settle();
+  assert.equal(run('requests[1].body.revision'), 1);
+  assert.equal(run('requests[1].body.id'), 'a'.repeat(32));
+  run(`act('send', '开始演进')`);
+  assert.equal(run('requests.length'), 2);
+  run(`act('start'); act('start')`);
+  await settle();
+  assert.equal(run('requests.length'), 3);
+  assert.equal(run('requests[2].body.confirm'), true);
+  assert.equal(run('requests[2].body.revision'), 2);
+  assert.equal(run('model.stage'), '验证');
+  assert.equal(run('model.stages.length'), 1);
+  assert.equal(run('model.stages[0].tone'), 'active');
+  assert.equal(run('model.metrics[1].label'), '已知 Token');
+  assert.equal(run(`act('lab'); location.hash`), '#/runs/run-1');
+  run(`window.rsiAgent.leave(); location.hash='#/agent'; window.rsiAgent.enter(state.root, '', true)`);
+  await settle();
+  assert.equal(run('model.runName'), 'run-1');
+  assert.equal(run('location.hash'), '#/agent/' + 'a'.repeat(32));
+  assert.ok(run(`model.messages.some(item => item.text === '只运行一轮')`));
+});
+
+test('an uncertain start must be reconciled before another confirmation', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`act('send','规划实验')`);
+  await settle();
+  assert.equal(run('model.canStart'), true);
+  run(`post = async () => { requests.push('start'); throw Error('offline'); }; act('start')`);
+  await settle();
+  assert.equal(run('model.canStart'), false);
+  run(`act('start'); act('refresh')`);
+  await settle();
+  assert.equal(run('requests.length'), 2);
+  assert.equal(run('model.runName'), 'run-1');
+  assert.equal(run('model.canStart'), false);
+});
+
+test('Agent controls use the bound run, require confirmation and do not map pause to stop', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  run(`act('send','查询进展')`);
+  await settle();
+  assert.match(run('model.messages.at(-1).text'), /验证.*2 [/] 3.*1,000/);
+  run(`window.confirm = () => false; act('stop'); window.confirm = () => true;
+    act('send','不要停止'); act('send','暂停'); act('resume')`);
+  assert.equal(run('requests.length'), 0);
+  run(`detail = {...detail, status:'stopped', resume_available:true}; act('send','停止实验')`);
+  await settle();
+  assert.equal(run('requests[0].path'), '/api/stop');
+  assert.equal(run('requests[0].body.name'), 'run-1');
+  assert.equal(run('model.canResume'), true);
+  run(`act('send','继续运行')`);
+  await settle();
+  assert.equal(run('requests[1].path'), '/api/resume');
+  assert.equal(run('requests[1].body.confirm'), true);
+});
+
+test('late replies cannot rebind a different workspace or resurrect a discarded plan', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`post = () => new Promise(resolve => { reply = resolve; }); act('send','规划实验');
+    window.rsiAgent.leave(); state.root='/other'; window.rsiAgent.enter(state.root,'',true); reply(review)`);
+  await settle();
+  assert.equal(run('model.home'), true);
+  assert.equal(run('labStorage.getItem(assistantJobKey(state.root))'), null);
+  run(`api = () => new Promise(resolve => { reply = resolve; });
+    window.rsiAgent.enter(state.root, review.id, true); act('new'); reply(review)`);
+  await settle();
+  assert.equal(run('model.status'), 'idle');
+});
+
 test('sandboxed storage does not block boot, connection or the assistant panel', async () => {
   const {element,run}=app({blockedStorage:true,hostRoot:'D:/code/co-rsi'});
   run(`
@@ -578,8 +904,9 @@ test('each new root edge gets its own point color even in a later round', () => 
  assert.equal(fills[1],fills[3]);
  assert.notEqual(fills[4],fills[1]);assert.notEqual(fills[4],fills[2]);
  const shipped=fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/index.html'),'utf8');
- assert.match(shipped,/app\.js\?v=20261207-archive-status/);
- assert.match(shipped,/styles\.css\?v=20261203-game-migration/);
+ assert.match(shipped,/app\.js\?v=20261217-harness/);
+ assert.match(shipped,/styles\.css\?v=20261217-roles/);
+ assert.match(shipped,/model-settings\.js\?v=20261217-harness/);
 });
 
 

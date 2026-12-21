@@ -1,0 +1,1283 @@
+/* Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved. */
+/* Isolated styles for the standalone RSI Lab environment settings view (.ms-* prefix). */
+
+.ms-root {
+  --ms-font-sans: "Space Grotesk", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --ms-font-mono: var(--font-mono, "JetBrains Mono", "Cascadia Code", "Microsoft YaHei UI", "PingFang SC", Consolas, ui-monospace, monospace);
+  --ms-bg: var(--bg, #f8faff);
+  --ms-surface: var(--surface, #ffffff);
+  --ms-surface-soft: var(--surface-2, #f1f5fe);
+  --ms-surface-hover: var(--surface-3, #e6edfc);
+  --ms-ink: var(--ink, #141f38);
+  --ms-ink-2: var(--ink-2, #4c5d78);
+  --ms-ink-3: var(--ink-3, #65758f);
+  --ms-border: var(--border, #dce4f2);
+  --ms-border-hot: var(--border-hot, #c2cfe5);
+  --ms-code-bg: var(--code-bg, #f1f5fc);
+  --ms-accent: var(--accent, #305fe6);
+  --ms-blue: var(--blue, #347cff);
+  --ms-violet: var(--violet, #5849ec);
+  --ms-brand: color-mix(in srgb, var(--ms-blue) 58%, var(--ms-violet));
+  --ms-brand-grad: linear-gradient(120deg, #347cff, #5849ec);
+  --ms-brand-grad-hover: linear-gradient(120deg, #2769ea, #4a3bd9);
+  --ms-wash: color-mix(in srgb, var(--ms-brand) 12%, var(--ms-surface));
+  --ms-warn: var(--warn, #9a5b00);
+  --ms-warn-bg: color-mix(in srgb, var(--ms-warn) 13%, var(--ms-surface));
+  --ms-warn-line: color-mix(in srgb, var(--ms-warn) 38%, var(--ms-border));
+  --ms-bad: var(--bad, #b4233c);
+  --ms-bad-bg: color-mix(in srgb, var(--ms-bad) 12%, var(--ms-surface));
+  --ms-bad-line: color-mix(in srgb, var(--ms-bad) 38%, var(--ms-border));
+  --ms-ok: var(--ok, #047867);
+  --ms-ok-bg: color-mix(in srgb, var(--ms-ok) 12%, var(--ms-surface));
+  --ms-ok-line: color-mix(in srgb, var(--ms-ok) 35%, var(--ms-border));
+  --ms-shadow: 0 8px 28px rgba(4, 10, 28, 0.28);
+  --ms-radius-lg: 14px;
+  --ms-radius-md: 10px;
+  --ms-radius-sm: 8px;
+
+  position: relative;
+  width: 100%;
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 20px clamp(14px, 3vw, 28px) 32px;
+  color: var(--ms-ink);
+  font-family: var(--ms-font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-theme="light"] .ms-root {
+  --ms-shadow: 0 8px 26px rgba(36, 85, 165, 0.08);
+  --ms-wash: #ebf2ff;
+}
+
+:root[data-theme="dark"] .ms-root,
+.dark .ms-root {
+  --ms-bg: var(--bg, #0a1122);
+  --ms-surface: var(--surface, #111d34);
+  --ms-surface-soft: var(--surface-2, #152440);
+  --ms-surface-hover: var(--surface-3, #1b3058);
+  --ms-ink: var(--ink, #edf4ff);
+  --ms-ink-2: var(--ink-2, #bac9e6);
+  --ms-ink-3: var(--ink-3, #93a7c8);
+  --ms-border: var(--border, #283a5a);
+  --ms-border-hot: var(--border-hot, #39507a);
+  --ms-code-bg: var(--code-bg, #080f1e);
+  --ms-accent: var(--accent, #8fb0ff);
+  --ms-blue: var(--blue, #5c85ff);
+  --ms-violet: var(--violet, #a97bff);
+  --ms-ok: var(--ok, #46e0b9);
+  --ms-warn: var(--warn, #ffc46b);
+  --ms-bad: var(--bad, #ff7c92);
+}
+
+.ms-root *,
+.ms-root *::before,
+.ms-root *::after {
+  box-sizing: border-box;
+}
+
+.ms-root [hidden] {
+  display: none !important;
+}
+
+.ms-root button,
+.ms-root input,
+.ms-root select {
+  font: inherit;
+  color: inherit;
+}
+
+.ms-root :focus-visible {
+  outline: 2.5px solid var(--ms-brand);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------------ header */
+.ms-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.ms-title-group {
+  min-width: 0;
+}
+
+.ms-title {
+  margin: 0;
+  font-size: clamp(20px, 2.2vw, 24px);
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--ms-ink);
+  line-height: 1.25;
+}
+
+.ms-subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ms-ink-2);
+}
+
+.ms-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ms-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+  color: var(--ms-ink-2);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.ms-status-pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ms-ink-3);
+}
+
+.ms-status-pill.is-dirty {
+  color: var(--ms-warn);
+  border-color: var(--ms-warn-line);
+  background: var(--ms-warn-bg);
+}
+
+.ms-status-pill.is-dirty::before {
+  background: var(--ms-warn);
+}
+
+/* ------------------------------------------------------------------ tabs */
+.ms-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px;
+  margin-bottom: 14px;
+  border-radius: var(--ms-radius-lg);
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface-soft);
+}
+
+.ms-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1 1 180px;
+  min-height: 40px;
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--ms-radius-md);
+  background: transparent;
+  color: var(--ms-ink-2);
+  font-size: 13.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ms-tab:hover {
+  color: var(--ms-ink);
+  background: color-mix(in srgb, var(--ms-wash) 55%, transparent);
+}
+
+.ms-tab.is-active {
+  color: var(--ms-ink);
+  font-weight: 650;
+  background: var(--ms-surface);
+  border-color: color-mix(in srgb, var(--ms-brand) 40%, var(--ms-border));
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--ms-brand) 16%, transparent);
+}
+
+.ms-tab.is-active .ms-icon {
+  color: var(--ms-brand);
+}
+
+.ms-tab-label {
+  white-space: nowrap;
+}
+
+.ms-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--ms-font-mono);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.45;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface-soft);
+  color: var(--ms-ink-2);
+  white-space: nowrap;
+}
+
+.ms-tab-badge.is-ok {
+  color: var(--ms-ok);
+  border-color: var(--ms-ok-line);
+  background: var(--ms-ok-bg);
+}
+
+.ms-tab-badge.is-warn {
+  color: var(--ms-warn);
+  border-color: var(--ms-warn-line);
+  background: var(--ms-warn-bg);
+}
+
+.ms-tab-badge.is-muted {
+  color: var(--ms-ink-3);
+}
+
+.ms-tabpanel {
+  display: block;
+}
+
+/* ------------------------------------------------------------------ alerts */
+.ms-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--ms-radius-md);
+  border: 1px solid var(--ms-bad-line);
+  background: var(--ms-bad-bg);
+  color: var(--ms-bad);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ms-alert[data-tone="warn"] {
+  border-color: var(--ms-warn-line);
+  background: var(--ms-warn-bg);
+  color: var(--ms-warn);
+}
+
+.ms-alert[data-tone="ok"] {
+  border-color: var(--ms-ok-line);
+  background: var(--ms-ok-bg);
+  color: var(--ms-ok);
+}
+
+.ms-alert-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ms-alert-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ms-alert-close {
+  border: 0;
+  background: transparent;
+  color: currentColor;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.75;
+  flex: none;
+}
+
+.ms-alert-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+/* ------------------------------------------------------------------ cards */
+.ms-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ms-card {
+  background: var(--ms-surface);
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-lg);
+  box-shadow: var(--ms-shadow);
+  overflow: hidden;
+}
+
+:root[data-theme="light"] .ms-profiles-card,
+:root[data-theme="light"] .ms-harness-card {
+  background:
+    radial-gradient(ellipse 55% 80% at 100% 0%, rgba(52, 124, 255, 0.055), transparent),
+    var(--ms-surface);
+}
+
+.ms-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface-soft);
+}
+
+.ms-card-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.ms-card-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+  color: var(--ms-ink);
+}
+
+.ms-card-sub {
+  font-size: 12.5px;
+  color: var(--ms-ink-2);
+}
+
+.ms-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ms-count-chip {
+  font-family: var(--ms-font-mono);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ms-border-hot);
+  background: var(--ms-surface);
+  color: var(--ms-ink-2);
+}
+
+/* ------------------------------------------------------------------ buttons */
+.ms-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--ms-radius-sm);
+  border: 1px solid var(--ms-border-hot);
+  background: var(--ms-surface);
+  color: var(--ms-ink);
+  font-size: 13.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
+}
+
+.ms-btn:hover:not(:disabled) {
+  border-color: var(--ms-brand);
+  color: var(--ms-brand);
+  background: var(--ms-wash);
+}
+
+.ms-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ms-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.ms-btn-sm {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  border-radius: 7px;
+}
+
+.ms-btn-soft {
+  background: var(--ms-wash);
+  border-color: color-mix(in srgb, var(--ms-brand) 32%, var(--ms-border));
+  color: var(--ms-brand);
+}
+
+.ms-btn-soft:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ms-brand) 18%, var(--ms-surface));
+  border-color: var(--ms-brand);
+}
+
+.ms-btn-ghost {
+  background: transparent;
+  border-color: var(--ms-border-hot);
+  color: var(--ms-ink-2);
+}
+
+.ms-btn-ghost:hover:not(:disabled) {
+  background: var(--ms-surface-soft);
+  color: var(--ms-ink);
+  border-color: var(--ms-border-hot);
+}
+
+.ms-btn-danger-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ms-ink-3);
+}
+
+.ms-btn-danger-ghost:hover:not(:disabled) {
+  background: var(--ms-bad-bg);
+  border-color: var(--ms-bad-line);
+  color: var(--ms-bad);
+}
+
+.ms-btn-danger {
+  background: var(--ms-bad-bg);
+  border-color: var(--ms-bad-line);
+  color: var(--ms-bad);
+}
+
+.ms-btn-danger:hover:not(:disabled) {
+  background: var(--ms-bad);
+  border-color: var(--ms-bad);
+  color: #ffffff;
+}
+
+.ms-btn-primary {
+  border: 0;
+  color: #ffffff;
+  font-weight: 600;
+  padding: 0 20px;
+  background: var(--ms-brand-grad);
+  box-shadow: 0 4px 14px rgba(52, 108, 255, 0.28);
+}
+
+.ms-btn-primary.ms-btn-sm {
+  padding: 0 12px;
+}
+
+.ms-btn-primary:hover:not(:disabled) {
+  background: var(--ms-brand-grad-hover);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(52, 108, 255, 0.38);
+}
+
+.ms-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ------------------------------------------------------------------ profiles layout */
+.ms-profiles-body {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.88fr) minmax(0, 1.12fr);
+  min-height: 290px;
+}
+
+.ms-profile-list-col {
+  border-right: 1px solid var(--ms-border);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: color-mix(in srgb, var(--ms-surface-soft) 45%, var(--ms-surface));
+}
+
+.ms-profile-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ms-profile-item {
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+.ms-profile-item:hover {
+  border-color: var(--ms-border-hot);
+}
+
+.ms-profile-item.is-selected {
+  border-color: var(--ms-brand);
+  background: color-mix(in srgb, var(--ms-wash) 52%, var(--ms-surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ms-brand) 30%, transparent);
+}
+
+.ms-profile-select-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ms-profile-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ms-profile-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ms-ink);
+  overflow-wrap: anywhere;
+  margin-right: auto;
+}
+
+.ms-profile-meta {
+  font-family: var(--ms-font-mono);
+  font-size: 12px;
+  color: var(--ms-ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-profile-refs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.ms-profile-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed color-mix(in srgb, var(--ms-border) 80%, transparent);
+}
+
+.ms-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.5;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface-soft);
+  color: var(--ms-ink-2);
+  white-space: nowrap;
+}
+
+.ms-badge-default {
+  color: var(--ms-brand);
+  border-color: color-mix(in srgb, var(--ms-brand) 36%, var(--ms-border));
+  background: var(--ms-wash);
+}
+
+.ms-badge-info {
+  color: var(--ms-brand);
+  border-color: color-mix(in srgb, var(--ms-brand) 38%, var(--ms-border));
+  background: var(--ms-wash);
+}
+
+.ms-badge-ok {
+  color: var(--ms-ok);
+  border-color: var(--ms-ok-line);
+  background: var(--ms-ok-bg);
+}
+
+.ms-badge-warn {
+  color: var(--ms-warn);
+  border-color: var(--ms-warn-line);
+  background: var(--ms-warn-bg);
+}
+
+.ms-badge-bad {
+  color: var(--ms-bad);
+  border-color: var(--ms-bad-line);
+  background: var(--ms-bad-bg);
+}
+
+.ms-badge-ref {
+  font-family: var(--ms-font-mono);
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 5px;
+}
+
+.ms-empty-profiles {
+  padding: 20px 14px;
+  border: 1px dashed var(--ms-border-hot);
+  border-radius: var(--ms-radius-md);
+  text-align: center;
+  color: var(--ms-ink-2);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.ms-empty-profiles p {
+  margin: 0;
+  color: var(--ms-ink-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ------------------------------------------------------------------ editor */
+.ms-profile-editor {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ms-editor-empty {
+  margin: auto;
+  text-align: center;
+  color: var(--ms-ink-3);
+  font-size: 13px;
+  padding: 28px 12px;
+}
+
+.ms-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ms-editor-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ms-editor-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--ms-ink);
+}
+
+.ms-id-tag {
+  font-family: var(--ms-font-mono);
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--ms-code-bg);
+  border: 1px solid var(--ms-border);
+  color: var(--ms-ink-2);
+}
+
+.ms-version-tag {
+  font-family: var(--ms-font-mono);
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--ms-brand) 30%, var(--ms-border));
+  background: var(--ms-wash);
+  color: var(--ms-brand);
+}
+
+.ms-version-tag.is-empty {
+  border-color: var(--ms-border);
+  background: var(--ms-surface-soft);
+  color: var(--ms-ink-3);
+}
+
+.ms-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+
+.ms-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ms-field.is-span-2 {
+  grid-column: 1 / -1;
+}
+
+.ms-field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ms-field-label {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ms-ink-2);
+}
+
+.ms-req {
+  color: var(--ms-bad);
+  margin-left: 2px;
+}
+
+.ms-input,
+.ms-select {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: var(--ms-radius-sm);
+  border: 1px solid var(--ms-border-hot);
+  background: var(--ms-surface-soft);
+  color: var(--ms-ink);
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ms-input.is-mono {
+  font-family: var(--ms-font-mono);
+  font-size: 13px;
+}
+
+.ms-input::placeholder {
+  font-family: var(--ms-font-sans);
+  color: var(--ms-ink-3);
+}
+
+.ms-input:focus,
+.ms-select:focus {
+  border-color: var(--ms-brand);
+  background: var(--ms-surface);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ms-brand) 16%, transparent);
+}
+
+.ms-input.is-invalid,
+.ms-select.is-invalid {
+  border-color: var(--ms-bad);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ms-bad) 15%, transparent);
+}
+
+.ms-select {
+  cursor: pointer;
+}
+
+.ms-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ms-input-wrap .ms-input {
+  padding-right: 54px;
+}
+
+.ms-input-toggle {
+  position: absolute;
+  right: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ms-ink-3);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ms-input-toggle:hover {
+  color: var(--ms-ink);
+  background: var(--ms-surface-hover);
+}
+
+.ms-field-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ms-ink-3);
+  line-height: 1.45;
+}
+
+.ms-field-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ms-bad);
+  line-height: 1.4;
+}
+
+/* ------------------------------------------------------------------ harness management */
+.ms-harness-body {
+  padding: 16px 18px 18px;
+}
+
+.ms-harness-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 14px;
+}
+
+.ms-harness-item {
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-md);
+  background: color-mix(in srgb, var(--ms-surface-soft) 52%, var(--ms-surface));
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ms-harness-item.is-catalog {
+  background: var(--ms-surface);
+  border-style: dashed;
+  border-color: var(--ms-border-hot);
+}
+
+.ms-harness-item.is-highlighted {
+  border-color: var(--ms-brand);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ms-brand) 25%, transparent);
+}
+
+.ms-harness-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ms-harness-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.ms-harness-name-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.ms-harness-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ms-ink);
+}
+
+.ms-harness-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ms-harness-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ms-harness-empty-roles {
+  font-size: 12px;
+  color: var(--ms-ink-3);
+}
+
+.ms-role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.ms-role-chip .ms-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.ms-role-chip.is-ready {
+  border-color: var(--ms-ok-line);
+  background: var(--ms-ok-bg);
+  color: var(--ms-ok);
+}
+
+.ms-role-chip.is-unready {
+  border-color: var(--ms-warn-line);
+  background: var(--ms-warn-bg);
+  color: var(--ms-warn);
+}
+
+.ms-role-chip-name {
+  font-weight: 600;
+  color: var(--ms-ink);
+}
+
+.ms-role-chip-state {
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.ms-harness-issues {
+  padding: 9px 11px;
+  border-radius: var(--ms-radius-sm);
+  border: 1px solid var(--ms-warn-line);
+  background: var(--ms-warn-bg);
+  color: var(--ms-ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ms-harness-issue-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ms-harness-issue-list li {
+  overflow-wrap: anywhere;
+}
+
+.ms-harness-issue-list strong {
+  color: var(--ms-warn);
+  font-weight: 600;
+}
+
+.ms-guide-box {
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface);
+  overflow: hidden;
+}
+
+.ms-guide-summary {
+  padding: 8px 11px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ms-ink-2);
+  cursor: pointer;
+  user-select: none;
+  list-style-position: inside;
+}
+
+.ms-guide-summary:hover {
+  color: var(--ms-brand);
+  background: color-mix(in srgb, var(--ms-wash) 45%, transparent);
+}
+
+.ms-guide-body {
+  padding: 0 11px 10px;
+  border-top: 1px dashed var(--ms-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-guide-code {
+  margin: 8px 0 0;
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-code-bg);
+  color: var(--ms-ink);
+  font-family: var(--ms-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: all;
+}
+
+.ms-harness-model-field {
+  margin-top: auto;
+}
+
+.ms-harness-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed color-mix(in srgb, var(--ms-border) 85%, transparent);
+}
+
+.ms-harness-builtin-note {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ms-ink-3);
+}
+
+.ms-harness-actions .ms-btn-danger-ghost,
+.ms-harness-actions .ms-btn-primary {
+  margin-left: auto;
+}
+
+.ms-confirm-bar {
+  padding: 10px 12px;
+  border-radius: var(--ms-radius-sm);
+  border: 1px solid var(--ms-bad-line);
+  background: var(--ms-bad-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ms-confirm-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ms-ink);
+  overflow-wrap: anywhere;
+}
+
+.ms-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ------------------------------------------------------------------ roles */
+.ms-roles-grid {
+  padding: 16px 18px 18px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.ms-role-card {
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-md);
+  background: color-mix(in srgb, var(--ms-surface-soft) 55%, var(--ms-surface));
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  min-width: 0;
+}
+
+.ms-role-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ms-role-name {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ms-ink);
+}
+
+.ms-role-tag {
+  font-family: var(--ms-font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+  color: var(--ms-ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ms-cli-note {
+  padding: 9px 11px;
+  border-radius: var(--ms-radius-sm);
+  border: 1px dashed var(--ms-border-hot);
+  background: var(--ms-surface);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ms-ink-2);
+}
+
+.ms-cli-note strong {
+  color: var(--ms-ink);
+  font-weight: 600;
+}
+
+.ms-role-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ms-ink-3);
+  overflow-wrap: anywhere;
+}
+
+.ms-role-note.is-warn {
+  color: var(--ms-warn);
+}
+
+.ms-role-repair {
+  padding: 9px 11px;
+  border-radius: var(--ms-radius-sm);
+  border: 1px solid var(--ms-bad-line);
+  background: var(--ms-bad-bg);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.ms-role-repair-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ms-bad);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------ footer */
+.ms-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: var(--ms-radius-lg);
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+}
+
+.ms-footer-note {
+  font-size: 12px;
+  color: var(--ms-ink-3);
+  flex: 1 1 260px;
+}
+
+.ms-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+/* ------------------------------------------------------------------ responsive */
+@media (max-width: 820px) {
+  .ms-profiles-body {
+    grid-template-columns: 1fr;
+  }
+
+  .ms-profile-list-col {
+    border-right: 0;
+    border-bottom: 1px solid var(--ms-border);
+  }
+
+  .ms-harness-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .ms-root {
+    padding: 14px 12px 24px;
+  }
+
+  .ms-tabs {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .ms-tab {
+    justify-content: space-between;
+  }
+
+  .ms-card-head,
+  .ms-profile-editor,
+  .ms-harness-body,
+  .ms-roles-grid {
+    padding-inline: 14px;
+  }
+
+  .ms-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ms-footer {
+    padding: 12px;
+  }
+
+  .ms-footer-actions {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .ms-footer-actions .ms-btn {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-root *,
+  .ms-root *::before,
+  .ms-root *::after {
+    transition: none !important;
+  }
+}

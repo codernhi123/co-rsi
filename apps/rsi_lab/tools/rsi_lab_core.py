@@ -72,6 +72,10 @@ records = importlib.util.module_from_spec(_RECORDS_SPEC)
 _RECORDS_SPEC.loader.exec_module(records)
 records = records.projection
 
+_MODELS_SPEC = importlib.util.spec_from_file_location("rsi_lab_models", Path(__file__).with_name("rsi_lab_models.py"))
+models = importlib.util.module_from_spec(_MODELS_SPEC)
+_MODELS_SPEC.loader.exec_module(models)
+
 
 class LabError(RuntimeError):
     """A request problem that should be reported back as a failed result."""
@@ -817,6 +821,7 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
                 "token_limit": _int_or_none(budget.get("token_limit")),
                 "total_timeout": _int_or_none(loop.get("total_timeout")),
                 "backend": agent.get("backend"),
+                "worker_backend": models.worker_backend(config) if agent.get("backend") else "",
                 "runtime_image": HARNESS_IMAGES.get(agent.get("backend")),
                 "locked_operator_stages": ["diagnose", "optimize"]
                 if jiuwen_methods and agent.get("backend") == "jiuwenswarm" and has_scope_or_evo
@@ -1740,7 +1745,8 @@ def start_artifact_run(root: Path, run_name: str, experiment: str, payload: dict
                 manifest,
                 payload,
             )
-    env_file = resolve_env_file(root, payload)
+    env_file = models.artifact_environment(root, payload, manifest) if isinstance(configured, dict) else None
+    env_file = env_file or resolve_env_file(root, payload)
     commands, saved, env = _artifact_pipeline(root, run_root, experiment, env_file, dry_run)
     if dry_run:
         return {
@@ -1773,6 +1779,7 @@ def start_artifact_run(root: Path, run_name: str, experiment: str, payload: dict
             "run_root": str(run_root),
             "experiment": experiment,
             "kind": "artifact",
+            "env_file": str(env_file) if env_file else None,
             "status": "running",
             "current_step": commands[0]["step"],
             "started_at": now_iso(),
@@ -1924,16 +1931,16 @@ def _build_catalog(root: Path) -> dict[str, Any]:
         tasks = {key: pool.submit(reader, root) for key, reader in readers.items()}
         loaded = {key: task.result() for key, task in tasks.items()}
     artifacts, artifact_warnings = loaded["artifacts"]
-    models, model_warnings = loaded.get("models") or ([], [])
+    model_entries, model_warnings = loaded.get("models") or ([], [])
     scenarios = {row["id"]: row for row in loaded["scenarios"]}
-    for row in artifacts + models:
+    for row in artifacts + model_entries:
         scenario = scenarios.setdefault(row["benchmark"], {"id": row["benchmark"], "entries": []})
         scenario.update(title=row["scenario_label"], has_recipe=True, optimization_objects=row["optimization_objects"])
     return {
         "success": True,
         "platform_root": str(root),
         "health": loaded["health"],
-        "experiments": loaded["experiments"] + artifacts + models,
+        "experiments": loaded["experiments"] + artifacts + model_entries,
         "artifact_warnings": artifact_warnings,
         "model_warnings": model_warnings,
         "operators": loaded["operators"],
@@ -3333,6 +3340,10 @@ def read_settings(root: Path) -> dict[str, Any]:
                     if isinstance(candidate, str) and candidate.strip():
                         names[slot] = candidate.strip()
                 settings["env_names"] = names
+    connections = models.read(root)
+    if connections["revision"]:
+        default = models.selected(connections, "")
+        settings.update(base_url=default["base_url"], model=default["model"])
     return settings
 
 
@@ -3349,6 +3360,9 @@ def write_settings(root: Path, patch: dict[str, Any]) -> dict[str, Any]:
 
 
 def model_env_path(root: Path) -> Path:
+    connections = models.read(root)
+    if connections["revision"]:
+        return models.default_path(root, connections)
     return lab_state_dir(root) / "model.env"
 
 
@@ -3383,6 +3397,8 @@ def model_env_state(root: Path) -> dict[str, Any]:
 
 def save_model_env(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     """Write the three model credentials into the lab env file (values never echoed back)."""
+    if models.read(root)["revision"]:
+        raise ValueError("当前工作区已启用多连接，请在模型设置中修改")
     settings = read_settings(root)
     names = settings["env_names"]
     path = model_env_path(root)
@@ -4939,6 +4955,8 @@ def save_experiment_yaml(root: Path, payload: dict[str, Any], *, surface=None) -
         stream.write(content)
     try:
         resolved = resolve_experiment(root, draft.relative_to(root).as_posix())
+        if models.registry.get():
+            models.registry.get().validate_experiment(resolved["config"])
         if surface is None:
             surface = _check_yaml_schema(root, draft)
         if payload.get("action") == "validate-yaml":
@@ -5222,7 +5240,8 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 lines.append("operators:")
                 lines.extend(_yaml_config_lines(bindings, 2))
     content = "\n".join(lines) + "\n"
-    if unified_scope or action == "preview-yaml":
+    bind_models = payload.get("worker_backend") or models.read(root)["revision"]
+    if unified_scope or action == "preview-yaml" or bind_models:
         parent = resolve_experiment(root, base_rel, rebase_to=target_dir)["config"]
         overrides = _parse_experiment_yaml(content)
         overrides.pop("extends", None)
@@ -5247,6 +5266,9 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             expanded.pop("scope", None)
             expanded["loop"].pop("stage_overrides", None)
             expanded["loop"].pop("candidate_train", None)
+        models.bind_experiment(root, expanded, payload)
+        if models.registry.get():
+            models.registry.get().validate_experiment(expanded)
         _reject_yaml_credentials(expanded)
         content = _yaml_module().safe_dump(expanded, allow_unicode=True, sort_keys=False)
         checked = (
@@ -5601,6 +5623,10 @@ def _ensure_broker(root: Path, project: str, env_file: Path | None) -> None:
     docker = _docker_bin()
     if docker is None:
         raise LabError("BROKER_START", "无法启动隔离任务 Broker，未找到 Docker 可执行文件")
+    override = env_file.with_name("compose.yaml")
+    extra = []
+    if override.is_relative_to(models.directory(root)) and override.is_file():
+        extra = ["-f", str(override)]
     try:
         done = subprocess.run(
             [
@@ -5610,6 +5636,7 @@ def _ensure_broker(root: Path, project: str, env_file: Path | None) -> None:
                 project,
                 "-f",
                 str(root / "compose.yaml"),
+                *extra,
                 "up",
                 "-d",
                 "--no-recreate",
@@ -5688,6 +5715,8 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         if not _experiment_method(resolved["config"]):
             _validate_gepa(_operator_bindings(resolved["config"]))
         cfg = resolved["config"]
+        if models.registry.get():
+            models.registry.get().validate_experiment(cfg)
         if isinstance(cfg.get("target"), dict) and cfg["target"].get("kind") == "agent":
             target_cfg = cfg["target"]
             runtime_cfg = target_cfg.get("runtime") or {}
@@ -5703,6 +5732,11 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             if runtime_cfg.get("container_image") or worker_cfg.get("container_image")
             else None
         )
+        if "prepare" in steps and not payload.get("env_file"):
+            env_file = models.run_environment(root, payload, cfg, bool(broker_project)) or env_file
+        if broker_project and env_file and env_file.is_relative_to(models.directory(root)):
+            # --no-recreate must never attach a new binding to a previous Broker's credentials.
+            broker_project += "-" + hashlib.sha256(os.fsencode(env_file)).hexdigest()[:12]
         harness_image = HARNESS_IMAGES.get(backend)
         previous = old_job if "prepare" not in steps else None
         if previous:

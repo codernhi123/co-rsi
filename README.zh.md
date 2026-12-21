@@ -62,15 +62,15 @@ uv sync --locked
 
 ### 网页端启动
 
-**1. 启动服务。** 首次体验使用手动表单，不启用实验助手：
+**1. 启动服务。** 默认进入 Co-RSI Agent，无需安装 Codex：
 
 ```sh
-uv run corsi-lab --no-agent
+uv run corsi-lab
 ```
 
-在浏览器打开 **<http://127.0.0.1:8080>**。顶部显示「Lab 服务就绪」，默认连接启动命令所在的项目目录。启动终端需要保持运行；按 `Ctrl+C` 退出 Web 服务。
+在浏览器打开 **<http://127.0.0.1:8080>**。默认连接启动命令所在的项目目录。启动终端需要保持运行；按 `Ctrl+C` 退出 Web 服务。只使用手动工作台时可加 `--no-agent`。
 
-**2. 准备模型和运行镜像。** 打开「新建实验」，在「API 与模型」填写并保存模型连接设置。首次运行 SearchQA 前，先启动 Docker，并在仓库根目录构建运行镜像：
+**2. 准备模型和运行镜像。** 打开[模型设置](http://127.0.0.1:8080/#/settings)，保存支持 Chat Completions 和工具调用的服务地址、模型名与密钥。规划助手、Target 和 Worker 可共用默认连接，也可分别指定连接。首次运行 SearchQA 前，先启动 Docker，并在仓库根目录构建运行镜像：
 
 ```sh
 docker buildx build --platform linux/amd64 --target framework -f containers/agents/Dockerfile -t corsi-corsi:latest --load .
@@ -82,15 +82,13 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 
 [完整网页端指南](docs/zh/how-to/run-in-browser.md)包含基线与演进对比、历史记录继承和恢复。[服务与助手配置](apps/rsi_lab/README.md)说明端口、持久化 Agent 和启动方式。
 
-### 启用实验助手
+### 自然语言规划
 
-需要自然语言规划或 Agent 辅助接入数据集时，先配置本机 Codex CLI 的认证与模型，再退出上述服务并执行：
+内置 LiteAgent 基于 openJiuwen，默认使用 Lab 模型。发送规划请求即会调用模型，可能产生费用；实验需另行确认。新对话可单独指定规划模型，或切换到已安装的 JiuwenSwarm、Codex。仅使用 Codex 后端或让助手生成数据集适配代码时需要单独配置 Codex CLI。
 
-```sh
-uv run corsi-lab
-```
+打开 <http://127.0.0.1:8080> 即进入 Co-RSI Agent。例如输入「用 SearchQA 的 LiteAgent 模板优化一轮，训练、验证、测试各取 8 题」。核对或修订方案，确认调用真实模型后才会启动实验。运行中可问「现在进展怎么样了」，或打开 RSI Lab 查看当前实验详情。直接访问 [工作台](http://127.0.0.1:8080/#/lab) 仍可手动配置实验。
 
-默认 Web 端口为 `8080`，独立 Agent 服务端口为 `8081`。助手使用 CLI 的配置，实验的 Worker/Target 仍使用所选配方和模型设置。
+默认 Web 端口为 `8080`，独立 Agent 服务端口为 `8081`。规划后端不会改变实验配方中的 Worker 或 Target。首页案例需匹配当前工作区的模板，不会以模拟任务替代缺失的配置。
 
 ### CLI 上手
 
