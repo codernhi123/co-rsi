@@ -30,6 +30,7 @@
   "groups": {
     "agent_lint": {
       "sources": [
+        "Makefile",
         "scripts/agent_lint/",
         ".agents/hooks.json",
         ".claude/settings.json",
@@ -645,18 +646,7 @@
     "swebench-experiment-inputs": {
       "sources": [
         "adapters/benchmarks/swebench/assets/source.json",
-        "examples/swebench/dsh-baseline.yaml",
-        "examples/swebench/jiuwenswarm-ahe-control-formal.yaml",
-        "examples/swebench/jiuwenswarm-ahe-control-smoke.yaml",
-        "examples/swebench/jiuwenswarm-baseline-smoke.yaml",
-        "examples/swebench/jiuwenswarm-baseline.yaml",
-        "examples/swebench/jiuwenswarm-component-smoke.yaml",
-        "examples/swebench/jiuwenswarm-component.yaml",
-        "examples/swebench/jiuwenswarm-dsh-ahe-formal.yaml",
-        "examples/swebench/jiuwenswarm-dsh-ahe-smoke.yaml",
-        "examples/swebench/jiuwenswarm-source-baseline.yaml",
-        "examples/swebench/jiuwenswarm-trace-comparison-smoke.yaml",
-        "examples/swebench/jiuwenswarm-trace-comparison.yaml"
+        "examples/swebench/"
       ],
       "tests": [
         "tests/unit_tests/experiments/test_public_research_recipes.py"

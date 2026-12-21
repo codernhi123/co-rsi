@@ -247,6 +247,7 @@ def test_run_local_executes_pytest_and_compatible_with_gitcode_comments(tmp_path
     repo, git, base_sha = _init_temp_git_repo(
         tmp_path,
         {
+            ".gitignore": "/.cache/\n",
             "pyproject.toml": '[tool.pytest.ini_options]\nmarkers = ["replay_e2e", "live_env"]\n',
             "scripts/ut_selection.json": '{"base": [], "replay_e2e": [], "groups": {}}\n',
             "scripts/st_selection.json": json.dumps(
@@ -405,6 +406,110 @@ def test_check_pr_remote_against_mock_gitcode_api(tmp_path: Path, monkeypatch: p
             ]
         )
         assert rc_stale == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
+
+
+def test_check_pr_remote_prefers_pr_head_sha_over_local_merge_commit(tmp_path: Path) -> None:
+    st_file = "tests/system_tests/pkg/test_replay.py"
+    repo, git, base_sha = _init_temp_git_repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[tool.pytest.ini_options]\nmarkers = ["replay_e2e", "live_env"]\n',
+            "scripts/st_selection.json": json.dumps(
+                {
+                    "version": 1,
+                    "exempt_prefixes": ["docs/"],
+                    "exempt_files": [],
+                    "groups": {
+                        "pkg": {
+                            "sources": ["src/pkg/"],
+                            "replay_e2e": [st_file],
+                            "live_env": [],
+                        }
+                    },
+                }
+            ),
+            "src/pkg/mod.py": "VAL = 1\n",
+            st_file: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_ok(): pass\n",
+        },
+    )
+    (repo / "src/pkg/mod.py").write_text("VAL = 2\n", encoding="utf-8")
+    subprocess.run([git, "commit", "-q", "-am", "ci temp merge commit"], cwd=repo, check=True)
+    local_merge_sha = st.git_resolve(repo, "HEAD")
+    pr_head_sha = "a" * 40
+    assert local_merge_sha != pr_head_sha
+
+    rules = st.load_st_rules(repo)
+    base_report = {
+        "replay_e2e": [
+            {
+                "target": st_file,
+                "status": "passed",
+                "passed": 1,
+                "failed": 0,
+                "errors": 0,
+                "skipped": 0,
+                "note": "-",
+            }
+        ],
+        "live_env": [],
+        "ci_covered": [],
+    }
+    pr_body_holder = {"body": st.render_report_markdown({**base_report, "head_sha": pr_head_sha})}
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            self.close_connection = True
+            if self.path != "/api/v5/repos/openJiuwen/co-rsi/pulls/42":
+                self.send_response(404)
+                self.end_headers()
+                return
+            encoded = json.dumps(
+                {"number": 42, "body": pr_body_holder["body"], "head": {"sha": pr_head_sha}}
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        api_base = f"http://127.0.0.1:{srv.server_port}/api/v5"
+        report_ok = st.check_pr_remote(
+            repo,
+            rules,
+            repo="openJiuwen/co-rsi",
+            pr_number=42,
+            token="secret-pat-value",
+            api_base=api_base,
+            base=base_sha,
+        )
+        assert report_ok.ok is True
+        assert report_ok.recorded_commit == pr_head_sha[:12]
+
+        pr_body_holder["body"] = st.render_report_markdown({**base_report, "head_sha": local_merge_sha})
+        report_stale = st.check_pr_remote(
+            repo,
+            rules,
+            repo="openJiuwen/co-rsi",
+            pr_number=42,
+            token="secret-pat-value",
+            api_base=api_base,
+            base=base_sha,
+        )
+        assert report_stale.ok is False
+        assert any("stale" in err.lower() for err in report_stale.errors)
     finally:
         srv.shutdown()
         srv.server_close()
@@ -682,4 +787,489 @@ def test_ci_run_executes_pr_gate_skip_and_smoke(tmp_path: Path, monkeypatch: pyt
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=5)
+
+
+def test_exempt_patterns_validation_and_readme_exemptions() -> None:
+    base_rules = {
+        "version": 1,
+        "exempt_prefixes": ["docs/"],
+        "exempt_files": ["AGENTS.md"],
+        "exempt_patterns": ["**/README.md", "**/README.*.md"],
+        "groups": {
+            "g": {
+                "sources": ["src/"],
+                "replay_e2e": ["tests/system_tests/cli/test_cli.py"],
+                "live_env": [],
+            }
+        },
+    }
+    parsed = st.parse_st_rules(json.dumps(base_rules))
+    assert parsed["exempt_patterns"] == ["**/README.md", "**/README.*.md"]
+
+    for bad in ("not-a-list", ["../README.md"], ["/README.md"], ["docs/"], ["**/README.md", "**/README.md"]):
+        invalid = {**base_rules, "exempt_patterns": bad}
+        with pytest.raises(st.RuleError):
+            st.parse_st_rules(json.dumps(invalid))
+
+    repo_rules = st.load_st_rules(PROJECT)
+    readme_entries = [
+        st.ChangedEntry("M", "README.md"),
+        st.ChangedEntry("M", "README.zh.md"),
+        st.ChangedEntry("M", "library/algorithms/darwinx/README.md"),
+        st.ChangedEntry("M", "library/algorithms/darwinx/README.zh.md"),
+    ]
+    readme_plan = st.build_st_plan(PROJECT, readme_entries, repo_rules)
+    assert readme_plan.exempt == sorted(entry.path for entry in readme_entries)
+    assert readme_plan.replay_e2e == []
+    assert readme_plan.live_env == []
+
+    runtime_md_entries = [
+        st.ChangedEntry("M", "examples/swebench/team/prompts/system.md"),
+        st.ChangedEntry("M", "examples/swebench/team/skills/team_repair/SKILL.md"),
+    ]
+    runtime_plan = st.build_st_plan(PROJECT, runtime_md_entries, repo_rules)
+    assert runtime_plan.exempt == []
+    assert "run-and-cli" in runtime_plan.matched_groups
+
+
+def test_execute_local_st_runs_replay_concurrently_preserves_order_and_serializes_live(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = st.StPlan(
+        relevant_paths=["src/a.py"],
+        replay_e2e=["tests/st_a.py", "tests/st_b.py"],
+        replay_e2e_local=["tests/st_a.py", "tests/st_b.py"],
+        ci_covered=[],
+        live_env=["tests/live_a.py", "tests/live_b.py"],
+    )
+    calls: list[tuple[str, list[str], int]] = []
+
+    def fake_batch(
+        root: Path,
+        targets: list[str] | tuple[str, ...],
+        marker: str,
+        jobs: int,
+    ) -> dict[str, dict[str, object]]:
+        assert root == tmp_path
+        target_list = list(targets)
+        calls.append((marker, target_list, jobs))
+        return {
+            target: {
+                "target": target,
+                "status": "passed",
+                "passed": idx + 1,
+                "failed": 0,
+                "errors": 0,
+                "skipped": 0,
+                "note": "-",
+            }
+            for idx, target in enumerate(target_list)
+        }
+
+    monkeypatch.setattr(st, "_run_pytest_batch", fake_batch)
+    payload, ok = st.execute_local_st(tmp_path, plan, head_sha="a" * 40, include_live=True, jobs=2)
+    assert ok is True
+    assert [item["target"] for item in payload["replay_e2e"]] == ["tests/st_a.py", "tests/st_b.py"]
+    assert [item["target"] for item in payload["live_env"]] == ["tests/live_a.py", "tests/live_b.py"]
+    assert calls == [
+        ("replay_e2e", ["tests/st_a.py", "tests/st_b.py"], 2),
+        ("live_env", ["tests/live_a.py"], 1),
+        ("live_env", ["tests/live_b.py"], 1),
+    ]
+
+    with pytest.raises(SystemExit) as exc_info:
+        st.main(["--run-local", "--jobs", "0"])
+    assert exc_info.value.code == 2
+
+
+def test_content_cache_hit_invalidation_rebase_and_no_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    st_a = "tests/system_tests/a/test_a.py"
+    st_b = "tests/system_tests/b/test_b.py"
+    repo, git, base_sha = _init_temp_git_repo(
+        tmp_path,
+        {
+            ".gitignore": "/.cache/\n",
+            "scripts/st_selection.json": json.dumps(
+                {
+                    "version": 1,
+                    "exempt_prefixes": ["docs/"],
+                    "exempt_files": [],
+                    "groups": {
+                        "a": {"sources": ["src/a/"], "replay_e2e": [st_a], "live_env": []},
+                        "b": {"sources": ["src/b/"], "replay_e2e": [st_b], "live_env": []},
+                    },
+                }
+            ),
+            "src/a/mod.py": "A = 1\n",
+            "src/b/mod.py": "B = 1\n",
+            "docs/note.md": "hello\n",
+            st_a: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_a(): pass\n",
+            st_b: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_b(): pass\n",
+        },
+    )
+    (repo / "src/a/mod.py").write_text("A = 2\n", encoding="utf-8")
+    (repo / "src/b/mod.py").write_text("B = 2\n", encoding="utf-8")
+    subprocess.run([git, "commit", "-q", "-am", "c1"], cwd=repo, check=True)
+    c1 = st.git_resolve(repo, "HEAD")
+
+    executed: list[str] = []
+
+    def fake_batch(root: Path, targets: list[str], marker: str, jobs: int) -> dict[str, dict[str, object]]:
+        executed.extend(targets)
+        return {
+            target: {"target": target, "status": "passed", "passed": 1, "failed": 0, "errors": 0, "skipped": 0, "note": "-"}
+            for target in targets
+        }
+
+    monkeypatch.setattr(st, "ROOT", repo)
+    monkeypatch.setattr(st, "_run_pytest_batch", fake_batch)
+
+    assert st.main(["--run-local", "--base", base_sha, "--head", c1]) == 0
+    assert executed == [st_a, st_b]
+    cache_path = repo / st.DEFAULT_ST_CACHE_REL
+    assert cache_path.is_file()
+    out_c1 = capsys.readouterr().out
+    assert f"ST Commit: `{c1[:12]}`" in out_c1
+    assert f"| `replay_e2e` | `{st_a}` | `1 passed` | - |" in out_c1
+
+    # Editing src/b/ only re-runs st_b; st_a hits cache.
+    (repo / "src/b/mod.py").write_text("B = 3\n", encoding="utf-8")
+    subprocess.run([git, "commit", "-q", "-am", "c2"], cwd=repo, check=True)
+    c2 = st.git_resolve(repo, "HEAD")
+    executed.clear()
+
+    assert st.main(["--run-local", "--base", base_sha, "--head", c2]) == 0
+    assert executed == [st_b]
+    out_c2 = capsys.readouterr().out
+    assert f"| `replay_e2e` | `{st_a}` | `1 passed` | cached ({c1[:12]}) |" in out_c2
+    assert f"| `replay_e2e` | `{st_b}` | `1 passed` | - |" in out_c2
+
+    # Editing docs hits both from cache with 0 execution.
+    (repo / "docs/note.md").write_text("updated docs\n", encoding="utf-8")
+    subprocess.run([git, "commit", "-q", "-am", "c3"], cwd=repo, check=True)
+    c3 = st.git_resolve(repo, "HEAD")
+    executed.clear()
+
+    assert st.main(["--run-local", "--base", base_sha, "--head", c3]) == 0
+    assert executed == []
+    out_c3 = capsys.readouterr().out
+    assert f"| `replay_e2e` | `{st_a}` | `1 passed` | cached ({c1[:12]}) |" in out_c3
+    assert f"| `replay_e2e` | `{st_b}` | `1 passed` | cached ({c2[:12]}) |" in out_c3
+
+    rules = st.load_st_rules(repo)
+    changes_c3, _ = st.collect_local_changes(repo, base=base_sha, head=c3)
+    plan_c3 = st.build_st_plan(repo, changes_c3, rules)
+    assert st.verify_report(plan_c3, out_c3, expected_head_sha=c3).ok is True
+
+    # Amending history (rebase/squash equivalent) keeps 100% cache hit because fingerprints match.
+    subprocess.run([git, "commit", "--amend", "-q", "-m", "c3 amended"], cwd=repo, check=True)
+    c3_amended = st.git_resolve(repo, "HEAD")
+    assert c3_amended != c3
+    executed.clear()
+    assert st.main(["--run-local", "--base", base_sha, "--head", c3_amended]) == 0
+    assert executed == []
+    capsys.readouterr()
+
+    # --no-cache forces re-running all targets.
+    assert st.main(["--run-local", "--no-cache", "--base", base_sha, "--head", c3_amended]) == 0
+    assert executed == [st_a, st_b]
+
+
+def test_content_cache_retries_only_failed_and_skips_dirty_tree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    st_a = "tests/system_tests/a/test_a.py"
+    st_b = "tests/system_tests/b/test_b.py"
+    repo, git, base_sha = _init_temp_git_repo(
+        tmp_path,
+        {
+            ".gitignore": "/.cache/\n",
+            "scripts/st_selection.json": json.dumps(
+                {
+                    "version": 1,
+                    "exempt_prefixes": ["docs/"],
+                    "exempt_files": [],
+                    "groups": {
+                        "a": {"sources": ["src/a/"], "replay_e2e": [st_a], "live_env": []},
+                        "b": {"sources": ["src/b/"], "replay_e2e": [st_b], "live_env": []},
+                    },
+                }
+            ),
+            "src/a/mod.py": "A = 1\n",
+            "src/b/mod.py": "B = 1\n",
+            st_a: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_a(): pass\n",
+            st_b: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_b(): pass\n",
+        },
+    )
+    (repo / "src/a/mod.py").write_text("A = 2\n", encoding="utf-8")
+    (repo / "src/b/mod.py").write_text("B = 2\n", encoding="utf-8")
+    subprocess.run([git, "commit", "-q", "-am", "c1"], cwd=repo, check=True)
+    c1 = st.git_resolve(repo, "HEAD")
+
+    state: dict[str, object] = {"fail_b": True, "executed": []}
+
+    def fake_batch(root: Path, targets: list[str], marker: str, jobs: int) -> dict[str, dict[str, object]]:
+        executed_list = state["executed"]
+        assert isinstance(executed_list, list)
+        executed_list.extend(targets)
+        out: dict[str, dict[str, object]] = {}
+        for target in targets:
+            if target == st_b and state["fail_b"]:
+                out[target] = {
+                    "target": target,
+                    "status": "failed",
+                    "passed": 0,
+                    "failed": 1,
+                    "errors": 0,
+                    "skipped": 0,
+                    "note": "-",
+                }
+            else:
+                out[target] = {
+                    "target": target,
+                    "status": "passed",
+                    "passed": 1,
+                    "failed": 0,
+                    "errors": 0,
+                    "skipped": 0,
+                    "note": "-",
+                }
+        return out
+
+    monkeypatch.setattr(st, "ROOT", repo)
+    monkeypatch.setattr(st, "_run_pytest_batch", fake_batch)
+
+    assert st.main(["--run-local", "--base", base_sha, "--head", c1]) == 1
+    assert state["executed"] == [st_a, st_b]
+    cache_before = json.loads((repo / st.DEFAULT_ST_CACHE_REL).read_text(encoding="utf-8"))
+    assert f"replay_e2e::{st_a}" in cache_before["entries"]
+    assert f"replay_e2e::{st_b}" not in cache_before["entries"]
+    capsys.readouterr()
+
+    state["fail_b"] = False
+    state["executed"] = []
+    assert st.main(["--run-local", "--base", base_sha, "--head", c1]) == 0
+    assert state["executed"] == [st_b]
+    out_retry = capsys.readouterr().out
+    assert f"| `replay_e2e` | `{st_a}` | `1 passed` | - |" in out_retry
+    assert f"| `replay_e2e` | `{st_b}` | `1 passed` | - |" in out_retry
+
+    # Dirty working-tree run must neither read cache nor corrupt saved cache entries.
+    saved_cache_text = (repo / st.DEFAULT_ST_CACHE_REL).read_text(encoding="utf-8")
+    (repo / "src/b/mod.py").write_text("B = 999\n", encoding="utf-8")
+    state["fail_b"] = True
+    state["executed"] = []
+    assert st.main(["--run-local", "--base", base_sha]) == 1
+    assert state["executed"] == [st_a, st_b]
+    assert (repo / st.DEFAULT_ST_CACHE_REL).read_text(encoding="utf-8") == saved_cache_text
+    capsys.readouterr()
+
+    # Restoring clean tree restores 100% cache hit.
+    subprocess.run([git, "checkout", "--", "src/b/mod.py"], cwd=repo, check=True)
+    state["executed"] = []
+    assert st.main(["--run-local", "--base", base_sha]) == 0
+    assert state["executed"] == []
+
+
+def test_content_cache_live_env_reuse_and_invalidation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    st_a = "tests/system_tests/a/test_a.py"
+    st_live_replay = "tests/system_tests/live/test_live_replay.py"
+    st_live = "tests/system_tests/live/test_live.py"
+    repo, git, base_sha = _init_temp_git_repo(
+        tmp_path,
+        {
+            ".gitignore": "/.cache/\n",
+            "scripts/st_selection.json": json.dumps(
+                {
+                    "version": 1,
+                    "exempt_prefixes": ["docs/"],
+                    "exempt_files": [],
+                    "groups": {
+                        "a": {"sources": ["src/a/"], "replay_e2e": [st_a], "live_env": []},
+                        "live": {"sources": ["src/live/"], "replay_e2e": [st_live_replay], "live_env": [st_live]},
+                    },
+                }
+            ),
+            "src/a/mod.py": "A = 1\n",
+            "src/live/mod.py": "L = 1\n",
+            st_a: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_a(): pass\n",
+            st_live_replay: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_lr(): pass\n",
+            st_live: "import pytest\npytestmark = pytest.mark.live_env\ndef test_l(): pass\n",
+        },
+    )
+    (repo / "src/a/mod.py").write_text("A = 2\n", encoding="utf-8")
+    (repo / "src/live/mod.py").write_text("L = 2\n", encoding="utf-8")
+    subprocess.run([git, "commit", "-q", "-am", "c1"], cwd=repo, check=True)
+    c1 = st.git_resolve(repo, "HEAD")
+
+    executed: list[tuple[str, str]] = []
+
+    def fake_batch(root: Path, targets: list[str], marker: str, jobs: int) -> dict[str, dict[str, object]]:
+        for target in targets:
+            executed.append((target, marker))
+        return {
+            target: {"target": target, "status": "passed", "passed": 1, "failed": 0, "errors": 0, "skipped": 0, "note": "-"}
+            for target in targets
+        }
+
+    monkeypatch.setattr(st, "ROOT", repo)
+    monkeypatch.setattr(st, "_run_pytest_batch", fake_batch)
+
+    assert st.main(["--run-local", "--include-live", "--base", base_sha, "--head", c1]) == 0
+    assert executed == [(st_a, "replay_e2e"), (st_live_replay, "replay_e2e"), (st_live, "live_env")]
+    capsys.readouterr()
+
+    # Unaffected commit reuses cached live_env even without --include-live.
+    (repo / "src/a/mod.py").write_text("A = 3\n", encoding="utf-8")
+    subprocess.run([git, "commit", "-q", "-am", "c2"], cwd=repo, check=True)
+    c2 = st.git_resolve(repo, "HEAD")
+    executed.clear()
+
+    assert st.main(["--run-local", "--base", base_sha, "--head", c2]) == 0
+    assert executed == [(st_a, "replay_e2e")]
+    out_c2 = capsys.readouterr().out
+    assert f"| `live_env` | `{st_live}` | `1 passed` | cached ({c1[:12]}) |" in out_c2
+
+    # Touching src/live/ invalidates live_env cache -> falls back to skipped without --include-live.
+    (repo / "src/live/mod.py").write_text("L = 3\n", encoding="utf-8")
+    subprocess.run([git, "commit", "-q", "-am", "c3"], cwd=repo, check=True)
+    c3 = st.git_resolve(repo, "HEAD")
+    executed.clear()
+
+    assert st.main(["--run-local", "--base", base_sha, "--head", c3, "--skip-live-reason", "no docker daemon"]) == 0
+    assert executed == [(st_live_replay, "replay_e2e")]
+    out_c3 = capsys.readouterr().out
+    assert f"| `live_env` | `{st_live}` | `skipped` | no docker daemon |" in out_c3
+
+
+def test_content_cache_invalidated_by_core_runtime_infra_and_unmapped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    st_a = "tests/system_tests/a/test_a.py"
+    st_core = "tests/system_tests/core/test_core.py"
+    repo, git, base_sha = _init_temp_git_repo(
+        tmp_path,
+        {
+            ".gitignore": "/.cache/\n",
+            "pyproject.toml": '[tool.pytest.ini_options]\nmarkers = ["replay_e2e", "live_env"]\n',
+            "tests/conftest.py": "# root conftest\n",
+            "tests/support/helper.py": "HELPER = 1\n",
+            "src/corsi/kernel/core.py": "CORE = 1\n",
+            "src/corsi/substrate/sub.py": "SUB = 1\n",
+            "scripts/st_selection.json": json.dumps(
+                {
+                    "version": 1,
+                    "exempt_prefixes": ["docs/"],
+                    "exempt_files": [],
+                    "groups": {
+                        "a": {"sources": ["src/a/"], "replay_e2e": [st_a], "live_env": []},
+                        "core": {
+                            "sources": ["src/corsi/kernel/", "src/corsi/substrate/"],
+                            "replay_e2e": [st_core],
+                            "live_env": [],
+                        },
+                    },
+                }
+            ),
+            "src/a/mod.py": "A = 1\n",
+            st_a: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_a(): pass\n",
+            st_core: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_core(): pass\n",
+        },
+    )
+    (repo / "src/a/mod.py").write_text("A = 2\n", encoding="utf-8")
+    subprocess.run([git, "commit", "-q", "-am", "c1"], cwd=repo, check=True)
+    c1 = st.git_resolve(repo, "HEAD")
+
+    executed: list[str] = []
+
+    def fake_batch(root: Path, targets: list[str], marker: str, jobs: int) -> dict[str, dict[str, object]]:
+        executed.extend(targets)
+        return {
+            target: {"target": target, "status": "passed", "passed": 1, "failed": 0, "errors": 0, "skipped": 0, "note": "-"}
+            for target in targets
+        }
+
+    monkeypatch.setattr(st, "ROOT", repo)
+    monkeypatch.setattr(st, "_run_pytest_batch", fake_batch)
+
+    assert st.main(["--run-local", "--base", base_sha, "--head", c1]) == 0
+    assert executed == [st_a]
+
+    for shared_file, content in (
+        ("src/corsi/kernel/core.py", "CORE = 2\n"),
+        ("src/corsi/substrate/sub.py", "SUB = 2\n"),
+        ("tests/conftest.py", "# root conftest updated\n"),
+        ("tests/support/helper.py", "HELPER = 2\n"),
+        ("pyproject.toml", '[tool.pytest.ini_options]\nmarkers = ["replay_e2e"]\n'),
+        ("misc/unmapped.txt", "extra\n"),
+    ):
+        subprocess.run([git, "checkout", "-q", c1], cwd=repo, check=True)
+        subprocess.run([git, "checkout", "-q", "-B", "infra-check"], cwd=repo, check=True)
+        target = repo / shared_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        subprocess.run([git, "add", shared_file], cwd=repo, check=True)
+        subprocess.run([git, "commit", "-q", "-m", f"touch {shared_file}"], cwd=repo, check=True)
+        executed.clear()
+        assert st.main(["--run-local", "--base", base_sha, "--head", st.git_resolve(repo, "HEAD")]) == 0
+        assert st_a in executed, f"expected st_a cache invalidation when touching {shared_file}"
+
+
+def test_real_xdist_batch_runner_records_per_file_counts_and_cli_flags(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\nmarkers = ["replay_e2e", "live_env"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "test_pass.py").write_text(
+        "import pytest\n"
+        "pytestmark = pytest.mark.replay_e2e\n"
+        "def test_one():\n    assert 1 == 1\n"
+        "def test_two():\n    assert 2 == 2\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_mixed.py").write_text(
+        "import pytest\n"
+        "pytestmark = pytest.mark.replay_e2e\n"
+        "def test_ok():\n    assert True\n"
+        "def test_fail():\n    assert False\n"
+        "@pytest.mark.skip(reason='not ready')\n"
+        "def test_skip():\n    pass\n",
+        encoding="utf-8",
+    )
+
+    records = st._run_pytest_batch(tmp_path, ["test_pass.py", "test_mixed.py"], "replay_e2e", 2)  # noqa: SLF001
+    assert records["test_pass.py"] == {
+        "target": "test_pass.py",
+        "status": "passed",
+        "passed": 2,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "note": "-",
+    }
+    assert records["test_mixed.py"] == {
+        "target": "test_mixed.py",
+        "status": "failed",
+        "passed": 1,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 1,
+        "note": "-",
+    }
+
+    with pytest.raises(SystemExit) as exc_info:
+        st.main(["--plan", "--no-cache"])
+    assert exc_info.value.code == 2
 

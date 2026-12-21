@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
+import hashlib
 import html as html_lib
+import importlib.util
 import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,20 +26,95 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+try:
+    import _selection_common as selection_common
+except ModuleNotFoundError:
+    from scripts import _selection_common as selection_common
+
 LOG = logging.getLogger(__name__)
 OUT_LOG = logging.getLogger(f"{__name__}.stdout")
 ROOT = Path(__file__).resolve().parent.parent
 ST_RULES_REL = "scripts/st_selection.json"
 UT_RULES_REL = "scripts/ut_selection.json"
+DEFAULT_ST_CACHE_REL = ".cache/validation/st_cache.json"
+_ST_CACHE_VERSION = 1
 ST_PREFIX = "tests/system_tests/"
 RULE_FAILURE = 7
 TOKEN_PLACEHOLDERS = frozenset({"<token>", "replace-me", "replace-with-your-token", "your-token"})
 _HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _ST_COMMIT_RE = re.compile(r"ST\s+Commit\s*:\s*`?([0-9a-fA-F]{7,40}|working-tree)`?", re.IGNORECASE)
 _RESULT_TOKEN_RE = re.compile(r"(\d+)\s+(passed|failed|errors?|skipped)", re.IGNORECASE)
+_SHARED_ST_INFRA_FILES = frozenset(
+    {
+        "pyproject.toml",
+        "uv.lock",
+        "pytest.ini",
+        ".pytest.ini",
+        "setup.cfg",
+        "tox.ini",
+        "conftest.py",
+        "tests/conftest.py",
+        "tests/system_tests/conftest.py",
+        ST_RULES_REL,
+        "scripts/select_st.py",
+        "scripts/_selection_common.py",
+    }
+)
+_SHARED_ST_INFRA_PREFIXES = (
+    "tests/support/",
+    "tests/fixtures/",
+    "tests/plugins/",
+    "tests/cassettes/",
+    "src/corsi/kernel/",
+    "src/corsi/substrate/",
+    "src/corsi/contracts/",
+    "src/corsi/orchestration/",
+)
 _DEFAULT_SKIP_LIVE_REASON = (
     "local live_env skipped (run with --include-live if Docker/Node/Linux env is available)"
 )
+
+_ST_BATCH_RUNNER = """
+import json
+import pytest
+import sys
+
+class Recorder:
+    def __init__(self):
+        self.counts = {}
+
+    def _entry(self, rel):
+        return self.counts.setdefault(rel, {"passed": 0, "failed": 0, "errors": 0, "skipped": 0})
+
+    def pytest_collectreport(self, report):
+        if report.failed and report.nodeid:
+            rel = report.nodeid.split("::", 1)[0]
+            self._entry(rel)["errors"] += 1
+
+    def pytest_runtest_logreport(self, report):
+        rel = report.nodeid.split("::", 1)[0]
+        entry = self._entry(rel)
+        if report.when == "call":
+            if report.passed:
+                entry["passed"] += 1
+            elif report.failed:
+                entry["failed"] += 1
+            elif report.skipped:
+                entry["skipped"] += 1
+        elif report.when == "setup":
+            if report.failed:
+                entry["errors"] += 1
+            elif report.skipped:
+                entry["skipped"] += 1
+        elif report.when == "teardown" and report.failed:
+            entry["errors"] += 1
+
+rec = Recorder()
+rc = pytest.main(sys.argv[2:], plugins=[rec])
+with open(sys.argv[1], "w", encoding="utf-8") as output:
+    json.dump({"rc": rc, "by_file": rec.counts}, output)
+sys.exit(rc)
+"""
 
 _ST_MARKER_COLLECTOR = """
 import json
@@ -108,32 +185,51 @@ class VerificationReport:
     recorded_commit: str | None = None
 
 
-def git_executable() -> str:
-    """Resolve absolute git executable path."""
-    executable = shutil.which("git")
-    if executable is None:
-        raise FileNotFoundError("git executable not found")
-    return str(Path(executable).absolute())
-
-
-def run_git(root: Path, *args: str) -> bytes:
-    """Execute a git command inside root and return raw stdout bytes."""
-    return subprocess.check_output([git_executable(), *args], cwd=root, stderr=subprocess.PIPE)
-
-
-def _split_nul(data: bytes) -> list[str]:
-    return [os.fsdecode(part) for part in data.split(b"\0")[:-1]]
+git_executable = selection_common.git_executable
+run_git = selection_common.run_git
+_split_nul = selection_common.split_nul
+git_resolve = selection_common.git_resolve
+_parse_name_status_records = selection_common.parse_name_status_records
 
 
 def is_st_test_file(path: str) -> bool:
     """Return True if path is a pytest file under tests/system_tests/."""
-    name = PurePosixPath(path).name
-    is_test_name = name.startswith("test_") or name.endswith("_test.py")
-    return path.startswith(ST_PREFIX) and name.endswith(".py") and is_test_name
+    return selection_common.is_test_file(path, ST_PREFIX)
 
 
 def _matches_pattern(path: str, pattern: str) -> bool:
     return path.startswith(pattern) if pattern.endswith("/") else path == pattern
+
+
+def _glob_parts_match(parts: tuple[str, ...], pat_parts: tuple[str, ...]) -> bool:
+    if not pat_parts:
+        return not parts
+    head, tail = pat_parts[0], pat_parts[1:]
+    if head == "**":
+        return _glob_parts_match(parts, tail) or (bool(parts) and _glob_parts_match(parts[1:], pat_parts))
+    return bool(parts) and fnmatch.fnmatchcase(parts[0], head) and _glob_parts_match(parts[1:], tail)
+
+
+def _matches_exempt_pattern(path: str, pattern: str) -> bool:
+    return _glob_parts_match(PurePosixPath(path).parts, tuple(pattern.split("/")))
+
+
+def _validate_exempt_patterns(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        raise RuleError("exempt_patterns: expected a list")
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str) or not item:
+            raise RuleError(f"exempt_patterns: expected non-empty pattern string, got {item!r}")
+        if any(ch in item for ch in ("\\", "\0", "::")) or item == ".":
+            raise RuleError(f"exempt_patterns: invalid repository pattern {item!r}")
+        segments = item.split("/")
+        if "" in segments or ".." in segments:
+            raise RuleError(f"exempt_patterns: invalid repository pattern {item!r}")
+        if item in seen:
+            raise RuleError(f"exempt_patterns: duplicate entry {item!r}")
+        seen.add(item)
+    return list(value)
 
 
 def _pattern_specificity(pattern: str) -> tuple[int, int]:
@@ -203,7 +299,7 @@ def parse_st_rules(content: str, repo_paths: set[str] | None = None) -> dict[str
     """Parse and validate ST selection JSON rules."""
     rules = json.loads(content)
     required_top = {"version", "exempt_prefixes", "exempt_files", "groups"}
-    allowed_top = required_top | {"ci_smoke"}
+    allowed_top = required_top | {"ci_smoke", "exempt_patterns"}
     if not isinstance(rules, dict) or not (required_top <= rules.keys() <= allowed_top):
         raise RuleError(f"{ST_RULES_REL}: expected top-level fields {sorted(allowed_top)}")
     if rules["version"] != 1:
@@ -212,6 +308,10 @@ def parse_st_rules(content: str, repo_paths: set[str] | None = None) -> dict[str
         rules["ci_smoke"] = _validate_ci_smoke_list(rules["ci_smoke"], repo_paths)
     else:
         rules["ci_smoke"] = []
+    if "exempt_patterns" in rules:
+        rules["exempt_patterns"] = _validate_exempt_patterns(rules["exempt_patterns"])
+    else:
+        rules["exempt_patterns"] = []
     exempt_prefixes = _validate_entry_list(
         rules["exempt_prefixes"], "exempt_prefixes", None, allow_dir=True, allow_empty=False
     )
@@ -348,7 +448,9 @@ def check_st_collection(root: Path, rules: dict[str, Any]) -> None:
 def _is_exempt(path: str, rules: dict[str, Any]) -> bool:
     if path in rules["exempt_files"]:
         return True
-    return any(path.startswith(prefix) for prefix in rules["exempt_prefixes"])
+    if any(path.startswith(prefix) for prefix in rules["exempt_prefixes"]):
+        return True
+    return any(_matches_exempt_pattern(path, pattern) for pattern in rules.get("exempt_patterns", ()))
 
 
 def _inspect_st_file_tiers(root: Path, path: str, rules: dict[str, Any]) -> set[str]:
@@ -478,26 +580,6 @@ def _add_target_tiers(
         live_set.add(path)
 
 
-def git_resolve(root: Path, rev: str) -> str:
-    """Resolve a git revision to its 40-char commit SHA."""
-    return run_git(root, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").decode().strip()
-
-
-def _parse_name_status_records(raw: bytes) -> list[tuple[str, str]]:
-    tokens = iter(_split_nul(raw))
-    records: list[tuple[str, str]] = []
-    for status in tokens:
-        path = next(tokens)
-        if status.startswith("R"):
-            records.append(("D", path))
-            records.append(("A", next(tokens)))
-        elif status.startswith("C"):
-            records.append(("A", next(tokens)))
-        else:
-            records.append((status[:1], path))
-    return records
-
-
 def _merge_base_or_ref(root: Path, base_sha: str, target_sha: str) -> str:
     try:
         return run_git(root, "merge-base", base_sha, target_sha).decode().strip()
@@ -554,38 +636,257 @@ def parse_junit_xml(xml_path: Path) -> tuple[int, int, int, int]:
     return passed, failures, errors, skipped
 
 
-def _run_pytest_target(root: Path, target: str, marker: str, xml_dir: Path, idx: int) -> dict[str, Any]:
-    xml_path = xml_dir / f"st-{idx}.xml"
+def _default_local_jobs() -> int:
+    return min(8, os.cpu_count() or 1)
+
+
+def _has_xdist() -> bool:
+    return importlib.util.find_spec("xdist") is not None
+
+
+def _run_pytest_batch(
+    root: Path,
+    targets: Sequence[str],
+    marker: str,
+    jobs: int,
+) -> dict[str, dict[str, Any]]:
+    if not targets:
+        return {}
     env = {**os.environ, "CORSI_REPLAY_MODE": "replay"}
-    cmd = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "-o",
-        "addopts=",
-        "-q",
-        "-m",
-        marker,
-        f"--junitxml={xml_path}",
-        target,
-    ]
-    proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, check=False)
-    if xml_path.is_file():
-        passed, failed, errors, skipped = parse_junit_xml(xml_path)
+    with tempfile.TemporaryDirectory(prefix="corsi-st-run-") as tmp:
+        results_json = Path(tmp) / "results.json"
+        cmd = [
+            sys.executable,
+            "-c",
+            _ST_BATCH_RUNNER,
+            str(results_json),
+            "-o",
+            "addopts=",
+            "-q",
+            "-m",
+            marker,
+        ]
+        if jobs > 1 and _has_xdist():
+            cmd.extend(["-n", str(jobs), "--dist=worksteal"])
+        cmd.extend(["--", *targets])
+        proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, check=False)
+        payload = json.loads(results_json.read_text(encoding="utf-8")) if results_json.is_file() else None
+
+    by_file = payload.get("by_file", {}) if isinstance(payload, dict) else {}
+    has_results = isinstance(payload, dict)
+    records: dict[str, dict[str, Any]] = {}
+    for target in targets:
+        counts = by_file.get(target) or {}
+        passed = int(counts.get("passed", 0))
+        failed = int(counts.get("failed", 0))
+        errors = int(counts.get("errors", 0)) if has_results else (1 if proc.returncode else 0)
+        skipped = int(counts.get("skipped", 0))
+        ok = failed == 0 and errors == 0 and passed > 0
+        if marker == "replay_e2e":
+            ok = ok and skipped == 0
+        records[target] = {
+            "target": target,
+            "status": "passed" if ok else "failed",
+            "passed": passed,
+            "failed": failed,
+            "errors": errors,
+            "skipped": skipped,
+            "note": "-",
+        }
+    return records
+
+
+def _is_shared_st_infra(path: str) -> bool:
+    if path in _SHARED_ST_INFRA_FILES or path.startswith(_SHARED_ST_INFRA_PREFIXES):
+        return True
+    return not path.startswith("tests/unit_tests/") and PurePosixPath(path).name == "conftest.py"
+
+
+def _is_working_tree_clean_at(root: Path, head_sha: str) -> bool:
+    if head_sha == "working-tree":
+        return False
+    try:
+        if selection_common.split_nul(run_git(root, "status", "--porcelain=v1", "-z")):
+            return False
+        return git_resolve(root, "HEAD") == head_sha
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return False
+
+
+def _git_tree_entries(root: Path, rev: str) -> list[tuple[str, str, str]]:
+    raw = run_git(root, "ls-tree", "-r", "-z", rev)
+    entries: list[tuple[str, str, str]] = []
+    for item in selection_common.split_nul(raw):
+        meta, sep, path = item.partition("\t")
+        if not sep:
+            continue
+        parts = meta.split()
+        if len(parts) < 3:
+            continue
+        entries.append((parts[0], parts[2], path))
+    return entries
+
+
+def _target_source_patterns(target: str, rules: dict[str, Any]) -> list[str]:
+    patterns: list[str] = []
+    for group in rules["groups"].values():
+        if target in group["replay_e2e"] or target in group["live_env"]:
+            patterns.extend(group["sources"])
+    return patterns
+
+
+def _is_target_helper(path: str, target: str) -> bool:
+    if path == target:
+        return True
+    parent = PurePosixPath(target).parent.as_posix()
+    if parent != "tests/system_tests" and path.startswith(f"{parent}/") and not is_st_test_file(path):
+        return True
+    return (
+        path.startswith(ST_PREFIX)
+        and PurePosixPath(path).name == "conftest.py"
+        and target.startswith(f"{PurePosixPath(path).parent.as_posix()}/")
+    )
+
+
+def compute_target_fingerprints(
+    root: Path,
+    targets_by_tier: dict[str, list[str]],
+    rules: dict[str, Any],
+    *,
+    head_sha: str,
+) -> dict[str, str]:
+    """Compute content SHA-256 fingerprints per ST target from the Git tree at head_sha."""
+    if not any(targets_by_tier.values()):
+        return {}
+    tree_entries = _git_tree_entries(root, head_sha)
+    shared_entries = [entry for entry in tree_entries if _is_shared_st_infra(entry[2])]
+    py_tag = f"{sys.version_info.major}.{sys.version_info.minor}"
+    fingerprints: dict[str, str] = {}
+
+    for tier, targets in targets_by_tier.items():
+        for target in targets:
+            patterns = _target_source_patterns(target, rules)
+            relevant: dict[str, tuple[str, str]] = {
+                path: (mode, blob_sha) for mode, blob_sha, path in shared_entries
+            }
+            for mode, blob_sha, path in tree_entries:
+                if _is_target_helper(path, target):
+                    relevant[path] = (mode, blob_sha)
+                elif not _is_exempt(path, rules) and any(_matches_pattern(path, pat) for pat in patterns):
+                    relevant[path] = (mode, blob_sha)
+            digest = hashlib.sha256()
+            digest.update(f"v{_ST_CACHE_VERSION}\0py={py_tag}\0{tier}\0{target}\n".encode())
+            for path in sorted(relevant):
+                mode, blob_sha = relevant[path]
+                digest.update(f"{mode} {blob_sha} {path}\n".encode())
+            fingerprints[f"{tier}::{target}"] = digest.hexdigest()
+    return fingerprints
+
+
+def _load_st_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
+    if not cache_path.is_file():
+        return {}
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("version") != _ST_CACHE_VERSION:
+        return {}
+    entries = payload.get("entries")
+    if not isinstance(entries, dict):
+        return {}
+    return {str(key): value for key, value in entries.items() if isinstance(value, dict)}
+
+
+def _save_st_cache(cache_path: Path, entries: dict[str, dict[str, Any]]) -> None:
+    payload = {"version": _ST_CACHE_VERSION, "entries": entries}
+    text = json.dumps(payload, ensure_ascii=True, indent=2, sort_keys=True) + "\n"
+    selection_common.atomic_write_text(cache_path, text)
+
+
+def _usable_cached_entry(
+    entry: dict[str, Any] | None,
+    fingerprint: str,
+    *,
+    require_zero_skipped: bool,
+) -> bool:
+    if not isinstance(entry, dict) or entry.get("fingerprint") != fingerprint:
+        return False
+    passed = entry.get("passed", 0)
+    if not isinstance(passed, int) or passed < 1:
+        return False
+    if entry.get("failed", 0) != 0 or entry.get("errors", 0) != 0:
+        return False
+    return not (require_zero_skipped and entry.get("skipped", 0) != 0)
+
+
+def _cached_record(target: str, entry: dict[str, Any], head_sha: str) -> dict[str, Any]:
+    cached_commit = str(entry.get("head_sha") or "")
+    if not cached_commit:
+        note = "cached"
+    elif cached_commit == head_sha:
+        note = "-"
     else:
-        passed, failed, errors, skipped = (0, 0, 1 if proc.returncode else 0, 0)
-    ok = proc.returncode == 0 and failed == 0 and errors == 0 and passed > 0
-    if marker == "replay_e2e":
-        ok = ok and skipped == 0
+        note = f"cached ({cached_commit[:12]})"
     return {
         "target": target,
-        "status": "passed" if ok else "failed",
-        "passed": passed,
-        "failed": failed,
-        "errors": errors,
-        "skipped": skipped,
-        "note": "-",
+        "status": "passed",
+        "passed": int(entry.get("passed", 0)),
+        "failed": 0,
+        "errors": 0,
+        "skipped": int(entry.get("skipped", 0)),
+        "note": note,
     }
+
+
+def _collect_cached_hits(
+    plan: StPlan,
+    fingerprints: dict[str, str],
+    cache_entries: dict[str, dict[str, Any]],
+    *,
+    head_sha: str,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    cached_replay: dict[str, dict[str, Any]] = {}
+    for target in plan.replay_e2e_local:
+        key = f"replay_e2e::{target}"
+        fp = fingerprints.get(key)
+        entry = cache_entries.get(key)
+        if fp and _usable_cached_entry(entry, fp, require_zero_skipped=True) and entry is not None:
+            cached_replay[target] = _cached_record(target, entry, head_sha)
+
+    cached_live: dict[str, dict[str, Any]] = {}
+    for target in plan.live_env:
+        key = f"live_env::{target}"
+        fp = fingerprints.get(key)
+        entry = cache_entries.get(key)
+        if fp and _usable_cached_entry(entry, fp, require_zero_skipped=False) and entry is not None:
+            cached_live[target] = _cached_record(target, entry, head_sha)
+    return cached_replay, cached_live
+
+
+def _update_st_cache_entries(
+    cache_entries: dict[str, dict[str, Any]],
+    fingerprints: dict[str, str],
+    *,
+    head_sha: str,
+    fresh_replay: dict[str, dict[str, Any]],
+    fresh_live: dict[str, dict[str, Any]],
+) -> None:
+    for tier, records in (("replay_e2e", fresh_replay), ("live_env", fresh_live)):
+        for target, record in records.items():
+            key = f"{tier}::{target}"
+            fp = fingerprints.get(key)
+            if not fp:
+                continue
+            if record.get("status") == "passed":
+                cache_entries[key] = {
+                    "fingerprint": fp,
+                    "head_sha": head_sha,
+                    "passed": int(record.get("passed", 0)),
+                    "skipped": int(record.get("skipped", 0)),
+                }
+            else:
+                cache_entries.pop(key, None)
 
 
 def execute_local_st(
@@ -593,32 +894,91 @@ def execute_local_st(
     plan: StPlan,
     *,
     head_sha: str,
+    rules: dict[str, Any] | None = None,
     include_live: bool = False,
     skip_live_reason: str = _DEFAULT_SKIP_LIVE_REASON,
+    jobs: int | None = None,
+    use_cache: bool = False,
 ) -> tuple[dict[str, Any], bool]:
-    """Run required local ST targets and construct a report payload."""
-    replay_records: list[dict[str, Any]] = []
-    live_records: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(prefix="corsi-st-run-") as tmp:
-        xml_dir = Path(tmp)
-        for idx, target in enumerate(plan.replay_e2e_local):
-            replay_records.append(_run_pytest_target(root, target, "replay_e2e", xml_dir, idx))
-        offset = len(plan.replay_e2e_local)
-        for idx, target in enumerate(plan.live_env):
-            if include_live:
-                live_records.append(_run_pytest_target(root, target, "live_env", xml_dir, offset + idx))
-            else:
-                live_records.append(
-                    {
-                        "target": target,
-                        "status": "skipped",
-                        "passed": 0,
-                        "failed": 0,
-                        "errors": 0,
-                        "skipped": 0,
-                        "note": skip_live_reason,
-                    }
+    """Run required local ST targets with xdist parallelism and content-fingerprint cache."""
+    worker_count = _default_local_jobs() if jobs is None else jobs
+    if worker_count < 1:
+        raise ValueError("jobs must be >= 1")
+
+    cache_path = root / DEFAULT_ST_CACHE_REL
+    cache_enabled = False
+    if rules is not None:
+        if plan.unmapped:
+            LOG.info("ST content cache disabled (unmapped changes present): %s", ", ".join(plan.unmapped[:3]))
+        elif not _is_working_tree_clean_at(root, head_sha):
+            LOG.info("ST content cache disabled (working tree has uncommitted changes or differs from %s).", head_sha)
+        else:
+            cache_enabled = True
+
+    cache_entries: dict[str, dict[str, Any]] = {}
+    fingerprints: dict[str, str] = {}
+    cached_replay: dict[str, dict[str, Any]] = {}
+    cached_live: dict[str, dict[str, Any]] = {}
+    if cache_enabled and rules is not None:
+        cache_entries = _load_st_cache(cache_path)
+        fingerprints = compute_target_fingerprints(
+            root,
+            {"replay_e2e": plan.replay_e2e_local, "live_env": plan.live_env},
+            rules,
+            head_sha=head_sha,
+        )
+        if use_cache:
+            cached_replay, cached_live = _collect_cached_hits(plan, fingerprints, cache_entries, head_sha=head_sha)
+            if cached_replay or cached_live:
+                LOG.info(
+                    "ST cache hits: replay_e2e=%d/%d, live_env=%d/%d.",
+                    len(cached_replay),
+                    len(plan.replay_e2e_local),
+                    len(cached_live),
+                    len(plan.live_env),
                 )
+
+    replay_to_run = [target for target in plan.replay_e2e_local if target not in cached_replay]
+    live_to_run = [target for target in plan.live_env if include_live and target not in cached_live]
+
+    fresh_replay = _run_pytest_batch(root, replay_to_run, "replay_e2e", worker_count)
+    fresh_live: dict[str, dict[str, Any]] = {}
+    for target in live_to_run:
+        fresh_live.update(_run_pytest_batch(root, [target], "live_env", 1))
+
+    if cache_enabled and (fresh_replay or fresh_live):
+        _update_st_cache_entries(
+            cache_entries,
+            fingerprints,
+            head_sha=head_sha,
+            fresh_replay=fresh_replay,
+            fresh_live=fresh_live,
+        )
+        _save_st_cache(cache_path, cache_entries)
+
+    replay_records: list[dict[str, Any]] = []
+    for target in plan.replay_e2e_local:
+        record = cached_replay.get(target) or fresh_replay.get(target)
+        if record is not None:
+            replay_records.append(record)
+
+    live_records: list[dict[str, Any]] = []
+    for target in plan.live_env:
+        record = cached_live.get(target) or fresh_live.get(target)
+        if record is not None:
+            live_records.append(record)
+        else:
+            live_records.append(
+                {
+                    "target": target,
+                    "status": "skipped",
+                    "passed": 0,
+                    "failed": 0,
+                    "errors": 0,
+                    "skipped": 0,
+                    "note": skip_live_reason,
+                }
+            )
 
     payload: dict[str, Any] = {
         "head_sha": head_sha,
@@ -951,7 +1311,7 @@ def check_pr_remote(
 
     if base is not None or head is not None:
         changes, local_head_sha = collect_local_changes(root, base=base, head=head)
-        expected_head = local_head_sha
+        expected_head = pr_head_sha or local_head_sha
     else:
         files_payload = _gitcode_pages(api_base, f"{pr_path}/files", token)
         changes = _extract_pr_changes(files_payload)
@@ -1320,6 +1680,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--strict-live", action="store_true", help="Reject skipped live_env entries during audit")
     parser.add_argument("--output", type=Path, help="Optional output file for --run-local Markdown report")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="pytest-xdist worker count for --run-local replay_e2e (default: min(8, cpu_count); 1 for serial)",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Bypass .cache/validation/st_cache.json and force re-running all local ST targets (--run-local)",
+    )
     parser.add_argument("--html", type=Path, default=Path("outputs/st_report.html"), help="HTML report for --ci-run")
     parser.add_argument("--junitxml", type=Path, help="Optional JUnit XML report path for --ci-run")
     parser.add_argument("--skip-cassettes", action="store_true", help="Skip cassette check during --ci-run")
@@ -1346,6 +1717,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(raw_argv)
     if pytest_options and not args.ci_run:
         parser.error("pytest options after '--' require --ci-run")
+    if args.jobs is not None and args.jobs < 1:
+        parser.error("--jobs must be >= 1")
+    if args.no_cache and not args.run_local:
+        parser.error("--no-cache requires --run-local")
     try:
         if args.ci_run:
             return run_ci_st(
@@ -1404,12 +1779,15 @@ def main(argv: list[str] | None = None) -> int:
                 ROOT,
                 plan,
                 head_sha=head_sha,
+                rules=rules,
                 include_live=args.include_live,
                 skip_live_reason=args.skip_live_reason,
+                jobs=args.jobs,
+                use_cache=not args.no_cache,
             )
             markdown = render_report_markdown(report_data)
             if args.output is not None:
-                args.output.write_text(markdown + "\n", encoding="utf-8")
+                selection_common.atomic_write_text(args.output, markdown + "\n")
             OUT_LOG.info("%s", markdown)
             return 0 if passed else 1
 

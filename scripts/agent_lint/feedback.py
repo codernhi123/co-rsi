@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,21 +25,7 @@ def python_diagnostic(root, paths):
     files = sorted(p.relative_to(root) for p in paths if p.suffix == ".py" and p.is_file() and not p.is_symlink())
     if not files:
         return ""
-    executable = Path(sys.executable).with_name("ruff")
-    ruff = str(executable) if executable.is_file() else shutil.which("ruff")
-    if not ruff:
-        return "找不到 Ruff，请安装项目的开发依赖。"
-    parts = []
-    result = subprocess.run(
-        [ruff, "check", "--no-fix", "--output-format=concise", "--", *files], cwd=root, capture_output=True, text=True,
-    )
-    if result.returncode:
-        text = (result.stdout + result.stderr).strip()
-        if text:
-            parts.append(text)
-    parts.extend(python_rules.check_files(root, files, diff_only=True))
-    parts.extend(python_rules.plr6301_diagnostics(root, ruff, files))
-    return "\n".join(parts)
+    return "\n".join(python_rules.run_all_checks(root, files, diff_only=True, base="HEAD"))
 
 
 def _rule_diagnostics(root: Path, paths: set[Path]) -> list[str]:

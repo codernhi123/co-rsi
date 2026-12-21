@@ -18,16 +18,11 @@
     "scripts/"
   ],
   "exempt_files": [
-    "README.md",
-    "README.zh.md",
-    "adapters/README.md",
-    "library/README.md",
     "CONTRIBUTING.md",
     "CLAUDE.md",
     "AGENTS.md",
     "LICENSE",
     "Third_Party_Open_Source_Software_Notice.txt",
-    "tests/README.md",
     "src/corsi/agents/AGENTS.md",
     "src/corsi/agents/CLAUDE.md",
     ".gitattributes",
@@ -35,7 +30,12 @@
     ".dockerignore",
     ".env.example",
     "uv.lock",
-    "compose.yaml"
+    "compose.yaml",
+    "Makefile"
+  ],
+  "exempt_patterns": [
+    "**/README.md",
+    "**/README.*.md"
   ],
   "groups": {
     "kernel": {

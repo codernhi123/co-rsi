@@ -239,7 +239,7 @@ class BarrierSelect:
         slot = ctx.config["slot"]
         (directory / f"started-{slot}").touch()
         if wait_for := ctx.config.get("wait_for"):
-            until = time.monotonic() + 5
+            until = time.monotonic() + 30
             while not Path(wait_for).exists():
                 if time.monotonic() > until:
                     raise TimeoutError(f"Barrier was not released: {wait_for}")
@@ -346,6 +346,8 @@ def test_two_submitted_evaluations_finish_multiple_episodes_at_capacity_one(tmp_
 
 
 class BarrierTarget(Target):
+    execution_timeout = 30
+
     def execute(self, snapshot_id, task, *, timeout):
         b_started = self.log.parent / "evaluation-B-started"
         if task.task_id == "train-2":

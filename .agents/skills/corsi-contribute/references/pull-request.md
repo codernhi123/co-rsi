@@ -40,7 +40,7 @@ Fixes #<编号>
 
 一个场景用一行。多组验证可用“条件 / 操作 / 结果”表，分别记录替身与真实后端、通过与跳过。性能比较补上基线、样本和计量口径。重要场景尚未执行时写明原因。
 
-涉及非豁免代码或 ST 改动且未完全被 PR CI 冒烟覆盖时，先运行 `scripts/select_st.py --run-local --base <base> --head <head>`（本地缺少真实环境跳过 `live_env` 时追加 `--skip-live-reason "<原因>"`）将 ST 报告表格附入「Associated ST Report」栏；`gitcode.py` 在 `preview` / `publish` 时会自动校验表格覆盖范围与提交 SHA 匹配。
+涉及非豁免代码或 ST 改动且未完全被 PR CI 冒烟覆盖时，先运行 `scripts/select_st.py --run-local --base <base> --head <head>`（本地缺少真实环境跳过 `live_env` 时追加 `--skip-live-reason "<原因>"`；干净工作区下自动复用未改动 ST 包括 `live_env` 的 Git 内容指纹缓存，需强刷时追加 `--no-cache`）将 ST 报告表格附入「Associated ST Report」栏；`gitcode.py` 在 `preview` / `publish` 时会自动校验表格覆盖范围与提交 SHA 匹配。
 
 ## 自查
 

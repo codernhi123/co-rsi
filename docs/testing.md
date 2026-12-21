@@ -81,7 +81,7 @@ tests/
 
 ### PR 局部 ST 映射与报告
 
-由于 ST PR CI 仅运行极简 `ci_smoke`（`replay_e2e` 核心冒烟），其余受影响模块的 ST 由开发者本地运行并贴入 PR 模板的「Associated ST Report」栏复核。[ST 选例规则](../scripts/st_selection.json) 按最长前缀精确度将产品模块映射到 1–2 个代表性 ST，并以 `ci_smoke` 声明 ST CI 门禁运行的冒烟集；[ST 选例与校验脚本](../scripts/select_st.py) 以纯 Markdown 输出 `ST Commit` 与 4 列结果表（通过数 `N passed` 或带原因的 `skipped`），通过比较 PR 最新 `HEAD` SHA 防止改代码后沿用旧报告。可用 `--plan` 预览、用 `--run-local`（需要说明环境缺口时加 `--skip-live-reason`）生成表格、用 `--verify-body` 本地校验正文（`gitcode.py pr preview` / `publish` 也会自动触发本地校验），检视 PR 时用 `--check-pr --repo owner/repo --pr <number>` 对接 GitCode API 复查，CI ST 任务通过 `--ci-run` 串联规则/盒带校验、PR 报告核验与 `ci_smoke` 执行。
+由于 ST PR CI 仅运行极简 `ci_smoke`（`replay_e2e` 核心冒烟），其余受影响模块的 ST 由开发者本地运行并贴入 PR 模板的「Associated ST Report」栏复核。[ST 选例规则](../scripts/st_selection.json) 按最长前缀精确度将产品模块映射到 1–2 个代表性 ST，并以 `ci_smoke` 声明 ST CI 门禁运行的冒烟集；[ST 选例与校验脚本](../scripts/select_st.py) 以纯 Markdown 输出 `ST Commit` 与 4 列结果表（通过数 `N passed` 或带原因的 `skipped`），通过比较 PR 最新 `HEAD` SHA 防止改代码后沿用旧报告。可用 `--plan` 预览、用 `--run-local`（需要说明环境缺口时加 `--skip-live-reason`；`replay_e2e` 默认通过 `pytest -n` 用例级并发执行，且干净工作区默认复用按工作树隔离的 Git 内容指纹缓存 `.cache/validation/st_cache.json`，改到底座或测试基建自动失效，需强刷时加 `--no-cache`）生成表格、用 `--verify-body` 本地校验正文（`gitcode.py pr preview` / `publish` 也会自动触发本地校验），检视 PR 时用 `--check-pr --repo owner/repo --pr <number>` 对接 GitCode API 复查，CI ST 任务通过 `--ci-run` 串联规则/盒带校验、PR 报告核验与 `ci_smoke` 执行。
 
 ## 解释结果与重验范围
 

@@ -1,16 +1,88 @@
-"""Custom AST and diff-scoped Python checks complementing pyproject.toml Ruff rules."""
+"""Unified diff-aware Python CodeCheck entrypoint (Ruff + Pylint whitelist + custom AST).
+
+规则来源映射（G.* -> 检查引擎）：
+- Ruff (pyproject.toml):
+  G.FMT.02 -> E501, G.FMT.03 -> E302/E306, G.NAM.01(func/method) -> N802, G.NAM.04 -> A002,
+  G.TES.01 -> S101, G.ERR.07 -> S110/S112, G.ERR.13 -> TRY203, G.CLS.11 -> SLF001, G.LOG.02 -> T201
+- Ruff (diff-scoped in this module):
+  G.CLS.07 -> PLR6301
+- Pylint whitelist (diff-scoped non-test .py, dependency-group `codecheck`):
+  G.FNM.01 -> W0102 (dangerous-default-value)
+  G.VAR.03 -> W0621 (redefined-outer-name)
+  G.EXP.05 -> W0640 (cell-var-from-loop)
+  G.ERR.09 -> W0705 (duplicate-except)
+  G.TYP.05 -> W0109 (duplicate-key)
+  G.VAR.02 -> E0102 (function-redefined)
+  G.CLS.04 -> W0231 (super-init-not-called)
+  G.VAR.01 -> W0127 (self-assigning-variable)
+- Custom AST (this module, Huawei-specific checks & Ruff blind-spot complements):
+  G.OPR.04 -> forbid walrus :=
+  G.EXP.04 -> comprehension >2 clauses or multiline clause (diff-scoped)
+  G.FMT.04 -> no space before slice colon
+  G.ERR.09 -> single-tuple except subclass overlap
+  G.ERR.13 -> bare reraise without broader fallback except
+  G.FNM.03 -> function positional arg count > limit (diff-scoped)
+  G.TYP.07 -> local plain dict key access without .get()/KeyError guard (diff-scoped)
+  G.TYP.08 -> type() comparison with int/float/bool & type(a) is type(b) exemptions (diff-scoped)
+  G.NAM.01 -> module-level literal constant UPPER_CASE & function snake_case (diff-scoped)
+  G.CLS.11 -> nested class non-self/cls private attribute access (diff-scoped)
+  G.FIO.05 -> forbid '+' path/URL concatenation with separator (diff-scoped)
+"""
+
+from __future__ import annotations
 
 import argparse
 import ast
 import builtins
 import io
 import logging
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tokenize
 from pathlib import Path
+
+RULE_SOURCES = {
+    "G.FMT.02": "ruff:E501",
+    "G.FMT.03": "ruff:E302,E306",
+    "G.NAM.01": "ruff:N802 + ast:module_const,func_name(diff)",
+    "G.NAM.04": "ruff:A002",
+    "G.TES.01": "ruff:S101",
+    "G.ERR.07": "ruff:S110,S112",
+    "G.ERR.13": "ruff:TRY203 + ast:bare_reraise",
+    "G.CLS.11": "ruff:SLF001 + ast:nested_private_attr(diff)",
+    "G.LOG.02": "ruff:T201",
+    "G.CLS.07": "ruff:PLR6301(diff)",
+    "G.FNM.01": "pylint:W0102",
+    "G.FNM.03": "ast:too_many_args(diff)",
+    "G.VAR.03": "pylint:W0621",
+    "G.EXP.05": "pylint:W0640",
+    "G.ERR.09": "pylint:W0705 + ast:tuple_subclass",
+    "G.TYP.05": "pylint:W0109",
+    "G.TYP.07": "ast:local_dict_subscript(diff)",
+    "G.VAR.02": "pylint:E0102",
+    "G.CLS.04": "pylint:W0231",
+    "G.VAR.01": "pylint:W0127",
+    "G.OPR.04": "ast:walrus",
+    "G.EXP.04": "ast:comprehension(diff)",
+    "G.FMT.04": "ast:slice_colon_space",
+    "G.TYP.08": "ast:type_check_with_exemptions(diff)",
+    "G.FIO.05": "ast:path_sep_concat(diff)",
+}
+
+PYLINT_RULE_MAP = {
+    "W0102": ("dangerous-default-value", "G.FNM.01"),
+    "W0621": ("redefined-outer-name", "G.VAR.03"),
+    "W0640": ("cell-var-from-loop", "G.EXP.05"),
+    "W0705": ("duplicate-except", "G.ERR.09"),
+    "W0109": ("duplicate-key", "G.TYP.05"),
+    "E0102": ("function-redefined", "G.VAR.02"),
+    "W0231": ("super-init-not-called", "G.CLS.04"),
+    "W0127": ("self-assigning-variable", "G.VAR.01"),
+}
+PYLINT_ENABLE_SYMBOLS = tuple(symbol for symbol, _ in PYLINT_RULE_MAP.values())
 
 _BUILTIN_EXCEPTIONS = {
     name: obj
@@ -36,6 +108,7 @@ _SCOPE_BOUNDARIES = (
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 _NOQA_RE = re.compile(r"#\s*noqa(?::\s*([A-Za-z0-9_.,\s-]+))?", re.IGNORECASE)
 _CONCISE_RE = re.compile(r"^(.+?):(\d+):(\d+):\s*(.+)$")
+_PYLINT_RE = re.compile(r"^(.+?):(\d+):(\d+):\s*([A-Z]\d{4})\s+\(([^)]+)\):\s*(.+)$")
 
 
 def _git_executable() -> str:
@@ -43,6 +116,25 @@ def _git_executable() -> str:
     if executable is None:
         raise FileNotFoundError("git executable not found")
     return str(Path(executable).absolute())
+
+
+def find_ruff() -> str | None:
+    """Locate the ruff binary inside the active Python environment or PATH."""
+    executable = Path(sys.executable).with_name("ruff")
+    if executable.is_file():
+        return str(executable)
+    return shutil.which("ruff")
+
+
+def find_pylint() -> str | None:
+    """Locate pylint binary, honoring CORSI_PYLINT_BIN override when set."""
+    if "CORSI_PYLINT_BIN" in os.environ:
+        override = os.environ["CORSI_PYLINT_BIN"].strip()
+        return override or None
+    executable = Path(sys.executable).with_name("pylint")
+    if executable.is_file():
+        return str(executable)
+    return shutil.which("pylint")
 
 
 def _parse_diff_lines(diff_stdout: str) -> set[int]:
@@ -91,7 +183,50 @@ def changed_lines(root: Path, rel: Path, *, base: str = "HEAD") -> set[int] | No
     return _parse_diff_lines(diff.stdout)
 
 
-def _is_suppressed(source_lines: list[str], lineno: int, rule_id: str) -> bool:
+def _is_valid_python_rel(root: Path, rel: Path) -> bool:
+    if rel.suffix != ".py":
+        return False
+    full = root / rel
+    return full.is_file() and not full.is_symlink()
+
+
+def discover_changed_python_files(root: Path, *, base: str = "HEAD") -> list[Path]:
+    """Discover added, copied, modified, or untracked .py files relative to base ref."""
+    git_bin = _git_executable()
+    verify = subprocess.run(
+        [git_bin, "-C", str(root), "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"],
+        capture_output=True,
+        text=True,
+    )
+    if verify.returncode != 0:
+        raise ValueError(f"无效的 Git 对比基线：{base}")
+
+    diff = subprocess.run(
+        [git_bin, "-C", str(root), "diff", "--name-only", "-z", "--diff-filter=ACMR", base, "--", "*.py"],
+        capture_output=True,
+    )
+    if diff.returncode != 0:
+        raise ValueError(f"无法读取相对 {base} 的 Git 变更：{diff.stderr.decode(errors='replace').strip()}")
+
+    untracked = subprocess.run(
+        [git_bin, "-C", str(root), "ls-files", "-z", "--others", "--exclude-standard", "--", "*.py"],
+        capture_output=True,
+    )
+    if untracked.returncode != 0:
+        raise ValueError(f"无法读取未跟踪文件：{untracked.stderr.decode(errors='replace').strip()}")
+
+    candidates: set[Path] = set()
+    for blob in (diff.stdout, untracked.stdout):
+        for raw in blob.split(b"\0"):
+            if not raw:
+                continue
+            rel = Path(os.fsdecode(raw))
+            if _is_valid_python_rel(root, rel):
+                candidates.add(rel)
+    return sorted(candidates)
+
+
+def _is_suppressed(source_lines: list[str], lineno: int, rule_ids: str | tuple[str, ...]) -> bool:
     if not (1 <= lineno <= len(source_lines)):
         return False
     match = _NOQA_RE.search(source_lines[lineno - 1])
@@ -100,8 +235,9 @@ def _is_suppressed(source_lines: list[str], lineno: int, rule_id: str) -> bool:
     codes = match.group(1)
     if not codes:
         return True
+    accepted = (rule_ids,) if isinstance(rule_ids, str) else rule_ids
     tokens = {tok.lower() for tok in re.split(r"[\s,]+", codes.strip()) if tok}
-    return rule_id.lower() in tokens
+    return any(code.lower() in tokens for code in accepted)
 
 
 def _line_intersects(node: ast.AST, lines: set[int] | None) -> bool:
@@ -282,62 +418,6 @@ def _check_nam_01_const(tree: ast.Module, rel_str: str, source_lines: list[str],
     return issues
 
 
-def _is_ignored_var_name(name: str) -> bool:
-    return name == "_" or (name.startswith("__") and name.endswith("__"))
-
-
-def _record_binding(bindings: dict[str, int], name: str, lineno: int) -> None:
-    if not _is_ignored_var_name(name) and name not in bindings:
-        bindings[name] = lineno
-
-
-def _collect_target_bindings(target: ast.AST, bindings: dict[str, int]) -> None:
-    if isinstance(target, ast.Name):
-        _record_binding(bindings, target.id, target.lineno)
-        return
-    if isinstance(target, ast.Starred):
-        _collect_target_bindings(target.value, bindings)
-        return
-    if isinstance(target, (ast.Tuple, ast.List)):
-        for elt in target.elts:
-            _collect_target_bindings(elt, bindings)
-
-
-def _collect_import_bindings(stmt: ast.Import | ast.ImportFrom, bindings: dict[str, int]) -> None:
-    for alias in stmt.names:
-        bound_name = alias.asname or alias.name.split(".")[0]
-        if bound_name != "*":
-            lineno = getattr(alias, "lineno", stmt.lineno)
-            _record_binding(bindings, bound_name, lineno)
-
-
-def _collect_stmt_binding(stmt: ast.AST, bindings: dict[str, int]) -> None:
-    if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-        _collect_import_bindings(stmt, bindings)
-    elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        _record_binding(bindings, stmt.name, stmt.lineno)
-    elif isinstance(stmt, ast.Assign):
-        for target in stmt.targets:
-            _collect_target_bindings(target, bindings)
-    elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-        _collect_target_bindings(stmt.target, bindings)
-    elif isinstance(stmt, (ast.For, ast.AsyncFor)):
-        _collect_target_bindings(stmt.target, bindings)
-    elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-        for item in stmt.items:
-            if item.optional_vars is not None:
-                _collect_target_bindings(item.optional_vars, bindings)
-    elif isinstance(stmt, ast.ExceptHandler) and stmt.name:
-        _record_binding(bindings, stmt.name, stmt.lineno)
-
-
-def _collect_module_bindings(tree: ast.Module) -> dict[str, int]:
-    bindings: dict[str, int] = {}
-    for stmt in tree.body:
-        _collect_stmt_binding(stmt, bindings)
-    return bindings
-
-
 def _walk_scope_nodes(body: list[ast.stmt]):
     stack: list[ast.AST] = list(reversed(body))
     while stack:
@@ -347,75 +427,6 @@ def _walk_scope_nodes(body: list[ast.stmt]):
             continue
         children = list(ast.iter_child_nodes(node))
         stack.extend(reversed(children))
-
-
-def _collect_arg_bindings(args: ast.arguments, bindings: dict[str, int]) -> None:
-    all_args = [*args.posonlyargs, *args.args, *args.kwonlyargs]
-    if args.vararg is not None:
-        all_args.append(args.vararg)
-    if args.kwarg is not None:
-        all_args.append(args.kwarg)
-    for arg in all_args:
-        _record_binding(bindings, arg.arg, arg.lineno)
-
-
-def _inspect_function_scope(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    outer_bindings: dict[str, int],
-    rel_str: str,
-    source_lines: list[str],
-    lines: set[int] | None,
-    issues: list[str],
-) -> None:
-    exempt: set[str] = set()
-    local_bindings: dict[str, int] = {}
-    _collect_arg_bindings(fn.args, local_bindings)
-    nested_nodes: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = []
-    for node in _walk_scope_nodes(fn.body):
-        if isinstance(node, (ast.Global, ast.Nonlocal)):
-            exempt.update(node.names)
-        else:
-            _collect_stmt_binding(node, local_bindings)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            nested_nodes.append(node)
-    for name, lineno in local_bindings.items():
-        if name in exempt or name not in outer_bindings:
-            continue
-        if lines is not None and lineno not in lines:
-            continue
-        if _is_suppressed(source_lines, lineno, "G.VAR.03"):
-            continue
-        outer_line = outer_bindings[name]
-        issues.append(
-            f"{rel_str}:{lineno}: G.VAR.03 禁止覆盖外部作用域中的标识符 '{name}'（外部定义在第 {outer_line} 行）"
-        )
-    for nested in nested_nodes:
-        _inspect_nested_scope(nested, outer_bindings, rel_str, source_lines, lines, issues)
-
-
-def _inspect_nested_scope(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    outer_bindings: dict[str, int],
-    rel_str: str,
-    source_lines: list[str],
-    lines: set[int] | None,
-    issues: list[str],
-) -> None:
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        _inspect_function_scope(node, outer_bindings, rel_str, source_lines, lines, issues)
-        return
-    for stmt in node.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            _inspect_nested_scope(stmt, outer_bindings, rel_str, source_lines, lines, issues)
-
-
-def _check_var_03(tree: ast.Module, rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
-    outer_bindings = _collect_module_bindings(tree)
-    issues: list[str] = []
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            _inspect_nested_scope(stmt, outer_bindings, rel_str, source_lines, lines, issues)
-    return issues
 
 
 def _handler_catches_builtin_base(handler: ast.ExceptHandler) -> bool:
@@ -700,7 +711,6 @@ def check_file(root: Path, rel: Path, *, diff_only: bool = False, base: str = "H
     issues.extend(_check_nam_01_func(tree, rel_str, source_lines, lines))
     issues.extend(_check_cls_11_nested(tree, rel_str, source_lines, lines))
     issues.extend(_check_fio_05(tree, rel_str, source_lines, lines))
-    issues.extend(_check_var_03(tree, rel_str, source_lines, lines))
     return issues
 
 
@@ -712,11 +722,25 @@ def check_files(root: Path, files: list[Path], *, diff_only: bool = False, base:
     return issues
 
 
-def _find_ruff() -> str | None:
-    sibling = Path(sys.executable).with_name("ruff")
-    if sibling.is_file():
-        return str(sibling)
-    return shutil.which("ruff")
+_find_ruff = find_ruff
+
+
+def ruff_diagnostics(root: Path, ruff: str | None, files: list[Path]) -> list[str]:
+    """Run configured Ruff checks across relative Python paths."""
+    if not files:
+        return []
+    if ruff is None:
+        return ["找不到 Ruff，请安装项目的开发依赖。"]
+    result = subprocess.run(
+        [ruff, "check", "--no-fix", "--output-format=concise", "--", *(rel.as_posix() for rel in files)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        return []
+    text = (result.stdout + result.stderr).strip()
+    return text.splitlines() if text else []
 
 
 def plr6301_diagnostics(
@@ -727,12 +751,22 @@ def plr6301_diagnostics(
     diff_only: bool = True,
     base: str = "HEAD",
 ) -> list[str]:
-    """Report Ruff PLR6301 hits on non-test method lines (diff-scoped by default)."""
+    """Report Ruff PLR6301 hits only on added/modified non-test method lines."""
     prod_files = [rel for rel in files if rel.parts and rel.parts[0] != "tests"]
     if not prod_files:
         return []
     result = subprocess.run(
-        [ruff, "check", "--no-fix", "--preview", "--select", "PLR6301", "--output-format=concise", "--", *prod_files],
+        [
+            ruff,
+            "check",
+            "--no-fix",
+            "--preview",
+            "--select",
+            "PLR6301",
+            "--output-format=concise",
+            "--",
+            *(rel.as_posix() for rel in prod_files),
+        ],
         cwd=root,
         capture_output=True,
         text=True,
@@ -757,20 +791,158 @@ def plr6301_diagnostics(
     return issues
 
 
+def _relative_to_root(root: Path, raw_path: str) -> Path:
+    path = Path(raw_path)
+    if not path.is_absolute():
+        return path
+    try:
+        return path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return path
+
+
+def _source_lines_cached(root: Path, rel: Path, cache: dict[str, list[str]]) -> list[str]:
+    key = rel.as_posix()
+    if key not in cache:
+        full = root / rel
+        cache[key] = full.read_text(encoding="utf-8", errors="ignore").splitlines() if full.is_file() else []
+    return cache[key]
+
+
+def pylint_diagnostics(
+    root: Path,
+    pylint: str | None,
+    files: list[Path],
+    *,
+    diff_only: bool = True,
+    base: str = "HEAD",
+) -> list[str]:
+    """Run whitelist Pylint semantic rules across changed non-test Python files."""
+    prod_files = [
+        rel
+        for rel in files
+        if rel.parts and rel.parts[0] != "tests" and _is_valid_python_rel(root, rel)
+    ]
+    if not prod_files:
+        return []
+    if pylint is None:
+        return [
+            "PYLINT_MISSING 未检测到 pylint，无法运行白名单语义层检查（G.FNM.01/G.VAR.03 等）；"
+            "请按需安装依赖组：uv sync --group codecheck"
+        ]
+    result = subprocess.run(
+        [
+            pylint,
+            "--score=n",
+            "--persistent=n",
+            "--reports=n",
+            "--disable=all",
+            f"--enable={','.join(PYLINT_ENABLE_SYMBOLS)}",
+            "--msg-template={path}:{line}:{column}: {msg_id} ({symbol}): {msg}",
+            "--",
+            *(rel.as_posix() for rel in prod_files),
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    cached_diff: dict[str, set[int] | None] = {}
+    cached_lines: dict[str, list[str]] = {}
+    issues: list[str] = []
+    for raw_line in result.stdout.splitlines():
+        match = _PYLINT_RE.match(raw_line)
+        if not match:
+            continue
+        file_str, line_str, _, msg_id, symbol, msg = match.groups()
+        mapping = PYLINT_RULE_MAP.get(msg_id)
+        if mapping is None:
+            continue
+        _, rule_id = mapping
+        rel = _relative_to_root(root, file_str)
+        rel_posix = rel.as_posix()
+        lineno = int(line_str)
+        if diff_only:
+            if rel_posix not in cached_diff:
+                cached_diff[rel_posix] = changed_lines(root, rel, base=base)
+            diff = cached_diff[rel_posix]
+            if diff is not None and lineno not in diff:
+                continue
+        src_lines = _source_lines_cached(root, rel, cached_lines)
+        if _is_suppressed(src_lines, lineno, (rule_id, msg_id, symbol)):
+            continue
+        issues.append(f"{rel_posix}:{lineno}: {rule_id} [{msg_id}/{symbol}] {msg}")
+    if (result.returncode & 32) or ((result.returncode & 1) and not issues):
+        detail = (result.stderr or result.stdout).strip() or f"exit={result.returncode}"
+        issues.append(f"PYLINT_ERROR Pylint 执行失败：{detail}")
+    return issues
+
+
+def _normalize_files(root: Path, files: list[Path]) -> list[Path]:
+    resolved_root = root.resolve()
+    normalized: set[Path] = set()
+    for item in files:
+        rel = _relative_to_root(resolved_root, str(item)) if item.is_absolute() else item
+        if _is_valid_python_rel(resolved_root, rel):
+            normalized.add(rel)
+    return sorted(normalized)
+
+
+def run_all_checks(
+    root: Path,
+    files: list[Path],
+    *,
+    diff_only: bool = True,
+    base: str = "HEAD",
+    include_ruff: bool = True,
+    include_pylint: bool = True,
+) -> list[str]:
+    """Run unified Ruff, custom AST, diff-scoped PLR6301, and whitelist Pylint checks."""
+    valid_files = _normalize_files(root, files)
+    if not valid_files:
+        return []
+    issues: list[str] = []
+    ruff = find_ruff() if include_ruff else None
+    if include_ruff:
+        issues.extend(ruff_diagnostics(root, ruff, valid_files))
+    issues.extend(check_files(root, valid_files, diff_only=diff_only, base=base))
+    if include_ruff and ruff is not None:
+        issues.extend(plr6301_diagnostics(root, ruff, valid_files, diff_only=diff_only, base=base))
+    if include_pylint:
+        issues.extend(pylint_diagnostics(root, find_pylint(), valid_files, diff_only=diff_only, base=base))
+    return issues
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check Python files with custom CodeCheck AST rules.")
+    parser = argparse.ArgumentParser(description="Check Python files with unified diff-aware CodeCheck rules.")
     parser.add_argument("--changed-lines", action="store_true", help="Restrict diff-scoped rules to changed lines.")
-    parser.add_argument("--base", default="HEAD", help="Base git ref used with --changed-lines (default: HEAD).")
-    parser.add_argument("files", nargs="+", help="Python files relative to repository root.")
+    parser.add_argument(
+        "--all-lines",
+        action="store_true",
+        help="Check all lines in target files instead of diff only.",
+    )
+    parser.add_argument("--ast-only", action="store_true", help="Run only custom AST rules without Ruff or Pylint.")
+    parser.add_argument("--base", default="HEAD", help="Base git ref used for diff discovery and line filtering.")
+    parser.add_argument("files", nargs="*", help="Python files relative to repository root (defaults to git diff).")
     args = parser.parse_args(argv)
+
     root = Path.cwd().resolve()
-    rels = [Path(item) for item in args.files]
-    issues = check_files(root, rels, diff_only=args.changed_lines, base=args.base)
-    ruff = _find_ruff()
-    if ruff:
-        issues.extend(plr6301_diagnostics(root, ruff, rels, diff_only=args.changed_lines, base=args.base))
+    logging.basicConfig(stream=sys.stdout, format="%(message)s")
+    if args.files:
+        rels = [Path(item) for item in args.files]
+        diff_only = args.changed_lines or (args.base != "HEAD" and not args.all_lines)
+    else:
+        try:
+            rels = discover_changed_python_files(root, base=args.base)
+        except (ValueError, FileNotFoundError) as exc:
+            logging.error("%s", exc)
+            return 2
+        diff_only = not args.all_lines
+
+    if args.ast_only:
+        issues = check_files(root, rels, diff_only=diff_only, base=args.base)
+    else:
+        issues = run_all_checks(root, rels, diff_only=diff_only, base=args.base)
     if issues:
-        logging.basicConfig(stream=sys.stdout, format="%(message)s")
         for issue in issues:
             logging.error("%s", issue)
         return 1

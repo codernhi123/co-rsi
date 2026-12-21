@@ -296,6 +296,7 @@ LAYER_FORBIDDEN = {
     "contracts": ("corsi.substrate", "corsi.kernel", "corsi.orchestration", "corsi.run", "corsi.views"),
     "substrate": ("corsi.kernel", "corsi.orchestration", "corsi.run", "corsi.views"),
     "kernel": ("corsi.run", "corsi.views"),
+    "views": ("corsi.reports",),
 }
 LAYER_ALLOWLIST = frozenset(
     {
@@ -326,6 +327,9 @@ ADAPTER_REVERSE_ALLOWLIST = frozenset(
         ("src/corsi/reports/verify_experiment_pair.py", "adapters.benchmarks.searchqa.data"),
     }
 )
+_CROSS_LAYER_FORBIDDEN = ("examples", "tests")
+_RECIPE_FORBIDDEN_RE = re.compile(r"(?:^|[\s:/'\"])(?:examples|tests)(?:\.[A-Za-z_]|/)")
+_ALGO_MOD_REF_RE = re.compile(r"\blibrary\.algorithms\.[A-Za-z_][A-Za-z0-9_.]*")
 
 
 def _imported_targets(tree):
@@ -348,38 +352,65 @@ def _is_allowlisted(rel, target, allowlist=None):
     return False
 
 
+def _matches_prefix(target, prefixes):
+    return any(target == p or target.startswith(p + ".") for p in prefixes)
+
+
 def layer_diagnostics(root):
-    corsi_root = root / "src" / "corsi"
-    if not corsi_root.is_dir():
-        return []
     issues = []
-    for path in sorted(corsi_root.rglob("*.py")):
-        if "__pycache__" in path.parts or not path.is_file():
-            continue
-        rel = path.relative_to(root).as_posix()
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        except SyntaxError:
-            continue
-        rel_parts = path.relative_to(corsi_root).parts
-        layer = rel_parts[0] if len(rel_parts) > 1 else ""
-        forbidden = LAYER_FORBIDDEN.get(layer, ())
-        reported_layer = set()
-        reported_adapter_lines = set()
-        for lineno, target in _imported_targets(tree):
-            if forbidden and any(target == p or target.startswith(p + ".") for p in forbidden) and not _is_allowlisted(
-                rel, target
-            ):
-                key = (lineno, target)
-                if key not in reported_layer:
-                    reported_layer.add(key)
-                    issues.append(f"{rel}:{lineno} LAYER_BOUNDARY {layer} 层禁止反向引用 {target}")
-            if (target == "adapters" or target.startswith("adapters.")) and not _is_allowlisted(
-                rel, target, ADAPTER_REVERSE_ALLOWLIST
-            ):
-                if lineno not in reported_adapter_lines:
-                    reported_adapter_lines.add(lineno)
-                    issues.append(f"{rel}:{lineno} LAYER_BOUNDARY src/corsi 禁止新增反向引用顶层 adapters：{target}")
+    corsi_root = root / "src" / "corsi"
+    if corsi_root.is_dir():
+        for path in sorted(corsi_root.rglob("*.py")):
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            except SyntaxError:
+                continue
+            rel_parts = path.relative_to(corsi_root).parts
+            layer = rel_parts[0] if len(rel_parts) > 1 else ""
+            forbidden = LAYER_FORBIDDEN.get(layer, ())
+            reported_layer = set()
+            reported_adapter_lines = set()
+            reported_cross = set()
+            for lineno, target in _imported_targets(tree):
+                if forbidden and _matches_prefix(target, forbidden) and not _is_allowlisted(rel, target):
+                    key = (lineno, target)
+                    if key not in reported_layer:
+                        reported_layer.add(key)
+                        issues.append(f"{rel}:{lineno} LAYER_BOUNDARY {layer} 层禁止反向引用 {target}")
+                if (target == "adapters" or target.startswith("adapters.")) and not _is_allowlisted(
+                    rel, target, ADAPTER_REVERSE_ALLOWLIST
+                ):
+                    if lineno not in reported_adapter_lines:
+                        reported_adapter_lines.add(lineno)
+                        issues.append(
+                            f"{rel}:{lineno} LAYER_BOUNDARY src/corsi 禁止新增反向引用顶层 adapters：{target}"
+                        )
+                if _matches_prefix(target, _CROSS_LAYER_FORBIDDEN):
+                    key = (lineno, target)
+                    if key not in reported_cross:
+                        reported_cross.add(key)
+                        issues.append(f"{rel}:{lineno} LAYER_BOUNDARY src/corsi 层禁止反向引用 {target}")
+
+    library_dir = root / "library"
+    if library_dir.is_dir():
+        for path in sorted(library_dir.rglob("*.py")):
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            except SyntaxError:
+                continue
+            reported = set()
+            for lineno, target in _imported_targets(tree):
+                if _matches_prefix(target, _CROSS_LAYER_FORBIDDEN):
+                    key = (lineno, target)
+                    if key not in reported:
+                        reported.add(key)
+                        issues.append(f"{rel}:{lineno} LAYER_BOUNDARY library 层禁止反向引用 {target}")
     return issues
 
 
@@ -506,6 +537,17 @@ def resource_manifest_diagnostics(root):
     return issues
 
 
+def _iter_yaml_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_yaml_strings(item)
+    elif isinstance(value, dict):
+        for val in value.values():
+            yield from _iter_yaml_strings(val)
+
+
 def algorithm_recipe_diagnostics(root):
     import yaml
 
@@ -513,6 +555,8 @@ def algorithm_recipe_diagnostics(root):
 
     issues = []
     algo_dir = root / "library/algorithms"
+    if not algo_dir.is_dir():
+        return issues
     for recipe in sorted(algo_dir.glob("*/recipe.yaml")):
         rel = recipe.relative_to(root).as_posix()
         try:
@@ -520,8 +564,75 @@ def algorithm_recipe_diagnostics(root):
             if not isinstance(doc, dict) or "scope_limit" not in doc:
                 raise ValueError("缺少顶层 scope_limit 声明")
             validate_scope_limit_declaration(doc["scope_limit"], source=rel)
+            for text in _iter_yaml_strings(doc):
+                if _RECIPE_FORBIDDEN_RE.search(text):
+                    issues.append(f"{rel} ALGORITHM_LAYER_BOUNDARY 算法配方禁止引用上层路径：{text}")
         except (OSError, ValueError, yaml.YAMLError) as exc:
             issues.append(f"{rel} ALGORITHM_SCOPE_LIMIT {exc}")
+    return issues
+
+
+def _resolved_module_imports(tree, rel):
+    pkg_parts = rel.removeprefix("src/").removesuffix(".py").split("/")[:-1]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                if node.level - 1 > len(pkg_parts):
+                    continue
+                base_parts = pkg_parts[: len(pkg_parts) - (node.level - 1)]
+                mod = ".".join([*base_parts, *node.module.split(".")]) if node.module else ".".join(base_parts)
+            elif node.module:
+                mod = node.module
+            else:
+                continue
+            yield mod
+            for alias in node.names:
+                if alias.name != "*":
+                    yield f"{mod}.{alias.name}" if mod else alias.name
+
+
+def algorithm_orphan_diagnostics(root):
+    algo_root = root / "library/algorithms"
+    if not algo_root.is_dir():
+        return []
+    refs_by_file = {}
+    for base_name in ("src/corsi", "library", "adapters", "config"):
+        base_dir = root / base_name
+        if not base_dir.is_dir():
+            continue
+        for path in base_dir.rglob("*"):
+            if "__pycache__" in path.parts or not path.is_file() or path.is_symlink():
+                continue
+            if path.suffix not in (".py", ".yaml", ".yml", ".json"):
+                continue
+            rel = path.relative_to(root).as_posix()
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            refs = {match.rstrip(".") for match in _ALGO_MOD_REF_RE.findall(text)}
+            if path.suffix == ".py":
+                try:
+                    tree = ast.parse(text, filename=rel)
+                except SyntaxError:
+                    tree = None
+                if tree is not None:
+                    refs.update(_resolved_module_imports(tree, rel))
+            refs_by_file[rel] = refs
+
+    issues = []
+    skip_names = {"__init__.py", "orchestrator.py", "checkpoint.py"}
+    for algo_dir in sorted(algo_root.iterdir()):
+        if not algo_dir.is_dir() or algo_dir.name.startswith("_"):
+            continue
+        for py_file in sorted(algo_dir.glob("*.py")):
+            if py_file.name in skip_names or py_file.is_symlink():
+                continue
+            rel = py_file.relative_to(root).as_posix()
+            mod = rel.removesuffix(".py").replace("/", ".")
+            used = any(mod in refs for other_rel, refs in refs_by_file.items() if other_rel != rel)
+            if not used:
+                issues.append(f"{rel} ALGORITHM_ORPHAN 算法模块未被任何入口、编排器或注册路径引用")
     return issues
 
 
@@ -651,18 +762,30 @@ def retired_directory_diagnostics(root):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument(
+        "--arch-only",
+        action="store_true",
+        help="Run architecture, layering, and contract diagnostics only.",
+    )
     cli.add_argument("paths", nargs="*", type=Path)
     args = cli.parse_args()
-    target_paths = {p.resolve() for p in args.paths} or None
-    issues = diagnostics(ROOT, target_paths)
-    issues.extend(reference_diagnostics(ROOT, target_paths))
-    issues.extend(instruction_diagnostics(ROOT))
-    issues.extend(example_diagnostics(ROOT))
-    issues.extend(example_config_semantic_diagnostics(ROOT))
-    issues.extend(layer_diagnostics(ROOT))
-    issues.extend(resource_manifest_diagnostics(ROOT))
-    issues.extend(algorithm_recipe_diagnostics(ROOT))
-    issues.extend(retired_directory_diagnostics(ROOT))
+    if args.arch_only:
+        issues = layer_diagnostics(ROOT)
+        issues.extend(algorithm_recipe_diagnostics(ROOT))
+        issues.extend(algorithm_orphan_diagnostics(ROOT))
+        issues.extend(resource_manifest_diagnostics(ROOT))
+    else:
+        target_paths = {p.resolve() for p in args.paths} or None
+        issues = diagnostics(ROOT, target_paths)
+        issues.extend(reference_diagnostics(ROOT, target_paths))
+        issues.extend(instruction_diagnostics(ROOT))
+        issues.extend(example_diagnostics(ROOT))
+        issues.extend(example_config_semantic_diagnostics(ROOT))
+        issues.extend(layer_diagnostics(ROOT))
+        issues.extend(resource_manifest_diagnostics(ROOT))
+        issues.extend(algorithm_recipe_diagnostics(ROOT))
+        issues.extend(algorithm_orphan_diagnostics(ROOT))
+        issues.extend(retired_directory_diagnostics(ROOT))
     logging.basicConfig(stream=sys.stdout, format="%(message)s")
     for issue in issues:
         logging.error("%s", issue)

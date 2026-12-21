@@ -77,6 +77,7 @@ def test_classification(tmp_path, rules):
         ([("M", "src/corsi/agents/codex/seed/prompts/system.md")], []),
         ([("M", "tests/conftest.py")], [selection.UT]),
         ([("M", selection.SELECTOR)], [selection.UT]),
+        ([("M", selection.COMMON_SELECTOR)], [selection.UT]),
         ([("D", selection.UT + "test_deleted.py")], []),
         ([("D", selection.ST + "test_old.py"), ("A", selection.ST + "test_new.py")], []),
         (None, [selection.UT]),
@@ -722,3 +723,42 @@ def test_two_hop_truncates_cross_subsystem_and_hub_fanout(tmp_path, rules):
 
     hub_direct_plan = selection.select(tmp_path, paths, [("M", hub_mid)], rules)
     assert all(t in hub_direct_plan.targets for t in hub_tests)
+
+
+def test_swebench_subdir_yaml_selects_public_research_recipes_test():
+    new_recipe = "examples/swebench/team/new.yaml"
+    expected_test = selection.UT + "experiments/test_public_research_recipes.py"
+    paths = selection.inventory(selection.ROOT) | {new_recipe}
+    rules = selection.load_rules(selection.ROOT, paths)
+    plan = selection.select(selection.ROOT, paths, [("A", new_recipe)], rules)
+    assert expected_test in plan.targets
+    assert f"{new_recipe}: group swebench-experiment-inputs" in plan.reasons[expected_test]
+
+
+def test_readme_exempt_does_not_bypass_runtime_markdown():
+    paths = selection.inventory(selection.ROOT)
+    rules = selection.load_rules(selection.ROOT, paths)
+    readme_plan = selection.select(
+        selection.ROOT,
+        paths,
+        [
+            ("M", "library/algorithms/darwinx/README.md"),
+            ("M", "library/algorithms/darwinx/README.zh.md"),
+        ],
+        rules,
+    )
+    assert not readme_plan.product
+    assert not readme_plan.fallback
+    assert not readme_plan.unmatched
+    assert set(readme_plan.targets) == {selection.DOCUMENT_UT, *rules["base"]}
+    assert "library/algorithms/darwinx/README.md: documentation" in readme_plan.reasons[selection.DOCUMENT_UT]
+
+    assert not selection.documentation("examples/swebench/team/prompts/system.md")
+    assert not selection.documentation("examples/swebench/team/skills/team_repair/SKILL.md")
+    runtime_plan = selection.select(
+        selection.ROOT,
+        paths,
+        [("M", "examples/swebench/team/prompts/system.md")],
+        rules,
+    )
+    assert runtime_plan.product

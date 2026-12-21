@@ -121,6 +121,7 @@ uv run --all-extras python scripts/select_ut.py --check-rules
 ```bash
 uv run python scripts/select_st.py --plan --base "$PR_BASE_SHA" --head HEAD
 uv run python scripts/select_st.py --run-local --base "$PR_BASE_SHA" --head HEAD
+uv run python scripts/select_st.py --run-local --no-cache --base "$PR_BASE_SHA" --head HEAD
 uv run python scripts/select_st.py --verify-body pr_body.md --base "$PR_BASE_SHA" --head HEAD
 uv run python scripts/select_st.py --check-pr --repo openJiuwen/co-rsi --pr "$PR_NUMBER"
 uv run python scripts/select_st.py --check-rules

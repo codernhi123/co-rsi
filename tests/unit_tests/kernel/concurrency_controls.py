@@ -14,8 +14,12 @@ class CrashSelect:
         marker = directory / f"executed-{slot}"
         previous = marker.exists()
         marker.touch()
-        if slot == 1:
-            time.sleep(0.5)
+        if slot == 1 and not previous:
+            until = time.monotonic() + 30
+            while not ((directory / "select-0-committed").exists() and (directory / "executed-2").exists()):
+                if time.monotonic() > until:
+                    raise TimeoutError("CrashSelect barrier was not released")
+                time.sleep(0.01)
         if slot == 2 and not previous:
             time.sleep(60)
         return Selection(versions[0].snapshot_id)
@@ -52,6 +56,8 @@ def crash_driver(directory):
         )
 
     def checkpoint(label):
+        if label == "call:committed" and kernel.journal.get("call:select-0:terminal") is not None:
+            (directory / "select-0-committed").touch()
         if (
             label == "select:result"
             and kernel.journal.get("call:select-0:terminal") is not None
@@ -77,6 +83,7 @@ def rollout_kernel(directory, crash=False):
         directory,
         eval_crash="item" if crash else None,
         scheduling=dict(quotas=dict(search=dict(frontier=2), compute=dict(slots=2))),
+        evaluation_options=dict(execution_timeout=30, grading_timeout=30),
     )
     kernel.tasks = tuple(Task(s, s, "train", {"input": s}) for s in ("train", "train-2"))
     kernel.config["tasks"] = encode(kernel.tasks)

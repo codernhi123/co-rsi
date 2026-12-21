@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""CI/CD 公共基础库：提供上下文解析、OBS 客户端、GitCode 客户端、APIG 签名与检查基类。
+"""CI/CD 公共基础库：提供上下文解析、OBS 客户端、GitCode 客户端与检查基类。
 
 核心结构：
 1. 环境配置与日志工具：require_env、parse_*_env 与状态归一化工具，杜绝仓内硬编码。
 2. RepoContext / ObsContext：基于不可变 dataclass 的仓库与 OBS 环境上下文。
 3. ObsClient：封装 obsutil 按需安装、配置、JSON/文件上传与前缀下载。
 4. GitCodeClient：封装 GitCode v5 API（PR 元数据、Issue、改动文件、评论与标签）。
-5. ApigV11Client：封装 openLiBing APIG V11-HMAC-SHA256 签名与 JSON 请求。
-6. CheckResult / BaseCheck：阶段一与阶段二检查脚本的模板方法基类。
+5. CheckResult / BaseCheck：阶段一与阶段二检查脚本的模板方法基类。
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
-import hmac
 import json
 import logging
 import math
@@ -28,11 +25,10 @@ import tarfile
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 LOG = logging.getLogger(__name__)
@@ -44,9 +40,6 @@ OBSUTIL_URL = "https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/cu
 LABEL_RUNNING = "ci-running"
 LABEL_SUCCESS = "ci-successful"
 LABEL_FAILED = "ci-failed"
-
-_EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-_UNRESERVED_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
 
 
 # ---- 1. 环境配置与日志工具 ----
@@ -535,169 +528,7 @@ class GitCodeClient:
                 raise
 
 
-# ---- 5. openLiBing APIG V11-HMAC-SHA256 客户端 ----
-
-
-def _url_encode_v11(value: str) -> str:
-    encoded = []
-    for byte in value.encode("utf-8"):
-        char = chr(byte)
-        encoded.append(char if char in _UNRESERVED_CHARS else f"%{byte:02X}")
-    return "".join(encoded)
-
-
-def _canonical_uri(pathname: str) -> str:
-    segments = [_url_encode_v11(seg) for seg in (pathname or "").split("/")]
-    uri = "/".join(segments)
-    if not uri.endswith("/"):
-        uri += "/"
-    return uri
-
-
-def _canonical_query(query: str) -> str:
-    parsed = parse_qs(query, keep_blank_values=True)
-    pairs = []
-    for key in sorted(parsed):
-        encoded_key = _url_encode_v11(key)
-        for val in sorted(parsed[key]):
-            pairs.append(f"{encoded_key}={_url_encode_v11(val)}")
-    return "&".join(pairs)
-
-
-def _hkdf_sha256_hex(access_key: str, secret_key: str, credential_scope: str) -> str:
-    """按 openlibing/huaweicloud-oidc-sdk-nodejs signer-v11.js 规范派生 32 字节密钥。"""
-    salt = access_key.encode("utf-8")
-    ikm = secret_key.encode("utf-8")
-    info = credential_scope.encode("utf-8")
-    prk = hmac.new(salt, ikm, hashlib.sha256).digest()
-    okm = bytearray()
-    prev = b""
-    length = 32
-    rounds = math.ceil((length + 32) / 32)
-    for counter in range(1, rounds + 1):
-        prev = hmac.new(prk, prev + info + bytes([counter]), hashlib.sha256).digest()
-        okm.extend(prev)
-    return bytes(okm[:length]).hex().lower()
-
-
-class ApigV11Client:
-    """封装 Huawei Cloud / openLiBing APIG V11-HMAC-SHA256 签名与 HTTP JSON 调用。"""
-
-    def __init__(
-        self,
-        *,
-        ak: str,
-        sk: str,
-        region: str,
-        security_token: str = "",
-        timeout: int = 30,
-    ) -> None:
-        self.ak = ak
-        self.sk = sk
-        self.region = region
-        self.security_token = security_token
-        self.timeout = timeout
-
-    @classmethod
-    def from_openlibing_env(cls, *, timeout: int = 30) -> ApigV11Client:
-        """从 OPENLIBING_* 环境变量构造签名客户端。"""
-        return cls(
-            ak=require_env("OPENLIBING_AK"),
-            sk=require_env("OPENLIBING_SK"),
-            region=require_env("OPENLIBING_REGION"),
-            security_token=os.environ.get("OPENLIBING_SECURITY_TOKEN", "").strip(),
-            timeout=timeout,
-        )
-
-    def sign_headers(
-        self,
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str] | None = None,
-        body: str = "",
-        sdk_date: str | None = None,
-    ) -> dict[str, str]:
-        """生成带 V11-HMAC-SHA256 Authorization 的完整请求头。"""
-        parsed = urlsplit(url)
-        all_headers: dict[str, str] = {"Content-Type": "application/json"}
-        if headers:
-            lower_custom = {k.lower() for k in headers}
-            if "content-type" in lower_custom:
-                all_headers.pop("Content-Type", None)
-            all_headers.update(headers)
-        if self.security_token:
-            all_headers["X-Security-Token"] = self.security_token
-
-        lower_keys = {k.lower(): k for k in all_headers}
-        if "x-sdk-date" not in lower_keys:
-            all_headers["x-sdk-date"] = sdk_date or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        if "host" not in lower_keys:
-            all_headers["host"] = parsed.netloc
-
-        normalized = {k.lower(): str(v).strip() for k, v in all_headers.items()}
-        signed_headers = sorted(normalized)
-        canonical_headers = "".join(f"{name}:{normalized[name]}\n" for name in signed_headers)
-        payload_hash = hashlib.sha256(body.encode("utf-8")).hexdigest() if body else _EMPTY_BODY_SHA256
-
-        canonical_request = "\n".join(
-            [
-                method.upper(),
-                _canonical_uri(parsed.path),
-                _canonical_query(parsed.query),
-                canonical_headers,
-                ";".join(signed_headers),
-                payload_hash,
-            ]
-        )
-        canonical_hash = hashlib.sha256(canonical_request.encode("utf-8")).hexdigest()
-        timestamp = normalized["x-sdk-date"]
-        scope = f"{timestamp[:8]}/{self.region}/apic"
-        string_to_sign = "\n".join(["V11-HMAC-SHA256", timestamp, scope, canonical_hash])
-
-        derived_secret = _hkdf_sha256_hex(self.ak, self.sk, scope)
-        signature = hmac.new(derived_secret.encode("utf-8"), string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
-
-        result = dict(all_headers)
-        result["Authorization"] = (
-            f"V11-HMAC-SHA256 Credential={self.ak}/{scope}, "
-            f"SignedHeaders={';'.join(signed_headers)}, "
-            f"Signature={signature}"
-        )
-        return result
-
-    def request_json(
-        self,
-        method: str,
-        url: str,
-        *,
-        payload: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        """发送带 V11 签名的请求并解析响应中的 JSON 对象。"""
-        body = json.dumps(payload, ensure_ascii=False) if payload is not None else ""
-        req_headers = self.sign_headers(method, url, headers=headers, body=body)
-        data = body.encode("utf-8") if method.upper() not in {"GET", "HEAD"} else None
-        req = Request(url, data=data, headers=req_headers, method=method.upper())
-        try:
-            with build_opener(_NoRedirect()).open(req, timeout=self.timeout) as response:
-                raw = response.read().decode("utf-8", errors="replace")
-        except HTTPError as exc:
-            err_text = exc.read().decode("utf-8", errors="replace")[:500]
-            raise RuntimeError(f"APIG {method} {url} failed HTTP {exc.code}: {err_text}") from exc
-        except URLError as exc:
-            raise RuntimeError(f"APIG {method} {url} network error: {exc.reason}") from exc
-
-        try:
-            decoded = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"APIG {method} {url} returned non-JSON body: {raw[:200]}") from exc
-        if not isinstance(decoded, dict):
-            raise RuntimeError(f"APIG {method} {url} returned unexpected JSON type")
-        return decoded
-
-
-# ---- 6. 门禁检查模板基类 ----
+# ---- 5. 门禁检查模板基类 ----
 
 
 @dataclass(frozen=True)

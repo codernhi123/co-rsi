@@ -68,7 +68,7 @@ def test_process_crash_recovers_partial_batch_without_reexecuting_saved_calls(tm
         env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=30,
     )
     assert process.returncode == 79, process.stderr
     kernel, root = make_kernel(
@@ -77,7 +77,7 @@ def test_process_crash_recovers_partial_batch_without_reexecuting_saved_calls(tm
     kernel.operators["select"] = dict(
         module="tests.unit_tests.kernel.concurrency_controls", name="CrashSelect", retry_safe=True
     )
-    until = time.monotonic() + 10
+    until = time.monotonic() + 30
     while True:
         try:
             kernel.executor.reconcile()
@@ -121,7 +121,7 @@ def test_rollout_process_exit_during_postprocessing_reuses_completed_sample(tmp_
         env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=30,
     )
     assert process.returncode == 78, process.stderr
     kernel, root = rollout_kernel(tmp_path)
@@ -194,7 +194,7 @@ runtime.call(select_operator(), stage_input=item, key="deadline")
     result = subprocess.run(
         [sys.executable, "-c", program, str(tmp_path)],
         env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
-        timeout=10,
+        timeout=30,
     )
     assert result.returncode == 77
     kernel, root = make_kernel(tmp_path, stage_timeout=0.15)

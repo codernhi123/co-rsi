@@ -16,6 +16,15 @@ from tests.support.paths import git_executable
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _install_stub_pylint(directory: Path, body: str | None = None) -> Path:
+    stub = directory / ".git/stub-pylint"
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    script = body or f"#!{sys.executable}\nimport sys\nsys.exit(0)\n"
+    stub.write_text(script, encoding="utf-8")
+    stub.chmod(0o755)
+    return stub
+
+
 @pytest.fixture
 def project(tmp_path):
     shutil.copytree(
@@ -28,6 +37,7 @@ def project(tmp_path):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / config, dest)
     subprocess.run([git_executable(), "init", "-q", tmp_path], check=True)
+    _install_stub_pylint(tmp_path)
     shutil.copyfile(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
     target = tmp_path / "AGENTS.md"
     target.write_text("## 当前章节\n")
@@ -66,9 +76,15 @@ class Harness:
     session_key: str = "session_id"
     run_subdir: str = ""
 
-    def notify(self, project: Path, event: dict) -> dict:
+    def notify(self, project: Path, event: dict, env: dict[str, str] | None = None) -> dict:
         payload = {**event, "cwd": str(project), self.session_key: project.name}
         command = self.stop_command(self.load_hooks(project, self.config))
+        merged_env = {**os.environ, "VIRTUAL_ENV": sys.prefix, "TMPDIR": str(project)}
+        stub = project / ".git/stub-pylint"
+        if stub.is_file():
+            merged_env.setdefault("CORSI_PYLINT_BIN", str(stub))
+        if env:
+            merged_env.update(env)
         result = subprocess.run(
             command,
             cwd=project / self.run_subdir,
@@ -76,7 +92,7 @@ class Harness:
             input=json.dumps(payload),
             text=True,
             capture_output=True,
-            env={**os.environ, "VIRTUAL_ENV": sys.prefix, "TMPDIR": str(project)},
+            env=merged_env,
             check=True,
         )
         return json.loads(result.stdout)
@@ -235,6 +251,7 @@ def test_example_lint_reports_broken_entries(project):
     catalog.write_text('{"configurations":{"demo":"a.yaml","demo":"b.yaml"},"artifacts":{}}')
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 1 and "重复的登记名：demo" in result.stdout
+    shutil.copyfile(ROOT / "scripts/_selection_common.py", project / "scripts/_selection_common.py")
     shutil.copyfile(ROOT / "scripts/select_ut.py", project / "scripts/select_ut.py")
     (project / "scripts/ut_selection.json").write_text("invalid")
     (project / "AGENTS.md").unlink()
@@ -248,6 +265,7 @@ def test_example_lint_reports_broken_entries(project):
 
 def test_stop_hints_mapped_st_and_validates_st_rules(project):
     harness = ANTIGRAVITY
+    shutil.copyfile(ROOT / "scripts/_selection_common.py", project / "scripts/_selection_common.py")
     shutil.copyfile(ROOT / "scripts/select_st.py", project / "scripts/select_st.py")
     st_file = "tests/system_tests/pkg/test_pkg.py"
     (project / "tests/system_tests/pkg").mkdir(parents=True)
@@ -577,6 +595,14 @@ def test_stop_reports_nam_01_const_var_03_and_base_diff(project):
         ],
         check=True,
     )
+    stub = _install_stub_pylint(
+        project,
+        f"#!{sys.executable}\n"
+        "print(\"src/scope_demo.py:6:4: W0621 (redefined-outer-name): Redefining name 'json' from outer scope\")\n"
+        "print(\"src/scope_demo.py:15:11: W0621 (redefined-outer-name): Redefining name 'json' from outer scope\")\n"
+        "print(\"src/scope_demo.py:16:4: W0621 (redefined-outer-name): Redefining name 'legacy_const'\")\n"
+        "print(\"src/scope_demo.py:26:4: W0621 (redefined-outer-name): Redefining name 'json' from outer scope\")\n",
+    )
     target.write_text(
         target.read_text()
         + "\nGOOD_FLAG = True\n"
@@ -636,6 +662,7 @@ def test_stop_reports_nam_01_const_var_03_and_base_diff(project):
             "src/scope_demo.py",
         ],
         cwd=project,
+        env={**os.environ, "CORSI_PYLINT_BIN": str(stub)},
         capture_output=True,
         text=True,
     )
@@ -758,6 +785,7 @@ def test_python_rules_cli_reports_plr6301_with_changed_lines(project):
         check=True,
     )
     shutil.copyfile(ROOT / "scripts/agent_lint/python_rules.py", project / "scripts/agent_lint/python_rules.py")
+    stub = _install_stub_pylint(project, f"#!{sys.executable}\nimport sys\nsys.exit(0)\n")
     res = subprocess.run(
         [
             sys.executable,
@@ -768,6 +796,7 @@ def test_python_rules_cli_reports_plr6301_with_changed_lines(project):
             "src/plr_demo.py",
         ],
         cwd=project,
+        env={**os.environ, "CORSI_PYLINT_BIN": str(stub)},
         capture_output=True,
         text=True,
     )
@@ -777,6 +806,7 @@ def test_python_rules_cli_reports_plr6301_with_changed_lines(project):
 
 
 def test_stop_catches_stale_st_selection_on_file_deletion(project):
+    shutil.copyfile(ROOT / "scripts/_selection_common.py", project / "scripts/_selection_common.py")
     shutil.copyfile(ROOT / "scripts/select_st.py", project / "scripts/select_st.py")
     removed = project / "src/removed.py"
     removed.parent.mkdir(parents=True)
@@ -939,3 +969,222 @@ def test_example_diagnostics_validates_optional_models_section(project):
     runner_stub.unlink()
     issues = check.example_diagnostics(project)
     assert any("models.demo" in issue and "model runner 模块缺失" in issue for issue in issues)
+
+
+def test_missing_pylint_reports_explicitly_for_prod_files_only(project):
+    test_only = project / "tests/test_only.py"
+    test_only.parent.mkdir(parents=True)
+    test_only.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    assert CODEX.notify(project, CODEX.make_stop(False), env={"CORSI_PYLINT_BIN": ""}) == {}
+
+    prod = project / "src/prod_mod.py"
+    prod.parent.mkdir(parents=True)
+    prod.write_text("VALUE = 1\n", encoding="utf-8")
+    reply = CODEX.notify(project, CODEX.make_stop(False), env={"CORSI_PYLINT_BIN": ""})
+    assert "PYLINT_MISSING" in reply["reason"]
+    assert "uv sync --group codecheck" in reply["reason"]
+
+    cli_result = subprocess.run(
+        [sys.executable, project / "scripts/agent_lint/python_rules.py", "--base", "HEAD"],
+        cwd=project,
+        env={**os.environ, "CORSI_PYLINT_BIN": ""},
+        capture_output=True,
+        text=True,
+    )
+    assert cli_result.returncode == 1
+    assert "PYLINT_MISSING" in cli_result.stdout
+
+
+def test_pylint_whitelist_semantic_layer_and_diff_filtering(project):
+    mod = project / "src/sem.py"
+    mod.parent.mkdir(parents=True)
+    mod.write_text(
+        "def old_fn(items=None):\n"
+        "    return items\n",
+        encoding="utf-8",
+    )
+    subprocess.run([git_executable(), "-C", project, "add", "src/sem.py"], check=True)
+    subprocess.run(
+        [
+            git_executable(),
+            "-C",
+            project,
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "sem baseline",
+        ],
+        check=True,
+    )
+    argv_log = project / ".git/pylint-argv.json"
+    stub = _install_stub_pylint(
+        project,
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(argv_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "print('src/sem.py:1:11: W0102 (dangerous-default-value): Dangerous default value []')\n"
+        "print('src/sem.py:8:11: W0102 (dangerous-default-value): Dangerous default value {}')\n"
+        "print('src/sem.py:9:4: W0621 (redefined-outer-name): suppressed line')\n"
+        "print('src/sem.py:10:0: C0103 (invalid-name): unmapped diagnostic should be ignored')\n"
+        "sys.exit(4)\n",
+    )
+    mod.write_text(
+        mod.read_text(encoding="utf-8")
+        + "\n\nOUTER = 1\n\n\n"
+        "def new_fn(cache=None):\n"
+        "    OUTER = 2  # noqa: G.VAR.03\n"
+        "    return (cache, OUTER)\n",
+        encoding="utf-8",
+    )
+    subprocess.run([git_executable(), "-C", project, "add", "src/sem.py"], check=True)
+    subprocess.run(
+        [
+            git_executable(),
+            "-C",
+            project,
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "sem change",
+        ],
+        check=True,
+    )
+    res = subprocess.run(
+        [sys.executable, project / "scripts/agent_lint/python_rules.py", "--base", "HEAD~1"],
+        cwd=project,
+        env={**os.environ, "CORSI_PYLINT_BIN": str(stub)},
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 1
+    assert "src/sem.py:8: G.FNM.01 [W0102/dangerous-default-value]" in res.stdout
+    assert "src/sem.py:1:" not in res.stdout
+    assert "src/sem.py:9:" not in res.stdout
+    assert "C0103" not in res.stdout
+    recorded = json.loads(argv_log.read_text(encoding="utf-8"))
+    assert "--disable=all" in recorded
+    assert "--score=n" in recorded
+    assert "--persistent=n" in recorded
+    assert "--reports=n" in recorded
+    assert any(arg.startswith("--enable=") and "dangerous-default-value" in arg for arg in recorded)
+    assert recorded[-1] == "src/sem.py"
+
+
+def test_cli_auto_discovers_changed_files_and_forwards_base_for_plr6301(project):
+    target = project / "src/worker_cls.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        "class Worker:\n"
+        "    def legacy_method(self, value: int) -> int:\n"
+        "        return value + 1\n",
+        encoding="utf-8",
+    )
+    subprocess.run([git_executable(), "-C", project, "add", "src/worker_cls.py"], check=True)
+    subprocess.run(
+        [
+            git_executable(),
+            "-C",
+            project,
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "legacy worker",
+        ],
+        check=True,
+    )
+    target.write_text(
+        target.read_text(encoding="utf-8")
+        + "\n    def added_method(self, value: int) -> int:\n"
+        "        return value * 2\n",
+        encoding="utf-8",
+    )
+    subprocess.run([git_executable(), "-C", project, "add", "src/worker_cls.py"], check=True)
+    subprocess.run(
+        [
+            git_executable(),
+            "-C",
+            project,
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "added method",
+        ],
+        check=True,
+    )
+    res = subprocess.run(
+        [sys.executable, project / "scripts/agent_lint/python_rules.py", "--base", "HEAD~1"],
+        cwd=project,
+        env={**os.environ, "CORSI_PYLINT_BIN": str(project / ".git/stub-pylint")},
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 1
+    assert "src/worker_cls.py:5:9: no-self-use" in res.stdout
+    assert "src/worker_cls.py:2:" not in res.stdout
+
+
+def test_architecture_lint_blocks_layer_violations_and_orphans(project):
+    bad_src = project / "src/corsi/views/bad.py"
+    bad_src.parent.mkdir(parents=True)
+    bad_src.write_text("from corsi.reports import summary\nimport examples.demo\n", encoding="utf-8")
+
+    algo = project / "library/algorithms/demo"
+    algo.mkdir(parents=True)
+    (algo / "__init__.py").write_text("", encoding="utf-8")
+    (algo / "orchestrator.py").write_text("import tests.helper\n", encoding="utf-8")
+    (algo / "orphan.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (algo / "recipe.yaml").write_text(
+        "scope_limit:\n  editable: [prompt]\n  readonly: []\nfilter:\n  module: examples.demo.filter\n",
+        encoding="utf-8",
+    )
+
+    bad = subprocess.run(
+        [sys.executable, project / "scripts/agent_lint/check.py", "--arch-only"],
+        cwd=project,
+        capture_output=True,
+        text=True,
+    )
+    assert bad.returncode == 1
+    for expected in (
+        "LAYER_BOUNDARY views 层禁止反向引用 corsi.reports",
+        "LAYER_BOUNDARY src/corsi 层禁止反向引用 examples.demo",
+        "LAYER_BOUNDARY library 层禁止反向引用 tests.helper",
+        "ALGORITHM_LAYER_BOUNDARY",
+        "library/algorithms/demo/orphan.py ALGORITHM_ORPHAN",
+    ):
+        assert expected in bad.stdout
+
+    bad_src.write_text("VALUE = 1\n", encoding="utf-8")
+    (algo / "orchestrator.py").write_text("from library.algorithms.demo import orphan\n_ = orphan.VALUE\n")
+    (algo / "recipe.yaml").write_text(
+        "scope_limit:\n  editable: [prompt]\n  readonly: []\n",
+        encoding="utf-8",
+    )
+    clean = subprocess.run(
+        [sys.executable, project / "scripts/agent_lint/check.py", "--arch-only"],
+        cwd=project,
+        capture_output=True,
+        text=True,
+    )
+    assert clean.returncode == 0, clean.stdout + clean.stderr

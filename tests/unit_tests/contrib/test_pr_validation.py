@@ -222,6 +222,7 @@ def test_publish_rejects_mismatched_commit_id(monkeypatch):
 def test_pr_preview_st_receipt_gate(tmp_path):
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
+    shutil.copyfile(ROOT / "scripts/_selection_common.py", repo / "scripts/_selection_common.py")
     shutil.copyfile(ROOT / "scripts/select_st.py", repo / "scripts/select_st.py")
     st_file = "tests/system_tests/pkg/test_pkg.py"
     (repo / "scripts/st_selection.json").write_text(

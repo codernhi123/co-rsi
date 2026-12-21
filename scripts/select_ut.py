@@ -7,7 +7,6 @@ import ast
 import json
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +15,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from time import perf_counter
 
+try:
+    import _selection_common as selection_common
+except ModuleNotFoundError:
+    from scripts import _selection_common as selection_common
+
 PLAN_LOG = logging.getLogger(__name__ + ".plan")
 ROOT = Path(__file__).resolve().parent.parent
 UT = "tests/unit_tests/"
@@ -23,15 +27,13 @@ ST = "tests/system_tests/"
 DOCUMENT_UT = UT + "test_managed_documents.py"
 RULES = "scripts/ut_selection.json"
 SELECTOR = "scripts/select_ut.py"
+COMMON_SELECTOR = "scripts/_selection_common.py"
 DOC_FILES = {
-    "README.md",
-    "README.zh.md",
     "CONTRIBUTING.md",
     "CLAUDE.md",
     "AGENTS.md",
     "src/corsi/agents/AGENTS.md",
     "src/corsi/agents/CLAUDE.md",
-    "tests/README.md",
 }
 CODE_ROOTS = ("src/corsi/", "library/", "adapters/", "examples/", "plugins/", "apps/")
 PYTEST = ("-m", "pytest", "-v", "-n", "2", "--dist=worksteal")
@@ -43,19 +45,12 @@ class RuleError(ValueError):
     pass
 
 
-def git_executable():
-    executable = shutil.which("git")
-    if executable is None:
-        raise FileNotFoundError("git executable not found")
-    return str(Path(executable).absolute())
-
-
-def git(root, *args):
-    return subprocess.check_output([git_executable(), *args], cwd=root, stderr=subprocess.PIPE)
-
-
-def names(data):
-    return [os.fsdecode(part) for part in data.split(b"\0")[:-1]]
+git_executable = selection_common.git_executable
+git = selection_common.run_git
+names = selection_common.split_nul
+resolve = selection_common.git_resolve
+test_file = selection_common.is_test_file
+_is_readme_file = selection_common.is_readme_file
 
 
 def inventory(root, *, st_head=None):
@@ -77,21 +72,8 @@ def checkout_file(root, path):
 
 
 def diff(root, *revisions):
-    records = iter(names(git(root, "diff", "--name-status", "-z", "-M", "--no-ext-diff", *revisions, "--")))
-    for status in records:
-        path = next(records)
-        if status.startswith("R"):
-            yield "D", path
-            yield "A", next(records)
-        elif status.startswith("C"):
-            yield "M", path
-            yield "A", next(records)
-        else:
-            yield status, path
-
-
-def resolve(root, rev):
-    return git(root, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").decode().strip()
+    raw = git(root, "diff", "--name-status", "-z", "-M", "--no-ext-diff", *revisions, "--")
+    yield from selection_common.parse_name_status_records(raw, keep_copy_source=True)
 
 
 def changes_for(root, base, head):
@@ -119,11 +101,6 @@ def target_covers(parent, child):
 
 def targets_overlap(first, second):
     return target_covers(first, second) or target_covers(second, first)
-
-
-def test_file(path, prefix):
-    name = PurePosixPath(path).name
-    return path.startswith(prefix) and name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
 
 
 def deduplicate(targets):
@@ -347,15 +324,20 @@ class Plan:
 
 
 def documentation(path):
-    return path in DOC_FILES or (
-        path.startswith(("docs/", ".agents/agent-docs/", ".agents/skills/", "plugins/rsi-lab/skills/"))
-        and path.endswith(".md")
+    return (
+        path in DOC_FILES
+        or _is_readme_file(path)
+        or (
+            path.startswith(("docs/", ".agents/agent-docs/", ".agents/skills/", "plugins/rsi-lab/skills/"))
+            and path.endswith(".md")
+        )
     )
 
 
 def shared(path):
     return path in {
         SELECTOR,
+        COMMON_SELECTOR,
         "pytest.ini",
         ".pytest.ini",
         "setup.cfg",
@@ -633,7 +615,7 @@ def main(argv=None):
                 changes = [(status, path) for path, status in by_path.items()]
         if changes == []:
             parser.error("empty Git diff")
-        check_rules = changes is None or any(path in {RULES, SELECTOR} for _, path in changes)
+        check_rules = changes is None or any(path in {RULES, SELECTOR, COMMON_SELECTOR} for _, path in changes)
         use_workspace = head is None or requires_checkout
         if not use_workspace and head == current and not args.replay:
             use_workspace = not changes_for(ROOT, None, None)
@@ -686,9 +668,7 @@ def main(argv=None):
             "rule_error": plan.rule_error,
             "check_rules": check_rules,
         }
-        with tempfile.NamedTemporaryFile(mode="w", dir=args.ci_plan.parent, delete=False) as output:
-            json.dump(payload, output, ensure_ascii=True)
-        os.replace(output.name, args.ci_plan)
+        selection_common.atomic_write_text(args.ci_plan, json.dumps(payload, ensure_ascii=True))
         return RULE_FAILURE if plan.rule_error else 0
     status = 0
     if args.ci_run and not plan.targets:

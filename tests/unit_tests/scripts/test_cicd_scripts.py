@@ -3,10 +3,8 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -27,18 +25,14 @@ pytestmark = pytest.mark.unit
 CICD_DIR = PROJECT / "scripts" / "cicd"
 EXPECTED_FILES = {
     "README.md",
-    "check_anti_poison.py",
-    "check_blacklist.py",
     "check_issue_link.py",
     "check_pr_size.py",
     "check_ruff.py",
-    "check_sca.py",
     "check_st.py",
     "check_ut.py",
     "common.py",
     "create_label.py",
     "get_label.py",
-    "upload_check_result.py",
 }
 FORBIDDEN_LITERALS = (
     "openjiuwen-ci",
@@ -46,16 +40,6 @@ FORBIDDEN_LITERALS = (
     "co-rsi",
     "cn-north-4.myhuaweicloud",
 )
-
-
-def _load_common() -> Any:
-    path = CICD_DIR / "common.py"
-    spec = importlib.util.spec_from_file_location("cicd_common", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 class _MockCiState:
@@ -78,9 +62,6 @@ class _MockCiState:
                 "patch": "",
             },
         ]
-        self.anti_poison_pass: bool = True
-        self.sca_unconfirmed: int = 0
-        self.apig_headers: list[dict[str, str]] = []
 
 
 def _start_mock_server(state: _MockCiState) -> tuple[ThreadingHTTPServer, str]:
@@ -129,20 +110,6 @@ def _start_mock_server(state: _MockCiState) -> tuple[ThreadingHTTPServer, str]:
                 page = 2 if "page=2" in parsed.query else 1
                 self._send_json(200, state.files if page == 1 else [])
                 return
-            if path == "/action-api/scan/result":
-                state.apig_headers.append({k.lower(): v for k, v in self.headers.items()})
-                self._send_json(
-                    200,
-                    {
-                        "code": 200,
-                        "data": {
-                            "state": "success",
-                            "unconfirmedFileNum": state.sca_unconfirmed,
-                            "prResult": "https://apig.example/sca/sca-1",
-                        },
-                    },
-                )
-                return
             self._send_json(404, {"message": f"not found: {path}"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -157,27 +124,6 @@ def _start_mock_server(state: _MockCiState) -> tuple[ThreadingHTTPServer, str]:
             if path == "/api/v5/repos/demo-org/demo-repo/pulls/42/comments":
                 state.comments.append(str((payload or {}).get("body") or ""))
                 self._send_json(201, {"id": len(state.comments)})
-                return
-            if path == "/openlibing-anti-poison/action-pr/scan":
-                state.apig_headers.append({k.lower(): v for k, v in self.headers.items()})
-                self._send_json(200, {"code": 200, "result": {"scanId": "ap-1"}})
-                return
-            if path == "/openlibing-anti-poison/action-pr/query-status":
-                state.apig_headers.append({k.lower(): v for k, v in self.headers.items()})
-                self._send_json(
-                    200,
-                    {
-                        "code": 200,
-                        "result": {
-                            "isPass": state.anti_poison_pass,
-                            "url": "https://apig.example/anti-poison/ap-1",
-                        },
-                    },
-                )
-                return
-            if path == "/action-api/scan/pr":
-                state.apig_headers.append({k.lower(): v for k, v in self.headers.items()})
-                self._send_json(200, {"code": 200, "data": "sca-1"})
                 return
             self._send_json(404, {"message": f"not found: {path}"})
 
@@ -259,7 +205,7 @@ sys.exit(2)
     return bin_dir, store_dir
 
 
-def _build_env(bin_dir: Path, base_url: str, blacklist_file: Path) -> dict[str, str]:
+def _build_env(bin_dir: Path, base_url: str) -> dict[str, str]:
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -274,14 +220,6 @@ def _build_env(bin_dir: Path, base_url: str, blacklist_file: Path) -> dict[str, 
             "OBS_ENDPOINT": "obs.example.invalid",
             "OBS_AK": "test-obs-ak",
             "OBS_SK": "test-obs-sk",
-            "OPENLIBING_APIG_URL": base_url,
-            "OPENLIBING_REGION": "cn-north-4",
-            "OPENLIBING_AK": "apig-ak-001",
-            "OPENLIBING_SK": "apig-sk-secret-001",
-            "OPENLIBING_PROJECT_NAME": "demo-proj",
-            "ANTI_POISON_POLL_INTERVAL": "0.02",
-            "SCA_POLL_INTERVAL": "0.02",
-            "BLACKLIST_FILE": str(blacklist_file),
             "BLACKLIST_DOC_URL": "https://docs.example/blacklist",
         }
     )
@@ -319,33 +257,12 @@ def test_cicd_scripts_layout_and_zero_hardcoding() -> None:
             assert literal.casefold() not in folded, f"{path.name} contains forbidden literal {literal}"
 
 
-def test_apig_v11_signer_produces_expected_auth_header() -> None:
-    common = _load_common()
-    apig = common.ApigV11Client(ak="demo-ak", sk="demo-sk", region="cn-north-4")
-    signed = apig.sign_headers(
-        "POST",
-        "https://apig.example.invalid/openlibing-anti-poison/action-pr/scan",
-        headers={"x-stage": "RELEASE"},
-        body='{"projectName":"demo"}',
-        sdk_date="20260102T030405Z",
-    )
-    assert signed["x-sdk-date"] == "20260102T030405Z"
-    assert re.fullmatch(
-        r"V11-HMAC-SHA256 Credential=demo-ak/20260102/cn-north-4/apic, "
-        r"SignedHeaders=content-type;host;x-sdk-date;x-stage, "
-        r"Signature=[0-9a-f]{64}",
-        signed["Authorization"],
-    )
-
-
 def test_cicd_three_stage_pipeline_all_pass_end_to_end(tmp_path: Path) -> None:
     state = _MockCiState()
     server, base_url = _start_mock_server(state)
     try:
         bin_dir, store_dir = _install_fake_obsutil(tmp_path)
-        blacklist_file = tmp_path / "blacklist.txt"
-        blacklist_file.write_text("# comment\nFORBIDDEN_SENTINEL_XYZ\n", encoding="utf-8")
-        env = _build_env(bin_dir, base_url, blacklist_file)
+        env = _build_env(bin_dir, base_url)
 
         assert _run_script("create_label.py", env).returncode == 0
         assert "ci-running" in state.labels
@@ -354,23 +271,23 @@ def test_cicd_three_stage_pipeline_all_pass_end_to_end(tmp_path: Path) -> None:
 
         assert _run_script("check_issue_link.py", env).returncode == 0
         assert _run_script("check_pr_size.py", env).returncode == 0
-        assert _run_script("check_blacklist.py", env).returncode == 0
-        assert _run_script("check_anti_poison.py", env).returncode == 0
-        assert _run_script("check_sca.py", env).returncode == 0
-        assert _run_script(
-            "upload_check_result.py",
-            env,
-            "--type",
-            "codecheck",
-            "--status",
-            "0",
-            "--url",
-            "https://codecheck.example/report/42",
-        ).returncode == 0
 
-        assert state.apig_headers
-        assert all(hdr.get("authorization", "").startswith("V11-HMAC-SHA256 ") for hdr in state.apig_headers)
-        assert all(hdr.get("x-stage") == "RELEASE" for hdr in state.apig_headers)
+        _seed_obs(
+            store_dir,
+            "codecheck",
+            {"codecheck.json": '{"status":"0","url":"https://codecheck.example/report/42"}\n'},
+        )
+        _seed_obs(store_dir, "blacklist", {"blacklist.json": '{"status":"0"}\n'})
+        _seed_obs(
+            store_dir,
+            "anti_poison",
+            {"anti_poison.json": '{"status":"0","url":"https://apig.example/anti-poison/ap-1"}\n'},
+        )
+        _seed_obs(
+            store_dir,
+            "sca",
+            {"sca.json": '{"status":"0","url":"https://apig.example/sca/sca-1"}\n'},
+        )
 
         _seed_obs(
             store_dir,
@@ -404,40 +321,20 @@ def test_cicd_three_stage_pipeline_all_pass_end_to_end(tmp_path: Path) -> None:
         server.server_close()
 
 
-def test_cicd_failure_paths_and_blacklist_redaction(tmp_path: Path) -> None:
+def test_cicd_failure_paths_feed_get_label(tmp_path: Path) -> None:
     state = _MockCiState()
-    state.files.append(
-        {
-            "filename": "src/leak.py",
-            "additions": 1,
-            "deletions": 0,
-            "patch": "@@ -1,0 +1,1 @@\n+# contains FORBIDDEN_SENTINEL_XYZ token\n",
-        }
-    )
-    state.anti_poison_pass = False
-    state.sca_unconfirmed = 2
-
     server, base_url = _start_mock_server(state)
     try:
         bin_dir, store_dir = _install_fake_obsutil(tmp_path)
-        blacklist_file = tmp_path / "blacklist.txt"
-        blacklist_file.write_text("FORBIDDEN_SENTINEL_XYZ\n", encoding="utf-8")
-        env = _build_env(bin_dir, base_url, blacklist_file)
+        env = _build_env(bin_dir, base_url)
 
         assert _run_script("check_issue_link.py", env).returncode == 0
         assert _run_script("check_pr_size.py", env).returncode == 0
 
-        bl_res = _run_script("check_blacklist.py", env)
-        assert bl_res.returncode == 1
-        bl_json = store_dir / "test-bucket" / "demo-repo" / "blacklist" / "42" / "blacklist.json"
-        bl_text = bl_json.read_text(encoding="utf-8")
-        assert "FORBIDDEN_SENTINEL_XYZ" not in bl_text
-        assert "FORBIDDEN_SENTINEL_XYZ" not in bl_res.stdout
-        assert "FORBIDDEN_SENTINEL_XYZ" not in bl_res.stderr
-
-        assert _run_script("check_anti_poison.py", env).returncode == 1
-        assert _run_script("check_sca.py", env).returncode == 1
-        assert _run_script("upload_check_result.py", env, "--type", "codecheck", "--status", "failed").returncode == 0
+        _seed_obs(store_dir, "codecheck", {"codecheck.json": '{"status":"1"}\n'})
+        _seed_obs(store_dir, "blacklist", {"blacklist.json": '{"status":"1"}\n'})
+        _seed_obs(store_dir, "anti_poison", {"anti_poison.json": '{"status":"1"}\n'})
+        _seed_obs(store_dir, "sca", {"sca.json": '{"status":"1"}\n'})
 
         _seed_obs(
             store_dir,
@@ -466,6 +363,7 @@ def test_cicd_failure_paths_and_blacklist_redaction(tmp_path: Path) -> None:
         table = state.comments[-1]
         assert table.count("&#10060;FAILED") == 7
         assert table.count("&#9989;SUCCESS") == 2
+        assert "https://docs.example/blacklist" in table
     finally:
         server.shutdown()
         server.server_close()
@@ -477,6 +375,7 @@ def _init_minimal_st_repo(repo: Path) -> None:
     (repo / "src/corsi").mkdir(parents=True)
     (repo / "tests/system_tests").mkdir(parents=True)
     shutil.copyfile(PROJECT / "pyproject.toml", repo / "pyproject.toml")
+    shutil.copyfile(PROJECT / "scripts/_selection_common.py", repo / "scripts/_selection_common.py")
     shutil.copyfile(PROJECT / "scripts/select_st.py", repo / "scripts/select_st.py")
     (repo / "scripts/st_selection.json").write_text(
         json.dumps(
@@ -521,9 +420,7 @@ def test_check_ut_st_and_ruff_wrappers_feed_get_label(tmp_path: Path) -> None:
     server, base_url = _start_mock_server(state)
     try:
         bin_dir, store_dir = _install_fake_obsutil(tmp_path)
-        blacklist_file = tmp_path / "blacklist.txt"
-        blacklist_file.write_text("FORBIDDEN_SENTINEL_XYZ\n", encoding="utf-8")
-        env = _build_env(bin_dir, base_url, blacklist_file)
+        env = _build_env(bin_dir, base_url)
 
         ut_repo = tmp_path / "ut_repo"
         ut_repo.mkdir()
@@ -589,15 +486,16 @@ def test_check_ut_st_and_ruff_wrappers_feed_get_label(tmp_path: Path) -> None:
         assert ruff_res.returncode == 0, ruff_res.stderr
         assert not (store_dir / "test-bucket/demo-repo/ruff_codecheck/42/ruff_codecheck.md").exists()
 
-        for step, extra in (
-            ("check_issue_link.py", ()),
-            ("check_pr_size.py", ()),
-            ("check_blacklist.py", ()),
-            ("check_anti_poison.py", ()),
-            ("check_sca.py", ()),
-            ("upload_check_result.py", ("--type", "codecheck", "--status", "0")),
+        for step in (
+            "check_issue_link.py",
+            "check_pr_size.py",
         ):
-            assert _run_script(step, env, *extra).returncode == 0
+            assert _run_script(step, env).returncode == 0
+
+        _seed_obs(store_dir, "codecheck", {"codecheck.json": '{"status":"0"}\n'})
+        _seed_obs(store_dir, "blacklist", {"blacklist.json": '{"status":"0"}\n'})
+        _seed_obs(store_dir, "anti_poison", {"anti_poison.json": '{"status":"0"}\n'})
+        _seed_obs(store_dir, "sca", {"sca.json": '{"status":"0"}\n'})
 
         final_res = _run_script("get_label.py", env)
         assert final_res.returncode == 0, final_res.stderr
