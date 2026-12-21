@@ -355,3 +355,11 @@ def test_new_algorithm_checkpoints_dump_load_and_guard_scoring_context(
     assert checkpoint.load(saved.payload, checkpoint.state_version) == state
     with pytest.raises(IncompatibleCheckpoint, match="scoring-dependent"):
         checkpoint.plan_import(state, _context(scoring=True))
+
+
+def test_ace_checkpoint_omits_train_evaluation_when_initial_rollout_failed():
+    checkpoint = checkpoint_for("ace")
+    failed = checkpoint.dump(dict(current="root", best="root", validated=None, rollout_recorded=False), index=0)
+    assert failed.evaluations == ()
+    succeeded = checkpoint.dump(dict(current="v1", best="root", validated=None, rollout_recorded=True), index=2)
+    assert succeeded.evaluations == ("attempt-2-reflection-0:train",)

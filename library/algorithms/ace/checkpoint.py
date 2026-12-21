@@ -12,7 +12,11 @@ class AceCheckpoint(BaseCheckpoint):
         snapshots = [state["current"], state["best"]]
         if state.get("validated"):
             snapshots.append(state["validated"])
-        evaluations = (f"attempt-{index}-reflection-0:train",)
+        evaluations = (
+            (f"attempt-{index}-reflection-0:train",)
+            if state.get("rollout_recorded", True)
+            else ()
+        )
         return SavedState(encode_state(state), tuple(snapshots), evaluations)
 
     def load(self, payload, version):

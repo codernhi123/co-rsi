@@ -51,7 +51,13 @@ def _update(runtime, attempt, parent, diagnosis, reflection, rollout, ctx, phase
         )
         candidate = mutation["snapshot_id"]
         if candidate is None:
-            runtime.finish_attempt(attempt, "no_change", "No actual diff", parent=parent)
+            runtime.finish_attempt(
+                attempt,
+                "no_change",
+                "No actual diff",
+                parent=parent,
+                require_parent_evaluation=False,
+            )
             return parent
         runtime.record_candidate(attempt, parent, mutation, rollout)
         decision = runtime.call(
@@ -144,7 +150,13 @@ def _step(runtime, config, step, current):
                     inputs=dict(train_inputs=train_inputs),
                 ),
             )
-            runtime.finish_attempt(attempt, "no_change", "ACE reflection only", parent=current)
+            runtime.finish_attempt(
+                attempt,
+                "no_change",
+                "ACE reflection only",
+                parent=current,
+                require_parent_evaluation=False,
+            )
         except FAILURES as exc:
             runtime.fail(attempt, str(exc))
             diagnosis = None
@@ -229,6 +241,7 @@ class ACEOrchestrator:
                         best_score=best_score,
                         validated=validated,
                         streamed=streamed,
+                        rollout_recorded=bool(scores),
                     ),
                     [current, best],
                 )

@@ -254,3 +254,27 @@ class MultiAngleDiagnoser(Operators):
             for angle in range(3)
         )
         return DiagnosisReport(parent.snapshot_id, "Three angles", findings)
+
+
+def test_finish_attempt_no_change_can_opt_out_of_parent_evaluation(tmp_path):
+    from corsi.contracts.validation import InvalidEvaluationResult
+
+    kernel, root = make_kernel(tmp_path)
+    runtime = OrchestrationRuntime(kernel)
+    runtime.start("attempt-0", parent=root.snapshot_id)
+    with pytest.raises(InvalidEvaluationResult, match="Validation report"):
+        runtime.finish_attempt("attempt-0", "no_change", "default requires parent evidence", parent=root.snapshot_id)
+    assert runtime.terminal("attempt-0") is None
+
+    runtime.finish_attempt(
+        "attempt-0",
+        "no_change",
+        "reflection only",
+        parent=root.snapshot_id,
+        require_parent_evaluation=False,
+    )
+    terminal = runtime.terminal("attempt-0")
+    assert terminal["status"] == "no_change"
+    assert terminal["parent"]["snapshot_id"] == root.snapshot_id
+    assert "candidate" not in terminal
+    assert "evaluation_refs" not in terminal

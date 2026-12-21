@@ -808,8 +808,17 @@ class OrchestrationRuntime:
             conditions=parent_report["conditions"],
         )
 
-    def finish_attempt(self, attempt, status, reason, *, parent_train_evaluation=None, **fields):
-        """Record a terminal attempt with optional Train evidence for an unchanged parent."""
+    def finish_attempt(
+        self,
+        attempt,
+        status,
+        reason,
+        *,
+        parent_train_evaluation=None,
+        require_parent_evaluation=True,
+        **fields,
+    ):
+        """Record a terminal attempt with optional Train/Validation evidence for an unchanged parent."""
         if status not in ("no_change", "rejected_filter", "rejected_gate", "failed"):
             raise ValueError("Retained versions require a dedicated evidence check")
         registered = self.parent(attempt)
@@ -821,13 +830,14 @@ class OrchestrationRuntime:
         if parent_train_evaluation is not None and (status != "no_change" or not parent):
             raise ValueError("Train evidence for an unchanged attempt requires its parent")
         if status == "no_change" and parent:
-            if parent_train_evaluation is None:
-                report = self.validation_report(parent)
-            else:
+            if parent_train_evaluation is not None:
                 report = self.evaluation_report(parent_train_evaluation)
                 conditions = self._kernel.formal_evaluation_conditions("train")
                 _require_formal_report(self, report, parent, "train", conditions)
-            fields["evaluation_refs"] = self.evaluation_refs([report])
+                fields["evaluation_refs"] = self.evaluation_refs([report])
+            elif require_parent_evaluation:
+                report = self.validation_report(parent)
+                fields["evaluation_refs"] = self.evaluation_refs([report])
         return self._kernel.record_terminal(attempt, status, reason, **fields)
 
     def file_access(self, path):
