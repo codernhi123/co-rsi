@@ -8,12 +8,34 @@ import yaml
 
 from corsi.agents.components import backend_rules, component_for
 from corsi.agents.registry import harness
-from corsi.contracts.models import ScopeSpec
+from corsi.contracts.models import FileAccess, ScopeSpec
+from corsi.run.evolution import _resolve_scope
 from corsi.run.experiment import ExperimentError, load_experiment, plan_experiment
 from corsi.run.harness import _recipe
 from corsi.substrate.storage.scope_guard import ScopeGuard
 from tests.support.paths import PROJECT
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile
+
+
+@pytest.mark.parametrize(("blocked", "expected"), [(False, FileAccess.READONLY), (True, FileAccess.NO_ACCESS)])
+def test_wallace_host_scope_exposes_liteagent_manifest_read_only(blocked, expected):
+    policy = dict(
+        strategy="wallace",
+        editable=["prompt"],
+        readonly=[],
+        modules={},
+        no_access=["agent.yaml"] if blocked else [],
+    )
+    compiled, _, _ = _resolve_scope(
+        dict(target=dict(resources="resources")),
+        policy,
+        {"prompt": ["prompts/**"]},
+        lambda editable, readonly, fixed: dict(editable=editable, readonly=readonly, no_access=fixed),
+        backend="liteagent",
+    )
+    guard = ScopeGuard(ScopeSpec(compiled["editable"], compiled["readonly"], compiled["no_access"]))
+    assert guard.resolve("agent.yaml") == expected
+    assert guard.resolve("prompts/system.md") == FileAccess.EDITABLE
 
 
 def test_experiment_uses_selected_manifest_and_independent_worker(tmp_path):
