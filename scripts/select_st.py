@@ -1260,15 +1260,22 @@ def _gitcode_get(api_base: str, path: str, token: str) -> Any:
 
 def _gitcode_pages(api_base: str, path: str, token: str) -> list[dict[str, Any]]:
     sep = "&" if "?" in path else "?"
+    per_page = 100
+    max_pages = 50
     items: list[dict[str, Any]] = []
-    for page in range(1, 51):
-        batch = _gitcode_get(api_base, f"{path}{sep}page={page}&per_page=100", token)
+    previous_batch: list[dict[str, Any]] | None = None
+    for page in range(1, max_pages + 1):
+        batch = _gitcode_get(api_base, f"{path}{sep}page={page}&per_page={per_page}", token)
         if not isinstance(batch, list):
             raise ValueError(f"Expected list response from GitCode {path}")
-        items.extend(batch)
-        if len(batch) < 100:
+        # GitCode may ignore pagination and repeat the same full payload on every page.
+        if page > 1 and batch == previous_batch:
             return items
-    raise ValueError(f"GitCode pagination exceeded 50 pages on {path}")
+        items.extend(batch)
+        if len(batch) != per_page:
+            return items
+        previous_batch = batch
+    raise ValueError(f"GitCode pagination exceeded {max_pages} pages on {path}")
 
 
 def _normalize_pr_file_status(raw_status: str) -> str:

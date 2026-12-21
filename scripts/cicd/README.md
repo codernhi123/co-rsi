@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 阶段一 | `create_label.py` | `PrLabelInitializer` | 清理旧结果标签，添加 `ci-running` 并评论启动提示 | PR 标签与启动评论 |
 | 阶段一 | `check_issue_link.py` | `IssueLinkCheck` | 检查 PR 是否已关联 Issue（可选校验正文引用） | `issue_linked/<PR_ID>/issue_linked.json` |
-| 阶段一 | `check_pr_size.py` | `PrSizeCheck` | 统计 PR 改动文件数与代码行数（忽略 lock 文件） | `pr_size/<PR_ID>/pr_size.json` |
+| 阶段一 | `check_pr_size.py` | `PrSizeCheck` | 统计 PR 改动文件数与代码行数（默认忽略 lock 文件与 `docs/`、`.agents/agent-docs/`） | `pr_size/<PR_ID>/pr_size.json` |
 | 阶段二 | `check_ut.py` | `UtCheck` | 剥离敏感凭证运行 `select_ut.py --ci-run` 并同步报告 | `ut/<PR_ID>/{ut_result.json,unit_test_report.html}` |
 | 阶段二 | `check_st.py` | `StCheck` | 剥离 OBS 密钥运行 `select_st.py --ci-run` 并同步报告 | `replay-st/<PR_ID>/{st_result.json,st_report.html}` |
 | 阶段二 | `check_ruff.py` | `RuffCheck` | 运行非重叠 Ruff 规则，仅在违例时生成并上传报告 | `ruff_codecheck/<PR_ID>/ruff_codecheck.md`（仅失败） |

@@ -205,8 +205,26 @@ sys.exit(2)
     return bin_dir, store_dir
 
 
+_STRIPPED_CI_ENV_VARS = (
+    "PR_BASE_SHA",
+    "PR_MAX_FILES",
+    "PR_MAX_LINES",
+    "PR_SIZE_IGNORE_GLOBS",
+    "REPO",
+    "REQUIRE_BODY_ISSUE_REF",
+    "POST_RUNNING_COMMENT",
+    "ENABLED_CHECKS",
+    "LABEL_RUNNING",
+    "LABEL_SUCCESS",
+    "LABEL_FAILED",
+    "XML_SWITCH",
+)
+
+
 def _build_env(bin_dir: Path, base_url: str) -> dict[str, str]:
     env = dict(os.environ)
+    for key in _STRIPPED_CI_ENV_VARS:
+        env.pop(key, None)
     env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.update(
@@ -414,13 +432,20 @@ def _init_minimal_st_repo(repo: Path) -> None:
     subprocess.run([git, "commit", "-q", "-m", "base"], cwd=repo, check=True)
 
 
-def test_check_ut_st_and_ruff_wrappers_feed_get_label(tmp_path: Path) -> None:
+def test_check_ut_st_and_ruff_wrappers_feed_get_label(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PR_BASE_SHA", "deadbeef" * 5)
+    monkeypatch.setenv("PR_SIZE_IGNORE_GLOBS", "only-one.lock")
     state = _MockCiState()
     state.files = [{"filename": "README.md", "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@\n+# Demo\n"}]
     server, base_url = _start_mock_server(state)
     try:
         bin_dir, store_dir = _install_fake_obsutil(tmp_path)
         env = _build_env(bin_dir, base_url)
+        assert "PR_BASE_SHA" not in env
+        assert "PR_SIZE_IGNORE_GLOBS" not in env
 
         ut_repo = tmp_path / "ut_repo"
         ut_repo.mkdir()
@@ -619,3 +644,140 @@ def test_real_repository_passes_check_ruff(tmp_path: Path) -> None:
     rc = check_ruff.main(["--report", str(report)])
     assert rc == 0
     assert not report.exists()
+
+
+def _load_cicd_modules(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    monkeypatch.syspath_prepend(str(CICD_DIR))
+    import check_pr_size as pr_size_mod
+    import common as common_mod
+
+    return common_mod, pr_size_mod
+
+
+def test_gitcode_pages_stops_on_unpaginated_and_repeated_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    common_mod, _ = _load_cicd_modules(monkeypatch)
+    repo = common_mod.RepoContext(
+        pr_id=42,
+        owner="demo-org",
+        name="demo-repo",
+        api_base="https://api.example/api/v5",
+        token="test-token",
+    )
+    client = common_mod.GitCodeClient(repo)
+
+    # Case 1: server ignores per_page and returns 120 items on page 1.
+    calls: list[str] = []
+    full_120 = [{"filename": f"docs/f{i}.md"} for i in range(120)]
+
+    def fake_unpaginated(method: str, rel_path: str, payload: Any = None) -> Any:
+        del method, payload
+        calls.append(rel_path)
+        return full_120
+
+    monkeypatch.setattr(client, "request", fake_unpaginated)
+    assert len(client.list_pr_files()) == 120
+    assert len(calls) == 1
+
+    # Case 2: server ignores pagination and repeats the exact same 100 items on every page.
+    calls.clear()
+    same_100 = [{"filename": f"src/f{i}.py"} for i in range(100)]
+
+    def fake_repeated(method: str, rel_path: str, payload: Any = None) -> Any:
+        del method, payload
+        calls.append(rel_path)
+        return same_100
+
+    monkeypatch.setattr(client, "request", fake_repeated)
+    assert len(client.list_pr_files()) == 100
+    assert len(calls) == 2
+
+    # Case 3: normal pagination across two distinct pages (100 + 15).
+    calls.clear()
+    page1 = [{"filename": f"src/p1_{i}.py"} for i in range(100)]
+    page2 = [{"filename": f"src/p2_{i}.py"} for i in range(15)]
+
+    def fake_paginated(method: str, rel_path: str, payload: Any = None) -> Any:
+        del method, payload
+        calls.append(rel_path)
+        return page1 if "page=1&" in rel_path else page2
+
+    monkeypatch.setattr(client, "request", fake_paginated)
+    result = client.list_pr_files()
+    assert len(result) == 115
+    assert len(calls) == 2
+
+
+def test_pr_size_ignore_patterns_and_unpaginated_end_to_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, pr_size_mod = _load_cicd_modules(monkeypatch)
+    patterns = [item.strip() for item in pr_size_mod.DEFAULT_IGNORE_GLOBS.split(",") if item.strip()]
+
+    for ignored in (
+        "docs/README.md",
+        "docs/zh/how-to/setup/install.md",
+        "./docs/en/explanation/architecture.md",
+        ".agents/agent-docs/specs/S-11.md",
+        "uv.lock",
+    ):
+        assert pr_size_mod.PrSizeCheck._is_ignored(ignored, patterns), f"expected ignored: {ignored}"  # noqa: SLF001
+
+    for counted in (
+        "src/docs/helper.py",
+        "docs_extra/a.py",
+        ".agents/skills/demo/SKILL.md",
+        "scripts/cicd/common.py",
+    ):
+        assert not pr_size_mod.PrSizeCheck._is_ignored(counted, patterns), f"expected counted: {counted}"  # noqa: SLF001
+
+    files_calls = 0
+    payload_files = (
+        [{"filename": f"docs/zh/page_{i}.md", "additions": 100, "deletions": 20} for i in range(110)]
+        + [{"filename": f".agents/agent-docs/notes/n{i}.md", "additions": 5, "deletions": 1} for i in range(5)]
+        + [{"filename": f"src/mod_{i}.py", "additions": 10, "deletions": 2} for i in range(5)]
+    )
+
+    class _UnpaginatedHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            nonlocal files_calls
+            self.close_connection = True
+            if urlsplit(self.path).path == "/api/v5/repos/demo-org/demo-repo/pulls/42/files":
+                files_calls += 1
+                raw = json.dumps(payload_files).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    class _Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+    server = _Server(("127.0.0.1", 0), _UnpaginatedHandler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        bin_dir, store_dir = _install_fake_obsutil(tmp_path)
+        env = _build_env(bin_dir, f"http://{host}:{port}")
+        res = _run_script("check_pr_size.py", env)
+        assert res.returncode == 0, res.stderr
+        assert files_calls == 1
+        result_path = store_dir / "test-bucket" / "demo-repo" / "pr_size" / "42" / "pr_size.json"
+        data = json.loads(result_path.read_text(encoding="utf-8"))
+        assert data["status"] == "0"
+        assert data["files"] == 5
+        assert data["lines"] == 60
+        assert "ignored=115" in data["message"]
+    finally:
+        server.shutdown()
+        server.server_close()

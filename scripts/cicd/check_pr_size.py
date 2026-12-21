@@ -3,7 +3,7 @@
 """阶段一（门禁检查）：通过 PrSizeCheck 校验 PR 改动规模是否在阈值内，并上传 pr_size.json 到 OBS。
 
 主要流程：
-1. PrSizeCheck 获取 PR 改动文件列表并排除 PR_SIZE_IGNORE_GLOBS 中的 lock 文件；
+1. PrSizeCheck 获取 PR 改动文件列表，排除 lock 文件及 docs/**、.agents/agent-docs/**；
 2. 汇总有效文件数与增删总行数，对比 PR_MAX_FILES 与 PR_MAX_LINES；
 3. 由 BaseCheck 基类生成 pr_size.json 上传至 OBS，并返回 0（通过）或 1（超限/失败）。
 
@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import os
 import sys
 from collections.abc import Sequence
@@ -27,14 +28,16 @@ import common
 
 DEFAULT_MAX_FILES = 50
 DEFAULT_MAX_LINES = 2000
-DEFAULT_IGNORE_GLOBS = "uv.lock,package-lock.json,pnpm-lock.yaml,yarn.lock,Cargo.lock"
+DEFAULT_IGNORE_GLOBS = (
+    "uv.lock,package-lock.json,pnpm-lock.yaml,yarn.lock,Cargo.lock,docs/**,.agents/agent-docs/**"
+)
 
 
 # ---- 1. PR 规模检查器 ----
 
 
 class PrSizeCheck(common.BaseCheck):
-    """统计 PR 变更文件数与代码行数，排除自动生成的 lock 文件后校验阈值。"""
+    """统计 PR 变更文件数与代码行数，默认排除 lock 文件及 docs/、.agents/agent-docs/ 后校验阈值。"""
 
     obs_type = "pr_size"
     result_filename = "pr_size.json"
@@ -42,9 +45,32 @@ class PrSizeCheck(common.BaseCheck):
     description = __doc__
 
     @staticmethod
-    def _is_ignored(filename: str, patterns: Sequence[str]) -> bool:
-        posix = PurePosixPath(filename)
-        return any(posix.match(pattern) for pattern in patterns)
+    def _normalize_rel_path(value: str) -> str:
+        normalized = value.replace("\\", "/").lstrip("/")
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        return normalized
+
+    @classmethod
+    def _is_ignored(cls, filename: str, patterns: Sequence[str]) -> bool:
+        normalized = cls._normalize_rel_path(filename)
+        if not normalized:
+            return False
+        posix = PurePosixPath(normalized)
+        for pattern in patterns:
+            pat = cls._normalize_rel_path(pattern.strip())
+            if not pat:
+                continue
+            if pat.endswith("/**") or pat.endswith("/"):
+                prefix = pat.removesuffix("/**").rstrip("/")
+                if prefix and (normalized == prefix or normalized.startswith(f"{prefix}/")):
+                    return True
+            elif "/" in pat:
+                if fnmatch.fnmatchcase(normalized, pat):
+                    return True
+            elif posix.match(pat):
+                return True
+        return False
 
     def execute(
         self,

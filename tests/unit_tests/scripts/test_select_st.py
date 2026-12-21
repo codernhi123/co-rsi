@@ -1273,3 +1273,28 @@ def test_real_xdist_batch_runner_records_per_file_counts_and_cli_flags(tmp_path:
         st.main(["--plan", "--no-cache"])
     assert exc_info.value.code == 2
 
+
+def test_gitcode_pages_handles_unpaginated_and_repeated_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    full_120 = [{"filename": f"docs/p{i}.md"} for i in range(120)]
+
+    def fake_unpaginated(api_base: str, path: str, token: str) -> list[dict[str, str]]:
+        del api_base, token
+        calls.append(path)
+        return full_120
+
+    monkeypatch.setattr(st, "_gitcode_get", fake_unpaginated)
+    assert len(st._gitcode_pages("https://api.example/api/v5", "repos/a/b/pulls/1/files", "tok")) == 120  # noqa: SLF001
+    assert len(calls) == 1
+
+    calls.clear()
+    same_100 = [{"filename": f"src/p{i}.py"} for i in range(100)]
+
+    def fake_repeated(api_base: str, path: str, token: str) -> list[dict[str, str]]:
+        del api_base, token
+        calls.append(path)
+        return same_100
+
+    monkeypatch.setattr(st, "_gitcode_get", fake_repeated)
+    assert len(st._gitcode_pages("https://api.example/api/v5", "repos/a/b/pulls/1/files", "tok")) == 100  # noqa: SLF001
+    assert len(calls) == 2

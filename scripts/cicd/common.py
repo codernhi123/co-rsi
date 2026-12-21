@@ -473,18 +473,26 @@ class GitCodeClient:
     def _pr_path(self, suffix: str = "") -> str:
         return f"repos/{self.repo.owner}/{self.repo.name}/pulls/{self.repo.pr_id}{suffix}"
 
+    _DEFAULT_PER_PAGE = 100
+    _MAX_PAGES = 50
+
     def _pages(self, rel_path: str) -> list[dict[str, Any]]:
         separator = "&" if "?" in rel_path else "?"
-        page = 1
         items: list[dict[str, Any]] = []
-        while True:
-            batch = self.request("GET", f"{rel_path}{separator}page={page}&per_page=100")
+        previous_batch: list[dict[str, Any]] | None = None
+        for page in range(1, self._MAX_PAGES + 1):
+            batch = self.request("GET", f"{rel_path}{separator}page={page}&per_page={self._DEFAULT_PER_PAGE}")
             if not isinstance(batch, list):
                 raise RuntimeError(f"Unexpected list response from {rel_path}")
-            items.extend(entry for entry in batch if isinstance(entry, dict))
-            if len(batch) < 100:
+            entries = [entry for entry in batch if isinstance(entry, dict)]
+            # GitCode may ignore pagination and repeat the same full payload on every page.
+            if page > 1 and entries == previous_batch:
                 return items
-            page += 1
+            items.extend(entries)
+            if len(batch) != self._DEFAULT_PER_PAGE:
+                return items
+            previous_batch = entries
+        raise RuntimeError(f"GitCode pagination exceeded {self._MAX_PAGES} pages on {rel_path}")
 
     def get_pr(self) -> dict[str, Any]:
         """获取 PR 元数据。"""
