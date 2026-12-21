@@ -171,6 +171,9 @@ def _resolve_scope(
             resource_profile=resource_profile,
             staged_files=staged_files,
         )
+        if strategy == "wallace" and backend == "liteagent" and resource_profile == "resources":
+            # Wallace reads the manifest to identify the package and compile prompt edits.
+            readonly = list(dict.fromkeys([*readonly, "agent.yaml"]))
         fixed = list(dict.fromkeys([*user_no_access, "components.yaml"]))
         if backend == "jiuwenswarm-source" and open_scope:
             from corsi.agents.jiuwenswarm.source import (
