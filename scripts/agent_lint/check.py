@@ -330,6 +330,12 @@ ADAPTER_REVERSE_ALLOWLIST = frozenset(
 _CROSS_LAYER_FORBIDDEN = ("examples", "tests")
 _RECIPE_FORBIDDEN_RE = re.compile(r"(?:^|[\s:/'\"])(?:examples|tests)(?:\.[A-Za-z_]|/)")
 _ALGO_MOD_REF_RE = re.compile(r"\blibrary\.algorithms\.[A-Za-z_][A-Za-z0-9_.]*")
+ALGORITHM_ORPHAN_ALLOWLIST = frozenset(
+    {
+        # Retained for archived hybrid coevolution reproduction under docs/research/hybrid_coevolution/.
+        "library/algorithms/model_harness_rsi/operators/optimize/component_rca.py",
+    }
+)
 
 
 def _imported_targets(tree):
@@ -594,11 +600,33 @@ def _resolved_module_imports(tree, rel):
                     yield f"{mod}.{alias.name}" if mod else alias.name
 
 
-def algorithm_orphan_diagnostics(root):
-    algo_root = root / "library/algorithms"
-    if not algo_root.is_dir():
-        return []
+def _references_module(refs_by_file, rel, mod):
+    mod_prefix = mod + "."
+    for other_rel, refs in refs_by_file.items():
+        if other_rel == rel:
+            continue
+        if mod in refs or any(ref.startswith(mod_prefix) for ref in refs):
+            return True
+    return False
+
+
+def _collect_algo_refs_from_file(path, root_resolved):
+    rel = path.resolve().relative_to(root_resolved).as_posix()
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    refs = {match.rstrip(".") for match in _ALGO_MOD_REF_RE.findall(text)}
+    if path.suffix == ".py":
+        try:
+            tree = ast.parse(text, filename=rel)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            refs.update(_resolved_module_imports(tree, rel))
+    return rel, refs
+
+
+def _collect_algorithm_refs(root):
     refs_by_file = {}
+    root_resolved = root.resolve()
     for base_name in ("src/corsi", "library", "adapters", "config"):
         base_dir = root / base_name
         if not base_dir.is_dir():
@@ -608,30 +636,42 @@ def algorithm_orphan_diagnostics(root):
                 continue
             if path.suffix not in (".py", ".yaml", ".yml", ".json"):
                 continue
-            rel = path.relative_to(root).as_posix()
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            refs = {match.rstrip(".") for match in _ALGO_MOD_REF_RE.findall(text)}
-            if path.suffix == ".py":
-                try:
-                    tree = ast.parse(text, filename=rel)
-                except SyntaxError:
-                    tree = None
-                if tree is not None:
-                    refs.update(_resolved_module_imports(tree, rel))
+            rel, refs = _collect_algo_refs_from_file(path, root_resolved)
             refs_by_file[rel] = refs
+    for path in _runnable_example_configs(root):
+        if not path.is_file() or path.is_symlink():
+            continue
+        if not path.resolve().is_relative_to(root_resolved):
+            continue
+        rel, refs = _collect_algo_refs_from_file(path, root_resolved)
+        refs_by_file.setdefault(rel, set()).update(refs)
+    return refs_by_file
 
+
+def _is_checked_algo_module(algo_dir, py_file):
+    if "__pycache__" in py_file.parts or py_file.is_symlink() or py_file.name == "__init__.py":
+        return False
+    return not (py_file.parent == algo_dir and py_file.name in {"orchestrator.py", "checkpoint.py"})
+
+
+def algorithm_orphan_diagnostics(root):
+    algo_root = root / "library/algorithms"
+    if not algo_root.is_dir():
+        return []
+    refs_by_file = _collect_algorithm_refs(root)
+    resolved_root = root.resolve()
     issues = []
-    skip_names = {"__init__.py", "orchestrator.py", "checkpoint.py"}
     for algo_dir in sorted(algo_root.iterdir()):
         if not algo_dir.is_dir() or algo_dir.name.startswith("_"):
             continue
-        for py_file in sorted(algo_dir.glob("*.py")):
-            if py_file.name in skip_names or py_file.is_symlink():
+        for py_file in sorted(algo_dir.rglob("*.py")):
+            if not _is_checked_algo_module(algo_dir, py_file):
                 continue
-            rel = py_file.relative_to(root).as_posix()
+            rel = py_file.resolve().relative_to(resolved_root).as_posix()
+            if rel in ALGORITHM_ORPHAN_ALLOWLIST:
+                continue
             mod = rel.removesuffix(".py").replace("/", ".")
-            used = any(mod in refs for other_rel, refs in refs_by_file.items() if other_rel != rel)
-            if not used:
+            if not _references_module(refs_by_file, rel, mod):
                 issues.append(f"{rel} ALGORITHM_ORPHAN 算法模块未被任何入口、编排器或注册路径引用")
     return issues
 
@@ -664,6 +704,8 @@ def _runnable_example_configs(root):
                         if recipe.is_file():
                             paths.add(recipe)
     examples_root = root / "examples"
+    if not examples_root.is_dir():
+        return sorted(paths)
     excluded_dirs = {"config", "seed"}
     for candidate in sorted(examples_root.rglob("*.y*ml")):
         if not candidate.is_file() or candidate.suffix.lower() not in (".yaml", ".yml"):

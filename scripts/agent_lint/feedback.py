@@ -25,7 +25,12 @@ def python_diagnostic(root, paths):
     files = sorted(p.relative_to(root) for p in paths if p.suffix == ".py" and p.is_file() and not p.is_symlink())
     if not files:
         return ""
-    return "\n".join(python_rules.run_all_checks(root, files, diff_only=True, base="HEAD"))
+    issues = [
+        issue
+        for issue in python_rules.run_all_checks(root, files, diff_only=True, base="HEAD")
+        if not issue.startswith("PYLINT_MISSING")
+    ]
+    return "\n".join(issues)
 
 
 def _rule_diagnostics(root: Path, paths: set[Path]) -> list[str]:

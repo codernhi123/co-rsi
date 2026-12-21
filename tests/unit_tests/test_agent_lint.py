@@ -971,7 +971,7 @@ def test_example_diagnostics_validates_optional_models_section(project):
     assert any("models.demo" in issue and "model runner 模块缺失" in issue for issue in issues)
 
 
-def test_missing_pylint_reports_explicitly_for_prod_files_only(project):
+def test_missing_pylint_reports_explicitly_for_cli_without_blocking_stop_hook(project):
     test_only = project / "tests/test_only.py"
     test_only.parent.mkdir(parents=True)
     test_only.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
@@ -980,9 +980,12 @@ def test_missing_pylint_reports_explicitly_for_prod_files_only(project):
     prod = project / "src/prod_mod.py"
     prod.parent.mkdir(parents=True)
     prod.write_text("VALUE = 1\n", encoding="utf-8")
+    assert CODEX.notify(project, CODEX.make_stop(False), env={"CORSI_PYLINT_BIN": ""}) == {}
+
+    prod.write_text("VALUE = (item := 1)\n", encoding="utf-8")
     reply = CODEX.notify(project, CODEX.make_stop(False), env={"CORSI_PYLINT_BIN": ""})
-    assert "PYLINT_MISSING" in reply["reason"]
-    assert "uv sync --group codecheck" in reply["reason"]
+    assert "G.OPR.04" in reply["reason"]
+    assert "PYLINT_MISSING" not in reply["reason"]
 
     cli_result = subprocess.run(
         [sys.executable, project / "scripts/agent_lint/python_rules.py", "--base", "HEAD"],
@@ -993,6 +996,7 @@ def test_missing_pylint_reports_explicitly_for_prod_files_only(project):
     )
     assert cli_result.returncode == 1
     assert "PYLINT_MISSING" in cli_result.stdout
+    assert "uv sync --group codecheck" in cli_result.stdout
 
 
 def test_pylint_whitelist_semantic_layer_and_diff_filtering(project):
@@ -1188,3 +1192,169 @@ def test_architecture_lint_blocks_layer_violations_and_orphans(project):
         text=True,
     )
     assert clean.returncode == 0, clean.stdout + clean.stderr
+
+
+def test_algorithm_orphan_matches_symbol_suffix_with_dot_boundary(project):
+    from scripts.agent_lint import check
+
+    algo = project / "library/algorithms/demo"
+    algo.mkdir(parents=True)
+    (algo / "__init__.py").write_text("", encoding="utf-8")
+    (algo / "helper.py").write_text("class DemoHelper:\n    pass\n", encoding="utf-8")
+    (algo / "recipe.yaml").write_text(
+        "scope_limit:\n  editable: [prompt]\n  readonly: []\n"
+        "helper: library.algorithms.demo.helper_extra.Foo\n",
+        encoding="utf-8",
+    )
+    issues = check.algorithm_orphan_diagnostics(project)
+    assert issues == ["library/algorithms/demo/helper.py ALGORITHM_ORPHAN 算法模块未被任何入口、编排器或注册路径引用"]
+
+    (algo / "recipe.yaml").write_text(
+        "scope_limit:\n  editable: [prompt]\n  readonly: []\n"
+        "helper: library.algorithms.demo.helper.DemoHelper\n",
+        encoding="utf-8",
+    )
+    assert check.algorithm_orphan_diagnostics(project) == []
+
+
+def test_pylint_diagnostics_surfaces_syntax_and_fatal_errors(project):
+    sys.path.insert(0, str(project / "scripts/agent_lint"))
+    try:
+        import python_rules
+    finally:
+        sys.path.pop(0)
+
+    mod = project / "src/mod_err.py"
+    mod.parent.mkdir(parents=True)
+    mod.write_text("VALUE = 1  # noqa: G.VAR.02\n", encoding="utf-8")
+    rel = Path("src/mod_err.py")
+
+    def _run_stub(script_body: str) -> list[str]:
+        stub = _install_stub_pylint(project, f"#!{sys.executable}\n{script_body}")
+        return python_rules.pylint_diagnostics(project, str(stub), [rel], diff_only=False)
+
+    syntax_only = _run_stub(
+        "import sys\n"
+        "print('src/mod_err.py:1:0: E0001 (syntax-error): Parsing failed')\n"
+        "sys.exit(2)\n"
+    )
+    assert any("PYLINT_ERROR" in issue and "E0001" in issue for issue in syntax_only)
+
+    mixed_syntax_and_warn = _run_stub(
+        "import sys\n"
+        "print('src/mod_err.py:1:11: W0102 (dangerous-default-value): Dangerous default value []')\n"
+        "print('src/mod_err.py:2:0: E0001 (syntax-error): Parsing failed')\n"
+        "sys.exit(6)\n"
+    )
+    assert any("G.FNM.01 [W0102/dangerous-default-value]" in issue for issue in mixed_syntax_and_warn)
+    assert any("PYLINT_ERROR" in issue for issue in mixed_syntax_and_warn)
+
+    fatal_with_warn = _run_stub(
+        "import sys\n"
+        "print('src/mod_err.py:1:11: W0102 (dangerous-default-value): Dangerous default value []')\n"
+        "print('fatal failure', file=sys.stderr)\n"
+        "sys.exit(5)\n"
+    )
+    assert any("G.FNM.01 [W0102/dangerous-default-value]" in issue for issue in fatal_with_warn)
+    assert any("PYLINT_ERROR" in issue and "fatal failure" in issue for issue in fatal_with_warn)
+
+    suppressed_mapped_err = _run_stub(
+        "import sys\n"
+        "print('src/mod_err.py:1:0: E0102 (function-redefined): function already defined')\n"
+        "sys.exit(2)\n"
+    )
+    assert suppressed_mapped_err == []
+
+
+def test_python_rules_diverged_base_uses_merge_base(project):
+    git_bin = git_executable()
+
+    def _git(*args: str, cwd: Path = project) -> str:
+        return subprocess.run(
+            [
+                git_bin,
+                "-C",
+                str(cwd),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    _git("branch", "feature")
+    other = project / "src/other_branch.py"
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_text("bad = (x := 1)\n", encoding="utf-8")
+    _git("add", "src/other_branch.py")
+    _git("commit", "-qm", "upstream advance")
+    _git("branch", "upstream_dev")
+
+    _git("checkout", "-q", "feature")
+    feat = project / "src/feature_mod.py"
+    feat.parent.mkdir(parents=True, exist_ok=True)
+    feat.write_text("VALUE = 1\n", encoding="utf-8")
+    _git("add", "src/feature_mod.py")
+    _git("commit", "-qm", "feature change")
+
+    clean = subprocess.run(
+        [sys.executable, project / "scripts/agent_lint/python_rules.py", "--base", "upstream_dev"],
+        cwd=project,
+        env={**os.environ, "CORSI_PYLINT_BIN": str(project / ".git/stub-pylint")},
+        capture_output=True,
+        text=True,
+    )
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "other_branch.py" not in clean.stdout
+
+    feat.write_text("VALUE = 1\nbad = (y := 2)\n", encoding="utf-8")
+    dirty = subprocess.run(
+        [sys.executable, project / "scripts/agent_lint/python_rules.py", "--base", "upstream_dev"],
+        cwd=project,
+        env={**os.environ, "CORSI_PYLINT_BIN": str(project / ".git/stub-pylint")},
+        capture_output=True,
+        text=True,
+    )
+    assert dirty.returncode == 1
+    assert "src/feature_mod.py:2: G.OPR.04" in dirty.stdout
+    assert "other_branch.py" not in dirty.stdout
+
+
+def test_algorithm_orphan_scans_subpackages_and_runnable_examples(project):
+    from scripts.agent_lint import check
+
+    algo_op_dir = project / "library/algorithms/demo/operators/optimize"
+    algo_op_dir.mkdir(parents=True)
+    (project / "library/algorithms/demo/__init__.py").write_text("", encoding="utf-8")
+    (algo_op_dir / "unused_op.py").write_text("class UnusedOp:\n    pass\n", encoding="utf-8")
+    expected = (
+        "library/algorithms/demo/operators/optimize/unused_op.py "
+        "ALGORITHM_ORPHAN 算法模块未被任何入口、编排器或注册路径引用"
+    )
+    assert check.algorithm_orphan_diagnostics(project) == [expected]
+
+    test_dir = project / "tests/unit_tests"
+    test_dir.mkdir(parents=True, exist_ok=True)
+    (test_dir / "test_demo.py").write_text(
+        "from library.algorithms.demo.operators.optimize.unused_op import UnusedOp\n",
+        encoding="utf-8",
+    )
+    ex_dir = project / "examples/demo"
+    ex_dir.mkdir(parents=True)
+    (ex_dir / "demo.example.yaml").write_text(
+        "module: library.algorithms.demo.operators.optimize.unused_op.UnusedOp\n",
+        encoding="utf-8",
+    )
+    assert check.algorithm_orphan_diagnostics(project) == [expected]
+
+    (ex_dir / "run.yaml").write_text(
+        "module: library.algorithms.demo.operators.optimize.unused_op.UnusedOp\n",
+        encoding="utf-8",
+    )
+    assert check.algorithm_orphan_diagnostics(project) == []

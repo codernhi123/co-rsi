@@ -150,11 +150,26 @@ def _parse_diff_lines(diff_stdout: str) -> set[int]:
     return lines
 
 
+def _diff_base_ref(root: Path, git_bin: str, base: str) -> str:
+    if base == "HEAD":
+        return "HEAD"
+    merge_base = subprocess.run(
+        [git_bin, "-C", str(root), "merge-base", base, "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    resolved = merge_base.stdout.strip()
+    if merge_base.returncode == 0 and resolved:
+        return resolved
+    return base
+
+
 def changed_lines(root: Path, rel: Path, *, base: str = "HEAD") -> set[int] | None:
     """Return 1-based added/modified line numbers vs base ref, or None to check the full file."""
     git_bin = _git_executable()
     rel_str = rel.as_posix()
-    if base == "HEAD":
+    diff_base = _diff_base_ref(root, git_bin, base)
+    if diff_base == "HEAD":
         status = subprocess.run(
             [git_bin, "-C", str(root), "status", "--porcelain=v1", "--", rel_str],
             capture_output=True,
@@ -167,14 +182,14 @@ def changed_lines(root: Path, rel: Path, *, base: str = "HEAD") -> set[int] | No
             return None
     else:
         exists_in_base = subprocess.run(
-            [git_bin, "-C", str(root), "cat-file", "-e", f"{base}:{rel_str}"],
+            [git_bin, "-C", str(root), "cat-file", "-e", f"{diff_base}:{rel_str}"],
             capture_output=True,
             text=True,
         )
         if exists_in_base.returncode != 0:
             return None
     diff = subprocess.run(
-        [git_bin, "-C", str(root), "diff", "-U0", base, "--", rel_str],
+        [git_bin, "-C", str(root), "diff", "-U0", diff_base, "--", rel_str],
         capture_output=True,
         text=True,
     )
@@ -201,8 +216,9 @@ def discover_changed_python_files(root: Path, *, base: str = "HEAD") -> list[Pat
     if verify.returncode != 0:
         raise ValueError(f"无效的 Git 对比基线：{base}")
 
+    diff_base = _diff_base_ref(root, git_bin, base)
     diff = subprocess.run(
-        [git_bin, "-C", str(root), "diff", "--name-only", "-z", "--diff-filter=ACMR", base, "--", "*.py"],
+        [git_bin, "-C", str(root), "diff", "--name-only", "-z", "--diff-filter=ACMR", diff_base, "--", "*.py"],
         capture_output=True,
     )
     if diff.returncode != 0:
@@ -809,6 +825,17 @@ def _source_lines_cached(root: Path, rel: Path, cache: dict[str, list[str]]) -> 
     return cache[key]
 
 
+def _pylint_execution_failed(
+    returncode: int,
+    *,
+    unmapped_error: bool,
+    seen_mapped_error: bool,
+) -> bool:
+    if (returncode & 33) or unmapped_error:
+        return True
+    return bool(returncode & 2) and not seen_mapped_error
+
+
 def pylint_diagnostics(
     root: Path,
     pylint: str | None,
@@ -849,6 +876,8 @@ def pylint_diagnostics(
     cached_diff: dict[str, set[int] | None] = {}
     cached_lines: dict[str, list[str]] = {}
     issues: list[str] = []
+    unmapped_error = False
+    seen_mapped_error = False
     for raw_line in result.stdout.splitlines():
         match = _PYLINT_RE.match(raw_line)
         if not match:
@@ -856,7 +885,11 @@ def pylint_diagnostics(
         file_str, line_str, _, msg_id, symbol, msg = match.groups()
         mapping = PYLINT_RULE_MAP.get(msg_id)
         if mapping is None:
+            if msg_id.startswith(("E", "F")):
+                unmapped_error = True
             continue
+        if msg_id.startswith("E"):
+            seen_mapped_error = True
         _, rule_id = mapping
         rel = _relative_to_root(root, file_str)
         rel_posix = rel.as_posix()
@@ -871,7 +904,11 @@ def pylint_diagnostics(
         if _is_suppressed(src_lines, lineno, (rule_id, msg_id, symbol)):
             continue
         issues.append(f"{rel_posix}:{lineno}: {rule_id} [{msg_id}/{symbol}] {msg}")
-    if (result.returncode & 32) or ((result.returncode & 1) and not issues):
+    if _pylint_execution_failed(
+        result.returncode,
+        unmapped_error=unmapped_error,
+        seen_mapped_error=seen_mapped_error,
+    ):
         detail = (result.stderr or result.stdout).strip() or f"exit={result.returncode}"
         issues.append(f"PYLINT_ERROR Pylint 执行失败：{detail}")
     return issues
