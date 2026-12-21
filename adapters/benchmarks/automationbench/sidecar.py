@@ -53,7 +53,9 @@ def prepare(names):
 
 
 async def initialize(row):
-    env = AutomationBenchEnv(dataset=Dataset.from_list([row]), rubric=create_rubric(), toolset="api")
+    # Upstream keeps heterogeneous task info as a JSON string in Arrow.
+    info = json.dumps(row["info"], allow_nan=False)
+    env = AutomationBenchEnv(dataset=Dataset.from_list([dict(row, info=info)]), rubric=create_rubric(), toolset="api")
     state = await env.setup_state(dict(prompt=row["prompt"], info=row["info"], trajectory=[], example_id=0))
     return env, state
 
