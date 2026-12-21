@@ -2,10 +2,13 @@
 
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 if __package__:
     from .tool_relay import exchange, write_json_line
@@ -13,7 +16,58 @@ else:
     from tool_relay import exchange, write_json_line
 
 
-def main():
+def _validate_api_base(api_base):
+    try:
+        parsed = urlsplit(api_base)
+        valid = (
+            parsed.scheme in {"http", "https"}
+            and bool(parsed.hostname)
+            and parsed.port != 0
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.query
+            and not parsed.fragment
+            and not re.search(r"\s", api_base)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(
+            "--api-base must be an HTTP(S) base URL without credentials, query, fragment, or whitespace"
+        )
+    return api_base
+
+
+def _model_connection_env(args, base_env=None):
+    has_connection = any(value is not None for value in (args.api_base, args.api_key_env, args.model_provider))
+    if not has_connection:
+        return None
+    if not args.model or not args.model.strip():
+        raise ValueError("Model connection flags require a non-empty --model")
+    if args.model_provider is not None and args.api_base is None:
+        raise ValueError("--model-provider requires --api-base")
+    source_env = os.environ if base_env is None else base_env
+    child_env = dict(source_env)
+    if args.api_base is not None:
+        _validate_api_base(args.api_base)
+        if args.api_key_env is None:
+            raise ValueError("--api-base requires --api-key-env")
+        child_env["API_BASE"] = args.api_base
+        child_env["MODEL_PROVIDER"] = args.model_provider or child_env.get("MODEL_PROVIDER") or "OpenAI"
+    if args.api_key_env is not None:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.api_key_env):
+            raise ValueError("--api-key-env must be an environment variable name, not a secret value")
+        api_key = source_env.get(args.api_key_env)
+        if api_key is None or not api_key.strip():
+            raise ValueError(f"--api-key-env environment variable is unset or empty: {args.api_key_env}")
+        if "\r" in api_key or "\n" in api_key:
+            raise ValueError("--api-key-env value cannot contain newlines")
+        child_env["API_KEY"] = api_key.strip()
+    child_env["MODEL_NAME"] = args.model.strip()
+    return child_env
+
+
+def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("endpoint")
     parser.add_argument("stage_timeout", type=float)
@@ -25,7 +79,19 @@ def main():
     parser.add_argument("--mode", default="code")
     parser.add_argument("--model")
     parser.add_argument("--timeout", type=float)
-    args = parser.parse_args()
+    parser.add_argument("--api-base")
+    parser.add_argument("--api-key-env")
+    parser.add_argument("--model-provider", choices=("OpenAI", "Anthropic"))
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        child_env = _model_connection_env(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     tools = discover(args.endpoint)
     request_id = args.session or uuid.uuid4().hex
     envelope = dict(schema_version="0.1", request_id=request_id)
@@ -44,7 +110,7 @@ def main():
         workspace=dict(cwd=args.cwd, project_dir=args.project_dir, trusted_dirs=args.trusted_dir),
     )
     command = [sys.executable, "-m", "jiuwenswarm.channels.process_cli.main", "--run-jsonl"]
-    return relay(command, frame, args.endpoint)
+    return relay(command, frame, args.endpoint, env=child_env)
 
 
 def discover(endpoint):
@@ -55,11 +121,13 @@ def discover(endpoint):
     ]
 
 
-def relay(command, frame, endpoint, *, keep_tool_events=False, event_stream=None):
+def relay(command, frame, endpoint, *, keep_tool_events=False, event_stream=None, env=None):
     if event_stream is None:
         event_stream = sys.stdout
     envelope = {key: frame[key] for key in ("schema_version", "request_id")}
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as child:
+    with subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env
+    ) as child:
         try:
             write_json_line(child.stdin, frame)
             for line in child.stdout:

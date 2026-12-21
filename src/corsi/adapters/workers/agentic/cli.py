@@ -4,7 +4,10 @@
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 COMMANDS = dict(
@@ -96,6 +99,79 @@ def json_events(output):
             yield event
 
 
+def _is_python_executable(candidate):
+    path = Path(candidate)
+    return path.is_absolute() and path.name.startswith("python") and path.is_file() and os.access(path, os.X_OK)
+
+
+def _interpreter_from_exec(tokens):
+    if not tokens or tokens[0] != "exec":
+        return None
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            index += 1
+            break
+        if token == "-a":
+            index += 2
+            continue
+        if token in ("-c", "-l"):
+            index += 1
+            continue
+        break
+    if index < len(tokens) and _is_python_executable(tokens[index]):
+        return tokens[index]
+    return None
+
+
+def _interpreter_from_script(entry):
+    if not entry.is_file():
+        return None
+    try:
+        with entry.open("rb") as stream:
+            raw = stream.read(4096)
+    except OSError:
+        return None
+    if not raw.startswith(b"#!"):
+        return None
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    if not lines:
+        return None
+    try:
+        shebang_tokens = shlex.split(lines[0][2:].strip())
+    except ValueError:
+        shebang_tokens = []
+    if shebang_tokens and _is_python_executable(shebang_tokens[0]):
+        return shebang_tokens[0]
+    for line in lines[1:]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        try:
+            tokens = shlex.split(stripped, comments=True)
+        except ValueError:
+            continue
+        resolved = _interpreter_from_exec(tokens)
+        if resolved is not None:
+            return resolved
+    return None
+
+
+def _resolve_workswarm_interpreter(executable):
+    if not executable:
+        return sys.executable
+    entry = Path(executable)
+    from_script = _interpreter_from_script(entry)
+    if from_script is not None:
+        return from_script
+    for directory in (entry.resolve().parent, entry.parent):
+        installed = directory / "python"
+        if installed.is_file():
+            return str(installed)
+    return sys.executable
+
+
 def launch(agent, workspace, state, prompt_file, session_id, *, trusted_dirs=(), tool_arguments=()):
     values = dict(
         workspace=str(workspace),
@@ -117,19 +193,8 @@ def launch(agent, workspace, state, prompt_file, session_id, *, trusted_dirs=(),
     if backend == "workswarm":
         if tool_arguments:
             if not agent["command"] or Path(agent["command"]).name == "jiuwenswarm-process":
-                import shutil
-                import sys
-
                 shim = str(Path(__file__).with_name("workswarm_tools.py"))
-                executable = shutil.which(agent["command"] or COMMANDS[backend])
-                interpreter = sys.executable
-                if executable:
-                    entry = Path(executable)
-                    for directory in (entry.resolve().parent, entry.parent):
-                        installed = directory / "python"
-                        if installed.is_file():
-                            interpreter = str(installed)
-                            break
+                interpreter = _resolve_workswarm_interpreter(shutil.which(agent["command"] or COMMANDS[backend]))
                 argv = [interpreter, shim, *tool_arguments[1:], *args]
             else:
                 # Container and custom isolation launchers implement this dispatch flag.

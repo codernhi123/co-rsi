@@ -254,3 +254,183 @@ print(json.dumps(dict(event_type='run.completed',python=sys.executable)),flush=T
         )
         assert result.returncode == 0, result.stderr
     assert journal.entries[0]["purpose"] == "native shim smoke"
+
+
+def test_workswarm_resolves_wrapper_exec_and_shebang_interpreters(tmp_path, monkeypatch):
+    from corsi.adapters.workers.agentic.cli import _resolve_workswarm_interpreter, launch, normalize_agent
+
+    venv_bin = tmp_path / "my venv/bin"
+    venv_bin.mkdir(parents=True)
+    venv_python = venv_bin / "python"
+    venv_python.touch(mode=0o755)
+    venv_python.chmod(0o755)
+
+    decoy_dir = tmp_path / "usr_local_bin"
+    decoy_dir.mkdir()
+    decoy_python = decoy_dir / "python"
+    decoy_python.touch(mode=0o755)
+    decoy_python.chmod(0o755)
+
+    wrapper = decoy_dir / "jiuwenswarm-process"
+    wrapper.write_text(
+        f'#!/bin/sh\n# exec "{decoy_python}"\nexec "{venv_python}" /opt/jiuwenswarm-process "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+
+    monkeypatch.setenv("PATH", str(decoy_dir))
+    state = tmp_path / "state"
+    state.mkdir()
+    prompt = state / "TASK.md"
+    prompt.write_text("Check wrapper resolution", encoding="utf-8")
+    arguments = native_arguments({"backend": "workswarm"}, state, tmp_path / "socket")
+    request = launch(normalize_agent({}), tmp_path, state, prompt, "session", tool_arguments=arguments)
+    assert request["argv"][0] == str(venv_python)
+
+    shebang_bin = tmp_path / "py3_venv/bin"
+    shebang_bin.mkdir(parents=True)
+    py3 = shebang_bin / "python3"
+    py3.touch(mode=0o755)
+    py3.chmod(0o755)
+    console_script = decoy_dir / "console-script"
+    console_script.write_text(f"#!{py3}\nimport sys\n", encoding="utf-8")
+    console_script.chmod(0o755)
+    assert _resolve_workswarm_interpreter(str(console_script)) == str(py3)
+
+    binary = tmp_path / "binary-only/jiuwenswarm-process"
+    binary.parent.mkdir()
+    binary.write_bytes(b"\x7fELF\x02\x01\x01\x00")
+    binary.chmod(0o755)
+    assert _resolve_workswarm_interpreter(str(binary)) == sys.executable
+
+
+def test_workswarm_tools_model_connection_env_validation(monkeypatch):
+    from corsi.adapters.workers.agentic import workswarm_tools
+
+    base = [
+        "/tmp/sock",
+        "30",
+        "--_prompt-file",
+        "/tmp/TASK.md",
+        "--cwd",
+        "/tmp",
+        "--project-dir",
+        "/tmp/project",
+    ]
+    parser = workswarm_tools.build_parser()
+
+    plain_args = parser.parse_args(base)
+    assert workswarm_tools._model_connection_env(plain_args, base_env={}) is None
+
+    monkeypatch.delenv("API_BASE", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("MODEL_NAME", raising=False)
+    monkeypatch.delenv("MODEL_PROVIDER", raising=False)
+
+    valid_args = parser.parse_args(
+        [
+            *base,
+            "--model",
+            "deepseek-test",
+            "--api-base",
+            "https://gateway.example/v1",
+            "--api-key-env",
+            "CUSTOM_SWARM_KEY",
+            "--model-provider",
+            "Anthropic",
+        ]
+    )
+    child_env = workswarm_tools._model_connection_env(valid_args, base_env={"CUSTOM_SWARM_KEY": "tok-123"})
+    assert child_env["API_BASE"] == "https://gateway.example/v1"
+    assert child_env["API_KEY"] == "tok-123"
+    assert child_env["MODEL_NAME"] == "deepseek-test"
+    assert child_env["MODEL_PROVIDER"] == "Anthropic"
+    assert "API_KEY" not in os.environ
+
+    default_provider_args = parser.parse_args(
+        [*base, "--model", "m", "--api-base", "http://127.0.0.1:8080/v1", "--api-key-env", "K"]
+    )
+    assert workswarm_tools._model_connection_env(default_provider_args, base_env={"K": "v"})["MODEL_PROVIDER"] == (
+        "OpenAI"
+    )
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([*base, "--unknown-flag", "1"])
+
+    bad_cases = [
+        ([*base, "--api-base", "https://gateway.example/v1", "--api-key-env", "K"], {"K": "v"}),
+        ([*base, "--model", "m", "--api-base", "https://gateway.example/v1"], {"K": "v"}),
+        ([*base, "--model", "m", "--model-provider", "OpenAI"], {}),
+        ([*base, "--model", "m", "--api-base", "https://user:pass@gateway.example/v1", "--api-key-env", "K"], {"K": "v"}),
+        ([*base, "--model", "m", "--api-base", "https://gateway.example/v1", "--api-key-env", "NOT-VALID"], {}),
+        ([*base, "--model", "m", "--api-base", "https://gateway.example/v1", "--api-key-env", "MISSING_KEY"], {}),
+        ([*base, "--model", "m", "--api-base", "https://gateway.example/v1", "--api-key-env", "K"], {"K": "a\nb"}),
+    ]
+    for argv, env in bad_cases:
+        parsed = parser.parse_args(argv)
+        with pytest.raises(ValueError):
+            workswarm_tools._model_connection_env(parsed, base_env=env)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix domain stage tool socket requires POSIX")
+def test_workswarm_tools_main_forwards_model_connection_env_to_child(tmp_path, monkeypatch):
+    from corsi.adapters.workers.agentic import workswarm_tools
+
+    bound, _ = session(tmp_path)
+    sdk = tmp_path / "sdk"
+    package = sdk / "jiuwenswarm/channels/process_cli"
+    package.mkdir(parents=True)
+    for directory in (sdk / "jiuwenswarm", sdk / "jiuwenswarm/channels", package):
+        (directory / "__init__.py").touch()
+    receipt = tmp_path / "child_env.json"
+    (package / "main.py").write_text(
+        f"""import json, os, sys
+from pathlib import Path
+frame = json.loads(sys.stdin.readline())
+Path({str(receipt)!r}).write_text(json.dumps({{
+    "API_BASE": os.environ.get("API_BASE"),
+    "API_KEY": os.environ.get("API_KEY"),
+    "MODEL_NAME": os.environ.get("MODEL_NAME"),
+    "MODEL_PROVIDER": os.environ.get("MODEL_PROVIDER"),
+    "frame_model": frame.get("model"),
+}}), encoding="utf-8")
+print(json.dumps({{"event_type": "run.completed"}}), flush=True)
+""",
+        encoding="utf-8",
+    )
+    prompt = tmp_path / "TASK.md"
+    prompt.write_text("Deliver change", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(sdk))
+    monkeypatch.setenv("WORKSWARM_TEST_KEY", "secret-val")
+    monkeypatch.delenv("API_KEY", raising=False)
+    with serve(bound, require_listing=True) as endpoint:
+        rc = workswarm_tools.main(
+            [
+                str(endpoint),
+                "15",
+                "--_prompt-file",
+                str(prompt),
+                "--cwd",
+                str(tmp_path),
+                "--project-dir",
+                str(tmp_path),
+                "--model",
+                "model-x",
+                "--api-base",
+                "http://127.0.0.1:18787/v1",
+                "--api-key-env",
+                "WORKSWARM_TEST_KEY",
+                "--model-provider",
+                "OpenAI",
+            ]
+        )
+    assert rc == 0
+    observed = json.loads(receipt.read_text(encoding="utf-8"))
+    assert observed == {
+        "API_BASE": "http://127.0.0.1:18787/v1",
+        "API_KEY": "secret-val",
+        "MODEL_NAME": "model-x",
+        "MODEL_PROVIDER": "OpenAI",
+        "frame_model": "model-x",
+    }
+    assert "API_KEY" not in os.environ
