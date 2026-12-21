@@ -35,6 +35,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | HotpotQA（`hotpotqa`） | 多跳问答，答案 EM/F1 | HotpotQA JSONL | [实验配置](experiment-config.md) |
 | SWE-bench（`swebench`） | 仓库修复，官方补丁评分 | Lite 固定实例、Verified 固定版本与本地划分，或带摘要的本地清单；Linux 与 Docker | [SWE-bench 配方](../../../examples/swebench/README.md) · [Verified 单 Skill](../../../examples/swebench/VERIFIED.md) |
 | Terminal-Bench 2.0（`terminal_bench_2`） | 终端任务，按 Harbor 官方验证器的二值奖励评分 | 固定版本的任务清单、可信 Harbor 桥接程序，以及 Docker 或受支持的沙箱 | [单 Skill TSI](../../../examples/terminal_bench/README.md) |
+| τ³-bench（`tau_bench`） | 多轮对话与工具调用（Airline、Retail、Telecom、Banking Knowledge），官方 `EvaluationType.ALL` 奖励评分 | 固定 Sierra v1.0.1 源码与数据、独立 Python 3.12 环境及专用 `TauTarget`；每题独立子进程执行与外部计量 | [τ³-bench 基础集](../../../examples/tau_bench/README.md) |
 | MuSiQue（`musique`） | MuSiQue-Ans，答案别名最大 EM/F1 | MuSiQue-Ans JSONL | [实验配置](experiment-config.md) |
 | Natural Questions（`nq`）、TriviaQA（`triviaqa`） | 上下文问答，文本 EM/F1 | MRQA v2 格式 JSONL | [实验配置](experiment-config.md) |
 | CANNBench（`cannbench`，模式 `operator-split` 或 `fixed-operator`） | 官方编译、正确性和性能测量 | CANNBench 官方测量环境。阶段具名工具支持 Codex 和隔离 UID 下的 Pi | [CANNBench 案例](../../../examples/cannbench/README.md) |

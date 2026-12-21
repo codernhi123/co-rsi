@@ -1,0 +1,83 @@
+name: tau3-base
+target:
+  kind: workspace
+  source: ./seed
+  include: [prompt.md, skills/**]
+  adapter:
+    module: adapters.targets.tau_bench
+    name: TauTarget
+    config:
+      python: /absolute/path/to/venv/bin/python
+      agent_model: gpt-4.1
+      user_model: gpt-4.1
+      judge_model: gpt-4.1-2025-04-14
+      timeout: 3600
+worker:
+  client:
+    module: corsi.substrate.metering.model_client
+    name: AgentCoreClient
+    config:
+      model: configured-model
+      client_provider: OpenAI
+      api_base: https://api.example.invalid/v1
+      api_key_env: CORSI_MODEL_API_KEY
+      timeout: 120
+      max_tokens: 8192
+  provider: custom
+  model_name: configured-model
+scope:
+  editable:
+    - prompt.md
+    - skills/common/SKILL.md
+    - skills/airline/SKILL.md
+    - skills/retail/SKILL.md
+    - skills/telecom/SKILL.md
+    - skills/banking_knowledge/SKILL.md
+  readonly: []
+  no_access: []
+orchestrator:
+  use: default
+  config: {}
+  operators:
+    select: {use: greedy_best}
+    rollout:
+      use: full_or_random_sampler
+      config: {sample_size: 2}
+    diagnose: {use: raw_passthrough}
+    optimize:
+      use: direct_llm_patch
+      config:
+        objective: Improve shared and domain guidance using Train evidence. Do not hardcode task IDs or solutions.
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          prompt.md: true
+          skills/common/SKILL.md: true
+          skills/airline/SKILL.md: true
+          skills/retail/SKILL.md: true
+          skills/telecom/SKILL.md: true
+          skills/banking_knowledge/SKILL.md: true
+    gate: {use: simple_hillclimb_gate}
+loop:
+  max_attempts: 1
+  run_seed: 42
+  stage_timeout: 3600
+  # 120 hours across preparation, training, optimization and evaluation.
+  total_timeout: 432000
+  budget: {token_limit: null, cost_limit: null}
+evaluation:
+  benchmark:
+    use: tau_bench
+    config:
+      root: /absolute/path/to/tau2-bench
+      domains: [airline, retail, telecom, banking_knowledge]
+      mode: text
+      judge_model: gpt-4.1-2025-04-14
+  primary_metric: reward
+  repetitions: 1
+  execution_timeout: 3660
+  grading_timeout: 10
+  # 48 hours per evaluation. At 15 min/task, 127 serial test tasks take 31.75 hours.
+  # Size both evaluation and loop timeouts for your trial count, latency and concurrency.
+  total_timeout: 172800

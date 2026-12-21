@@ -18,6 +18,7 @@
 | [CANNBench 固定算子源码调优](cannbench/PRODUCT_TUNING.md) | 导入一个已有工程，根据同一算子的官方正确性与性能结果选择并导出源码。 |
 | [六方向 Tetris](tetris_group/README.md) | 用[六角色种子](tetris_group/seed)运行群体演进，按排名和生存时长逐角色选择策略。 |
 | [JEV 模型演进](jev_model_rsi/README.md) | 使用外部权重、题池和 GPU 运行 4B 模型演进。 |
+| [τ³-bench](tau_bench/README.md) | 准备客服任务配置、初始提示词和领域技能。 |
 | [合作厨房](kitchen_coop/README.md) | 在本地厨房任务中运行和评估协作策略。 |
 | [坦克竞技场](tank_arena/README.md) | 运行本地对战并查看回放。 |
 | [六人狼人杀](werewolf_arena/README.md) | 运行多 Harness 对局与优化。 |
