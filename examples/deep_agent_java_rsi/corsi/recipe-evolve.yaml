@@ -1,0 +1,79 @@
+name: deepagent-java-searchqa-evolution
+# 评测 + 演进：用 SearchQA Train 反馈诊断，改写系统提示词，按 Val 分数决定是否采纳。
+target:
+  kind: workspace
+  source: seed
+  include:
+  - prompts/**
+  - config/**
+  adapter:
+    module: deepagent_target
+    name: Target
+    config:
+      jar: ../target/deep-agent-rsi-0.1.0.jar
+scope:
+  editable:
+  - prompts/**
+  # 运行参数只读且不进入 Scope：Target 仍从快照读取，但不会出现在优化工作区里。
+  no_access:
+  - config/**
+worker:
+  client:
+    module: deepagent_worker
+    name: ChatClient
+    config:
+      # 诊断输出较长；给足输出预算，减少“输出截断”导致的整轮失败。
+      max_tokens: 16384
+  provider: openai-compatible
+  model_name: chat-completions
+orchestrator:
+  use: default
+  config: {}
+  operators:
+    select:
+      use: greedy_best
+    rollout:
+      use: full_or_random_sampler
+      config:
+        # 每轮只取部分训练题做诊断，控制证据长度与耗时。
+        sample_size: 6
+    diagnose:
+      use: artifact_diagnoser
+      config:
+        history_enabled: false
+        # 模型偶发写满输出上限时重试一次，避免整轮失败。
+        output_retries: 1
+    optimize:
+      use: artifact_patch
+      config:
+        objective: 改进系统提示词，让 DeepAgent 在带上下文的问答中只返回题目要求的简短答案：去掉与题目要求冲突的固定前后缀，
+          保持通用与安全；不要写死任何题目答案，不要提及具体题目，不要删除安全约束。
+        evidence_chars: 12000
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          prompts/system.md: true
+    gate:
+      use: simple_hillclimb_gate
+      config: {}
+loop:
+  max_attempts: 2
+  run_seed: 7
+  stage_timeout: 900
+  max_retries: 0
+  total_timeout: 7200
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: searchqa
+    variant: skillopt-hard-f1
+    config:
+      manifest: datasets/searchqa/manifest.json
+  repetitions: 1
+  execution_timeout: 300
+  grading_timeout: 10
+  recovery:
+    max_retries: 0

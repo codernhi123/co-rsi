@@ -1,0 +1,6 @@
+{
+  "API_KEY": "",
+  "MODEL_PROVIDER": "OpenAI",
+  "MODEL_NAME": "",
+  "LLM_SSL_VERIFY": "False"
+}

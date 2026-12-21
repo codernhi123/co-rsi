@@ -1,0 +1,77 @@
+name: deepagent-java-skillopt-evolution
+# 只演进 Skill：Scope 仅 skills/**，SkillOpt 严格准入，交付 Validation 最佳版本。
+target:
+  kind: workspace
+  source: seed_skill
+  include:
+  - prompts/**
+  - config/**
+  - skills/**
+  adapter:
+    module: deepagent_target
+    name: Target
+    config:
+      jar: ../target/deep-agent-rsi-0.1.0.jar
+scope:
+  editable:
+  - skills/**
+  readonly: []
+  # 运行参数不进入 Scope；Target 仍从快照读取。
+  no_access:
+  - config/**
+worker:
+  client:
+    module: deepagent_worker
+    name: ChatClient
+    config:
+      max_tokens: 16384
+  provider: openai-compatible
+  model_name: chat-completions
+orchestrator:
+  use: skillopt
+  config:
+    num_epochs: 1
+    batch_size: 4
+    reflection_minibatch_size: 4
+    edit_budget: 2
+    min_edit_budget: 1
+    lr_scheduler: constant
+    merge_batch_size: 2
+    success_threshold: 0.0
+    use_slow_update: false
+    use_meta_skill: false
+    slow_update_gate_with_selection: false
+    slow_update_samples: 4
+    max_evidence_chars: 30000
+  operators:
+    diagnose:
+      use: skillopt_reflection
+    optimize:
+      use: skillopt_update
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          skills/main/SKILL.md: true
+loop:
+  max_attempts: 2
+  run_seed: 7
+  stage_timeout: 900
+  max_retries: 0
+  total_timeout: 7200
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: searchqa
+    variant: skillopt-hard-f1
+    config:
+      manifest: datasets/searchqa/manifest.json
+      # 给反思阶段提供 Train 参考答案（SearchQA 公共反馈），Validation/Test 不提供。
+      train_reference_feedback: true
+  repetitions: 1
+  execution_timeout: 300
+  grading_timeout: 10
+  recovery:
+    max_retries: 0

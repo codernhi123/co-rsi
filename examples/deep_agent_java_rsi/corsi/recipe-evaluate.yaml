@@ -1,0 +1,42 @@
+name: deepagent-java-searchqa-evaluation
+# 只评测、不演进：用 CO-RSI 的 SearchQA 数据（SkillOpt 2000 抽样）评基线。
+target:
+  kind: workspace
+  source: seed
+  include:
+  - prompts/**
+  - config/**
+  adapter:
+    module: deepagent_target
+    name: Target
+    config:
+      jar: ../target/deep-agent-rsi-0.1.0.jar
+scope:
+  editable: []
+  readonly:
+  - prompts/**
+  - config/**
+orchestrator:
+  use: evaluation
+  config: {}
+  operators: {}
+loop:
+  max_attempts: 0
+  run_seed: 7
+  stage_timeout: 600
+  max_retries: 0
+  total_timeout: 3600
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: searchqa
+    variant: skillopt-hard-f1
+    config:
+      manifest: datasets/searchqa/manifest.json
+  repetitions: 1
+  execution_timeout: 300
+  grading_timeout: 10
+  recovery:
+    max_retries: 0

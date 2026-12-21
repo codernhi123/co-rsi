@@ -1,0 +1,7 @@
+runs/
+logs/
+.env
+__pycache__/
+*.pyc
+corsi/datasets/
+corsi/.cache/
