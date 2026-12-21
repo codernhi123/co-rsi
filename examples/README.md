@@ -8,6 +8,7 @@
 | [AIME Harness](aime_harness/README.md) | 用 LiteAgent 或 JiuwenSwarm 优化数学解题，再评估选中版本。 |
 | [Hello World 自检](hello_world/README.md) | 用同一道 Test 题检查 Codex、DSH、Pi、Claude Code 或 JiuwenSwarm。 |
 | [SWE-bench 双轨迹演进](swebench/README.md) | 用官方补丁评分器评估和演进 JiuwenSwarm 与 DSH 基线及双轨迹配方。 |
+| [Swarm RSI 三角色团队](swarm_rsi/README.md) | 在 SWE-bench 上用定死 Planner / Editor / Reviewer 协议对照单智能体 smoke。 |
 | [LiteAgent 与 JEV 联合演进](jev_model_rsi/README.md#liteagent-与-jev-联合演进) | 交替演进 LiteAgent 和 CPU JEV，核对三轮准入及最终 Test。 |
 | [ALFWorld](alfworld/README.md) | 在文本环境中完成家务任务，通过独立回放验证目标。 |
 | [SpreadsheetBench](spreadsheetbench/README.md) | 在 Verified 400 上按指定工作簿区域评分。 |

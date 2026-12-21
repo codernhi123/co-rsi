@@ -1,0 +1,158 @@
+# Phase B1 component smoke: same fixed team protocol; edit system prompt + repository_repair.
+# Worker uses Broker (Docker) so hosts need no /opt process environment.
+# Design notes: README.md (this directory)
+name: swebench-jiuwenswarm-team-component-smoke
+target:
+  kind: agent
+  backend: jiuwenswarm
+  resources: swebench_resources
+  components:
+    prompt:
+    - prompts/system.md
+    skill:
+    - skills/repository_repair/SKILL.md
+  system_prompt: |
+    You repair a functional bug in the repository workspace using a fixed three-role
+    protocol in one session: Planner, then Editor, then Reviewer. Do not recruit extra
+    roles and do not use dynamic teaming in this phase.
+
+    Shared rules for every role:
+    - Use only list_files, read_file, and write_file. Shell, bash, terminal, and test
+      tools are unavailable. Official tests run separately after you finish.
+    - Read skills/repository_repair/SKILL.md when you need repair tactics.
+    - Never hardcode a benchmark instance id or paste a full predetermined patch.
+    - Keep changes minimal and preserve existing callers.
+
+    ## Planner
+    Inspect the issue and likely source with list_files and read_file only.
+    Emit one fenced JSON block named as repair_plan with fields:
+    schema=corsi.swebench.team.repair_plan.v1, role, summary, root_cause_hypothesis,
+    target_files, intended_change, acceptance_checks, out_of_scope, confidence.
+    Then hand off to Editor without writing files.
+
+    ## Editor
+    Follow the latest repair_plan. Prefer write_file only on planned paths.
+    After edits, re-read the changed region. Hand off to Reviewer with a short note of
+    files touched. If Reviewer rejects once, apply only the requested fixes and hand
+    off again.
+
+    ## Reviewer
+    Read-only. Compare the workspace edits to the plan and issue.
+    Emit one fenced JSON repair_review with verdict pass or reject.
+    At most one reject per task; after a revise cycle you must pass or stop with a
+    blocker. Never call write_file.
+
+    When Reviewer passes, stop requesting tools. Briefly state the change and checks.
+  runtime:
+    container_image: corsi-jiuwenswarm:latest
+    max_calls: 36
+    max_tokens: 32768
+    max_turns: 36
+    model_only_network: true
+    prompt_profile: native
+    reasoning_effort: high
+    timeout: 540
+    trusted_model_gateway: true
+    upstream_stream: true
+worker:
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_BASE_URL
+  container_image: corsi-jiuwenswarm:latest
+  execution: broker
+  max_calls: 10
+  max_retry_tokens: null
+  max_tokens: 32768
+  max_turns: 7
+  model_api: auto
+  model_env: WORKER_MODEL_NAME
+  model_only_network: true
+  reasoning_effort: high
+  timeout: 600
+  trusted_model_gateway: true
+  upstream_stream: true
+scope:
+  editable:
+  - prompt
+  - skill
+  modules:
+    instructions:
+    - prompts/system.md
+    repository_repair:
+    - skills/repository_repair/SKILL.md
+orchestrator:
+  config:
+    edit_budget: 6
+    max_evidence_chars: 120000
+    objective: Improve the fixed Planner/Editor/Reviewer repair protocol and reusable
+      repository repair guidance from task evidence. Keep the three-role order, one
+      review reject at most, and supported workspace tools. Do not hardcode benchmark
+      tasks or patches. Do not introduce dynamic teaming in this phase.
+  operators:
+    diagnose:
+      config: {}
+      module: library.common.operators.diagnose.component_rca
+      name: ComponentDiagnose
+    filter:
+      use: resource_guard
+    gate:
+      config:
+        maximum_token_ratio: 2.0
+        minimum_retention: 1.0
+        quality_metric: resolved
+        require_strict_improvement: true
+      module: library.common.operators.gate.agent_gate
+      name: AgentGate
+    optimize:
+      config:
+        resource_validator: corsi.agents.jiuwenswarm:validate_agent
+      module: library.common.operators.optimize.component_rca
+      name: ComponentOptimize
+    rollout:
+      config:
+        batch_size: 2
+        num_epochs: 1
+      module: library.common.operators.rollout.epoch_batch
+      name: EpochBatchSampler
+    select:
+      use: greedy_best
+  use: default
+loop:
+  budget:
+    cost_limit: null
+    token_limit: null
+  max_attempts: 1
+  max_retries: 0
+  run_seed: 42
+  stage_timeout: 28800
+  total_timeout: 129600
+evaluation:
+  benchmark:
+    use: swebench
+    config:
+      source: swebench_lite_v1
+      seed: 42
+      counts:
+        train: 2
+        val: 1
+        test: 1
+      instances:
+        train:
+        - astropy__astropy-14995
+        - sympy__sympy-13177
+        val:
+        - astropy__astropy-12907
+        test:
+        - astropy__astropy-7746
+  repetitions: 1
+  execution_timeout: 600
+  grading_timeout: 1500
+  total_timeout: 28800
+  recovery:
+    initial_delay: 1
+    max_delay: 10
+    max_retries: 2
+broker:
+  max_calls: 36
+  artifact_stores:
+    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
+      dataset_cache: workspaces
