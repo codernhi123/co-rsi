@@ -101,7 +101,7 @@ Examples provide task materials and run configurations; specific setup steps are
 | Standalone RSI Lab web interface | Configure, launch, compare, and resume experiments in a browser | Python environment; Docker and example resources for execution; local Codex CLI for the assistant | [Browser guide](../how-to/run-in-browser.md) |
 | WorkSwarm RSI Lab (optional) | Configure, launch, and resume runs inside WorkSwarm | WorkSwarm, RSI Lab, platform source checkout, Docker, and selected example environment | [Plugin guide](../how-to/run-in-workswarm.md) |
 
-See [Research experiments](../../research/README.md) for standalone research configurations and comparison conditions. Refer to the selected configuration and its guide for exact backend versions, platform support, and resource requirements.
+See [Official examples](../../../examples/README.md) for scenario configurations and comparison conditions, and [Evaluation and comparison](../explanation/evaluation-and-comparison.md) for result verification. Refer to the selected configuration and its guide for exact backend versions, platform support, and resource requirements.
 
 ## Inter-round configuration hotfix
 

@@ -41,4 +41,4 @@ Optimize 通过受管 Trainer 生成权重。候选快照保存权重引用及�
 
 验证入口见[模型闭环](../../../tests/system_tests/library/algorithms/model_harness_rsi/test_model_rsi_closed_loop.py)、[训练回执回放](../../../tests/unit_tests/kernel/test_bound_trainer_receipt_replay.py)及[后端协议测试](../../../tests/system_tests/adapters/trainers/test_causal_verl_bridge.py)。
 
-算法的 JEV 策略由 `library/algorithms/model_harness_rsi/` 维护。联合消融与单模型研究说明见[联合消融研究](../../../docs/research/hybrid_coevolution/README.md)。Causal LM 与 verl 的执行链路由专项验收验证。 [专项验收](../../../tests/acceptance/causal_verl_smoke/README.md) · [公开联合案例](../../../examples/jev_model_rsi/README.md)
+算法的 JEV 策略由 `library/algorithms/model_harness_rsi/` 维护。联合消融与单模型研究说明见[联合消融验收](../../../tests/acceptance/hybrid_coevolution/README.md)。Causal LM 与 verl 的执行链路由专项验收验证。 [专项验收](../../../tests/acceptance/causal_verl_smoke/README.md) · [公开联合案例](../../../examples/jev_model_rsi/README.md)

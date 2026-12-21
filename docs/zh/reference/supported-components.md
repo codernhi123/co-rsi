@@ -101,7 +101,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | 独立网页版 RSI Lab | 在浏览器配置、启动、比较和恢复实验 | Python 环境；执行实验另需 Docker 与案例资源，助手另需本机 Codex CLI | [网页入口](../how-to/run-in-browser.md) |
 | WorkSwarm RSI Lab（可选） | 在页面配置、启动和恢复运行 | WorkSwarm、RSI Lab、项目源码、Docker 和所选案例环境 | [插件入口](../../../plugins/rsi-lab/README.md) |
 
-独立研究的配置与对照条件见[研究实验](../../research/README.md)。具体后端版本、平台和资源要求以所选配置及其使用指南为准。
+各案例的配置与对照条件见[官方案例](../../../examples/README.md)，结果核对与配对比较见[评估与版本比较](../explanation/evaluation-and-comparison.md)。具体后端版本、平台和资源要求以所选配置及其使用指南为准。
 
 ## 轮间配置热修复
 

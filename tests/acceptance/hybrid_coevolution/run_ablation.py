@@ -144,7 +144,6 @@ def _evaluate_hotpotqa_ood(
     target_cfg = deepcopy(base_recipe_cfg["target"])
     target_cfg["source"] = str(ood_source.resolve())
     ood_recipe = {
-        "schema_version": 1,
         "name": f"{base_recipe_cfg['name']}-hotpotqa-ood",
         "target": target_cfg,
         "scope": {

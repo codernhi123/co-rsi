@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from corsi.substrate.preparation import PreparationContext
-from docs.research.hybrid_coevolution.reproduction.bfcl_v3_benchmark import (
+from examples.jev_model_rsi.src.bfcl_v3_benchmark import (
     BfclV3MultiTurnBenchmark,
     prepare_bfcl_v3_multi_turn,
 )
@@ -130,7 +130,7 @@ def test_bfcl_cli_session_isolation_and_error_filtering(tmp_path: Path) -> None:
 
 def test_bfcl_v3_offline_cached_base_plus_long_context_preserves_prefix(tmp_path: Path) -> None:
     """Verify extending Test from 32 to 100 keeps train/val/test[:32] prefix identical."""
-    from docs.research.hybrid_coevolution.reproduction.bfcl_v3_benchmark import prepare_bfcl_v3_multi_turn
+    from examples.jev_model_rsi.src.bfcl_v3_benchmark import prepare_bfcl_v3_multi_turn
 
     cache_root = tmp_path / "cache"
     bfcl_cache = cache_root / "bfcl_v3"

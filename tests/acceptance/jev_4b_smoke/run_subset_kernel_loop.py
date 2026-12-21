@@ -1,4 +1,4 @@
-"""Run 3-attempt Co-RSI Kernel Model-RSI loop on RTX Spark single GPU (`subset` validation)."""
+"""Run Co-RSI Kernel Model-RSI subset loop on a single GPU by overriding the public 4B recipe."""
 
 from __future__ import annotations
 
@@ -15,14 +15,97 @@ from corsi.kernel.recipe import load_recipe
 from corsi.substrate.storage.blob_store import BlobStore, ModelCatalog
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 
+BASE_RECIPE_PATH = Path(__file__).resolve().parents[3] / "examples" / "jev_model_rsi" / "jev_4b_model_rsi.yaml"
+
+
+def build_subset_recipe(
+    *,
+    ds_dir: Path,
+    dev_manifest: Path,
+    hjb_root: Path,
+    djb_root: Path,
+    max_attempts: int,
+    max_samples_per_round: int,
+    base_recipe_path: Path = BASE_RECIPE_PATH,
+) -> dict:
+    """Load the public 4B recipe template and apply single-GPU subset smoke overrides."""
+    recipe_dict = yaml.safe_load(base_recipe_path.read_text(encoding="utf-8"))
+    recipe_dict["name"] = "corsi-jev-4b-subset-validation"
+    recipe_dict["target"].pop("kind", None)
+    recipe_dict["target"]["source"] = "./workspace_seed"
+    recipe_dict.pop("worker", None)
+
+    trainer_cfg = recipe_dict["trainer"]["config"]
+    trainer_cfg["data_pool_dir"] = str(ds_dir)
+    trainer_cfg.pop("decontamination_index", None)
+    trainer_cfg["devices"] = [0]
+    trainer_cfg["save_every_steps"] = 40
+
+    recipe_dict["scope"]["no_access"] = ["shared_blobs/**", "**/.env"]
+
+    operators = recipe_dict["orchestrator"]["operators"]
+    operators["select"]["config"] = {"cost_metric": "soft_tv_distance"}
+    operators["rollout"] = {"use": "full_or_random_sampler", "config": {}}
+    operators["diagnose"]["config"].update(
+        {
+            "min_slice_support": 4,
+            "merge_after_promoted_count": 2,
+        }
+    )
+    operators["optimize"]["config"].update(
+        {
+            "max_synthesized_samples_per_round": 60,
+            "max_samples_per_train_run": int(max_samples_per_round),
+        }
+    )
+    operators["filter"]["config"].update(
+        {
+            "probe_task_count": 12,
+            "max_p95_latency_ms": 5000.0,
+        }
+    )
+    operators["gate"]["config"].update(
+        {
+            "min_gain": 0.0,
+            "min_retention": 0.72,
+            "max_cost": 5000.0,
+            "max_single_slice_drop": 0.45,
+        }
+    )
+
+    recipe_dict["evaluation"].update(
+        {
+            "execution_timeout": 60,
+            "grading_timeout": 15,
+            "total_timeout": 1800,
+        }
+    )
+    recipe_dict["evaluation"]["benchmark"]["config"] = {
+        "dev_pool_manifest": str(dev_manifest),
+        "official_harness_jev_root": str(hjb_root.resolve()),
+        "official_data_jev_root": str(djb_root.resolve()),
+        "splits": {"train": 200, "val": 150, "test": 1000},
+    }
+
+    recipe_dict["loop"] = {
+        "max_attempts": int(max_attempts),
+        "run_seed": 20261126,
+        "stage_timeout": 2400,
+        "stage_overrides": {"optimize": {"timeout": 3600}},
+        "max_retries": 1,
+        "total_timeout": 28800,
+        "budget": {"gpu_hours_limit": 8.0},
+    }
+    return recipe_dict
+
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run 3-round Co-RSI Kernel Model-RSI loop")
-    parser.add_argument("--base-model", default="/root/projects/Co-RSI/models/Qwen3.5-4B")
-    parser.add_argument("--dataset-dir", default="/root/projects/Co-RSI/benchmarks/jev_fast_val/datasets")
-    parser.add_argument("--hjb-root", default="/root/projects/Co-RSI/benchmarks/HarnessJevBench")
-    parser.add_argument("--djb-root", default="/root/projects/Co-RSI/benchmarks/DataJevBench")
-    parser.add_argument("--work-dir", default="/root/projects/Co-RSI/benchmarks/jev_fast_val/kernel_work")
+    parser = argparse.ArgumentParser(description="Run single-GPU Co-RSI Kernel Model-RSI subset loop")
+    parser.add_argument("--base-model", default="./models/Qwen3.5-4B")
+    parser.add_argument("--dataset-dir", default="./local_runs/jev_blind_eval/datasets")
+    parser.add_argument("--hjb-root", default="./benchmarks/HarnessJevBench")
+    parser.add_argument("--djb-root", default="./benchmarks/DataJevBench")
+    parser.add_argument("--work-dir", default="./local_runs/jev_blind_eval/kernel")
     parser.add_argument("--max-attempts", type=int, default=4)
     parser.add_argument("--max-steps-per-round", type=int, default=120)
     parser.add_argument("--max-samples-per-round", type=int, default=480)
@@ -95,133 +178,14 @@ def main() -> None:
         encoding="utf-8",
     )
 
-    recipe_dict = {
-        "schema_version": 1,
-        "name": "corsi-jev-4b-subset-validation",
-        "target": {
-            "source": "./workspace_seed",
-            "include": [
-                "model/checkpoint_ref.json",
-                "recipe/data_mixture.yaml",
-                "recipe/synthesis_requests.yaml",
-                "recipe/train_stage.yaml",
-                "recipe/inference_layout.yaml",
-                "data_pool/pool_index_summary.json",
-            ],
-            "exclude": ["**/*.safetensors", "**/*.bin", "**/*.gguf", "**/__pycache__/**"],
-            "adapter": {
-                "module": "corsi.adapters.targets.jev_model",
-                "name": "JevBatchServingTarget",
-                "config": {
-                    "blob_store_dir": "./shared_blobs",
-                    "backend": "piccolo_reference_engine",
-                    "devices": [0],
-                    "batch_size": 16,
-                    "dtype": "bfloat16",
-                    "release_vram_on_exit": True,
-                    "timeout": 60,
-                },
-            },
-        },
-        "trainer": {
-            "module": "corsi.adapters.trainers.jev_trainer",
-            "name": "JevDecisionTrainerAdapter",
-            "config": {
-                "blob_store_dir": "./shared_blobs",
-                "engine": "hf_qwen35_jev",
-                "data_pool_dir": str(ds_dir),
-                "devices": [0],
-                "precision": "bf16",
-                "save_every_steps": 40,
-                "keep_rejected_blobs_for_merge": 3,
-            },
-        },
-        "scope": {
-            "editable": [
-                "model/checkpoint_ref.json",
-                "recipe/data_mixture.yaml",
-                "recipe/synthesis_requests.yaml",
-                "recipe/train_stage.yaml",
-                "recipe/inference_layout.yaml",
-            ],
-            "readonly": ["data_pool/pool_index_summary.json"],
-            "no_access": ["shared_blobs/**", "**/.env"],
-        },
-        "orchestrator": {
-            "use": "default",
-            "config": {},
-            "operators": {
-                "select": {
-                    "use": "pareto_selector",
-                    "config": {"cost_metric": "soft_tv_distance"},
-                },
-                "rollout": {"use": "full_or_random_sampler", "config": {}},
-                "diagnose": {
-                    "use": "jev_slice_diagnoser",
-                    "config": {
-                        "detect_overfit_warning": True,
-                        "min_slice_support": 4,
-                        "history_enabled": False,
-                        "merge_after_promoted_count": 2,
-                        "prefer_merge_method": "ties_merge",
-                    },
-                },
-                "optimize": {
-                    "use": "model_recipe_optimizer",
-                    "config": {
-                        "allow_weight_space_merge": True,
-                        "max_synthesized_samples_per_round": 60,
-                        "max_samples_per_train_run": int(args.max_samples_per_round),
-                    },
-                },
-                "filter": {
-                    "use": "jev_prob_guard",
-                    "config": {
-                        "probe_task_count": 12,
-                        "prob_sum_tolerance": 0.005,
-                        "max_p95_latency_ms": 5000.0,
-                    },
-                },
-                "gate": {
-                    "use": "model_rsi_retention_cost_gate",
-                    "config": {
-                        "cost_metric": "latency_ms",
-                        "success_threshold": 1.0,
-                        "min_gain": 0.0,
-                        "min_retention": 0.72,
-                        "max_cost": 5000.0,
-                        "max_single_slice_drop": 0.45,
-                    },
-                },
-            },
-        },
-        "evaluation": {
-            "primary_metric": "hard_accuracy",
-            "repetitions": 1,
-            "execution_timeout": 60,
-            "grading_timeout": 15,
-            "total_timeout": 1800,
-            "benchmark": {
-                "module": "corsi.adapters.benchmarks.jevbench.harness_jev",
-                "name": "HarnessAndDataJevBenchmark",
-                "config": {
-                    "dev_pool_manifest": str(dev_manifest),
-                    "official_harness_jev_root": str(Path(args.hjb_root).resolve()),
-                    "official_data_jev_root": str(Path(args.djb_root).resolve()),
-                    "splits": {"train": 200, "val": 150, "test": 1000},
-                },
-            },
-        },
-        "loop": {
-            "max_attempts": int(args.max_attempts),
-            "run_seed": 20261126,
-            "stage_timeout": 2400,
-            "stage_overrides": {"optimize": {"timeout": 3600}},
-            "max_retries": 1,
-            "total_timeout": 28800,
-            "budget": {"gpu_hours_limit": 8.0},
-        },
-    }
+    recipe_dict = build_subset_recipe(
+        ds_dir=ds_dir,
+        dev_manifest=dev_manifest,
+        hjb_root=Path(args.hjb_root),
+        djb_root=Path(args.djb_root),
+        max_attempts=args.max_attempts,
+        max_samples_per_round=args.max_samples_per_round,
+    )
 
     recipe_path = work_dir / "recipe.yaml"
     recipe_path.write_text(yaml.safe_dump(recipe_dict, sort_keys=False), encoding="utf-8")

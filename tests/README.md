@@ -27,8 +27,8 @@
 | 验证场景 | 测试入口 |
 | --- | --- |
 | 算法闭环、候选提交、准入和预算终止 | [各算法](system_tests/library/algorithms)及[通用编排](system_tests/library/common/orchestrators) |
-| JEV 训练、候选准入与中断恢复 | [离线模型闭环 ST](system_tests/library/algorithms/model_harness_rsi/test_model_rsi_closed_loop.py) 使用本地生成的小模型权重。 |
-| LiteAgent 接入候选 JEV 及联合案例运行 | [Target ST](system_tests/adapters/targets/harness/test_hybrid_jev_agent_target.py) 核对并发候选各自使用的模型；[案例 ST](system_tests/examples/jev_model_rsi/test_hybrid_example.py) 验证三轮联合演进。两者使用主语言模型替身，Broker 参数需要 LiteAgent Task 镜像。 |
+| JEV 训练、候选准入与中断恢复 | [离线模型闭环 ST](system_tests/library/algorithms/model_harness_rsi/test_model_rsi_closed_loop.py) 使用本地生成的小模型权重；单 GPU 4B 子集验证见 [4B 子集验收](acceptance/jev_4b_smoke/README.md)。 |
+| LiteAgent 接入候选 JEV 及联合案例运行 | [Target ST](system_tests/adapters/targets/harness/test_hybrid_jev_agent_target.py) 核对并发候选各自使用的模型；[案例 ST](system_tests/examples/jev_model_rsi/test_hybrid_example.py) 验证三轮联合演进；[装配 ST](system_tests/acceptance/test_hybrid_workspace_assembly.py) 核对多组消融配方装配；G0–G4 消融见 [联合消融验收](acceptance/hybrid_coevolution/README.md)。两者使用主语言模型替身，Broker 参数需要 LiteAgent Task 镜像。 |
 | Paper 配方单轮端到端执行 | [Paper ST](system_tests/examples/paper_refinement) |
 | CANNBench brief 的产物交接、正式报告校验与恢复 | [CANNBench brief ST](system_tests/examples/cannbench/test_cannbench_scenario.py) 使用受管进程及本地命令替身，无需 Node.js 或 NPU。 |
 | 六方向 Tetris | [启动脚本 UT](unit_tests/examples/tetris_group/test_run.py) 核对配方冻结、CLI 参数与导出状态。[群体运行 ST](system_tests/examples/tetris/test_group_round.py) 核对训练导出、练习、正式评估和最终策略的身份。ST 使用带 Node.js 和 CPU PyTorch 的 Linux 容器，由 root 启动受管 Worker，模型调用使用替身。 |

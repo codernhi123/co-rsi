@@ -169,21 +169,21 @@ def _eval_one_model(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Official HarnessJevBench & DataJevBench blind comparison")
-    parser.add_argument("--base-model", default="/root/projects/Co-RSI/models/Qwen3.5-4B")
+    parser.add_argument("--base-model", default="./models/Qwen3.5-4B")
     parser.add_argument(
         "--kernel-summary",
-        default="/root/projects/Co-RSI/benchmarks/jev_fast_val/kernel_work/kernel_summary.json",
+        default="./local_runs/jev_blind_eval/kernel/kernel_summary.json",
     )
     parser.add_argument(
         "--blob-store",
-        default="/root/projects/Co-RSI/benchmarks/jev_fast_val/kernel_work/shared_blobs",
+        default="./local_runs/jev_blind_eval/kernel/shared_blobs",
     )
-    parser.add_argument("--hjb-root", default="/root/projects/Co-RSI/benchmarks/HarnessJevBench")
-    parser.add_argument("--djb-root", default="/root/projects/Co-RSI/benchmarks/DataJevBench")
-    parser.add_argument("--piccolo-root", default="/root/projects/Co-RSI/benchmarks/Piccolo")
+    parser.add_argument("--hjb-root", default="./benchmarks/HarnessJevBench")
+    parser.add_argument("--djb-root", default="./benchmarks/DataJevBench")
+    parser.add_argument("--piccolo-root", default="./benchmarks/Piccolo")
     parser.add_argument(
         "--results-dir",
-        default="/root/projects/Co-RSI/benchmarks/jev_fast_val/official_eval",
+        default="./local_runs/jev_blind_eval/official_eval",
     )
     parser.add_argument("--skip-base", action="store_true")
     args = parser.parse_args()

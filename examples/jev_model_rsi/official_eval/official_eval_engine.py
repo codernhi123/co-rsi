@@ -24,7 +24,7 @@ class _OfficialJevCore:
         *,
         model_dir: str,
         peft_adapter_dir: str | None = None,
-        piccolo_repo_dir: str = "/root/projects/Co-RSI/benchmarks/Piccolo",
+        piccolo_repo_dir: str = "./benchmarks/Piccolo",
         device: str = "cuda:0",
         dtype: str = "bfloat16",
         model_id: str = "Qwen3.5-4B",
@@ -123,13 +123,13 @@ class _OfficialJevCore:
 
 
 class HarnessEngine:
-    provenance = {"implementation": "docs/research/jev_model_rsi/reproduction/official_eval_engine.py"}
+    provenance = {"implementation": "examples/jev_model_rsi/official_eval/official_eval_engine.py"}
 
     def __init__(
         self,
         model_dir: str,
         peft_adapter_dir: str | None = None,
-        piccolo_repo_dir: str = "/root/projects/Co-RSI/benchmarks/Piccolo",
+        piccolo_repo_dir: str = "./benchmarks/Piccolo",
         device: str = "cuda:0",
         dtype: str = "bfloat16",
         model_id: str = "Qwen3.5-4B",
@@ -159,7 +159,7 @@ class DataEngine:
         self,
         model_dir: str,
         peft_adapter_dir: str | None = None,
-        piccolo_repo_dir: str = "/root/projects/Co-RSI/benchmarks/Piccolo",
+        piccolo_repo_dir: str = "./benchmarks/Piccolo",
         device: str = "cuda:0",
         dtype: str = "bfloat16",
         model_id: str = "Qwen3.5-4B",

@@ -34,11 +34,12 @@
 - [受管执行、提交与恢复](zh/explanation/execution-and-recovery.md)
 - [RRSI 演进策略](zh/explanation/rrsi-search.md)
 
-## 案例与研究
+## 案例
 
 - [SearchQA](../examples/searchqa_harness/README.md)
 - [AIME](../examples/aime_harness/README.md)
 - [Hello World](../examples/hello_world/README.md)
 - [论文改进](../examples/paper_refinement/README.md)
 - [Ascend C 算子](../examples/cannbench/README.md)
-- [研究对照与迁移](research/README.md)
+- [JEV 模型演进](../examples/jev_model_rsi/README.md)
+- [全部官方案例](../examples/README.md)

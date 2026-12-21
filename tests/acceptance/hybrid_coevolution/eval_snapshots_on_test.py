@@ -22,7 +22,7 @@ from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.evaluation.facts import EvaluationRecorder
 from corsi.kernel.recipe import load_recipe
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
-from docs.research.hybrid_coevolution.reproduction.run_ablation import (
+from tests.acceptance.hybrid_coevolution.run_ablation import (
     _ensure_api_credentials,
     _extract_test_telemetry,
     _load_env_file_if_needed,
@@ -109,7 +109,6 @@ def _evaluate_one_snapshot(
         target_cfg["adapter"]["config"]["jev_backend"] = "portable_jev"
 
     recipe_cfg = {
-        "schema_version": 1,
         "name": f"test-eval-{label.lower()}",
         "target": target_cfg,
         "scope": {
@@ -187,7 +186,7 @@ def main() -> None:
     parser.add_argument("--manifest", required=True, help="Target benchmark manifest.json")
     parser.add_argument(
         "--benchmark-module",
-        default="docs.research.hybrid_coevolution.reproduction.local_corpus_benchmark",
+        default="examples.jev_model_rsi.src.local_corpus_benchmark",
     )
     parser.add_argument("--benchmark-name", default="LocalCorpusHotpotQA")
     parser.add_argument(

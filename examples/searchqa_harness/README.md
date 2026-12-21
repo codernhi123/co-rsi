@@ -53,3 +53,19 @@ corsi run --config builtin:searchqa/variants/liteagent-full/liteagent-searchqa-a
 原 `experiments/harness-method-comparison/` 下的 SearchQA 配方已迁到表中的路径。旧全量基线的初始 `components.yaml` 采用默认组件范围，其中包含 `middleware/**`。新全量基线的组件声明与四个方法相同。当前 JiuwenSwarm 方法把本地进程路径明确绑定到 Worker，生成的容器 Target 与基线使用同一绑定。
 
 为当前配对使用表中的基线和方法准备新运行。继续已准备的运行时，使用原输出目录执行相应的 `--resume` 命令。完成后在两份 `input/dataset/manifest.json` 中核对 Test 成员、顺序和评分协议，并在报告中核对初始快照和答题模型，再比较 Test 结果。
+
+### 对比条件与预算说明
+
+[LiteAgent SearchQA SkillOpt](variants/liteagent-sampled/liteagent-searchqa-skillopt.yaml) 只演进 Skill，采用 2 个 epoch、每批 8 题、最多 8 个快速批次，在第二个完整 epoch 结束后执行慢速／元更新，并显式开启 Train 参考答案反馈；其训练反馈、编辑范围与指令方法不同于其他变体，比较时应单独记录。[方法说明](../../library/algorithms/skillopt/README.md)
+
+JiuwenSwarm 抽样组使用 32/16/32 和 seed 42：component 为 batch 8 / 4 次，GEPA 为 1 epoch / reflection 3 / 最多 11 次，ACE 为 1 epoch / batch 8，OPRO 为 4 轮 × 4 候选并使用完整 Train 32 评分，AHE 为 4 步 / debugger 8 / 已有 LiteAgent 编辑器 30 轮。普通 Worker 输出 32768 / 600 秒，AHE 编辑阶段 1200 秒；Target 输出 16384 / 300 秒 / 10 轮 / 11 次 HTTP。`prompt/skill/config` 是当前真实加载范围，不开放 `tool/code`。
+
+运行前可用 `uv run corsi agent plan --config FILE` 查看答题 Harness、演进 Worker 和各自镜像，并用 `uv run corsi doctor --experiment FILE --components` 核对组件与运行环境。要使用已安装的本机 Worker，可将 `agent.worker.container_image` 设为 `null`，并为外部 Worker 指定 `agent.worker.environment`。
+
+### HotpotQA 源码子树演进
+
+[HotpotQA 子树配方](variants/jiuwenswarm-sampled/jiuwenswarm-hotpotqa-subtrees-ahe.yaml) 使用 `jiuwenswarm-source` 做题，使用 LiteAgent 编辑声明的 Python 子树、系统提示词和 Skill，最多演进两轮。
+
+1. 在 Linux 控制器准备源码环境，将实际路径填入配方副本的 `agent.target.source_environment`。使用本机 Broker 时，配方声明的源码产物目录会自动只读挂载。 [JiuwenSwarm 源码环境](../../docs/zh/how-to/install.md#jiuwenswarm-源码与-worker)
+2. 按 `benchmark.config.splits` 提供 HotpotQA JSONL（相对路径从配方副本所在目录解析）。默认切分是 32 Train、16 Validation 和 32 Test，更换数据时同步更新计数及相关采样额度。 [JSONL 格式](../../docs/zh/tutorial/01-first-evolution.md#使用自己的问答数据)
+3. 对配方副本执行 `corsi doctor --experiment FILE --components`，再运行 `corsi run --config FILE --output local_runs/hotpotqa-ahe --audit-final`。

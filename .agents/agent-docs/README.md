@@ -47,4 +47,4 @@ flowchart LR
 | `werewolf-arena` | 游戏状态、玩家会话与多角色候选评估 | [狼人杀场景](designs/D-20261123-werewolf-arena/design.md) | 群体游戏、私有练习与按用途归档：[S-35](specs/S-35-werewolf-arena.md) · [S-36](specs/S-36-games.md) · [N-游戏迁移](notes/N-20261203-games-migration.md) · [N-游戏归档](notes/N-20261207-game-storage.md) |
 | `host-runtime` | 选择、启动和复用本地或外部 Broker | [宿主运行环境](designs/D-20261124-host-runtime/design.md) | Broker 发现与热修订继承：[S-25](specs/S-25-broker-selection.md) · [N-轮间热修订](notes/N-20261203-component-hotfix.md) |
 
-D 使用 `D-YYYYMMDD-<module>` 目录，S 使用全局唯一编号的 `specs/S-NN-<topic>.md` 平铺，N 使用 `N-YYYYMMDD-<topic>.md` 平铺，通过 `modules` 与相关 D 关联。研究条件与实验结果由[方法比较研究](../../docs/research/harness-method-comparison/README.md)维护，文档写作与只读校验见[维护规则](../skills/corsi-doc-writing/references/document-metadata.md)。
+D 使用 `D-YYYYMMDD-<module>` 目录，S 使用全局唯一编号的 `specs/S-NN-<topic>.md` 平铺，N 使用 `N-YYYYMMDD-<topic>.md` 平铺，通过 `modules` 与相关 D 关联。研究条件与方法变体由[SearchQA 案例](../../examples/searchqa_harness/README.md)与[历史基线说明](../../docs/zh/how-to/manage-runs.md#历史基线与主表对照)维护，文档写作与只读校验见[维护规则](../skills/corsi-doc-writing/references/document-metadata.md)。

@@ -15,7 +15,7 @@ def test_prepare_hybrid_workspace_bfcl_v3_validates_all_recipes(
     monkeypatch,
     capsys,
 ) -> None:
-    from docs.research.hybrid_coevolution.reproduction.prepare_hybrid_workspace import main
+    from tests.acceptance.hybrid_coevolution.prepare_hybrid_workspace import main
 
     ws_dir = tmp_path / "ws_bfcl"
     pool_path = tmp_path / "missing-pool.jsonl"

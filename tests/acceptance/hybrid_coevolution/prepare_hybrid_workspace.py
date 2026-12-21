@@ -2,15 +2,15 @@
 
 Usage:
     # 1. Dry-run offline validation of all recipes (no network/API required):
-    uv run python -m docs.research.hybrid_coevolution.reproduction.prepare_hybrid_workspace \
+    uv run python -m tests.acceptance.hybrid_coevolution.prepare_hybrid_workspace \
         --work-dir /tmp/hybrid_m4_validate --mock-datasets-for-validation --validate-recipes
 
     # 2. Full preparation on WSL/GPU with Local-Corpus HotpotQA + 3-tier anchor pool:
-    uv run python -m docs.research.hybrid_coevolution.reproduction.prepare_hybrid_workspace \
+    uv run python -m tests.acceptance.hybrid_coevolution.prepare_hybrid_workspace \
         --work-dir ./local_runs/hybrid_coevolution_m4 \
         --benchmark local_corpus_hotpotqa \
-        --base-model /root/projects/Co-RSI/models/Qwen3.5-4B \
-        --pool-path /root/projects/Co-RSI/benchmarks/jev_fast_val/datasets/train_pool.jsonl \
+        --base-model ./models/Qwen3.5-4B \
+        --pool-path ./datasets/train_pool.jsonl \
         --validate-recipes
 """
 
@@ -28,12 +28,10 @@ from corsi.agents.liteagent import materialize_benchmark
 from corsi.contracts.model_rsi import ModelRef
 from corsi.kernel.recipe import load_recipe
 from corsi.substrate.storage.blob_store import BlobStore
-from docs.research.hybrid_coevolution.reproduction.bfcl_v3_benchmark import (
-    BfclV3MultiTurnBenchmark,
+from examples.jev_model_rsi.src.bfcl_v3_benchmark import (
     prepare_bfcl_v3_multi_turn,
 )
-from docs.research.hybrid_coevolution.reproduction.local_corpus_benchmark import (
-    LocalCorpusHotpotQA,
+from examples.jev_model_rsi.src.local_corpus_benchmark import (
     prepare_local_corpus_hotpotqa,
 )
 
@@ -258,8 +256,8 @@ def _harness_operator_configs(
             "middleware": ["middleware/jev_gate.py", "middleware/jev_gate_config.yaml"],
             "resource_selection": ["agent.yaml"],
         },
-        "editable_components": ["prompt", "skill", "code", "config"],
-        "readonly_components": ["tool"],
+        "editable": ["prompt", "skill", "code", "config"],
+        "readonly": ["tool"],
     }
     declarations = {
         "code": ["middleware/**"],
@@ -479,8 +477,8 @@ def build_recipes(
 
     worker_block = {
         "client": {
-            "module": "corsi.adapters.workers.native.client",
-            "name": "NativeAgentClient",
+            "module": "corsi.adapters.workers.client",
+            "name": "AgentClient",
             "config": {
                 "backend": "liteagent",
                 "api_key_env": "OPENAI_API_KEY",
@@ -507,7 +505,7 @@ def build_recipes(
             "grading_timeout": 10,
             "total_timeout": 14400,
             "benchmark": {
-                "module": "docs.research.hybrid_coevolution.reproduction.local_corpus_benchmark",
+                "module": "examples.jev_model_rsi.src.local_corpus_benchmark",
                 "name": "LocalCorpusHotpotQA",
                 "config": {"manifest": str(primary_manifest.resolve())},
             },
@@ -520,7 +518,7 @@ def build_recipes(
             "grading_timeout": 15,
             "total_timeout": 14400,
             "benchmark": {
-                "module": "docs.research.hybrid_coevolution.reproduction.bfcl_v3_benchmark",
+                "module": "examples.jev_model_rsi.src.bfcl_v3_benchmark",
                 "name": "BfclV3MultiTurnBenchmark",
                 "config": {"manifest": str(primary_manifest.resolve())},
             },
@@ -847,17 +845,17 @@ def main() -> None:
         default="local_corpus_hotpotqa",
         choices=("local_corpus_hotpotqa", "bfcl_v3_multi_turn", "searchqa"),
     )
-    parser.add_argument("--base-model", default="/root/projects/Co-RSI/models/Qwen3.5-4B")
+    parser.add_argument("--base-model", default="./models/Qwen3.5-4B")
     parser.add_argument(
         "--pool-path",
-        default="/root/projects/Co-RSI/benchmarks/jev_fast_val/datasets/train_pool.jsonl",
+        default="./datasets/train_pool.jsonl",
     )
     parser.add_argument(
         "--hotpotqa-splits-dir", type=Path,
         help="Directory containing the selected HotpotQA train.jsonl, val.jsonl and test.jsonl "
              "(default: <cache-root>/hotpotqa).",
     )
-    parser.add_argument("--cache-root", default="/root/.cache/corsi")
+    parser.add_argument("--cache-root", default="./.cache/corsi")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--mock-datasets-for-validation", action="store_true")
     parser.add_argument("--validate-recipes", action="store_true")

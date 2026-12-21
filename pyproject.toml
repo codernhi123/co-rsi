@@ -176,7 +176,6 @@ explicit-preview-rules = true
     "UP",
 ]
 ".agents/skills/**" = ["T201"]
-"docs/research/**" = ["T201"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "sys.stdout.write".msg = "Use logging for diagnostics. Preserve stdout for explicit output protocols."

@@ -14,30 +14,30 @@
 | G3 | 用 `composite` 的 `sequence` 交替演进 Harness 和模型。 |
 | G4 | 用 `composite` 的 `dag` 根据停滞轮数、JEV 校准误差和工具意图错配率切换阶段。 |
 
-`G0_NO_JEV` 提供不启用 JEV Rail 的基线，`G3_SMOKE` 保留 H→M→H 三次尝试，`G4_ROUTER` 使用故障归因和切换阈值选择阶段。当前脚本可显式选择 SearchQA、本地语料 HotpotQA 或 BFCL-v3 Multi-Turn。默认题量为 Train 32、Val 16、Test 32，`p2` 默认将 Val 调为 32。每批配对需保留实际配方、题目成员与顺序、初始权重、答题模型和训练预算。 [配方生成](reproduction/prepare_hybrid_workspace.py)
+`G0_NO_JEV` 提供不启用 JEV Rail 的基线，`G3_SMOKE` 保留 H→M→H 三次尝试，`G4_ROUTER` 使用故障归因和切换阈值选择阶段。当前脚本可显式选择 SearchQA、本地语料 HotpotQA 或 BFCL-v3 Multi-Turn。默认题量为 Train 32、Val 16、Test 32，`p2` 默认将 Val 调为 32。每批配对需保留实际配方、题目成员与顺序、初始权重、答题模型和训练预算。 [配方生成](prepare_hybrid_workspace.py)
 
 ## 准备和运行
 
 在仓库根目录运行以下命令。替身数据准备只验证资源布局和配方装配，命令会为每个成功加载的条件输出 `[VALIDATED]`。
 
 ```sh
-uv run python -m docs.research.hybrid_coevolution.reproduction.prepare_hybrid_workspace \
+uv run python -m tests.acceptance.hybrid_coevolution.prepare_hybrid_workspace \
   --work-dir ./local_runs/hybrid-validate --benchmark bfcl_v3_multi_turn \
   --strategy p2 --mock-datasets-for-validation --offline --validate-recipes
 ```
 
-正式运行需要基础权重、JEV 训练池、目标 Benchmark 材料、兼容的 GPU 推理及训练环境，以及 Target 和 Worker 可访问的 OpenAI 兼容模型服务。将 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME` 和 `WORKER_MODEL_NAME` 配置在 `CORSI_MODEL_ENV_FILE` 指向的本地文件中。激活装好上述依赖和 CO-RSI 的 Python 环境，再从仓库根执行命令。下面以本地语料 HotpotQA 为例。 [题池准备](../jev_model_rsi/README.md#准备题池和运行盲评)
+正式运行需要基础权重、JEV 训练池、目标 Benchmark 材料、兼容的 GPU 推理及训练环境，以及 Target 和 Worker 可访问的 OpenAI 兼容模型服务。将 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME` 和 `WORKER_MODEL_NAME` 配置在 `CORSI_MODEL_ENV_FILE` 指向的本地文件中。激活装好上述依赖和 CO-RSI 的 Python 环境，再从仓库根执行命令。下面以本地语料 HotpotQA 为例。 [题池准备](../../../examples/jev_model_rsi/README.md#4b-jev-模型演进)
 
 ```sh
-python -m docs.research.hybrid_coevolution.reproduction.prepare_hybrid_workspace \
+python -m tests.acceptance.hybrid_coevolution.prepare_hybrid_workspace \
   --work-dir ./local_runs/hybrid-study --benchmark local_corpus_hotpotqa \
   --base-model "$JEV_BASE_MODEL" --pool-path "$JEV_TRAIN_POOL" \
   --cache-root "$CORSI_DATASET_CACHE" --validate-recipes
-python -m docs.research.hybrid_coevolution.reproduction.run_ablation \
+python -m tests.acceptance.hybrid_coevolution.run_ablation \
   --work-dir ./local_runs/hybrid-study --groups G0 G1 G2 G3 G4
 ```
 
-`ablation_manifest.json` 记录各组 Recipe、数据清单和权重存储。对照 `ablation_summary.json`、`ablation_summary.md` 和各组归档中的 Test 完成状态。扩展 Test 时可通过 [冻结快照重评脚本](reproduction/eval_snapshots_on_test.py) 评估同一批快照，并保留扩展题目清单。
+`ablation_manifest.json` 记录各组 Recipe、数据清单和权重存储。对照 `ablation_summary.json`、`ablation_summary.md` 和各组归档中的 Test 完成状态。扩展 Test 时可通过 [冻结快照重评脚本](eval_snapshots_on_test.py) 评估同一批快照，并保留扩展题目清单。
 
 ## 历史实测
 

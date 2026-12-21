@@ -24,7 +24,7 @@
 | [坦克竞技场](tank_arena/README.md) | 运行本地对战并查看回放。 |
 | [六人狼人杀](werewolf_arena/README.md) | 运行多 Harness 对局与优化。 |
 
-[研究文档](../docs/research/README.md)说明如何选择可比较的案例配置及核对结果。所有官方案例均通过 `corsi run/prepare/doctor --config <yaml>` 统一运行，无需声明 `schema_version`，并以 `target.kind`（`agent` 或 `workspace`）区分演化对象；通过 wheel 使用内置 benchmark 时，配置选择和单文件 YAML 示例见 [SearchQA 案例](searchqa_harness/README.md)。
+比较不同案例配置及核对结果的方法见[查看、恢复和比较已有运行](../docs/zh/how-to/manage-runs.md#比较最终版本)。所有官方案例均通过 `corsi run/prepare/doctor --config <yaml>` 统一运行，无需声明 `schema_version`，并以 `target.kind`（`agent` 或 `workspace`）区分演化对象；通过 wheel 使用内置 benchmark 时，配置选择和单文件 YAML 示例见 [SearchQA 案例](searchqa_harness/README.md)。
 
 ## 维护案例
 
@@ -32,6 +32,6 @@
 
 运行时加载的初始候选保留在 `seed/`。多个变体可以引用同一起点，确有不同起点时才按材料组织 `seeds/<名称>/`。只在案例有专属实现时建立 `src/`，候选工程内部的源码保留原布局。根目录可保留用户直接调用的脚本。任务和知识资源由实际读取它们的案例或组件维护。
 
-研究条件和结果通过研究文档引用具体版本的案例。运行归档、凭据、缓存和临时排错材料保存在用户工作区。
+专项消融与历史实验条件由对应的[专项验收文档](../tests/acceptance/hybrid_coevolution/README.md)或案例说明维护，引用时注明具体版本的配置。运行归档、凭据、缓存和临时排错材料保存在用户工作区。
 
 案例的 `task/` 保存运行时交给 Agent 的任务目标、角色指令和交付要求；框架读取的阶段绑定及可选参数可放在案例级 `config/`。领域知识正文放在 `knowledge/`，资源准备步骤写给运行案例的用户。需要用户填写的环境配置可提供 `*.example.yaml`，以占位值和环境变量名说明所需字段。

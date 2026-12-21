@@ -22,6 +22,14 @@ uv run corsi report --output ./runs/searchqa/evolution --compare ./runs/searchqa
 
 也可以把接续分支作为 `--output`。比较结果包含分支来源和检查点。SWE-bench 比较还核对评分轨迹记录的实际 Task 镜像，镜像不一致时会报告两边的镜像身份。
 
+需要把配对核对结果单独写入候选目录的 `reports/pair-audit.json` 时，可直接调用 [配对检查工具](../../../src/corsi/reports/verify_experiment_pair.py)：
+
+```sh
+uv run python -m corsi.reports.verify_experiment_pair \
+  --baseline local_runs/searchqa/baseline \
+  --candidate local_runs/searchqa/ace --require-complete
+```
+
 一份实际生成的离线报告可以这样写。「第一次尝试改了 `prompts/system.md`，候选 Validation 从 0% 升至 100% 并被采用。基线和选中版本在同一题上的 Test 分别为 0% 与 100%，已知累计用量分别是 6 和 72 Token。」这份归档使用本地模型替身和一题 Test，结果用于演示怎样阅读报告。
 
 如果选中的仍是初始版本，可以写成「本次演进没有采用候选，最终 Test 评测的是初始 Harness」。演进报告的总用量还包含搜索阶段。比较单次答题成本时，查看报告中单列的最终 Test 用量。
@@ -42,7 +50,28 @@ uv run corsi report --output runs/transfer --compare runs/baseline
 
 ### 历史迁移配方和数据
 
-历史配方覆盖 SearchQA → MRQA NQ、SearchQA → MRQA TriviaQA 和 HotpotQA → MuSiQue。固定包依次为三个目标提供 75、75、30 道 Test。抽样配方从 FlashRSI 发布题池按各配方的切分参数取样。恢复既有运行时使用创建该运行的 Co-RSI 版本与冻结输入。 [历史配方与路线表](https://gitcode.com/Agent_RSI/CO-RSI/tree/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/experiments/transfer) · [发布题池的版本、校验值与切分记录](https://gitcode.com/Agent_RSI/CO-RSI/blob/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/src/corsi/adapters/benchmarks/context_qa/assets/sources.json) · [固定包来源](../../research/harness-method-comparison/README.md#历史基线与主表对照)
+历史配方覆盖 SearchQA → MRQA NQ、SearchQA → MRQA TriviaQA 和 HotpotQA → MuSiQue。固定包依次为三个目标提供 75、75、30 道 Test。抽样配方从 FlashRSI 发布题池按各配方的切分参数取样。恢复既有运行时使用创建该运行的 Co-RSI 版本与冻结输入。 [历史配方与路线表](https://gitcode.com/Agent_RSI/CO-RSI/tree/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/experiments/transfer) · [发布题池的版本、校验值与切分记录](https://gitcode.com/Agent_RSI/CO-RSI/blob/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/src/corsi/adapters/benchmarks/context_qa/assets/sources.json) · [固定包来源](#历史基线与主表对照)
+
+### 历史基线与主表对照
+
+早期基线先采用 supplied-context、无工具的对照，随后改用可追溯的 SearchQA initial-test 条件（参考指令和初始 Skill、10 轮、16384 输出 Token 上限、300 秒、high reasoning、1 次模型重试，启用受隔离的任务文件工具和模型出口；后续实际试跑改用 DeepSeek-V4.1-Flash-1017）。SearchQA 的 SkillOpt Hard/F1、固定包文本 EM/F1 和 HotpotQA 的 answer EM/F1 属于各自协议，比较时应先匹配同组输入。
+
+| 条件 | 当前入口或状态 | 可比较的范围 |
+| --- | --- | --- |
+| 发布题池抽样 | [SearchQA 抽样条件](../../../examples/searchqa_harness/README.md#方法变体与配对基线) | 按输入 manifest 核对同组抽样成员与顺序。 |
+| SearchQA 完整发布题池 | [LiteAgent 全量组](../../../examples/searchqa_harness/README.md#方法变体与配对基线) | 使用 skillopt2000 与 skillopt_hard_f1。OPRO 当前配置为 3 轮、每轮 4 个候选，AHE 为 3 步、debugger 最多 8 题。 |
+| FlashRSI 固定成员 | 已退役配方及冻结迁移 | 固定源集为 100 Train、50 Gate、300 Test。SearchQA 用 text_em_f1，HotpotQA 用 hotpot_answer_em_f1。 |
+
+主表对齐专项取 FlashRSI `cbba2e081108ae98dad0477d147a36c1499086df` 的实验 YAML 与公开版本链，数据使用 `gxh_experiment` 中 `b464e6931189d5da74bd644fc564fed54faf4823` 的固定包（manifest SHA256：`14a81c76d302c66aa786f44da48f01f9b0cba8e1419d631b2526b1959c7735c5`）。旧发布题池来自 `RUC-NLPIR/FlashRSI@8e226b748e648d4e001cf247f255cfb9eb752292`，各数据集来源与校验值见 `9084a0fa:src/corsi/adapters/benchmarks/context_qa/assets/sources.json`。
+
+| 方法 | 历史研究采用的对齐口径 |
+| --- | --- |
+| GEPA | 1 epoch、反思批次 3、跳过满分、Pareto、不合并，证据上限 24000，seed 42；固定集计 1954 搜索题次，300 道 Sealed 题独立审计。 |
+| ACE | offline、1 epoch、batch 1、eval 每 100 步、反思 3、curator 频率 1、playbook 预算 8000、编辑预算 4、证据上限 24000；周期验证选择交付版本。 |
+| OPRO | 5 轮 × 4 条文本候选，同轮共享当前 Train 最佳父本；history 20、threshold 0.1、few-shot 3、证据上限 24000、seed 42。 |
+| AHE | 最多 5 步，目标分 1，启用 debugger、最多 10 题、证据上限 30000；允许在五类资源内增删，按 selection-dev 对齐目的做独立 Gate 选优。 |
+
+历史 SearchQA ACE/OPRO/AHE 的 Target 上限是 16384/300 秒、Worker 是 32768/600 秒；SearchQA GEPA 及 HotpotQA 四方法分别是 32768/600 秒、65536/900 秒。方法的通用阶段、产物与选择规则见 [编排设计](../../../.agents/agent-docs/designs/D-20261116-orchestration/design.md)。
 
 ## 恢复或另开一次运行
 

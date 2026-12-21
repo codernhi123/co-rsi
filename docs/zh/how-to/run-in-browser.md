@@ -78,7 +78,7 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 
 ## 调整模板和运行
 
-方法比较与冻结迁移在任务模板中按研究问题分组。选中研究配方后，页面带入该配方的任务、方法、预算和编辑范围。保留这些设置即可直接运行该 YAML。在通用模板上切换方法时，页面采用产品默认策略，并按当前 Harness 的资源计算可编辑范围。 [研究入口与配对条件](../../research/README.md)
+方法比较与冻结迁移在任务模板中按研究问题分组。选中研究配方后，页面带入该配方的任务、方法、预算和编辑范围。保留这些设置即可直接运行该 YAML。在通用模板上切换方法时，页面采用产品默认策略，并按当前 Harness 的资源计算可编辑范围。 [SearchQA 变体与配对基线](../../../examples/searchqa_harness/README.md#方法变体与配对基线)
 
 - 「高级选项 · 编辑 YAML」可以在启动前核对或调整生成的配置。 [SearchQA 的训练和尝试模式](../../../examples/searchqa_harness/README.md#固定数据和配置)
 - 「新建实验」还可导入 YAML、选择方法模板或收窄可编辑范围。算子并发上限和活跃 Worker 上限留空时继承模板。实际值见详情中的归档配置。

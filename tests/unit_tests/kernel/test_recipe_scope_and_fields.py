@@ -261,3 +261,11 @@ def test_retired_experiments_directory_lint_rejects_files(tmp_path):
     issues = check.retired_directory_diagnostics(tmp_path)
     assert len(issues) == 1
     assert "RETIRED_DIRECTORY" in issues[0]
+
+    research = tmp_path / "docs/research/demo/README.md"
+    research.parent.mkdir(parents=True)
+    research.write_text("# retired\n", encoding="utf-8")
+    issues = check.retired_directory_diagnostics(tmp_path)
+    assert len(issues) == 2
+    assert all("RETIRED_DIRECTORY" in item for item in issues)
+    assert any(item.startswith("docs/research/") for item in issues)

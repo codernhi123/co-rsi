@@ -176,7 +176,7 @@ corsi agent check --backend jiuwenswarm-source --environment /absolute/private/j
 
 以 [JiuwenSwarm 单题配置](../../../examples/hello_world/jiuwenswarm.yaml)为起点，将 `agent.backend` 改为 `jiuwenswarm-source`，移除 `agent.environment`，将 `system_prompt` 设为空字符串，在 `agent.target.source_environment` 填写上面的外部目录。运行时仍使用同版本的 JiuwenSwarm Task 镜像。Broker 的 `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` 指向外部目录的 `artifacts`，并让 Broker 与 Docker daemon 通过同一绝对路径只读访问。
 
-默认源码 Target 使用完整项目布局。可通过 `agent.target.source_layout` 选定 `process-cli` 或 `harness-subtrees` 等受限布局，再用 `evolution.modules` 收窄编辑范围。子树配方固定布局外文件与启动所需的 Process CLI 文件，在声明范围内允许增加、修改和删除 Python 文件。源码产物准备计入任务时限，相同内容与环境复用产物，已登记产物损坏或缺失时停止。编辑者通过 `agent.worker` 独立选择。[HotpotQA 子树配方](../../research/harness-method-comparison/README.md#hotpotqa-源码子树演进)
+默认源码 Target 使用完整项目布局。可通过 `agent.target.source_layout` 选定 `process-cli` 或 `harness-subtrees` 等受限布局，再用 `evolution.modules` 收窄编辑范围。子树配方固定布局外文件与启动所需的 Process CLI 文件，在声明范围内允许增加、修改和删除 Python 文件。源码产物准备计入任务时限，相同内容与环境复用产物，已登记产物损坏或缺失时停止。编辑者通过 `agent.worker` 独立选择。[HotpotQA 子树配方](../../../examples/searchqa_harness/README.md#hotpotqa-源码子树演进)
 
 已在 Docker 的 Linux amd64/Python 3.12 环境验证 POSIX 产物锁与恢复、真实 Worker 和源码 A/B/A；模型使用本地 HTTP 替身，不代表真实模型成绩或演进收益。测试入口为 `tests/unit_tests/agents/jiuwenswarm/test_source_target.py` 和 `tests/system_tests/agents/jiuwenswarm/test_jiuwenswarm_unified_harness.py`，后者使用本地模型替身。
 

@@ -120,7 +120,7 @@ Recipe 指定算法入口与阶段绑定。Registry 按阶段解释短名，也�
 | OPRO | 通用原生入口选择 Batch，按候选数组织提案，历史优质指令作为提案依据。历史研究另有共享父本、Train 历史最优和同分保留较早版本的规则，配方应明确所用流程。 |
 | AHE | 从 current 的 Train 证据诊断，编辑器可提交修改预测，归因 Gate 用父子报告解释逐题变化。现有通用流程交付正常结束时的 current；历史研究提出对保留版本作 selection-dev 最终选优。 |
 
-[方法装配](../../../../src/corsi/run/native_methods.py) · [方法实现](../../../../library/README.md) · [研究条件](../../../../docs/research/harness-method-comparison/README.md)
+[方法装配](../../../../src/corsi/run/native_methods.py) · [方法实现](../../../../library/README.md) · [SearchQA 方法变体](../../../../examples/searchqa_harness/README.md#方法变体与配对基线)
 
 ## GEPA、ACE 与 AHE 的方法设计
 

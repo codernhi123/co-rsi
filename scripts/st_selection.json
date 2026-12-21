@@ -452,7 +452,8 @@
       ],
       "replay_e2e": [
         "tests/system_tests/library/algorithms/model_harness_rsi/test_model_rsi_closed_loop.py",
-        "tests/system_tests/adapters/targets/harness/test_hybrid_jev_agent_target.py"
+        "tests/system_tests/adapters/targets/harness/test_hybrid_jev_agent_target.py",
+        "tests/system_tests/acceptance/test_hybrid_workspace_assembly.py"
       ],
       "live_env": []
     },

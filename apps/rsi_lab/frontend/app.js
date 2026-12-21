@@ -1053,7 +1053,6 @@ function renderBaseOptions(preferredPath = "") {
     research.get(item.research_group).push(item);
   }
   const researchLabels = {
-    "harness-method-comparison": "研究 · Harness 演进方法比较",
     transfer: "研究 · 冻结 Harness 跨数据集迁移",
   };
   $("counts").disabled = artifact;

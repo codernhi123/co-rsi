@@ -786,18 +786,28 @@ def example_config_semantic_diagnostics(root):
 
 def retired_directory_diagnostics(root):
     issues = []
-    retired = root / "experiments"
-    tracked = set()
-    if (root / ".git").exists():
-        tracked = git_paths(root, "ls-files", "--cached", "--", "experiments") - git_paths(
-            root, "ls-files", "--deleted", "--", "experiments"
-        )
-    has_files = retired.is_file() or (retired.is_dir() and any(retired.rglob("*")))
-    if has_files or tracked:
-        issues.append(
+    retired_rules = (
+        (
+            "experiments",
             "experiments/ RETIRED_DIRECTORY 顶层 experiments/ 已退役，"
-            "公开配方请置于 examples/，研究记录置于 docs/research/"
-        )
+            "公开配方请置于 examples/，专项验收置于 tests/acceptance/，通用说明置于 docs/",
+        ),
+        (
+            "docs/research",
+            "docs/research/ RETIRED_DIRECTORY docs/research/ 已退役，"
+            "案例说明请置于 examples/，专项验收置于 tests/acceptance/，通用说明置于 docs/",
+        ),
+    )
+    for rel, message in retired_rules:
+        retired = root / rel
+        tracked = set()
+        if (root / ".git").exists():
+            tracked = git_paths(root, "ls-files", "--cached", "--", rel) - git_paths(
+                root, "ls-files", "--deleted", "--", rel
+            )
+        has_files = retired.is_file() or (retired.is_dir() and any(retired.rglob("*")))
+        if has_files or tracked:
+            issues.append(message)
     return issues
 
 
