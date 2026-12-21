@@ -60,10 +60,10 @@ def handler(world, execute_token, control_token, output_chars, root=None, task_i
             pass
 
         def handle_post(self):
-            expected = execute_token if self.path == "/execute" else control_token
-            if self.path not in ("/execute", "/finish"):
+            if self.path not in ("/call", "/finish"):
                 self.send_error(404)
                 return
+            expected = execute_token if self.path == "/call" else control_token
             if not secrets.compare_digest(self.headers.get("Authorization", ""), "Bearer " + expected):
                 self.send_error(403)
                 return
@@ -72,18 +72,57 @@ def handler(world, execute_token, control_token, output_chars, root=None, task_i
                 if not 0 < length <= REQUEST_LIMIT:
                     raise ValueError("AppWorld request exceeds byte limit")
                 value = json.loads(self.rfile.read(length))
+            except (ValueError, TypeError):
+                if self.path == "/call":
+                    payload = json.dumps({"error": "Invalid AppWorld request payload"}).encode()
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                self.server.failed = True
+                self.send_error(500, "AppWorld environment operation failed")
+                return
+            if self.path == "/call":
+                arguments = value.get("arguments") if isinstance(value, dict) else None
+                valid = (
+                    isinstance(value, dict)
+                    and value.get("name") == "appworld_execute"
+                    and isinstance(arguments, dict)
+                    and arguments.keys() == {"code"}
+                    and isinstance(arguments["code"], str)
+                )
+                if not valid:
+                    payload = json.dumps({"error": "Supply a Python code string for appworld_execute"}).encode()
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                try:
+                    with redirect_stdout(sys.stderr):
+                        text = world.execute(arguments["code"])
+                    suffix = "\n[AppWorld output truncated]" if len(text) > output_chars else ""
+                    formatted = text[:output_chars] + suffix
+                    payload = json.dumps({"output": formatted}, allow_nan=False).encode()
+                except Exception:
+                    self.server.failed = True
+                    self.send_error(500, "AppWorld environment operation failed")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            try:
                 with redirect_stdout(sys.stderr):
-                    if self.path == "/execute":
-                        valid = isinstance(value, dict) and value.keys() == {"code"}
-                        if not valid or not isinstance(value["code"], str):
-                            raise ValueError("Expected one Python code string")
-                        text = world.execute(value["code"])
-                        result = dict(output=text[:output_chars], truncated=len(text) > output_chars)
-                    else:
-                        if value != {}:
-                            raise ValueError("Finish takes no model-supplied score")
-                        result = save_state(world, root, task_id)
-                        self.server.finished = True
+                    if value != {}:
+                        raise ValueError("Finish takes no model-supplied score")
+                    result = save_state(world, root, task_id)
+                    self.server.finished = True
                 payload = json.dumps(result, allow_nan=False).encode()
             except Exception:
                 # Infrastructure errors terminate the world; Python task errors normally

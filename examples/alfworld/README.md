@@ -54,7 +54,7 @@ PYTHONPATH="$PWD/src:$PWD" .venv/bin/python -m corsi run --config examples/alfwo
 
 ## 正式运行
 
-配置 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME` 后，在新目录运行下方命令。会产生模型费用，`--offline` 仅限制数据获取。Target 每次最多 2048 输出 token，每题 51 轮含最后的文本回复、1200 秒。LiteAgent Worker 每次 16384 输出 token、600 秒。评分 60 秒，框架重试为 0，模拟器进程输出上限 1 MiB。模型上下文和价格由服务端决定，配方未设置全局 token 或费用上限。
+配置 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME` 后，在新目录运行下方命令。会产生模型费用，`--offline` 仅限制数据获取。初始 Skill 位于 `examples/alfworld/seed/skills/alfworld/SKILL.md`（通过 `target.seed` 加载）。Target 每次最多 2048 输出 token，每题 52 轮（含读取 Skill、最多 50 步动作与最终回复）、1200 秒。LiteAgent Worker 每次 16384 输出 token、600 秒。评分 60 秒，框架重试为 0，模拟器进程输出上限 1 MiB。模型上下文和价格由服务端决定，配方未设置全局 token 或费用上限。
 
 ```bash
 PYTHONPATH="$PWD/src:$PWD" .venv/bin/python -m corsi run --config examples/alfworld/tsi.yaml --output local_runs/alfworld-tsi --offline --audit-final

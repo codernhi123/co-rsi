@@ -276,19 +276,15 @@ Harness 派发、模型与工具配置、宿主或 Broker 执行、用量校验�
 可继承它；`LocalCommandTarget` 是可选命令执行器，不承担原生 Harness 流程。
 Broker 选择、Scope Filter 绑定和冻结迁移的 Target 比较同时识别新旧原生入口。
 
-## AppWorld 交互 Harness
+## 通用 `resources` Profile 与 `target.seed` 覆盖
 
-`appworld` 的资源声明、候选准备、执行循环和工具桥集中在 `src/corsi/agents/appworld/`。
-它复用 LiteAgent 的候选加载、可信模型网关和用量记录，仅开放 prompt 与 skill 资源；
-工具、运行时和 Agent 配置固定。它不提供编辑 Worker，Experiment 显式选择独立 Worker。
+为避免在公共 Harness 中增加 Benchmark 专属 Profile（如旧 `spreadsheetbench`、`polyglot`），实验级初始资源与可演进范围统一通过通用机制表达：
 
-`adapters/targets/appworld.py:AppWorldTarget` 继承 `LocalTarget`，只补充已准备任务的
-公开数据交接，以及绑定 snapshot/task/content/repetition 的数据库状态校验和发布。
-Benchmark 持有隐藏测试，在独立进程中评分；具体数据与评分职责见
-[Benchmark 设计](../D-20261105-benchmark-integration/design.md#appworld-交互环境)。
-公共 Target、Worker 与 Benchmark 接口保持不变。
+- **LiteAgent 通用 `resources` Profile**：允许宿主机模式演进 `prompt` 与 `skill`，不要求绑定容器镜像；与 JiuwenSwarm 的 `resources` Profile 保持一致，收窄范围由 Recipe `target.components` 声明。
+- **`target.seed` 初始资源覆盖**：`target.kind: agent` 支持声明实验级 `seed` 目录（相对配置来源解析，不追加到 `sources` 列表）。准备阶段先经 `collect_seed_overlay()` 按当前 `profile` 上限（而非整个后端上限）校验路径安全性、拒绝符号链接/越界/保护路径覆盖及未注册 `seed_sync` 的后端，仅允许 `prompt`/`skill` 类别，并在 `plan_experiment()` 中冻结 `seed_checksums`；`apply_seed_overlay()` 核对摘要一致后覆盖到已物化的后端目录并调用 `Harness.seed_sync` 钩子同步配置（LiteAgent 与 JiuwenSwarm）。
 
-所有任务复用固定版本环境镜像。当前支持 Linux/WSL 宿主或外层实验容器；每次任务
-建立独立环境进程、临时目录和数据库，沿用受管进程终止与回收证明。每题不单独启动
-容器，官方远程环境服务和 Broker Task 入口不在当前支持范围。正常交互结束但没有
-最终文字仍导出状态评分，模型调用和设施错误继续作为失败记录。
+## `LocalTarget` 托管交互式环境
+
+`LocalTarget` 支持 `execution.workspace.kind == "interactive_env"` 且 `execution.result.kind == "env_artifacts"` 的宿主机执行（容器执行在 `load_experiment()` 与 `LocalTarget.validate_execution_spec()` 均显式拒绝）。它通过 `src/corsi/agents/liteagent/runtime/env_tools.py` 将 Benchmark 提供的 loopback `/call` 工具端点注入 LiteAgent 运行时的 `runtime_tools`（HTTP 400 返回给模型，连接失败/超时/非 200 抛出 `EnvironmentChannelError` 立即中止并返回致命 `EnvironmentInfrastructureError`），同时开启 `allow_no_final_text` 使真正耗尽轮次（`max_turns_reached`）在交互任务中正常收尾并交由 `env.finish()` 导出产物。
+
+原专属 Harness `alfworld`、`appworld` 以及 `adapters/targets/{alfworld,appworld}.py` 已移除；在 `corsi.agents.registry.harness()` 中继续引用旧名称会返回明确迁移错误，引导改用 `backend: liteagent` 与 `interactive_env` 协议。具体协议与评分职责见[Benchmark 设计](../D-20261105-benchmark-integration/design.md#交互式环境契约interactive_env--env_artifacts)。

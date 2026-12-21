@@ -2,7 +2,7 @@ name: polyglot-jiuwenswarm-skill
 target:
   kind: agent
   backend: jiuwenswarm
-  resources: polyglot
+  resources: resources
   components:
     skill:
     - skills/strict_output/SKILL.md

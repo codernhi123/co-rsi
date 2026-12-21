@@ -91,6 +91,13 @@ def test_bundles_are_deterministic_private_and_restorable_without_source(tmp_pat
         checked,
         run,
         dict(
+            target=dict(
+                adapter=dict(
+                    module="corsi.adapters.targets.local",
+                    name="LocalTarget",
+                    config=dict(backend="liteagent"),
+                )
+            ),
             orchestrator=dict(use="evaluation"),
             loop=dict(max_attempts=0),
             evaluation=dict(benchmark=dict(metering="none")),
@@ -195,8 +202,19 @@ def test_tool_endpoint_cannot_grade_and_keeps_state(tmp_path):
         code = int(headers.split(b" ", 2)[1])
         return code, json.loads(body) if code == 200 else None
 
-    assert post("/execute", dict(code="hello"), "tool-token") == (200, dict(output="1:hell", truncated=True))
-    assert post("/execute", dict(code="x"), "tool-token") == (200, dict(output="2:x", truncated=False))
+    call_status, call_body = post(
+        "/call", dict(name="appworld_execute", arguments=dict(code="hello")), "tool-token"
+    )
+    assert call_status == 200
+    assert call_body["output"] == "1:hell\n[AppWorld output truncated]"
+    assert post("/call", dict(name="appworld_execute", arguments=dict(code="x")), "tool-token") == (
+        200,
+        dict(output="2:x"),
+    )
+    assert post("/execute", dict(code="x"), "tool-token")[0] == 404
+    assert post("/call", dict(name="other_tool", arguments=dict(code="x")), "tool-token")[0] == 400
+    assert post("/call", dict(name="appworld_execute", arguments=dict(code=123)), "tool-token")[0] == 400
+    assert post("/call", dict(name="appworld_execute", arguments=dict(code="x")), "control-token")[0] == 403
     assert post("/finish", {}, "tool-token")[0] == 403
     assert server.finished is False
     status, exported = post("/finish", {}, "control-token")
@@ -206,24 +224,38 @@ def test_tool_endpoint_cannot_grade_and_keeps_state(tmp_path):
     assert server.failed is False
 
 
+def test_create_rejects_tampered_workspace_config(tmp_path):
+    _, path = prepared_data(tmp_path)
+    run = tmp_path / "run"
+    prepared = AppWorldBenchmark.prepare(
+        dict(manifest=str(path), max_interactions=50),
+        PreparationContext(run, "r", "p", None),
+    )
+    for field, value in (
+        ("max_interactions", 99999),
+        ("appworld_python", "/evil/python"),
+        ("shared", dict(path="other.tar.gz", sha256="0" * 64)),
+    ):
+        tampered = deepcopy(prepared)
+        tampered["conditions"]["execution"]["workspace"]["config"][field] = value
+        with pytest.raises(ValueError, match="changed"):
+            AppWorldBenchmark.create(tampered, object())
+
+
 def test_grader_checks_identity_state_and_official_counts(tmp_path, monkeypatch):
     from adapters.benchmarks.appworld import benchmark
-    from corsi.adapters.benchmarks.pinned_data import encode
 
     _, path = prepared_data(tmp_path)
     run = tmp_path / "run"
     prepared = AppWorldBenchmark.prepare(dict(manifest=str(path)), PreparationContext(run, "r", "p", None))
     task = Task(**prepared["tasks"][0])
-    condition = prepared["conditions"]["runtime_id"]
     identity = dict(snapshot_id="snapshot", task_id=task.task_id, content_id=task.content_id, repetition=0)
     ref = dict(path="target-outputs/state.tar.gz", sha256="a" * 64)
-    descriptor = dict(identity=identity, conditions_id=condition, state=ref)
     result = dict(
         **identity,
         status="completed",
         artifacts=[ref],
         result_artifacts=dict(appworld_state=ref),
-        answer=encode(descriptor).decode(),
     )
     context = SimpleNamespace(
         directory=run,
@@ -241,10 +273,6 @@ def test_grader_checks_identity_state_and_official_counts(tmp_path, monkeypatch)
     grader = AppWorldBenchmark.create(prepared, context)
     assert grader.grade(task, result, timeout=10)["scores"] == dict(task_goal_completion=0, test_pass_rate=0.75)
     assert len(calls[0][0]) == 3 and calls[0][2] == task.task_id
-    bad = deepcopy(result)
-    bad["result_artifacts"]["appworld_state"]["sha256"] = "c" * 64
-    with pytest.raises(AdapterError, match="state differs"):
-        grader.grade(task, bad, timeout=10)
     bad = deepcopy(result)
     bad["repetition"] = 1
     with pytest.raises(AdapterError, match="associated"):
@@ -277,26 +305,25 @@ def test_public_experiment_prepares_registered_target_and_dataset(
     config["evaluation"]["benchmark"]["config"]["root"] = str(upstream(tmp_path / "upstream"))
     import sys
 
-    config["target"]["runtime"]["appworld_python"] = sys.executable
     config["evaluation"]["benchmark"]["config"]["appworld_python"] = sys.executable
     source = tmp_path / "experiment.yaml"
     source.write_text(yaml.safe_dump(config))
     plan = validate_experiment(source, tmp_path / "input", offline=True)
     recipe_path = prepare_validated_experiment(plan, tmp_path / "staging", offline=True)
     recipe = yaml.safe_load(recipe_path.read_text())
-    assert recipe["target"]["adapter"]["module"] == "adapters.targets.appworld"
-    assert recipe["target"]["adapter"]["name"] == "AppWorldTarget"
-    assert recipe["evaluation"]["benchmark"] == dict(
-        use="appworld", config=dict(manifest="dataset/manifest.json", appworld_python=sys.executable)
-    )
+    assert recipe["target"]["adapter"]["module"] == "corsi.adapters.targets.local"
+    assert recipe["target"]["adapter"]["name"] == "LocalTarget"
+    assert recipe["evaluation"]["benchmark"]["use"] == "appworld"
+    assert recipe["evaluation"]["benchmark"]["config"]["manifest"] == "dataset/manifest.json"
+    assert recipe["evaluation"]["benchmark"]["config"]["appworld_python"] == sys.executable
     assert resolve_type(recipe["evaluation"]["benchmark"]) is AppWorldBenchmark
     assert verified_manifest(recipe_path.parent / "dataset/manifest.json")[0]["members"]["test"] == ["ccc_1"]
-    assert yaml.safe_load((recipe_path.parent / "source/agent.yaml").read_text())["tools"] == ["appworld_execute"]
+    assert yaml.safe_load((recipe_path.parent / "source/agent.yaml").read_text())["tools"] == []
     from corsi.contracts.models import ScopeSpec
     from corsi.substrate.storage.scope_guard import ScopeGuard
 
     scope = recipe["scope"]
     guard = ScopeGuard(ScopeSpec(scope["editable"], scope["readonly"], scope["no_access"]))
     assert guard.resolve("prompts/system.md") == "editable"
-    for fixed in ("tools/appworld.py", "runtime/run_agent.py", "agent.yaml", "components.yaml"):
+    for fixed in ("runtime/run_agent.py", "agent.yaml", "components.yaml"):
         assert guard.resolve(fixed) in ("no_access", "hidden")

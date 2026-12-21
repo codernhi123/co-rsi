@@ -10,9 +10,8 @@ from importlib.util import module_from_spec, spec_from_file_location
 from inspect import iscoroutinefunction
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-import yaml
-
 from corsi.agents.components import read_yaml, validate_agent
+from corsi.agents.components import skill_description as skill_description
 
 RESERVED_RAILS = frozenset({"skills", "subagents"})
 FILE_TOOL_NAMES = frozenset({"list_files", "read_file", "write_file", "delete_file"})
@@ -62,21 +61,6 @@ def resource_path(root, value):
     if not path.resolve().is_relative_to(root):
         raise ValueError(f"Candidate resource escapes its root: {value}")
     return path
-
-
-def skill_description(stream, name):
-    header = []
-    if stream.readline().strip() == "---":
-        for line in stream:
-            if line.strip() == "---":
-                metadata = yaml.safe_load("".join(header))
-                if isinstance(metadata, dict) and metadata.get("name") == name:
-                    description = metadata.get("description")
-                    if isinstance(description, str) and description.strip():
-                        return description
-                break
-            header.append(line)
-    raise ValueError(f"skills/{name}/SKILL.md requires matching name and a description")
 
 
 @dataclass(frozen=True)

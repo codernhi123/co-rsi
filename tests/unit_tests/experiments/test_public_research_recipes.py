@@ -10,7 +10,7 @@ from corsi.agents.jiuwenswarm import source
 from corsi.agents.jiuwenswarm.source import build
 from corsi.kernel.recipe import load_recipe
 from corsi.run.config import run_mode
-from corsi.run.experiment import ExperimentError, load_experiment, plan_experiment
+from corsi.run.experiment import load_experiment, plan_experiment
 from tests.support.paths import PROJECT
 
 SINGLE_SKILL_EXAMPLES = ["alfworld/tsi.yaml", "polyglot/jiuwenswarm-skill.yaml", "spreadsheetbench/tsi.yaml"]
@@ -137,10 +137,32 @@ def test_terminal_bench_recipe_template_roundtrips(tmp_path):
 
 
 @pytest.mark.parametrize("name", SINGLE_SKILL_EXAMPLES)
-def test_single_skill_recipes_reject_broader_edits(name):
+def test_single_skill_recipes_scope_edits_to_declared_skill(name):
+    from corsi.agents.registry import harness
+    from corsi.contracts.models import ScopeSpec
+    from corsi.run.evolution import compile_policy
+    from corsi.run.harness import collect_seed_overlay, effective_resource_profile, resource_declaration
+    from corsi.substrate.storage.scope_guard import ScopeGuard
+
     path = PROJECT / "examples" / name
-    config = yaml.safe_load(path.read_bytes())
-    load_experiment(path)
-    config["target"]["components"] = {"skill": ["skills/**"]}
-    with pytest.raises(ExperimentError, match="skill"):
-        load_experiment(path, content=yaml.safe_dump(config).encode())
+    resolved = load_experiment(path)["config"]
+    target = resolved["target"]
+    declared = target["components"]["skill"]
+    assert len(declared) == 1
+    selected = harness(target["backend"])
+    resource_profile = effective_resource_profile(target, resolved.get("scope"))
+    staged_files = sorted(collect_seed_overlay(target["seed"], selected, profile=resource_profile)) if target.get("seed") else None
+    scope, _ = compile_policy(
+        dict(resolved, target=target),
+        selected.no_access,
+        resource_declaration(selected, target.get("components"), profile=resource_profile, runtime=target.get("runtime")),
+        instruction_file=selected.instruction_file,
+        evolution_paths=selected.evolution_paths,
+        backend=target["backend"],
+        staged_files=staged_files,
+    )
+    assert scope["editable"] == declared
+    guard = ScopeGuard(ScopeSpec(scope["editable"], scope["readonly"], scope["no_access"]))
+    assert guard.resolve(declared[0]) == "editable"
+    for protected in ("prompts/system.md", "skills/other/SKILL.md", "tools/custom.py", "agent.yaml"):
+        assert guard.resolve(protected) != "editable"

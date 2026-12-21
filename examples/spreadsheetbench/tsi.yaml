@@ -2,7 +2,8 @@ name: spreadsheetbench-single-skill-tsi
 target:
   kind: agent
   backend: liteagent
-  resources: spreadsheetbench
+  resources: resources
+  seed: ./seed
   components:
     skill:
     - skills/spreadsheetbench/SKILL.md

@@ -1,7 +1,8 @@
 name: appworld-interactive
 target:
   kind: agent
-  backend: appworld
+  backend: liteagent
+  resources: resources
   components:
     prompt:
     - prompts/**
@@ -11,16 +12,11 @@ target:
     through appworld_execute, inspect results and continue interacting until the task is done. Obtain the current
     time from the task or AppWorld APIs. Complete the task through the supervisor API.
   runtime:
-    appworld_python: /opt/appworld-venv/bin/python
     model_api: chat_completions
     max_tokens: 4096
     max_turns: 50
     max_calls: 50
     timeout: 1200
-    max_interactions: 1000
-    max_api_calls_per_interaction: 1000
-    code_timeout: 60
-    tool_output_chars: 32000
     failure_policy: stop
 orchestrator:
   use: evaluation
@@ -43,6 +39,10 @@ evaluation:
         test: 1
       test_dataset: test_normal
       appworld_python: /opt/appworld-venv/bin/python
+      max_interactions: 1000
+      max_api_calls_per_interaction: 1000
+      code_timeout: 60
+      tool_output_chars: 32000
   repetitions: 1
   execution_timeout: 1500
   grading_timeout: 120

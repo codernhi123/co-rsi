@@ -38,6 +38,8 @@ async def _run_isolated():
             package_dir = Path(__file__).resolve().parents[3]
             _load_package("corsi", package_dir)
         import_module("corsi.substrate.process.supervision")
+        import_module("corsi.contracts.environment")
+        import_module("corsi.agents.liteagent.runtime.env_tools")
         import_module("corsi.adapters.shared.request_options")
         import_module("corsi.agents.components")
         import_module("corsi.substrate.telemetry.log_redaction")

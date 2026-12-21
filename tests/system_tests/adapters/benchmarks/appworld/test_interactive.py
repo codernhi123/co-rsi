@@ -8,18 +8,18 @@ from pathlib import Path
 
 import pytest
 
+from adapters.benchmarks.appworld import environment as world_env
 from adapters.benchmarks.appworld import session
 from adapters.benchmarks.appworld.benchmark import AppWorldBenchmark
-from adapters.targets.appworld import AppWorldTarget
-from corsi.agents.appworld import materialize_benchmark
-from corsi.agents.appworld import runner as world_runner
-from corsi.agents.liteagent.runner import LiteAgentAdapter
+from corsi.adapters.targets.local import LocalTarget
+from corsi.agents.liteagent import materialize_benchmark
 from corsi.contracts.benchmark import Task
 from corsi.substrate.preparation import PreparationContext, ScoringContext
 from corsi.substrate.process.supervision import ProcessRun, process_alive
 from corsi.substrate.storage.snapshot_store import FileRules, FileState, SnapshotStore, build_snapshot
 from tests.support.liteagent_http import provider
 from tests.support.paths import PROJECT
+from tests.support.replay import replay_server
 from tests.unit_tests.adapters.benchmarks.appworld.test_appworld import prepared_data
 
 pytestmark = [
@@ -39,14 +39,14 @@ def test_actual_agent_tool_state_receipt_and_fresh_world_per_snapshot(tmp_path, 
             super().__init__()
             processes.append(self)
 
-    monkeypatch.setattr(world_runner, "ProcessRun", ObservedProcess)
+    monkeypatch.setattr(world_env, "ProcessRun", ObservedProcess)
     _, manifest = prepared_data(tmp_path)
     directory = tmp_path / "run"
     prepared = AppWorldBenchmark.prepare(
         dict(manifest=str(manifest), appworld_python=sys.executable), PreparationContext(directory, "run", "p", None)
     )
     task = Task(**next(task for task in prepared["tasks"] if task["split"] == "train"))
-    source = materialize_benchmark(tmp_path / "candidate")
+    source = materialize_benchmark(tmp_path / "candidate", profile="resources")
     (source / "prompts/system.md").write_text("FIRST-SNAPSHOT")
     store = SnapshotStore(directory, FileRules(lambda _: True, "test"))
     first = build_snapshot(
@@ -97,8 +97,8 @@ def test_actual_agent_tool_state_receipt_and_fresh_world_per_snapshot(tmp_path, 
             "MODEL_NAME": llm["model_name"],
         }.items():
             monkeypatch.setenv(key, value)
-        target = AppWorldTarget.from_runtime(
-            dict(backend="appworld", appworld_python=sys.executable, max_turns=3, timeout=60, max_tokens=128),
+        target = LocalTarget.from_runtime(
+            dict(backend="liteagent", max_turns=3, timeout=60, max_tokens=128),
             dict(directory=directory, run_id="run", conditions=prepared["conditions"]["execution"]),
         )
         context = ScoringContext(prepared, {}, directory=directory, run_id="run", root_id=first.root_id)
@@ -140,34 +140,116 @@ def test_cancel_confirms_process_exit_before_removing_private_world(tmp_path, mo
             processes.append(self)
             return await super().execute(command, payload, **kwargs)
 
-    monkeypatch.setattr(world_runner, "ProcessRun", ObservedProcess)
+    monkeypatch.setattr(world_env, "ProcessRun", ObservedProcess)
 
     async def scenario():
-        entered = asyncio.Event()
-
-        async def wait_for_cancel(self, source, prompt, working, ctx):
-            entered.set()
-            await asyncio.Event().wait()
-
-        monkeypatch.setattr(LiteAgentAdapter, "run_host", wait_for_cancel)
-        adapter = world_runner.AppWorldAdapter(
-            dict(model_name="fixture", api_key="fixture", base_url="https://example.invalid/v1", max_tokens=128),
-            appworld_python=sys.executable,
-            timeout=30,
+        env = world_env.AppWorldEnvironment.from_execution(
+            dict(
+                appworld_python=sys.executable,
+                shared=dict(path="shared.tar.gz", sha256="0" * 64),
+                conditions_id="fixture",
+            ),
+            directory=tmp_path,
+            run_id="run",
         )
-        context = dict(appworld=dict(bundles=[], identity=dict(task_id="aaa_1"), seed=42, conditions_id="fixture"))
-        task = asyncio.create_task(adapter.run_host(tmp_path, "Operate apps", tmp_path, context))
+        from adapters.benchmarks.appworld.benchmark import bundle as make_bundle
+        from corsi.adapters.benchmarks.pinned_data import digest
+
+        data_root = tmp_path / "fixture-data"
+        (data_root / "api_docs").mkdir(parents=True)
+        (data_root / "api_docs/docs.json").write_text("{}")
+        (data_root / "tasks/aaa_1").mkdir(parents=True)
+        (data_root / "tasks/aaa_1/specs.json").write_text("{}")
+        shared_bytes = make_bundle(data_root, ["api_docs/docs.json"])
+        bundle_bytes = make_bundle(data_root, ["tasks/aaa_1/specs.json"])
+        shared = tmp_path / "shared.tar.gz"
+        bundle = tmp_path / "bundle.tar.gz"
+        shared.write_bytes(shared_bytes)
+        bundle.write_bytes(bundle_bytes)
+
+        env.shared = dict(path="shared.tar.gz", sha256=digest(shared_bytes))
+        task = Task("aaa_1", "cid", "train", {"prompt": "Operate apps"})
+        import time
+
+        await env.start(
+            task,
+            dict(bundle=dict(path="bundle.tar.gz", sha256=digest(bundle_bytes))),
+            snapshot_id="snap",
+            working_dir=tmp_path,
+            deadline=time.time() + 30,
+        )
         try:
-            await asyncio.wait_for(entered.wait(), 15)
             assert process_alive(processes[0].process.pid)
             root = Path(processes[0].request["root"])
             assert root.is_dir()
         finally:
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            await env.close()
         assert processes[0].state["scope_closed"] is True
         assert not process_alive(processes[0].process.pid)
         assert not root.exists()
 
     asyncio.run(scenario())
+
+
+def test_appworld_recorded_real_model_cassette_replay(tmp_path, monkeypatch):
+    monkeypatch.setattr(session, "__file__", str(PROJECT / "tests/support/appworld_runtime.py"))
+    _, manifest = prepared_data(tmp_path)
+    directory = tmp_path / "run"
+    prepared = AppWorldBenchmark.prepare(
+        dict(manifest=str(manifest), appworld_python=sys.executable),
+        PreparationContext(directory, "run", "p", None),
+    )
+    task = Task(**next(task for task in prepared["tasks"] if task["split"] == "train"))
+    source = materialize_benchmark(tmp_path / "candidate", profile="resources")
+    (source / "prompts/system.md").write_text(
+        "You have the tool appworld_execute. Follow these steps strictly: "
+        "1) Call appworld_execute with code='print(counter)'. "
+        "2) Call appworld_execute with code='counter = 2; print(counter)'. "
+        "3) Reply 'Done.'.",
+        encoding="utf-8",
+    )
+    store = SnapshotStore(directory, FileRules(lambda _: True, "test"))
+    snapshot = build_snapshot(
+        {
+            path.relative_to(source).as_posix(): FileState(path.read_bytes())
+            for path in source.rglob("*")
+            if path.is_file()
+        }
+    )
+    store.save(snapshot)
+    cassette = PROJECT / "tests/cassettes/agents/interactive_env_appworld_roundtrip.jsonl"
+    with replay_server(cassette, mode="replay") as srv:
+        llm = srv.llm_config()
+        for key, value in {
+            "OPENAI_API_KEY": llm["api_key"],
+            "OPENAI_BASE_URL": llm["base_url"],
+            "MODEL_NAME": llm["model_name"],
+        }.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setenv("CORSI_EXECUTION_ID", "appworld-cassette-replay")
+        target = LocalTarget.from_runtime(
+            dict(backend="liteagent", max_turns=6, timeout=60, max_tokens=1024),
+            dict(directory=directory, run_id="run", conditions=prepared["conditions"]["execution"]),
+        )
+        result = target.execute(snapshot.snapshot_id, task, timeout=60)
+    assert "answer" not in result
+    assert "appworld_state" in result["result_artifacts"]
+    assert result["token_usage"]["complete"] is True
+    assert len(srv.requests) >= 2
+    assert all(
+        [t["function"]["name"] for t in req["body"].get("tools", [])] == ["appworld_execute"]
+        for req in srv.requests
+    )
+    context = ScoringContext(prepared, {}, directory=directory, run_id="run", root_id=snapshot.root_id)
+    grader = AppWorldBenchmark.create(prepared, context)
+    execution = dict(
+        result,
+        payload=result["output"],
+        snapshot_id=snapshot.snapshot_id,
+        task_id=task.task_id,
+        content_id=task.content_id,
+        repetition=0,
+    )
+    monkeypatch.setenv("CORSI_EXECUTION_ID", "appworld-cassette-replay")
+    scored = grader.grade(task, execution, timeout=10)
+    assert scored["scores"] == {"task_goal_completion": 1, "test_pass_rate": 1.0}

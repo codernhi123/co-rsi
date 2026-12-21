@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Runner ownership and scoring handoff, with no network or external AppWorld."""
+"""AppWorldEnvironment ownership, dual-token isolation and cleanup proofs without network."""
 
 import asyncio
 import json
@@ -11,19 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from adapters.benchmarks.appworld import environment
 from corsi.adapters.benchmarks.pinned_data import digest
-from corsi.agents.appworld import runner
-from corsi.agents.liteagent.runner import LiteAgentAdapter
-from corsi.substrate.metering.external_usage import UsageStats
+from corsi.contracts.benchmark import Task
 from corsi.substrate.process.supervision import ExecutionUncertain
 
 
 class MemoryLoop(asyncio.SelectorEventLoop):
-    """Only schedule in-memory futures: all process/HTTP boundaries below are substitutes.
-
-    Windows implements socketpair with a TCP connection, which is unavailable
-    in the development sandbox even for an otherwise network-free async test.
-    """
+    """Only schedule in-memory futures: all process/HTTP boundaries below are substitutes."""
 
     def _make_self_pipe(self):
         pass
@@ -43,11 +38,17 @@ class MemorySelector(selectors.SelectSelector):
 
 
 @pytest.mark.parametrize("mode", ["success", "cancel", "uncertain"])
-def test_runner_closes_world_before_cleaning_and_keeps_settled_usage(tmp_path, monkeypatch, mode):
+def test_environment_closes_world_before_cleaning_and_separates_tokens(tmp_path, monkeypatch, mode):
     async def scenario():
-        done, entered = asyncio.Event(), asyncio.Event()
+        done = asyncio.Event()
         processes = []
-        usage = UsageStats(prompt_tokens=4, completion_tokens=2, total_tokens=6, llm_calls=1)
+        shared_path = tmp_path / "public/appworld/shared.tar.gz"
+        bundle_path = tmp_path / "public/appworld/aaa_1.tar.gz"
+        shared_path.parent.mkdir(parents=True, exist_ok=True)
+        shared_path.write_bytes(b"shared")
+        bundle_path.write_bytes(b"bundle")
+        shared_ref = dict(path="public/appworld/shared.tar.gz", sha256=digest(b"shared"))
+        bundle_ref = dict(path="public/appworld/aaa_1.tar.gz", sha256=digest(b"bundle"))
 
         class Process:
             process = SimpleNamespace(returncode=0)
@@ -78,8 +79,6 @@ def test_runner_closes_world_before_cleaning_and_keeps_settled_usage(tmp_path, m
                 assert url.endswith("/finish") and options["json"] == {}
                 request = processes[0].request
                 assert options["headers"]["Authorization"] == "Bearer " + request["control_token"]
-                if mode == "score_error":
-                    raise ValueError("fixture scoring failure")
                 (Path(request["root"]) / "state.tar.gz").write_bytes(b"state")
                 done.set()
                 return SimpleNamespace(
@@ -90,54 +89,34 @@ def test_runner_closes_world_before_cleaning_and_keeps_settled_usage(tmp_path, m
                     ),
                 )
 
-        async def model(self, source, prompt, working, ctx):
-            config = json.loads((Path(working) / ".appworld-session.json").read_text())
-            assert config["token"] == processes[0].request["execute_token"]
-            assert config["token"] != processes[0].request["control_token"]
-            assert "control_token" not in config
-            entered.set()
-            if mode == "cancel":
-                await asyncio.Event().wait()
-            error = {
-                "no_final_text": "llm_error: model returned no final answer text",
-                "model_error": "llm_error: provider unavailable",
-            }.get(mode)
-            return "model-supplied score must be ignored", [], usage, error
-
-        monkeypatch.setattr(runner, "ProcessRun", Process)
-        monkeypatch.setattr(runner.httpx, "AsyncClient", Client)
-        monkeypatch.setattr(LiteAgentAdapter, "run_host", model)
-        adapter = runner.AppWorldAdapter(
-            dict(model_name="fixture", max_tokens=128), appworld_python=sys.executable, timeout=10
-        )
-        context = dict(
+        monkeypatch.setattr(environment, "ProcessRun", Process)
+        monkeypatch.setattr(environment.httpx, "AsyncClient", Client)
+        env = environment.AppWorldEnvironment.from_execution(
+            dict(appworld_python=sys.executable, shared=shared_ref, conditions_id="cond"),
+            directory=tmp_path,
             run_id="fixture",
-            appworld=dict(
-                identity=dict(task_id="aaa_1"), directory=str(tmp_path), bundles=[], seed=42, conditions_id="condition"
-            ),
         )
-        call = asyncio.create_task(adapter.run_host(tmp_path, "Task", tmp_path, context))
-        if mode == "cancel":
-            await entered.wait()
-            call.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await call
-        elif mode == "uncertain":
-            with pytest.raises(ExecutionUncertain):
-                await call
-        else:
-            answer, _, recorded_usage, error = await call
-            assert recorded_usage is usage
-            if mode in ("success", "no_final_text"):
-                assert error is None
-                assert json.loads(answer)["state"]["sha256"] == digest(b"state")
-                assert "model-supplied score" not in answer
-            elif mode == "model_error":
-                assert error == "llm_error: provider unavailable"
-                assert not (tmp_path / "target-outputs").exists()
-            else:
-                assert answer == "" and error.startswith("AppWorldInfrastructureError:")
+        task = Task("aaa_1", "cid", "train", {"prompt": "Task"})
+        handle = await env.start(
+            task,
+            dict(bundle=bundle_ref),
+            snapshot_id="snap",
+            working_dir=tmp_path,
+            deadline=time.time() + 10,
+        )
+        assert handle.endpoint.url == "http://127.0.0.1:1234/call"
+        assert handle.endpoint.token == processes[0].request["execute_token"]
+        assert handle.endpoint.token != processes[0].request["control_token"]
         root = Path(processes[0].request["root"])
+        if mode == "success":
+            artifact = await env.finish(task, snapshot_id="snap", archive_dir=tmp_path, deadline=time.time() + 10)
+            assert artifact["sha256"] == digest(b"state")
+            await env.close()
+        elif mode == "cancel":
+            await env.close()
+        else:
+            with pytest.raises(ExecutionUncertain):
+                await env.close()
         assert root.exists() is (mode == "uncertain")
         if mode != "uncertain":
             assert processes[0].state["scope_closed"] is True

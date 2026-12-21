@@ -1,18 +1,19 @@
 name: alfworld-skill-tsi
 target:
   kind: agent
-  backend: alfworld
-  resources: text
+  backend: liteagent
+  resources: resources
+  seed: ./seed
   components:
     skill:
     - skills/alfworld/SKILL.md
-  system_prompt: Solve the household goal through the text simulator. Use the supplied Skill and observe the
-    result of each action.
+  system_prompt: Use read_skill to open alfworld before acting. Solve the household goal through alfworld_step
+    and observe the result of each action.
   runtime:
     model_api: chat_completions
     max_tokens: 2048
-    max_turns: 51
-    max_calls: 51
+    max_turns: 52
+    max_calls: 52
     timeout: 1200
     failure_policy: stop
 worker:

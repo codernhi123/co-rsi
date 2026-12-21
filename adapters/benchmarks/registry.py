@@ -6,7 +6,7 @@ BENCHMARKS = {
     "alfworld": Registration(
         "adapters.benchmarks.alfworld.benchmark",
         "ALFWorldBenchmark",
-        "alfworld",
+        "interactive_env",
         dataset="adapters.benchmarks.alfworld.data:DATASET",
     ),
     "polyglot": Registration(
@@ -24,7 +24,7 @@ BENCHMARKS = {
     "appworld": Registration(
         "adapters.benchmarks.appworld.benchmark",
         "AppWorldBenchmark",
-        "appworld",
+        "interactive_env",
         dataset="adapters.benchmarks.appworld.data:DATASET",
     ),
     "configured": Registration("adapters.benchmarks.configured.benchmark", "ConfiguredBenchmark"),

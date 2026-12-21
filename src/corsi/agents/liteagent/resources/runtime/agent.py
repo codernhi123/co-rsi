@@ -156,6 +156,10 @@ class LiteAgent(BaseAgent):
             content = str(getattr(value, "content", value) if value is not None else "")
             metadata = dict(getattr(value, "metadata", {}) or {})
         except Exception as exc:
+            from corsi.contracts.environment import EnvironmentChannelError
+
+            if isinstance(exc, EnvironmentChannelError):
+                raise
             executed_args = deepcopy(arguments)
             value = content = f"Tool {name} error: {exc}"
         event.tool_name, event.tool_args = name, arguments
@@ -252,6 +256,8 @@ class LiteAgent(BaseAgent):
                     messages.append({"role": "user", "content": "Return the final answer as text."})
                     final_only = True
                     continue
+                if ctx.turn < ctx.max_turns and ctx.budget.remaining:
+                    return "", "llm_error: model returned no final answer text"
                 break
             message = {
                 "role": "assistant",
@@ -272,12 +278,19 @@ class LiteAgent(BaseAgent):
                 message["reasoning_content"] = assistant.reasoning_content
             messages.append(message)
             for call in calls:
-                output, finish = await self._tool(ctx, call, callbacks, allowed)
+                try:
+                    output, finish = await self._tool(ctx, call, callbacks, allowed)
+                except Exception as exc:
+                    from corsi.contracts.environment import EnvironmentChannelError
+
+                    if isinstance(exc, EnvironmentChannelError):
+                        return "", f"EnvironmentInfrastructureError: {exc}"
+                    raise
                 if output is not None:
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": output})
                 if finish is not None:
                     return _rail_result(finish.result)
-        return "", "llm_error: model returned no final answer text"
+        return "", "max_turns_reached"
 
 
 def model_call(config):
@@ -320,12 +333,17 @@ async def run(
     session_id=None,
     worker_history_deadline=None,
     persistent_shell=False,
+    runtime_tools=None,
 ):
     resources = workspace.load(workspace_dir)
     if enable_file_tools:
         from corsi.agents.liteagent.resources.tools.files import attach
 
         attach(resources, Path(working_dir), editable_paths=editable_paths)
+    if runtime_tools is not None:
+        from corsi.agents.liteagent.runtime.env_tools import attach_liteagent_tools
+
+        attach_liteagent_tools(resources, runtime_tools)
     if worker_history_deadline is not None:
         from corsi.agents.liteagent.runtime.history_tool import attach_history
 

@@ -299,6 +299,10 @@ def _execution_result(result, task, snapshot_id, target, *, spec=None):
         elif spec["result"]["kind"] == "sandbox_artifacts":
             if "sandbox_manifest" not in named or "answer" in scoring:
                 raise ValueError("Target requires a named sandbox manifest result")
+        elif spec["result"]["kind"] == "env_artifacts":
+            artifact_name = spec["result"]["artifact_name"]
+            if artifact_name not in named or "answer" in scoring:
+                raise ValueError("Target requires the declared interactive environment artifact")
         elif "answer" not in scoring or "git_patch" in named or "sandbox_manifest" in named:
             raise ValueError("Target requires a text result")
     return scoring

@@ -169,6 +169,7 @@ def test_native_ids_fit_frozen_experiment(tmp_path):
     cfg.update(counts=lists.sizes(members), members=members)
     assert expected.items() <= expected_games(cfg).items()
     config["orchestrator"]["operators"]["rollout"]["config"]["batch_size"] = 1777
+    config["target"]["seed"] = str(PROJECT / "examples/alfworld/seed")
     path = tmp_path / "native.yaml"
     path.write_text(yaml.safe_dump(config))
     loaded = load_experiment(path)

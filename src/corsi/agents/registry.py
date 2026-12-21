@@ -179,7 +179,7 @@ class Harness:
     scoreable_execution_timeout: str | None = None
     workspace_retry: str | None = None
     workspace_round_interrupted: str | None = None
-    single_skill_profiles: tuple[tuple[str, str], ...] = ()
+    seed_sync: str | None = None
 
     @property
     def external(self):
@@ -187,54 +187,6 @@ class Harness:
 
 
 HARNESSES = {
-    "alfworld": Harness(
-        resources="corsi.agents.alfworld:materialize_benchmark",
-        task="corsi.agents.alfworld.runner:ALFWorldAdapter",
-        target="adapters.targets.alfworld:ALFWorldTarget",
-        resource_manifest="alfworld/resources.yaml",
-        resource_key="alfworld",
-        instruction_file="prompts/system.md",
-        candidate_check="corsi.agents.liteagent.runner:validate_candidate",
-        scoped_resource_check="corsi.agents.liteagent.scoped_resources:validate_scoped_resources",
-        normalize="corsi.agents.alfworld:normalize",
-        execution_options="corsi.agents.alfworld:execution_options",
-        task_kinds=("alfworld",),
-        evolution_profiles=("text",),
-        resource_validator="corsi.agents.components:validate_agent",
-        no_access=(
-            "runtime/**",
-            "tools/**",
-            "rails/**",
-            "middleware/**",
-            "sub_agents/**",
-            "agent.yaml",
-            "components.yaml",
-        ),
-    ),
-    "appworld": Harness(
-        resources="corsi.agents.appworld:materialize_benchmark",
-        task="corsi.agents.appworld.runner:AppWorldAdapter",
-        target="adapters.targets.appworld:AppWorldTarget",
-        resource_manifest="appworld/resources.yaml",
-        resource_key="appworld",
-        instruction_file="prompts/system.md",
-        candidate_check="corsi.agents.liteagent.runner:validate_candidate",
-        resource_validator="corsi.agents.components:validate_agent",
-        scoped_resource_check="corsi.agents.liteagent.scoped_resources:validate_scoped_resources",
-        normalize="corsi.agents.appworld:normalize",
-        execution_options="corsi.agents.appworld:execution_options",
-        task_kinds=("appworld",),
-        evolution_profiles=("text",),
-        no_access=(
-            "runtime/**",
-            "tools/**",
-            "rails/**",
-            "middleware/**",
-            "sub_agents/**",
-            "agent.yaml",
-            "components.yaml",
-        ),
-    ),
     "liteagent": Harness(
         scoped_resource_check="corsi.agents.liteagent.scoped_resources:validate_scoped_resources",
         normalize="corsi.agents.registry:normalize_liteagent",
@@ -253,10 +205,11 @@ HARNESSES = {
         resource_validator="corsi.agents.components:validate_agent",
         worker="adapters.workers.liteagent:LiteAgentWorker",
         broker_worker=True,
-        resource_profiles=("text", "benchmark-initial", "benchmark-evolution", "spreadsheetbench"),
-        evolution_profiles=("benchmark-evolution", "spreadsheetbench"),
-        single_skill_profiles=(("spreadsheetbench", "skills/spreadsheetbench/SKILL.md"),),
+        task_kinds=("text", "interactive_env"),
+        resource_profiles=("text", "resources", "benchmark-initial", "benchmark-evolution"),
+        evolution_profiles=("resources", "benchmark-evolution"),
         resource_check="corsi.agents.liteagent:check_resources",
+        seed_sync="corsi.agents.liteagent:sync_seed_overlay",
     ),
     "codex": Harness(
         scoped_resource_check="corsi.agents.codex:validate_scoped_resources",
@@ -423,8 +376,8 @@ HARNESSES = {
         container_validate="corsi.agents.jiuwenswarm:validate_container_resources",
         instruction_file="prompts/system.md",
         evolution_paths=("prompts/system.md",),
-        resource_profiles=("text", "resources", "swebench_resources", "polyglot"),
-        evolution_profiles=("text", "resources", "swebench_resources", "polyglot"),
+        resource_profiles=("text", "resources", "swebench_resources"),
+        evolution_profiles=("text", "resources", "swebench_resources"),
         normalize="corsi.agents.jiuwenswarm:normalize_options",
         execution_options="corsi.agents.jiuwenswarm:execution_options",
         resources="corsi.agents.jiuwenswarm:materialize_benchmark",
@@ -436,6 +389,7 @@ HARNESSES = {
         candidate_check="corsi.agents.jiuwenswarm.runner:validate_candidate",
         resource_validator="corsi.agents.jiuwenswarm:validate_agent",
         smoke_resources="corsi.agents.jiuwenswarm:materialize_smoke",
+        seed_sync="corsi.agents.jiuwenswarm:sync_seed_overlay",
         task_options=("allowed_tools",),
         worker="adapters.workers.jiuwenswarm:JiuwenSwarmBrokerWorker",
         broker_worker=True,
@@ -515,6 +469,13 @@ def harness(name):
         raise ValueError(
             "MiniAgent was renamed to liteagent. Select liteagent for a new run, "
             "or resume archived MiniAgent runs with their original CO-RSI release and image."
+        )
+    if name in ("alfworld", "appworld"):
+        raise ValueError(
+            f"The dedicated '{name}' Harness was retired; interactive environments are now provided "
+            "by the Benchmark via the interactive_env execution contract. Select backend: liteagent "
+            "(with resources: resources and optional target.seed) for a new run, or resume archived "
+            "runs with their original CO-RSI release."
         )
     if name in CLOSED_SOURCE_HARNESSES:
         from corsi.agents.claude import SOURCE_UNAVAILABLE

@@ -37,7 +37,7 @@ TOP_LEVEL_KEYS = (
     "trace_reference",
     "audit_initial_version",
 )
-TARGET_KEYS = ("kind", "backend", "environment", "resources", "components", "system_prompt", "runtime")
+TARGET_KEYS = ("kind", "backend", "environment", "resources", "seed", "components", "system_prompt", "runtime")
 EPOCH_BATCH_SAMPLER = ("library.common.operators.rollout.epoch_batch", "EpochBatchSampler")
 
 
@@ -142,7 +142,17 @@ def load_experiment(path, *, content=None):
     _keys(value, TOP_LEVEL_KEYS, "experiment")
     _keys(
         value.get("target"),
-        ("kind", "backend", "environment", "resources", "components", "components_file", "system_prompt", "runtime"),
+        (
+            "kind",
+            "backend",
+            "environment",
+            "resources",
+            "seed",
+            "components",
+            "components_file",
+            "system_prompt",
+            "runtime",
+        ),
         "target",
     )
     if value.get("scope") is not None:
@@ -464,6 +474,14 @@ def _validate_config(value, path, sources):
         if resource_profile not in selected.evolution_profiles:
             raise ExperimentError("Custom components require the isolated liteagent evolution profile")
         target["components"] = declarations
+    if task_kind == "interactive_env" and runtime.get("container_image"):
+        raise ExperimentError("interactive_env currently requires host execution")
+    if target.get("seed") is not None:
+        from corsi.run.harness import collect_seed_overlay
+
+        if not isinstance(target["seed"], str) or not target["seed"].strip():
+            raise ExperimentError("target.seed must be a nonempty directory path")
+        collect_seed_overlay(target["seed"], selected, profile=resource_profile, runtime=runtime)
     evaluation_only = (value.get("loop") or {}).get("max_attempts") == 0
     from corsi.adapters.benchmarks.pinned_data import full_pool
 
@@ -760,16 +778,33 @@ def plan_experiment(
         orchestrator=config["orchestrator"],
         system_prompt=prompt,
         resources=effective_resource_profile(target, config.get("scope")),
+        seed=target.get("seed"),
         scope=config.get("scope"),
         components=target.get("components"),
     )
+    staged_files = None
+    if profile["seed"]:
+        from corsi.adapters.benchmarks.pinned_data import digest
+        from corsi.agents.registry import resolve as resolve_ref
+        from corsi.run.harness import collect_seed_overlay
+
+        base_files = (
+            list(resolve_ref(selected.resource_inventory)(profile["resources"]))
+            if selected.resource_inventory
+            else []
+        )
+        seed_overlay = collect_seed_overlay(
+            profile["seed"], selected, profile=profile["resources"], runtime=runtime
+        )
+        profile["seed_checksums"] = {rel: digest(content) for rel, content in sorted(seed_overlay.items())}
+        staged_files = sorted(set(base_files) | set(seed_overlay))
     recipe = _recipe(
         target["backend"],
         selected,
         native,
         profile,
         grading,
-        staged_files=None,
+        staged_files=staged_files,
     )
     recipe["name"] = config["name"]
     generated = [

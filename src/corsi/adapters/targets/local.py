@@ -87,13 +87,28 @@ class LocalTarget(Target):
 
     @classmethod
     def validate_execution_spec(cls, config, spec):
-        if "workspace" in spec:
-            kind = spec["workspace"].get("kind")
-            if kind != "git":
-                raise ValueError(f"LocalTarget does not support workspace kind: {kind!r}")
+        if "workspace" not in spec:
+            return
+        kind = spec["workspace"].get("kind")
+        if kind == "git":
             validate_workspace_harness(harness(config.get("backend", "liteagent")))
             if not config.get("container_image"):
                 raise ValueError("Git workspace execution requires a Broker Task image")
+            return
+        if kind == "interactive_env":
+            from corsi.contracts.environment import InteractiveEnvironment
+
+            backend = config.get("backend", "liteagent")
+            selected = harness(backend)
+            if "interactive_env" not in selected.task_kinds:
+                raise ValueError(f"Harness {backend!r} does not support interactive_env execution")
+            if config.get("container_image"):
+                raise ValueError("interactive_env currently requires host execution")
+            provider = resolve(spec["workspace"]["provider"])
+            if not isinstance(provider, type) or not issubclass(provider, InteractiveEnvironment):
+                raise ValueError("interactive_env provider must subclass InteractiveEnvironment")
+            return
+        raise ValueError(f"LocalTarget does not support workspace kind: {kind!r}")
 
     @classmethod
     def from_runtime(cls, config, runtime):
@@ -195,11 +210,88 @@ class LocalTarget(Target):
             **({"artifact_directory": str(self.directory)} if "execution_artifacts" in self.config else {}),
         )
 
+    async def _run_interactive(self, adapter, resources, prompt, working, context, task, snapshot_id, spec, workspace):
+        from corsi.adapters.benchmarks.pinned_data import digest
+        from corsi.substrate.metering.external_usage import UsageStats
+        from corsi.substrate.process.supervision import ExecutionUncertain
+        from corsi.substrate.storage._archive_storage import read_regular
+
+        env_cls = resolve(spec["workspace"]["provider"])
+        env = env_cls.from_execution(
+            spec["workspace"].get("config", {}),
+            directory=self.directory,
+            run_id=self.run_id,
+        )
+        deadline = min(time.time() + min(adapter.timeout, self.execution_timeout), context["deadline"])
+        result = ("", [], UsageStats(), None)
+        cancelled = None
+        env_artifact = None
+        runtime_token = None
+        try:
+            try:
+                handle = await env.start(
+                    task,
+                    workspace,
+                    snapshot_id=snapshot_id,
+                    working_dir=Path(working),
+                    deadline=deadline,
+                )
+            except ExecutionUncertain:
+                raise
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+                raise
+            except Exception as exc:
+                return ("", [], UsageStats(), env.classify_infrastructure_error(exc)), None, None, None
+            endpoint = handle.endpoint.to_dict()
+            runtime_token = endpoint["token"]
+            effective_prompt = f"{prompt}\n\n{handle.prompt_addon}" if handle.prompt_addon else prompt
+            run_ctx = dict(
+                context,
+                deadline=deadline,
+                runtime_tools=endpoint,
+                allow_no_final_text=True,
+            )
+            try:
+                result = await adapter.arun_task(resources, effective_prompt, working, ctx=run_ctx)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+                result = getattr(exc, "target_result", None)
+                if result is None:
+                    raise
+            answer, trace, usage, error = result
+            if cancelled is None and error is None:
+                try:
+                    env_artifact = await env.finish(
+                        task,
+                        snapshot_id=snapshot_id,
+                        archive_dir=self.directory,
+                        deadline=deadline,
+                    )
+                    if not isinstance(env_artifact, dict):
+                        raise ValueError("Environment finish did not return an ArtifactRef")
+                    art_path = env_artifact.get("path")
+                    art_sha = env_artifact.get("sha256")
+                    if not isinstance(art_path, str) or not isinstance(art_sha, str):
+                        raise ValueError("Environment finish ArtifactRef requires path and sha256")
+                    if digest(read_regular(self.directory, art_path)) != art_sha:
+                        raise ValueError("Interactive environment artifact digest mismatch")
+                except ExecutionUncertain:
+                    raise
+                except Exception as exc:
+                    result = (answer, trace, usage, env.classify_infrastructure_error(exc))
+                    env_artifact = None
+        finally:
+            await env.close()
+        return result, cancelled, env_artifact, runtime_token
+
     def _execute(self, adapter, store, snapshot, archive, task, prompt, llm, previous_failures):
         snapshot_id = snapshot.snapshot_id
         started = time.monotonic()
         cancelled = None
         patch_artifact = None
+        env_artifact = None
+        extra_secrets = []
         with (
             store.materialize(snapshot) as resources,
             TemporaryDirectory(prefix="corsi-agent-task-") as working,
@@ -207,22 +299,32 @@ class LocalTarget(Target):
             context = self._task_context(task, snapshot_id)
             spec = execution_spec(getattr(self, "execution", {}))
             workspace = validate_execution_input(spec, getattr(task, "execution_input", None))
-            if workspace is not None:
+            env_mode = workspace is not None and spec["workspace"]["kind"] == "interactive_env"
+            if workspace is not None and not env_mode:
                 context[EXECUTION_CONTEXT] = spec
                 context[WORKSPACE_CONTEXT] = workspace
             collect_patch = workspace is not None and spec["result"]["kind"] == "git_patch"
-            try:
-                result = adapter.run_task(
-                    resources,
-                    prompt,
-                    working,
-                    ctx=context,
+            if env_mode:
+                result, cancelled, env_artifact, runtime_token = asyncio.run(
+                    self._run_interactive(
+                        adapter, resources, prompt, working, context, task, snapshot_id, spec, workspace
+                    )
                 )
-            except asyncio.CancelledError as exc:
-                cancelled = exc
-                result = getattr(exc, "target_result", None)
-                if result is None:
-                    raise
+                if runtime_token:
+                    extra_secrets.append(runtime_token)
+            else:
+                try:
+                    result = adapter.run_task(
+                        resources,
+                        prompt,
+                        working,
+                        ctx=context,
+                    )
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+                    result = getattr(exc, "target_result", None)
+                    if result is None:
+                        raise
             answer, trace, usage, error = result
             complete = cancelled is None and usage_is_complete(usage)
             patch = context.get(PATCH_RESULT)
@@ -235,7 +337,7 @@ class LocalTarget(Target):
                         patch_text = None
                 elif error is None:
                     error = "Target did not return the declared Git patch"
-            kind = self._failure_kind(error, trace, workspace=workspace, usage_complete=complete)
+            kind = self._failure_kind(error, trace, workspace=None if env_mode else workspace, usage_complete=complete)
             evidence = redact(
                 dict(
                     snapshot_id=snapshot_id,
@@ -252,7 +354,7 @@ class LocalTarget(Target):
                     request_max_tokens=llm["max_tokens"],
                     **({"model_patch": patch_text} if collect_patch and patch_text is not None else {}),
                 ),
-                [llm["api_key"], llm["base_url"]],
+                [llm["api_key"], llm["base_url"], *extra_secrets],
             )
             if cancelled is None and not error and not complete:
                 if self._recovered_gateway_timeout(answer, trace, usage):
@@ -298,6 +400,9 @@ class LocalTarget(Target):
         if patch_artifact is not None:
             facts["artifacts"].append(patch_artifact)
             facts["result_artifacts"] = {"git_patch": patch_artifact}
+        elif env_artifact is not None:
+            facts["artifacts"].append(env_artifact)
+            facts["result_artifacts"] = {spec["result"]["artifact_name"]: env_artifact}
         if cancelled is not None:
             raise AdapterError(
                 "Agent cancelled; external usage incomplete",
@@ -375,8 +480,8 @@ class LocalTarget(Target):
             or usage.total_tokens != usage.prompt_tokens + usage.completion_tokens
         ):
             raise AdapterError(invalid_answer, fatal=True, facts=facts)
-        # Repository patch tasks grade the structured payload and its evidence.
-        if not collect_patch:
+        # Repository patch and interactive env tasks grade structured artifacts.
+        if not collect_patch and not env_mode:
             facts["answer"] = evidence["answer"]
         return facts
 
@@ -391,6 +496,8 @@ class LocalTarget(Target):
         )
 
     def _failure_kind(self, error, trace, *, workspace, usage_complete):
+        if error and error.startswith("EnvironmentInfrastructureError:"):
+            return "configuration"
         if not error or workspace is None:
             return classify_failure(error, trace, model_request_timeout=self.config.get("model_request_timeout"))
         selected = harness(self.config["backend"])

@@ -14,7 +14,7 @@ from time import perf_counter
 
 from corsi.agents.liteagent import require_chat_completions
 from corsi.agents.liteagent.runtime.audit import TaskAudit, interrupted_delegations
-from corsi.substrate.process.supervision import ProcessRun
+from corsi.substrate.process.supervision import ProcessRun, minimal_environment
 from corsi.substrate.telemetry.log_redaction import redact
 
 
@@ -39,22 +39,7 @@ def _secrets(config):
     return values
 
 
-def _environment():
-    names = {
-        "PATH",
-        "SYSTEMROOT",
-        "WINDIR",
-        "COMSPEC",
-        "PATHEXT",
-        "TMP",
-        "TEMP",
-        "TMPDIR",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-        "CORSI_EXECUTION_SCOPES",
-    }
-    return {name: value for name, value in os.environ.items() if name.upper() in names}
+_environment = minimal_environment
 
 
 @dataclass
@@ -128,7 +113,12 @@ async def execute_candidate(
     }
     if config.get("worker_history"):
         request["worker_history_deadline"] = time.time() + timeout
+    runtime_tools = config.get("runtime_tools")
+    if runtime_tools is not None:
+        request["runtime_tools"] = runtime_tools
     secrets = _secrets((config, client))
+    if isinstance(runtime_tools, Mapping) and runtime_tools.get("token"):
+        secrets.append(runtime_tools["token"])
     if config.get("jev_token"):
         secrets.append(config["jev_token"])
     environment = _environment()

@@ -198,11 +198,23 @@ def test_private_preparation_and_grading(tmp_path, monkeypatch):
 
 
 def test_candidate_is_one_directory_skill_without_shell(tmp_path):
-    root = materialize_benchmark(tmp_path / "source", profile="spreadsheetbench")
+    from corsi.agents.registry import harness
+    from corsi.run.harness import apply_seed_overlay
+
+    root = materialize_benchmark(tmp_path / "source", profile="resources")
     assert not yaml.safe_load((root / "agent.yaml").read_bytes())["tools"]
+    apply_seed_overlay(
+        root,
+        PROJECT / "examples/spreadsheetbench/seed",
+        harness("liteagent"),
+        backend="liteagent",
+        profile="resources",
+    )
     files = sorted(str(f.relative_to(root)) for f in root.rglob("*") if f.is_file())
-    assert files == benchmark_files("spreadsheetbench")
+    assert files == sorted([*benchmark_files("resources"), "skills/spreadsheetbench/SKILL.md"])
     config = yaml.safe_load((PROJECT / "examples/spreadsheetbench/tsi.yaml").read_bytes())
+    assert config["target"]["resources"] == "resources"
+    assert config["target"]["seed"] == "./seed"
     assert config["target"]["components"] == {"skill": ["skills/spreadsheetbench/SKILL.md"]}
     assert config["orchestrator"]["operators"]["gate"]["config"]["quality_metric"] == "hard"
     assert (root / "skills/spreadsheetbench/SKILL.md").is_file()
@@ -231,15 +243,18 @@ def test_submission_timeout_is_scored_but_transport_timeout_is_not(monkeypatch):
         sandbox.evaluate(*args)
 
 
-def test_single_skill_profile_rejects_broader_declarations():
+def test_resources_profile_allows_narrowing_and_rejects_code():
     from corsi.agents.registry import harness
     from corsi.run.harness import resource_declaration
 
     selected = harness("liteagent")
-    profile = "spreadsheetbench"
-    assert resource_declaration(selected, profile=profile) == {"skill": ["skills/spreadsheetbench/SKILL.md"]}
-    for expanded in ({"skill": ["skills/**"]}, {"prompt": ["prompts/system.md"]}, {"code": ["runtime/**"]}):
-        with pytest.raises(ValueError, match="Only skills/"):
+    profile = "resources"
+    narrowed = {"skill": ["skills/spreadsheetbench/SKILL.md"]}
+    assert resource_declaration(selected, narrowed, profile=profile) == narrowed
+    with pytest.raises(ValueError, match="Unknown liteagent resource profile"):
+        resource_declaration(selected, profile="spreadsheetbench")
+    for expanded in ({"code": ["runtime/**"]}, {"tool": ["tools/**"]}, {"config": ["agent.yaml"]}):
+        with pytest.raises(ValueError, match="prompt and skill"):
             resource_declaration(selected, expanded, profile=profile)
 
 

@@ -101,6 +101,22 @@ def resource_files(source):
             yield relative.as_posix()
 
 
+def skill_description(stream, name):
+    """Validate a SKILL.md YAML frontmatter header and return its description."""
+    header = []
+    if stream.readline().strip() == "---":
+        for line in stream:
+            if line.strip() == "---":
+                metadata = yaml.safe_load("".join(header))
+                if isinstance(metadata, dict) and metadata.get("name") == name:
+                    description = metadata.get("description")
+                    if isinstance(description, str) and description.strip():
+                        return description
+                break
+            header.append(line)
+    raise ValueError(f"skills/{name}/SKILL.md requires matching name and a description")
+
+
 def read_component_file(path):
     """Read the same bounded declaration for experiment loading and inspection."""
     with Path(path).open("rb") as stream:

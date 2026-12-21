@@ -6,9 +6,14 @@ import sys
 from pathlib import Path
 
 from corsi.adapters.benchmarks.pinned_data import digest, encode
-from corsi.agents.alfworld.process import run_simulator
-from corsi.agents.alfworld.simulator import LIMIT, VERSIONS, validate_actions
-from corsi.contracts.benchmark import AdapterError, Task, metric, observed_tokens, prepared_benchmark
+from corsi.contracts.benchmark import (
+    AdapterError,
+    Task,
+    execution_spec,
+    metric,
+    observed_tokens,
+    prepared_benchmark,
+)
 from corsi.substrate.configuration import fields
 from corsi.substrate.json_io import load_json_strict
 from corsi.substrate.process.supervision import ExecutionUncertain
@@ -24,6 +29,8 @@ from .data import (
     selection_options,
     verified_games,
 )
+from .process import run_simulator
+from .simulator import LIMIT, VERSIONS, validate_actions
 
 GRADER = f"alfworld:{VERSION}:won-{LIMIT}:v1"
 RUNTIME = digest(encode(dict(grader=GRADER, versions=VERSIONS, selection=PINS_SHA)))
@@ -47,7 +54,7 @@ def expected_games(config):
     # Native IDs embed the digest verified against the pinned index during prepare.
     published = {name: sha for name, _, sha in selected_pins(COUNTS)}
     return {
-        name: published[name] if name in published else native_sha(name)
+        name: published.get(name) or native_sha(name)
         for split in COUNTS
         for name in config["members"][split]
     }
@@ -112,7 +119,15 @@ class ALFWorldBenchmark:
         for name, payload in verified_games(config["manifest"], config.get("counts", COUNTS), config.get("members")):
             sha = digest(payload)
             games[name] = context.write_bytes(f"public/alfworld/{sha}.json", payload)
-            tasks.append(Task(name, sha, name.split(":")[0], {"prompt": PROMPT}))
+            tasks.append(
+                Task(
+                    name,
+                    sha,
+                    name.split(":")[0],
+                    {"prompt": PROMPT},
+                    execution_input={"environment": {"game": games[name]}},
+                )
+            )
         return prepared_benchmark(
             tasks=tasks,
             public_artifacts=list(games.values()),
@@ -121,7 +136,15 @@ class ALFWorldBenchmark:
             runtime_id=runtime_id(config),
             metrics=cls.metrics,
             primary_metric="success",
-            execution=dict(alfworld=dict(games=games, python=config["alfworld_python"])),
+            execution=dict(
+                workspace=dict(
+                    kind="interactive_env",
+                    provider="adapters.benchmarks.alfworld.environment:ALFWorldEnvironment",
+                    config=dict(python=config["alfworld_python"]),
+                ),
+                result=dict(kind="env_artifacts", artifact_name="alfworld_episode"),
+                alfworld=dict(games=games, python=config["alfworld_python"]),
+            ),
             grading=dict(versions=VERSIONS, max_steps=LIMIT),
         )
 
@@ -137,6 +160,16 @@ class ALFWorldBenchmark:
         )
         if any(conditions.get(key) != value for key, value in required.items()):
             raise ValueError("ALFWorld grading conditions changed")
+        spec = execution_spec(conditions["execution"])
+        if spec != dict(
+            workspace=dict(
+                kind="interactive_env",
+                provider="adapters.benchmarks.alfworld.environment:ALFWorldEnvironment",
+                config=dict(python=context.config["alfworld_python"]),
+            ),
+            result=dict(kind="env_artifacts", artifact_name="alfworld_episode"),
+        ):
+            raise ValueError("ALFWorld execution contract changed")
         world = conditions["execution"]["alfworld"]
         if world["python"] != context.config["alfworld_python"]:
             raise ValueError("ALFWorld simulator interpreter changed")
@@ -145,7 +178,16 @@ class ALFWorldBenchmark:
             raise ValueError("ALFWorld prepared games changed")
         if any(ref not in prepared["public_artifacts"] for ref in world["games"].values()):
             raise ValueError("Undeclared ALFWorld resource")
-        tasks = [Task(name, sha, name.split(":")[0], {"prompt": PROMPT}).to_record() for name, sha in expected.items()]
+        tasks = [
+            Task(
+                name,
+                sha,
+                name.split(":")[0],
+                {"prompt": PROMPT},
+                execution_input={"environment": {"game": world["games"][name]}},
+            ).to_record()
+            for name, sha in expected.items()
+        ]
         if prepared["tasks"] != tasks:
             raise ValueError("ALFWorld task order or identity changed")
         return cls(context, world)
@@ -163,12 +205,8 @@ class ALFWorldBenchmark:
                 result[key] != expected[key] for key in ("task_id", "content_id", "repetition")
             ):
                 raise ValueError("ALFWorld execution mismatch")
-            evidence = load_json_strict(self.context.read_execution_artifact(result, "alfworld_episode"))
-            if evidence["answer"] != result["answer"] or any(
-                evidence[key] != expected[key] for key in ("snapshot_id", "task_id", "content_id", "repetition")
-            ):
-                raise ValueError("ALFWorld transcript mismatch")
-            actions = receipt(result["answer"], expected)
+            episode_bytes = self.context.read_execution_artifact(result, "alfworld_episode")
+            actions = receipt(episode_bytes, expected)
             game = load_json_strict(self.context.read_artifact(ref))
             report = asyncio.run(
                 run_simulator(self.world["python"], dict(game=game, actions=actions), self.context.directory, timeout)

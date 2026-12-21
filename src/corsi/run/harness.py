@@ -313,13 +313,96 @@ def source_layout_identity(runtime):
     )
 
 
+def collect_seed_overlay(seed_dir, selected, *, profile="text", runtime=None):
+    """Validate and read experiment-level initial prompt/skill files before staging."""
+    from io import StringIO
+
+    from corsi.agents.components import component_for, skill_description
+    from corsi.contracts.models import ScopeSpec, validate_relative_path
+    from corsi.substrate.storage.scope_guard import ScopeGuard
+
+    if selected.seed_sync is None:
+        raise ValueError(f"Harness {selected.resource_key or 'backend'!r} does not support target.seed overlays")
+    root = Path(seed_dir)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"target.seed must be an existing directory: {seed_dir}")
+    resolved_root = root.resolve(strict=True)
+    protected = ScopeGuard(ScopeSpec(["**"], [], list(selected.no_access)))
+    upper = resource_declaration(selected, profile=profile, runtime=runtime)
+    files = {}
+    for entry in sorted(root.rglob("*")):
+        relative = entry.relative_to(root)
+        if "__pycache__" in relative.parts or entry.suffix in (".pyc", ".pyo"):
+            continue
+        if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
+            raise ValueError(f"Seed resource links are unsupported: {relative.as_posix()}")
+        if entry.is_dir():
+            continue
+        if not entry.is_file():
+            raise ValueError(f"Seed resource must be a regular file: {relative.as_posix()}")
+        rel = relative.as_posix()
+        validate_relative_path(rel)
+        if not entry.resolve(strict=True).is_relative_to(resolved_root):
+            raise ValueError(f"Seed resource escapes its root: {rel}")
+        if protected.resolve(rel) in ("no_access", "hidden"):
+            raise ValueError(f"Seed resource cannot override protected path: {rel}")
+        category = component_for(rel, upper)
+        if category not in ("prompt", "skill"):
+            raise ValueError(
+                f"Seed resource {rel!r} must belong to prompt or skill components (got {category!r})"
+            )
+        payload = entry.read_bytes()
+        parts = rel.split("/")
+        if len(parts) == 3 and parts[0] == "skills" and parts[2] == "SKILL.md":
+            try:
+                text = payload.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Seed Skill must be valid UTF-8: {rel}") from exc
+            skill_description(StringIO(text), parts[1])
+        files[rel] = payload
+    if not files:
+        raise ValueError("target.seed directory contains no resource files")
+    return files
+
+
+def apply_seed_overlay(
+    source_dir,
+    seed_dir,
+    selected,
+    *,
+    backend,
+    profile="text",
+    runtime=None,
+    expected_checksums=None,
+):
+    """Overlay validated experiment seed files onto a materialized backend source tree."""
+    del backend
+    from corsi.adapters.benchmarks.pinned_data import digest
+
+    root = Path(source_dir)
+    files = collect_seed_overlay(seed_dir, selected, profile=profile, runtime=runtime)
+    if expected_checksums is not None:
+        actual_checksums = {rel: digest(content) for rel, content in sorted(files.items())}
+        if actual_checksums != expected_checksums:
+            raise ValueError("target.seed files changed after planning")
+    for rel, content in sorted(files.items()):
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    resolve(selected.seed_sync)(root)
+    return sorted(files)
+
+
 def resource_declaration(selected, explicit=None, *, profile="text", runtime=None):
-    skill = dict(selected.single_skill_profiles).get(profile)
-    if skill:
-        required = {"skill": [skill]}
-        if explicit is not None and explicit != required:
-            raise ValueError(f"Only {skill} may be edited in this single-Skill profile")
-        return backend_rules(selected, required)
+    if profile not in selected.resource_profiles:
+        raise ValueError(f"Unknown {selected.resource_key or 'harness'} resource profile: {profile!r}")
+    if selected.resource_key == "liteagent" and profile in ("text", "resources"):
+        from corsi.agents.liteagent import resource_components, validate_components
+
+        return validate_components(
+            explicit if explicit is not None else resource_components(profile),
+            profile,
+        )
     runtime_options = runtime if runtime is not None else {}
     if selected.resource_key == "jiuwenswarm" and selected.artifact_mounts:
         identity = source_layout_identity(runtime_options)
@@ -391,6 +474,16 @@ def prepare_profile(
         {key: profile["runtime"][key] for key in selected.resource_target_options if key in profile["runtime"]}
     )
     source = resolve(selected.resources)(root / "source", **resource_options)
+    if profile.get("seed"):
+        apply_seed_overlay(
+            source,
+            profile["seed"],
+            selected,
+            backend=backend,
+            profile=resource_profile,
+            runtime=profile["runtime"],
+            expected_checksums=profile.get("seed_checksums"),
+        )
     _freeze_declaration(
         source,
         selected,

@@ -11,21 +11,22 @@ from zipfile import ZipFile
 import pytest
 import yaml
 
-from adapters.benchmarks.alfworld import data
+from adapters.benchmarks.alfworld import data, process
 from adapters.benchmarks.alfworld.benchmark import ALFWorldBenchmark, identity, receipt
-from adapters.targets.alfworld import ALFWorldTarget
+from adapters.benchmarks.alfworld.environment import ALFWORLD_TOOLS, ALFWorldEnvironment
+from adapters.benchmarks.alfworld.simulator import validate_actions
 from corsi.adapters.benchmarks.binding import resolve_type
 from corsi.adapters.benchmarks.pinned_data import digest, encode
-from corsi.agents.alfworld import SKILL, normalize, process
-from corsi.agents.alfworld.simulator import validate_actions
-from corsi.agents.alfworld.tool import alfworld_step
+from corsi.adapters.targets.local import LocalTarget
 from corsi.agents.liteagent.runner import validate_directory
-from corsi.contracts.benchmark import AdapterError, Task, observed_tokens
+from corsi.contracts.benchmark import Task, observed_tokens
 from corsi.run.experiment import load_experiment, prepare_validated_experiment, validate_experiment
 from corsi.substrate.preparation import PreparationContext, ScoringContext
 from corsi.substrate.process.supervision import ExecutionUncertain
 from library.common.operators.gate.agent_gate import AgentGate
 from tests.support.paths import PROJECT
+
+SKILL = "skills/alfworld/SKILL.md"
 
 
 def test_release_is_ordered_and_independent():
@@ -43,10 +44,10 @@ def test_malformed_or_over_budget_actions_rejected(actions):
         validate_actions(actions)
 
 
-@pytest.mark.parametrize("args", [{"won": True}, {"action": "look", "reward": 1}, {"action": "go\nlook"}])
-def test_tool_cannot_accept_scores_or_batches(args):
-    with pytest.raises(ValueError):
-        asyncio.run(alfworld_step(args, None))
+def test_alfworld_tool_schema_and_execution_contract():
+    assert [tool["name"] for tool in ALFWORLD_TOOLS] == ["alfworld_step"]
+    assert ALFWORLD_TOOLS[0]["parameters"]["required"] == ["action"]
+    assert ALFWORLD_TOOLS[0]["parameters"]["additionalProperties"] is False
 
 
 def test_only_bound_action_receipts_are_accepted():
@@ -56,14 +57,6 @@ def test_only_bound_action_receipts_are_accepted():
     for invalid in (dict(report, won=True), dict(report, identity=dict(expected, snapshot_id="other")), {}):
         with pytest.raises(ValueError):
             receipt(encode(invalid), expected)
-
-
-@pytest.mark.parametrize(
-    "settings", [dict(container_image="test"), dict(enable_file_tools=True), dict(failure_policy="score")]
-)
-def test_disallow_other_execution_modes(settings):
-    with pytest.raises(ValueError):
-        normalize(settings, base_dir=None)
 
 
 @pytest.fixture
@@ -110,6 +103,7 @@ def test_experiment_prepares_two_rounds_and_one_skill(
         monkeypatch.setenv(key, "offline")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid/v1")
     config = yaml.safe_load((PROJECT / "examples/alfworld/tsi.yaml").read_text())
+    config["target"]["seed"] = str(PROJECT / "examples/alfworld/seed")
     config["evaluation"]["benchmark"]["config"].update(archive=fixture_archive.name, alfworld_python=sys.executable, counts=counts)
     config["orchestrator"]["operators"]["rollout"]["config"]["batch_size"] = batch
     experiment = tmp_path / "sample.yaml"
@@ -119,13 +113,14 @@ def test_experiment_prepares_two_rounds_and_one_skill(
     recipe = yaml.safe_load(recipe_path.read_bytes())
     assert recipe["scope"]["editable"] == [SKILL]
     assert recipe["loop"]["max_attempts"] == 2
-    assert recipe["target"]["adapter"]["name"] == "ALFWorldTarget"
+    assert recipe["target"]["adapter"]["name"] == "LocalTarget"
     assert resolve_type(recipe["evaluation"]["benchmark"]) is ALFWorldBenchmark
     assert recipe["orchestrator"]["operators"]["rollout"]["config"] == dict(num_epochs=1, batch_size=batch, seed=42)
     source = recipe_path.parent / "source"
     validate_directory(source)
     assert list((source / "skills").glob("*/SKILL.md")) == [source / SKILL]
-    assert yaml.safe_load((source / "agent.yaml").read_text())["tools"] == ["alfworld_step"]
+    assert yaml.safe_load((source / "agent.yaml").read_text())["tools"] == []
+    assert yaml.safe_load((source / "agent.yaml").read_text())["skills"] == ["alfworld"]
     options = ALFWorldBenchmark.resolve_config(recipe["evaluation"]["benchmark"]["config"], base_dir=recipe_path.parent)
     run = tmp_path / "run"
     prepared = ALFWorldBenchmark.prepare(options, PreparationContext(run, "run", "prep", None))
@@ -158,16 +153,19 @@ def test_experiment_prepares_two_rounds_and_one_skill(
             ALFWorldBenchmark.create(prepared, other)
     assert "DO_NOT_EXPORT_SOLUTION" not in json.dumps(prepared)
     assert all(b"walkthrough" not in (run / ref["path"]).read_bytes() for ref in prepared["public_artifacts"])
-    target = ALFWorldTarget.from_runtime(
+    target = LocalTarget.from_runtime(
         recipe["target"]["adapter"]["config"],
         dict(run_id="run", directory=run, conditions=prepared["conditions"]["execution"]),
     )
+    assert target.execution["workspace"]["kind"] == "interactive_env"
+    env = ALFWorldEnvironment.from_execution(
+        prepared["conditions"]["execution"]["workspace"]["config"], directory=run, run_id="run"
+    )
     task = Task(**prepared["tasks"][0])
-    context = target._task_context(task, "snap")
-    assert set(context["alfworld"]["game"]) == {"grammar", "pddl_domain", "pddl_problem"}
+    assert task.execution_input["environment"]["game"] == prepared["public_artifacts"][0]
     (run / prepared["public_artifacts"][0]["path"]).write_bytes(b"changed")
-    with pytest.raises(AdapterError, match="changed"):
-        target._task_context(task, "snap")
+    with pytest.raises(ValueError, match="mismatch"):
+        asyncio.run(env.start(task, task.execution_input["environment"], snapshot_id="snap", working_dir=tmp_path, deadline=9999999999.0))
     manifest = Path(options["manifest"])
     content = json.loads(manifest.read_bytes())
     content["games"].reverse()
@@ -176,15 +174,12 @@ def test_experiment_prepares_two_rounds_and_one_skill(
         list(data.verified_games(manifest, counts))
 
 
-def test_alfworld_rejects_resource_expansion():
-    from corsi.agents.registry import harness
-    from corsi.run.harness import resource_declaration
-
-    backend = harness("alfworld")
-    assert resource_declaration(backend) == {"skill": ["skills/alfworld/SKILL.md"]}
-    for broader in ({"skill": ["skills/**"]}, {"prompt": ["prompts/system.md"]}, {"skill": ["skills/other/SKILL.md"]}):
-        with pytest.raises(ValueError):
-            resource_declaration(backend, broader)
+def test_alfworld_example_uses_liteagent_resources_and_seed():
+    config = yaml.safe_load((PROJECT / "examples/alfworld/tsi.yaml").read_text())
+    assert config["target"]["backend"] == "liteagent"
+    assert config["target"]["resources"] == "resources"
+    assert config["target"]["seed"] == "./seed"
+    assert config["target"]["components"] == {"skill": [SKILL]}
 
 
 @pytest.mark.parametrize("counts,batch", [(data.COUNTS, 20), (data.SMOKE_COUNTS, 1)])
@@ -194,6 +189,7 @@ def test_direct_manifest_survives_experiment_freeze(tmp_path, fixture_archive, c
     data.DATASET.materialize_dataset(data.DATASET.plan_dataset(dataset, context), context)
     path = tmp_path / "experiment.yaml"
     cfg = yaml.safe_load((PROJECT / "examples/alfworld/tsi.yaml").read_text())
+    cfg["target"]["seed"] = str(PROJECT / "examples/alfworld/seed")
     binding = dict(manifest=data.MANIFEST, alfworld_python=sys.executable)
     if counts == data.SMOKE_COUNTS:
         binding["counts"] = counts
@@ -210,7 +206,7 @@ def test_direct_manifest_survives_experiment_freeze(tmp_path, fixture_archive, c
         data.DATASET.validate_sampling(dict(binding, counts=dict(train=2, val=True, test=1)))
 
 
-@pytest.mark.parametrize("line", [b"warning", b'{"port":1234,"initial":{"value":NaN}}'])
+@pytest.mark.parametrize("line", [b"warning", b'{"endpoint":"http://127.0.0.1:1234","initial":{"value":NaN}}'])
 def test_malformed_startup_stops_simulator(tmp_path, monkeypatch, line):
     async def check():
         stopped = asyncio.Event()
@@ -240,7 +236,7 @@ def test_session_preserves_failure_priority(tmp_path, monkeypatch, failure):
         exited = asyncio.Event()
 
         async def simulate(*args, on_stdout):
-            on_stdout(b'{"port":1234,"initial":{}}\n')
+            on_stdout(b'{"endpoint":"http://127.0.0.1:1234","initial":{}}\n')
             await release.wait()
             exited.set()
             raise failure("simulator stopped")
@@ -296,7 +292,7 @@ def test_external_cancellation_during_error_cleanup(tmp_path, monkeypatch):
         stopped = asyncio.Event()
 
         async def simulate(*args, on_stdout):
-            on_stdout(b'{"port":1234,"initial":{}}\n')
+            on_stdout(b'{"endpoint":"http://127.0.0.1:1234","initial":{}}\n')
             try:
                 await asyncio.Future()
             finally:
@@ -330,3 +326,36 @@ print('{"won":true,"won":false}')
     monkeypatch.setattr(process.simulator, "__file__", str(script))
     with pytest.raises(RuntimeError, match="simulator report"):
         asyncio.run(process.run_simulator(sys.executable, {}, tmp_path, 5))
+
+
+@pytest.mark.parametrize("mode", ["llm_error", "cancel", "uncertain"])
+def test_alfworld_environment_closes_cleanly_on_error_and_propagates_uncertain(tmp_path, monkeypatch, mode):
+    from adapters.benchmarks.alfworld.environment import ALFWorldEnvironment
+
+    game_bytes = encode({"fake": 1})
+    (tmp_path / "game.json").write_bytes(game_bytes)
+    sha = digest(game_bytes)
+    task = Task("train:0000", sha, "train", {"prompt": "p"}, execution_input={"environment": {"game": {"path": "game.json", "sha256": sha}}})
+    stopped = []
+
+    async def fake_run_sim(python, req, root, timeout, *, on_stdout=None):
+        on_stdout(b'{"endpoint":"http://127.0.0.1:9999","initial":{"observation":"hi"}}\n')
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.append(True)
+            if mode == "uncertain":
+                raise ExecutionUncertain("unconfirmed stop")
+
+    async def scenario():
+        env = ALFWorldEnvironment.from_execution({"python": sys.executable}, directory=tmp_path, run_id="r")
+        await env.start(task, task.execution_input["environment"], snapshot_id="s", working_dir=tmp_path, deadline=9999999999.0)
+        if mode == "uncertain":
+            with pytest.raises(ExecutionUncertain):
+                await env.close()
+        else:
+            await env.close()
+        assert stopped == [True]
+
+    monkeypatch.setattr(process, "run_simulator", fake_run_sim)
+    asyncio.run(scenario())

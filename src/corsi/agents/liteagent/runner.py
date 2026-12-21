@@ -162,12 +162,16 @@ class LiteAgentAdapter(HarnessTaskRunner):
                     jev_model_id=(ctx or {}).get("jev_model_id"),
                     jev_token=(ctx or {}).get("jev_token"),
                     corpus_dir=(ctx or {}).get("corpus_dir"),
+                    runtime_tools=(ctx or {}).get("runtime_tools"),
                 ),
                 enable_file_tools=self.enable_file_tools,
                 broker_owned=self.broker_owned,
                 on_event=self.on_event,
             )
             answer, steps, usage, error = _receipt(result)
+            if error == "max_turns_reached":
+                allow_empty = (ctx or {}).get("allow_no_final_text") is True
+                error = None if allow_empty else "llm_error: model returned no final answer text"
             return answer, steps, usage, error
         except asyncio.CancelledError as exc:
             result = getattr(exc, "agent_result", None)

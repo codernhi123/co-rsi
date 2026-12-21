@@ -83,6 +83,15 @@ def verified_manifest(path):
     return manifest, root
 
 
+ENV_KEYS = (
+    "appworld_python",
+    "max_interactions",
+    "max_api_calls_per_interaction",
+    "code_timeout",
+    "tool_output_chars",
+)
+
+
 class AppWorldData:
     source = "local_appworld"
 
@@ -95,17 +104,26 @@ class AppWorldData:
 
     @staticmethod
     def recipe_config(config):
-        return fields(config, {k: config[k] for k in ("appworld_python",) if k in config}, required=("manifest",))
+        return fields(config, {k: config[k] for k in ENV_KEYS if k in config}, required=("manifest",))
 
     @staticmethod
     def validate_sampling(config):
-        if "manifest" in config and set(config) <= {"manifest", "appworld_python"}:
+        if "manifest" in config and set(config) <= {"manifest", *ENV_KEYS}:
             return False
-        options = fields(
-            config, {"test_dataset": "test_normal", "appworld_python": None}, required=("root", "counts", "seed")
-        )
+        defaults = {
+            "test_dataset": "test_normal",
+            "appworld_python": None,
+            "max_interactions": None,
+            "max_api_calls_per_interaction": None,
+            "code_timeout": None,
+            "tool_output_chars": None,
+        }
+        options = fields(config, defaults, required=("root", "counts", "seed"))
         text(options["root"], "root")
         integer(options["seed"], "seed")
+        for name in ("max_interactions", "max_api_calls_per_interaction", "code_timeout", "tool_output_chars"):
+            if options[name] is not None:
+                integer(options[name], name, 1)
         counts = options["counts"]
         if not isinstance(counts, dict) or counts.keys() != SPLITS.keys():
             raise ValueError("AppWorld requires train/val/test counts")
@@ -119,12 +137,12 @@ class AppWorldData:
     def experiment_config(config):
         return dict(
             manifest=config["manifest"] if "manifest" in config else MANIFEST,
-            **{k: config[k] for k in ("appworld_python",) if k in config},
+            **{k: config[k] for k in ENV_KEYS if k in config},
         )
 
     @staticmethod
     def plan_dataset(config, context):
-        if "manifest" in config and set(config) <= {"manifest", "appworld_python"}:
+        if "manifest" in config and set(config) <= {"manifest", *ENV_KEYS}:
             return None
         AppWorldData.validate_sampling(config)
         root = Path(config["root"]) / "data"

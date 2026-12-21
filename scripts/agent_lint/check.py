@@ -309,7 +309,6 @@ LAYER_ALLOWLIST = frozenset(
 ADAPTER_REVERSE_ALLOWLIST = frozenset(
     {
         ("src/corsi/substrate/sandbox/experiment_broker.py", "adapters.targets.harness.liteagent"),
-        ("src/corsi/agents/appworld/runner.py", "adapters.benchmarks.appworld"),
         ("src/corsi/adapters/targets/local.py", "adapters.targets.harness.liteagent"),
         ("src/corsi/adapters/targets/games/__init__.py", "adapters.targets.games"),
         ("src/corsi/adapters/shared/backends.py", "adapters.workers.jiuwenswarm.worker"),

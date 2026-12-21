@@ -11,6 +11,27 @@ from pathlib import Path
 
 _BYPASS_CHILD_LOOPBACK_PROXY = ContextVar("bypass_child_loopback_proxy", default=False)
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+_MINIMAL_ENV_NAMES = frozenset(
+    {
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "CORSI_EXECUTION_SCOPES",
+    }
+)
+
+
+def minimal_environment():
+    """Return the allowlisted base environment for isolated child processes."""
+    return {name: value for name, value in os.environ.items() if name.upper() in _MINIMAL_ENV_NAMES}
 
 
 @contextmanager

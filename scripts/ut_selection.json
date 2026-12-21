@@ -707,8 +707,9 @@
       "sources": [
         "adapters/benchmarks/registry.py",
         "src/corsi/agents/registry.py",
-        "src/corsi/agents/appworld/resources.yaml",
-        "src/corsi/agents/appworld/tool.py",
+        "adapters/benchmarks/appworld/benchmark.py",
+        "adapters/benchmarks/appworld/environment.py",
+        "adapters/benchmarks/appworld/session.py",
         "tests/support/appworld_runtime.py",
         "examples/appworld/experiment.yaml",
         "examples/appworld/evolution.yaml"
@@ -870,16 +871,13 @@
         "adapters/benchmarks/alfworld/__init__.py",
         "adapters/benchmarks/alfworld/benchmark.py",
         "adapters/benchmarks/alfworld/data.py",
+        "adapters/benchmarks/alfworld/environment.py",
         "adapters/benchmarks/alfworld/pins.txt",
-        "src/corsi/agents/alfworld/process.py",
+        "adapters/benchmarks/alfworld/process.py",
         "adapters/benchmarks/alfworld/requirements.txt",
-        "src/corsi/agents/alfworld/simulator.py",
-        "src/corsi/agents/alfworld/__init__.py",
-        "src/corsi/agents/alfworld/resources.yaml",
-        "src/corsi/agents/alfworld/runner.py",
-        "src/corsi/agents/alfworld/tool.py",
+        "adapters/benchmarks/alfworld/simulator.py",
         "examples/alfworld/tsi.yaml",
-        "adapters/targets/alfworld.py"
+        "examples/alfworld/seed/skills/alfworld/SKILL.md"
       ],
       "tests": [
         "tests/unit_tests/adapters/benchmarks/alfworld/test_alfworld.py",
@@ -918,7 +916,7 @@
         "adapters/benchmarks/spreadsheetbench/sandbox.py",
         "adapters/benchmarks/spreadsheetbench/submission.py",
         "examples/spreadsheetbench/tsi.yaml",
-        "src/corsi/agents/liteagent/spreadsheetbench.md"
+        "examples/spreadsheetbench/seed/skills/spreadsheetbench/SKILL.md"
       ],
       "tests": [
         "tests/unit_tests/adapters/benchmarks/spreadsheetbench/test_spreadsheetbench.py",

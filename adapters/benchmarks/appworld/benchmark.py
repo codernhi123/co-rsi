@@ -8,8 +8,8 @@ import tarfile
 from pathlib import Path
 
 from corsi.adapters.benchmarks.pinned_data import digest, encode
-from corsi.contracts.benchmark import AdapterError, Task, metric, prepared_benchmark
-from corsi.substrate.configuration import fields, text
+from corsi.contracts.benchmark import AdapterError, Task, execution_spec, metric, prepared_benchmark
+from corsi.substrate.configuration import fields, integer, text
 from corsi.substrate.json_io import load_json_strict
 
 from .data import VERSION, read, verified_manifest
@@ -23,9 +23,9 @@ def bundle(root, names, checksums=None):
     with tarfile.open(fileobj=stream, mode="w") as archive:
         for name in sorted(names):
             payload = read(root / name)
-            if checksums is not None and digest(payload) != checksums[name]:
+            if checksums is not None and digest(payload) != checksums.get(name):
                 raise ValueError("AppWorld data changed while creating a private bundle")
-            entry = tarfile.TarInfo("data/" + name)
+            entry = tarfile.TarInfo(f"data/{name}")
             entry.size = len(payload)
             entry.mode = 0o600
             archive.addfile(entry, io.BytesIO(payload))
@@ -56,10 +56,26 @@ class AppWorldBenchmark:
 
     @classmethod
     def resolve_config(cls, config, *, base_dir):
-        options = fields(config, {"appworld_python": sys.executable}, required=("manifest",))
+        options = fields(
+            config,
+            {
+                "appworld_python": sys.executable,
+                "max_interactions": 1000,
+                "max_api_calls_per_interaction": 1000,
+                "code_timeout": 60,
+                "tool_output_chars": 32000,
+            },
+            required=("manifest",),
+        )
+        for name in ("max_interactions", "max_api_calls_per_interaction", "code_timeout", "tool_output_chars"):
+            integer(options[name], name, 1)
         return dict(
             manifest=str((Path(base_dir) / text(options["manifest"], "manifest")).resolve()),
             appworld_python=str(Path(base_dir) / text(options["appworld_python"], "appworld_python")),
+            max_interactions=options["max_interactions"],
+            max_api_calls_per_interaction=options["max_api_calls_per_interaction"],
+            code_timeout=options["code_timeout"],
+            tool_output_chars=options["tool_output_chars"],
         )
 
     @classmethod
@@ -123,11 +139,33 @@ class AppWorldBenchmark:
                         )
                     )
                 )
-                task = Task(name, identity, split, public)
+                task = Task(name, identity, split, public, execution_input={"environment": {"bundle": reference}})
                 tasks.append(task)
                 environments[name] = dict(bundle=reference, content_id=identity, split=split)
+        env_options = dict(
+            max_interactions=config.get("max_interactions", 1000),
+            max_api_calls_per_interaction=config.get("max_api_calls_per_interaction", 1000),
+            code_timeout=config.get("code_timeout", 60),
+            tool_output_chars=config.get("tool_output_chars", 32000),
+        )
+        appworld_python = config.get("appworld_python", sys.executable)
         conditions_id = digest(
-            encode(dict(grader=GRADER, shared=shared, tasks=environments, ground_truth=ground_truth))
+            encode(
+                dict(
+                    grader=GRADER,
+                    shared=shared,
+                    tasks=environments,
+                    ground_truth=ground_truth,
+                    appworld_python=appworld_python,
+                    env_options=env_options,
+                )
+            )
+        )
+        env_config = dict(
+            shared=shared,
+            conditions_id=conditions_id,
+            appworld_python=appworld_python,
+            **env_options,
         )
         return prepared_benchmark(
             tasks=tasks,
@@ -137,11 +175,19 @@ class AppWorldBenchmark:
             runtime_id=conditions_id,
             metrics=cls.metrics,
             primary_metric="task_goal_completion",
-            execution=dict(appworld=dict(shared=shared, tasks=environments, conditions_id=conditions_id)),
+            execution=dict(
+                workspace=dict(
+                    kind="interactive_env",
+                    provider="adapters.benchmarks.appworld.environment:AppWorldEnvironment",
+                    config=env_config,
+                ),
+                result=dict(kind="env_artifacts", artifact_name="appworld_state"),
+                appworld=dict(shared=shared, tasks=environments, conditions_id=conditions_id),
+            ),
             grading=dict(
                 conditions_id=conditions_id,
                 ground_truth=ground_truth,
-                appworld_python=config.get("appworld_python", sys.executable),
+                appworld_python=appworld_python,
             ),
         )
 
@@ -150,7 +196,30 @@ class AppWorldBenchmark:
         conditions = prepared["conditions"]
         if conditions["grader_id"] != GRADER or conditions["metrics"] != cls.metrics:
             raise ValueError("AppWorld grading conditions changed")
+        spec = execution_spec(conditions["execution"])
+        if spec["workspace"].get("kind") != "interactive_env" or spec["workspace"].get("provider") != (
+            "adapters.benchmarks.appworld.environment:AppWorldEnvironment"
+        ):
+            raise ValueError("AppWorld execution workspace contract changed")
+        if spec["result"] != dict(kind="env_artifacts", artifact_name="appworld_state"):
+            raise ValueError("AppWorld execution result contract changed")
         execution = conditions["execution"]["appworld"]
+        env_config = spec["workspace"].get("config")
+        option_keys = (
+            "max_interactions",
+            "max_api_calls_per_interaction",
+            "code_timeout",
+            "tool_output_chars",
+        )
+        expected_keys = {"shared", "conditions_id", "appworld_python", *option_keys}
+        if not isinstance(env_config, dict) or set(env_config) != expected_keys:
+            raise ValueError("AppWorld execution workspace config fields changed")
+        appworld_python = conditions["grading"]["appworld_python"]
+        if env_config["shared"] != execution["shared"] or env_config["appworld_python"] != appworld_python:
+            raise ValueError("AppWorld execution workspace config changed")
+        if env_config["conditions_id"] != execution["conditions_id"]:
+            raise ValueError("AppWorld execution workspace identity changed")
+        env_options = {name: integer(env_config[name], name, 1) for name in option_keys}
         refs = [execution["shared"], *(item["bundle"] for item in execution["tasks"].values())]
         hidden = conditions["grading"]["ground_truth"]
         if any(ref not in prepared["public_artifacts"] for ref in refs):
@@ -158,7 +227,16 @@ class AppWorldBenchmark:
         if any(ref not in prepared["private_artifacts"] for ref in hidden.values()):
             raise ValueError("AppWorld grading files must be private artifacts")
         identity = digest(
-            encode(dict(grader=GRADER, shared=execution["shared"], tasks=execution["tasks"], ground_truth=hidden))
+            encode(
+                dict(
+                    grader=GRADER,
+                    shared=execution["shared"],
+                    tasks=execution["tasks"],
+                    ground_truth=hidden,
+                    appworld_python=appworld_python,
+                    env_options=env_options,
+                )
+            )
         )
         if identity != execution["conditions_id"] or identity != conditions["grading"]["conditions_id"]:
             raise ValueError("AppWorld environment identity changed")
@@ -177,12 +255,7 @@ class AppWorldBenchmark:
                 raise ValueError("AppWorld requires a completed associated execution")
             state = result["result_artifacts"]["appworld_state"]
             self.context.read_execution_artifact(result, "appworld_state")
-            descriptor = load_json_strict(result["answer"])
             identity = dict(snapshot_id=result["snapshot_id"], **expected)
-            if descriptor["identity"] != identity or descriptor["conditions_id"] != self.execution["conditions_id"]:
-                raise ValueError("AppWorld state identity mismatch")
-            if descriptor["state"] != state:
-                raise ValueError("AppWorld state differs from the execution artifact")
             refs = [self.execution["shared"], reference["bundle"], self.grading["ground_truth"][task.task_id]]
             for ref in refs:
                 self.context.read_artifact(ref)

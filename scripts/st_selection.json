@@ -231,8 +231,6 @@
     "adapters-benchmarks-appworld": {
       "sources": [
         "adapters/benchmarks/appworld/",
-        "adapters/targets/appworld.py",
-        "src/corsi/agents/appworld/",
         "examples/appworld/",
         "containers/appworld/"
       ],
@@ -240,6 +238,18 @@
         "tests/system_tests/adapters/benchmarks/appworld/test_interactive.py"
       ],
       "live_env": []
+    },
+    "adapters-benchmarks-alfworld": {
+      "sources": [
+        "adapters/benchmarks/alfworld/",
+        "examples/alfworld/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/adapters/benchmarks/alfworld/test_alfworld_interactive.py"
+      ],
+      "live_env": [
+        "tests/system_tests/adapters/benchmarks/alfworld/test_real_simulator.py"
+      ]
     },
     "agents-shared": {
       "sources": [

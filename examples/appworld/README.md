@@ -1,7 +1,6 @@
 # AppWorld 交互式 Benchmark
 
-通过 [experiment.yaml](experiment.yaml) 做冻结评估，或通过 [evolution.yaml](evolution.yaml) 做一轮 GEPA 演进；两者使用 `benchmark.use: appworld` 和
-`agent.backend: appworld`。这个 Harness 复用 LiteAgent，Agent 使用
+通过 [experiment.yaml](experiment.yaml) 做冻结评估，或通过 [evolution.yaml](evolution.yaml) 做一轮 GEPA 演进；两者使用 `benchmark.use: appworld`，并复用 `target.backend: liteagent`（`resources: resources`）。AppWorld 交互环境由 Benchmark 通过通用 `interactive_env` 执行契约提供，Agent 使用
 `appworld_execute` 多轮提交 Python、观察返回值并继续操作应用。最终文字不参与判分，
 执行进程交回数据库状态，Benchmark 在独立受管进程中装配隐藏测试并调用官方 `evaluate_task()`。
 正常交互结束但没有最终文字时仍导出状态判分；模型调用错误、工具设施错误和清理不确定仍为失败。
@@ -20,7 +19,7 @@ python3.11 -m venv /opt/appworld-venv
 /opt/appworld-venv/bin/appworld download data --root /opt/appworld
 ```
 
-复制 YAML 后设置 `benchmark.config.root`、`benchmark.config.appworld_python` 和 `agent.target.appworld_python`。
+复制 YAML 后设置 `benchmark.config.root` 和 `benchmark.config.appworld_python`。
 前者指含 `data/` 的 AppWorld 根目录，后者指已安装固定版本及官方应用代码的解释器。
 模型连接通过 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `MODEL_NAME` 引用，密钥不写入 YAML。
 
@@ -60,18 +59,17 @@ Docker 构建和 WorkSwarm 启动命令见 [容器指南](../../containers/appwo
 adapters/benchmarks/appworld/
 ├── data.py          # Experiment 选题、清单、摘要与数据物化
 ├── benchmark.py     # resolve_config / prepare / create / grade
+├── environment.py   # 实现通用 InteractiveEnvironment 双通道协议
 ├── scoring.py       # 独立官方评分进程的受管调用
 ├── session.py       # 固定 SDK 环境、状态导出与官方评分入口
 └── requirements.txt # 独立环境中的 AppWorld 版本
-adapters/targets/appworld.py       # 复用 LocalTarget，校验并发布状态工件
-src/corsi/agents/appworld/         # Harness 注册资源、候选执行与交互工具
 containers/appworld/              # 可复现镜像构建入口
 examples/appworld/                # 冻结评估与 GEPA 单轮演进配置
 tests/{unit_tests,system_tests}/adapters/benchmarks/appworld/
 ```
 
-Benchmark 和 Harness 分别登记在 `adapters/benchmarks/registry.py` 与
-`src/corsi/agents/registry.py`。共享框架接口保持原状，具体 AppWorld 行为由这些适配模块维护。
+Benchmark 登记在 `adapters/benchmarks/registry.py`；AppWorld 不再在 `src/corsi/agents/registry.py`
+注册专用 Harness，而是通过通用 `interactive_env` 协议复用 `LocalTarget` 与 `LiteAgent`。共享框架接口保持通用，具体 AppWorld 行为由上述 Benchmark 适配模块维护。
 全量运行沿用相同镜像和逐题生命周期；复制示例后按官方题池大小设置 `counts`，并重新设置
 模型调用、总 Token 和运行时限。单轮示例中的 1/1/1 规模和额度只用于接入冒烟。
 

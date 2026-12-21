@@ -7,9 +7,8 @@ import shutil
 from pathlib import Path
 from tempfile import mkdtemp
 
-from corsi.agents.liteagent.runtime.process import _environment
 from corsi.contracts.benchmark import AdapterError
-from corsi.substrate.process.supervision import ExecutionUncertain, ProcessRun
+from corsi.substrate.process.supervision import ExecutionUncertain, ProcessRun, minimal_environment
 
 from . import session
 from .data import VERSION
@@ -32,7 +31,7 @@ def score_state(python, bundles, state, task_id, *, timeout):
                 [python, "-I", "-B", str(Path(session.__file__).resolve())],
                 json.dumps(request).encode(),
                 cwd=root,
-                env=_environment(),
+                env=minimal_environment(),
                 timeout=timeout,
                 output_limit=1024 * 1024,
                 fail_on_output_limit=True,

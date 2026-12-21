@@ -3,20 +3,17 @@
 
 import asyncio
 import json
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
 import yaml
 
+from adapters.benchmarks.alfworld import process
 from adapters.benchmarks.alfworld.benchmark import ALFWorldBenchmark
 from adapters.benchmarks.alfworld.data import DATASET, pins
-from adapters.targets.alfworld import ALFWorldTarget
 from corsi.adapters.benchmarks.pinned_data import digest
-from corsi.agents.alfworld import SKILL
-from corsi.agents.alfworld.process import run_simulator
+from corsi.adapters.targets.local import LocalTarget
 from corsi.agents.liteagent.runner import LiteAgentAdapter
 from corsi.contracts.benchmark import AdapterError, Task
 from corsi.run.experiment import prepare_validated_experiment, validate_experiment
@@ -26,6 +23,7 @@ from corsi.substrate.preparation import PreparationContext, ScoringContext
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from tests.support.paths import PROJECT
 
+SKILL = "skills/alfworld/SKILL.md"
 EXPERIMENT = PROJECT / "examples/alfworld/tsi.yaml"
 
 
@@ -54,7 +52,7 @@ def test_real_train_episode_replay_and_step_limit(tmp_path, monkeypatch, local_c
         assert member.startswith("json_2.1.1/train/")
         commands = json.loads(archive.read(member))["walkthrough"]
     assert 0 < len(commands) < 50
-    target = ALFWorldTarget.from_runtime(
+    target = LocalTarget.from_runtime(
         recipe["target"]["adapter"]["config"],
         dict(directory=run, run_id="run", conditions=prepared["conditions"]["execution"]),
     )
@@ -65,15 +63,21 @@ def test_real_train_episode_replay_and_step_limit(tmp_path, monkeypatch, local_c
 
     async def scripted(self, candidate, prompt, working_dir, ctx):
         marker = (Path(candidate) / SKILL).read_text().splitlines()[-1]
-        assert marker in prompt and "walkthrough" not in prompt and "pddl_problem" not in prompt
+        assert "walkthrough" not in prompt and "pddl_problem" not in prompt
         observed.append(marker)
-        invocation = SimpleNamespace(context=SimpleNamespace(working_dir=Path(working_dir)))
-        tool_spec = spec_from_file_location("candidate_alfworld", Path(candidate) / "tools/alfworld.py")
-        tool = module_from_spec(tool_spec)
-        tool_spec.loader.exec_module(tool)
+        runtime_tools = ctx["runtime_tools"]
         actions = commands if marker == "solve" else ["look"] * 51
-        for action in actions:
-            state = json.loads(await tool.alfworld_step(dict(action=action), invocation))
+        import httpx
+
+        async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
+            for action in actions:
+                resp = await client.post(
+                    runtime_tools["url"],
+                    json={"name": "alfworld_step", "arguments": {"action": action}},
+                    headers={"Authorization": f"Bearer {runtime_tools['token']}"},
+                )
+                resp.raise_for_status()
+                state = json.loads(resp.json()["output"])
         assert state["done"] and state["steps"] == min(50, len(actions))
         assert state["won"] is (marker == "solve")
         usage = UsageStats(prompt_tokens=5, completion_tokens=2, total_tokens=7, llm_calls=1)
@@ -89,14 +93,13 @@ def test_real_train_episode_replay_and_step_limit(tmp_path, monkeypatch, local_c
         result = target.execute(snapshot.snapshot_id, task, timeout=60)
         execution = _execution_result(result, task, snapshot.snapshot_id, target)
         assert result["token_usage"]["usage"] == dict(input_tokens=5, output_tokens=2)
-        assert "I won!" not in result["answer"]
+        assert "answer" not in result
         monkeypatch.setenv("CORSI_EXECUTION_ID", "grade-" + marker)
         scored = grader.grade(task, execution, timeout=60)
         assert scored["scores"] == dict(success=expected)
         report = json.loads((run / scored["artifacts"][0]["path"]).read_bytes())["report"]
         assert report == dict(won=bool(expected), steps=len(commands) if expected else 50)
         for changed in (
-            dict(answer="I won!"),
             dict(snapshot_id="other"),
             dict(result_artifacts={}),
             dict(status="failed"),
@@ -109,4 +112,4 @@ def test_real_train_episode_replay_and_step_limit(tmp_path, monkeypatch, local_c
         context.config["alfworld_python"] = "other"
         ALFWorldBenchmark.create(prepared, context)
     with pytest.raises(TimeoutError):
-        asyncio.run(run_simulator(options["alfworld_python"], {}, run, 0.001))
+        asyncio.run(process.run_simulator(options["alfworld_python"], {}, run, 0.001))

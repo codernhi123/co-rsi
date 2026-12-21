@@ -217,6 +217,12 @@ def main(argv=None):
     parser.add_argument("--stratify", action="store_true")
     args = parser.parse_args(argv)
     template = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    target = template.get("target")
+    seed_value = target.get("seed") if isinstance(target, dict) else None
+    if isinstance(seed_value, str) and seed_value.strip():
+        seed_path = Path(seed_value)
+        if not seed_path.is_absolute():
+            target["seed"] = str((args.config.resolve().parent / seed_path).resolve())
     name = template["evaluation"]["benchmark"]["use"]
     presets = {
         "spreadsheetbench": ("skillopt", "skilladam", "native"),

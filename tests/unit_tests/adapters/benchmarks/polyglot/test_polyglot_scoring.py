@@ -280,13 +280,17 @@ def test_missing_or_retagged_toolchain_never_scores(monkeypatch, reply):
     assert failure.value.fatal and len(calls) == 1
 
 
-def test_polyglot_profile_rejects_resource_expansion():
+def test_polyglot_uses_shared_resources_profile():
+    from corsi.agents.jiuwenswarm import validate_experiment_profile
     from corsi.agents.registry import harness
     from corsi.run.harness import resource_declaration
 
     backend = harness("jiuwenswarm")
-    assert resource_declaration(backend, profile="polyglot") == {"skill": ["skills/strict_output/SKILL.md"]}
-    for broader in ({"skill": ["skills/**"]}, {"prompt": ["prompts/system.md"]}, {"skill": ["skills/other/SKILL.md"]}):
-        with pytest.raises(ValueError, match="Polyglot"):
-            resource_declaration(backend, broader, profile="polyglot")
+    assert "polyglot" not in backend.resource_profiles
+    assert "polyglot" not in backend.evolution_profiles
+    with pytest.raises(ValueError, match="Unknown jiuwenswarm resource profile"):
+        resource_declaration(backend, profile="polyglot")
+    narrowed = {"skill": ["skills/strict_output/SKILL.md"]}
+    assert resource_declaration(backend, narrowed, profile="resources") == narrowed
+    validate_experiment_profile("resources", "text", {"prompt_profile": "qa_skill_v1"})
     assert resource_declaration(backend, profile="resources")["skill"] == ["skills/**"]

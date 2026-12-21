@@ -147,21 +147,22 @@ SWE-bench 数据模块读取固定数据修订，或按配置文件解析本地�
 
 JSONL 只按 LF/CRLF 分行，题面中的 U+2028 等字符属于字符串；准备输入与恢复产物必须使用一致边界。数据集名称相同不证明成员、顺序或评分协议相同，退役的 FlashRSI 固定题池不能自动替换为另一份本地题集。旧绑定按创建运行的版本恢复，报告可读不等于当前版本可继续执行；更换数据或评分需新配置、新运行。当前本地来源及兼容保证见 [S-29](../../specs/S-29-local-qa-inputs.md)。
 
-## AppWorld 交互环境
+## 交互式环境契约（`interactive_env` / `env_artifacts`）
 
-`appworld` 同时提供 Benchmark 注册与专用 Harness，使用 LiteAgent 的候选资源和受管模型调用。
-Experiment 从本地官方 Train/dev/Test 题池按种子选择任务，生成文件级摘要清单。
-Benchmark 准备阶段把共享资源和单题数据库保存为公开执行包，把隐藏判分文件保存为私有评分包；公开任务还包含题面、supervisor 和任务时间。执行条件仅引用公开资源，评分条件绑定两类包的摘要。
+交互式 Benchmark（如 AppWorld、ALFWorld）不再注册专属 Agent Backend 或专属 Target，而是实现通用双通道协议 `corsi.contracts.environment.InteractiveEnvironment`，并在准备结果中成对声明：
 
-专用 Target 将本次任务的包交给独立受管环境进程。Agent 通过受限代码工具多轮交互，不能初始化、评分或关闭环境。
-环境不加载隐藏判分文件。可信 Target 导出数据库状态，发布绑定 snapshot/task/content/repetition 和评分条件的描述及具名工件。
-正常交互结束但没有最终文字仍导出状态；最终文字不参与 AppWorld 判分。模型调用、工具设施或清理失败仍按真实错误处理。
-Benchmark 核对工件身份与摘要，在独立受管进程中恢复公开输入、私有评分包和数据库状态，调用固定发行版的官方评分器；正常未完成目标记零分，缺失、矛盾或被篡改的证据作为设施失败。
-恢复读取已归档环境包和结果，不重新抽题或依赖原始下载目录。
+- `execution.workspace`: `{"kind": "interactive_env", "provider": "<module>:<Class>", "config": {...}}`
+- `execution.result`: `{"kind": "env_artifacts", "artifact_name": "<name>"}`
+- `Task.execution_input`: `{"environment": {...}}`
 
-每次执行创建自己的临时根、缓存、环回端口和进程；超时及取消沿用受管进程结束证明。
-当前仅提供 Linux/WSL 宿主路径，工具桥、运行时和评分通道固定，开放 prompt 与 skill 资源。
-数据准备、参数和验证边界从[支持清单](../../../../docs/zh/reference/supported-components.md)中的 AppWorld 入口查阅。
+环境子进程仅暴露 loopback HTTP `/call`（`execute_token`）与 `/finish`（`control_token`）两个通道；Agent 只通过桥接获得 `/call` 与工具 schema，无法触及控制口或私有评分数据。宿主 `LocalTarget` 托管 `from_execution -> start -> arun_task -> finish -> close` 生命周期，将 `execute_token` 纳入脱敏集合，并通过 `result_artifacts[artifact_name]` 发布环境产物（不发布 `answer`）；`ExecutionUncertain` 始终优先传播，阻止删除清理未确认的临时目录。
+
+`appworld` 与 `alfworld` 均已迁移到该协议并配合 `backend: liteagent`、`resources: resources` 使用：
+
+- **AppWorld**：环境实现位于 `adapters/benchmarks/appworld/environment.py`（`AppWorldEnvironment`），子进程 `session.py` 提供 `/call`、`/execute` 与 `/finish`。Experiment 负责从本地题池按种子选择任务，Benchmark 将共享资源与单题数据库保存为公开执行包、隐藏测试保存为私有评分包；`grade()` 直接读取 `result_artifacts["appworld_state"]` 并核验身份后在独立进程中评分。
+- **ALFWorld**：模拟器 `simulator.py`、子进程管理 `process.py` 与环境实现 `environment.py`（`ALFWorldEnvironment`）均位于 `adapters/benchmarks/alfworld/`，不再反向依赖 `corsi.agents`。`grade()` 直接通过 `read_execution_artifact()` 读取 `alfworld_episode` 产物判分。
+
+数据准备、参数和验证边界从[支持清单](../../../../docs/zh/reference/supported-components.md)查阅。
 
 ## 来源与署名
 

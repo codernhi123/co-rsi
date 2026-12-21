@@ -64,6 +64,8 @@ def _paths(value, owner, sources):
 
         if target.get("environment") is not None and not legacy_container_environment(target):
             target["environment"] = str(_reference(target["environment"], owner).resolve())
+        if target.get("seed") is not None:
+            target["seed"] = str(_reference(target["seed"], owner).resolve())
     worker = value.get("worker")
     if isinstance(worker, dict) and worker.get("environment") is not None:
         worker["environment"] = str(_reference(worker["environment"], owner).resolve())

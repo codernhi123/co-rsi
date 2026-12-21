@@ -30,27 +30,65 @@ class Task:
         return record
 
 
+_ARTIFACT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _validate_workspace_spec(workspace: object) -> dict:
+    if workspace in ({"kind": "git"}, {"kind": "sandbox_image"}):
+        return dict(workspace)
+    if not isinstance(workspace, dict) or workspace.get("kind") != "interactive_env":
+        raise ValueError("Unsupported Benchmark execution workspace")
+    keys = set(workspace)
+    if not ({"kind", "provider"} <= keys <= {"kind", "provider", "config"}):
+        raise ValueError("Unsupported Benchmark execution workspace")
+    provider = workspace.get("provider")
+    if not isinstance(provider, str) or ":" not in provider:
+        raise ValueError("Interactive environment requires a 'module:Class' provider reference")
+    module_name, attr_name = provider.split(":", 1)
+    if not module_name.strip() or not attr_name.strip() or any(ch.isspace() for ch in provider):
+        raise ValueError("Interactive environment requires a 'module:Class' provider reference")
+    config = workspace.get("config", {})
+    if not isinstance(config, dict):
+        raise ValueError("Interactive environment config must be a mapping")
+    return deepcopy(workspace)
+
+
+def _validate_result_spec(result: object) -> dict:
+    if not isinstance(result, dict):
+        raise ValueError("Unsupported Benchmark execution result")
+    kind = result.get("kind")
+    if kind in ("text", "git_patch", "sandbox_artifacts"):
+        if set(result) != {"kind"}:
+            raise ValueError("Unsupported Benchmark execution result")
+        return dict(result)
+    if kind == "env_artifacts":
+        artifact_name = result.get("artifact_name")
+        if (
+            set(result) != {"kind", "artifact_name"}
+            or not isinstance(artifact_name, str)
+            or not _ARTIFACT_NAME_PATTERN.fullmatch(artifact_name)
+        ):
+            raise ValueError("Interactive environment result requires a valid artifact_name")
+        return dict(result)
+    raise ValueError("Unsupported Benchmark execution result")
+
+
 def execution_spec(conditions: dict) -> dict:
     """Read workspace and result requirements from public execution conditions."""
     if not isinstance(conditions, dict):
         raise ValueError("Benchmark execution conditions require a mapping")
-    workspace = conditions.get("workspace")
-    if "workspace" in conditions and workspace not in ({"kind": "git"}, {"kind": "sandbox_image"}):
-        raise ValueError("Unsupported Benchmark execution workspace")
-    result = conditions.get("result", {"kind": "text"})
-    if (
-        not isinstance(result, dict)
-        or result.keys() != {"kind"}
-        or result["kind"] not in ("text", "git_patch", "sandbox_artifacts")
-    ):
-        raise ValueError("Unsupported Benchmark execution result")
+    workspace = _validate_workspace_spec(conditions.get("workspace")) if "workspace" in conditions else None
+    result = _validate_result_spec(conditions.get("result", {"kind": "text"}))
     if result["kind"] == "git_patch" and workspace != {"kind": "git"}:
         raise ValueError("A Git patch result requires a Git workspace")
     if (result["kind"] == "sandbox_artifacts") != (workspace == {"kind": "sandbox_image"}):
         raise ValueError("A sandbox image workspace must pair with a sandbox_artifacts result")
-    spec = {"result": dict(result)}
+    interactive = workspace is not None and workspace.get("kind") == "interactive_env"
+    if (result["kind"] == "env_artifacts") != interactive:
+        raise ValueError("An interactive_env workspace must pair with an env_artifacts result")
+    spec = {"result": result}
     if workspace is not None:
-        spec["workspace"] = dict(workspace)
+        spec["workspace"] = workspace
     return spec
 
 
@@ -114,6 +152,15 @@ def _validate_sandbox_image_execution_input(binding: dict | None) -> dict:
     return workspace
 
 
+def _validate_interactive_env_execution_input(binding: dict | None) -> dict:
+    if not isinstance(binding, dict) or binding.keys() != {"environment"}:
+        raise ValueError("Task requires an interactive_env execution input")
+    env_input = binding["environment"]
+    if not isinstance(env_input, dict):
+        raise ValueError("Invalid interactive_env execution input")
+    return env_input
+
+
 def validate_execution_input(spec: dict, binding: dict | None) -> dict | None:
     """Validate the task's execution workspace receipt and return its workspace descriptor."""
     if "workspace" not in spec:
@@ -125,6 +172,8 @@ def validate_execution_input(spec: dict, binding: dict | None) -> dict | None:
         return _validate_git_execution_input(binding)
     if kind == "sandbox_image":
         return _validate_sandbox_image_execution_input(binding)
+    if kind == "interactive_env":
+        return _validate_interactive_env_execution_input(binding)
     raise ValueError("Unsupported Benchmark execution workspace")
 
 

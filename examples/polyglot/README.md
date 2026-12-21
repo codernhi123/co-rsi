@@ -2,7 +2,7 @@
 
 [论文题单、完整题库与自定义抽样](../task-lists.md)支持从原配方生成独立实验。下文说明原配方的默认行为。
 
-[两轮 Experiment](jiuwenswarm-skill.yaml) 使用专用的 `polyglot` 资源配置，复用 JiuwenSwarm 的 `qa_skill_v1` 和 Broker Worker。每轮使用 10 道 Train，唯一可改路径为 `skills/strict_output/SKILL.md`。每题允许读取 Skill，最终只交一次 JSON 对象，键为题面列出的全部实现文件路径，值为完整源码。禁止额外文件和代码围栏。Target 上限为 3 次调用、16,384 输出 token、300 秒，Worker 为 32,768 输出 token、600 秒。评估重复和失败重试分别为 1 和 0，主指标为 `pass_at_1` 的均值。
+[两轮 Experiment](jiuwenswarm-skill.yaml) 复用 JiuwenSwarm 通用的 `resources` 配置（`qa_skill_v1` 和 Broker Worker），通过 `target.components.skill: [skills/strict_output/SKILL.md]` 限定演进范围。每轮使用 10 道 Train，唯一可改路径为 `skills/strict_output/SKILL.md`。每题允许读取 Skill，最终只交一次 JSON 对象，键为题面列出的全部实现文件路径，值为完整源码。禁止额外文件和代码围栏。Target 上限为 3 次调用、16,384 输出 token、300 秒，Worker 为 32,768 输出 token、600 秒。评估重复和失败重试分别为 1 和 0，主指标为 `pass_at_1` 的均值。
 
 ## 数据
 

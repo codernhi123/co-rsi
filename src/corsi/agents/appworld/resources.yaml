@@ -1,5 +1,0 @@
-appworld:
-  prompt:
-    - prompts/**
-  skill:
-    - skills/**

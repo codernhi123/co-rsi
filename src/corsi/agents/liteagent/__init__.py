@@ -5,13 +5,46 @@ import shutil
 from pathlib import Path
 
 RESOURCES = Path(__file__).with_name("resources")
-NATIVE_PROFILES = ("benchmark-initial", "benchmark-evolution", "spreadsheetbench")
+RESOURCE_PROFILE = "resources"
+NATIVE_PROFILES = (RESOURCE_PROFILE, "benchmark-initial", "benchmark-evolution")
 IMPLEMENTATION = "corsi-builtin-liteagent-v4"
 
 
 def require_chat_completions(llm):
     if llm.get("model_api", "auto") not in ("auto", "chat_completions"):
         raise ValueError("LiteAgent requires chat_completions")
+
+
+def resource_components(profile="text"):
+    if profile == "text":
+        return {"prompt": ["prompts/**"]}
+    if profile == RESOURCE_PROFILE:
+        return {"prompt": ["prompts/**"], "skill": ["skills/**"]}
+    if profile in ("benchmark-initial", "benchmark-evolution"):
+        from corsi.agents.components import rules
+
+        return rules()
+    raise ValueError("Unknown liteagent resource profile")
+
+
+def validate_components(declarations, profile="text"):
+    from corsi.agents.components import _covers, rules
+
+    value = rules(declarations)
+    if profile == RESOURCE_PROFILE:
+        upper = resource_components(RESOURCE_PROFILE)
+        disallowed = set(value) - set(upper)
+        if disallowed:
+            raise ValueError(
+                "LiteAgent resources profile permits only prompt and skill components; "
+                "use benchmark-evolution with an isolated container for code, tool, or config"
+            )
+        for kind, paths in value.items():
+            allowed = upper.get(kind, ())
+            for path in paths:
+                if not any(_covers(bound, path) for bound in allowed):
+                    raise ValueError(f"Resource {kind}: {path} exceeds LiteAgent resources profile")
+    return value
 
 
 def materialize(destination: Path, source: Path | None = None) -> Path:
@@ -31,12 +64,10 @@ def benchmark_files(profile):
 
     if profile != "text" and profile not in NATIVE_PROFILES:
         raise ValueError("Unknown liteagent resource profile")
-    if profile == "spreadsheetbench":
-        return sorted([*benchmark_files("text"), "skills/spreadsheetbench/SKILL.md"])
     return sorted(
         path
         for path in [*resource_files(RESOURCES), "components.yaml"]
-        if profile != "text" or not path.startswith("skills/")
+        if profile not in ("text", RESOURCE_PROFILE) or not path.startswith("skills/")
     )
 
 
@@ -44,20 +75,33 @@ def materialize_benchmark(destination, *, profile="text"):
     """Copy the built-in candidate for the selected task profile."""
     if profile != "text" and profile not in NATIVE_PROFILES:
         raise ValueError("Unknown liteagent resource profile")
-    if profile == "spreadsheetbench":
-        root = materialize_benchmark(destination, profile="text")
-        skill = root / "skills/spreadsheetbench/SKILL.md"
-        skill.parent.mkdir(parents=True)
-        skill.write_bytes(Path(__file__).with_name("spreadsheetbench.md").read_bytes())
-        return root
     root = materialize(destination)
-    if profile == "text":
+    if profile in ("text", RESOURCE_PROFILE):
         shutil.rmtree(root / "skills")
         (root / "agent.yaml").write_text(
             "prompts: {system: prompts/system.md}\ntools: []\nskills: []\nrails: []\nsub_agents: []\n",
             encoding="utf-8",
         )
     return root
+
+
+def sync_seed_overlay(source_dir):
+    """Synchronize agent.yaml skills list and validate a LiteAgent candidate after seed overlay."""
+    import yaml
+
+    from corsi.agents.components import read_yaml
+    from corsi.agents.liteagent.runner import validate_directory
+
+    root = Path(source_dir)
+    agent_path = root / "agent.yaml"
+    if not agent_path.is_file():
+        return
+    skills_dir = root / "skills"
+    skills = sorted(p.parent.name for p in skills_dir.glob("*/SKILL.md")) if skills_dir.is_dir() else []
+    agent = read_yaml(agent_path.read_bytes())
+    agent["skills"] = skills
+    agent_path.write_text(yaml.safe_dump(agent, sort_keys=False), encoding="utf-8")
+    validate_directory(root)
 
 
 def check_resources():
