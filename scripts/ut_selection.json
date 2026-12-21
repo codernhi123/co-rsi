@@ -703,6 +703,16 @@
         "tests/unit_tests/examples/werewolf_arena/test_rules.py"
       ]
     },
+    "automationbench-experiment-binding": {
+      "sources": [
+        "adapters/benchmarks/registry.py",
+        "adapters/benchmarks/automationbench/",
+        "examples/automationbench/experiment.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmarks/test_automationbench.py"
+      ]
+    },
     "appworld-experiment-binding": {
       "sources": [
         "adapters/benchmarks/registry.py",
