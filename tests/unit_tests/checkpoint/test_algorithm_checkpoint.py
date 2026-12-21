@@ -258,6 +258,14 @@ def test_scoring_change_is_rejected_by_dependent_methods(method, state):
         ("adas", dict(archive=[{"snapshot_id": "s1", "train_eval_id": "e1"}])),
         ("modular_rsi", dict(retained_snapshots=["s1"], eval_ids=["e1"])),
         ("darwinx", dict(archive={"nodes": [{"snapshot_id": "s1"}]}, eval_ids=["e1"])),
+        (
+            "autosaddler",
+            dict(
+                seed_snapshot_id="s0",
+                candidates={"C0": {"snapshot_id": "s0"}, "C1": {"snapshot_id": "s1"}},
+                eval_ids=["baseline", "e1"],
+            ),
+        ),
         ("artifact_group", dict(current="lineup")),
     ],
 )
@@ -324,6 +332,16 @@ def test_ace_mode_change_is_rejected_before_import():
             dict(archive={"nodes": [{"snapshot_id": "s0"}, {"snapshot_id": "s1"}]}, eval_ids=["e0", "e1"]),
             ("s0", "s1"),
             ("e0", "e1"),
+        ),
+        (
+            "autosaddler",
+            dict(
+                seed_snapshot_id="s0",
+                candidates={"C0": {"snapshot_id": "s0"}, "C1": {"snapshot_id": "s1"}},
+                eval_ids=["baseline", "e1"],
+            ),
+            ("s0", "s1"),
+            ("baseline", "e1"),
         ),
     ],
 )

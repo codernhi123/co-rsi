@@ -20,4 +20,5 @@
 - `adas` · [library.algorithms.adas.orchestrator](../../../library/algorithms/adas/orchestrator.py)
 - `darwinx` · [library.algorithms.darwinx.orchestrator](../../../library/algorithms/darwinx/orchestrator.py)
 - `modular_rsi` · [library.algorithms.modular_rsi.orchestrator](../../../library/algorithms/modular_rsi/orchestrator.py)
+- `autosaddler` · [library.algorithms.autosaddler.orchestrator](../../../library/algorithms/autosaddler/orchestrator.py)
 - `hgm` · [library.algorithms.hgm.orchestrator](../../../library/algorithms/hgm/orchestrator.py)

@@ -1,0 +1,52 @@
+# Merge into a complete Recipe with Train/Validation, a Worker, and multi-component Harness Scope.
+# Editable scope: prompts, skills, tools, middleware/hooks, code, and configs (any component category).
+# Editing paths outside prompts/ and skills/ requires trusted_model_gateway: true.
+scope_limit:
+  editable: any
+  readonly: any
+orchestrator:
+  use: autosaddler
+  config:
+    max_iterations: 6
+    max_rollouts: null
+    task_selection: epoch_shuffled
+    batch_size: 3
+    capability_phase_iterations: null
+    capability_phase_epochs: 1
+    acceptance_policy: matched_valid_strict_improvement
+    development_policy: full_on_accept
+    ranking_policy: mean_development_score
+    pass_threshold: 1.0
+    enable_reflection: true
+    enable_composition: true
+    skip_evolve_when_single_parent: true
+    enforce_steering_scope: false
+    steering_forbidden_extensions:
+      - .py
+    anti_cheating: true
+    verify_python_syntax: true
+    verify_json_and_hooks: true
+    session_retries: 2
+    max_evidence_chars: 24000
+    max_trace_chars: 3000
+    max_diff_chars: 4000
+    primary_metric: null
+  operators:
+    diagnose:
+      use: autosaddler_analyst
+      config:
+        max_evidence_chars: 24000
+        session_retries: 2
+    optimize:
+      use: autosaddler_editor
+      config:
+        objective: Improve generalizable agent harness behavior via AutoSaddler trace-grounded causal diagnosis, phased patching, reflection, and EvoDAG evolution.
+    filter:
+      use: resource_guard
+      config:
+        required_entries: {}
+loop:
+  max_attempts: 6
+  max_retries: 0
+  stage_timeout: 600
+  run_seed: 42

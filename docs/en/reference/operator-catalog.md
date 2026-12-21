@@ -14,6 +14,7 @@ Look up the name bound by a recipe under each stage.
 | diagnose | `adas_meta_agent` | [ADASMetaAgent](../../../library/algorithms/adas/operators/diagnose/adas_meta_agent.py) |
 | diagnose | `ahe_debugger` | [AHEDebugger](../../../library/algorithms/ahe/operators/diagnose/ahe_debugger.py) |
 | diagnose | `arbor_coordinator` | [ArborCoordinator](../../../library/algorithms/arbor/operators/diagnose/arbor_coordinator.py) |
+| diagnose | `autosaddler_analyst` | [AutoSaddlerAnalyst](../../../library/algorithms/autosaddler/operators/diagnose/autosaddler_analyst.py) |
 | diagnose | `darwinx_proposer` | [DarwinXProposer](../../../library/algorithms/darwinx/operators/diagnose/darwinx_proposer.py) |
 | diagnose | `artifact_agent_diagnoser` | [ArtifactAgentDiagnoser](../../../library/common/operators/diagnose/artifact.py) |
 | diagnose | `artifact_diagnoser` | [ArtifactDiagnoser](../../../library/common/operators/diagnose/artifact.py) |
@@ -53,6 +54,7 @@ Look up the name bound by a recipe under each stage.
 | optimize | `artifact_patch` | [ArtifactPatch](../../../library/common/operators/optimize/artifact.py) |
 | optimize | `artifact_single_agent` | [ArtifactSingleAgent](../../../library/common/operators/optimize/artifact_single.py) |
 | optimize | `artifact_single_patch` | [ArtifactSinglePatch](../../../library/common/operators/optimize/artifact_single.py) |
+| optimize | `autosaddler_editor` | [AutoSaddlerEditor](../../../library/algorithms/autosaddler/operators/optimize/autosaddler_editor.py) |
 | optimize | `direct_llm_patch` | [DirectLLMPatch](../../../library/common/operators/optimize/direct_llm_patch.py) |
 | optimize | `gepa_instruction` | [GEPAInstructionMutator](../../../library/algorithms/gepa/operators/optimize/gepa_instruction_mutator.py) |
 | optimize | `meta_harness_agentic_proposer` | [MetaHarnessAgenticProposer](../../../library/algorithms/meta_harness/operators/optimize/meta_harness_agentic_proposer.py) |

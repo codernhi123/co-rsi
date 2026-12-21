@@ -785,7 +785,8 @@
         "library/algorithms/evoprompt/checkpoint.py",
         "library/algorithms/adas/checkpoint.py",
         "library/algorithms/modular_rsi/checkpoint.py",
-        "library/algorithms/darwinx/checkpoint.py"
+        "library/algorithms/darwinx/checkpoint.py",
+        "library/algorithms/autosaddler/checkpoint.py"
       ],
       "tests": [
         "tests/unit_tests/checkpoint/test_algorithm_checkpoint.py"
@@ -985,6 +986,15 @@
       ],
       "tests": [
         "tests/unit_tests/library/algorithms/modular_rsi/test_modular_rsi.py"
+      ]
+    },
+    "autosaddler-recipe-and-experiment": {
+      "sources": [
+        "library/algorithms/autosaddler/recipe.yaml",
+        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-autosaddler.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/library/algorithms/autosaddler/test_autosaddler.py"
       ]
     }
   }

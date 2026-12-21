@@ -213,6 +213,18 @@ def builtin_registry() -> OperatorRegistry:
             "ModularRSIEditor",
         ),
         (
+            "diagnose",
+            "autosaddler_analyst",
+            "library.algorithms.autosaddler.operators.diagnose.autosaddler_analyst",
+            "AutoSaddlerAnalyst",
+        ),
+        (
+            "optimize",
+            "autosaddler_editor",
+            "library.algorithms.autosaddler.operators.optimize.autosaddler_editor",
+            "AutoSaddlerEditor",
+        ),
+        (
             "select",
             "batch_function_selector",
             "library.common.operators.select.batch_function",

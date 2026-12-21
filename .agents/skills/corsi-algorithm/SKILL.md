@@ -72,7 +72,7 @@ description: 为 CO-RSI 评估并接入新的演进算法（Operator、Orchestra
 
 - **UT**（`tests/unit_tests/library/algorithms/<algo>/`）：覆盖配置校验（含越界 `scope` / `scope_limit` 路径与类别组合；实现并发校验时覆盖 `validate_loop(config, loop)` 对 `loop.scheduling` 中 `quotas.search.frontier` / `quotas.compute.slots` 配额不足与充足的用例）、算子输入输出边界、随机种子确定性（基于 `loop.run_seed`）、异常与越权拒绝。
 - **跨模块契约回归 UT**：正式内置时须同步更新预期内置名单并运行 `tests/unit_tests/kernel/test_registry.py`（算子名单）、`tests/unit_tests/library/common/test_operator_layout.py`（算法名单与默认配方校验）、`tests/unit_tests/kernel/test_recipe_scope_and_fields.py`（`scope_limit`、`RETIRES_ORCHESTRATOR_SEED` 与配方往返）、`tests/unit_tests/checkpoint/test_algorithm_checkpoint.py`（`checkpoint.py` 契约）、`tests/unit_tests/test_agent_lint.py`（`ALGORITHM_SCOPE_LIMIT` 与 `EXAMPLE_CONFIG_SEMANTIC`）与 `tests/unit_tests/scripts/test_st_markers.py`；修改 `.agents/agent-docs/` 受管文档时同步运行 `tests/unit_tests/test_managed_documents.py`；修改底座文件（如 `local_broker.py`）时必须同步运行对应底座 UT。
-- **ST**（`tests/system_tests/library/algorithms/<algo>/`）：每条用例须显式标注 `replay_e2e` 或 `live_env` 之一（纯离线闭环用 `replay_e2e`），用离线替身验证完整演进闭环、准入/淘汰、预算停止、**轮中中断与 `--resume` 恢复及计量复用**（如需 HTTP 模型桩须复用 `tests/support/replay/`，禁止手写 LLM `BaseHTTPRequestHandler` 假桩）。
+- **ST**（`tests/system_tests/library/algorithms/<algo>/`）：每条用例须显式标注 `replay_e2e` 或 `live_env` 之一（纯离线闭环用 `replay_e2e`），用离线替身验证完整演进闭环、准入/淘汰（含**未做 Validation 的被拒绝候选**触发后续控制/反思收尾的路径）、预算停止、**轮中中断与 `--resume` 恢复及计量复用**（如需 HTTP 模型桩须复用 `tests/support/replay/`，禁止手写 LLM `BaseHTTPRequestHandler` 假桩）。
 - **配置静态契约自检**：对新增的对照实验 YAML 运行 `corsi doctor --config <yaml> --components`（不发模型请求），提前排查必填算子参数（如 `direct_llm_patch` 的 `objective`）与组件绑定错误。
 
 ### 5. 第 2 层验证：Benchmark 效果对照
@@ -83,9 +83,9 @@ description: 为 CO-RSI 评估并接入新的演进算法（Operator、Orchestra
 2. **前置环境核对、授权与深度连通性探测**：
    - 在请求用户授权前，Agent 必须先**只读核对**运行前提是否就绪：项目独立 Python 环境（`.venv`）、模型凭据配置（`.env` / `CORSI_MODEL_ENV_FILE` 及所需环境变量如 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME`）、Docker（Linux 容器模式，镜像目录磁盘空间充足）与目标镜像、以及本地 Broker 私有目录；有缺失时明确列出并请用户先补齐；
    - Agent 准备好对照配置（Baseline 与新算法使用**同任务、同切分、同模型、同预算**）、**分项列账的调用量/预算估算**（分别列出 Train 题次、Val 题次、Test 题次与 Worker 次数；对周期性验证的 `offline` 算法，检查示例 YAML 的 `eval_steps` 是否与每 epoch 步数 `ceil(N_train / batch_size)` 对齐，避免 Val 题次远超 Train 题次）及执行命令，提交用户确认授权（一次授权默认覆盖连通性探测、小规模冒烟与正式对照；若用户希望分阶段确认，则冒烟完成后先汇报再启动正式对照）；
-   - 获得授权后，先通过 `corsi doctor --config <yaml> --components --deep --image corsi-corsi:latest --probe-model --model-ref target.adapter.config` 一次性验证组件、容器与模型服务连通性。
+   - 获得授权后，先通过 `corsi doctor --config <yaml> --components --deep --image corsi-corsi:latest --probe-model --model-ref <path>` 一次性验证组件、容器与模型服务连通性（`<path>` 须指向归一化配置中含 `api_key_env` 的路径，如 `worker.client.config` 或 `target.adapter.config`）。
 3. **小规模端到端冒烟与公平对照实验**：
-   - 先执行小规模端到端冒烟（参考规模：Train 4 / Val 2 / 1 轮），核对 `prepare` → `run` → `report` 全链路无设施故障，且日志、结构化报告、`README.md` 与 `changes.md` 产物完整；**同时核对冒烟的 Target 执行记录（trace / 请求日志）中，新演化的候选资源已被实际加载或调用（如 `read_skill` 触发或修改后的 prompt 生效）**，确认后再进入正式对照；
+   - 先执行小规模端到端冒烟（参考规模：Train 4 / Val 2 / 1 轮），核对 `prepare` → `run` → `report` 全链路无设施故障，且日志、结构化报告、`README.md` 与 `changes.md` 产物完整；**同时双向核对产物：（a）Target 执行记录中，新演化候选资源已被实际加载或调用（如 `read_skill` 触发或修改后的 prompt 生效）；（b）诊断/反思输入产物（如 `*-input.json`）已实际包含真实题面、模型回答与执行轨迹，而非空轨迹盲猜**；确认后再进入正式对照；
    - 确认冒烟无误后启动正式公平对照实验（**仅需 `Baseline` vs 新算法**，无需额外跑其他已接入算法的横向对照；启动前先检查本地是否已有同模型、同切分、同初始快照的 Baseline 归档可直接复用，新建 Baseline 建议使用算法无关目录名如 `local_runs/<case>/<variant>-baseline`；分别列账记录 Target 推理与 Worker 开发消耗）并回收报告（若用户偏好自行运行，则交付配置与命令并等待报告路径）。
 4. **效果与产物核查**：
    - **有提升且产物合理**：确认 Test 分数提升、无数据泄露、无计量异常且 `changes.md` 改动可解释，视为接入成功。
@@ -111,7 +111,7 @@ description: 为 CO-RSI 评估并接入新的演进算法（Operator、Orchestra
    - **「与原论文/官方仓库未完全对齐项」专节**：基于上述参考版本，用表格逐项写明「未对齐内容、原论文/官方仓库行为、CO-RSI 现状、原因、对算法效果的影响、如果要对齐需要做的事情」（最后一项须先标明动作类型，例如 `**底座能力补齐**`、`**Benchmark 补齐**`、`**刻意不对齐（隔离契约）**`）；若包含 `**底座能力补齐**` 项，同步在[跨算法底座能力缺口登记清单](../../agent-docs/notes/N-20261212-algorithm-substrate-gaps.md)中认领或新增记录；
    - **「合理适配说明」**：凡在迁移中对原实现做出的**任何合理变化**（包括提示词泛化适配、省略特定数据集变体、修正原仓库已知 Bug、以及评估/选版/存储路径向 CO-RSI 契约的适配），也须在 `README.md` 中显式说明。
 2. 正式内置时同步更新 `docs/zh/reference/`（及对应 `docs/en/reference/`）下的 `supported-components.md`、`operator-catalog.md`、`orchestrator-catalog.md`。
-3. 保留遵循统一 Schema 的可复现对照配置（如 `examples/searchqa_harness/variants/liteagent-sampled/`：必填 `target.kind: agent` 或 `workspace`，使用 `target` / `worker` / `scope` / `orchestrator` / `evaluation.benchmark` / `loop`，禁止 `schema_version` / `agent` / `evolution` / `benchmark` / `training` / `mode` / `extends` / `artifact_stores` / `transfer_*` 等已移除顶层键，且通过 `agent_lint` 零告警校验），并在算法 UT 中校验其可加载性；如需纳入 RSI Lab 官方目录则同步登记 `config/official_cases.json`；涉及新增 `checkpoint.py`、动态注册或新测试组时更新 `scripts/ut_selection.json`。
+3. 保留遵循统一 Schema 的可复现对照配置（如 `examples/searchqa_harness/variants/liteagent-sampled/`：必填 `target.kind: agent` 或 `workspace`，使用 `target` / `worker` / `scope` / `orchestrator` / `evaluation.benchmark` / `loop`，禁止 `schema_version` / `agent` / `evolution` / `benchmark` / `training` / `mode` / `extends` / `artifact_stores` / `transfer_*` 等已移除顶层键，且通过 `agent_lint` 零告警校验），并在算法 UT 中校验其可加载性；如需纳入 RSI Lab 官方目录则同步登记 `config/official_cases.json`；涉及新增 `checkpoint.py`、动态注册或新测试组时同步更新 `scripts/ut_selection.json` 与 `scripts/st_selection.json`。
 4. 确认 Ruff、AST CodeCheck 与文档引用已通过 Stop hook 校验，另须人工核对[Python CodeCheck 规则](../../rules/python-codecheck.md)中无法静态判定的约束（如 `G.TYP.07`），并运行 `uv run --no-sync python scripts/select_ut.py --preview` 核对测试选例命中。
 
 ## 交付清单

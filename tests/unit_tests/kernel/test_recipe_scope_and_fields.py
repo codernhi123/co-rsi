@@ -103,6 +103,7 @@ def test_algorithm_scope_limit_enforcement_full_recipe_rejection_and_frozen_bypa
         "adas",
         "modular_rsi",
         "darwinx",
+        "autosaddler",
     )
     for open_algo in open_algos:
         assert load_scope_limit(open_algo) == {"editable": "any", "readonly": "any"}
@@ -195,6 +196,7 @@ def test_orchestrator_seed_retirement_and_frozen_exception(tmp_path):
             "adas",
             "modular_rsi",
             "darwinx",
+            "autosaddler",
             "artifact_group",
         }
     )
@@ -213,6 +215,7 @@ def test_orchestrator_seed_retirement_and_frozen_exception(tmp_path):
         "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-adas.yaml",
         "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-modular-rsi.yaml",
         "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-darwinx.yaml",
+        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-autosaddler.yaml",
     ):
         plan_dir = tmp_path / Path(variant).stem
         planned = plan_experiment(PROJECT / variant, plan_dir)

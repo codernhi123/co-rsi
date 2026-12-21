@@ -20,6 +20,7 @@ NORMAL_ENDINGS = {
     "adas": ("max_generations",),
     "darwinx": ("total_steps", "pool_exhausted"),
     "modular_rsi": ("modular_evolution_completed",),
+    "autosaddler": ("max_iterations", "max_rollouts"),
 }
 
 
@@ -38,6 +39,7 @@ METHOD_FLOWS = {
     "adas": "adas",
     "darwinx": "darwinx",
     "modular_rsi": "modular_rsi",
+    "autosaddler": "autosaddler",
 }
 FLOW_STRATEGIES = {flow: strategy for strategy, flow in METHOD_FLOWS.items()}
 METHODS = frozenset(METHOD_FLOWS)
@@ -130,6 +132,8 @@ def configure(config, *, sources=None, method=None):
             steps = flow_config["num_epochs"] * batches
             cap = template["loop"].get("max_attempts")
             loop["max_attempts"] = min(steps, cap) if cap else steps
+        elif method == "autosaddler":
+            loop["max_attempts"] = flow_config["max_iterations"]
         else:
             loop["max_attempts"] = template["loop"].get("max_attempts", 1)
     if loop.get("stage_timeout") is None:
@@ -143,7 +147,7 @@ def harness_adaptations(policy, *, instruction_file, editable_paths=None):
     method = policy["strategy"]
     if method in ("skillopt", "evo_harness"):
         return dict(diagnose=dict(config={}), optimize=dict(config={}))
-    if method in ("dgm", "hyperagents", "meta_harness", "arbor", "adas", "darwinx", "modular_rsi"):
+    if method in ("dgm", "hyperagents", "meta_harness", "arbor", "adas", "darwinx", "modular_rsi", "autosaddler"):
         diagnose_cfg = dict(max_evidence_chars=policy["max_evidence_chars"])
         if method == "adas" and policy.get("edit_budget") is not None:
             diagnose_cfg["edit_budget"] = policy["edit_budget"]

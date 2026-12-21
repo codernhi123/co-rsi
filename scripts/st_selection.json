@@ -354,6 +354,15 @@
       ],
       "live_env": []
     },
+    "algo-autosaddler": {
+      "sources": [
+        "library/algorithms/autosaddler/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/library/algorithms/autosaddler/test_autosaddler_runtime.py"
+      ],
+      "live_env": []
+    },
     "algo-darwinx": {
       "sources": [
         "library/algorithms/darwinx/"

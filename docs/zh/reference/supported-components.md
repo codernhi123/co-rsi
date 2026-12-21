@@ -68,6 +68,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | ADAS | 代码空间 Meta Agent Search：不断增长的架构 Archive（95% Bootstrap CI）、多轮自我反思与报错/全零分调试反思闭环 | [ADAS 配置与协议](../../../library/algorithms/adas/README.md) |
 | DarwinX | 自然选择种群演化、保旧扩新契约、反作弊/过拟合门禁、Reasoned Verifier 语义裁判、QD 专家归档与互补重组 | [DarwinX 配置与协议](../../../library/algorithms/darwinx/README.md) |
 | ModularRSI | 对比轨迹分桶与记忆、受限 Scope 独立模块演进、两路 Rebase、三重验证门禁与跨模块集成 | [ModularRSI 配置与协议](../../../library/algorithms/modular_rsi/README.md) |
+| AutoSaddler | 基于执行轨迹的离线小批次 Harness 优化、Capability→Steering 分阶段补丁调度、对比因果反思与 EvoDAG 多父本组合 | [AutoSaddler 配置与协议](../../../library/algorithms/autosaddler/README.md) |
 | HGM（简化版） | 用分支证据采样扩展父本，异步分配单题二元 Train 评测 | [HGM 配方与约束](../../../library/algorithms/hgm/README.md) |
 
 | 通用编排 | 用途 |
