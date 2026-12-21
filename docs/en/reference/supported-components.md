@@ -25,6 +25,9 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | Benchmark | Tasks and scoring | Data or runtime requirements | Entry point |
 | --- | --- | --- | --- |
 | Hello World (`hello_world`) | Exact match after trimming leading and trailing whitespace | Built-in single Test task | [Backend self-check](../../../examples/hello_world/README.md) |
+| SpreadsheetBench Verified 400 (`spreadsheetbench`) | Exact match over the specified workbook regions | Local Docker with pinned Python and wheels | [Single Skill TSI](../../../examples/spreadsheetbench/README.md) · [Custom task lists](../../../examples/task-lists.md) |
+| Aider Polyglot (`polyglot`) | Six languages, one submission per exercise | Local Docker toolchain and JiuwenSwarm Broker | [Single Skill TSI](../../../examples/polyglot/README.md) · [Custom task lists](../../../examples/task-lists.md) |
+| ALFWorld (`alfworld`) | Goal completion by independent episode replay | Isolated TextWorld environment and pinned game archive | [Single Skill TSI](../../../examples/alfworld/README.md) · [Custom task lists](../../../examples/task-lists.md) |
 | AppWorld (`appworld`) | Multi-turn code interaction with apps; official task completion and assertion pass rates | `appworld==0.1.3.post1`, official data, and dedicated `appworld` Target; supports Linux and outer Docker, with execution state scored by a separate official scoring process | [AppWorld example](../../../examples/appworld/README.md) |
 | SearchQA (`searchqa`) | `skillopt-hard-f1` or `text-em-f1` | `skillopt2000` or compatible JSONL | [SearchQA example](../../../examples/searchqa_harness/README.md) |
 | `jev` (HarnessJevBench and DataJevBench) | Choice accuracy, probability distance, API validity rate, and latency | JEV choice manifest and matching model | [JEV recipe](../../../examples/jev_model_rsi/README.md) |

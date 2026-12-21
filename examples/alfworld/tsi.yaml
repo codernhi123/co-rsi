@@ -1,0 +1,95 @@
+name: alfworld-skill-tsi
+target:
+  kind: agent
+  backend: alfworld
+  resources: text
+  components:
+    skill:
+    - skills/alfworld/SKILL.md
+  system_prompt: Solve the household goal through the text simulator. Use the supplied Skill and observe the
+    result of each action.
+  runtime:
+    model_api: chat_completions
+    max_tokens: 2048
+    max_turns: 51
+    max_calls: 51
+    timeout: 1200
+    failure_policy: stop
+worker:
+  backend: liteagent
+  model_api: chat_completions
+  model_env: WORKER_MODEL_NAME
+  max_tokens: 16384
+  max_turns: 1
+  timeout: 600
+scope:
+  editable:
+  - skill
+  modules:
+    instructions:
+    - skills/alfworld/SKILL.md
+orchestrator:
+  use: default
+  config:
+    edit_budget: 1
+    max_evidence_chars: 120000
+    objective: Improve the household Skill using Train evidence only. Preserve metadata and tool rules. Never
+      encode task IDs, walkthroughs or specific answers.
+  operators:
+    select:
+      use: greedy_best
+    rollout:
+      module: library.common.operators.rollout.epoch_batch
+      name: EpochBatchSampler
+      config:
+        num_epochs: 1
+        batch_size: 20
+        seed: 42
+    filter:
+      module: library.common.operators.filter.resource_guard
+      name: ResourceGuard
+    gate:
+      module: library.common.operators.gate.agent_gate
+      name: AgentGate
+      config:
+        quality_metric: success
+        require_strict_improvement: true
+        minimum_retention: 1.0
+        maximum_token_ratio: 2.0
+    diagnose:
+      module: library.common.operators.diagnose.component_rca
+      name: ComponentDiagnose
+      config: {}
+    optimize:
+      module: library.common.operators.optimize.component_rca
+      name: ComponentOptimize
+      config:
+        resource_validator: corsi.agents.components:validate_agent
+loop:
+  max_attempts: 2
+  run_seed: 42
+  stage_timeout: 50000
+  max_retries: 0
+  total_timeout: null
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: alfworld
+    config:
+      seed: 42
+      counts:
+        train: 39
+        val: 18
+        test: 134
+      archive: .venvs/games.zip
+      alfworld_python: .venvs/venv/bin/python
+  repetitions: 1
+  execution_timeout: 1250
+  grading_timeout: 60
+  total_timeout: 180000
+  recovery:
+    max_retries: 0
+    initial_delay: 1
+    max_delay: 10

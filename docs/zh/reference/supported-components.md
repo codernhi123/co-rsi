@@ -25,6 +25,9 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | Benchmark | 任务与评分 | 数据或运行要求 | 使用入口 |
 | --- | --- | --- | --- |
 | Hello World（`hello_world`） | 去除首尾空白后严格匹配 | 内置一道 Test 题 | [后端自检](../../../examples/hello_world/README.md) |
+| SpreadsheetBench Verified 400（`spreadsheetbench`） | 工作簿指定区域全对率 | 本地 Docker，固定镜像和依赖 | [单 Skill TSI](../../../examples/spreadsheetbench/README.md) · [自定义题单](../../../examples/task-lists.md) |
+| Aider Polyglot（`polyglot`） | 六语言练习，单提交测试通过率 | Docker 语言环境与 JiuwenSwarm Broker | [单 Skill TSI](../../../examples/polyglot/README.md) · [自定义题单](../../../examples/task-lists.md) |
+| ALFWorld（`alfworld`） | 专用 Target 交互，TextWorld 独立重放 | 固定游戏包、独立 Python 环境 | [单 Skill TSI](../../../examples/alfworld/README.md) · [自定义题单](../../../examples/task-lists.md) |
 | AppWorld（`appworld`） | 多轮代码操作应用，官方任务完成率与断言通过率 | `appworld==0.1.3.post1`、官方数据和专用 `appworld` Target；支持 Linux 与外层 Docker，执行状态由独立官方评分进程判分 | [AppWorld 案例](../../../examples/appworld/README.md) |
 | SearchQA（`searchqa`） | `skillopt-hard-f1` 或 `text-em-f1` | `skillopt2000` 或符合格式的 JSONL | [SearchQA 案例](../../../examples/searchqa_harness/README.md) |
 | `jev`（HarnessJevBench 和 DataJevBench） | 选择准确率、概率距离、接口有效率及延迟 | JEV choice 清单与对应模型 | [JEV Recipe](../../../examples/jev_model_rsi/README.md) |

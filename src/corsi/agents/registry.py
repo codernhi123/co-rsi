@@ -179,6 +179,7 @@ class Harness:
     scoreable_execution_timeout: str | None = None
     workspace_retry: str | None = None
     workspace_round_interrupted: str | None = None
+    single_skill_profiles: tuple[tuple[str, str], ...] = ()
 
     @property
     def external(self):
@@ -186,6 +187,30 @@ class Harness:
 
 
 HARNESSES = {
+    "alfworld": Harness(
+        resources="corsi.agents.alfworld:materialize_benchmark",
+        task="corsi.agents.alfworld.runner:ALFWorldAdapter",
+        target="adapters.targets.alfworld:ALFWorldTarget",
+        resource_manifest="alfworld/resources.yaml",
+        resource_key="alfworld",
+        instruction_file="prompts/system.md",
+        candidate_check="corsi.agents.liteagent.runner:validate_candidate",
+        scoped_resource_check="corsi.agents.liteagent.scoped_resources:validate_scoped_resources",
+        normalize="corsi.agents.alfworld:normalize",
+        execution_options="corsi.agents.alfworld:execution_options",
+        task_kinds=("alfworld",),
+        evolution_profiles=("text",),
+        resource_validator="corsi.agents.components:validate_agent",
+        no_access=(
+            "runtime/**",
+            "tools/**",
+            "rails/**",
+            "middleware/**",
+            "sub_agents/**",
+            "agent.yaml",
+            "components.yaml",
+        ),
+    ),
     "appworld": Harness(
         resources="corsi.agents.appworld:materialize_benchmark",
         task="corsi.agents.appworld.runner:AppWorldAdapter",
@@ -201,7 +226,13 @@ HARNESSES = {
         task_kinds=("appworld",),
         evolution_profiles=("text",),
         no_access=(
-            "runtime/**", "tools/**", "rails/**", "middleware/**", "sub_agents/**", "agent.yaml", "components.yaml",
+            "runtime/**",
+            "tools/**",
+            "rails/**",
+            "middleware/**",
+            "sub_agents/**",
+            "agent.yaml",
+            "components.yaml",
         ),
     ),
     "liteagent": Harness(
@@ -222,8 +253,9 @@ HARNESSES = {
         resource_validator="corsi.agents.components:validate_agent",
         worker="adapters.workers.liteagent:LiteAgentWorker",
         broker_worker=True,
-        resource_profiles=("text", "benchmark-initial", "benchmark-evolution"),
-        evolution_profiles=("benchmark-evolution",),
+        resource_profiles=("text", "benchmark-initial", "benchmark-evolution", "spreadsheetbench"),
+        evolution_profiles=("benchmark-evolution", "spreadsheetbench"),
+        single_skill_profiles=(("spreadsheetbench", "skills/spreadsheetbench/SKILL.md"),),
         resource_check="corsi.agents.liteagent:check_resources",
     ),
     "codex": Harness(
@@ -391,8 +423,8 @@ HARNESSES = {
         container_validate="corsi.agents.jiuwenswarm:validate_container_resources",
         instruction_file="prompts/system.md",
         evolution_paths=("prompts/system.md",),
-        resource_profiles=("text", "resources", "swebench_resources"),
-        evolution_profiles=("text", "resources", "swebench_resources"),
+        resource_profiles=("text", "resources", "swebench_resources", "polyglot"),
+        evolution_profiles=("text", "resources", "swebench_resources", "polyglot"),
         normalize="corsi.agents.jiuwenswarm:normalize_options",
         execution_options="corsi.agents.jiuwenswarm:execution_options",
         resources="corsi.agents.jiuwenswarm:materialize_benchmark",

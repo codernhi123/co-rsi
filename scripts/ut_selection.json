@@ -863,6 +863,77 @@
         "tests/unit_tests/library/algorithms/arbor/test_arbor.py"
       ]
     },
+    "single-skill-task-lists": {
+      "sources": [
+        "adapters/benchmarks/task_lists.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmarks/alfworld/test_alfworld.py",
+        "tests/unit_tests/adapters/benchmarks/polyglot/test_polyglot_data.py",
+        "tests/unit_tests/adapters/benchmarks/spreadsheetbench/test_spreadsheetbench.py"
+      ]
+    },
+    "alfworld-experiment-binding": {
+      "sources": [
+        "adapters/benchmarks/registry.py",
+        "adapters/benchmarks/alfworld/__init__.py",
+        "adapters/benchmarks/alfworld/benchmark.py",
+        "adapters/benchmarks/alfworld/data.py",
+        "adapters/benchmarks/alfworld/pins.txt",
+        "src/corsi/agents/alfworld/process.py",
+        "adapters/benchmarks/alfworld/requirements.txt",
+        "src/corsi/agents/alfworld/simulator.py",
+        "src/corsi/agents/alfworld/__init__.py",
+        "src/corsi/agents/alfworld/resources.yaml",
+        "src/corsi/agents/alfworld/runner.py",
+        "src/corsi/agents/alfworld/tool.py",
+        "examples/alfworld/tsi.yaml",
+        "adapters/targets/alfworld.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmarks/alfworld/test_alfworld.py",
+        "tests/unit_tests/experiments/test_public_research_recipes.py"
+      ]
+    },
+    "polyglot-experiment-binding": {
+      "sources": [
+        "src/corsi/agents/jiuwenswarm/__init__.py",
+        "src/corsi/run/harness.py",
+        "adapters/benchmarks/registry.py",
+        "src/corsi/agents/registry.py",
+        "adapters/benchmarks/polyglot/__init__.py",
+        "adapters/benchmarks/polyglot/benchmark.py",
+        "adapters/benchmarks/polyglot/container_runner.py",
+        "adapters/benchmarks/polyglot/data.py",
+        "adapters/benchmarks/polyglot/scoring.py",
+        "examples/polyglot/jiuwenswarm-skill.yaml",
+        "adapters/benchmarks/local_docker.py",
+        "examples/polyglot/Dockerfile"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmarks/polyglot/test_polyglot_data.py",
+        "tests/unit_tests/adapters/benchmarks/polyglot/test_polyglot_scoring.py",
+        "tests/unit_tests/experiments/test_public_research_recipes.py"
+      ]
+    },
+    "spreadsheetbench-experiment-binding": {
+      "sources": [
+        "adapters/benchmarks/registry.py",
+        "adapters/benchmarks/spreadsheetbench/__init__.py",
+        "adapters/benchmarks/spreadsheetbench/assets/split.json",
+        "adapters/benchmarks/spreadsheetbench/benchmark.py",
+        "adapters/benchmarks/spreadsheetbench/cells.py",
+        "adapters/benchmarks/spreadsheetbench/data.py",
+        "adapters/benchmarks/spreadsheetbench/sandbox.py",
+        "adapters/benchmarks/spreadsheetbench/submission.py",
+        "examples/spreadsheetbench/tsi.yaml",
+        "src/corsi/agents/liteagent/spreadsheetbench.md"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmarks/spreadsheetbench/test_spreadsheetbench.py",
+        "tests/unit_tests/experiments/test_public_research_recipes.py"
+      ]
+    },
     "pr-st-selection-rules": {
       "sources": [
         "scripts/st_selection.json"

@@ -1,0 +1,3 @@
+alfworld==0.4.2
+textworld[pddl]==1.8.0
+fast-downward-textworld==20.6.4

@@ -7,6 +7,7 @@ from pathlib import Path
 SEED = Path(__file__).with_name("seed")
 SMOKE = Path(__file__).with_name("smoke")
 SKILL_PROFILE = "resources"
+POLYGLOT_PROFILE = "polyglot"
 SWEBENCH_RESOURCE_PROFILE = "swebench_resources"
 
 
@@ -20,12 +21,12 @@ def validate_experiment_profile(profile, task_kind, target):
             or not target.get("container_image")
         ):
             raise ValueError("SWE-bench resources require a native container repository patch Target")
-    if (profile == SKILL_PROFILE) != (prompt_profile == "qa_skill_v1"):
+    if (profile in (SKILL_PROFILE, POLYGLOT_PROFILE)) != (prompt_profile == "qa_skill_v1"):
         raise ValueError("Jiuwen native Skill resources and qa_skill_v1 must be selected together")
 
 
 def _seed_skills(profile):
-    if profile == SKILL_PROFILE:
+    if profile in (SKILL_PROFILE, POLYGLOT_PROFILE):
         return SMOKE / "skills"
     if profile == SWEBENCH_RESOURCE_PROFILE:
         return Path(__file__).with_name("swebench") / "skills"
@@ -163,6 +164,8 @@ def normalize_options(config, *, base_dir=None):
 def resource_components(profile="text"):
     if profile == "text":
         return {"prompt": ["prompts/system.md"]}
+    if profile == POLYGLOT_PROFILE:
+        return {"skill": ["skills/strict_output/SKILL.md"]}
     if profile == SKILL_PROFILE:
         return {"prompt": ["prompts/**"], "skill": ["skills/**"], "config": ["agent.yaml"]}
     if profile == SWEBENCH_RESOURCE_PROFILE:
@@ -187,6 +190,9 @@ def validate_components(declarations, profile="text"):
             or set(value) - {"prompt", "skill"}
         ):
             raise ValueError("SWE-bench resources permit the system instruction and skill documents")
+    elif profile == POLYGLOT_PROFILE:
+        if value != resource_components(profile):
+            raise ValueError("Polyglot permits only skills/strict_output/SKILL.md")
     elif profile == SKILL_PROFILE:
         if any(
             path != "agent.yaml" and not path.startswith(("prompts/", "skills/"))

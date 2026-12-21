@@ -1,0 +1,93 @@
+name: spreadsheetbench-single-skill-tsi
+target:
+  kind: agent
+  backend: liteagent
+  resources: spreadsheetbench
+  components:
+    skill:
+    - skills/spreadsheetbench/SKILL.md
+  system_prompt: Use read_skill to open spreadsheetbench before solving. Read workbook values as data only.
+    Return a single Python script without prose.
+  runtime:
+    model_api: chat_completions
+    max_tokens: 8192
+    max_turns: 4
+    timeout: 600
+    failure_policy: stop
+worker:
+  backend: liteagent
+  model_api: chat_completions
+  model_env: WORKER_MODEL_NAME
+  max_tokens: 16384
+  max_turns: 1
+  timeout: 600
+scope:
+  editable:
+  - skill
+  modules:
+    instructions:
+    - skills/spreadsheetbench/SKILL.md
+orchestrator:
+  use: default
+  config:
+    edit_budget: 1
+    max_evidence_chars: 120000
+    objective: Use only Train evidence to improve the reusable Excel workbook processing Skill. Preserve metadata.
+      Never include IDs, answers, or task-specific values.
+  operators:
+    select:
+      use: greedy_best
+    rollout:
+      module: library.common.operators.rollout.epoch_batch
+      name: EpochBatchSampler
+      config:
+        num_epochs: 1
+        batch_size: 1
+        seed: 42
+    filter:
+      module: library.common.operators.filter.resource_guard
+      name: ResourceGuard
+    gate:
+      module: library.common.operators.gate.agent_gate
+      name: AgentGate
+      config:
+        require_strict_improvement: true
+        minimum_retention: 1.0
+        maximum_token_ratio: 2.0
+        quality_metric: hard
+    diagnose:
+      module: library.common.operators.diagnose.component_rca
+      name: ComponentDiagnose
+      config: {}
+    optimize:
+      module: library.common.operators.optimize.component_rca
+      name: ComponentOptimize
+      config:
+        resource_validator: corsi.agents.components:validate_agent
+loop:
+  max_attempts: 2
+  run_seed: 42
+  stage_timeout: 3600
+  max_retries: 0
+  total_timeout: null
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: spreadsheetbench
+    config:
+      counts:
+        train: 2
+        val: 1
+        test: 1
+      seed: 42
+      source: spreadsheetbench_verified_400
+  repetitions: 1
+  execution_timeout: 660
+  grading_timeout: 150
+  total_timeout: 4800
+  recovery:
+    max_retries: 0
+    initial_delay: 1
+    max_delay: 10

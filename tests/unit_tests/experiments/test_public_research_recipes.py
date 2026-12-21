@@ -3,14 +3,17 @@
 
 import json
 
+import pytest
 import yaml
 
 from corsi.agents.jiuwenswarm import source
 from corsi.agents.jiuwenswarm.source import build
+from corsi.kernel.recipe import load_recipe
 from corsi.run.config import run_mode
-from corsi.run.experiment import load_experiment, plan_experiment
+from corsi.run.experiment import ExperimentError, load_experiment, plan_experiment
 from tests.support.paths import PROJECT
 
+SINGLE_SKILL_EXAMPLES = ["alfworld/tsi.yaml", "polyglot/jiuwenswarm-skill.yaml", "spreadsheetbench/tsi.yaml"]
 ROOT = PROJECT / "examples/swebench"
 
 
@@ -19,7 +22,8 @@ def test_public_research_recipes_load_and_freeze_without_references(tmp_path, mo
     monkeypatch.setattr(build, "baseline_files", lambda *_: {path: {} for path in source.declared_behavior_sources()})
     assert not list(ROOT.glob("*/*.yaml"))
     frozen_path = tmp_path / "frozen.yaml"
-    for path in sorted(ROOT.glob("*.yaml")):
+    examples = [PROJECT / "examples" / name for name in SINGLE_SKILL_EXAMPLES]
+    for path in sorted(ROOT.glob("*.yaml")) + examples:
         content = None
         if path.name == "jiuwenswarm-hotpotqa-subtrees-ahe.yaml":
             config = yaml.safe_load(path.read_text())
@@ -122,3 +126,21 @@ def test_formal_swebench_component_recipes_schedule_three_full_train_rounds():
         rollout_cfg = config["orchestrator"]["operators"]["rollout"]["config"]
         assert rollout_cfg == {"batch_size": 24, "num_epochs": 3}
         assert config["evaluation"]["benchmark"]["config"]["counts"]["train"] == rollout_cfg["batch_size"]
+
+
+def test_terminal_bench_recipe_template_roundtrips(tmp_path):
+    template = PROJECT / "examples/terminal_bench/skill-tsi.template.yaml"
+    recipe = load_recipe(template, components=False)
+    frozen = tmp_path / "frozen.yaml"
+    frozen.write_text(yaml.safe_dump(recipe.config))
+    assert load_recipe(frozen, components=False).config == recipe.config
+
+
+@pytest.mark.parametrize("name", SINGLE_SKILL_EXAMPLES)
+def test_single_skill_recipes_reject_broader_edits(name):
+    path = PROJECT / "examples" / name
+    config = yaml.safe_load(path.read_bytes())
+    load_experiment(path)
+    config["target"]["components"] = {"skill": ["skills/**"]}
+    with pytest.raises(ExperimentError, match="skill"):
+        load_experiment(path, content=yaml.safe_dump(config).encode())

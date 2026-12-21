@@ -3,6 +3,24 @@
 from corsi.adapters.benchmarks.registration import Registration
 
 BENCHMARKS = {
+    "alfworld": Registration(
+        "adapters.benchmarks.alfworld.benchmark",
+        "ALFWorldBenchmark",
+        "alfworld",
+        dataset="adapters.benchmarks.alfworld.data:DATASET",
+    ),
+    "polyglot": Registration(
+        "adapters.benchmarks.polyglot.benchmark",
+        "PolyglotBenchmark",
+        "text",
+        dataset="adapters.benchmarks.polyglot.data:DATASET",
+    ),
+    "spreadsheetbench": Registration(
+        "adapters.benchmarks.spreadsheetbench.benchmark",
+        "SpreadsheetBench",
+        "text",
+        dataset="adapters.benchmarks.spreadsheetbench.data:DATASET",
+    ),
     "appworld": Registration(
         "adapters.benchmarks.appworld.benchmark",
         "AppWorldBenchmark",

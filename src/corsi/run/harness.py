@@ -314,6 +314,12 @@ def source_layout_identity(runtime):
 
 
 def resource_declaration(selected, explicit=None, *, profile="text", runtime=None):
+    skill = dict(selected.single_skill_profiles).get(profile)
+    if skill:
+        required = {"skill": [skill]}
+        if explicit is not None and explicit != required:
+            raise ValueError(f"Only {skill} may be edited in this single-Skill profile")
+        return backend_rules(selected, required)
     runtime_options = runtime if runtime is not None else {}
     if selected.resource_key == "jiuwenswarm" and selected.artifact_mounts:
         identity = source_layout_identity(runtime_options)

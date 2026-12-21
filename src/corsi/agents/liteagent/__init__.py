@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 
 RESOURCES = Path(__file__).with_name("resources")
-NATIVE_PROFILES = ("benchmark-initial", "benchmark-evolution")
+NATIVE_PROFILES = ("benchmark-initial", "benchmark-evolution", "spreadsheetbench")
 IMPLEMENTATION = "corsi-builtin-liteagent-v4"
 
 
@@ -31,6 +31,8 @@ def benchmark_files(profile):
 
     if profile != "text" and profile not in NATIVE_PROFILES:
         raise ValueError("Unknown liteagent resource profile")
+    if profile == "spreadsheetbench":
+        return sorted([*benchmark_files("text"), "skills/spreadsheetbench/SKILL.md"])
     return sorted(
         path
         for path in [*resource_files(RESOURCES), "components.yaml"]
@@ -42,6 +44,12 @@ def materialize_benchmark(destination, *, profile="text"):
     """Copy the built-in candidate for the selected task profile."""
     if profile != "text" and profile not in NATIVE_PROFILES:
         raise ValueError("Unknown liteagent resource profile")
+    if profile == "spreadsheetbench":
+        root = materialize_benchmark(destination, profile="text")
+        skill = root / "skills/spreadsheetbench/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_bytes(Path(__file__).with_name("spreadsheetbench.md").read_bytes())
+        return root
     root = materialize(destination)
     if profile == "text":
         shutil.rmtree(root / "skills")

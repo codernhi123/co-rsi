@@ -9,6 +9,10 @@
 | [Hello World 自检](hello_world/README.md) | 用同一道 Test 题检查 Codex、DSH、Pi、Claude Code 或 JiuwenSwarm。 |
 | [SWE-bench 双轨迹演进](swebench/README.md) | 用官方补丁评分器评估和演进 JiuwenSwarm 与 DSH 基线及双轨迹配方。 |
 | [LiteAgent 与 JEV 联合演进](jev_model_rsi/README.md#liteagent-与-jev-联合演进) | 交替演进 LiteAgent 和 CPU JEV，核对三轮准入及最终 Test。 |
+| [ALFWorld](alfworld/README.md) | 在文本环境中完成家务任务，通过独立回放验证目标。 |
+| [SpreadsheetBench](spreadsheetbench/README.md) | 在 Verified 400 上按指定工作簿区域评分。 |
+| [Aider Polyglot](polyglot/README.md) | 在六种语言的编程练习上评测单个技能。 |
+| [自定义题单](task-lists.md) | 为 ALFWorld、SpreadsheetBench 和 Polyglot 生成和复用训练、验证及测试题单。 |
 | [论文修订](paper_refinement/README.md) | 修订 LaTeX 论文，查看编译检查、裁判结果和选中版本 |
 | [CANNBench 生成指令优化](cannbench/README.md) | 演进 cannforge 的 brief，按算子切分评估生成工程的表现。 |
 | [CANNBench 固定算子源码调优](cannbench/PRODUCT_TUNING.md) | 导入一个已有工程，根据同一算子的官方正确性与性能结果选择并导出源码。 |
