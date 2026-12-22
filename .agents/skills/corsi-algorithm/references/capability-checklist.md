@@ -31,6 +31,7 @@
 
 ## 三、高频内核契约与测试防呆清单
 
-1. **编排器装配签名**：`prepare(config, *, operators, tasks, **requirements)` 须返回 `(normalized_config, identity_dict, True)` 三元组。
-2. **尝试终态与 Validation 依赖**：`runtime.finish_attempt(attempt, "no_change", ..., parent=p)` 要求 `p` 已有 Validation 报告；`rejected_filter` / `rejected_gate` 必须同时提供 `parent` 与 `candidate`。对未做 Validation 的被拒绝候选执行延迟反思或辅助控制尝试时，应优先锚定在已验证父本快照（或省略非法的无 `candidate` 裁决），并在 ST 中覆盖该路径。
-3. **Train 嵌套轨迹读取**：真实 `EvaluationReport["items"]` 将 `task_prompt`、`answer` 与 `trace` 嵌套在 `calls[].result.output` 下（而非顶层 `item["trace"]`）；直接复用 `library/common/operators/_shared/evidence.py`（`public_task_evidence`、`extract_train_item_evidence`、`format_train_report_evidence`），避免各算法重复手写或离线桩用扁平字段掩盖真实 Schema。
+1. **编排器装配与切分声明**：`prepare(config, *, operators, tasks, **requirements)` 须返回 `(normalized_config, identity_dict, True)` 三元组；支持纯 Train 模式（无 Validation 切分）的编排器须显式声明模块级 `required_training_splits = frozenset({"train"})`（见 `src/corsi/orchestration/assembly.py`，默认要求 `{"train", "val"}`）。
+2. **尝试终态与评测证据**：`runtime.finish_attempt(attempt, "no_change", ..., parent=p)`（见 `src/corsi/orchestration/runtime.py`）要求 `p` 已有 Validation 报告或传入满足 formal Train 条件的 `parent_train_evaluation=`；`rejected_filter` / `rejected_gate` 必须同时提供 `parent` 与 `candidate`。控制面/反思尝试应锚定到已有合规评测的快照并保证每条 `attempt_started` 均有终态（零孤儿记录）。
+3. **S-05 脱敏通道与 Train 嵌套轨迹**：所有送入模型的 Train 报告必须经过内核 `src/corsi/substrate/evaluation/evaluator.py` 中的 `operator_feedback` 脱敏（`DiagnoseOperator` 优先直接消费内核脱敏传入的 `rollout`，严禁读取 `stage == "grade"` 的 `error`/`failure_facts`/`feedback`/`reason` 或保留 `public_feedback["execution_artifacts"]`）。真实 `EvaluationReport["items"]` 将 `task_prompt`、`answer` 与 `trace` 嵌套在 `calls[].result.output` 下，直接复用 `library/common/operators/_shared/evidence.py`（已内置 `operator_feedback` 脱敏与重试取末次成功 `execute` 调用）。
+4. **检查点 0-based 轮次与分支预算**：`runtime.commit_round(method, index, ...)` 的 `index` 为 **0-based**（见 `src/corsi/checkpoint/publish.py`，内核内部生成 `round:{index + 1}`，首轮应产出 `round-1.json`）；分支续跑的 `max_attempts` 须按本次运行增量（`iteration - start_iter`）判定，且末尾延迟状态（如反思教训）须在最后一轮 `commit_round` 之前落盘。

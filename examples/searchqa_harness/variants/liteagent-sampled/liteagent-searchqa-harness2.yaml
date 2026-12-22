@@ -1,0 +1,130 @@
+name: searchqa-harness2
+target:
+  kind: agent
+  backend: liteagent
+  resources: benchmark-evolution
+  system_prompt: |-
+    You are a careful assistant solving the user's task. Use the supplied question,
+    context, skills, and any tools provided for this run. Check your work and follow
+    the requested output format. Return a clear, concise final answer.
+  runtime:
+    max_tokens: 16384
+    max_retry_tokens: null
+    failure_policy: score
+    max_turns: 10
+    timeout: 300
+    api_key_env: OPENAI_API_KEY
+    base_url_env: OPENAI_BASE_URL
+    model_env: MODEL_NAME
+    model_api: chat_completions
+    reasoning_effort: high
+    llm_max_retries: 1
+    container_image: corsi-corsi:latest
+    enable_file_tools: true
+    model_only_network: true
+    trusted_model_gateway: true
+    upstream_stream: true
+worker:
+  max_tokens: 32768
+  max_turns: 1
+  timeout: 600
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_BASE_URL
+  model_env: WORKER_MODEL_NAME
+  max_retry_tokens: null
+  reasoning_effort: high
+  model_api: chat_completions
+  llm_max_retries: 1
+  upstream_stream: true
+scope:
+  editable:
+  - prompt
+  - skill
+  - tool
+  - code
+  - config
+  modules:
+    instructions:
+    - prompts/system.md
+    - skills/main/SKILL.md
+    tool_use:
+    - tools/shell.py
+    agent_loop:
+    - runtime/agent.py
+    resource_selection:
+    - agent.yaml
+orchestrator:
+  use: harness2
+  config:
+    recursion_mode: parallel
+    k: 1
+    mode: offline
+    max_tasks: 4
+    stage_attempts: 2
+    propose_workers: 1
+    rollout_workers: 1
+    enable_library: true
+    enable_scoping: true
+    enable_composition: true
+    consolidate_library: true
+    eval_every: 1
+    shuffle: true
+    domain_field: null
+    always_on_max_chars: 24000
+    autotrigger_skills: true
+    verify_python_syntax: true
+    verify_json_and_hooks: true
+    verify_skill_frontmatter: true
+    verify_script_refs: true
+    forbid_grader_verdicts: true
+    forbid_template_braces: false
+    max_library_entries_in_prompt: 5
+    max_evidence_chars: 24000
+    max_trace_chars: 4000
+    max_deliverable_chars: 4000
+    max_diff_chars: 4000
+    work_description: Answer open-domain questions accurately using available retrieval tools and context.
+    domain_word: domain
+    deliverable_word: answer
+  operators:
+    diagnose:
+      use: harness2_improver
+      config:
+        max_evidence_chars: 24000
+    optimize:
+      use: harness2_editor
+      config:
+        objective: Recursively refine the execution harness via answer-free contrastive Propose-Probe-Compose and continual domain library reflection.
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          prompts/system.md: true
+loop:
+  run_seed: 42
+  max_attempts: 4
+  stage_timeout: 7200
+  max_retries: 0
+  total_timeout: 21600
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: searchqa
+    variant: skillopt-hard-f1
+    config:
+      source: skillopt2000
+      seed: 42
+      counts:
+        train: 32
+        val: 16
+        test: 32
+  repetitions: 1
+  execution_timeout: 420
+  grading_timeout: 30
+  recovery:
+    max_retries: 0
+    initial_delay: 1
+    max_delay: 10
+  total_timeout: 7200

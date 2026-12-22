@@ -789,7 +789,8 @@
         "library/algorithms/adas/checkpoint.py",
         "library/algorithms/modular_rsi/checkpoint.py",
         "library/algorithms/darwinx/checkpoint.py",
-        "library/algorithms/autosaddler/checkpoint.py"
+        "library/algorithms/autosaddler/checkpoint.py",
+        "library/algorithms/harness2/checkpoint.py"
       ],
       "tests": [
         "tests/unit_tests/checkpoint/test_algorithm_checkpoint.py"
@@ -1020,6 +1021,15 @@
       ],
       "tests": [
         "tests/unit_tests/library/algorithms/autosaddler/test_autosaddler.py"
+      ]
+    },
+    "harness2-recipe-and-experiment": {
+      "sources": [
+        "library/algorithms/harness2/recipe.yaml",
+        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-harness2.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/library/algorithms/harness2/test_harness2.py"
       ]
     }
   }

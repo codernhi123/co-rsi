@@ -227,6 +227,18 @@ def builtin_registry() -> OperatorRegistry:
             "AutoSaddlerEditor",
         ),
         (
+            "diagnose",
+            "harness2_improver",
+            "library.algorithms.harness2.operators.diagnose.harness2_improver",
+            "Harness2Improver",
+        ),
+        (
+            "optimize",
+            "harness2_editor",
+            "library.algorithms.harness2.operators.optimize.harness2_editor",
+            "Harness2Editor",
+        ),
+        (
             "select",
             "batch_function_selector",
             "library.common.operators.select.batch_function",

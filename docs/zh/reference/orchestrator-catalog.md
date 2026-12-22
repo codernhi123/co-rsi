@@ -1,6 +1,6 @@
 # 内置编排器与算法目录
 
-本页是 Co-RSI 内置编排器（`library.common.orchestrators.BUILTINS` 共 27 项）与算法目录（`library/algorithms/` 共 21 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
+本页是 Co-RSI 内置编排器（`library.common.orchestrators.BUILTINS` 共 28 项）与算法目录（`library/algorithms/` 共 22 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
 
 ## 通用编排器
 
@@ -30,6 +30,7 @@
 | `dynamic_cheatsheet` | Dynamic Cheatsheet（离线累积） | 逐题累积 Train 速查表，冻结后评测 | [说明](../../../library/algorithms/dynamic_cheatsheet/README.md) · [源码](../../../library/algorithms/dynamic_cheatsheet/orchestrator.py) |
 | `evo_harness` | Evo-Harness | 按 batch 执行轨迹反思与两级技能策展，支持 `offline` 与 `online` 模式 | [说明](../../../library/algorithms/evo_harness/README.md) · [源码](../../../library/algorithms/evo_harness/orchestrator.py) |
 | `evoprompt` | EvoPrompt | 连接 LLM 与 GA/DE 的离散提示词种群优化与留出 Validation 选版 | [说明](../../../library/algorithms/evoprompt/README.md) · [源码](../../../library/algorithms/evoprompt/orchestrator.py) |
+| `harness2` | Harness² | 面向开放世界的两级递归 Harness 演进：无真值 Propose–Probe–Compose、匿名盲选与分域经验库反思 | [说明](../../../library/algorithms/harness2/README.md) · [源码](../../../library/algorithms/harness2/orchestrator.py) |
 | `hgm` | HGM（简化版） | 用分支证据采样扩展父本，异步分配单题二元 Train 评测 | [说明](../../../library/algorithms/hgm/README.md) · [源码](../../../library/algorithms/hgm/orchestrator.py) |
 | `hyperagents` | HyperAgents | 元认知自修改（Task + Meta 共演化）、Top-k 中点父本采样与两级分层 Train 评估 | [配方](../../../library/algorithms/hyperagents/recipe.yaml) · [源码](../../../library/algorithms/hyperagents/orchestrator.py) |
 | `memevolve` | MemEvolve（离线适配） | 通过两阶段 Train 锦标赛演进声明式记忆快照 | [说明](../../../library/algorithms/memevolve/README.md) · [源码](../../../library/algorithms/memevolve/orchestrator.py) |

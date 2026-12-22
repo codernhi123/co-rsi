@@ -275,6 +275,16 @@ def test_scoring_change_is_rejected_by_dependent_methods(method, state):
                 eval_ids=["baseline", "e1"],
             ),
         ),
+        (
+            "harness2",
+            dict(
+                root_snapshot_id="s0",
+                best_snapshot_id="s1",
+                last_adopted_snapshot_id="s1",
+                libraries={"default": [{"task_id": "t1", "snapshot_id": "s1", "cue": "c", "lesson": "l", "evidence": "e"}]},
+                eval_ids=["baseline", "t0:base1"],
+            ),
+        ),
         ("artifact_group", dict(current="lineup")),
     ],
 )
@@ -351,6 +361,18 @@ def test_ace_mode_change_is_rejected_before_import():
             ),
             ("s0", "s1"),
             ("baseline", "e1"),
+        ),
+        (
+            "harness2",
+            dict(
+                root_snapshot_id="s0",
+                best_snapshot_id="s1",
+                last_adopted_snapshot_id="s1",
+                libraries={"default": [{"task_id": "t1", "snapshot_id": "s1", "cue": "c", "lesson": "l", "evidence": "e"}]},
+                eval_ids=["baseline", "t0:base1"],
+            ),
+            ("s0", "s1"),
+            ("baseline", "t0:base1"),
         ),
     ],
 )

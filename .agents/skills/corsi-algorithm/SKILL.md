@@ -70,10 +70,11 @@ description: 为 CO-RSI 评估并接入新的演进算法（Operator、Orchestra
 
 在运行真实模型前，按 [corsi-test](../corsi-test/SKILL.md) 完成离线 UT 与 ST，证明代码忠实于算法协议与框架契约：
 
-- **UT**（`tests/unit_tests/library/algorithms/<algo>/`）：覆盖配置校验（含越界 `scope` / `scope_limit` 路径与类别组合；实现并发校验时覆盖 `validate_loop(config, loop)` 对 `loop.scheduling` 中 `quotas.search.frontier` / `quotas.compute.slots` 配额不足与充足的用例）、算子输入输出边界、随机种子确定性（基于 `loop.run_seed`）、异常与越权拒绝。
+- **UT**（`tests/unit_tests/library/algorithms/<algo>/`）：覆盖配置校验（含越界 `scope` / `scope_limit` 路径与类别组合；实现并发校验时覆盖 `validate_loop(config, loop)` 对 `loop.scheduling` 中 `quotas.search.frontier` / `quotas.compute.slots` 配额不足与充足的用例）、算子输入输出边界、随机种子确定性（基于 `loop.run_seed`）、关键非默认模式开关与故障注入（模型/Val 评测抛 `FAILURES` 不打崩、无 Val 证据候选不入池、异常与越权拒绝）。
 - **跨模块契约回归 UT**：正式内置时须同步更新预期内置名单并运行 `tests/unit_tests/kernel/test_registry.py`（算子名单）、`tests/unit_tests/library/common/test_operator_layout.py`（算法名单与默认配方校验）、`tests/unit_tests/kernel/test_recipe_scope_and_fields.py`（`scope_limit`、`RETIRES_ORCHESTRATOR_SEED` 与配方往返）、`tests/unit_tests/checkpoint/test_algorithm_checkpoint.py`（`checkpoint.py` 契约）、`tests/unit_tests/test_agent_lint.py`（`ALGORITHM_SCOPE_LIMIT` 与 `EXAMPLE_CONFIG_SEMANTIC`）与 `tests/unit_tests/scripts/test_st_markers.py`；修改 `.agents/agent-docs/` 受管文档时同步运行 `tests/unit_tests/test_managed_documents.py`；修改底座文件（如 `local_broker.py`）时必须同步运行对应底座 UT。
-- **ST**（`tests/system_tests/library/algorithms/<algo>/`）：每条用例须显式标注 `replay_e2e` 或 `live_env` 之一（纯离线闭环用 `replay_e2e`），用离线替身验证完整演进闭环、准入/淘汰（含**未做 Validation 的被拒绝候选**触发后续控制/反思收尾的路径）、预算停止、**轮中中断与 `--resume` 恢复及计量复用**（如需 HTTP 模型桩须复用 `tests/support/replay/`，禁止手写 LLM `BaseHTTPRequestHandler` 假桩）。
+- **ST**（`tests/system_tests/library/algorithms/<algo>/`）：每条用例须显式标注 `replay_e2e` 或 `live_env` 之一（纯离线闭环用 `replay_e2e`），保持用例精简但必覆盖完整演进闭环、准入/淘汰（含**未做 Validation 的被拒绝候选**触发后续控制/反思收尾的路径）、**0-based `round-1` 落盘与末尾状态持久化、`attempt_started == attempt_finished` 零孤儿、`grade` 私有字段及 Val/Test 哨兵零泄露**、预算停止，以及**轮中中断 `--resume` 计量复用与 `branch(..., max_attempts=1)` 推进**（如需 HTTP 模型桩须复用 `tests/support/replay/`，禁止手写 LLM `BaseHTTPRequestHandler` 假桩）。
 - **配置静态契约自检**：对新增的对照实验 YAML 运行 `corsi doctor --config <yaml> --components`（不发模型请求），提前排查必填算子参数（如 `direct_llm_patch` 的 `objective`）与组件绑定错误。
+- **分级内核契约只读复核**：若本次接入**新增了独立 `Orchestrator`、`checkpoint.py` 或修改了 `library/common/` 共享层**，在离线测试通过后必须按 [corsi-review](../corsi-review/SKILL.md) 执行一次独立只读复核，对照 `src/corsi/` 源码核查 S-05 脱敏通道、checkpoint 0-based 轮次与分支预算、`finish_attempt` 终态证据及异常兜底（单算子接入保持轻量可选）。
 
 ### 5. 第 2 层验证：Benchmark 效果对照
 

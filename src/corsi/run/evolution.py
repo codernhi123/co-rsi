@@ -724,6 +724,7 @@ def compile_policy(
             "darwinx": {"diagnose": "darwinx_proposer", "optimize": "direct_llm_patch"},
             "modular_rsi": {"diagnose": "modular_rsi_analyzer", "optimize": "modular_rsi_editor"},
             "autosaddler": {"diagnose": "autosaddler_analyst", "optimize": "autosaddler_editor"},
+            "harness2": {"diagnose": "harness2_improver", "optimize": "harness2_editor"},
         }[strategy]
         from corsi.agents.registry import harness
         from corsi.kernel.registry import builtin_registry

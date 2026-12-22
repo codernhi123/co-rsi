@@ -1,0 +1,59 @@
+# Merge into a complete Recipe with Train (and Validation for mode='offline'), a Worker, and multi-component Harness Scope.
+# Editable scope: prompts, skills, tools, plugins/hooks, scripts/code, and configs (any component category).
+# Editing paths outside prompts/ and skills/ requires trusted_model_gateway: true.
+scope_limit:
+  editable: any
+  readonly: any
+orchestrator:
+  use: harness2
+  config:
+    recursion_mode: parallel
+    k: 1
+    mode: offline
+    max_tasks: 4
+    per_domain_max_tasks: false
+    stage_attempts: 2
+    propose_workers: 1
+    rollout_workers: 1
+    enable_library: true
+    enable_scoping: true
+    enable_composition: true
+    consolidate_library: true
+    eval_every: 1
+    shuffle: true
+    domain_field: null
+    always_on_max_chars: 24000
+    autotrigger_skills: true
+    verify_python_syntax: true
+    verify_json_and_hooks: true
+    verify_skill_frontmatter: true
+    verify_script_refs: true
+    forbid_grader_verdicts: true
+    forbid_template_braces: false
+    max_library_entries_in_prompt: 5
+    max_evidence_chars: 24000
+    max_trace_chars: 4000
+    max_deliverable_chars: 4000
+    max_diff_chars: 4000
+    work_description: ""
+    domain_word: domain
+    deliverable_word: deliverable
+    primary_metric: null
+  operators:
+    diagnose:
+      use: harness2_improver
+      config:
+        max_evidence_chars: 24000
+    optimize:
+      use: harness2_editor
+      config:
+        objective: Recursively refine the execution harness via answer-free contrastive Propose-Probe-Compose and continual domain library reflection.
+    filter:
+      use: resource_guard
+      config:
+        required_entries: {}
+loop:
+  max_attempts: 4
+  max_retries: 0
+  stage_timeout: 600
+  run_seed: 42

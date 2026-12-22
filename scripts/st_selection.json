@@ -373,6 +373,15 @@
       ],
       "live_env": []
     },
+    "algo-harness2": {
+      "sources": [
+        "library/algorithms/harness2/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/library/algorithms/harness2/test_harness2_runtime.py"
+      ],
+      "live_env": []
+    },
     "algo-darwinx": {
       "sources": [
         "library/algorithms/darwinx/"

@@ -29,6 +29,7 @@ BUILTINS = {
     "darwinx": "library.algorithms.darwinx.orchestrator",
     "modular_rsi": "library.algorithms.modular_rsi.orchestrator",
     "autosaddler": "library.algorithms.autosaddler.orchestrator",
+    "harness2": "library.algorithms.harness2.orchestrator",
 }
 
 

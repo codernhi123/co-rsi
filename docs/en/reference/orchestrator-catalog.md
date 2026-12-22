@@ -1,6 +1,6 @@
 # Built-in orchestrators and algorithms
 
-This page is the single source of truth for Co-RSI's 27 built-in orchestrators (`library.common.orchestrators.BUILTINS`) and 21 directories under `library/algorithms/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
+This page is the single source of truth for Co-RSI's 28 built-in orchestrators (`library.common.orchestrators.BUILTINS`) and 22 directories under `library/algorithms/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
 
 ## General-purpose orchestrators
 
@@ -30,6 +30,7 @@ Algorithm recipes define strategy combinations while experiment configs select T
 | `dynamic_cheatsheet` | Dynamic Cheatsheet (offline cumulative) | Accumulate a cheatsheet across Train tasks and evaluate the frozen version | [Docs](../../../library/algorithms/dynamic_cheatsheet/README.md) · [Source](../../../library/algorithms/dynamic_cheatsheet/orchestrator.py) |
 | `evo_harness` | Evo-Harness | Batch execution reflection and two-level skill curation with `offline` and `online` modes | [Docs](../../../library/algorithms/evo_harness/README.md) · [Source](../../../library/algorithms/evo_harness/orchestrator.py) |
 | `evoprompt` | EvoPrompt | Discrete prompt population optimization with LLM-driven GA/DE operators and Validation selection | [Docs](../../../library/algorithms/evoprompt/README.md) · [Source](../../../library/algorithms/evoprompt/orchestrator.py) |
+| `harness2` | Harness² | Open-world two-level recursive agent harnessing with label-free Propose–Probe–Compose, blind selection, and domain improvement library | [Docs](../../../library/algorithms/harness2/README.md) · [Source](../../../library/algorithms/harness2/orchestrator.py) |
 | `hgm` | HGM (simplified) | Clade-evidence parent sampling with asynchronous single-task binary Train evaluations | [Docs](../../../library/algorithms/hgm/README.md) · [Source](../../../library/algorithms/hgm/orchestrator.py) |
 | `hyperagents` | HyperAgents | Metacognitive co-evolution (Task + Meta), dynamic top-k midpoint sampling, and staged Train eval | [Recipe](../../../library/algorithms/hyperagents/recipe.yaml) · [Source](../../../library/algorithms/hyperagents/orchestrator.py) |
 | `memevolve` | MemEvolve (offline adaptation) | Evolve declarative memory snapshots using two-stage Train tournaments | [Docs](../../../library/algorithms/memevolve/README.md) · [Source](../../../library/algorithms/memevolve/orchestrator.py) |
