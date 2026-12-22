@@ -87,6 +87,8 @@ BENCHMARKS = {
 
 for _name, _class in (
     ("hotpotqa", "HotpotQA"),
+    ("mbpp", "MBPP"),
+    ("gpqa", "GPQA"),
     ("nq", "NaturalQuestions"),
     ("triviaqa", "TriviaQA"),
     ("musique", "MuSiQue"),

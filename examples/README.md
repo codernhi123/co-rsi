@@ -6,6 +6,8 @@
 | --- | --- |
 | [SearchQA Harness](searchqa_harness/README.md) | 选择 LiteAgent 或 JiuwenSwarm，在同组题池上比较初始与演进版本。 |
 | [AIME Harness](aime_harness/README.md) | 用 LiteAgent 或 JiuwenSwarm 优化数学解题，再评估选中版本。 |
+| [MBPP 单 Skill](mbpp_harness/README.md) | 生成 Python 函数，使用隔离的私有测试判分。 |
+| [GPQA 单 Skill](gpqa_harness/README.md) | 科学选择题推理，Diamond 仅用于最终评测。 |
 | [Hello World 自检](hello_world/README.md) | 用同一道 Test 题检查 Codex、DSH、Pi、Claude Code 或 JiuwenSwarm。 |
 | [SWE-bench 双轨迹演进](swebench/README.md) | 用官方补丁评分器评估和演进 JiuwenSwarm 与 DSH 基线及双轨迹配方。 |
 | [Swarm RSI 三角色团队](swarm_rsi/README.md) | 在 SWE-bench 上用定死 Planner / Editor / Reviewer 协议对照单智能体 smoke。 |

@@ -36,6 +36,8 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | `jev` (HarnessJevBench and DataJevBench) | Choice accuracy, probability distance, API validity rate, and latency | JEV choice manifest and matching model | [JEV recipe](../../../examples/jev_model_rsi/README.md) |
 | AIME (`aime`) | Integer-answer scoring for math problems | Pinned AIME problem pool or matching cache | [AIME example](../../../examples/aime_harness/README.md) |
 | HotpotQA (`hotpotqa`) | Multi-hop QA, answer EM/F1 | HotpotQA JSONL | [Experiment configuration](experiment-config.md) |
+| MBPP (`mbpp`) | Python function synthesis with private tests | Original MBPP and a local Docker image | [MBPP](../../../examples/mbpp_harness/README.en.md) |
+| GPQA (`gpqa`) | Four-way science questions, Diamond held out | Pinned GPQA archive | [GPQA](../../../examples/gpqa_harness/README.en.md) |
 | SWE-bench (`swebench`) | Repository repair, official patch scoring | Pinned Lite instances, a pinned Verified dataset with local splits, or a local manifest with digests. Linux and Docker | [Recipes](../../../examples/swebench/README.md) · [Verified single-Skill TSI](../../../examples/swebench/VERIFIED.md) |
 | Terminal-Bench 2.0 (`terminal_bench_2`) | Terminal tasks with binary rewards from Harbor's verifier | Pinned task manifest, a trusted Harbor bridge, and Docker or a supported sandbox | [Single-Skill TSI](../../../examples/terminal_bench/README.md) |
 | τ³-bench (`tau_bench`) | Multi-turn conversation and tool use (Airline, Retail, Telecom, Banking Knowledge) with official `EvaluationType.ALL` reward scoring | Pinned Sierra v1.0.1 source and data, isolated Python 3.12 environment, and dedicated `TauTarget`; one isolated subprocess per trial with external metering | [τ³-bench base tasks](../../../examples/tau_bench/README.en.md) |
@@ -69,6 +71,8 @@ Examples provide task materials and run configurations; specific setup steps are
 | SearchQA Harness | Evaluate and evolve a Harness | LiteAgent or JiuwenSwarm, model endpoint, dataset, and Docker | [SearchQA](../../../examples/searchqa_harness/README.md) |
 | AIME Harness | Evaluate and evolve a math-solving Harness | LiteAgent or JiuwenSwarm, model endpoint, pinned AIME problem pool, and Docker | [AIME](../../../examples/aime_harness/README.md) |
 | Paper refinement | Revise and review a paper based on evidence | LaTeX draft, evidence directory, TeX container, editing model, and judge model | [Paper refinement](../../../examples/paper_refinement/README.md) |
+| MBPP Harness | Python function synthesis with private tests | LiteAgent, model endpoint and Docker | [MBPP](../../../examples/mbpp_harness/README.en.md) |
+| GPQA Harness | Four-way science questions, Diamond held out | LiteAgent, model endpoint and Docker | [GPQA](../../../examples/gpqa_harness/README.en.md) |
 | CANNBench operators | Evaluate or evolve Ascend C projects | Operator project, verification data, Ascend verification host, and supported build environment; SSH submission requires matching dependencies | [CANNBench](../../../examples/cannbench/README.md) |
 | Multi-agent Tetris optimization | Six-direction strategies, fixed holdout seeds, and best-version replay | Node, game runtime image, and optimizer model | [Unified game tasks](../../../examples/games/README.md) |
 | Tank Arena | Four-direction strategies, private practice, and competitive ranking | Node, Linux UID/Landlock, game image, and optimizer model | [Tank Arena](../../../examples/tank_arena/README.md) |

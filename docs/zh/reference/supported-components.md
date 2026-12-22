@@ -36,6 +36,8 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | `jev`（HarnessJevBench 和 DataJevBench） | 选择准确率、概率距离、接口有效率及延迟 | JEV choice 清单与对应模型 | [JEV Recipe](../../../examples/jev_model_rsi/README.md) |
 | AIME（`aime`） | 数学题整数答案评分 | 固定 AIME 题池或对应缓存 | [AIME 案例](../../../examples/aime_harness/README.md) |
 | HotpotQA（`hotpotqa`） | 多跳问答，答案 EM/F1 | HotpotQA JSONL | [实验配置](experiment-config.md) |
+| MBPP（`mbpp`） | Python 函数生成与私有测试 | 原版 MBPP 和本地 Docker 镜像 | [MBPP](../../../examples/mbpp_harness/README.md) |
+| GPQA（`gpqa`） | 科学四选一，Diamond 留作 Test | 固定版本 GPQA 压缩包 | [GPQA](../../../examples/gpqa_harness/README.md) |
 | SWE-bench（`swebench`） | 仓库修复，官方补丁评分 | Lite 固定实例、Verified 固定版本与本地划分，或带摘要的本地清单；Linux 与 Docker | [SWE-bench 配方](../../../examples/swebench/README.md) · [Verified 单 Skill](../../../examples/swebench/VERIFIED.md) |
 | Terminal-Bench 2.0（`terminal_bench_2`） | 终端任务，按 Harbor 官方验证器的二值奖励评分 | 固定版本的任务清单、可信 Harbor 桥接程序，以及 Docker 或受支持的沙箱 | [单 Skill TSI](../../../examples/terminal_bench/README.md) |
 | τ³-bench（`tau_bench`） | 多轮对话与工具调用（Airline、Retail、Telecom、Banking Knowledge），官方 `EvaluationType.ALL` 奖励评分 | 固定 Sierra v1.0.1 源码与数据、独立 Python 3.12 环境及专用 `TauTarget`；每题独立子进程执行与外部计量 | [τ³-bench 基础集](../../../examples/tau_bench/README.md) |
@@ -69,6 +71,8 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | SearchQA Harness | 评测并演进 Harness | LiteAgent 或 JiuwenSwarm、模型服务、题库和 Docker | [SearchQA](../../../examples/searchqa_harness/README.md) |
 | AIME Harness | 评测并演进数学解题 Harness | LiteAgent 或 JiuwenSwarm、模型服务、固定 AIME 题池和 Docker | [AIME](../../../examples/aime_harness/README.md) |
 | 论文修订 | 根据证据修订论文并评审 | LaTeX 初稿、证据目录、TeX 容器、编辑模型和模型裁判 | [论文修订](../../../examples/paper_refinement/README.md) |
+| MBPP Harness | Python 函数生成与私有测试 | LiteAgent、模型服务和 Docker | [MBPP](../../../examples/mbpp_harness/README.md) |
+| GPQA Harness | 科学四选一，Diamond 留作 Test | LiteAgent、模型服务和 Docker | [GPQA](../../../examples/gpqa_harness/README.md) |
 | CANNBench 算子 | 评测或演进 Ascend C 工程 | 算子工程、验证数据、Ascend 验证机及支持的编译环境；SSH 送评需相应依赖 | [CANNBench](../../../examples/cannbench/README.md) |
 | 俄罗斯方块群体优化 | 六方向策略、固定留出种子和最佳版本回放 | Node、游戏运行镜像及优化模型 | [统一游戏任务](../../../examples/games/README.md) |
 | 坦克竞技场 | 四方向策略、私有练习与竞技排名 | Node、Linux UID/Landlock、游戏镜像及优化模型 | [坦克](../../../examples/tank_arena/README.md) |

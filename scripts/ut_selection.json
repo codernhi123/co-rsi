@@ -252,6 +252,16 @@
         "tests/unit_tests/agents/jiuwenswarm/test_source_target.py"
       ]
     },
+    "mbpp-gpqa-skill-profiles": {
+      "sources": [
+        "examples/mbpp_harness/",
+        "examples/gpqa_harness/"
+      ],
+      "tests": [
+        "tests/unit_tests/examples/test_mbpp_gpqa_profiles.py",
+        "tests/unit_tests/experiments/test_public_research_recipes.py"
+      ]
+    },
     "jiuwenswarm-study-container-paths": {
       "sources": [
         "examples/aime_harness/jiuwenswarm.yaml",

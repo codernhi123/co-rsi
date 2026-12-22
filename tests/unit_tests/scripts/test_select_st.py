@@ -1227,7 +1227,10 @@ def test_content_cache_invalidated_by_core_runtime_infra_and_unmapped(
         assert st_a in executed, f"expected st_a cache invalidation when touching {shared_file}"
 
 
-def test_real_xdist_batch_runner_records_per_file_counts_and_cli_flags(tmp_path: Path) -> None:
+def test_real_xdist_batch_runner_records_per_file_counts_and_cli_flags(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     (tmp_path / "pyproject.toml").write_text(
         '[tool.pytest.ini_options]\nmarkers = ["replay_e2e", "live_env"]\n',
         encoding="utf-8",
@@ -1243,7 +1246,7 @@ def test_real_xdist_batch_runner_records_per_file_counts_and_cli_flags(tmp_path:
         "import pytest\n"
         "pytestmark = pytest.mark.replay_e2e\n"
         "def test_ok():\n    assert True\n"
-        "def test_fail():\n    assert False\n"
+        "def test_fail():\n    assert False, 'boom-trace'\n"
         "@pytest.mark.skip(reason='not ready')\n"
         "def test_skip():\n    pass\n",
         encoding="utf-8",
@@ -1268,6 +1271,14 @@ def test_real_xdist_batch_runner_records_per_file_counts_and_cli_flags(tmp_path:
         "skipped": 1,
         "note": "-",
     }
+    assert "ST batch failed (marker=replay_e2e, jobs=2" in caplog.text
+    assert "test_mixed.py::test_fail" in caplog.text
+    assert "boom-trace" in caplog.text
+
+    caplog.clear()
+    passed_records = st._run_pytest_batch(tmp_path, ["test_pass.py"], "replay_e2e", 1)  # noqa: SLF001
+    assert passed_records["test_pass.py"]["status"] == "passed"
+    assert caplog.text == ""
 
     with pytest.raises(SystemExit) as exc_info:
         st.main(["--plan", "--no-cache"])

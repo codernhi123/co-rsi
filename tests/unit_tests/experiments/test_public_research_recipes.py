@@ -14,6 +14,9 @@ from corsi.run.experiment import load_experiment, plan_experiment
 from tests.support.paths import PROJECT
 
 SINGLE_SKILL_EXAMPLES = ["alfworld/tsi.yaml", "polyglot/jiuwenswarm-skill.yaml", "spreadsheetbench/tsi.yaml"]
+SINGLE_SKILL_EXAMPLES.extend(
+    f"{name}_harness/liteagent{suffix}.yaml" for name in ("mbpp", "gpqa") for suffix in ("", "-full")
+)
 ROOT = PROJECT / "examples/swebench"
 
 

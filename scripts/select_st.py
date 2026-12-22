@@ -644,6 +644,22 @@ def _has_xdist() -> bool:
     return importlib.util.find_spec("xdist") is not None
 
 
+def _log_batch_failure(
+    marker: str,
+    jobs: int,
+    targets: Sequence[str],
+    proc: subprocess.CompletedProcess[str],
+) -> None:
+    parts = [f"ST batch failed (marker={marker}, jobs={jobs}, exit={proc.returncode}, targets={list(targets)})"]
+    stdout = proc.stdout.strip()
+    stderr = proc.stderr.strip()
+    if stdout:
+        parts.append(f"--- pytest stdout ---\n{stdout}")
+    if stderr:
+        parts.append(f"--- pytest stderr ---\n{stderr}")
+    LOG.error("%s", "\n".join(parts))
+
+
 def _run_pytest_batch(
     root: Path,
     targets: Sequence[str],
@@ -693,6 +709,8 @@ def _run_pytest_batch(
             "skipped": skipped,
             "note": "-",
         }
+    if proc.returncode != 0 or not has_results or any(item["status"] != "passed" for item in records.values()):
+        _log_batch_failure(marker, jobs, targets, proc)
     return records
 
 

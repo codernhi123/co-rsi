@@ -1,6 +1,10 @@
 {
   "configurations": {
     "aime/liteagent.yaml": "examples/aime_harness/liteagent.yaml",
+    "mbpp/liteagent.yaml": "examples/mbpp_harness/liteagent.yaml",
+    "mbpp/liteagent-full.yaml": "examples/mbpp_harness/liteagent-full.yaml",
+    "gpqa/liteagent.yaml": "examples/gpqa_harness/liteagent.yaml",
+    "gpqa/liteagent-full.yaml": "examples/gpqa_harness/liteagent-full.yaml",
     "aime/jiuwenswarm.yaml": "examples/aime_harness/jiuwenswarm.yaml",
     "searchqa/searchqa.yaml": "examples/searchqa_harness/searchqa.yaml",
     "searchqa/variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-ace.yaml": "examples/searchqa_harness/variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-ace.yaml",
