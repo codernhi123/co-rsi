@@ -595,6 +595,15 @@
         "tests/system_tests/examples/games/test_game_interface.py"
       ]
     },
+    "example-artifact-harness-coevolution": {
+      "sources": [
+        "examples/artifact_harness_coevolution/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/examples/artifact_harness_coevolution/test_coevolution_e2e.py"
+      ],
+      "live_env": []
+    },
     "replay-support": {
       "sources": [
         "tests/__init__.py",

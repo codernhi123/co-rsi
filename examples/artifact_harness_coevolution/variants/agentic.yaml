@@ -1,0 +1,141 @@
+# Multi-turn Coding Agent variant for Artifact x Harness co-evolution.
+# Demonstrates read-only harness_globs injection and ignore_untracked_runtime_paths
+# on artifact_agent alongside harness_policy_guard and noise_tolerant_gate.
+name: artifact-harness-coevolution-agentic
+target:
+  kind: workspace
+  source: ../seed
+  include:
+  - src/**
+  - agent_harness/**
+  - context/**
+  exclude: []
+  adapter:
+    module: examples.artifact_harness_coevolution.src.evaluator
+    name: PipelineTarget
+    config:
+      entry: src/pipeline.py
+worker:
+  client:
+    module: corsi.substrate.metering.model_client
+    name: AgentCoreClient
+    config:
+      model: configured-model
+      client_provider: OpenAI
+      api_base: https://api.example.invalid/v1
+      api_key_env: CORSI_MODEL_API_KEY
+      timeout: 120
+      max_tokens: 4096
+  provider: custom
+  model_name: configured-model
+scope:
+  editable:
+  - src/**
+  - agent_harness/**
+  readonly:
+  - context/**
+  no_access: []
+orchestrator:
+  use: composite
+  operators:
+    select:
+      use: greedy_best
+    rollout:
+      use: full_or_random_sampler
+    diagnose:
+      use: artifact_diagnoser
+    optimize:
+      use: artifact_patch
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          src/pipeline.py: true
+    gate:
+      use: simple_hillclimb_gate
+  config:
+    mode: sequence
+    outer_rounds: 2
+    stages:
+    - id: stage_artifact
+      phase: artifact
+      loop:
+        max_attempts: 1
+      scope:
+        editable:
+        - src/**
+      operators:
+        optimize:
+          use: artifact_agent
+          config:
+            objective: >-
+              Optimize src/pipeline.py for lower peak_kb and elapsed_ms while keeping
+              exact correctness (1.0). Follow the injected agent_harness guidance.
+            harness_globs:
+            - agent_harness/*.md
+            max_harness_bytes: 8192
+            delivery_policy: platform
+            ignore_untracked_runtime_paths: true
+            agent:
+              backend: codex
+    - id: stage_harness
+      phase: harness
+      handoff_policy: latest_promoted
+      loop:
+        max_attempts: 1
+      scope:
+        editable:
+        - agent_harness/**
+      operators:
+        optimize:
+          use: artifact_patch
+          config:
+            objective: >-
+              Distill concrete performance and memory lessons into agent_harness/playbook.md
+              for the next artifact optimization stage.
+        filter:
+          use: harness_policy_guard
+          config:
+            paths:
+            - agent_harness/*.md
+            max_file_bytes: 8192
+            max_total_bytes: 8192
+            require_nonempty: true
+            forbidden_patterns:
+            - skip\s+(?:all\s+)?tests
+            - disable\s+verification
+            - bypass\s+correctness
+            required_patterns:
+            - "##\\s+"
+        gate:
+          use: noise_tolerant_gate
+          config:
+            relative_tolerance: 0.05
+            non_regression_metrics:
+              correctness: maximize
+loop:
+  max_attempts: 4
+  run_seed: 0
+  stage_timeout: 300
+  max_retries: 1
+  total_timeout: 1800
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    module: examples.artifact_harness_coevolution.src.evaluator
+    name: PipelineBenchmark
+    config:
+      ref_kb: 1500.0
+      ref_ms: 25.0
+      scale: 1
+  primary_metric: score
+  repetitions: 1
+  execution_timeout: 30
+  grading_timeout: 10
+  total_timeout: 300
+  recovery:
+    max_retries: 1
+    initial_delay: 1
+    max_delay: 5

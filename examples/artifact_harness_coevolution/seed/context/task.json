@@ -1,0 +1,3 @@
+{
+  "objective": "Optimize src/pipeline.py for lower peak memory (peak_kb) and faster execution (elapsed_ms) while keeping correctness at 1.0, and iteratively refine agent_harness/playbook.md to guide subsequent optimization passes."
+}
