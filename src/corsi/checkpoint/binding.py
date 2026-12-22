@@ -16,6 +16,8 @@ _MODULES = {
     "opro": "library.algorithms.opro.checkpoint",
     "rrsi": "library.algorithms.rrsi.checkpoint",
     "skillopt": "library.algorithms.skillopt.checkpoint",
+    "skilladam": "library.algorithms.skilladam.checkpoint",
+    "memevolve": "library.algorithms.memevolve.checkpoint",
     "dgm": "library.algorithms.dgm.checkpoint",
     "hyperagents": "library.algorithms.hyperagents.checkpoint",
     "meta_harness": "library.algorithms.meta_harness.checkpoint",

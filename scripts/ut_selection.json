@@ -768,6 +768,8 @@
         "library/algorithms/opro/checkpoint.py",
         "library/algorithms/rrsi/checkpoint.py",
         "library/algorithms/skillopt/checkpoint.py",
+        "library/algorithms/skilladam/checkpoint.py",
+        "library/algorithms/memevolve/checkpoint.py",
         "library/algorithms/dgm/checkpoint.py",
         "library/algorithms/hyperagents/checkpoint.py",
         "library/algorithms/meta_harness/checkpoint.py",
@@ -797,6 +799,31 @@
         "library/algorithms/hgm/recipe.yaml"
       ],
       "tests": [
+        "tests/unit_tests/library/common/test_operator_layout.py"
+      ]
+    },
+    "skilladam-recipe-layout": {
+      "sources": [
+        "library/algorithms/skilladam/"
+      ],
+      "tests": [
+        "tests/unit_tests/library/algorithms/skilladam/test_skilladam.py",
+        "tests/unit_tests/library/common/test_operator_layout.py"
+      ]
+    },
+    "memevolve-recipe-layout": {
+      "sources": [
+        "library/algorithms/memevolve/"
+      ],
+      "tests": [
+        "tests/unit_tests/library/algorithms/memevolve/test_memevolve.py",
+        "tests/unit_tests/library/common/test_operator_layout.py"
+      ]
+    },
+    "dynamic-cheatsheet-recipe-layout": {
+      "sources": ["library/algorithms/dynamic_cheatsheet/"],
+      "tests": [
+        "tests/unit_tests/library/algorithms/dynamic_cheatsheet/test_curator.py",
         "tests/unit_tests/library/common/test_operator_layout.py"
       ]
     },

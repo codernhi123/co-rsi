@@ -484,6 +484,21 @@
       ],
       "live_env": []
     },
+    "algo-skilladam": {
+      "sources": ["library/algorithms/skilladam/", "tests/fixtures/skilladam_searchqa_smoke.py"],
+      "replay_e2e": ["tests/system_tests/library/algorithms/skilladam/test_skilladam_runtime.py"],
+      "live_env": []
+    },
+    "algo-memevolve": {
+      "sources": ["library/algorithms/memevolve/", "tests/fixtures/memevolve_hotpotqa_smoke.py"],
+      "replay_e2e": ["tests/system_tests/library/algorithms/memevolve/test_memevolve_runtime.py"],
+      "live_env": []
+    },
+    "algo-dynamic-cheatsheet": {
+      "sources": ["library/algorithms/dynamic_cheatsheet/", "tests/fixtures/dynamic_cheatsheet_searchqa_smoke.py"],
+      "replay_e2e": ["tests/system_tests/library/algorithms/dynamic_cheatsheet/test_dynamic_cheatsheet.py"],
+      "live_env": []
+    },
     "algo-skillopt": {
       "sources": [
         "library/algorithms/skillopt/"

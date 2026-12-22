@@ -1,6 +1,6 @@
 # 内置编排器与算法目录
 
-本页是 Co-RSI 内置编排器（`library.common.orchestrators.BUILTINS` 共 24 项）与算法目录（`library/algorithms/` 共 18 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
+本页是 Co-RSI 内置编排器（`library.common.orchestrators.BUILTINS` 共 27 项）与算法目录（`library/algorithms/` 共 21 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
 
 ## 通用编排器
 
@@ -27,15 +27,18 @@
 | `autosaddler` | AutoSaddler | 基于轨迹的离线小批次 Harness 优化、Capability→Steering 补丁调度与 EvoDAG 组合 | [说明](../../../library/algorithms/autosaddler/README.md) · [源码](../../../library/algorithms/autosaddler/orchestrator.py) |
 | `darwinx` | DarwinX | 种群演化、保旧扩新契约、反作弊门禁、语义裁判与 QD 专家归档重组 | [说明](../../../library/algorithms/darwinx/README.md) · [源码](../../../library/algorithms/darwinx/orchestrator.py) |
 | `dgm` | DGM | 开放式 Archive 演化、分数×后代数加权采样与分层 Train 评估 | [配方](../../../library/algorithms/dgm/recipe.yaml) · [源码](../../../library/algorithms/dgm/orchestrator.py) |
+| `dynamic_cheatsheet` | Dynamic Cheatsheet（离线累积） | 逐题累积 Train 速查表，冻结后评测 | [说明](../../../library/algorithms/dynamic_cheatsheet/README.md) · [源码](../../../library/algorithms/dynamic_cheatsheet/orchestrator.py) |
 | `evo_harness` | Evo-Harness | 按 batch 执行轨迹反思与两级技能策展，支持 `offline` 与 `online` 模式 | [说明](../../../library/algorithms/evo_harness/README.md) · [源码](../../../library/algorithms/evo_harness/orchestrator.py) |
 | `evoprompt` | EvoPrompt | 连接 LLM 与 GA/DE 的离散提示词种群优化与留出 Validation 选版 | [说明](../../../library/algorithms/evoprompt/README.md) · [源码](../../../library/algorithms/evoprompt/orchestrator.py) |
 | `hgm` | HGM（简化版） | 用分支证据采样扩展父本，异步分配单题二元 Train 评测 | [说明](../../../library/algorithms/hgm/README.md) · [源码](../../../library/algorithms/hgm/orchestrator.py) |
 | `hyperagents` | HyperAgents | 元认知自修改（Task + Meta 共演化）、Top-k 中点父本采样与两级分层 Train 评估 | [配方](../../../library/algorithms/hyperagents/recipe.yaml) · [源码](../../../library/algorithms/hyperagents/orchestrator.py) |
+| `memevolve` | MemEvolve（离线适配） | 通过两阶段 Train 锦标赛演进声明式记忆快照 | [说明](../../../library/algorithms/memevolve/README.md) · [源码](../../../library/algorithms/memevolve/orchestrator.py) |
 | `meta_harness` | Meta-Harness | 全历史经验文件系统、多候选 Pareto 前沿搜索与可选冒烟预筛 | [配方](../../../library/algorithms/meta_harness/recipe.yaml) · [源码](../../../library/algorithms/meta_harness/orchestrator.py) |
 | `modular_rsi` | ModularRSI | 对比轨迹分桶、受限 Scope 独立模块演进、两路 Rebase 与三重验证门禁 | [说明](../../../library/algorithms/modular_rsi/README.md) · [源码](../../../library/algorithms/modular_rsi/orchestrator.py) |
 | `opro` | OPRO | 利用候选文本及训练成绩历史生成新候选 | [配方](../../../library/algorithms/opro/recipe.yaml) · [源码](../../../library/algorithms/opro/orchestrator.py) |
 | `population` | GEPA | 结合训练反思和验证集 Pareto 选择演进指令 | [配方](../../../library/algorithms/gepa/recipe.yaml) · [源码](../../../library/algorithms/gepa/orchestrator.py) |
 | `rrsi` | RRSI | 组织候选提议、批评筛选和评分反馈 | [配方](../../../library/algorithms/rrsi/recipe.yaml) · [源码](../../../library/algorithms/rrsi/orchestrator.py) |
+| `skilladam` | SkillAdam | 在同批 Train 上比较父子 Skill，并用逐题分差的方差调节编辑预算 | [说明](../../../library/algorithms/skilladam/README.md) · [源码](../../../library/algorithms/skilladam/orchestrator.py) |
 | `skillopt` | SkillOpt | patch 路径、cosine 编辑预算与跨 epoch 慢指导，交付验证最佳版本 | [说明](../../../library/algorithms/skillopt/README.md) · [源码](../../../library/algorithms/skillopt/orchestrator.py) |
 
 注：`library/algorithms/model_harness_rsi/` 提供面向模型参数与 Harness 联合演进的专用算子集（`jev_slice_diagnoser`、`jev_prob_guard`、`jev_hook_live_guard`、`model_recipe_optimizer`、`model_rsi_retention_cost_gate`），不注册独立编排器；使用方式见[配置与运行模型参数演进](../how-to/configure/model-rsi.md)。

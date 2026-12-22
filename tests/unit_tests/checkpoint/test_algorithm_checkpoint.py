@@ -63,6 +63,15 @@ def test_rrsi_rejects_changed_scoring_conditions():
         checkpoint_for("rrsi").plan_import(dict(current="s7"), context)
 
 
+@pytest.mark.parametrize("method", ["skilladam", "memevolve"])
+def test_same_run_candidate_decisions_cannot_be_inherited(method):
+    checkpoint = checkpoint_for(method)
+    state = dict(current="child", selection=["attempt-0", "evaluation"])
+    assert checkpoint.load(encode_state(state), 1) == state
+    with pytest.raises(IncompatibleCheckpoint, match="Choose a candidate point"):
+        checkpoint.plan_import(state, ImportContext({}, {}, False))
+
+
 def test_cross_read_is_limited_to_default_and_multi_candidate():
     assert accepts("default", "multi_candidate", 2)
     assert accepts("multi_candidate", "default", 1)

@@ -34,6 +34,17 @@ def public_task_evidence(items, inputs):
     return evidence
 
 
+def latest_public_task_evidence(items, inputs):
+    """Project sanitized Train items with the latest usable answer and execution trace."""
+    evidence = []
+    for item in items:
+        observed = extract_train_item_evidence(item)
+        output = {key: observed[key] for key in ("task_prompt", "answer", "trace", "error") if observed[key]}
+        evidence.append(dict(task_id=item["task_id"], status=item.get("status"), scores=item.get("scores", {}),
+                             input=inputs.get(item["task_id"], {}), outputs=[output] if output else []))
+    return evidence
+
+
 def bounded_evidence(value, limit, marker="[truncated; full evidence retained in ahe-evidence]"):
     """Keep JSON boundaries and share space across evidence, marking omissions.
 

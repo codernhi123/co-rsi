@@ -10,6 +10,9 @@ NORMAL_ENDINGS = {
     "ace": ("stream_finished",),
     "ahe": ("max_steps", "target_score"),
     "skillopt": ("stream_finished",),
+    "skilladam": ("stream_finished", "early_stop_consecutive_failures"),
+    "memevolve": ("stream_finished",),
+    "dynamic_cheatsheet": ("stream_finished",),
     "evo_harness": ("stream_finished",),
     "evoprompt": ("max_generations",),
     "dgm": ("max_generation",),
@@ -225,7 +228,9 @@ def preflight(config):
 
 def recipe_method(flow):
     """Identify the built-in method behind a committed Recipe orchestrator."""
-    return {**FLOW_STRATEGIES, "hgm": "hgm", "batch": "opro"}.get(flow)
+    return {**FLOW_STRATEGIES, "hgm": "hgm", "batch": "opro",
+            "skilladam": "skilladam", "memevolve": "memevolve",
+            "dynamic_cheatsheet": "dynamic_cheatsheet"}.get(flow)
 
 
 def completed(report, config=None, *, recipe=None):

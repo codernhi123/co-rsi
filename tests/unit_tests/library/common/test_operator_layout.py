@@ -105,6 +105,9 @@ def test_every_algorithm_has_one_recipe_and_its_own_orchestrator():
         "rrsi",
         "opro",
         "skillopt",
+        "skilladam",
+        "memevolve",
+        "dynamic_cheatsheet",
         "evo_harness",
         "evoprompt",
         "dgm",
@@ -135,6 +138,7 @@ def test_every_algorithm_has_one_recipe_and_its_own_orchestrator():
         if method != "rrsi":
             assert method_recipe(method)["orchestrator"]["use"] == use
     assert load("hgm").__name__ == "library.algorithms.hgm.orchestrator"
+    assert load("skilladam").__name__ == "library.algorithms.skilladam.orchestrator"
 
 
 def test_algorithm_recipe_operator_configs_are_valid():
