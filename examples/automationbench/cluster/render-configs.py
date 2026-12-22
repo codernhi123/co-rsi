@@ -27,13 +27,13 @@ def main() -> None:
     target_max_tokens = env_int("TARGET_MAX_TOKENS", 65536)
     target_max_retry_tokens = env_int("TARGET_MAX_RETRY_TOKENS", 131072)
     target_timeout = env_int("TARGET_TIMEOUT", 900)
-    target_max_turns = env_int("TARGET_MAX_TURNS", 75)
-    target_max_calls = env_int("TARGET_MAX_CALLS", 75)
+    target_max_turns = env_int("TARGET_MAX_TURNS", 100)
+    target_max_calls = env_int("TARGET_MAX_CALLS", 100)
     worker_max_tokens = env_int("WORKER_MAX_TOKENS", 131072)
-    worker_timeout = env_int("WORKER_TIMEOUT", 1200)
-    stage_timeout = env_int("STAGE_TIMEOUT", 1500)
+    worker_timeout = env_int("WORKER_TIMEOUT", 1500)
+    stage_timeout = env_int("STAGE_TIMEOUT", 1800)
     execution_timeout = env_int("EXECUTION_TIMEOUT", target_timeout + 20)
-    token_limit = env_int("LOOP_TOKEN_LIMIT", 1_500_000_000)
+    token_limit = env_int("LOOP_TOKEN_LIMIT", 3_000_000_000)
     max_attempts = env_int("MAX_ATTEMPTS", 30)
     proposal_concurrency = env_int("PROPOSAL_CONCURRENCY", 6)
     digester_concurrency = env_int("DIGESTER_CONCURRENCY", 16)
@@ -43,8 +43,8 @@ def main() -> None:
     worker_limit = env_int("WORKER_LIMIT", 28)
     eval_repetitions = env_int("EVAL_REPETITIONS", 1)
     blank_root_net_passes = env_int("BLANK_ROOT_NET_PASSES", 1)
-    research_max_report_chars = env_int("RESEARCH_MAX_REPORT_CHARS", 32000)
-    research_max_briefing_chars = env_int("RESEARCH_MAX_BRIEFING_CHARS", 900000)
+    research_max_report_chars = env_int("RESEARCH_MAX_REPORT_CHARS", 64000)
+    research_max_briefing_chars = env_int("RESEARCH_MAX_BRIEFING_CHARS", 1_500_000)
 
     runtime_cfg = {
         "model_api": "chat_completions",
@@ -101,7 +101,7 @@ def main() -> None:
                 "held_out_top_k": 3,
                 "held_out_episodes": 2,
                 "held_out_training_weight": 0.25,
-                "search_tree_chars": 36000,
+                "search_tree_chars": 72000,
                 "surface_history_nodes": None,
             },
             "operators": {
@@ -111,7 +111,7 @@ def main() -> None:
                         "layout": "auto",
                         "log_rules": [],
                         "digester_concurrency": digester_concurrency,
-                        "digester_summary_chars": 18000,
+                        "digester_summary_chars": 36000,
                         "max_transport_retries": 1,
                     },
                 },
@@ -119,17 +119,17 @@ def main() -> None:
                     "use": "wallace_agent_proposer",
                     "config": {
                         "history_enabled": True,
-                        "history_max_queries": 1536,
-                        "history_max_chars": 750000,
+                        "history_max_queries": 3072,
+                        "history_max_chars": 1_500_000,
                         "surfaces": ["prompt_section", "skill", "tool", "rail"],
                         "layout": "auto",
                         "resource_policy": "code",
                         "max_iterations": 12,
                         "warning_turns": 3,
                         "max_research_calls": 2,
-                        "max_item_chars": 36000,
-                        "max_skill_chars": 120000,
-                        "max_prompt_chars": 1800000,
+                        "max_item_chars": 72000,
+                        "max_skill_chars": 240000,
+                        "max_prompt_chars": 3_000_000,
                         "random_seed": 0,
                         "research_max_iterations": 4,
                         "research_warning_turns": 1,
@@ -168,7 +168,7 @@ def main() -> None:
             "execution_timeout": execution_timeout,
             "grading_timeout": 120,
             "recovery": {"max_retries": 2},
-            "total_timeout": 10800,
+            "total_timeout": 21600,
         },
         "worker": {
             "backend": "liteagent",
@@ -238,7 +238,7 @@ def main() -> None:
                 "execution_timeout": execution_timeout,
                 "grading_timeout": 120,
                 "recovery": {"max_retries": 2},
-                "total_timeout": 10800,
+                "total_timeout": 21600,
             },
         }
         (stage / f"test-{domain}.yaml").write_text(

@@ -12,7 +12,7 @@ def main() -> None:
     cfg_path = stage / "experiment-final.yaml"
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
     worker_cap = int(((cfg.get("worker") or {}).get("max_tokens")) or 131072)
-    turn_cap = int((((cfg.get("target") or {}).get("runtime") or {}).get("max_turns")) or 75)
+    turn_cap = int((((cfg.get("target") or {}).get("runtime") or {}).get("max_turns")) or 100)
     token_limit = int((((cfg.get("loop") or {}).get("budget") or {}).get("token_limit")) or 0)
 
     run_dir = stage / "evolution" / "run"
