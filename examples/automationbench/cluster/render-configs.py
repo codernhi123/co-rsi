@@ -1,0 +1,251 @@
+import json
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+
+def env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    return int(raw) if raw else default
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: render-configs.py <stage_dir>")
+    stage = Path(sys.argv[1]).resolve()
+    automationbench_python = os.environ.get("AUTOMATIONBENCH_PYTHON", "").strip()
+    if not automationbench_python or not Path(automationbench_python).is_file():
+        raise SystemExit(f"AUTOMATIONBENCH_PYTHON does not point to an executable file: {automationbench_python!r}")
+
+    splits = json.loads((stage / "splits.json").read_text(encoding="utf-8"))
+    members = splits["members"]
+
+    solver_reasoning = os.environ.get("SOLVER_REASONING_EFFORT", "low").strip()
+    improver_reasoning = os.environ.get("IMPROVER_REASONING_EFFORT", "high").strip()
+    worker_max_tokens = env_int("WORKER_MAX_TOKENS", 65536)
+    target_max_turns = env_int("TARGET_MAX_TURNS", 75)
+    target_max_calls = env_int("TARGET_MAX_CALLS", 75)
+    token_limit = env_int("LOOP_TOKEN_LIMIT", 800_000_000)
+    max_attempts = env_int("MAX_ATTEMPTS", 30)
+    proposal_concurrency = env_int("PROPOSAL_CONCURRENCY", 6)
+    digester_concurrency = env_int("DIGESTER_CONCURRENCY", 16)
+    frontier_quota = env_int("FRONTIER_QUOTA", 24)
+    compute_slots = env_int("COMPUTE_SLOTS", 28)
+    target_limit = env_int("TARGET_LIMIT", 28)
+    worker_limit = env_int("WORKER_LIMIT", 28)
+    eval_repetitions = env_int("EVAL_REPETITIONS", 1)
+    blank_root_net_passes = env_int("BLANK_ROOT_NET_PASSES", 1)
+    research_max_report_chars = env_int("RESEARCH_MAX_REPORT_CHARS", 32000)
+    research_max_briefing_chars = env_int("RESEARCH_MAX_BRIEFING_CHARS", 900000)
+
+    runtime_cfg = {
+        "model_api": "chat_completions",
+        "max_tokens": 32768,
+        "max_turns": target_max_turns,
+        "max_calls": target_max_calls,
+        "timeout": 600,
+        "failure_policy": "score",
+        "llm_max_retries": 2,
+        "upstream_stream": False,
+        "reasoning_effort": solver_reasoning,
+        "max_retry_tokens": 65536,
+    }
+    quotas = {
+        "search": {"frontier": frontier_quota},
+        "compute": {"slots": compute_slots},
+        "model": {"target_limit": target_limit, "worker_limit": worker_limit},
+    }
+
+    experiment = {
+        "name": "automationbench-wallace-28-12-30-full-cluster",
+        "target": {
+            "kind": "agent",
+            "backend": "liteagent",
+            "resources": "resources-full",
+            "system_prompt": "Complete the requested workflow through the AutomationBench simulator tools.",
+            "runtime": runtime_cfg,
+        },
+        "orchestrator": {
+            "use": "wallace",
+            "config": {
+                "gap": {
+                    "task_episodes": eval_repetitions,
+                    "gain_gap": 1,
+                    "pass_threshold": 1,
+                    "triage_tolerance": 0.25,
+                },
+                "sampling": {
+                    "promise": 0.0,
+                    "climb": 0.5,
+                    "focus_split": 3.0,
+                    "max_focus_tasks": 5,
+                },
+                "placement": {
+                    "require_gain": False,
+                    "blank_root_net_passes": blank_root_net_passes,
+                    "blank_root_loss_budget": None,
+                },
+                "proposal_concurrency": proposal_concurrency,
+                "digester_concurrency": digester_concurrency,
+                "episode_budget": 0,
+                "stall_draw_limit": 0,
+                "window_size": 12,
+                "held_out_top_k": 3,
+                "held_out_episodes": 2,
+                "held_out_training_weight": 0.25,
+                "search_tree_chars": 36000,
+                "surface_history_nodes": None,
+            },
+            "operators": {
+                "diagnose": {
+                    "use": "wallace_digester",
+                    "config": {
+                        "layout": "auto",
+                        "log_rules": [],
+                        "digester_concurrency": digester_concurrency,
+                        "digester_summary_chars": 18000,
+                        "max_transport_retries": 1,
+                    },
+                },
+                "optimize": {
+                    "use": "wallace_agent_proposer",
+                    "config": {
+                        "history_enabled": True,
+                        "history_max_queries": 1536,
+                        "history_max_chars": 750000,
+                        "surfaces": ["prompt_section", "skill", "tool", "rail"],
+                        "layout": "auto",
+                        "resource_policy": "code",
+                        "max_iterations": 12,
+                        "warning_turns": 3,
+                        "max_research_calls": 2,
+                        "max_item_chars": 36000,
+                        "max_skill_chars": 120000,
+                        "max_prompt_chars": 1800000,
+                        "random_seed": 0,
+                        "research_max_iterations": 4,
+                        "research_warning_turns": 1,
+                        "research_max_report_chars": research_max_report_chars,
+                        "research_max_briefing_chars": research_max_briefing_chars,
+                        "max_transport_retries": 1,
+                    },
+                },
+                "filter": {
+                    "use": "wallace_package_guard",
+                    "config": {
+                        "layout": "auto",
+                        "resource_policy": "code",
+                    },
+                },
+            },
+        },
+        "loop": {
+            "max_attempts": max_attempts,
+            "run_seed": 42,
+            "stage_timeout": 900,
+            "max_retries": 2,
+            "budget": {"token_limit": token_limit},
+            "total_timeout": 172800,
+            "scheduling": {"quotas": quotas},
+        },
+        "evaluation": {
+            "benchmark": {
+                "use": "automationbench",
+                "config": {
+                    "automationbench_python": automationbench_python,
+                    "members": members,
+                },
+            },
+            "repetitions": eval_repetitions,
+            "execution_timeout": 620,
+            "grading_timeout": 120,
+            "recovery": {"max_retries": 2},
+            "total_timeout": 10800,
+        },
+        "worker": {
+            "backend": "liteagent",
+            "model_env": "WORKER_MODEL_NAME",
+            "max_turns": 1,
+            "max_tokens": worker_max_tokens,
+            "timeout": 600,
+            "model_api": "chat_completions",
+            "llm_max_retries": 2,
+            "upstream_stream": False,
+            "reasoning_effort": improver_reasoning,
+        },
+        "scope": {
+            "editable": ["prompt", "skill", "tool", "code", "config"],
+            "no_access": [
+                "runtime/**",
+                "sub_agents/**",
+                "tools/files.py",
+                "tools/shell.py",
+                "tools/web.py",
+                "rails/skills.py",
+                "rails/subagents.py",
+                "rails/jev_gate.py",
+                "middleware/**",
+            ],
+        },
+    }
+
+    (stage / "experiment-final.yaml").write_text(
+        yaml.safe_dump(experiment, sort_keys=False), encoding="utf-8"
+    )
+
+    test_by_domain: dict[str, list[str]] = {}
+    for task_id in members["test"]:
+        domain = task_id.split(".", 1)[0]
+        test_by_domain.setdefault(domain, []).append(task_id)
+
+    for domain, task_ids in sorted(test_by_domain.items()):
+        test_cfg = {
+            "name": f"automationbench-cluster-test-{domain}",
+            "target": {
+                "kind": "agent",
+                "backend": "liteagent",
+                "resources": "resources-full",
+                "system_prompt": "Complete the requested workflow through the AutomationBench simulator tools.",
+                "runtime": runtime_cfg,
+            },
+            "orchestrator": {"use": "evaluation", "operators": {}},
+            "loop": {
+                "max_attempts": 0,
+                "run_seed": 42,
+                "stage_timeout": 900,
+                "max_retries": 2,
+                "budget": {"token_limit": token_limit},
+                "total_timeout": 172800,
+                "scheduling": {"quotas": quotas},
+            },
+            "evaluation": {
+                "benchmark": {
+                    "use": "automationbench",
+                    "config": {
+                        "automationbench_python": automationbench_python,
+                        "members": {"test": sorted(task_ids)},
+                    },
+                },
+                "repetitions": 1,
+                "execution_timeout": 620,
+                "grading_timeout": 120,
+                "recovery": {"max_retries": 2},
+                "total_timeout": 10800,
+            },
+        }
+        (stage / f"test-{domain}.yaml").write_text(
+            yaml.safe_dump(test_cfg, sort_keys=False), encoding="utf-8"
+        )
+
+    print(
+        f"Rendered experiment-final.yaml and {len(test_by_domain)} test-*.yaml files in {stage} "
+        f"(proposals={proposal_concurrency}, digesters={digester_concurrency}, slots={compute_slots}, "
+        f"worker_max_tokens={worker_max_tokens}, max_turns={target_max_turns}, token_limit={token_limit}, "
+        f"solver_reasoning={solver_reasoning}, improver_reasoning={improver_reasoning})"
+    )
+
+
+if __name__ == "__main__":
+    main()
