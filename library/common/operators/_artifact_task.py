@@ -13,6 +13,49 @@ from corsi.substrate.storage.scope_guard import ScopeGuard
 KNOWLEDGE = "context/KNOWLEDGE.md"
 TASK = "context/task.json"
 LIMIT = 65536
+DEFAULT_MAX_HARNESS_BYTES = 32768
+
+
+def validate_relative_globs(patterns, label="harness_globs"):
+    if not isinstance(patterns, list) or any(
+        not isinstance(pattern, str)
+        or not pattern.strip()
+        or pattern.startswith("/")
+        or ".." in pattern.split("/")
+        or "\\" in pattern
+        for pattern in patterns
+    ):
+        raise ValueError(f"{label} requires a list of relative path patterns")
+    return list(patterns)
+
+
+def harness_guidance(files, globs, *, max_bytes=DEFAULT_MAX_HARNESS_BYTES, access=None):
+    """Render snapshot-owned evolved harness files as read-only guidance."""
+    if not globs:
+        return ""
+    if not callable(access):
+        raise ValueError("Harness guidance requires an access checker to enforce read-only isolation")
+    matched = [path for path in sorted(files) if any(matches(path, pattern) for pattern in globs)]
+    if not matched:
+        return ""
+    sections = []
+    total_bytes = 0
+    for path in matched:
+        if access(path) != "readonly":
+            raise ValueError(f"Harness guidance must be read-only in this stage: {path}")
+        raw = files.get(path, b"")
+        total_bytes += len(raw)
+        if total_bytes > max_bytes:
+            raise ValueError(f"Harness guidance exceeds {max_bytes} bytes")
+        text = raw.decode("utf-8", errors="replace").strip()
+        if text:
+            sections.append(f"--- {path} ---\n{text}")
+    if not sections:
+        return ""
+    return (
+        "EVOLVED HARNESS GUIDANCE (snapshot-owned, read-only; platform permissions still apply):\n"
+        + "\n\n".join(sections)
+    )
 
 
 def matches(path, pattern):
@@ -112,6 +155,10 @@ def check_readonly(candidate):
             raise ValueError(f"Task context must be read-only: {path}")
 
 
+def _is_positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 class TaskAgentIsolation:
     """Optional UID-isolated Worker protocol, independent of the task domain."""
 
@@ -119,35 +166,57 @@ class TaskAgentIsolation:
     def normalize_config(cls, config, *, base_dir):
         value = dict(config)
         uid = value.pop("workspace_uid", None)
-        if uid is not None and (type(uid) is not int or uid <= 0):
+        if uid is not None and not _is_positive_int(uid):
             raise ValueError("workspace_uid must be a positive integer")
+        raw_globs = value.pop("harness_globs", None)
+        raw_max_bytes = value.pop("max_harness_bytes", None)
+        globs = [] if raw_globs is None else validate_relative_globs(raw_globs, "harness_globs")
+        if raw_max_bytes is not None and not _is_positive_int(raw_max_bytes):
+            raise ValueError("max_harness_bytes must be a positive integer")
+        if raw_max_bytes is not None and not globs:
+            raise ValueError("max_harness_bytes requires harness_globs")
         normalized = super().normalize_config(value, base_dir=base_dir)
         if uid is not None:
             if normalized.get("session"):
                 raise ValueError("Continuous session does not support workspace_uid")
             normalized["workspace_uid"] = uid
+        if globs:
+            normalized["harness_globs"] = globs
+            if raw_max_bytes is not None and raw_max_bytes != DEFAULT_MAX_HARNESS_BYTES:
+                normalized["max_harness_bytes"] = raw_max_bytes
         return normalized
 
-    def __init__(self, workspace_uid=None, **config):
+    def __init__(self, workspace_uid=None, harness_globs=None, max_harness_bytes=DEFAULT_MAX_HARNESS_BYTES, **config):
         super().__init__(**config)
         if workspace_uid is not None and self.config.get("session"):
             raise ValueError("Continuous session does not support workspace_uid")
+        if not _is_positive_int(max_harness_bytes):
+            raise ValueError("max_harness_bytes must be a positive integer")
         self.workspace_uid = workspace_uid
+        self.harness_globs = [] if harness_globs is None else validate_relative_globs(harness_globs, "harness_globs")
+        self.max_harness_bytes = max_harness_bytes
         self._task_instructions = ""
 
-    def bind_task_instructions(self, files):
+    def bind_task_instructions(self, files, *, access=None):
         """Attach snapshot instructions to a copy for this invocation."""
         bound = copy.copy(self)
-        bound.set_task_instructions(files)
+        bound.set_task_instructions(files, access=access)
         return bound
 
     @property
     def task_instructions(self):
         return self._task_instructions
 
-    def set_task_instructions(self, files):
+    def set_task_instructions(self, files, *, access=None):
         """Read the instructions for this execution view from its snapshot."""
-        self._task_instructions = instructions(files)
+        parts = [instructions(files)]
+        if self.harness_globs:
+            guidance = harness_guidance(
+                files, self.harness_globs, max_bytes=self.max_harness_bytes, access=access
+            )
+            if guidance:
+                parts.append(guidance)
+        self._task_instructions = "\n\n".join(parts)
 
     def prepare_session(self, workspace, state, prompt_file, ctx):
         if self.workspace_uid is None:

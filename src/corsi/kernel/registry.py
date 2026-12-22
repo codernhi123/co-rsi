@@ -93,7 +93,9 @@ def builtin_registry() -> OperatorRegistry:
         ("optimize", "meta_prompt_repair", "MetaPromptRepair"),
         ("optimize", "agentic_mutator", "AgenticMutator"),
         ("optimize", "native_agent", "NativeOptimize"),
+        ("filter", "harness_policy_guard", "HarnessPolicyGuard"),
         ("filter", "resource_guard", "ResourceGuard"),
+        ("gate", "noise_tolerant_gate", "NoiseTolerantGate"),
         ("gate", "simple_hillclimb_gate", "SimpleHillclimbGate"),
         ("select", "latest_accepted", "LatestAccepted"),
     ):

@@ -8,20 +8,34 @@ import math
 import time
 from pathlib import Path
 
+from corsi.adapters.workers.agentic.workspace import strip_untracked_runtime_paths
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.substrate.telemetry.log_redaction import redact_text, secrets_from
 
 
 class AttemptJournal:
-    def __init__(self, candidate, before, directory, record, call_id, *, max_bytes=67108864):
+    def __init__(
+        self,
+        candidate,
+        before,
+        directory,
+        record,
+        call_id,
+        *,
+        max_bytes=67108864,
+        ignore_untracked_runtime_paths=False,
+    ):
         self.candidate, self.before, self.record, self.call_id = candidate, before, record, call_id
         self.directory = Path(directory)
         self.directory.mkdir(mode=0o700)
         self.max_bytes, self.used = max_bytes, 0
+        self.ignore_untracked_runtime_paths = bool(ignore_untracked_runtime_paths)
         self.snapshots, self.entries = {}, []
         self.verified = None
 
     def capture(self, files, *, recoverable=True):
+        if self.ignore_untracked_runtime_paths:
+            files = strip_untracked_runtime_paths(self.before, files)
         if recoverable:
             for name in self.before.keys() | files.keys():
                 if self.before.get(name) != files.get(name) and self.candidate.access(name) != "editable":

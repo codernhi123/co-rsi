@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 import yaml
 
+from corsi.contracts.benchmark import prepared_benchmark
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import RecipeError, load_recipe, normalize_recipe
+from corsi.substrate.configuration import fields
+from corsi.substrate.evaluation.evaluator import Task
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 
 pytestmark = pytest.mark.replay_e2e
@@ -505,3 +509,305 @@ def test_composite_same_stage_streak_does_not_collide_baseline(tmp_path: Path) -
         res_re = resumed.run()
         assert res_re["selected_version"] == res["selected_version"]
         assert len(call_log.read_text(encoding="utf-8").splitlines()) == 4
+
+
+class ArtifactHarnessTarget:
+    """Offline target whose score depends on `src/artifact.py` (with slight jitter on harness-only edits)."""
+
+    metering = "none"
+    execution_timeout = 10
+    retry_safe = True
+
+    @classmethod
+    def normalize_config(cls, config, *, base_dir=None):
+        del base_dir
+        return fields(config, {})
+
+    @classmethod
+    def from_runtime(cls, config, runtime):
+        del config
+        return cls(runtime["directory"])
+
+    def __init__(self, directory: str):
+        self.directory = Path(directory)
+
+    def execute(self, snapshot_id: str, task: Task, *, timeout: float):
+        del task, timeout
+        store = SnapshotStore(self.directory, FileRules(lambda _: True, "all"), create=False)
+        snap = store.load(snapshot_id)
+        code = snap.files["src/artifact.py"].content.decode("utf-8")
+        guide = snap.files["agent_harness/guide.md"].content.decode("utf-8")
+        if "vectorized_batch" in code:
+            score = 1.0
+        elif "fast_loop" in code:
+            score = 0.70
+        else:
+            score = 0.50
+        if "vectorized_batch" in guide and "vectorized_batch" not in code:
+            score -= 0.005
+        return dict(
+            status="completed",
+            elapsed=0.01,
+            output=dict(score=score, correctness=1.0),
+        )
+
+
+class ArtifactHarnessBenchmark:
+    """Deterministic benchmark exposing `score` and hard-constraint `correctness`."""
+
+    no_model = True
+    metering = "none"
+    grading_timeout = 5
+    retry_safe = True
+    grader_id = "artifact-harness-co-evo:v1"
+    runtime_id = "artifact-harness-runtime:v1"
+    metrics = {
+        "score": dict(unit="fraction", direction="maximize", aggregation="mean", zero_is_failure=False),
+        "correctness": dict(unit="fraction", direction="maximize", aggregation="mean", zero_is_failure=False),
+    }
+    failure_scores = {"score": 0.0, "correctness": 0.0}
+
+    @classmethod
+    def resolve_config(cls, config, *, base_dir=None):
+        del base_dir
+        return fields(config, {})
+
+    @classmethod
+    def prepare(cls, config, context):
+        del config, context
+        tasks = [
+            dict(
+                task_id=f"{split}-0",
+                content_id=f"ah-{split}-0",
+                split=split,
+                public_input=dict(kind="bench"),
+            )
+            for split in ("train", "val", "test")
+        ]
+        return prepared_benchmark(
+            tasks=tasks,
+            public_artifacts=[],
+            private_artifacts=[],
+            grader_id=cls.grader_id,
+            runtime_id=cls.runtime_id,
+            metrics=cls.metrics,
+            failure_scores=cls.failure_scores,
+            execution={},
+            grading={},
+        )
+
+    @classmethod
+    def create(cls, prepared, context):
+        del prepared, context
+        return cls()
+
+    def grade(self, task: Task, output: dict, *, timeout: float):
+        del task, timeout
+        payload = output["payload"]
+        return dict(
+            scores=dict(
+                score=float(payload["score"]),
+                correctness=float(payload["correctness"]),
+            ),
+            artifacts=[],
+        )
+
+    @staticmethod
+    def aggregate(scores: list[dict]):
+        count = max(1, len(scores))
+        return {key: sum(float(row[key]) for row in scores) / count for key in ("score", "correctness")}
+
+
+class ArtifactStageOptimizer:
+    """Reads snapshot-owned read-only `agent_harness/*.md` and optimizes `src/artifact.py`."""
+
+    retry_safe = True
+
+    @classmethod
+    def normalize_config(cls, config, *, base_dir=None):
+        del base_dir
+        return fields(config, dict(log_file=None))
+
+    def __init__(self, log_file: str | None = None):
+        self.log_file = log_file
+
+    def optimize(self, workspace, diagnosis, ctx):
+        from library.common.operators._artifact_task import files_of, harness_guidance
+
+        del diagnosis
+        guidance = harness_guidance(files_of(workspace), ["agent_harness/*.md"], access=workspace.access)
+        handoff = ctx.inputs.get("coevolution_handoff") if isinstance(ctx.inputs, Mapping) else None
+        if self.log_file:
+            payload = dict(
+                stage="artifact",
+                handoff=dict(handoff) if isinstance(handoff, Mapping) else None,
+                has_vec="vectorized_batch" in guidance,
+            )
+            with Path(self.log_file).open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload) + "\n")
+        if "vectorized_batch" in guidance:
+            workspace.write_bytes("src/artifact.py", b"def run():\n    return 'vectorized_batch'\n")
+        else:
+            workspace.write_bytes("src/artifact.py", b"def run():\n    return 'fast_loop'\n")
+        return None
+
+
+class HarnessGuidanceOptimizer:
+    """Evolves `agent_harness/guide.md` based on `coevolution_handoff` from Artifact stage."""
+
+    retry_safe = True
+
+    @classmethod
+    def normalize_config(cls, config, *, base_dir=None):
+        del base_dir
+        return fields(config, dict(log_file=None))
+
+    def __init__(self, log_file: str | None = None):
+        self.log_file = log_file
+
+    def optimize(self, workspace, diagnosis, ctx):
+        del diagnosis
+        handoff = ctx.inputs.get("coevolution_handoff") if isinstance(ctx.inputs, Mapping) else None
+        if self.log_file:
+            with Path(self.log_file).open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps(dict(stage="harness", handoff=dict(handoff) if isinstance(handoff, Mapping) else None))
+                    + "\n"
+                )
+        assert isinstance(handoff, Mapping) and handoff.get("a_to_h_guidance_active") is True
+        assert handoff.get("artifact_promoted_total", 0) >= 1
+        assert workspace.access("agent_harness/guide.md") == "editable"
+        assert workspace.access("src/artifact.py") == "readonly"
+        workspace.write_bytes(
+            "agent_harness/guide.md",
+            b"## Checklist\nUse vectorized_batch on hot path while keeping correctness intact.\n",
+        )
+        return None
+
+
+def test_composite_artifact_harness_coevolution_handoff_policy_and_noise_gate(tmp_path: Path) -> None:
+    """End-to-end Artifact <-> Harness loop with snapshot guidance, HarnessPolicyGuard, and NoiseTolerantGate."""
+    ws = tmp_path / "ah_seed"
+    (ws / "src").mkdir(parents=True)
+    (ws / "agent_harness").mkdir(parents=True)
+    (ws / "src" / "artifact.py").write_text("def run():\n    return 'baseline'\n", encoding="utf-8")
+    (ws / "agent_harness" / "guide.md").write_text("## Checklist\nStart with basic loop fixes.\n", encoding="utf-8")
+
+    call_log = tmp_path / "ah_calls.jsonl"
+    recipe_dict = dict(
+        name="artifact-harness-coevolution-e2e",
+        target=dict(
+            source="./ah_seed",
+            include=["src/**", "agent_harness/**"],
+            adapter=dict(module=__name__, name="ArtifactHarnessTarget", config={}),
+        ),
+        scope=dict(
+            editable=["src/**", "agent_harness/**"],
+            readonly=[],
+            no_access=[],
+        ),
+        orchestrator=dict(
+            use="composite",
+            config=dict(
+                mode="sequence",
+                outer_rounds=2,
+                stages=[
+                    dict(
+                        id="stage_artifact",
+                        loop=dict(max_attempts=1),
+                        scope=dict(editable=["src/**"], readonly=["agent_harness/**"]),
+                        operators=dict(
+                            optimize=dict(
+                                module=__name__,
+                                name="ArtifactStageOptimizer",
+                                config=dict(log_file=str(call_log)),
+                            ),
+                            filter=dict(module=HELPER_MOD, name="PassFilter", config={}),
+                            gate=dict(use="simple_hillclimb_gate", config=dict(strict=True)),
+                        ),
+                    ),
+                    dict(
+                        id="stage_harness",
+                        handoff_policy="latest_promoted",
+                        loop=dict(max_attempts=1),
+                        scope=dict(editable=["agent_harness/**"], readonly=["src/**"]),
+                        operators=dict(
+                            optimize=dict(
+                                module=__name__,
+                                name="HarnessGuidanceOptimizer",
+                                config=dict(log_file=str(call_log)),
+                            ),
+                            filter=dict(
+                                use="harness_policy_guard",
+                                config=dict(
+                                    paths=["agent_harness/*.md"],
+                                    max_file_bytes=4096,
+                                    forbidden_patterns=[r"skip\s+tests"],
+                                    required_patterns=[r"##\s+Checklist"],
+                                ),
+                            ),
+                            gate=dict(
+                                use="noise_tolerant_gate",
+                                config=dict(
+                                    relative_tolerance=0.02,
+                                    non_regression_metrics=dict(correctness="maximize"),
+                                ),
+                            ),
+                        ),
+                    ),
+                ],
+            ),
+            operators=dict(
+                select=dict(use="latest_accepted"),
+                rollout=dict(use="full_or_random_sampler"),
+                diagnose=dict(use="raw_passthrough"),
+                optimize=dict(module=__name__, name="ArtifactStageOptimizer", config={}),
+                filter=dict(module=HELPER_MOD, name="PassFilter", config={}),
+                gate=dict(use="simple_hillclimb_gate"),
+            ),
+        ),
+        evaluation=dict(
+            primary_metric="score",
+            repetitions=1,
+            execution_timeout=10,
+            grading_timeout=10,
+            benchmark=dict(module=__name__, name="ArtifactHarnessBenchmark", config={}),
+        ),
+        loop=dict(
+            max_attempts=3,
+            run_seed=7,
+            stage_timeout=30,
+            max_retries=0,
+        ),
+    )
+
+    recipe_path = tmp_path / "artifact_harness.yaml"
+    recipe_path.write_text(yaml.safe_dump(recipe_dict, sort_keys=False), encoding="utf-8")
+    resolved = load_recipe(recipe_path, validation_timeout=15)
+    refrozen = normalize_recipe(resolved.config, base_dir=resolved.base_dir, frozen=True)
+    assert refrozen.config == resolved.config
+    assert refrozen.implementations == resolved.implementations
+
+    run_dir = tmp_path / "run_ah"
+    with create_run(resolved, run_dir=run_dir) as prepared:
+        result = prepared.run()
+        assert result["status"] == "stopped"
+        assert result["reason"] == "attempt_limit"
+        assert len(result["versions"]) == 4  # root + artifact(0.70) + harness(0.695 admitted) + artifact(1.00)
+
+        store = SnapshotStore(run_dir, FileRules(lambda _: True, "all"), create=False)
+        final_snap = store.load(result["selected_version"])
+        assert b"vectorized_batch" in final_snap.files["src/artifact.py"].content
+        assert b"vectorized_batch" in final_snap.files["agent_harness/guide.md"].content
+
+        events = [json.loads(line) for line in call_log.read_text(encoding="utf-8").splitlines()]
+        assert len(events) == 3
+        assert events[0]["stage"] == "artifact" and events[0]["has_vec"] is False
+        assert events[1]["stage"] == "harness" and events[1]["handoff"]["a_to_h_guidance_active"] is True
+        assert events[2]["stage"] == "artifact" and events[2]["has_vec"] is True
+        assert events[2]["handoff"]["h_to_a_guidance_active"] is True
+
+    with resume_run(run_dir, recipe=resolved) as resumed:
+        resumed_result = resumed.run()
+        assert resumed_result["selected_version"] == result["selected_version"]
+        assert len(call_log.read_text(encoding="utf-8").splitlines()) == 3

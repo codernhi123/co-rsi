@@ -11,7 +11,13 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from corsi.adapters.workers.agentic import cli as agentic_cli
-from corsi.adapters.workers.agentic.workspace import WorkspaceExecution, delivery, execute, staging
+from corsi.adapters.workers.agentic.workspace import (
+    WorkspaceExecution,
+    delivery,
+    execute,
+    staging,
+    strip_untracked_runtime_paths,
+)
 from corsi.adapters.workers.continuous_session import turn as session_worker
 from corsi.adapters.workers.continuous_session.container import validate_container_session
 from corsi.contracts.interfaces import OptimizeOperator
@@ -101,6 +107,7 @@ def normalize(config):
             benchmark_tools=[],
             delivery_policy="strict",
             checkpoint_bytes=67108864,
+            ignore_untracked_runtime_paths=False,
         ),
     )
     text(result["objective"], "objective")
@@ -109,6 +116,8 @@ def normalize(config):
     integer(result["checkpoint_bytes"], "checkpoint_bytes", 1)
     if not isinstance(result["benchmark_measurement"], bool):
         raise ValueError("benchmark_measurement requires boolean")
+    if not isinstance(result["ignore_untracked_runtime_paths"], bool):
+        raise ValueError("ignore_untracked_runtime_paths requires boolean")
     number(result["timeout"], "timeout")
     for key in ("max_product_bytes", "max_log_bytes"):
         integer(result[key], key, 1)
@@ -449,6 +458,7 @@ class AgenticMutator(OptimizeOperator):
                     ctx.record,
                     ctx.call_id,
                     max_bytes=self.config["checkpoint_bytes"],
+                    ignore_untracked_runtime_paths=self.config["ignore_untracked_runtime_paths"],
                 )
                 journal.finish(journal.begin(before, "initial"), {})
                 if service is not None:
@@ -570,6 +580,8 @@ class AgenticMutator(OptimizeOperator):
                 )
                 self.record_delivery(candidate, before, workspace, state, log, result, ctx)
             after = delivery(self.config, workspace, log, result, allow_incomplete=journal is not None)
+            if self.config["ignore_untracked_runtime_paths"]:
+                after = strip_untracked_runtime_paths(before, after)
             if journal is not None:
                 if service is not None and hasattr(service, "finalize_delivery"):
                     after = service.finalize_delivery(after)

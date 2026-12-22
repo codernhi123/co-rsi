@@ -1,6 +1,6 @@
 # Built-in operators
 
-Stage operator names registered in `corsi.kernel.registry.builtin_registry()` (79 total). See [Built-in orchestrators and algorithms](orchestrator-catalog.md) for orchestrators.
+Stage operator names registered in `corsi.kernel.registry.builtin_registry()` (81 total). See [Built-in orchestrators and algorithms](orchestrator-catalog.md) for orchestrators.
 
 | Stage | Name | Implementation | Summary |
 | --- | --- | --- | --- |
@@ -30,6 +30,7 @@ Stage operator names registered in `corsi.kernel.registry.builtin_registry()` (7
 | filter | `ace_playbook_guard` | [ACEPlaybookGuard](../../../library/algorithms/ace/operators/filter/ace_playbook_guard.py) | Check whether a candidate may proceed to formal evaluation. |
 | filter | `ahe_manifest_filter` | [AHEManifestFilter](../../../library/algorithms/ahe/operators/filter/ahe_manifest_filter.py) | Validate a candidate using the resolved Recipe Scope and comparison c... |
 | filter | `gepa_minibatch_guard` | [GEPAMinibatchGuard](../../../library/algorithms/gepa/operators/filter/gepa_minibatch_guard.py) | Check whether a candidate may proceed to formal evaluation. |
+| filter | `harness_policy_guard` | [HarnessPolicyGuard](../../../library/common/operators/filter/harness_policy_guard.py) | Validate evolved harness files against Scope, size bounds, and config... |
 | filter | `jev_hook_live_guard` | [JevHookLiveGuard](../../../library/algorithms/model_harness_rsi/operators/filter/jev_hook_live_guard.py) | Validates LiteAgent + System-1 JEV middleware hooks, schema, and live... |
 | filter | `jev_prob_guard` | [JevProbAndLatencyGuard](../../../library/algorithms/model_harness_rsi/operators/filter/jev_prob_guard.py) | Self-HPO `fire_gate` style live probe screening broken probability di... |
 | filter | `novelty_and_minibatch_guard` | [NoveltyAndMinibatchGuard](../../../library/common/operators/filter/novelty_and_minibatch_guard.py) | Check whether a candidate may proceed to formal evaluation. |
@@ -39,6 +40,7 @@ Stage operator names registered in `corsi.kernel.registry.builtin_registry()` (7
 | gate | `ahe_attribution_gate` | [AHEAttributionGate](../../../library/algorithms/ahe/operators/gate/ahe_attribution_gate.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `group_lexicographic` | [GroupLexicographic](../../../library/common/operators/gate/group_lexicographic.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `model_rsi_retention_cost_gate` | [RetentionCostGate](../../../library/algorithms/model_harness_rsi/operators/gate/retention_cost_gate.py) | Admit candidates using comparable formal evaluation results. |
+| gate | `noise_tolerant_gate` | [NoiseTolerantGate](../../../library/common/operators/gate/noise_tolerant_gate.py) | Admit candidates within a bounded noise tolerance while blocking hard... |
 | gate | `population_admission_gate` | [PopulationAdmissionGate](../../../library/algorithms/gepa/operators/gate/population_admission_gate.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `retention_cost_gate` | [RetentionCostGate](../../../library/common/operators/gate/retention_cost_gate.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `rrsi_gate` | [RRSIGate](../../../library/algorithms/rrsi/operators/gate/rrsi_gate.py) | Admit candidates using comparable formal evaluation results. |

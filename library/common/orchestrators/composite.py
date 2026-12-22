@@ -55,6 +55,7 @@ ALLOWED_TRANSITION_METRICS = frozenset(
         "stage_promoted_count",
         "model_promoted",
         "harness_promoted",
+        "artifact_promoted",
         "filter_reject_count",
         "filter_reject_rate",
         "gate_reject_count",
@@ -537,31 +538,56 @@ class CompositeOrchestrator:
         step_index = 0
         model_promoted_total = 0
         harness_promoted_total = 0
+        artifact_promoted_total = 0
         last_model_metrics: dict[str, object] = {}
+        last_artifact_metrics: dict[str, object] = {}
+        last_harness_metrics: dict[str, object] = {}
 
         def _build_handoff(phase: str) -> dict | None:
-            if model_promoted_total == 0 and harness_promoted_total == 0:
+            if model_promoted_total == 0 and harness_promoted_total == 0 and artifact_promoted_total == 0:
                 return None
             return dict(
                 model_promoted_total=model_promoted_total,
                 harness_promoted_total=harness_promoted_total,
+                artifact_promoted_total=artifact_promoted_total,
                 m_to_h_pruning_active=bool(phase == "harness" and model_promoted_total > 0),
+                a_to_h_guidance_active=bool(phase == "harness" and artifact_promoted_total > 0),
+                h_to_a_guidance_active=bool(phase == "artifact" and harness_promoted_total > 0),
                 last_model_metrics=dict(last_model_metrics),
+                last_artifact_metrics=dict(last_artifact_metrics),
+                last_harness_metrics=dict(last_harness_metrics),
             )
 
         def _update_handoff(step_done: dict) -> None:
-            nonlocal model_promoted_total, harness_promoted_total, last_model_metrics
+            nonlocal model_promoted_total, harness_promoted_total, artifact_promoted_total
+            nonlocal last_model_metrics, last_artifact_metrics, last_harness_metrics
             m = step_done.get("metrics") or {}
             promoted_in_step = int(m.get("stage_promoted_count", 0) or 0)
-            if step_done.get("phase") == "model" and promoted_in_step > 0:
+            phase = step_done.get("phase")
+            if phase == "model" and promoted_in_step > 0:
                 model_promoted_total += promoted_in_step
                 last_model_metrics = dict(
                     mean_tokens_ratio=m.get("mean_tokens_ratio", 1.0),
                     jev_ece=m.get("jev_ece", 0.0),
                     timr_rate=m.get("timr_rate", 0.0),
                 )
-            elif step_done.get("phase") == "harness" and promoted_in_step > 0:
+            elif phase == "artifact" and promoted_in_step > 0:
+                artifact_promoted_total += promoted_in_step
+                last_artifact_metrics = dict(
+                    stage_attempts=int(m.get("stage_attempts", 0) or 0),
+                    stage_promoted_count=promoted_in_step,
+                    stall_rounds=int(m.get("stall_rounds", 0) or 0),
+                    filter_reject_rate=float(m.get("filter_reject_rate", 0.0) or 0.0),
+                    gate_reject_rate=float(m.get("gate_reject_rate", 0.0) or 0.0),
+                    handoff_root=step_done.get("handoff_root"),
+                )
+            elif phase == "harness" and promoted_in_step > 0:
                 harness_promoted_total += promoted_in_step
+                last_harness_metrics = dict(
+                    stage_attempts=int(m.get("stage_attempts", 0) or 0),
+                    stage_promoted_count=promoted_in_step,
+                    handoff_root=step_done.get("handoff_root"),
+                )
 
         if mode == "sequence":
             for cycle_idx in range(outer_rounds):
@@ -746,7 +772,10 @@ class CompositeOrchestrator:
         sub_result = sub_orch.run(sub_ctx)
         global_stop = runtime.stop_reason()
         stage_versions = list(sub_result.get("versions") or [stage_root])
-        handoff_root = sub_result.get("selected_version") or stage_root
+        if stage_cfg.get("handoff_policy") == "latest_promoted" and len(stage_versions) > 1:
+            handoff_root = stage_versions[-1]
+        else:
+            handoff_root = sub_result.get("selected_version") or stage_root
 
         attempts_run = max(1, scoped.executed_attempts)
         filter_reject_rate = scoped.filter_reject_count / attempts_run
@@ -759,6 +788,7 @@ class CompositeOrchestrator:
             stage_promoted_count=scoped.promoted_count,
             model_promoted=bool(scoped.promoted_count > 0 and stage_cfg["phase"] == "model"),
             harness_promoted=bool(scoped.promoted_count > 0 and stage_cfg["phase"] == "harness"),
+            artifact_promoted=bool(scoped.promoted_count > 0 and stage_cfg["phase"] == "artifact"),
             filter_reject_count=scoped.filter_reject_count,
             filter_reject_rate=filter_reject_rate,
             gate_reject_count=scoped.gate_reject_count,
@@ -901,6 +931,7 @@ def _normalize_stage(raw_stage, idx: int, seen_ids: set[str]) -> dict:
             loop={},
             scope=None,
             operators={},
+            handoff_policy=None,
         ),
         ("id",),
     )
@@ -913,7 +944,13 @@ def _normalize_stage(raw_stage, idx: int, seen_ids: set[str]) -> dict:
 
     phase = st["phase"]
     if phase is None:
-        phase = "model" if "model" in stage_id.lower() else "harness"
+        lower_id = stage_id.lower()
+        if "model" in lower_id:
+            phase = "model"
+        elif "artifact" in lower_id:
+            phase = "artifact"
+        else:
+            phase = "harness"
     else:
         phase = text(phase, f"{prefix}.phase")
 
@@ -965,7 +1002,16 @@ def _normalize_stage(raw_stage, idx: int, seen_ids: set[str]) -> dict:
             op_path = f"{prefix}.operators.{op_stage}" + (f".{exc.path}" if exc.path else "")
             raise ConfigurationError(op_path, exc.reason) from None
 
-    return dict(
+    handoff_policy = st["handoff_policy"]
+    if handoff_policy is not None:
+        handoff_policy = text(handoff_policy, f"{prefix}.handoff_policy")
+        if handoff_policy not in ("best_val", "latest_promoted"):
+            raise ConfigurationError(
+                f"{prefix}.handoff_policy",
+                "Expected 'best_val' or 'latest_promoted'",
+            )
+
+    normalized_stage = dict(
         id=stage_id,
         phase=phase,
         sub_orchestrator=sub_orch,
@@ -974,6 +1020,9 @@ def _normalize_stage(raw_stage, idx: int, seen_ids: set[str]) -> dict:
         scope=scope_cfg,
         operators=norm_ops,
     )
+    if handoff_policy == "latest_promoted":
+        normalized_stage["handoff_policy"] = handoff_policy
+    return normalized_stage
 
 
 def normalize_config(config):
@@ -991,8 +1040,10 @@ def normalize_config(config):
         integer(cfg["harness_steps"], "harness_steps", 1)
         integer(cfg["model_steps"], "model_steps", 1)
         sched = cfg["phase_schedule"]
-        if not isinstance(sched, list) or not sched or any(p not in ("harness", "model") for p in sched):
-            raise ConfigurationError("phase_schedule", "Expected nonempty list containing 'harness' and/or 'model'")
+        if not isinstance(sched, list) or not sched or any(p not in ("harness", "model", "artifact") for p in sched):
+            raise ConfigurationError(
+                "phase_schedule", "Expected nonempty list containing 'harness', 'model', and/or 'artifact'"
+            )
         return cfg
 
     cfg = fields(
@@ -1027,6 +1078,13 @@ def normalize_config(config):
         raise ConfigurationError("stages", "Expected a non-empty list of stages")
     seen_ids: set[str] = set()
     stages = [_normalize_stage(item, i, seen_ids) for i, item in enumerate(raw_stages)]
+    if mode == "agent_router":
+        unsupported = [stage["id"] for stage in stages if stage["phase"] not in ("harness", "model")]
+        if unsupported:
+            raise ConfigurationError(
+                "stages",
+                f"mode='agent_router' only supports 'harness' and 'model' phases; unsupported stages: {unsupported}",
+            )
 
     raw_transitions = cfg["transitions"]
     if not isinstance(raw_transitions, list):

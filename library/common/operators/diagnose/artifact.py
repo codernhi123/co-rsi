@@ -110,7 +110,10 @@ class ArtifactDiagnoser(LLMDiagnoser):
 
 class ArtifactAgentDiagnoser(TaskAgentIsolation, AgenticDiagnoser):
     def diagnose(self, parent, rollout, ctx):
-        bound = self.bind_task_instructions(parent.files)
+        def _snapshot_access(path: str) -> str:
+            return "readonly" if path in parent.files else "no_access"
+
+        bound = self.bind_task_instructions(parent.files, access=_snapshot_access)
         return AgenticDiagnoser.diagnose(bound, parent, rollout, ctx)
 
     def delivery_instructions(self, ctx):

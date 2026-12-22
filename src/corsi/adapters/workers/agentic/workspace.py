@@ -16,6 +16,37 @@ from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.substrate.telemetry.log_redaction import redact_text, secrets_from
 
 _SHARED = {}
+_RUNTIME_ARTIFACT_PARTS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+    }
+)
+_RUNTIME_ARTIFACT_SUFFIXES = (".pyc", ".pyo", ".log")
+_ALLOWED_ENV_TEMPLATES = frozenset({".env.example", ".env.template"})
+
+
+def is_runtime_artifact(path: str) -> bool:
+    """Return True for generated runtime/cache paths safe to strip when newly untracked."""
+    parts = path.split("/")
+    for part in parts:
+        if part in _RUNTIME_ARTIFACT_PARTS or part == ".env":
+            return True
+        if part.startswith(".env.") and part not in _ALLOWED_ENV_TEMPLATES:
+            return True
+    return path.endswith(_RUNTIME_ARTIFACT_SUFFIXES)
+
+
+def strip_untracked_runtime_paths(before, after):
+    """Drop newly generated runtime artifacts without hiding edits to files present in ``before``."""
+    return {path: data for path, data in after.items() if path in before or not is_runtime_artifact(path)}
 
 
 @dataclass(frozen=True)
