@@ -43,6 +43,8 @@ async def _run_isolated():
         import_module("corsi.adapters.shared.request_options")
         import_module("corsi.agents.components")
         import_module("corsi.substrate.telemetry.log_redaction")
+        from corsi.agents.liteagent.runtime.interactive_sandbox import sandbox_endpoints
+
         root = Path(request["workspace_dir"])
         layout = root / "runtime-layout.txt"
         if layout.is_file() and layout.read_text(encoding="utf-8").strip() != "package-v1":
@@ -58,7 +60,8 @@ async def _run_isolated():
             output.write(encoded + "\n")
             output.flush()
 
-        result = await run(**request, emit=lambda event: send({"event": event}))
+        async with sandbox_endpoints(request):
+            result = await run(**request, emit=lambda event: send({"event": event}))
         send({"result": result})
 
 

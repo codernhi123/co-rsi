@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -14,6 +15,7 @@ from time import perf_counter
 
 from corsi.agents.liteagent import require_chat_completions
 from corsi.agents.liteagent.runtime.audit import TaskAudit, interrupted_delegations
+from corsi.agents.liteagent.runtime.interactive_sandbox import sandbox_command
 from corsi.substrate.process.supervision import ProcessRun, minimal_environment
 from corsi.substrate.telemetry.log_redaction import redact
 
@@ -138,19 +140,29 @@ async def execute_candidate(
     with TemporaryFile(mode="w+", encoding="utf-8") as stream:
         events = TaskAudit(stream, secrets, on_event)
         try:
-            _, stderr = await process.execute(
-                [sys.executable, "-I", "-B", str(Path(__file__).resolve().with_name("run_agent.py"))],
-                json.dumps(request).encode("utf-8"),
-                cwd=working,
-                env=environment,
-                timeout=timeout,
-                output_limit=4 * 1024 * 1024,
-                fail_on_output_limit=True,
-                on_stdout=events.receive,
-            )
+            entry = Path(__file__).resolve().with_name("run_agent.py")
+            command = [sys.executable, "-I", "-B", str(entry)]
+            async with AsyncExitStack() as stack:
+                if config.get("interactive_sandbox"):
+                    command, request = await stack.enter_async_context(sandbox_command(source, entry, request))
+                _, stderr = await process.execute(
+                    command,
+                    json.dumps(request).encode("utf-8"),
+                    cwd=working,
+                    env=environment,
+                    timeout=timeout,
+                    output_limit=4 * 1024 * 1024,
+                    fail_on_output_limit=True,
+                    on_stdout=events.receive,
+                )
             if process.process.returncode:
-                raise RuntimeError("LiteAgent process failed: " + stderr.decode("utf-8", errors="replace")[-4000:])
-            value = _terminal(events.result)
+                detail = stderr.decode("utf-8", errors="replace")[-4000:]
+                if config.get("interactive_sandbox") and not events.events:
+                    error = "EnvironmentInfrastructureError: isolated LiteAgent startup failed: " + detail
+                else:
+                    raise RuntimeError("LiteAgent process failed: " + detail)
+            else:
+                value = _terminal(events.result)
         except asyncio.CancelledError as exc:
             cancelled = exc
             error = "CancelledError: caller cancelled LiteAgent"

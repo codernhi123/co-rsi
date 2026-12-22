@@ -223,6 +223,57 @@ def test_local_target_hosts_interactive_env_lifecycle(tmp_path, monkeypatch, beh
         assert _FakeEnv.events == ["start", "close"]
 
 
+def test_local_target_classifies_interactive_transport_failure_as_transient(tmp_path, monkeypatch):
+    _FakeEnv.behavior = "success"
+    _FakeEnv.events = []
+    _FakeEnv.last_token = None
+    for key, value in {
+        "OPENAI_API_KEY": "test-api-key",
+        "OPENAI_BASE_URL": "https://example.invalid/v1",
+        "MODEL_NAME": "m",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    snapshot = _make_snapshot(run_dir)
+    conditions = {
+        "workspace": {
+            "kind": "interactive_env",
+            "provider": f"{__name__}:_FakeEnv",
+            "config": {},
+        },
+        "result": {"kind": "env_artifacts", "artifact_name": "fake_state"},
+    }
+    target = LocalTarget.from_runtime(
+        dict(backend="liteagent", max_turns=3, timeout=30, max_tokens=128, failure_policy="score"),
+        dict(directory=run_dir, run_id="run", conditions=conditions),
+    )
+    task = Task("t1", digest(b"t1"), "train", {"prompt": "Solve"}, execution_input={"environment": {"seed": 1}})
+    usage = UsageStats(prompt_tokens=3, completion_tokens=2, total_tokens=5, llm_calls=1)
+    trace = [
+        {
+            "type": "model_usage",
+            "status_code": None,
+            "error": "Model transport/protocol failure",
+            "error_stage": "response_headers",
+            "error_kind": "http_protocol",
+            "network_error_type": "remote_disconnect",
+        }
+    ]
+
+    async def fake_arun(self, materialized_dir, task_prompt, working_dir, ctx=None):
+        return "", trace, usage, "llm_error: 502 - Model gateway failed"
+
+    monkeypatch.setattr(LiteAgentAdapter, "arun_task", fake_arun)
+
+    with pytest.raises(AdapterError) as exc_info:
+        target.execute(snapshot.snapshot_id, task, timeout=30)
+    assert exc_info.value.fatal is False
+    assert exc_info.value.retryable is True
+    assert exc_info.value.facts["output"]["failure_kind"] == "transient"
+
+
 def test_local_target_rejects_interactive_env_in_container():
     conditions = {
         "workspace": {"kind": "interactive_env", "provider": f"{__name__}:_FakeEnv", "config": {}},

@@ -38,6 +38,39 @@ def test_wallace_host_scope_exposes_liteagent_manifest_read_only(blocked, expect
     assert guard.resolve("prompts/system.md") == FileAccess.EDITABLE
 
 
+def test_wallace_full_scope_keeps_runtime_and_builtin_tools_locked():
+    from corsi.agents.liteagent import resource_components, validate_components
+
+    declarations = resource_components("resources-full")
+    with pytest.raises(ValueError, match="exceeds LiteAgent"):
+        validate_components({"code": ["runtime/**"]}, "resources-full")
+    profile = dict(target=dict(resources="resources-full", runtime={"interactive_sandbox": True}))
+    policy = dict(strategy="wallace", editable=list(declarations), readonly=[], modules={})
+    compiled, _, _ = _resolve_scope(
+        profile,
+        policy,
+        declarations,
+        lambda editable, readonly, fixed: dict(editable=editable, readonly=readonly, no_access=fixed),
+        backend="liteagent",
+    )
+    guard = ScopeGuard(ScopeSpec(compiled["editable"], compiled["readonly"], compiled["no_access"]))
+    for path in ("agent.yaml", "prompts/system.md", "skills/example/SKILL.md", "tools/parse.py", "rails/limit.py"):
+        assert guard.resolve(path) == FileAccess.EDITABLE
+    for path in ("runtime/agent.py", "tools/shell.py", "rails/skills.py", "middleware/jev_gate.py"):
+        assert guard.resolve(path) == FileAccess.NO_ACCESS
+
+
+def test_full_interactive_profile_supports_standalone_test(tmp_path):
+    sample = yaml.safe_load((PROJECT / "examples/automationbench/experiment.yaml").read_text())
+    sample["target"]["resources"] = "resources-full"
+    sample["evaluation"]["benchmark"]["config"]["automationbench_python"] = sys.executable
+    path = tmp_path / "experiment.yaml"
+    path.write_text(yaml.safe_dump(sample))
+    config = load_experiment(path)["config"]
+    assert config["target"]["runtime"]["interactive_sandbox"] is True
+    assert config["evaluation"]["benchmark"]["config"]["counts"] == {"train": 0, "val": 0, "test": 1}
+
+
 def test_experiment_uses_selected_manifest_and_independent_worker(tmp_path):
     path = write_experiment_profile(tmp_path / "experiment.yaml", "searchqa-pilot")
     value = yaml.safe_load(path.read_text())

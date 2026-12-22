@@ -92,6 +92,11 @@ def normalize_liteagent(config, *, base_dir):
     from corsi.agents.liteagent import require_chat_completions
 
     config = dict(config)
+    isolated = config.pop("interactive_sandbox", None)
+    if isolated is not None and type(isolated) is not bool:
+        raise ValueError("interactive_sandbox must be boolean")
+    if isolated and (config.get("container_image") or config.get("enable_file_tools")):
+        raise ValueError("Isolated interactive LiteAgent is a host Target with file tools disabled")
     env_options = {}
     for key in ("web_fetch_url_env", "web_search_url_env", "web_api_key_env"):
         if key in config:
@@ -116,6 +121,8 @@ def normalize_liteagent(config, *, base_dir):
     result["model_api"] = "chat_completions"
     if trusted is not None:
         result["trusted_model_gateway"] = trusted
+    if isolated is not None:
+        result["interactive_sandbox"] = isolated
     return result
 
 
@@ -206,8 +213,9 @@ HARNESSES = {
         worker="adapters.workers.liteagent:LiteAgentWorker",
         broker_worker=True,
         task_kinds=("text", "interactive_env"),
-        resource_profiles=("text", "resources", "benchmark-initial", "benchmark-evolution"),
-        evolution_profiles=("resources", "benchmark-evolution"),
+        task_options=("interactive_sandbox",),
+        resource_profiles=("text", "resources", "resources-full", "benchmark-initial", "benchmark-evolution"),
+        evolution_profiles=("resources", "resources-full", "benchmark-evolution"),
         resource_check="corsi.agents.liteagent:check_resources",
         seed_sync="corsi.agents.liteagent:sync_seed_overlay",
     ),

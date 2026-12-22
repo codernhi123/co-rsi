@@ -87,6 +87,12 @@ class LocalTarget(Target):
 
     @classmethod
     def validate_execution_spec(cls, config, spec):
+        if config.get("interactive_sandbox"):
+            from corsi.agents.liteagent.runtime.interactive_sandbox import require_available
+
+            if spec.get("workspace", {}).get("kind") != "interactive_env":
+                raise ValueError("Isolated LiteAgent requires an interactive benchmark")
+            require_available()
         if "workspace" not in spec:
             return
         kind = spec["workspace"].get("kind")
@@ -337,7 +343,13 @@ class LocalTarget(Target):
                         patch_text = None
                 elif error is None:
                     error = "Target did not return the declared Git patch"
-            kind = self._failure_kind(error, trace, workspace=None if env_mode else workspace, usage_complete=complete)
+            kind = self._failure_kind(
+                error,
+                trace,
+                workspace=None if env_mode else workspace,
+                usage_complete=complete,
+                interactive_env=env_mode,
+            )
             evidence = redact(
                 dict(
                     snapshot_id=snapshot_id,
@@ -495,10 +507,12 @@ class LocalTarget(Target):
             error, trace, usage, run_id=self.run_id, execution_id=context.get("execution_id")
         )
 
-    def _failure_kind(self, error, trace, *, workspace, usage_complete):
+    def _failure_kind(self, error, trace, *, workspace, usage_complete, interactive_env=False):
         if error and error.startswith("EnvironmentInfrastructureError:"):
             return "configuration"
-        if not error or workspace is None:
+        if not error:
+            return None
+        if workspace is None and not interactive_env:
             return classify_failure(error, trace, model_request_timeout=self.config.get("model_request_timeout"))
         selected = harness(self.config["backend"])
         interrupted = resolve(selected.workspace_round_interrupted) if selected.workspace_round_interrupted else None

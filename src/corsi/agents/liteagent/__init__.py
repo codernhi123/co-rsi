@@ -6,7 +6,8 @@ from pathlib import Path
 
 RESOURCES = Path(__file__).with_name("resources")
 RESOURCE_PROFILE = "resources"
-NATIVE_PROFILES = (RESOURCE_PROFILE, "benchmark-initial", "benchmark-evolution")
+FULL_RESOURCE_PROFILE = "resources-full"
+NATIVE_PROFILES = (RESOURCE_PROFILE, FULL_RESOURCE_PROFILE, "benchmark-initial", "benchmark-evolution")
 IMPLEMENTATION = "corsi-builtin-liteagent-v4"
 
 
@@ -20,6 +21,14 @@ def resource_components(profile="text"):
         return {"prompt": ["prompts/**"]}
     if profile == RESOURCE_PROFILE:
         return {"prompt": ["prompts/**"], "skill": ["skills/**"]}
+    if profile == FULL_RESOURCE_PROFILE:
+        return {
+            "prompt": ["prompts/**"],
+            "skill": ["skills/**"],
+            "tool": ["tools/**"],
+            "code": ["rails/**"],
+            "config": ["agent.yaml"],
+        }
     if profile in ("benchmark-initial", "benchmark-evolution"):
         from corsi.agents.components import rules
 
@@ -31,10 +40,10 @@ def validate_components(declarations, profile="text"):
     from corsi.agents.components import _covers, rules
 
     value = rules(declarations)
-    if profile == RESOURCE_PROFILE:
-        upper = resource_components(RESOURCE_PROFILE)
+    if profile in (RESOURCE_PROFILE, FULL_RESOURCE_PROFILE):
+        upper = resource_components(profile)
         disallowed = set(value) - set(upper)
-        if disallowed:
+        if disallowed and profile == RESOURCE_PROFILE:
             raise ValueError(
                 "LiteAgent resources profile permits only prompt and skill components; "
                 "use benchmark-evolution with an isolated container for code, tool, or config"
@@ -43,7 +52,7 @@ def validate_components(declarations, profile="text"):
             allowed = upper.get(kind, ())
             for path in paths:
                 if not any(_covers(bound, path) for bound in allowed):
-                    raise ValueError(f"Resource {kind}: {path} exceeds LiteAgent resources profile")
+                    raise ValueError(f"Resource {kind}: {path} exceeds LiteAgent {profile} profile")
     return value
 
 
@@ -67,7 +76,7 @@ def benchmark_files(profile):
     return sorted(
         path
         for path in [*resource_files(RESOURCES), "components.yaml"]
-        if profile not in ("text", RESOURCE_PROFILE) or not path.startswith("skills/")
+        if profile not in ("text", RESOURCE_PROFILE, FULL_RESOURCE_PROFILE) or not path.startswith("skills/")
     )
 
 
@@ -76,7 +85,7 @@ def materialize_benchmark(destination, *, profile="text"):
     if profile != "text" and profile not in NATIVE_PROFILES:
         raise ValueError("Unknown liteagent resource profile")
     root = materialize(destination)
-    if profile in ("text", RESOURCE_PROFILE):
+    if profile in ("text", RESOURCE_PROFILE, FULL_RESOURCE_PROFILE):
         shutil.rmtree(root / "skills")
         (root / "agent.yaml").write_text(
             "prompts: {system: prompts/system.md}\ntools: []\nskills: []\nrails: []\nsub_agents: []\n",
