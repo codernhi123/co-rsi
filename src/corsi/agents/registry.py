@@ -58,6 +58,7 @@ def normalize_options(config, *, base_dir=None):
         "medium",
         "high",
         "xhigh",
+        "max",
     ):
         raise ValueError("Unsupported reasoning_effort")
     if "llm_max_retries" in optional:

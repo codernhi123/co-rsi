@@ -11,7 +11,7 @@ def main() -> None:
     stage = Path(sys.argv[1]).resolve()
     cfg_path = stage / "experiment-final.yaml"
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
-    worker_cap = int(((cfg.get("worker") or {}).get("max_tokens")) or 65536)
+    worker_cap = int(((cfg.get("worker") or {}).get("max_tokens")) or 131072)
     turn_cap = int((((cfg.get("target") or {}).get("runtime") or {}).get("max_turns")) or 75)
     token_limit = int((((cfg.get("loop") or {}).get("budget") or {}).get("token_limit")) or 0)
 
@@ -31,8 +31,11 @@ def main() -> None:
             ctx = data.get("context") or {}
             if ctx.get("purpose") == "worker_usage":
                 out_tokens = int(usage.get("output_tokens") or 0)
+                reas_tokens = int(usage.get("reasoning_tokens") or 0)
                 if out_tokens >= int(worker_cap * 0.9):
-                    near_worker_cap.append((ctx.get("attempt_id"), ctx.get("stage"), out_tokens, usage.get("complete")))
+                    near_worker_cap.append(
+                        (ctx.get("attempt_id"), ctx.get("stage"), out_tokens, reas_tokens, usage.get("complete"))
+                    )
 
     turn_hits = []
     ao_errors = []

@@ -22,12 +22,18 @@ def main() -> None:
     splits = json.loads((stage / "splits.json").read_text(encoding="utf-8"))
     members = splits["members"]
 
-    solver_reasoning = os.environ.get("SOLVER_REASONING_EFFORT", "low").strip()
-    improver_reasoning = os.environ.get("IMPROVER_REASONING_EFFORT", "high").strip()
-    worker_max_tokens = env_int("WORKER_MAX_TOKENS", 65536)
+    solver_reasoning = os.environ.get("SOLVER_REASONING_EFFORT", "high").strip()
+    improver_reasoning = os.environ.get("IMPROVER_REASONING_EFFORT", "max").strip()
+    target_max_tokens = env_int("TARGET_MAX_TOKENS", 65536)
+    target_max_retry_tokens = env_int("TARGET_MAX_RETRY_TOKENS", 131072)
+    target_timeout = env_int("TARGET_TIMEOUT", 900)
     target_max_turns = env_int("TARGET_MAX_TURNS", 75)
     target_max_calls = env_int("TARGET_MAX_CALLS", 75)
-    token_limit = env_int("LOOP_TOKEN_LIMIT", 800_000_000)
+    worker_max_tokens = env_int("WORKER_MAX_TOKENS", 131072)
+    worker_timeout = env_int("WORKER_TIMEOUT", 1200)
+    stage_timeout = env_int("STAGE_TIMEOUT", 1500)
+    execution_timeout = env_int("EXECUTION_TIMEOUT", target_timeout + 20)
+    token_limit = env_int("LOOP_TOKEN_LIMIT", 1_500_000_000)
     max_attempts = env_int("MAX_ATTEMPTS", 30)
     proposal_concurrency = env_int("PROPOSAL_CONCURRENCY", 6)
     digester_concurrency = env_int("DIGESTER_CONCURRENCY", 16)
@@ -42,15 +48,15 @@ def main() -> None:
 
     runtime_cfg = {
         "model_api": "chat_completions",
-        "max_tokens": 32768,
+        "max_tokens": target_max_tokens,
         "max_turns": target_max_turns,
         "max_calls": target_max_calls,
-        "timeout": 600,
+        "timeout": target_timeout,
         "failure_policy": "score",
         "llm_max_retries": 2,
         "upstream_stream": False,
         "reasoning_effort": solver_reasoning,
-        "max_retry_tokens": 65536,
+        "max_retry_tokens": target_max_retry_tokens,
     }
     quotas = {
         "search": {"frontier": frontier_quota},
@@ -144,7 +150,7 @@ def main() -> None:
         "loop": {
             "max_attempts": max_attempts,
             "run_seed": 42,
-            "stage_timeout": 900,
+            "stage_timeout": stage_timeout,
             "max_retries": 2,
             "budget": {"token_limit": token_limit},
             "total_timeout": 172800,
@@ -159,7 +165,7 @@ def main() -> None:
                 },
             },
             "repetitions": eval_repetitions,
-            "execution_timeout": 620,
+            "execution_timeout": execution_timeout,
             "grading_timeout": 120,
             "recovery": {"max_retries": 2},
             "total_timeout": 10800,
@@ -169,7 +175,7 @@ def main() -> None:
             "model_env": "WORKER_MODEL_NAME",
             "max_turns": 1,
             "max_tokens": worker_max_tokens,
-            "timeout": 600,
+            "timeout": worker_timeout,
             "model_api": "chat_completions",
             "llm_max_retries": 2,
             "upstream_stream": False,
@@ -214,7 +220,7 @@ def main() -> None:
             "loop": {
                 "max_attempts": 0,
                 "run_seed": 42,
-                "stage_timeout": 900,
+                "stage_timeout": stage_timeout,
                 "max_retries": 2,
                 "budget": {"token_limit": token_limit},
                 "total_timeout": 172800,
@@ -229,7 +235,7 @@ def main() -> None:
                     },
                 },
                 "repetitions": 1,
-                "execution_timeout": 620,
+                "execution_timeout": execution_timeout,
                 "grading_timeout": 120,
                 "recovery": {"max_retries": 2},
                 "total_timeout": 10800,
@@ -242,7 +248,9 @@ def main() -> None:
     print(
         f"Rendered experiment-final.yaml and {len(test_by_domain)} test-*.yaml files in {stage} "
         f"(proposals={proposal_concurrency}, digesters={digester_concurrency}, slots={compute_slots}, "
-        f"worker_max_tokens={worker_max_tokens}, max_turns={target_max_turns}, token_limit={token_limit}, "
+        f"target_max_tokens={target_max_tokens}, worker_max_tokens={worker_max_tokens}, "
+        f"target_timeout={target_timeout}, worker_timeout={worker_timeout}, stage_timeout={stage_timeout}, "
+        f"max_turns={target_max_turns}, token_limit={token_limit}, "
         f"solver_reasoning={solver_reasoning}, improver_reasoning={improver_reasoning})"
     )
 

@@ -67,8 +67,8 @@ identity = {
     "MODEL_NAME": env_cfg["MODEL_NAME"],
     "WORKER_MODEL_NAME": env_cfg["WORKER_MODEL_NAME"],
     "OPENAI_BASE_URL": env_cfg["OPENAI_BASE_URL"],
-    "solver_reasoning_effort": os.environ.get("SOLVER_REASONING_EFFORT", "low"),
-    "improver_reasoning_effort": os.environ.get("IMPROVER_REASONING_EFFORT", "high"),
+    "solver_reasoning_effort": os.environ.get("SOLVER_REASONING_EFFORT", "high"),
+    "improver_reasoning_effort": os.environ.get("IMPROVER_REASONING_EFFORT", "max"),
 }
 target = stage / "launch-identity.json"
 if target.is_file():
