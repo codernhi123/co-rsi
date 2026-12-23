@@ -827,6 +827,8 @@ def classify_failure(
         return None
     if error.startswith("TaskContainerTimeout:"):
         return "execution"
+    if not error.startswith("EnvironmentInfrastructureError:") and 'File "/candidate/' in error:
+        return "execution"
     if any(
         row.get("type") == "trusted_model_gateway"
         and "Messages request violated gateway policy" in row.get("violations", ())

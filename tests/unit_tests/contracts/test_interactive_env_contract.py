@@ -336,3 +336,23 @@ def test_liteagent_distinguishes_early_empty_stop_from_max_turns(tmp_path):
 
     assert run_turns(5) == ("", "llm_error: model returned no final answer text")
     assert run_turns(1) == ("", "max_turns_reached")
+
+
+def test_zero_call_candidate_traceback_is_execution_failure():
+    from corsi.adapters.target.agent import classify_failure
+
+    assert (
+        classify_failure(
+            'RuntimeError: LiteAgent process failed: ... File "/candidate/rails/bad.py", line 1\nNameError',
+            [],
+        )
+        == "execution"
+    )
+    assert classify_failure("RuntimeError: LiteAgent process failed: bwrap: fail", []) == "configuration"
+    assert (
+        classify_failure(
+            'EnvironmentInfrastructureError: ... File "/candidate/rails/bad.py", line 1\nNameError',
+            [],
+        )
+        == "configuration"
+    )
