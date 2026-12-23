@@ -41,11 +41,19 @@ class WorkerArtifacts:
 
 
 def build_model(directory, configuration):
+    return build_models(directory, configuration)[0]
+
+
+def build_models(directory, configuration):
+    """Return the Worker model and ``{name: model}`` for its named models (``worker.models``)."""
     model = construct(configuration["model"]["client"])
+    declared = configuration["model"].get("models") or {}
     if getattr(model, "usage_protocol", None) == "corsi.external-agent.v1":
+        if declared:
+            raise ValueError("Named Worker models require a metered model Worker, not an external agent")
         from corsi.substrate.metering.external_agent_meter import BoundExternalAgent
 
-        return BoundExternalAgent(directory, configuration, model)
+        return BoundExternalAgent(directory, configuration, model), {}
     from corsi.substrate.metering.agent_core_meter import BoundModel, MeteredModel
 
     directory = Path(directory)
@@ -92,16 +100,25 @@ def build_model(directory, configuration):
         except Exception:
             _emergency()
 
-    wrapped = MeteredModel(
-        model,
-        meter,
-        provider=configuration["model"]["provider"],
-        model_name=configuration["model"]["model_name"],
-        normalization=configuration["model"].get("normalization"),
-        metering=model.metering,
-        trace=trace,
-    )
-    return BoundModel(wrapped, CallContext(**configuration["context"]))
+    def _bound(client, declaration):
+        wrapped = MeteredModel(
+            client,
+            meter,
+            provider=declaration["provider"],
+            model_name=declaration["model_name"],
+            normalization=declaration.get("normalization"),
+            metering=client.metering,
+            trace=trace,
+        )
+        return BoundModel(wrapped, CallContext(**configuration["context"]))
+
+    named = {}
+    for name, declaration in declared.items():
+        client = construct(declaration["client"])
+        if getattr(client, "usage_protocol", None) == "corsi.external-agent.v1":
+            raise ValueError(f"Named Worker model {name!r} must use a metered model client")
+        named[name] = _bound(client, declaration)
+    return _bound(model, configuration["model"]), named
 
 
 def collect_usage(executor, archive, meter):

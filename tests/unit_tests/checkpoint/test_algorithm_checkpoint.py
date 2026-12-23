@@ -286,6 +286,15 @@ def test_scoring_change_is_rejected_by_dependent_methods(method, state):
             ),
         ),
         ("artifact_group", dict(current="lineup")),
+        (
+            "wallace",
+            dict(
+                tree=dict(
+                    nodes={"seed": dict(snapshot_id="s1", evidence={"t1": dict(observed=dict(evaluation_ids=["e1"]))})}
+                ),
+                held_out_eval_ids={"seed": ["v1"]},
+            ),
+        ),
     ],
 )
 def test_unchanged_scoring_keeps_import_plan_empty(method, state):
@@ -373,6 +382,26 @@ def test_ace_mode_change_is_rejected_before_import():
             ),
             ("s0", "s1"),
             ("baseline", "t0:base1"),
+        ),
+        (
+            "wallace",
+            dict(
+                tree=dict(
+                    nodes={
+                        "seed": dict(
+                            snapshot_id="s0",
+                            evidence={"t1": dict(observed=dict(evaluation_ids=["e0"]))},
+                        ),
+                        "attempt-00000001": dict(
+                            snapshot_id="s1",
+                            evidence={"t1": dict(observed=dict(evaluation_ids=["e1"]))},
+                        ),
+                    }
+                ),
+                held_out_eval_ids={"seed": ["v0"]},
+            ),
+            ("s0", "s1"),
+            ("e0", "e1", "v0"),
         ),
     ],
 )

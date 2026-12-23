@@ -1,6 +1,6 @@
 # 内置编排器与算法目录
 
-本页是 Co-RSI 内置编排器（`corsi.orchestration.orchestrator.BUILTINS` 共 28 项）与算法目录（`corsi/algorithm/` 共 22 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
+本页是 Co-RSI 内置编排器（`corsi.orchestration.orchestrator.BUILTINS` 共 29 项）与算法目录（`corsi/algorithm/` 共 23 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
 
 ## 通用编排器
 
@@ -41,5 +41,6 @@
 | `rrsi` | RRSI | 组织候选提议、批评筛选和评分反馈 | [配方](../../../corsi/algorithm/rrsi/recipe.yaml) · [源码](../../../corsi/algorithm/rrsi/orchestrator.py) |
 | `skilladam` | SkillAdam | 维护问题记忆、提出有界 Skill 补丁并保留严格提升的 Validation 快照 | [说明](../../../corsi/algorithm/skilladam/README.md) · [源码](../../../corsi/algorithm/skilladam/orchestrator.py) |
 | `skillopt` | SkillOpt | patch 路径、cosine 编辑预算与跨 epoch 慢指导，交付验证最佳版本 | [说明](../../../corsi/algorithm/skillopt/README.md) · [源码](../../../corsi/algorithm/skillopt/orchestrator.py) |
+| `wallace` | Wallace | 用自适应训练评测搜索 Harness 编辑树，并在保留集上选版 | [说明](../../../corsi/algorithm/wallace/README.md) · [源码](../../../corsi/algorithm/wallace/orchestrator.py) |
 
 注：`corsi/algorithm/model_harness_rsi/` 提供面向模型参数与 Harness 联合演进的专用算子集（`jev_slice_diagnoser`、`jev_prob_guard`、`jev_hook_live_guard`、`model_recipe_optimizer`、`model_rsi_retention_cost_gate`），不注册独立编排器；使用方式见[配置与运行模型参数演进](../how-to/configure/model-rsi.md)。

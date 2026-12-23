@@ -1,6 +1,6 @@
 # Built-in operators
 
-Stage operator names registered in `corsi.orchestration.registry.builtin_registry()` (85 total). See [Built-in orchestrators and algorithms](orchestrator-catalog.md) for orchestrators.
+Stage operator names registered in `corsi.orchestration.registry.builtin_registry()` (89 total). See [Built-in orchestrators and algorithms](orchestrator-catalog.md) for orchestrators.
 
 | Stage | Name | Implementation | Summary |
 | --- | --- | --- | --- |
@@ -27,6 +27,7 @@ Stage operator names registered in `corsi.orchestration.registry.builtin_registr
 | diagnose | `raw_passthrough` | [RawPassthrough](../../../corsi/orchestration/operator/diagnose/raw_passthrough.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `skillopt_reflection` | [SkillOptDiagnose](../../../corsi/algorithm/skillopt/operators/diagnose/skillopt_reflection.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `structured_rca_diagnoser` | [StructuredRCADiagnoser](../../../corsi/orchestration/operator/diagnose/structured_rca_diagnoser.py) | Default structured diagnosis with optional read-only history. |
+| diagnose | `wallace_digester` | [WallaceDigester](../../../corsi/algorithm/wallace/operators/diagnose/wallace_digester.py) | Sole writer of `proposer.db`; digests orchestrator-dispatched batches of Train episodes. |
 | experience | `facts_only` | [FactsOnlyExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | experience | `model_summary` | [ModelExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | filter | `ace_playbook_guard` | [ACEPlaybookGuard](../../../corsi/algorithm/ace/operators/filter/ace_playbook_guard.py) | Check whether a candidate may proceed to formal evaluation. |
@@ -39,6 +40,7 @@ Stage operator names registered in `corsi.orchestration.registry.builtin_registr
 | filter | `resource_guard` | [ResourceGuard](../../../corsi/orchestration/operator/filter/resource_guard.py) | Validate a candidate using the resolved Recipe Scope and comparison c... |
 | filter | `rrsi_critic` | [RRSICritic](../../../corsi/algorithm/rrsi/operators/filter/rrsi_critic.py) | Check whether a candidate may proceed to formal evaluation. |
 | filter | `task_function_filter` | [TaskFunctionFilter](../../../corsi/orchestration/operator/filter/task_function.py) | Check whether a candidate may proceed to formal evaluation. |
+| filter | `wallace_package_guard` | [WallacePackageGuard](../../../corsi/algorithm/wallace/operators/filter/wallace_package_guard.py) | Enforce Wallace RSI static checks, safety rules, and package resolution before evaluation. |
 | gate | `ahe_attribution_gate` | [AHEAttributionGate](../../../corsi/algorithm/ahe/operators/gate/ahe_attribution_gate.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `group_lexicographic` | [GroupLexicographic](../../../corsi/orchestration/operator/gate/group_lexicographic.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `hybrid_coplay_gate` | [HybridCoPlayGate](../../../corsi/orchestration/operator/gate/hybrid_coplay_gate.py) | Stateless multi-task Validation admission across official, self, and hybrid modes. |
@@ -75,6 +77,7 @@ Stage operator names registered in `corsi.orchestration.registry.builtin_registr
 | optimize | `rrsi_patch` | [RRSIPatch](../../../corsi/algorithm/rrsi/operators/optimize/rrsi_patch.py) | Modify the candidate through Scope-checked file capabilities. |
 | optimize | `skillopt_update` | [SkillOptOptimize](../../../corsi/algorithm/skillopt/operators/optimize/skillopt_update.py) | Modify the candidate through Scope-checked file capabilities. |
 | optimize | `targeted_component_mutator` | [TargetedComponentMutator](../../../corsi/orchestration/operator/optimize/targeted_component_mutator.py) | Modify the candidate through Scope-checked file capabilities. |
+| optimize | `wallace_agent_proposer` | [WallaceAgentProposer](../../../corsi/algorithm/wallace/operators/optimize/wallace_proposer.py) | ReAct agent proposer with draft/edit/commit tools and research subagents for Wallace RSI. |
 | rollout | `ace_task_stream_sampler` | [ACETaskStreamSampler](../../../corsi/algorithm/ace/operators/rollout/ace_task_stream_sampler.py) | Plan Train execution or request compatible recorded evidence. |
 | rollout | `cached_failure_sampler` | [CachedFailureSampler](../../../corsi/orchestration/operator/rollout/cached_failure_sampler.py) | Plan Train execution or request compatible recorded evidence. |
 | rollout | `full_or_random_sampler` | [FullOrRandomSampler](../../../corsi/orchestration/operator/rollout/full_or_random_sampler.py) | Plan Train execution or request compatible recorded evidence. |
@@ -89,3 +92,4 @@ Stage operator names registered in `corsi.orchestration.registry.builtin_registr
 | select | `hyperagents_parent_selector` | [HyperAgentsParentSelector](../../../corsi/algorithm/hyperagents/operators/select/hyperagents_parent_selector.py) | Select one parent from the HyperAgents archive using dynamic top-k mi... |
 | select | `latest_accepted` | [LatestAccepted](../../../corsi/orchestration/operator/select/latest_accepted.py) | Helper class that provides a standard way to create an ABC using |
 | select | `pareto_selector` | [ParetoSelector](../../../corsi/orchestration/operator/select/pareto_selector.py) | Helper class that provides a standard way to create an ABC using |
+| select | `wallace_wrs_selector` | [WallaceWRSSelector](../../../corsi/algorithm/wallace/operators/select/wallace_wrs_selector.py) | Select a drawable Wallace RSI parent node via Weighted Random Sampling (WRS). |
