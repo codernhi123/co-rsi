@@ -157,6 +157,16 @@ def test_source_configuration_freezes_image_and_environment(tmp_path, monkeypatc
 
     assert frozen["runtime_identity"] == release_identity()
     assert JiuwenSwarmSourceAdapter(llm(), **native_options(frozen)).runtime_identity == release_identity()
+    with pytest.raises(ValueError, match="swebench_source"):
+        normalize_native(dict(config, workspace_transport="agentos"), tmp_path)
+    for mode in ("normal", "code"):
+        workspace = normalize_native(
+            dict(config, source_resources="swebench_source", workspace_transport="agentos", workspace_mode=mode),
+            tmp_path,
+        )
+        assert normalize_native(workspace, tmp_path) == workspace
+        adapter = JiuwenSwarmSourceAdapter(llm(), **native_options(workspace))
+        assert (adapter.workspace_transport, adapter.workspace_mode) == ("agentos", mode)
     drifted = dict(release_identity(), runtime_version="3")
     with pytest.raises(ValueError, match="Frozen JiuwenSwarm runtime identity changed"):
         normalize_native(dict(frozen, runtime_identity=drifted), tmp_path)
@@ -340,9 +350,7 @@ def test_fixed_layout_ahe_compiles_combined_editable_scope(tmp_path, fixed_layou
     from corsi.adapters.shared.harness_options import normalize_native
 
     next_value = deepcopy(plan["resolved"]["config"])
-    next_value["scope"].update(
-        modules={"process_cli": [CORE_FILE, IO_FILE]}, editable=["code"], readonly=[]
-    )
+    next_value["scope"].update(modules={"process_cli": [CORE_FILE, IO_FILE]}, editable=["code"], readonly=[])
     next_value["orchestrator"]["operators"]["filter"].get("config", {}).pop("required_entries", None)
     path.write_text(yaml.safe_dump(next_value))
     next_plan = plan_experiment(path, tmp_path / "next")
@@ -458,6 +466,65 @@ def source_environment(tmp_path):
     identity = dict(definition=build._definition(), files_sha256=build.sha256_file(tmp_path / "baseline-files.json"))
     (tmp_path / "environment.json").write_text(json.dumps(identity))
     return tmp_path, dict(identity, task_image="fixture:jiuwen")
+
+
+@pytest.mark.parametrize("mode", ["normal", "code"])
+def test_native_harness_publishes_only_selected_product_source(source_environment, mode):
+    from corsi.adapters.shared.harness_options import native_options, normalize_native
+    from corsi.agents.jiuwenswarm import source
+    from corsi.agents.jiuwenswarm.runner import JiuwenSwarmSourceAdapter
+    from tests.unit_tests.agents.jiuwenswarm.broker_payload import llm
+
+    root, identity = source_environment
+    layout = "native-" + mode
+    path = source.NATIVE_LAYOUTS[layout][1]
+    upstream = root / "upstream" / path
+    upstream.parent.mkdir(parents=True)
+    upstream.write_bytes(b"SYSTEM_PROMPT = 'original'")
+    manifest = root / "baseline-files.json"
+    manifest.write_text(json.dumps(build.tree_identity(root / "upstream")))
+    identity.pop("task_image")
+    identity["files_sha256"] = build.sha256_file(manifest)
+    (root / "environment.json").write_text(json.dumps(identity))
+    config = dict(
+        backend="jiuwenswarm-source",
+        source_layout=layout,
+        source_environment=str(root),
+        container_image="fixture:jiuwen",
+        model_only_network=True,
+        trusted_model_gateway=True,
+    )
+    frozen = normalize_native(config, root)
+    assert normalize_native(frozen, root) == frozen
+    adapter = JiuwenSwarmSourceAdapter(llm(), **native_options(frozen))
+    assert adapter.native_harness and adapter.workspace_mode == mode and adapter.workspace_transport == "agentos"
+    candidate = source.materialize_benchmark(
+        root / "candidate", source_environment=root, source_build_identity=adapter.source_build_identity
+    )
+    assert not (candidate / "prompts").exists() and not (candidate / "skills").exists()
+    (candidate / path).write_bytes(b"SYSTEM_PROMPT = 'candidate'")
+    artifact, paths = asyncio.run(adapter.build_candidate(candidate, 30))
+    assert paths == (path,)
+    with tarfile.open(root / "artifacts" / (artifact["key"] + ".tar.gz")) as archive:
+        assert archive.extractfile(path).read() == b"SYSTEM_PROMPT = 'candidate'"
+        assert archive.extractfile(CORE_FILE).read() == b"baseline"
+    assert upstream.read_bytes() == b"SYSTEM_PROMPT = 'original'"
+    for invalid in (dict(workspace_transport="cli"), dict(source_resources="swebench_source")):
+        with pytest.raises(ValueError, match="Native Jiuwen"):
+            normalize_native(dict(config, **invalid), root)
+    if mode == "normal":
+        import yaml
+
+        from corsi.run.experiment import plan_experiment
+        from tests.support.paths import PROJECT
+
+        example = PROJECT / "examples/swebench/jiuwenswarm-native-normal-arm64.yaml"
+        recipe = yaml.safe_load(example.read_bytes())
+        recipe["target"]["runtime"]["source_environment"] = str(root)
+        trial = root / "native.yaml"
+        trial.write_text(yaml.safe_dump(recipe))
+        plan = plan_experiment(trial, root / "prepare")
+        assert plan["recipe"]["scope"]["editable"] == [path]
 
 
 def test_source_publication_reuses_and_restores_receipt(source_environment):
@@ -588,11 +655,14 @@ def test_swebench_source_component_scope_uses_declared_paths(edit_code):
     profile = dict(
         scope=policy,
         target=dict(runtime=dict(trusted_model_gateway=True)),
-        orchestrator=dict(use="default", operators=dict(
-            diagnose=dict(module="library.common.operators.diagnose.component_rca", name="ComponentDiagnose"),
-            optimize=dict(module="library.common.operators.optimize.component_rca", name="ComponentOptimize"),
-            filter=dict(use="resource_guard"),
-        )),
+        orchestrator=dict(
+            use="default",
+            operators=dict(
+                diagnose=dict(module="library.common.operators.diagnose.component_rca", name="ComponentDiagnose"),
+                optimize=dict(module="library.common.operators.optimize.component_rca", name="ComponentOptimize"),
+                filter=dict(use="resource_guard"),
+            ),
+        ),
     )
     scope, _ = compile_policy(profile, [], declarations, backend="jiuwenswarm-source")
     guard = ScopeGuard(ScopeSpec(scope["editable"], scope["readonly"], scope["no_access"]))
@@ -636,9 +706,7 @@ def test_swebench_source_uses_ahe(source_environment, arm, diagnose, scale):
         fixed = yaml.safe_load(comparison.read_bytes())["evaluation"]["benchmark"]
         assert source["evaluation"]["benchmark"] == fixed
         assert source["orchestrator"]["operators"]["rollout"]["config"]["batch_size"] == 24
-    ahe = yaml.safe_load(
-        (PROJECT / HOTPOT_AHE).read_bytes()
-    )
+    ahe = yaml.safe_load((PROJECT / HOTPOT_AHE).read_bytes())
     identity = source["target"]["runtime"]["source_build_identity"]
     assert identity["source_layout"]["name"] == ahe["target"]["runtime"]["source_layout"]
     prompt = "prompts/system.md"
@@ -768,9 +836,7 @@ def test_subtree_experiment_and_artifact_roundtrip(source_environment):
         json.dumps(dict(definition=build._definition(), files_sha256=build.sha256_file(root / "baseline-files.json")))
     )
     path = root / "experiment.yaml"
-    experiment = yaml.safe_load(
-        (PROJECT / HOTPOT_AHE).read_bytes()
-    )
+    experiment = yaml.safe_load((PROJECT / HOTPOT_AHE).read_bytes())
     _local_hotpotqa(root, experiment)
     experiment["target"]["runtime"]["source_environment"] = str(root)
     path.write_text(yaml.safe_dump(experiment))

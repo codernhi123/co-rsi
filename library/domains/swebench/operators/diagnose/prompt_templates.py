@@ -14,7 +14,7 @@ AHE_TASK_INSTRUCTIONS = (
     "alongside the official score to define a measurable hypothesis. "
     "Name a concrete source path or symbol and mark unverified links to the observed behavior. "
     "Label hypotheses outside the frozen tools or editable components as out of scope. "
-    "Use DSH shell actions as observations and ground changes in agent.work.normal consumers."
+    "Use DSH shell actions as observations and ground changes in agent.code.normal consumers."
 )
 
 BASH_SOURCE_CHECK = (

@@ -4,7 +4,7 @@
 import json
 import os
 import re
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -188,7 +188,11 @@ def hotfix_environment(kernel, role):
     # Policy and provenance are independent of the initial Target's gateway;
     # changing optimizer credentials must never reconfigure Target evaluation.
     url, secret, provenance = prepare(
-        *local_request(selected), pinned=pinned, offline=policy.get("offline", False), cancelled=kernel.cancelled
+        *local_request(selected),
+        pinned=pinned,
+        offline=policy.get("offline", False),
+        cancelled=kernel.cancelled,
+        lifetime=policy.get("lifetime"),
     )
     if pinned is None:
         durable_publish(root / path, encode_json(provenance))
@@ -524,9 +528,10 @@ def readiness(config, *, offline, cancelled, experiment=None, dataset_cache=None
 @contextmanager
 def connection(config, root, *, offline, cancelled, path="reports/local-broker.json"):
     """Keep revision dispatch under the same connection and offline policy."""
-    token = _CONNECTION_POLICY.set(dict(offline=offline))
+    lifetime = ExitStack()
+    token = _CONNECTION_POLICY.set(dict(offline=offline, lifetime=lifetime))
     try:
-        with _connection(config, root, offline=offline, cancelled=cancelled, path=path):
+        with lifetime, _connection(config, root, offline=offline, cancelled=cancelled, path=path):
             yield
     finally:
         _CONNECTION_POLICY.reset(token)
@@ -557,6 +562,7 @@ def _connection(config, root, *, offline, cancelled, path):
     url, secret, provenance = prepare(
         *local_request(selected),
         pinned=pinned,
+        lifetime=_CONNECTION_POLICY.get()["lifetime"],
         offline=offline,
         cancelled=cancelled,
     )

@@ -9,7 +9,14 @@ from collections import Counter, namedtuple
 _TraceSnapshot = namedtuple("_TraceSnapshot", "phase call_id tool arguments success message")
 
 FULL_FILE_READ_REQUIRED = "full_file_read_required"
-_NATIVE_ACTIONS = {"list_files": "locate", "read_file": "inspect", "write_file": "edit"}
+_NATIVE_ACTIONS = {
+    "list_files": "locate",
+    "glob": "locate",
+    "grep": "locate",
+    "read_file": "inspect",
+    "write_file": "edit",
+    "edit_file": "edit",
+}
 _NATIVE_WRITE_ERRORS = {
     "Error: File has not been fully read yet.": FULL_FILE_READ_REQUIRED,
     "file system operation execution error, execution: write_file, "
@@ -47,12 +54,12 @@ def _snapshot(record, backend):
     if backend == "jiuwenswarm":
         kind = record.get("event_type", record.get("type"))
         payload = _object(record.get("payload"))
-        call = _object(payload.get("tool_call"))
+        call = _object(payload.get("tool_call")) or _object(payload.get("tool"))
         function = _object(call.get("function"))
         arguments = _object(function.get("arguments", call.get("arguments", payload.get("arguments"))))
         return _TraceSnapshot(
             {"chat.tool_call": "call", "chat.tool_result": "result"}.get(kind),
-            call.get("tool_call_id", call.get("id", payload.get("tool_call_id"))),
+            call.get("tool_call_id", call.get("id", call.get("call_id", payload.get("tool_call_id")))),
             function.get("name", call.get("name", payload.get("tool_name"))),
             arguments,
             payload.get("success"),
@@ -72,7 +79,7 @@ def _snapshot(record, backend):
     )
 
 
-def _dsh_bash_action(command):
+def _bash_action(command):
     """Recognize explicit test runners and in-place edits at the start of a command."""
     if not isinstance(command, str):
         return "bash"
@@ -180,9 +187,9 @@ def tool_actions(trace, backend):
         event = dict(trace_index=offset, phase=phase)
         action = _NATIVE_ACTIONS.get(tool, tool) if isinstance(tool, str) else None
         direct = False
-        if backend == "dsh" and phase == "call" and tool == "bash":
+        if phase == "call" and tool == "bash":
             command = arguments.get("command")
-            action = _dsh_bash_action(command)
+            action = _bash_action(command)
             if isinstance(command, str):
                 direct = not _COMPOUND_SHELL.search(_CD_PREFIX.sub("", command, count=1).strip())
         if isinstance(call_id, str):
@@ -281,7 +288,7 @@ def _write_behavior(events, termination):
     for event in events:
         if event["phase"] == "call":
             positions[event["trace_index"]] = len(positions) + 1
-        elif event.get("tool") == "write_file":
+        elif event.get("tool") in ("edit_file", "write_file"):
             if event.get("ok") is False:
                 rejections[event.get("failure_reason")] += 1
             elif event.get("ok") is True and first is None:

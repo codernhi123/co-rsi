@@ -33,6 +33,8 @@ files:
 
 本地 Engine 必须具有可核实身份，架构支持 amd64 或 arm64。共享服务按 Engine、运行环境和策略核对身份，不能任意复用名称相同的服务。
 
+本机自动 Broker 由运行连接和轮间修订共享。最后一个连接退出时，只有确认所有任务已清理才可停机。状态未知、旧服务缺少确认或仍有使用者时保留服务。外部服务和只读探测不参与停机。
+
 从源码自动构建 JiuwenSwarm 镜像时，`CORSI_JIUWENSWARM_SOURCE_CACHE` 可指向符合 `corsi agent setup --source-cache` 约定的本机 Git 仓库目录。构建使用只读 BuildKit 上下文，继续按锁定提交准备源码和依赖。已有匹配镜像时直接复用。
 
 ## 网关与资源边界

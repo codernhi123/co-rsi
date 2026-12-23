@@ -12,6 +12,8 @@ SWEBENCH_RESOURCE_PROFILE = "swebench_resources"
 
 def validate_experiment_profile(profile, task_kind, target):
     """Validate the resource profile against the fixed Target's execution mode."""
+    if "workspace_transport" in target and profile != SWEBENCH_RESOURCE_PROFILE:
+        raise ValueError("Jiuwen workspace_mode requires SWE-bench resources")
     prompt_profile = target.get("prompt_profile")
     if profile == SWEBENCH_RESOURCE_PROFILE:
         if (
@@ -71,6 +73,9 @@ def execution_options(config):
     from corsi.adapters.shared.harness_options import default_execution_options
 
     options = default_execution_options(config)
+    if "workspace_transport" in config:
+        options["workspace_transport"] = config["workspace_transport"]
+        options["workspace_mode"] = config.get("workspace_mode", "code")
     if "prompt_profile" in config:
         profile = options["prompt_profile"] = config["prompt_profile"]
         if profile in ("qa_text_v1", "qa_skill_v1"):
@@ -99,6 +104,8 @@ def normalize_options(config, *, base_dir=None):
         "prompt_profile",
         "prompt_profile_identity",
         "allowed_tools",
+        "workspace_mode",
+        "workspace_transport",
     )
     bridge = {key: config[key] for key in bridge_keys if key in config}
     if any(key in config for key in ("enable_file_tools", "llm_max_retries")):
@@ -115,7 +122,21 @@ def normalize_options(config, *, base_dir=None):
             raise ValueError("Jiuwen Task image requires isolated trusted model gateway")
     elif bridge.get("model_only_network") or bridge.get("trusted_model_gateway"):
         raise ValueError("Jiuwen Task gateway requires an isolated task image")
+    if "workspace_mode" in bridge or "workspace_transport" in bridge:
+        transport = bridge.get("workspace_transport", "cli")
+        if transport not in ("cli", "agentos"):
+            raise ValueError("Jiuwen workspace_transport must be cli or agentos")
+        if bridge.get("workspace_mode") == "normal" and transport != "agentos":
+            raise ValueError("Jiuwen standalone normal requires workspace_transport=agentos")
+        bridge["workspace_transport"] = transport
+        bridge.setdefault("workspace_mode", "code")
+        if bridge["workspace_mode"] not in ("normal", "code") or not bridge.get("container_image"):
+            raise ValueError("Jiuwen workspace_mode requires normal or code in a repository container")
+        if bridge.get("prompt_profile") not in (None, "native"):
+            raise ValueError("Jiuwen workspace_mode requires the native profile")
     if "allowed_tools" in bridge:
+        if "workspace_transport" in bridge:
+            raise ValueError("Jiuwen workspace tools are fixed by the repository Task, omit allowed_tools")
         tools = bridge["allowed_tools"]
         tools_error = "allowed_tools must list distinct JiuwenSwarm file tools"
         if not isinstance(tools, list) or any(not isinstance(name, str) for name in tools):
@@ -210,7 +231,7 @@ def validate_agent(content):
     agent = read_yaml(content)
     if (
         not isinstance(agent, dict)
-        or agent.get("mode") != WORKSPACE_MODE
+        or agent.get("mode") not in ("agent.work.normal", WORKSPACE_MODE)
         or set(agent) - {"mode", "tools", "skills", "prompts"}
     ):
         raise ValueError("agent.yaml permits native resource selections only")
@@ -241,10 +262,13 @@ def materialize_benchmark(destination, *, profile=None):
     if seed_skills is not None:
         import yaml
 
+        from .task_policy import WORKSPACE_MODE
+
+        mode = WORKSPACE_MODE if profile == SWEBENCH_RESOURCE_PROFILE else "agent.work.normal"
         shutil.copytree(seed_skills, target / "skills", dirs_exist_ok=True)
         skills = sorted(path.parent.name for path in (target / "skills").glob("*/SKILL.md"))
         (target / "agent.yaml").write_text(
-            yaml.safe_dump(dict(mode="agent.work.normal", tools=["read_file"] if skills else [], skills=skills)),
+            yaml.safe_dump(dict(mode=mode, tools=["read_file"] if skills else [], skills=skills)),
             encoding="utf-8",
         )
         (target / "components.yaml").write_text(yaml.safe_dump(declarations), encoding="utf-8")

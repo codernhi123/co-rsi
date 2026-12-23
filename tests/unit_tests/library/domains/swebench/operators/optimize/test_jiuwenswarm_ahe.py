@@ -315,13 +315,15 @@ def trace_reference(**fields):
     return ref
 
 
-def test_strict_delivery_preserves_references_and_target_check(workspace):
+@pytest.mark.parametrize("tools", [["read_file", "write_file"], ["bash", "write_file"]])
+def test_strict_delivery_preserves_references_and_target_check(workspace, tools):
+    behavior = dict(proposed_change(), tools=tools)
     value = manifest()
     references = [
         trace_reference(),
         trace_reference(side="dsh", trace_index=19, phase="call", observed={"tool": "bash"}),
     ]
-    value["changes"][0].update(trace_references=references, target_behavior=proposed_change())
+    value["changes"][0].update(trace_references=references, target_behavior=behavior)
     workspace.optimize(
         [dict(actions=[PATCH], manifest=value)], require_trace_evidence=True, diagnosis=paired_diagnosis()
     )
@@ -332,7 +334,7 @@ def test_strict_delivery_preserves_references_and_target_check(workspace):
     assert "dsh_source_evidence" not in published
     assert published["changes"][0]["trace_references"] == references
     assert published["changes"][0]["target_behavior"] == dict(
-        proposed_change(), direction="decrease", baselines=[dict(task_id="train-0", repetition=0, value=1)]
+        behavior, direction="decrease", baselines=[dict(task_id="train-0", repetition=0, value=1)]
     )
 
 
@@ -356,7 +358,7 @@ def test_strict_delivery_preserves_references_and_target_check(workspace):
         (
             dict(
                 trace_references=[trace_reference()],
-                target_behavior=dict(proposed_change(), tools=["bash", "write_file"]),
+                target_behavior=dict(proposed_change(), tools=["unknown_tool", "write_file"]),
             ),
             4000,
             "supported Target behavior metric, frozen tools",

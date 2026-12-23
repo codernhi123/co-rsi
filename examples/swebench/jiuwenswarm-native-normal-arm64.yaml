@@ -1,0 +1,127 @@
+name: swebench-verified-jiuwenswarm-native-normal-arm64
+target:
+  kind: agent
+  backend: jiuwenswarm-source
+  resources: text
+  components:
+    code:
+    - sources/jiuwenswarm/jiuwenswarm/agents/harness/minimal/prompt.py
+  system_prompt: ''
+  runtime:
+    container_image: corsi-jiuwenswarm:arm64
+    max_calls: 512
+    max_tokens: 32768
+    max_turns: 512
+    model_only_network: true
+    prompt_profile: native
+    reasoning_effort: high
+    timeout: 3600
+    trusted_model_gateway: true
+    upstream_stream: false
+    source_layout: native-normal
+    workspace_transport: agentos
+    workspace_mode: normal
+    source_environment: /opt/corsi/jiuwenswarm-source
+worker:
+  execution: process
+  edit_max_turns: 30
+  edit_timeout: 1200
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_BASE_URL
+  max_retry_tokens: null
+  max_tokens: 32768
+  max_turns: 1
+  model_api: chat_completions
+  model_env: WORKER_MODEL_NAME
+  reasoning_effort: high
+  timeout: 600
+  upstream_stream: true
+scope:
+  editable: [code]
+  readonly: []
+  modules:
+    native_prompt:
+    - sources/jiuwenswarm/jiuwenswarm/agents/harness/minimal/prompt.py
+orchestrator:
+  config:
+    target_score: 1.0
+    use_debugger: true
+    debugger_max_tasks: 2
+    max_evidence_chars: 60000
+  operators:
+    diagnose:
+      module: library.domains.swebench.operators.diagnose.swebench_ahe
+      name: SwebenchPatchDebugger
+      config:
+        evidence:
+          patch_excerpt_chars: 1000
+          patch_preview_chars: 240
+          trace_preview_chars: 256
+    filter:
+      module: library.domains.swebench.operators.filter.jiuwenswarm_native_filter
+      name: JiuwenNativePromptFilter
+      config:
+        required_entries:
+          sources/jiuwenswarm/jiuwenswarm/agents/harness/minimal/prompt.py: true
+    optimize:
+      config:
+        optimization_object:
+          kind: harness
+        workspace_rounds: 14
+        workspace_diagnosis_chars: 60000
+        objective: >-
+          Improve general coding behavior in JiuwenSwarm Normal evaluation mode.
+          Change only the strings SYSTEM_PROMPT, BASH_DESCRIPTION, READ_FILE_DESCRIPTION
+          or READ_FILE_LIMIT_DESCRIPTION in minimal/prompt.py. Keep each string within
+          130% of its original character count. Preserve placeholders
+          and tool contracts. Explain how the change addresses observed behavior.
+          Avoid task names, benchmark details, repository-specific instructions and fixed answers.
+      module: library.algorithms.ahe.operators.optimize.ahe_liteagent_mutator
+      name: AHELiteAgentMutator
+      workspace:
+        max_operations: 8
+    rollout:
+      config:
+        batch_size: 1
+        num_epochs: 1
+      module: library.common.operators.rollout.epoch_batch
+      name: EpochBatchSampler
+  use: ahe
+loop:
+  budget:
+    cost_limit: null
+    token_limit: null
+  max_attempts: 1
+  max_retries: 0
+  run_seed: 42
+  stage_timeout: 28800
+  total_timeout: 129600
+evaluation:
+  benchmark:
+    use: swebench
+    config:
+      source: swebench_verified_v1
+      local_images:
+        arch: arm64
+        namespace: co-rsi-local
+        tag: verified
+      seed: 42
+      counts:
+        train: 1
+        val: 1
+        test: 1
+  execution_timeout: 3660
+  grading_timeout: 1500
+  recovery:
+    initial_delay: 1
+    max_delay: 10
+    max_retries: 2
+  repetitions: 1
+  total_timeout: 28800
+broker:
+  max_calls: 512
+  artifact_stores:
+    CORSI_JIUWENSWARM_SOURCE_ARTIFACTS:
+      target_source: artifacts
+    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
+      dataset_cache: workspaces

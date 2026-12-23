@@ -323,6 +323,13 @@ async def run_task(
             deadline=deadline,
             max_calls=adapter.max_turns if max_calls is None else max_calls,
         )
+    if backend in {"jiuwenswarm", "jiuwenswarm-source"} and getattr(adapter, "workspace_mode", None) is not None:
+        if workspace_task is None:
+            raise ValueError("Jiuwen workspace_mode requires a repository workspace")
+        payload["workspace_mode"] = adapter.workspace_mode
+        payload["workspace_transport"] = adapter.workspace_transport
+        if backend == "jiuwenswarm-source" and getattr(adapter, "native_harness", False):
+            payload["native_harness"] = True
     if backend in {"jiuwenswarm", "jiuwenswarm-source"} and getattr(adapter, "prompt_profile", None) is not None:
         from corsi.agents.jiuwenswarm.runner import prompt_profile_identity
 
@@ -518,8 +525,13 @@ async def run_task(
     )
     records = audit["records"]
     recovered = bool(records) and not records[-1].get("error")
+    from corsi.substrate.sandbox.audit import recovered_rate_limits
+
+    retried = recovered_rate_limits(records) if backend in {"jiuwenswarm", "jiuwenswarm-source"} else set()
     gateway_errors = audit["violations"] + [
-        row["error"] for row in records if row.get("error") and not (recovered and row.get("retryable_timeout") is True)
+        row["error"]
+        for index, row in enumerate(records)
+        if row.get("error") and index not in retried and not (recovered and row.get("retryable_timeout") is True)
     ]
     task_error = value.get("error") or ""
     errors = [task_error] if task_error else []

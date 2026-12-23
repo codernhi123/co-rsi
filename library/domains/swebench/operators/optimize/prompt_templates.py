@@ -34,10 +34,9 @@ An edit responding to a full-file read requirement could include these fields.
 Use real literal task, index, phase and observed values present in the delivered trace pairs. Cite
 a current JiuwenSwarm observation showing room for change; also cite the DSH or historical JiuwenSwarm
 event when it informs the edit. A DSH behavior is a reference hypothesis. Translate it into behavior
-that uses only the frozen Target tools list_files, read_file and write_file. Running commands, resolving
-interpreters and executing tests are unavailable in the frozen Target. Checks supported by the report
+that uses only the tools listed in execution_constraints.target_tools. Checks supported by the report
 are increasing first_successful_write or nonempty_patch, and decreasing write_rejections,
-full_read_write_rejections or turn_limit. For a rejection choose an observed failed write_file result;
+full_read_write_rejections or turn_limit. For a rejection choose an observed failed write_file or edit_file result;
 for full_read_write_rejections cite its full_file_read_required reason. Trace the proposed mechanism
 through the edited path. If the delivered evidence does not support a feasible change, leave the
 workspace unchanged and return an empty changes list.

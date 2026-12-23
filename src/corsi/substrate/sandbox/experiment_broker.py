@@ -373,6 +373,9 @@ class ExperimentBroker(Broker):
                         )
                     if routes:
                         gateway["service_routes"] = list(routes.values())
+            if backend in {"jiuwenswarm", "jiuwenswarm-source"} and not worker:
+                gateway["allow_rate_limit_retry"] = True
+                gateway["rate_limit_backoff"] = (2, 4, 8, 16, 30, 30, 30)
             if selected.chat_sse_capability:
                 gateway["downstream_sse"] = True
             gateway["llm"]["max_tokens"] = options["max_tokens"]

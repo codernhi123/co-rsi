@@ -44,6 +44,8 @@ uv run python -m corsi.reports.verify_experiment_pair \
 
 使用自动 Broker 时，恢复会复用归档中的 Docker、各角色镜像和模型策略。需要更换模型端点、凭据或镜像时，为新实验选择另一个输出目录。
 
+最后一个运行连接退出时，自动 Broker 在确认所有任务已清理后停止容器。保留容器和状态卷，后续运行或恢复时自动启动。仍有其他使用者或无法确认清理状态时，服务继续运行。外部 Broker 由部署方管理。
+
 ```sh
 uv run corsi run --output ./runs/searchqa/evolution --resume --audit-final
 ```

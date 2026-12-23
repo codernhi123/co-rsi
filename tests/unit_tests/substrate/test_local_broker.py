@@ -89,6 +89,8 @@ def test_automatic_docker_build_receives_only_runtime_sources(
     inspections = iter([None, ready])
 
     def inspect_image(image):
+        if target == "jiuwenswarm" and image == f"corsi-runtime/jiuwenswarm:{digest[:32]}-linux-arm64":
+            return None
         assert image == ref
         return next(inspections)
 
@@ -379,3 +381,56 @@ def test_broker_create_retains_dac_read_search_for_private_host_files(tmp_path, 
     assert args[drop_index : drop_index + 4] == ["--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH"]
     assert "--read-only" in args
     assert args[args.index("--security-opt") + 1] == "no-new-privileges"
+
+
+def test_preloaded_native_jiuwen_image(monkeypatch, tmp_path):
+    digest = "a" * 64
+    labels = {"org.corsi.source": digest, "org.opencontainers.image.version": "1"}
+    info = {"Config": {"Labels": labels}, "Os": "linux", "Architecture": "arm64", "Id": "native"}
+
+    def inspect(ref):
+        assert ref == f"corsi-runtime/jiuwenswarm:{digest[:32]}-linux-arm64"
+        return info
+
+    monkeypatch.setattr(local_broker, "inspect_image", inspect)
+    monkeypatch.setattr(local_broker, "version", lambda _: "1")
+    assert local_broker.image("jiuwenswarm", "linux/arm64", tmp_path, digest, None, True, probe=False) == "native"
+    labels["org.corsi.source"] = "stale"
+    with pytest.raises(RuntimeError, match="does not match"):
+        local_broker.image("jiuwenswarm", "linux/arm64", tmp_path, digest, None, True, probe=False)
+
+
+@pytest.mark.parametrize("receipt", [None, '{"cleanup_confirmed":true}', '{"cleanup_confirmed":false}', "{"])
+def test_only_last_controller_stops_settled_local_broker(tmp_path, monkeypatch, receipt):
+    from contextlib import ExitStack
+
+    from tests.support.sandbox_broker import SECRET, Broker, Engine, service
+
+    runtime = tmp_path / "cache"
+    runtime.mkdir(mode=0o700)
+    identity = "b" * 64
+    files = runtime / identity
+    files.mkdir(mode=0o700)
+    secret = files / "auth"
+    local_broker.private_file(secret, SECRET)
+    state = tmp_path / "state"
+    broker = Broker(state, SECRET, {}, ["local:test"], engine=Engine())
+    if receipt is not None:
+        (state / "task.json").write_text(receipt)
+    calls = []
+    container = dict(Id="verified-id", Image="broker-image", State=dict(Running=True))
+
+    def owned(name, key):
+        assert name == "corsi-broker-" + identity[:32] and key == identity
+        return container
+
+    monkeypatch.setattr(local_broker, "owned_container", owned)
+    monkeypatch.setattr(local_broker, "docker", lambda *args: calls.append(args))
+    with service(broker) as url, ExitStack() as last:
+        with ExitStack() as first:
+            for lifetime in (first, last):
+                local_broker._retain_local(lifetime, identity, url, secret, "broker-image")
+        assert not calls
+    expected = [("stop", "--time", "5", "verified-id")] if receipt in (None, '{"cleanup_confirmed":true}') else []
+    assert calls == expected
+    assert secret.is_file()

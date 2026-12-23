@@ -55,7 +55,10 @@ class DockerAPI:
             connection.close()
 
     @staticmethod
-    def request(method, path, body=None, *, archive=False, timeout=5):
+    def request(method, path, body=None, *, archive=False, timeout=None):
+        if timeout is None:
+            creating = method == "POST" and path.partition("?")[0] in ("/networks/create", "/containers/create")
+            timeout = 12 if creating else 5
         connection = _Connection("localhost", timeout=timeout)
         try:
             payload = body if archive else json.dumps(body).encode() if body is not None else None

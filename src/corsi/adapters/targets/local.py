@@ -177,7 +177,14 @@ class LocalTarget(Target):
 
     @staticmethod
     def allows_incomplete_usage(evidence):
-        return evidence.get("recovered_gateway_timeout") is True
+        return evidence.get("recovered_gateway_timeout") is True or evidence.get("recovered_gateway_rate_limit") is True
+
+    def _recovered_gateway_rate_limit(self, trace, usage):
+        from corsi.substrate.sandbox.audit import verified_rate_limit_recovery
+
+        return self.config["backend"] in {"jiuwenswarm", "jiuwenswarm-source"} and verified_rate_limit_recovery(
+            trace, asdict(usage)
+        )
 
     def _recovered_gateway_timeout(self, answer, trace, usage):
         if self.config["backend"] != "liteagent" or not answer.strip():
@@ -359,9 +366,12 @@ class LocalTarget(Target):
             if cancelled is None and not error and not complete:
                 if self._recovered_gateway_timeout(answer, trace, usage):
                     evidence["recovered_gateway_timeout"] = True
+                elif self._recovered_gateway_rate_limit(trace, usage):
+                    evidence["recovered_gateway_rate_limit"] = True
             output_id = uuid.uuid4().hex
             artifact = archive.write_json_artifact(f"agent-outputs/{output_id}.json", evidence)
-            if collect_patch and complete and error is None:
+            patch_ready = complete or evidence.get("recovered_gateway_rate_limit")
+            if collect_patch and error is None and patch_ready:
                 patch_artifact = archive.write_patch(output_id, patch)
         missing_required_usage = self.requires_usage and not complete and not self.allows_incomplete_usage(evidence)
         from corsi.substrate.sandbox.audit import observed_model, role_totals, role_usage
@@ -491,9 +501,7 @@ class LocalTarget(Target):
         callback = harness(self.config["backend"]).scoreable_execution_timeout
         if callback is None:
             return False
-        return resolve(callback)(
-            error, trace, usage, run_id=self.run_id, execution_id=context.get("execution_id")
-        )
+        return resolve(callback)(error, trace, usage, run_id=self.run_id, execution_id=context.get("execution_id"))
 
     def _failure_kind(self, error, trace, *, workspace, usage_complete):
         if error and error.startswith("EnvironmentInfrastructureError:"):

@@ -179,7 +179,6 @@ class SwebenchPatchDebugger(AHEDebugger):
             target_mode=WORKSPACE_MODE,
             target_tools=list(WORKSPACE_TOOLS),
             out_of_scope={
-                "shell, grep, test_execution, anchor_edit": "Unavailable on the frozen Target",
                 "file_read_coverage, write_guard": "Owned by the frozen agent-core dependency",
             },
             editor_available_separately=list(WORKSPACE_ACTIONS),

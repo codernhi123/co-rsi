@@ -65,7 +65,7 @@ def _baseline(metric, event, evidence):
             return behavior["first_successful_write"] is not None
         return None
     if metric in ("full_read_write_rejections", "write_rejections"):
-        if event.get("tool") != "write_file" or event.get("ok") is not False:
+        if event.get("tool") not in ("write_file", "edit_file") or event.get("ok") is not False:
             return None
         if metric == "full_read_write_rejections" and event.get("failure_reason") != FULL_FILE_READ_REQUIRED:
             return None
@@ -86,7 +86,8 @@ def _trace_behavior(raw, events):
     if target.keys() != {"metric", "tools", "mechanism"} or not known_metric or not valid_mechanism:
         raise ManifestError("Each change requires a supported Target behavior metric, frozen tools and mechanism")
     frozen_tools = isinstance(tools, list) and tools and all(tool in WORKSPACE_TOOLS for tool in tools)
-    requires_missing_write = metric != "turn_limit" and not (frozen_tools and "write_file" in tools)
+    writers = {"write_file"} if metric == "full_read_write_rejections" else {"write_file", "edit_file"}
+    requires_missing_write = metric != "turn_limit" and not (frozen_tools and writers.intersection(tools))
     if not frozen_tools or len(set(tools)) != len(tools) or requires_missing_write:
         raise ManifestError("Each change requires a supported Target behavior metric, frozen tools and mechanism")
 

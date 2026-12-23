@@ -7,6 +7,65 @@ from pathlib import Path
 from .payload import decode_files
 
 
+def recovered_rate_limits(records):
+    """Return rejected attempt indexes only for a matching, metered native retry."""
+    from corsi.substrate.metering.external_usage import collect_usage, usage_is_complete
+
+    recovered = set()
+    success = None
+    for index in reversed(range(len(records))):
+        row = records[index]
+        request = row.get("request_audit") or {}
+        if not isinstance(request, dict):
+            return set()
+        identity = (row.get("model"), request.get("messages_sha256"), request.get("tool_count"))
+        if row.get("retryable_rate_limit") is True and row.get("status_code") == 429:
+            if success == identity and row.get("error") == "Model HTTP 429":
+                recovered.add(index)
+            else:
+                success = None
+            continue
+        success = None
+        if not identity[0] or not identity[1] or row.get("error"):
+            continue
+        if row.get("status_code") != 200 or row.get("finish_reason") not in ("stop", "tool_calls"):
+            continue
+        if usage_is_complete(collect_usage([row])):
+            success = identity
+    return recovered
+
+
+def verified_rate_limit_recovery(trace, usage):
+    """Only a rejected request followed by a metered retry may lack a receipt."""
+    from dataclasses import asdict
+
+    from corsi.substrate.metering.external_usage import collect_usage, usage_is_complete
+
+    if not isinstance(trace, list) or not all(isinstance(row, dict) for row in trace):
+        return False
+    audits = [row for row in trace if row.get("type") == "trusted_model_gateway"]
+    if len(audits) != 1 or audits[0].get("violations") != []:
+        return False
+    records = audits[0].get("records")
+    if not isinstance(records, list) or not all(isinstance(row, dict) for row in records):
+        return False
+    observed = collect_usage(records)
+    # The Broker measures end-to-end latency separately from provider token receipts.
+    counters = asdict(observed)
+    counters.pop("latency_ms")
+    if not observed.missing_usage_calls or not isinstance(usage, dict):
+        return False
+    if any(usage.get(key) != value for key, value in counters.items()):
+        return False
+    retried = recovered_rate_limits(records)
+    missing = {index for index in retried if records[index].get("usage") is None}
+    return (
+        len(missing) == observed.missing_usage_calls
+        and all(not row.get("error") or i in retried for i, row in enumerate(records))
+        and usage_is_complete(collect_usage([row for i, row in enumerate(records) if i not in missing]))
+    )
+
+
 def decode_audit(observation):
     result = observation.get("result") or {}
     encoded = result.get("audit") or observation.get("interrupted_audit")

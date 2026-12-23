@@ -228,6 +228,74 @@ def test_creation_intent_survives_response_loss_without_recreation(broker):
     assert not broker.engine.resources
 
 
+@pytest.mark.parametrize("role", ["network", "gateway", "task"])
+@pytest.mark.parametrize(
+    ("failure", "expected", "message"),
+    [
+        (TimeoutError(), BrokerUncertain, "timed out"),
+        (DockerError(408), DockerError, "HTTP 408"),
+        (DockerError(504), DockerError, "HTTP 504"),
+        (ConnectionResetError("connection reset"), ConnectionResetError, "connection reset"),
+    ],
+    ids=["timeout", "http408", "http504", "reset"],
+)
+def test_late_docker_creation_blocks_cleanup_until_owned_resource_is_seen(broker, role, failure, expected, message):
+    payload = request()
+    original = broker.engine.request
+    delayed = []
+
+    def delay(method, path, body=None, **kwargs):
+        if method == "POST" and (body or {}).get("Labels", {}).get("corsi.role") == role:
+            delayed.append((method, path, body))
+            raise failure
+        return original(method, path, body, **kwargs)
+
+    broker.engine.request = delay
+    with pytest.raises(expected, match=message):
+        broker.create(payload)
+    with pytest.raises(BrokerUncertain, match="outcome unknown"):
+        broker.delete("run", "execution")
+    assert not broker.create(payload)["cleanup_confirmed"]
+    assert len(delayed) == 1
+    original(*delayed[0])
+    ticks = iter((False, True))
+    expire(broker, SimpleNamespace(wait=lambda seconds: next(ticks)))
+    assert not broker.engine.resources
+    assert broker.delete("run", "execution")["cleanup_confirmed"]
+
+
+def test_docker_create_timeout_reports_uncertain_state_over_http(broker):
+    original = broker.engine.request
+
+    def timeout(method, path, body=None, **kwargs):
+        if path == "/networks/create":
+            raise TimeoutError
+        return original(method, path, body, **kwargs)
+
+    broker.engine.request = timeout
+    with service(broker) as url:
+        client = BrokerClient(url, SECRET)
+        with pytest.raises(SandboxError, match="HTTP 409"):
+            client.call("create", request())
+        with pytest.raises(SandboxError, match="HTTP 409"):
+            client.call("delete", dict(run_id="run", execution_id="execution"))
+
+
+@pytest.mark.parametrize("failure", [DockerError(400), DockerError(500), ConnectionRefusedError()])
+def test_rejected_docker_create_can_confirm_absence(broker, failure):
+    original = broker.engine.request
+
+    def reject(method, path, body=None, **kwargs):
+        if path == "/networks/create":
+            raise failure
+        return original(method, path, body, **kwargs)
+
+    broker.engine.request = reject
+    with pytest.raises(type(failure)):
+        broker.create(request())
+    assert broker.delete("run", "execution")["cleanup_confirmed"]
+
+
 def test_service_auth_whitelist_and_routes_block_before_docker(broker):
     payload = request()
     token = scope_token(SECRET, payload["run_id"], payload["execution_id"])

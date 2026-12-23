@@ -379,8 +379,25 @@ class Broker:
             resources = record["resources"]
 
             def created(role, path, body):
-                value = self.engine.json("POST", path, body)
+                # Docker can finish a POST after the client has timed out or restarted.
+                record["pending_create"] = role
+                self._save(key, record)
+                try:
+                    value = self.engine.json("POST", path, body)
+                except DockerError as error:
+                    # A completed daemon rejection is distinct from an ambiguous
+                    # timeout or gateway failure. delete still inspects ownership.
+                    if error.status == 500 or (400 <= error.status < 500 and error.status != 408):
+                        record.pop("pending_create")
+                    raise
+                except ConnectionRefusedError:
+                    # The local socket rejected the connection before the POST.
+                    record.pop("pending_create")
+                    raise
+                except TimeoutError as error:
+                    raise BrokerUncertain(f"Docker {role} creation timed out, outcome unknown") from error
                 record.setdefault("resource_ids", {})[role] = value["Id"]
+                record.pop("pending_create")
                 self._save(key, record)
 
             try:
@@ -855,6 +872,14 @@ class Broker:
             key, record = self._load(run_id, execution_id)
             if record["cleanup_confirmed"]:
                 return self._view(record)
+            pending = record.get("pending_create")
+            if pending:
+                info = self._owned(record, pending, absent=True)
+                if not info or not info.get("Id"):
+                    raise BrokerUncertain(f"Docker {pending} creation outcome unknown")
+                record.setdefault("resource_ids", {})[pending] = info["Id"]
+                record.pop("pending_create")
+                self._save(key, record)
             task = self._owned(record, "task", absent=True)
             interrupted = task is not None and task["State"].get("Running")
             if interrupted:

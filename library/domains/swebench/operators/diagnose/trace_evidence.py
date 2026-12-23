@@ -50,14 +50,14 @@ def trace_excerpt(events, limit, *, call_counts=None, call_counts_exact=None, ev
     for group in linked:
         outcome = group[-1]
         kind_fields = (
-                "action",
-                "phase",
-                "ok",
-                "failure_reason",
-                "tool_ok",
-                "shell_exit_code",
-                "shell_stop",
-                "content_returned",
+            "action",
+            "phase",
+            "ok",
+            "failure_reason",
+            "tool_ok",
+            "shell_exit_code",
+            "shell_stop",
+            "content_returned",
         )
         kind = tuple(outcome.get(key) for key in kind_fields)
         priority = trace_group_priority(group)
@@ -69,7 +69,7 @@ def trace_excerpt(events, limit, *, call_counts=None, call_counts_exact=None, ev
         if read_required and same_file and outcome["trace_index"] >= read_required["trace_index"]:
             if outcome is read_required:
                 priority = -3
-            elif not accepted and outcome.get("tool") == "write_file" and outcome.get("ok") is True:
+            elif not accepted and outcome.get("tool") in ("edit_file", "write_file") and outcome.get("ok") is True:
                 priority, accepted = -2, True
             elif not continued and continued_read:
                 priority, continued = 0, True

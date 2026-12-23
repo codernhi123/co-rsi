@@ -460,14 +460,53 @@ class Gateway:
         )
         return sanitized
 
+    def _generation_limit_retry(self, request):
+        """Recognize a streaming retry after the provider settled the final request."""
+        records = self.audit["records"]
+        if not self.audit["stopped"] or self.closing or self.audit["violations"]:
+            return False
+        if not self.config.get("downstream_sse") or self.config.get("role") or self._base_config.get("model_roles"):
+            return False
+        if not 0 < len(records) < self._base_config["max_calls"]:
+            return False
+        if not isinstance(request, dict) or request.get("stream") is not True:
+            return False
+        last = records[-1]
+        finish = last.get("finish_reason")
+        return (
+            finish in ("length", "max_output_tokens")
+            and last.get("status_code") == 200
+            and valid_usage(last.get("usage"))
+            and last.get("error") == f"Model generation did not complete: {finish}"
+        )
+
     def invoke(self, request, *, start_stream=None, observe_chunk=None, session_id=None):
         with self.request_lock:
             with self.lock:
+                # Keep the gateway closed without turning an SDK retry into a policy violation.
+                if self._generation_limit_retry(request):
+                    return 400, b'{"error":{"message":"Model output limit reached","type":"generation_limit"}}'
                 self.check_quota()
             options = dict(start_stream=start_stream, observe_chunk=observe_chunk)
             if session_id is not None:
                 options["session_id"] = session_id
-            return self._invoke(request, **options)
+            result = self._invoke(request, **options)
+            for delay in self.config.get("rate_limit_backoff", ()):
+                if result[0] != 429:
+                    break
+                with self.lock:
+                    records = self.audit["records"]
+                    if self.closing or not records or not records[-1].get("retryable_rate_limit"):
+                        break
+                    if self.audit["stopped"] or len(records) >= self._base_config["max_calls"]:
+                        break
+                time.sleep(delay)
+                with self.lock:
+                    if self.closing:
+                        break
+                    self.check_quota()
+                result = self._invoke(request, **options)
+            return result
 
     def _invoke(self, request, *, start_stream, observe_chunk, session_id=None):
         with self.lock:
@@ -671,7 +710,13 @@ class Gateway:
                     error="Model HTTP " + str(status),
                     elapsed_ms=round((time.monotonic() - started) * 1000, 3),
                 )
-                self.audit["stopped"] = True
+                # Retry only before streaming. Each attempt reserves quota.
+                usage_valid = observed is None or record["usage"] is not None
+                retry_enabled = self.config.get("allow_rate_limit_retry") and not record.get("error_code")
+                if status == 429 and retry_enabled and usage_valid:
+                    record["retryable_rate_limit"] = True
+                else:
+                    self.audit["stopped"] = True
                 self.save()
                 return (
                     status,
@@ -733,6 +778,8 @@ class Gateway:
                 if not isinstance(delta, dict):
                     raise ValueError("Invalid completion message")
                 delta = dict(delta)
+                if delta.get("provider_specific_fields") in ({}, {"refusal": None}):
+                    del delta["provider_specific_fields"]
                 if delta.get("tool_calls"):
                     delta["tool_calls"] = [dict(tool, index=index) for index, tool in enumerate(delta["tool_calls"])]
                 chunk = dict(

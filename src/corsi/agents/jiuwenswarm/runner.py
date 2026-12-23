@@ -32,7 +32,7 @@ from corsi.substrate.telemetry.log_redaction import redact
 from .runtime import ENTRY
 from .runtime.profile import AUDIT_ENV, MANIFEST_ENV, deploy_profile, validate_profile
 from .runtime.profile import prompt_profile_identity as prompt_profile_identity
-from .task_policy import AGENT_DECLARATION, WORKSPACE_MODE, skill_path, system_prompt_path
+from .task_policy import AGENT_DECLARATION, WORKSPACE_MODE, WORKSPACE_TOOLS, skill_path, system_prompt_path
 
 _SOURCE_REFERENCES = load_json_strict(asset("sources").read_bytes())
 SWARM_PIN = _SOURCE_REFERENCES["jiuwenswarm"]["commit"]
@@ -332,6 +332,14 @@ def partial_response(stdout, request_id):
     return records, usage
 
 
+def _validate_tool_policy(tools, workspace_task, profile):
+    if workspace_task:
+        if profile not in (None, "native") or tools != frozenset(WORKSPACE_TOOLS):
+            raise ValueError("Invalid JiuwenSwarm workspace tool policy")
+    elif not tools <= {"read_file", "write_file", "list_files"}:
+        raise ValueError("Only native file tools are supported by this prototype")
+
+
 class JiuwenSwarmAdapter(HarnessTaskRunner):
     """Single-Agent Target with explicitly selected candidate Skills and file tools."""
 
@@ -360,6 +368,10 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
         max_turns=3,
         timeout=160,
         allowed_tools=("read_file",),
+        workspace_task=False,
+        workspace_mode=None,
+        workspace_transport="cli",
+        native_harness=False,
         runs_root=None,
         agent_id="corsi_target",
         run_timeout=None,
@@ -384,6 +396,24 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
         self.max_turns = max_turns
         self.timeout = timeout
         self.allowed_tools = frozenset(allowed_tools)
+        self.workspace_task = workspace_task
+        if workspace_mode not in (None, "normal", "code"):
+            raise ValueError("Unknown Jiuwen workspace_mode")
+        if workspace_transport not in ("cli", "agentos"):
+            raise ValueError("Unknown Jiuwen workspace transport")
+        if workspace_mode == "normal" and workspace_transport != "agentos":
+            raise ValueError("Jiuwen standalone normal requires workspace_transport=agentos")
+        # The controller forwards the mode to the Broker. Only the inner runner
+        # has a mounted checkout and can enable the workspace tool policy.
+        if workspace_transport == "agentos" and workspace_mode is None:
+            raise ValueError("Jiuwen AgentOS requires an explicit workspace_mode")
+        if native_harness and workspace_transport != "agentos":
+            raise ValueError("Native Harness requires AgentOS source execution")
+        if workspace_mode is not None and not (container_image or workspace_task):
+            raise ValueError("Jiuwen workspace options require a repository Task or Broker image")
+        self.workspace_mode = workspace_mode
+        self.workspace_transport = workspace_transport
+        self.native_harness = native_harness
         self.prompt_profile = validate_profile(prompt_profile)
         if runtime_identity is not None or container_image:
             from corsi.agents.jiuwenswarm import release_identity
@@ -402,8 +432,7 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
             raise ValueError("The Skill prompt profile requires only read_file")
         if self.prompt_profile == "qa_text_v1" and self.allowed_tools:
             raise ValueError("The text prompt profile requires an empty tool policy")
-        if not self.allowed_tools <= {"read_file", "write_file", "list_files"}:
-            raise ValueError("Only native file tools are supported by this prototype")
+        _validate_tool_policy(self.allowed_tools, self.workspace_task, self.prompt_profile)
         self.runs_root = Path(runs_root) if runs_root is not None else None
         self.agent_id = agent_id
         validate_execution_options(llm_config, max_turns, preflight_timeout)
@@ -451,6 +480,10 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
                 "max_turns": self.max_turns,
                 "timeout": self.timeout,
                 "allowed_tools": self.allowed_tools,
+                "workspace_task": self.workspace_task,
+                "workspace_mode": self.workspace_mode,
+                "workspace_transport": self.workspace_transport,
+                "native_harness": self.native_harness,
                 "runs_root": self.runs_root,
                 "agent_id": self.agent_id,
                 "run_timeout": self.run_timeout,
@@ -521,8 +554,7 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
             validate_model_options(execution["llm_config"])
             if execution["run_timeout"] is not None:
                 validate_execution_options(execution["llm_config"], execution["max_turns"], execution["run_timeout"])
-            if not execution["allowed_tools"] <= {"read_file", "write_file", "list_files"}:
-                raise ValueError("Only native file tools are supported by this prototype")
+            _validate_tool_policy(execution["allowed_tools"], execution["workspace_task"], execution["prompt_profile"])
             candidate = checked_directory(materialized_dir)
             working = Path(working_dir).resolve(strict=True)
             if not candidate.is_dir() or not working.is_dir():
@@ -625,7 +657,7 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
                 "type": "run",
                 "request_id": request_id,
                 "input": task_prompt,
-                "mode": WORKSPACE_MODE,
+                "mode": WORKSPACE_MODE if execution["workspace_task"] else "agent.work.normal",
                 "skills": skills,
                 "mcp": [],
                 "agent": {
@@ -646,6 +678,26 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
                 "max_turns": execution["max_turns"],
             }
             env = os.environ.copy()
+            entry_args = ["--run-json", "-"]
+            if execution["workspace_task"] and execution["workspace_transport"] == "agentos":
+                # Runtime chat.send uses the checkout, native tools and session mode.
+                # A run_permissions override would force the Process CLI approval rail.
+                request.pop("permissions")
+                request.pop("agent")
+                request["workspace"]["trusted_dirs"] = [str(working)]
+                request["mode"] = "normal" if execution["workspace_mode"] == "normal" else "agent.code.normal"
+                if execution["native_harness"]:
+                    if skills or not hasattr(self, "artifact_tree"):
+                        raise ValueError("Native Harness requires a source artifact without peripheral Skills")
+                    request["native_harness"] = True
+                    # Jiuwen accepts 1..1000 turns. Omit the deadline-only
+                    # sentinel so the native runtime handles its own limits.
+                    if execution["max_turns"] == 2**31 - 1:
+                        request.pop("max_turns")
+                else:
+                    request["system_prompt"] = instructions
+                env["JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY"] = "1"
+                entry_args = ["--workspace-agentos"]
             env.pop("CORSI_JIUWEN_SOURCE_ARTIFACT", None)
             if getattr(self, "artifact_tree", None) is not None:
                 env["CORSI_JIUWEN_SOURCE_ARTIFACT"] = "verified"
@@ -673,7 +725,7 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
                 env["CORSI_JIUWEN_COMPACT_OBSERVATIONS"] = "1"
             run = ProcessRun()
             stdout, stderr = await run.execute(
-                [execution["python_executable"], "-B", str(ENTRY), "--run-json", "-"],
+                [execution["python_executable"], "-B", str(ENTRY), *entry_args],
                 json.dumps(request).encode(),
                 cwd=run_root,
                 env=env,
@@ -756,10 +808,13 @@ class JiuwenSwarmSourceAdapter(SourceArtifactTarget, JiuwenSwarmAdapter):
     materialize_peripherals = staticmethod(materialize_benchmark)
 
     def __init__(self, llm_config, *, source_build_identity, source_resources="text", **options):
-        from corsi.agents.jiuwenswarm.source import resource_components
+        from corsi.agents.jiuwenswarm.source import NATIVE_LAYOUTS, resource_components
 
         resource_components(source_resources, source_identity=source_build_identity)
         self.source_resources = source_resources
+        layout = source_build_identity.get("source_layout")
+        if isinstance(layout, str) and layout in NATIVE_LAYOUTS:
+            options["native_harness"] = True
         if source_resources == "joint":
             options.update(prompt_profile="qa_skill_v1", allowed_tools=("read_file",))
         if source_build_identity.get("task_image") != options.get("container_image"):
@@ -791,6 +846,8 @@ class JiuwenSwarmSourceAdapter(SourceArtifactTarget, JiuwenSwarmAdapter):
 
         from corsi.agents.components import resource_files
 
+        from .source import SWEBENCH_SOURCE_PROFILE
+
         if self.source_resources == "text":
             return super().prepare_peripherals(root, destination, source_paths)
         destination = self.materialize_peripherals(destination)
@@ -803,7 +860,7 @@ class JiuwenSwarmSourceAdapter(SourceArtifactTarget, JiuwenSwarmAdapter):
         (destination / AGENT_DECLARATION).write_text(
             yaml.safe_dump(
                 dict(
-                    mode=WORKSPACE_MODE,
+                    mode=WORKSPACE_MODE if self.source_resources == SWEBENCH_SOURCE_PROFILE else "agent.work.normal",
                     tools=tools,
                     skills=skills,
                 )
@@ -816,6 +873,8 @@ class JiuwenSwarmSourceAdapter(SourceArtifactTarget, JiuwenSwarmAdapter):
         from corsi.agents.jiuwenswarm.source import SWEBENCH_SOURCE_PROFILE
 
         workspace = (ctx or {}).get("repository_workspace")
+        if self.native_harness and workspace is None:
+            raise ValueError("Native Jiuwen Harness requires a repository workspace")
         if self.source_resources == SWEBENCH_SOURCE_PROFILE and workspace is None:
             raise ValueError("The swebench_source JiuwenSwarm profile requires a repository workspace")
         return await super().arun_task(materialized_dir, task_prompt, working_dir, ctx)

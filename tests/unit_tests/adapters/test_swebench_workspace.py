@@ -436,15 +436,31 @@ def test_jiuwen_classifies_native_stops():
     )
     generation_stop = '{"code":"RUNTIME_ERROR","message":"APIError: Incomplete model response"}'
     assert jiuwenswarm._settled_stop(generation_stop) == "pending_gateway_stop"
+    retry = (
+        "BadRequestError: Error code: 400 - "
+        "{'error': {'message': 'Model output limit reached', 'type': 'generation_limit'}}"
+    )
+    assert jiuwenswarm._settled_stop(json.dumps(dict(code="RUNTIME_ERROR", message=retry))) == "pending_gateway_stop"
+    denied = "PermissionDeniedError: Error code: 403 - Trusted model policy rejected request"
+    assert jiuwenswarm._settled_stop(json.dumps(dict(code="RUNTIME_ERROR", message=denied))) is None
     assert not jiuwenswarm._settled_stop('{"code":"RUNTIME_ERROR"}')
 
 
 def test_swebench_candidate_keeps_the_selected_repair_skill(tmp_path):
     root = materialize_benchmark(tmp_path / "source", profile=SWEBENCH_RESOURCE_PROFILE)
+    import yaml
+
     tools = jiuwenswarm.WORKSPACE_TOOLS
+    assert tools == ("bash", "read_file", "edit_file", "grep", "glob", "write_file", "list_files")
+    declaration = root / "agent.yaml"
+    agent = yaml.safe_load(declaration.read_text())
+    assert agent["mode"] == "agent.code.normal"
+    agent["mode"] = "agent.work.normal"
+    declaration.write_text(yaml.safe_dump(agent))
     validate_container_resources(root, allowed_tools=tools)
     assert (root / "skills/repository_repair/SKILL.md").is_file()
     jiuwenswarm._select_workspace_tools(root)
+    assert yaml.safe_load(declaration.read_text())["mode"] == "agent.code.normal"
     assert load_agent_resources(root, tools) == (
         list(tools),
         ["repository_repair"],
@@ -811,6 +827,15 @@ def test_workspace_failure_requires_clean_container_and_settled_audit(
         result["failure_kind"] = "execution_timeout"
 
     def execute(request, *, cancelled):
+        payload = json.loads(broker_task.decode_files(request["files"])[broker_task.TASK_REQUEST_NAME])
+        if case == "settled_stop":
+            assert payload["workspace_transport"] == "agentos"
+            assert payload["workspace_mode"] == "normal"
+            assert payload["native_harness"] is True
+        else:
+            assert "native_harness" not in payload
+            assert "workspace_transport" not in payload
+            assert "workspace_mode" not in payload
         return dict(
             run_id=request["run_id"],
             resources={"task": "task-container"},
@@ -831,6 +856,10 @@ def test_workspace_failure_requires_clean_container_and_settled_audit(
         max_calls=24,
         container_image="test-image",
     )
+    if case == "settled_stop":
+        broker_adapter.workspace_transport = "agentos"
+        broker_adapter.workspace_mode = "normal"
+        broker_adapter.native_harness = True
 
     def run_task(resources, prompt, working, *, ctx):
         return asyncio.run(broker_task.run_task(broker_adapter, resources, prompt, ctx))
@@ -1035,3 +1064,50 @@ def test_swebench_target_fails_only_the_task_for_settled_model_call_budget(tmp_p
         assert failure.facts["output"]["failure_kind"] == "model_call_budget"
         assert failure.facts["token_usage"]["complete"] is True
         assert failure.facts["token_usage"]["usage"] == dict(input_tokens=8, output_tokens=2)
+
+
+def test_swebench_grades_only_verified_rate_limit_recovery(monkeypatch):
+    from dataclasses import asdict
+
+    from adapters.benchmarks.swebench import benchmark
+    from corsi.substrate.metering.external_usage import collect_usage
+
+    identity = dict(task_id="one", content_id="abc", repetition=0)
+    task = SimpleNamespace(**identity, split="test")
+    private = {"one": dict(content_id="abc", split="test", instance={})}
+    context = SimpleNamespace(
+        read_artifact=lambda ref: json.dumps(private).encode(),
+        read_execution_artifact=lambda output, kind: b"patch",
+        write_artifact=lambda name, data: name,
+    )
+    grader = benchmark.SWEBench(context, "ref")
+    monkeypatch.setattr(benchmark, "evaluate_patch", lambda *a, **kw: dict(run_id="one", resolved=1))
+    request = dict(model="m", request_audit=dict(messages_sha256="same", tool_count=7))
+    rejected = dict(**request, status_code=429, error="Model HTTP 429", retryable_rate_limit=True, usage=None)
+    success = dict(
+        **request,
+        status_code=200,
+        finish_reason="stop",
+        usage=dict(prompt_tokens=4, completion_tokens=2, total_tokens=6),
+    )
+    records = [rejected, success]
+    usage = asdict(collect_usage(records))
+    usage["latency_ms"] = 123.4
+    payload = dict(
+        **identity,
+        usage=usage,
+        external_usage_complete=False,
+        trace=[dict(type="trusted_model_gateway", records=records, violations=[])],
+    )
+    output = dict(**identity, status="completed", payload=payload)
+    with pytest.raises(AdapterError, match="billing incomplete"):
+        grader.grade(task, output, timeout=1)
+    payload["recovered_gateway_rate_limit"] = True
+    assert grader.grade(task, output, timeout=1)["scores"] == {"resolved": 1, "tokens": 6}
+    usage.update(prompt_tokens=5, total_tokens=7)
+    with pytest.raises(AdapterError, match="billing incomplete"):
+        grader.grade(task, output, timeout=1)
+    usage.update(prompt_tokens=4, total_tokens=6)
+    success["usage"] = None
+    with pytest.raises(AdapterError, match="billing incomplete"):
+        grader.grade(task, output, timeout=1)

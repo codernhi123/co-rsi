@@ -11,6 +11,7 @@ from corsi.substrate.json_io import load_json_strict
 from corsi.substrate.storage._archive_storage import read_regular
 
 from . import lite, verified
+from .local_images import image_options
 
 LOCAL_MANIFEST = "local_manifest"
 LITE_SOURCE = "swebench_lite_v1"
@@ -50,13 +51,14 @@ class SWEBenchData:
 
     @staticmethod
     def recipe_config(config):
-        if set(config) != {"manifest"}:
+        if set(config) - {"local_images"} != {"manifest"}:
             raise ValueError("A SWE-bench Recipe requires a manifest; use Experiment to select data")
-        return dict(manifest=config["manifest"])
+        return dict(manifest=config["manifest"], **image_options(config))
 
     @staticmethod
     def validate_sampling(config):
-        if set(config) == {"manifest"}:
+        image_options(config)
+        if set(config) - {"local_images"} == {"manifest"}:
             return False
         source = config.get("source", LITE_SOURCE)
         if source not in (LOCAL_MANIFEST, LITE_SOURCE, VERIFIED_SOURCE):
@@ -64,7 +66,7 @@ class SWEBenchData:
         if config.get("scoring", "official") != "official":
             raise ValueError("SWE-bench requires the official scoring protocol")
         fields = {"manifest", "sha256"} if source == LOCAL_MANIFEST else {"instances"}
-        if set(config) - {"source", "counts", "seed", "scoring", *fields}:
+        if set(config) - {"source", "counts", "seed", "scoring", "local_images", *fields}:
             raise ValueError("Unknown SWE-bench config keys")
         counts = config.get("counts")
         count_error = "SWE-bench requires three nonnegative split counts and at least one task"
@@ -87,12 +89,12 @@ class SWEBenchData:
 
     @staticmethod
     def experiment_config(config):
-        path = config["manifest"] if set(config) == {"manifest"} else GENERATED_MANIFEST
-        return dict(manifest=path)
+        path = config["manifest"] if set(config) - {"local_images"} == {"manifest"} else GENERATED_MANIFEST
+        return dict(manifest=path, **image_options(config))
 
     @staticmethod
     def plan_dataset(config, context):
-        if set(config) == {"manifest"}:
+        if set(config) - {"local_images"} == {"manifest"}:
             return None
         result = dict(
             options=config,
@@ -135,6 +137,7 @@ class SWEBenchData:
                 options["seed"],
                 offline=context["offline"],
                 cancelled=context["cancelled"],
+                **image_options(options),
             )
         else:
             from .official import prepare_dependencies

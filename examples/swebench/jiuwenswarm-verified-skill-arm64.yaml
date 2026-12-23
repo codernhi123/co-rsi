@@ -1,0 +1,115 @@
+name: swebench-verified-jiuwenswarm-skill-arm64
+target:
+  kind: agent
+  backend: jiuwenswarm
+  resources: swebench_resources
+  components:
+    skill:
+    - skills/repository_repair/SKILL.md
+  system_prompt: Repair the reported functional bug in the repository workspace. Apply the selected repository_repair
+    guidance in your instructions. Use list_files, glob, grep and read_file to inspect relevant source. Prefer edit_file
+    for focused edits. Read an existing file in full before replacing it with write_file. Check the changed
+    region and use bash for focused checks when feasible. The official tests run separately. Briefly state
+    the changes and the checks you performed.
+  runtime:
+    # The Broker Task resolves CORSI_JIUWEN_BACKEND inside the image. No host checkout is used.
+    container_image: corsi-jiuwenswarm:arm64
+    max_calls: 512
+    max_tokens: 32768
+    max_turns: 512
+    model_only_network: true
+    prompt_profile: native
+    reasoning_effort: high
+    timeout: 540
+    trusted_model_gateway: true
+    upstream_stream: false
+worker:
+  backend: liteagent
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_BASE_URL
+  execution: process
+  max_retry_tokens: null
+  max_tokens: 32768
+  max_turns: 1
+  model_api: chat_completions
+  model_env: WORKER_MODEL_NAME
+  reasoning_effort: high
+  timeout: 600
+  upstream_stream: false
+scope:
+  editable:
+  - skill
+  modules:
+    repository_repair:
+    - skills/repository_repair/SKILL.md
+orchestrator:
+  config:
+    edit_budget: 6
+    max_evidence_chars: 120000
+    objective: Improve only the reusable repository_repair skill from Train evidence.
+      Do not hardcode benchmark tasks or patches.
+  operators:
+    diagnose:
+      config: {}
+      module: library.common.operators.diagnose.component_rca
+      name: ComponentDiagnose
+    filter:
+      use: resource_guard
+    gate:
+      config:
+        maximum_token_ratio: 2.0
+        minimum_retention: 1.0
+        quality_metric: resolved
+        require_strict_improvement: true
+      module: library.common.operators.gate.agent_gate
+      name: AgentGate
+    optimize:
+      config:
+        resource_validator: corsi.agents.jiuwenswarm:validate_agent
+      module: library.common.operators.optimize.component_rca
+      name: ComponentOptimize
+    rollout:
+      config:
+        batch_size: 1
+        num_epochs: 1
+      module: library.common.operators.rollout.epoch_batch
+      name: EpochBatchSampler
+    select:
+      use: greedy_best
+  use: default
+loop:
+  budget:
+    cost_limit: null
+    token_limit: null
+  max_attempts: 1
+  max_retries: 0
+  run_seed: 42
+  stage_timeout: 28800
+  total_timeout: 129600
+evaluation:
+  benchmark:
+    use: swebench
+    config:
+      source: swebench_verified_v1
+      local_images:
+        arch: arm64
+        namespace: co-rsi-local
+        tag: verified
+      seed: 42
+      counts:
+        train: 1
+        val: 1
+        test: 1
+  execution_timeout: 600
+  grading_timeout: 1500
+  recovery:
+    initial_delay: 1
+    max_delay: 10
+    max_retries: 2
+  repetitions: 1
+  total_timeout: 28800
+broker:
+  max_calls: 512
+  artifact_stores:
+    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
+      dataset_cache: workspaces

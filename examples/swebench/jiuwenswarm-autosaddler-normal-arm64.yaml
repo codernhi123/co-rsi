@@ -1,0 +1,138 @@
+name: swebench-verified-jiuwenswarm-autosaddler-normal-arm64
+target:
+  kind: agent
+  backend: jiuwenswarm-source
+  resources: text
+  components:
+    code:
+    - sources/jiuwenswarm/jiuwenswarm/agents/harness/minimal/prompt.py
+  system_prompt: ''
+  runtime:
+    container_image: corsi-jiuwenswarm:latest
+    max_calls: 2147483647
+    max_tokens: 32768
+    max_turns: 2147483647
+    model_only_network: true
+    prompt_profile: native
+    reasoning_effort: high
+    timeout: 7200
+    trusted_model_gateway: true
+    upstream_stream: false
+    source_layout: native-normal
+    workspace_transport: agentos
+    workspace_mode: normal
+    source_environment: /opt/corsi/jiuwenswarm-source
+worker:
+  backend: liteagent
+  execution: process
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_BASE_URL
+  max_retry_tokens: null
+  max_tokens: 32768
+  max_turns: 1
+  model_api: chat_completions
+  model_env: WORKER_MODEL_NAME
+  reasoning_effort: high
+  timeout: 1200
+  upstream_stream: false
+scope:
+  editable:
+  - code
+  readonly: []
+  modules:
+    native_prompt:
+    - sources/jiuwenswarm/jiuwenswarm/agents/harness/minimal/prompt.py
+orchestrator:
+  use: autosaddler
+  config:
+    max_iterations: 5
+    max_rollouts: null
+    task_selection: epoch_shuffled
+    batch_size: 12
+    capability_phase_iterations: null
+    capability_phase_epochs: 1
+    acceptance_policy: matched_valid_strict_improvement
+    development_policy: full_on_accept
+    ranking_policy: mean_development_score
+    pass_threshold: 1.0
+    enable_reflection: true
+    enable_composition: false
+    skip_evolve_when_single_parent: true
+    enforce_steering_scope: false
+    steering_forbidden_extensions:
+    - .py
+    anti_cheating: true
+    verify_python_syntax: true
+    verify_json_and_hooks: true
+    session_retries: 2
+    max_evidence_chars: 60000
+    max_trace_chars: 4000
+    max_diff_chars: 6000
+    primary_metric: null
+  operators:
+    diagnose:
+      use: autosaddler_analyst
+      config:
+        max_evidence_chars: 60000
+        session_retries: 2
+    optimize:
+      use: autosaddler_editor
+      config:
+        objective: Improve general coding behavior in JiuwenSwarm Normal evaluation mode. Change only the strings
+          SYSTEM_PROMPT, BASH_DESCRIPTION, READ_FILE_DESCRIPTION or READ_FILE_LIMIT_DESCRIPTION in minimal/prompt.py.
+          Keep each string within 130% of its original character count. Preserve placeholders and tool contracts.
+          Explain how the change addresses observed behavior. Avoid task names, benchmark details, repository-specific
+          instructions and fixed answers.
+    filter:
+      module: library.domains.swebench.operators.filter.jiuwenswarm_native_filter
+      name: JiuwenAutoSaddlerFilter
+      config:
+        required_entries:
+          sources/jiuwenswarm/jiuwenswarm/agents/harness/minimal/prompt.py: true
+loop:
+  budget:
+    cost_limit: null
+    token_limit: null
+  max_attempts: 5
+  max_retries: 0
+  run_seed: 42
+  stage_timeout: 86400
+  total_timeout: 518400
+  scheduling:
+    parallelism: 4
+    quotas:
+      compute:
+        slots: 4
+      search:
+        frontier: 4
+      model:
+        target_limit: 4
+evaluation:
+  benchmark:
+    use: swebench
+    config:
+      source: swebench_verified_v1
+      local_images:
+        arch: arm64
+        namespace: co-rsi-local
+        tag: verified
+      seed: 42
+      counts:
+        train: 60
+        val: 12
+        test: 12
+  execution_timeout: 7500
+  grading_timeout: 900
+  recovery:
+    initial_delay: 1
+    max_delay: 10
+    max_retries: 2
+  repetitions: 1
+  total_timeout: 432000
+broker:
+  max_calls: 2147483647
+  artifact_stores:
+    CORSI_JIUWENSWARM_SOURCE_ARTIFACTS:
+      target_source: artifacts
+    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
+      dataset_cache: workspaces

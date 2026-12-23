@@ -16,6 +16,10 @@ from corsi.agents.source_artifact import artifact_mounts, source_options
 ARTIFACT = Path("/opt/corsi-source/jiuwenswarm-runtime.tar.gz")
 BEHAVIOR_LAYOUT = "harness-behavior"
 TREE_LAYOUT = "harness-subtrees"
+NATIVE_LAYOUTS = {
+    "native-normal": ("normal", "sources/jiuwenswarm/jiuwenswarm/agents/harness/minimal/prompt.py"),
+    "native-code": ("code", "sources/jiuwenswarm/jiuwenswarm/agents/harness/code/prompt/code_prompt_builder.py"),
+}
 SWEBENCH_SOURCE_PROFILE = "swebench_source"
 SWEBENCH_SKILL = "skills/repository_repair/SKILL.md"
 
@@ -78,7 +82,7 @@ def resource_components(profile="text", *, source_identity=None):
     elif subtree_layout(source_identity or {}) is not None:
         source_paths(source_identity)
         code = layout["include"]
-    elif layout == BEHAVIOR_LAYOUT or isinstance(layout, dict):
+    elif isinstance(layout, dict) or layout in (BEHAVIOR_LAYOUT, *NATIVE_LAYOUTS):
         code = source_paths(source_identity)
     else:
         code = (CORE_FILE, IO_FILE)
@@ -112,11 +116,7 @@ def validate_experiment_profile(profile, task_kind, scope, *, strategy=None):
         (["prompt", "skill"], ["code"]),
     )
     valid_editable = isinstance(editable, list) and all(isinstance(name, str) for name in editable)
-    if (
-        strategy == "component_rca"
-        and valid_editable
-        and (sorted(editable), readonly) in component_scopes
-    ):
+    if strategy == "component_rca" and valid_editable and (sorted(editable), readonly) in component_scopes:
         return
     if not (joint or code_only) or not scope.get("modules"):
         raise ValueError("SWE-bench source evolution requires explicit modules for code or joint AHE resources")
@@ -161,6 +161,8 @@ def experiment_resource_profile(policy):
 def source_paths(identity):
     """Return the candidate paths, using frozen identities without expanding them."""
     layout = identity.get("source_layout", "entry")
+    if isinstance(layout, str) and layout in NATIVE_LAYOUTS:
+        return (NATIVE_LAYOUTS[layout][1],)
     if layout == "entry":
         return (CORE_FILE,)
     if layout == "process-cli":
@@ -229,6 +231,15 @@ def normalize_options(config, *, base_dir=None):
     explicit_layout = "source_layout" in config or (isinstance(frozen, dict) and "source_layout" in frozen)
     previous_layout = frozen.get("source_layout", "entry") if isinstance(frozen, dict) else "entry"
     layout = config.pop("source_layout", previous_layout)
+    if isinstance(layout, str) and layout in NATIVE_LAYOUTS:
+        mode, _ = NATIVE_LAYOUTS[layout]
+        if resources != "text" or config.get("prompt_profile", "native") != "native":
+            raise ValueError("Native Jiuwen layouts require source-only resources and the native profile")
+        transport = config.setdefault("workspace_transport", "agentos")
+        if transport != "agentos" or config.setdefault("workspace_mode", mode) != mode:
+            raise ValueError("Native Jiuwen layout and AgentOS workspace mode disagree")
+    elif resources != SWEBENCH_SOURCE_PROFILE and {"workspace_mode", "workspace_transport"}.intersection(config):
+        raise ValueError("Jiuwen workspace options require swebench_source resources or a native layout")
     if layout == BEHAVIOR_LAYOUT:
         layout = (
             previous_layout

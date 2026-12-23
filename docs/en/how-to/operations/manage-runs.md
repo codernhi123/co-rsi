@@ -36,6 +36,8 @@ When evolution is interrupted, keep the original output directory. Resume reuses
 
 With an automatic Broker, resume reuses the archived Docker setup, role images, and model policy. Choose a separate output directory whenever you change model endpoints, credentials, or images.
 
+When the last controller disconnects, CO-RSI stops the automatic local Broker only after confirming task cleanup. It retains the container and state volume for reuse and resume. Other active controllers or unconfirmed cleanup keep the service running. External Brokers remain under operator control.
+
 ```sh
 uv run corsi run --output ./runs/searchqa/evolution --resume --audit-final
 ```

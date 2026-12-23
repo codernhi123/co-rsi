@@ -20,6 +20,22 @@ _logger = logging.getLogger(__name__)
 _EXPIRY_WARNING_INTERVAL = 60
 
 
+def _cleanup_confirmed(directory):
+    """An unreadable or unsettled record keeps the recovery service alive."""
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".json"):
+                    continue
+                with open(entry.path, encoding="utf-8") as source:
+                    record = json.load(source)
+                if not isinstance(record, dict) or record.get("cleanup_confirmed") is not True:
+                    return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def handler(broker):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -60,6 +76,8 @@ def handler(broker):
                     result = broker.create(request)
                 elif operation == "health" and set(request) == {"run_id", "execution_id"}:
                     result = broker.health() if hasattr(broker, "health") else {}
+                    if (run_id, execution_id) == ("local-release", "idle") and hasattr(broker, "directory"):
+                        result = dict(result, cleanup_confirmed=_cleanup_confirmed(broker.directory))
                 elif operation == "artifact":
                     if set(request) != {"run_id", "execution_id", "artifact_id", "offset", "limit"}:
                         raise ValueError("Unexpected Broker artifact arguments")
@@ -123,7 +141,8 @@ def expire(broker, stopped):
                     pass  # Retry removal on the next sweep.
                 continue
             deadline = record.get("deadline")
-            if type(deadline) not in (int, float) or not deadline <= time.time():
+            reconcile = record.get("status") == "setup_failed" and record.get("pending_create")
+            if not reconcile and (type(deadline) not in (int, float) or not deadline <= time.time()):
                 continue
             run_id, execution_id = record.get("run_id"), record.get("execution_id")
             if not all(isinstance(value, str) and value for value in (run_id, execution_id)):

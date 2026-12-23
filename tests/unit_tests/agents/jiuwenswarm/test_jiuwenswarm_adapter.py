@@ -21,6 +21,79 @@ from corsi.agents.jiuwenswarm.runner import (
 
 
 class ResourceTests(unittest.TestCase):
+    def test_agentos_replaces_only_system_message_on_each_call(self):
+        from corsi.agents.jiuwenswarm.runtime.run_agent import _replace_workspace_system
+
+        history = [dict(role="user", content="task"), dict(role="tool", content="test result")]
+        messages = [dict(role="system", content="native"), *history]
+        for prompt in ("first", "second\n\n## Selected skill: example\n\nguidance\n"):
+            _replace_workspace_system(messages, prompt)
+            self.assertEqual(messages, [dict(role="system", content=prompt), *history])
+        for invalid in ([], history, [messages[0], *messages]):
+            with self.assertRaises(ValueError):
+                _replace_workspace_system(invalid, "candidate")
+
+    def test_workspace_cannot_fall_back_to_host_cli(self):
+        from tests.unit_tests.agents.jiuwenswarm.broker_payload import llm
+
+        for options in (
+            dict(workspace_mode="code"),
+            dict(workspace_mode="normal", workspace_transport="agentos"),
+            dict(workspace_transport="agentos"),
+            dict(native_harness=True),
+        ):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                JiuwenSwarmAdapter(llm(), **options)
+
+    def test_native_task_requires_source_agentos_and_workspace(self):
+        from adapters.targets.harness import jiuwenswarm as task
+        from tests.unit_tests.agents.jiuwenswarm.broker_payload import task_payload
+
+        payload = dict(
+            task_payload(),
+            backend="jiuwenswarm-source",
+            source_artifact={},
+            native_harness=True,
+            workspace_mode="code",
+            workspace_transport="cli",
+            enable_file_tools=False,
+            timeout=30,
+            deadline=1,
+        )
+        with self.assertRaisesRegex(ValueError, "AgentOS source"):
+            task.preflight(payload, source_build=True)
+        payload["workspace_transport"] = "agentos"
+        with self.assertRaisesRegex(ValueError, "repository Task"):
+            task.execute(payload, "task", None, None, None, None, source_build=True)
+        with self.assertRaisesRegex(ValueError, "AgentOS source"):
+            task.execute(payload, "task", None, None, None, None, source_build=False)
+
+    def test_arm64_example_uses_broker_without_host_source(self):
+        from corsi.run.experiment import plan_experiment
+        from tests.support.paths import PROJECT
+
+        example = PROJECT / "examples/swebench/jiuwenswarm-verified-skill-arm64.yaml"
+        with tempfile.TemporaryDirectory() as tmp:
+            recipe = plan_experiment(example, Path(tmp) / "prepare")["recipe"]
+        config = recipe["target"]["adapter"]["config"]
+        self.assertEqual(config["container_image"], "corsi-jiuwenswarm:arm64")
+        self.assertIsNone(config.get("source_dir"))
+
+    def test_workspace_transport_requires_native_container(self):
+        from corsi.agents.jiuwenswarm import normalize_options
+
+        container = dict(container_image="jiuwen:test", model_only_network=True, trusted_model_gateway=True)
+        for options in (
+            dict(workspace_transport="agentos"),
+            dict(container, workspace_mode="normal"),
+            dict(container, workspace_transport="unknown"),
+            dict(container, workspace_transport="agentos", allowed_tools=["read_file"]),
+            dict(container, workspace_transport="agentos", workspace_mode="work"),
+            dict(container, workspace_transport="agentos", prompt_profile="qa_text_v1"),
+        ):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "workspace"):
+                normalize_options(options)
+
     def test_unsupported_model_options_are_rejected_instead_of_ignored(self):
         from adapters.workers.jiuwenswarm import JiuwenSwarmWorker
 
@@ -381,6 +454,60 @@ class AdapterRecoveryTests(unittest.TestCase):
                 _, _, _, next_error = adapter.run_task(candidate, "test", working)
                 self.assertIsNotNone(next_error)
                 self.assertEqual(len(captured), 1)
+                self.assertEqual(request["mode"], "agent.work.normal")
+
+                from corsi.adapters.targets.harness.jiuwenswarm import _select_workspace_tools
+
+                _select_workspace_tools(candidate)
+                tools = module.WORKSPACE_TOOLS
+                config = dict(adapter.llm_config, api_key="fake-old-key", max_tokens=37)
+                with self.assertRaisesRegex(ValueError, "Only native file tools"):
+                    module.JiuwenSwarmAdapter(config, source_dir=source, allowed_tools=tools)
+                workspace = module.JiuwenSwarmAdapter(
+                    config, source_dir=source, allowed_tools=tools, workspace_task=True, timeout=300
+                )
+                _, _, _, error = workspace.run_task(candidate, "test", working)
+                self.assertIsNone(error)
+                request = captured[-1][1]
+                self.assertEqual(request["mode"], "agent.code.normal")
+                self.assertEqual(request["agent"]["tools"], list(tools))
+                self.assertEqual(request["permissions"]["tools"], dict.fromkeys(tools, "allow"))
+                self.assertEqual(captured[-1][0][-2:], ["--run-json", "-"])
+                for mode, runtime_mode in (("normal", "normal"), ("code", "agent.code.normal")):
+                    with self.subTest(mode=mode):
+                        native = module.JiuwenSwarmAdapter(
+                            config,
+                            source_dir=source,
+                            allowed_tools=tools,
+                            workspace_task=True,
+                            workspace_transport="agentos",
+                            workspace_mode=mode,
+                            timeout=300,
+                        )
+                        _, _, _, error = native.run_task(candidate, "test", working)
+                        self.assertIsNone(error)
+                        command, body, options, _ = captured[-1]
+                        self.assertEqual(command[-1], "--workspace-agentos")
+                        self.assertEqual(body["mode"], runtime_mode)
+                        self.assertNotIn("permissions", body)
+                        self.assertNotIn("agent", body)
+                        self.assertEqual(body["workspace"]["trusted_dirs"], [str(working)])
+                        self.assertEqual(request["agent"]["instructions"], body["system_prompt"])
+                        self.assertEqual(body["input"], "test")
+                        self.assertEqual(options["env"]["JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY"], "1")
+                        native.native_harness = True
+                        native.max_turns = 2**31 - 1
+                        native.artifact_tree = {"jiuwenswarm/__init__.py": {}}
+                        _, _, _, error = native.run_task(candidate, "test", working)
+                        self.assertIsNone(error)
+                        _, body, options, _ = captured[-1]
+                        self.assertIs(body["native_harness"], True)
+                        self.assertNotIn("max_turns", body)
+                        self.assertGreater(body["timeout_seconds"], 0)
+                        self.assertNotIn("system_prompt", body)
+                        self.assertEqual(body["skills"], [])
+                        self.assertEqual(body["input"], "test")
+                        self.assertEqual(options["env"]["CORSI_JIUWEN_SOURCE_ARTIFACT"], "verified")
 
 
 if __name__ == "__main__":

@@ -90,6 +90,86 @@ def verify_origins():
                     raise RuntimeError("Unexpected upstream module origin: " + name)
 
 
+def _replace_workspace_system(messages, prompt):
+    """Replace the single system message without touching tools or conversation history."""
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("Missing Jiuwen workspace messages")
+    roles = [m.get("role") if isinstance(m, dict) else m.role for m in messages]
+    if roles[0] != "system" or roles.count("system") != 1:
+        raise ValueError("Expected a single leading Jiuwen system message")
+    first = messages[0]
+    if isinstance(first, dict):
+        messages[0] = dict(first, content=prompt)
+    else:
+        messages[0] = first.model_copy(update={"content": prompt})
+
+
+def _install_workspace_prompt(prompt):
+    """Apply the candidate after native prompt assembly in this one-shot process."""
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.core.runner.callback.errors import AbortError
+    from openjiuwen.core.runner.callback.events import LLMCallEvents
+
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("AgentOS requires a non-empty candidate system prompt")
+
+    async def apply_prompt(messages, *args, **kwargs):
+        try:
+            _replace_workspace_system(messages, prompt)
+        except Exception as error:
+            raise AbortError("Invalid Jiuwen workspace system message", cause=error) from error
+
+    for event in (LLMCallEvents.LLM_INVOKE_INPUT, LLMCallEvents.LLM_STREAM_INPUT):
+        Runner.callback_framework.on(event, priority=-1000, namespace="corsi_workspace")(apply_prompt)
+
+
+def _run_workspace_agentos(machine_entry):
+    """Use Runtime chat.send with the pinned CLI's metering and event protocol."""
+    import asyncio
+    import json
+    from dataclasses import fields
+    from types import SimpleNamespace
+
+    from jiuwenswarm.channels.process_cli import machine
+    from jiuwenswarm.channels.process_cli.protocol import OneShotRunInput
+
+    # Normal has no custom Agent definition or CLI host tools. RunLimits still
+    # observes every model call; MinimalAdapter has no configure_process_cli_run.
+    class WorkspaceClient(machine.InProcessRuntimeClient):
+        def stream(self, request, *, on_agent_ready=None):
+            if request.params["mode"] == "normal":
+                return super().stream(request)
+            return super().stream(request, on_agent_ready=on_agent_ready)
+
+    with machine_entry.protocol_stdout() as output, machine_entry.command_signals() as signals:
+        data = json.load(sys.stdin)
+        mode = data.pop("mode")
+        native_harness = data.pop("native_harness", False)
+        if native_harness and not os.environ.get("CORSI_JIUWEN_SOURCE_ARTIFACT"):
+            raise ValueError("Native Harness requires a verified source artifact")
+        if not native_harness:
+            prompt = data.pop("system_prompt")
+        if mode not in ("normal", "agent.code.normal") or data.get("agent") or data.get("permissions"):
+            raise ValueError("Invalid Jiuwen AgentOS workspace request")
+        from io import BytesIO
+
+        validated = machine_entry.read_run_input("-", stdin=BytesIO(json.dumps(data).encode()))
+        if validated.host_tools or validated.session_id or validated.workspace is None:
+            raise ValueError("Expected a fresh repository session")
+        validated = machine_entry.prepare_workspace(validated)
+        if not native_harness:
+            _install_workspace_prompt(prompt)
+        # The pinned CLI JSON schema exposes Work and Code only. The public
+        # Runtime mode catalog additionally exposes normal, as used by AgentOS.
+        params = {field.name: getattr(validated, field.name) for field in fields(OneShotRunInput)}
+        params["mode"] = mode
+        writer = machine_entry.OneShotWriter(output, request_id=validated.request_id)
+        operation = machine.run_machine(SimpleNamespace(**params), writer, client_factory=WorkspaceClient)
+        result = asyncio.run(signals.run(operation))
+        writer.write_result(result)
+        return result.exit_code
+
+
 def main():
     # Core imports can emit diagnostics; stdout must remain the native JSONL pipe.
     with redirect_stdout(sys.stderr):
@@ -155,6 +235,8 @@ def main():
         compact_swebench=os.environ.get("CORSI_JIUWEN_COMPACT_OBSERVATIONS") == "1",
     )
     try:
+        if sys.argv[1:] == ["--workspace-agentos"]:
+            raise SystemExit(_run_workspace_agentos(machine_entry))
         upstream_main()
     finally:
         # Lazy imports must satisfy the same origin constraint as startup imports.

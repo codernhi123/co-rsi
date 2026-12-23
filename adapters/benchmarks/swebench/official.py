@@ -57,11 +57,24 @@ def prepare_dependencies(rows, *, offline, cancelled):
             make_env_script_list(row, specs, "testbed")
 
 
+def evaluator_id(local_images=None):
+    base = f"swebench:{EVALUATOR_VERSION}"
+    if local_images is None:
+        return base
+    profile = json.dumps(local_images, sort_keys=True).encode()
+    return f"{base}:local-v1:{hashlib.sha256(profile).hexdigest()}"
+
+
 def run_official_cli():
     """Reuse frozen dependencies and bound network fetches during test setup."""
     import runpy
 
     with dependency_loader(offline=is_offline(), timeout=DEPENDENCY_REQUEST_TIMEOUT):
+        if sys.argv[1:2] == ["--local-images"]:
+            from .local_images import run_local
+
+            run_local(**json.loads(Path("local_images.json").read_bytes()))
+            return
         runpy.run_module("swebench.harness.run_evaluation", run_name="__main__", alter_sys=True)
 
 
@@ -129,7 +142,7 @@ def _run_evaluation(command, directory, timeout):
         time.sleep(delay)
 
 
-def evaluate_patch(row: dict, patch: str, *, timeout: float) -> dict:
+def evaluate_patch(row: dict, patch: str, *, timeout: float, local_images=None, image_id=None) -> dict:
     """Grade one patch and return the official report together with its score.
 
     The caller supplies a trusted private dataset row. Each invocation uses
@@ -145,7 +158,7 @@ def evaluate_patch(row: dict, patch: str, *, timeout: float) -> dict:
     identity = scoring_identity(
         record,
         dataset_digest=hashlib.sha256(dataset).hexdigest(),
-        evaluator_id=f"swebench:{EVALUATOR_VERSION}",
+        evaluator_id=f"{evaluator_id(local_images)}:{image_id}" if local_images else evaluator_id(),
     )
     run_id = f"corsi-{identity[:16]}-{uuid.uuid4().hex[:12]}"
     with tempfile.TemporaryDirectory(prefix="corsi-swebench-") as working:
@@ -169,9 +182,15 @@ def evaluate_patch(row: dict, patch: str, *, timeout: float) -> dict:
             "--timeout",
             str(max(1, int(timeout))),
         ]
+        if local_images is not None:
+            options = dict(run_id=run_id, timeout=max(1, int(timeout) - 30), images=local_images, image_id=image_id)
+            (directory / "local_images.json").write_text(json.dumps(options), encoding="utf-8")
+            command = [*command[:3], "--local-images"]
         try:
             _run_evaluation(command, directory, timeout)
             report = json.loads((directory / f"corsi.{run_id}.json").read_text(encoding="utf-8"))
+            if local_images is not None:
+                image = json.loads((directory / "image.json").read_bytes())
         except subprocess.CalledProcessError as exc:
             detail = f", {exc.stderr}" if exc.stderr else ""
             raise ScoringError(f"SWE-bench evaluator exited with code {exc.returncode}{detail} for {run_id}") from exc
@@ -185,7 +204,10 @@ def evaluate_patch(row: dict, patch: str, *, timeout: float) -> dict:
             log / "run_instance.log"
         )
         score = score_report(instance_id, report, patch_apply_failed=patch_apply_failed)
-        return {**score, "scoring_identity": identity, "run_id": run_id, "report": report}
+        result = {**score, "scoring_identity": identity, "run_id": run_id, "report": report}
+        if local_images is not None:
+            result["image"] = image
+        return result
 
 
 def _patch_apply_failed(log: Path) -> bool:

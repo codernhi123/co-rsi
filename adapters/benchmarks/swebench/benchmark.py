@@ -16,7 +16,8 @@ from corsi.substrate.configuration import fields, text
 from corsi.substrate.json_io import load_json_strict
 from corsi.substrate.storage._archive_storage import read_regular
 
-from .official import EVALUATOR_VERSION, evaluate_patch
+from .local_images import available_instances, image_options
+from .official import EVALUATOR_VERSION, evaluate_patch, evaluator_id
 from .scoring import DependencySetupError, ScoringError
 
 EXECUTION = {"workspace": {"kind": "git"}, "result": {"kind": "git_patch"}}
@@ -47,9 +48,9 @@ class SWEBench:
 
     @classmethod
     def resolve_config(cls, config, *, base_dir):
-        options = fields(config, {}, required=("manifest",))
+        options = fields(config, {"local_images": None}, required=("manifest",))
         path = Path(text(options["manifest"], "manifest"))
-        return {"manifest": str((Path(base_dir) / path).resolve())}
+        return {"manifest": str((Path(base_dir) / path).resolve()), **image_options(config)}
 
     @classmethod
     def input_resources(cls, config):
@@ -91,32 +92,42 @@ class SWEBench:
             )
             tasks.append(task.to_record())
             private[instance_id] = dict(instance=row, content_id=task.content_id, split=split)
+        images = image_options(config)
+        if images:
+            pinned = available_instances(private, images["local_images"])
+            if pinned.keys() != private.keys():
+                raise ValueError("Missing required SWE-bench local image")
+            for instance_id, image_id in pinned.items():
+                private[instance_id]["image_id"] = image_id
         reference = context.write_json("private/swebench-instances.json", private)
+        grader = evaluator_id(**images)
         return prepared_benchmark(
             tasks=tasks,
             private_artifacts=[reference],
             public_artifacts=[],
-            grader_id=cls.grader_id,
-            runtime_id=digest(encode([cls.grader_id, reference["sha256"], tasks])),
+            grader_id=grader,
+            runtime_id=digest(encode([grader, reference["sha256"], tasks])),
             metrics=cls.metrics,
             primary_metric="resolved",
             execution=EXECUTION,
-            grading=dict(instances=reference),
+            grading=dict(instances=reference, **images),
         )
 
     @classmethod
     def create(cls, prepared, context):
         conditions = prepared["conditions"]
         reference = conditions["grading"]["instances"]
+        images = image_options(conditions["grading"])
         if (
-            conditions["grader_id"] != cls.grader_id
+            conditions["grader_id"] != evaluator_id(**images)
             or conditions["metrics"] != cls.metrics
             or reference not in prepared["private_artifacts"]
         ):
             raise ValueError("SWE-bench grading conditions changed")
-        return cls(context, reference)
+        return cls(context, reference, **images)
 
-    def __init__(self, context, reference):
+    def __init__(self, context, reference, *, local_images=None):
+        self.images = {} if local_images is None else dict(local_images=local_images)
         self.context = context
         self.reference = reference
 
@@ -145,15 +156,22 @@ class SWEBench:
 
         invalid_billing = "SWE-bench Target billing incomplete"
         usage = evidence.get("usage")
-        if evidence.get("external_usage_complete") is not True or not isinstance(usage, dict):
+        if not isinstance(usage, dict):
             raise AdapterError(invalid_billing, fatal=True)
+        if evidence.get("external_usage_complete") is not True:
+            from corsi.substrate.sandbox.audit import verified_rate_limit_recovery
+
+            recovered = evidence.get("recovered_gateway_rate_limit") is True
+            if not recovered or not verified_rate_limit_recovery(evidence.get("trace"), usage):
+                raise AdapterError(invalid_billing, fatal=True)
         total, prompt, completion = (usage.get(key) for key in ("total_tokens", "prompt_tokens", "completion_tokens"))
         if any(type(value) is not int or value < 0 for value in (total, prompt, completion)):
             raise AdapterError(invalid_billing, fatal=True)
         if total != prompt + completion:
             raise AdapterError(invalid_billing, fatal=True)
         try:
-            result = evaluate_patch(reference["instance"], patch, timeout=timeout)
+            options = dict(self.images, image_id=reference["image_id"]) if self.images else {}
+            result = evaluate_patch(reference["instance"], patch, timeout=timeout, **options)
         except DependencySetupError as exc:
             # No test container ran. The evaluator can retry only grading using
             # the same completed Target output after the dependency network settles.

@@ -4,6 +4,6 @@ resources:
   declaration: agent.yaml
   default_system_prompt: prompts/system.md
 workspace:
-  mode: agent.work.normal
-  tools: [read_file, write_file, list_files]
+  mode: agent.code.normal
+  tools: [bash, read_file, edit_file, grep, glob, write_file, list_files]
   skill_instruction_bytes: 32768

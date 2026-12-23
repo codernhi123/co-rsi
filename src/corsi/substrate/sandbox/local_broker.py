@@ -4,8 +4,10 @@
 import csv
 import hashlib
 import hmac
+import http.client
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -58,8 +60,7 @@ def engine():
     unix = endpoint and endpoint.startswith("unix:///")
     if not unix:
         raise RuntimeError(
-            "Automatic Broker setup requires a local Unix socket. "
-            "For a remote Engine, configure an external Broker."
+            "Automatic Broker setup requires a local Unix socket. For a remote Engine, configure an external Broker."
         )
     value = json.loads(docker("info", "--format", "{{json .}}"))
     arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(value["Architecture"], value["Architecture"])
@@ -156,7 +157,12 @@ def inspect_image(ref):
 def image(target, platform, root, digest, cancelled, offline, *, probe):
     release = version("corsi")
     suffix = platform.replace("/", "-")
-    if target == "jiuwenswarm" and platform != "linux/amd64":
+    # Prefer an explicitly preloaded native runtime. Keep the existing
+    # amd64 build fallback when the pinned ARM64 image is absent.
+    native = None
+    if target == "jiuwenswarm" and platform == "linux/arm64" and root:
+        native = inspect_image(f"corsi-runtime/jiuwenswarm:{digest[:32]}-{suffix}")
+    if target == "jiuwenswarm" and platform != "linux/amd64" and native is None:
         platform, suffix = "linux/amd64", "linux-amd64"
     repository = os.environ.get("CORSI_IMAGE_REPOSITORY", "").rstrip("/")
     ref = (
@@ -164,7 +170,7 @@ def image(target, platform, root, digest, cancelled, offline, *, probe):
         if root
         else f"{repository + '/' if repository else ''}corsi-runtime-{target}:{release}-{suffix}"
     )
-    candidate = inspect_image(ref)
+    candidate = native if native is not None else inspect_image(ref)
     if candidate is None:
         if root:
             docker("buildx", "version")
@@ -356,7 +362,49 @@ def connect(name, identity, secret_file, capabilities, cancelled, *, probe):
     raise RuntimeError("Local Broker did not pass authenticated readiness checks")
 
 
-def prepare(images, capabilities, policy, *, pinned=None, offline=False, probe=False, cancelled=lambda: False):
+def _release_local(stream, identity, url, secret_file, broker_image):
+    """Serialize last-user shutdown with new connections, including pinned resumes."""
+    import fcntl
+
+    root = secret_file.parent.parent
+    name = "corsi-broker-" + identity[:32]
+    try:
+        with locked(root, lambda: False):
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            container = owned_container(name, identity)
+            if not container or not container["State"]["Running"]:
+                return
+            if container["Image"] != broker_image:
+                return
+            client = BrokerClient(url, read_private(secret_file))
+            status = client.call("health", dict(run_id="local-release", execution_id="idle"))
+            if isinstance(status, dict) and status.get("cleanup_confirmed") is True:
+                docker("stop", "--time", "5", container["Id"])
+    except (OSError, RuntimeError, ValueError, http.client.HTTPException, KeyError):
+        logging.getLogger(__name__).warning("Could not verify or stop local Broker %s", name)
+    finally:
+        stream.close()
+
+
+def _retain_local(lifetime, identity, url, secret_file, broker_image):
+    """Hold a process-scoped shared lock, even while the controller is between tasks."""
+    import fcntl
+
+    stream = (secret_file.parent.parent / (identity + ".users")).open("ab")
+    try:
+        fcntl.flock(stream, fcntl.LOCK_SH)
+        lifetime.callback(_release_local, stream, identity, url, secret_file, broker_image)
+    except BaseException:
+        stream.close()
+        raise
+
+
+def prepare(
+    images, capabilities, policy, *, pinned=None, offline=False, probe=False, cancelled=lambda: False, lifetime=None
+):
     """Return the endpoint and non-secret provenance for a locally managed Broker."""
     if cancelled():
         raise InterruptedError("Broker preparation cancelled")
@@ -481,6 +529,8 @@ def prepare(images, capabilities, policy, *, pinned=None, offline=False, probe=F
             url = connect(name, identity, secret_file, capabilities, cancelled, probe=False)
             if pinned is not None and url != pinned["url"]:
                 raise RuntimeError("Recorded local Broker endpoint changed during recovery")
+            if lifetime is not None:
+                _retain_local(lifetime, identity, url, secret_file, broker_image)
         except BaseException:
             if volume:
                 try:

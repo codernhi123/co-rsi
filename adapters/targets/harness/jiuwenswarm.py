@@ -69,6 +69,25 @@ def checked_environment(deadline):
     return metadata
 
 
+def _validate_workspace_request(payload, source_build):
+    transport = payload.get("workspace_transport", "cli")
+    mode = payload.get("workspace_mode")
+    native_harness = payload.get("native_harness", False)
+    if not isinstance(native_harness, bool):
+        raise ValueError("Invalid native_harness flag")
+    if native_harness and (not source_build or transport != "agentos"):
+        raise ValueError("Native Harness requires AgentOS source execution")
+    if mode is None and transport == "cli":
+        return False
+    if transport not in ("cli", "agentos") or mode not in ("normal", "code"):
+        raise ValueError("Invalid Jiuwen workspace mode or transport")
+    if mode == "normal" and transport != "agentos":
+        raise ValueError("Jiuwen standalone normal requires AgentOS")
+    if "worker_operation" in payload or payload.get("prompt_profile") not in (None, "native"):
+        raise ValueError("Jiuwen workspace options require a native Target")
+    return True
+
+
 def preflight(payload, *, source_build=False):
     required = {
         "backend",
@@ -82,16 +101,19 @@ def preflight(payload, *, source_build=False):
         "runtime_identity",
     }
     optional = {
+        "workspace_mode",
+        "workspace_transport",
         "prompt_profile",
         "prompt_profile_identity",
         "worker_operation",
     }
     if source_build:
-        optional.add("source_artifact")
+        optional.update(("source_artifact", "native_harness"))
     if not isinstance(payload, dict) or not required <= payload.keys() or payload.keys() - required - optional:
         raise ValueError("Invalid Jiuwen Task payload fields")
     from corsi.agents.jiuwenswarm import release_identity
 
+    _validate_workspace_request(payload, source_build)
     if payload["runtime_identity"] != release_identity():
         raise ValueError("Jiuwen Task runtime identity differs from its controller")
     if source_build and ("source_artifact" not in payload or "worker_operation" in payload):
@@ -146,6 +168,9 @@ def execute(
     runs_root=None,
 ):
     """Run a prepared JiuwenSwarm task with optional caller-owned resource settings."""
+    workspace_task = allowed_tools == WORKSPACE_TOOLS
+    if _validate_workspace_request(payload, source_build) and not workspace_task:
+        raise ValueError("Jiuwen workspace options require a repository Task")
     native_config, metadata, deadline = checked
     if payload.get("worker_operation") is not None:
         return execute_worker(payload, question, working, metadata, remaining(deadline))
@@ -162,6 +187,13 @@ def execute(
         adapter_type, runtime_options = source_runtime(payload["source_artifact"], private, metadata)
     if allowed_tools is not None:
         allowed = allowed_tools
+    if workspace_task:
+        runtime_options.update(
+            workspace_task=True,
+            workspace_mode=payload.get("workspace_mode"),
+            workspace_transport=payload.get("workspace_transport", "cli"),
+            native_harness=payload.get("native_harness", False),
+        )
     if runs_root is not None:
         runtime_options["runs_root"] = runs_root
 
@@ -197,7 +229,7 @@ def _select_workspace_tools(source):
     selection = (
         validate_agent(declaration.read_bytes()) if declaration.is_file() else {"mode": WORKSPACE_MODE, "skills": []}
     )
-    selection["tools"] = list(WORKSPACE_TOOLS)
+    selection.update(mode=WORKSPACE_MODE, tools=list(WORKSPACE_TOOLS))
     declaration.write_text(yaml.safe_dump(selection), encoding="utf-8")
 
 
@@ -265,11 +297,14 @@ def _settled_stop(error):
         and detail["message"].startswith("Agent tool allowlist denied: ")
     ):
         return "tool_denied"
-    if (
-        detail.get("code") == "RUNTIME_ERROR"
-        and isinstance(detail.get("message"), str)
-        and detail["message"].endswith("APIError: Incomplete model response")
-    ):
+    message = detail.get("message")
+    if detail.get("code") != "RUNTIME_ERROR" or not isinstance(message, str):
+        return None
+    generation_limit = all(
+        marker in message
+        for marker in ("BadRequestError: Error code: 400", "generation_limit", "Model output limit reached")
+    )
+    if message.endswith("APIError: Incomplete model response") or generation_limit:
         # Only the Broker can confirm a gateway stop from trusted observations.
         return "pending_gateway_stop"
     return None
@@ -285,7 +320,11 @@ def _run_in_workspace(options, question, source, working, private, *, source_bui
         _select_workspace_tools(source)
         allowed_tools = WORKSPACE_TOOLS
         _, skills = native.load_agent_resources(source, allowed_tools)
-        skill_event = _bind_skill_instructions(source, skills)
+        if options.get("native_harness"):
+            if skills:
+                raise ValueError("Native Harness does not accept peripheral Skills")
+        else:
+            skill_event = _bind_skill_instructions(source, skills)
     result = execute(
         options,
         question,

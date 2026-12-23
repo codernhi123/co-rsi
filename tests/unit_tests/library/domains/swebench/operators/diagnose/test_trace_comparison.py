@@ -652,13 +652,21 @@ def test_ahe_debugger_exposes_paired_traces_and_previous_attribution(monkeypatch
         record=stored.__setitem__,
     )
     report = debugger.diagnose(SimpleNamespace(snapshot_id="root", files={}), {"items": []}, ctx)
-    assert "agent.work.normal" in requests["ahe-task-0"][0]
+    assert "agent.code.normal" in requests["ahe-task-0"][0]
     assert "git_patch" in requests["ahe-task-0"][0]
     assert "scored_answers" not in requests["ahe-task-0"][0]
     debugger_input = json.loads(requests["ahe-task-0"][1]["evidence"])
     assert debugger_input["trace_pairs"][0]["dsh"]["resolved"] == 1
     assert debugger_input["trace_pairs"][0]["jiuwenswarm"]["resolved"] == 0
-    assert debugger_input["execution_constraints"]["target_tools"] == ["read_file", "write_file", "list_files"]
+    assert debugger_input["execution_constraints"]["target_tools"] == [
+        "bash",
+        "read_file",
+        "edit_file",
+        "grep",
+        "glob",
+        "write_file",
+        "list_files",
+    ]
     assert debugger_input["execution_constraints"]["editable_components"] == {"prompt": ["prompts/system.md"]}
     assert stored["ahe-evidence"]["previous_change_evaluation"]["changes"] == ["prior"]
     assert "source.py" in report.summary and "prior" in report.summary
@@ -1107,3 +1115,18 @@ def test_ahe_control_and_paired_arms_share_evaluation_and_candidate_scope(scale)
         assert flow["operators"].pop("diagnose")["name"] == name
         assert flow["operators"]["rollout"]["config"]["num_epochs"] == config["loop"]["max_attempts"]
     assert paired == control
+
+
+def test_jiuwen_code_edit_is_a_successful_write():
+    from library.domains.swebench.trace import trace_observations
+
+    call = dict(tool=dict(name="edit_file", call_id="a", arguments={"path": "module.py"}))
+    result = dict(tool_call_id="a", success=True)
+    trace = [
+        dict(type="upstream_record", record=dict(event_type="chat.tool_call", payload=call)),
+        dict(type="upstream_record", record=dict(event_type="chat.tool_result", payload=result)),
+    ]
+    events = tool_actions(trace, "jiuwenswarm")
+    assert events[0]["action"] == "edit"
+    assert events[1]["call_trace_index"] == 0
+    assert trace_observations(trace, "jiuwenswarm")["behavior"]["first_successful_write"]["trace_index"] == 1

@@ -140,10 +140,13 @@ def test_verified_explicit_membership_and_invalid_requests(tmp_path, monkeypatch
         SWEBENCH.validate_sampling({**config, "counts": {"train": 500, "val": 0, "test": 1}, "instances": None})
     with pytest.raises(ValueError, match="Unknown"):
         verified.prepare(
-            tmp_path / "unknown", tmp_path,
+            tmp_path / "unknown",
+            tmp_path,
             {"train": [], "val": [], "test": ["missing"]},
-            {"train": 0, "val": 0, "test": 1}, 1,
-            offline=True, cancelled=lambda: False,
+            {"train": 0, "val": 0, "test": 1},
+            1,
+            offline=True,
+            cancelled=lambda: False,
         )
     with pytest.raises(ValueError, match="explicit"):
         lite.validate_selection(None, counts)
@@ -175,3 +178,46 @@ def test_verified_source_binds_through_experiment_planner(tmp_path):
         "config": {"manifest": "dataset/manifest.json"},
     }
     assert plan["profile"]["dataset_plan"]["data"] == verified.definition()
+
+
+def test_arm64_recipe_selects_only_available_images_and_pins_grading(tmp_path, monkeypatch):
+    from adapters.benchmarks.swebench import benchmark, local_images
+    from corsi.run.experiment import plan_experiment
+
+    project = Path(__file__).resolve().parents[4]
+    example = project / "examples/swebench/jiuwenswarm-verified-skill-arm64.yaml"
+    plan = plan_experiment(example, tmp_path / "output")
+    config = plan["recipe"]["evaluation"]["benchmark"]["config"]
+    images = config["local_images"]
+    assert images == dict(arch="arm64", namespace="co-rsi-local", tag="verified")
+    assert plan["profile"]["dataset_plan"]["options"]["local_images"] == images
+    raw = _raw(tmp_path, _rows())
+    pinned = {f"demo__repo-{i}": f"sha256:{i:064x}" for i in range(3)}
+    monkeypatch.setattr(local_images, "available_instances", lambda ids, options: pinned)
+    counts = dict(train=1, val=1, test=1)
+    selected = verified._selection(raw, counts, 42, local_images=images)
+    assert {ids[0] for ids in selected.values()} == set(pinned)
+    with pytest.raises(ValueError, match="Not enough"):
+        verified._selection(raw, dict(counts, train=2), 42, local_images=images)
+    monkeypatch.setattr(benchmark, "available_instances", lambda ids, options: pinned)
+    manifest = tmp_path / "manifest.json"
+    entries = [
+        dict(split=split, instance=row, workspace_artifact={"key": "b" * 64, "sha256": "c" * 64})
+        for split, row in zip(counts, _rows(3), strict=True)
+    ]
+    manifest.write_bytes(benchmark.encode(entries))
+    resolved = SWEBench.resolve_config(dict(config, manifest=str(manifest)), base_dir=tmp_path)
+    prepared = SWEBench.prepare(resolved, PreparationContext(tmp_path, "arm", "prepare", None))
+    assert prepared["conditions"]["grader_id"] != SWEBench.grader_id
+    assert SWEBench.create(prepared, None).images == {"local_images": images}
+    private = load_json_strict((tmp_path / prepared["private_artifacts"][0]["path"]).read_bytes())
+    assert {key: value["image_id"] for key, value in private.items()} == pinned
+    prepared["conditions"]["grading"]["local_images"]["tag"] = "changed"
+    with pytest.raises(ValueError, match="conditions changed"):
+        SWEBench.create(prepared, None)
+
+
+@pytest.mark.parametrize("invalid", [None, {}, {"arch": "arm64", "namespace": "../other", "tag": "verified"}])
+def test_local_image_options_reject_invalid_profiles(invalid):
+    with pytest.raises(ValueError, match="local_images"):
+        SWEBENCH.validate_sampling({"manifest": "manifest.json", "local_images": invalid})
