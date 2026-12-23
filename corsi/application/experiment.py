@@ -253,6 +253,7 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
                 raise ExperimentError("Use worker.execution; worker_execution is a frozen Recipe field")
             worker_options = worker_selection(target, value["orchestrator"]["operators"], worker=raw_worker)
             config = dict(worker_options)
+            config.pop("models", None)
             backend = config.pop("backend")
             environment = config.pop("environment", None)
             image = config.get("container_image")

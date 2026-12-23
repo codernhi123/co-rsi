@@ -6,8 +6,8 @@ must enforce Scope rules, validate probe requests and account for worker usage.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from corsi.contracts.model_rsi import ModelCatalogReadPort, TrainerPort
@@ -96,6 +96,7 @@ class DiagnoseContext(OperatorContext):
     experiences: tuple[dict, ...] = ()
     record: Callable[[str, object], None] | None = None
     model: ModelCalls | None = None
+    models: Mapping[str, ModelCalls] = field(default_factory=dict)
     ask: Callable[[str], str] | None = None
     history: "HistoryQuery | None" = None
     model_catalog: ModelCatalogReadPort | None = None
@@ -118,6 +119,7 @@ class OptimizeContext(OperatorContext):
     history: tuple[AttemptSummary, ...] = ()
     record: Callable[[str, object], None] | None = None
     model: ModelCalls | None = None
+    models: Mapping[str, ModelCalls] = field(default_factory=dict)
     ask: Callable[[str], str] | None = None
     model_catalog: ModelCatalogReadPort | None = None
     trainer: TrainerPort | None = None

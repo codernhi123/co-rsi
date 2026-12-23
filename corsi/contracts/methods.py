@@ -24,6 +24,7 @@ NORMAL_ENDINGS = {
     "modular_rsi": ("modular_evolution_completed",),
     "autosaddler": ("max_iterations", "max_rollouts"),
     "harness2": ("stream_finished", "attempt_limit"),
+    "wallace": ("wallace_search_done",),
 }
 
 METHOD_FLOWS = {
@@ -46,6 +47,7 @@ METHOD_FLOWS = {
     "modular_rsi": "modular_rsi",
     "autosaddler": "autosaddler",
     "harness2": "harness2",
+    "wallace": "wallace",
 }
 FLOW_STRATEGIES = {flow: strategy for strategy, flow in METHOD_FLOWS.items()}
 METHODS = frozenset(METHOD_FLOWS)
@@ -81,6 +83,14 @@ def is_liteagent_editor(binding):
         binding.get("module"),
         binding.get("name"),
     ) == ("corsi.algorithm.ahe.operators.optimize.ahe_liteagent_mutator", "AHELiteAgentMutator")
+
+
+def is_wallace_proposer(binding):
+    """Return True if an optimize operator binding refers to Wallace's agent proposer."""
+    return binding.get("use") == "wallace_agent_proposer" or (
+        binding.get("module"),
+        binding.get("name"),
+    ) == ("corsi.algorithm.wallace.operators.optimize.wallace_proposer", "WallaceAgentProposer")
 
 
 def infer_strategy(orchestrator):

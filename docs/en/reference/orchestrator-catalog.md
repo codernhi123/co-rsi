@@ -1,6 +1,6 @@
 # Built-in orchestrators and algorithms
 
-This page is the single source of truth for Co-RSI's 28 built-in orchestrators (`corsi.orchestration.orchestrator.BUILTINS`) and 22 directories under `corsi/algorithm/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
+This page is the single source of truth for Co-RSI's 29 built-in orchestrators (`corsi.orchestration.orchestrator.BUILTINS`) and 23 directories under `corsi/algorithm/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
 
 ## General-purpose orchestrators
 
@@ -41,5 +41,6 @@ Algorithm recipes define strategy combinations while experiment configs select T
 | `rrsi` | RRSI | Coordinate candidate proposal, critic filtering, and scoring feedback | [Recipe](../../../corsi/algorithm/rrsi/recipe.yaml) · [Source](../../../corsi/algorithm/rrsi/orchestrator.py) |
 | `skilladam` | SkillAdam | Track issue memory, propose bounded skill patches, and retain strictly improved Validation snapshots | [Docs](../../../corsi/algorithm/skilladam/README.md) · [Source](../../../corsi/algorithm/skilladam/orchestrator.py) |
 | `skillopt` | SkillOpt | Patch path, cosine edit budgets, and cross-epoch slow guidance delivering Validation-best snapshots | [Docs](../../../corsi/algorithm/skillopt/README.md) · [Source](../../../corsi/algorithm/skillopt/orchestrator.py) |
+| `wallace` | Wallace | Search a tree of Harness edits with adaptive Train measurement and held-out selection | [Docs](../../../corsi/algorithm/wallace/README.md) · [Source](../../../corsi/algorithm/wallace/orchestrator.py) |
 
 Note: `corsi/algorithm/model_harness_rsi/` provides Model RSI operator implementations (`jev_slice_diagnoser`, `jev_prob_guard`, `jev_hook_live_guard`, `model_recipe_optimizer`, `model_rsi_retention_cost_gate`) without registering a standalone orchestrator; see [Model RSI guide](../how-to/configure/model-rsi.md).

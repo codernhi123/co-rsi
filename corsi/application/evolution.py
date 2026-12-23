@@ -725,6 +725,12 @@ def compile_policy(
             "modular_rsi": {"diagnose": "modular_rsi_analyzer", "optimize": "modular_rsi_editor"},
             "autosaddler": {"diagnose": "autosaddler_analyst", "optimize": "autosaddler_editor"},
             "harness2": {"diagnose": "harness2_improver", "optimize": "harness2_editor"},
+            "wallace": {
+                "select": "wallace_wrs_selector",
+                "diagnose": "wallace_digester",
+                "optimize": "wallace_agent_proposer",
+                "filter": "wallace_package_guard",
+            },
         }[strategy]
         from corsi.application.experiment import _merge, _validate_operator_binding
         from corsi.harness.registry import harness

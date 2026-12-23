@@ -33,7 +33,7 @@ class _OpenAICompatFallbackModel:
         api_base: str,
         api_key: str,
         timeout: float,
-        max_tokens: int,
+        max_tokens: int | None,
         temperature: float | None,
     ) -> None:
         self._model_name = model
@@ -48,9 +48,10 @@ class _OpenAICompatFallbackModel:
         req: dict = {
             "model": self._model_name,
             "messages": messages,
-            "max_tokens": self._max_tokens,
             **kwargs,
         }
+        if self._max_tokens is not None:
+            req["max_tokens"] = self._max_tokens
         if self._temperature is not None:
             req.setdefault("temperature", self._temperature)
         if self._client is not None:
@@ -113,56 +114,207 @@ def _extract_retry_after(cause):
     return None
 
 
+def _adapt_tool_calls(raw_calls):
+    from openjiuwen.core.foundation.llm import ToolCall
+
+    if raw_calls is None:
+        return None
+    adapted = []
+    for item in raw_calls:
+        if isinstance(item, ToolCall):
+            adapted.append(item)
+            continue
+        if not isinstance(item, dict):
+            raise TypeError(f"Expected ToolCall or dict, got {type(item).__name__}")
+        function = item.get("function") if isinstance(item.get("function"), dict) else {}
+        adapted.append(
+            ToolCall(
+                id=str(item.get("id") or ""),
+                type=str(item.get("type") or "function"),
+                name=str(item.get("name") or function.get("name") or ""),
+                arguments=str(item.get("arguments") or function.get("arguments") or ""),
+            )
+        )
+    return adapted
+
+
+def _adapt_messages(messages):
+    from openjiuwen.core.foundation.llm import AssistantMessage, BaseMessage, SystemMessage, ToolMessage, UserMessage
+
+    typed_messages = []
+    for message in messages:
+        if isinstance(message, BaseMessage):
+            typed_messages.append(message)
+            continue
+        role = message.get("role")
+        content = message.get("content", "")
+        if role == "system":
+            typed_messages.append(SystemMessage(content=content))
+        elif role == "user":
+            typed_messages.append(UserMessage(content=content))
+        elif role == "assistant":
+            extra = {}
+            if "tool_calls" in message:
+                extra["tool_calls"] = _adapt_tool_calls(message.get("tool_calls"))
+            if message.get("reasoning_content") is not None:
+                extra["reasoning_content"] = message.get("reasoning_content")
+            typed_messages.append(AssistantMessage(content=content, **extra))
+        elif role == "tool":
+            typed_messages.append(ToolMessage(content=content, tool_call_id=str(message.get("tool_call_id") or "")))
+        else:
+            raise KeyError(role)
+    return typed_messages
+
+
+def _raise_if_transient(exc):
+    from corsi.contracts.benchmark import AdapterError
+
+    cause, seen = exc, set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        status = getattr(cause, "status_code", None)
+        type_name = type(cause).__name__
+        is_int_status = isinstance(status, int) and not isinstance(status, bool)
+        transient = (
+            isinstance(cause, (TimeoutError, ConnectionError, OSError))
+            or type_name in ("APITimeoutError", "APIConnectionError", "RemoteProtocolError")
+            or (is_int_status and (status in (408, 429) or 500 <= status < 600))
+        )
+        if transient:
+            facts = {}
+            if is_int_status:
+                facts["http_status"] = status
+                facts["rate_limited"] = status == 429
+            wait = _extract_retry_after(cause)
+            failure = AdapterError(
+                f"Transient model failure: {type(cause).__name__}",
+                retryable=True,
+                wait=wait if wait is not None else 0,
+                facts=facts,
+            )
+            if is_int_status:
+                failure.status_code = status
+                failure.http_status = status
+                failure.rate_limited = status == 429
+            failure.usage_metadata = getattr(exc, "usage_metadata", None)
+            failure.response_model = getattr(exc, "response_model", None)
+            raise failure from exc
+        cause = cause.__cause__ or getattr(cause, "cause", None) or cause.__context__
+
+
+def _validate_api_base(value, field="api_base"):
+    from urllib.parse import urlsplit
+
+    from corsi.substrate.configuration import ConfigurationError, text
+
+    text(value, field)
+    url = urlsplit(value)
+    url_error = "Expected an HTTP service URL without credentials"
+    if url.scheme not in ("http", "https") or not url.hostname:
+        raise ConfigurationError(field, url_error)
+    if url.username or url.password:
+        raise ConfigurationError(field, url_error)
+    if url.query or url.fragment:
+        raise ConfigurationError(field, url_error)
+    return value
+
+
 class AgentCoreClient:
     metering = "external"
     retry_safe = True
 
     @classmethod
     def normalize_config(cls, config, *, base_dir):
-        from urllib.parse import urlsplit
-
         from corsi.substrate.configuration import ConfigurationError, fields, integer, number, text
 
         result = fields(
             config,
-            {"timeout": 30, "max_tokens": 4096, "temperature": None},
-            ("model", "client_provider", "api_base", "api_key_env"),
+            {
+                "model": None,
+                "model_env": None,
+                "api_base": None,
+                "base_url_env": None,
+                "timeout": 30,
+                "max_tokens": 4096,
+                "temperature": None,
+                "reasoning": None,
+                "context_window": None,
+            },
+            ("client_provider", "api_key_env"),
         )
-        for key in ("model", "client_provider", "api_base", "api_key_env"):
+        for key in ("client_provider", "api_key_env"):
             text(result[key], key)
         if not result["api_key_env"].isidentifier():
             raise ConfigurationError("api_key_env", "Expected an environment variable name")
-        url = urlsplit(result["api_base"])
-        url_error = "Expected an HTTP service URL without credentials"
-        if url.scheme not in ("http", "https") or not url.hostname:
-            raise ConfigurationError("api_base", url_error)
-        if url.username or url.password:
-            raise ConfigurationError("api_base", url_error)
-        if url.query or url.fragment:
-            raise ConfigurationError("api_base", url_error)
+        has_model = result["model"] is not None
+        has_model_env = result["model_env"] is not None
+        if has_model == has_model_env:
+            raise ConfigurationError("model", "Specify exactly one of model or model_env")
+        if has_model:
+            text(result["model"], "model")
+            result.pop("model_env", None)
+        else:
+            text(result["model_env"], "model_env")
+            if not result["model_env"].isidentifier():
+                raise ConfigurationError("model_env", "Expected an environment variable name")
+            result.pop("model", None)
+        has_base = result["api_base"] is not None
+        has_base_env = result["base_url_env"] is not None
+        if has_base == has_base_env:
+            raise ConfigurationError("api_base", "Specify exactly one of api_base or base_url_env")
+        if has_base:
+            _validate_api_base(result["api_base"], "api_base")
+            result.pop("base_url_env", None)
+        else:
+            text(result["base_url_env"], "base_url_env")
+            if not result["base_url_env"].isidentifier():
+                raise ConfigurationError("base_url_env", "Expected an environment variable name")
+            result.pop("api_base", None)
         number(result["timeout"], "timeout")
-        integer(result["max_tokens"], "max_tokens", 1)
+        if result["max_tokens"] is not None:
+            integer(result["max_tokens"], "max_tokens", 1)
         if result["temperature"] is not None:
             number(result["temperature"], "temperature", inclusive=True)
+        if result["reasoning"] is None:
+            result.pop("reasoning", None)
+        elif not isinstance(result["reasoning"], dict):
+            raise ConfigurationError("reasoning", "Expected a reasoning configuration mapping")
+        if result["context_window"] is None:
+            result.pop("context_window", None)
+        else:
+            integer(result["context_window"], "context_window", 1)
         return result
 
     def __init__(
         self,
         *,
-        model,
         client_provider,
-        api_base,
         api_key_env,
+        model=None,
+        model_env=None,
+        api_base=None,
+        base_url_env=None,
         timeout=30,
         max_tokens=4096,
         temperature=None,
+        reasoning=None,
+        context_window=None,
     ):
+        resolved_model = model if model is not None else os.environ.get(model_env or "")
+        if not isinstance(resolved_model, str) or not resolved_model.strip():
+            raise ValueError(f"Missing model name from environment variable {model_env!r}")
+        resolved_model = resolved_model.strip()
+        resolved_base = api_base if api_base is not None else os.environ.get(base_url_env or "")
+        if not isinstance(resolved_base, str) or not resolved_base.strip():
+            raise ValueError(f"Missing API base URL from environment variable {base_url_env!r}")
+        resolved_base = _validate_api_base(resolved_base.strip(), "api_base")
+        self.model_name = resolved_model
         try:
             from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
         except ImportError:
             self.model = _OpenAICompatFallbackModel(
-                model=model,
-                api_base=api_base,
+                model=resolved_model,
+                api_base=resolved_base,
                 api_key=os.environ[api_key_env],
                 timeout=timeout,
                 max_tokens=max_tokens,
@@ -170,74 +322,41 @@ class AgentCoreClient:
             )
             return
 
+        request_kwargs = dict(model=resolved_model, max_tokens=max_tokens, temperature=temperature)
+        if reasoning is not None:
+            request_kwargs["reasoning"] = reasoning
+        if context_window is not None:
+            request_kwargs["context_window"] = context_window
         self.model = Model(
             ModelClientConfig(
                 client_provider=client_provider,
-                api_base=api_base,
+                api_base=resolved_base,
                 api_key=os.environ[api_key_env],
                 timeout=timeout,
                 max_retries=0,
                 # Synchronous operators can run each request in a new event loop.
                 use_shared_llm_http_client=False,
             ),
-            ModelRequestConfig(model=model, max_tokens=max_tokens, temperature=temperature),
+            ModelRequestConfig(**request_kwargs),
         )
 
     async def invoke(self, *, messages, **kwargs):
-        allowed_roles = ("system", "user", "assistant")
+        if kwargs.get("model") in ("environment-selected-agent", "corsi-bound-model", ""):
+            kwargs.pop("model", None)
         try:
-            normalized = []
-            for message in messages:
-                role = message.get("role")
-                if role not in allowed_roles:
-                    raise KeyError(role)
-                if "content" not in message:
-                    raise KeyError("content")
-                normalized.append({"role": role, "content": message.get("content")})
             if isinstance(self.model, _OpenAICompatFallbackModel):
+                allowed_roles = ("system", "user", "assistant", "tool")
+                normalized = []
+                for message in messages:
+                    role = message.get("role")
+                    if role not in allowed_roles:
+                        raise KeyError(role)
+                    if "content" not in message:
+                        raise KeyError("content")
+                    normalized.append(dict(message))
                 return await self.model.invoke(messages=normalized, **kwargs)
-            from openjiuwen.core.foundation.llm import AssistantMessage, SystemMessage, UserMessage
-
-            classes = {"system": SystemMessage, "user": UserMessage, "assistant": AssistantMessage}
-            typed_messages = []
-            for item in normalized:
-                role = item.get("role")
-                msg_cls = classes.get(role)
-                if msg_cls is None:
-                    raise KeyError(role)
-                typed_messages.append(msg_cls(content=item.get("content")))
+            typed_messages = _adapt_messages(messages)
             return await self.model.invoke(messages=typed_messages, **kwargs)
         except Exception as exc:
-            from corsi.contracts.benchmark import AdapterError
-
-            cause, seen = exc, set()
-            while cause is not None and id(cause) not in seen:
-                seen.add(id(cause))
-                status = getattr(cause, "status_code", None)
-                type_name = type(cause).__name__
-                transient = (
-                    isinstance(cause, (TimeoutError, ConnectionError, OSError))
-                    or type_name in ("APITimeoutError", "APIConnectionError", "RemoteProtocolError")
-                    or (type(status) is int and (status in (408, 429) or 500 <= status < 600))
-                )
-                if transient:
-                    facts = {}
-                    if type(status) is int:
-                        facts["http_status"] = status
-                        facts["rate_limited"] = status == 429
-                    wait = _extract_retry_after(cause)
-                    failure = AdapterError(
-                        f"Transient model failure: {type(cause).__name__}",
-                        retryable=True,
-                        wait=wait if wait is not None else 0,
-                        facts=facts,
-                    )
-                    if type(status) is int:
-                        failure.status_code = status
-                        failure.http_status = status
-                        failure.rate_limited = status == 429
-                    failure.usage_metadata = getattr(exc, "usage_metadata", None)
-                    failure.response_model = getattr(exc, "response_model", None)
-                    raise failure from exc
-                cause = cause.__cause__ or getattr(cause, "cause", None) or cause.__context__
+            _raise_if_transient(exc)
             raise

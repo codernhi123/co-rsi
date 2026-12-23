@@ -111,3 +111,153 @@ def test_agent_core_client_and_runtime_logging_work_without_openjiuwen(tmp_path,
     log_path = tmp_path / "logs/runtime.log"
     events = [json.loads(line)["event"] for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert events == ["run_entered", "fallback_event", "run_left"]
+
+
+def test_release_client_supports_agent_messages_passthrough_and_uncapped_max_tokens(monkeypatch):
+    import asyncio
+
+    llm = pytest.importorskip("openjiuwen.core.foundation.llm")
+
+    from corsi.substrate.configuration import ConfigurationError
+    from corsi.substrate.metering.model_client import AgentCoreClient
+
+    captured = {}
+
+    class Model:
+        def __init__(self, client, request):
+            captured.update(client=client, request=request)
+
+        async def invoke(self, **kwargs):
+            captured["invoke"] = kwargs
+            return "invoke-ok"
+
+    monkeypatch.setattr(llm, "Model", Model)
+    monkeypatch.setenv("CORSI_TEST_MODEL_KEY", "offline-test-value")
+    legacy_normalized = AgentCoreClient.normalize_config(
+        dict(
+            model="m",
+            client_provider="OpenAI",
+            api_base="https://example.invalid/v1",
+            api_key_env="CORSI_TEST_MODEL_KEY",
+        ),
+        base_dir=None,
+    )
+    assert set(legacy_normalized) == {
+        "model",
+        "client_provider",
+        "api_base",
+        "api_key_env",
+        "timeout",
+        "max_tokens",
+        "temperature",
+    }
+    assert legacy_normalized["max_tokens"] == 4096
+
+    with pytest.raises(ConfigurationError, match="max_tokens"):
+        AgentCoreClient.normalize_config(
+            dict(
+                model="m",
+                client_provider="OpenAI",
+                api_base="https://example.invalid/v1",
+                api_key_env="CORSI_TEST_MODEL_KEY",
+                max_tokens=0,
+            ),
+            base_dir=None,
+        )
+
+    normalized = AgentCoreClient.normalize_config(
+        dict(
+            model="m",
+            client_provider="OpenAI",
+            api_base="https://example.invalid/v1",
+            api_key_env="CORSI_TEST_MODEL_KEY",
+            max_tokens=None,
+            reasoning=dict(effort="medium"),
+            context_window=200000,
+        ),
+        base_dir=None,
+    )
+    assert normalized["max_tokens"] is None
+    client = AgentCoreClient(**normalized)
+    raw_user = llm.UserMessage(content="already-typed")
+    messages = [
+        dict(role="system", content="sys"),
+        raw_user,
+        dict(
+            role="assistant",
+            content="",
+            reasoning_content="thinking",
+            tool_calls=[dict(id="tc1", name="write_draft", arguments='{"text": "hi"}')],
+        ),
+        dict(role="tool", content="drafted d1", tool_call_id="tc1"),
+    ]
+    assert asyncio.run(client.invoke(messages=messages, tools=[{"name": "write_draft"}])) == "invoke-ok"
+    sent = captured["invoke"].get("messages")
+    assert isinstance(sent[0], llm.SystemMessage)
+    assert sent[1] is raw_user
+    assert isinstance(sent[2], llm.AssistantMessage)
+    assert sent[2].reasoning_content == "thinking"
+    assert sent[2].tool_calls[0].name == "write_draft"
+    assert isinstance(sent[3], llm.ToolMessage) and sent[3].tool_call_id == "tc1"
+    assert captured["invoke"].get("tools") == [{"name": "write_draft"}]
+    assert captured["request"].max_tokens is None
+    assert captured["request"].reasoning is not None
+    assert captured["request"].reasoning.effort == "medium"
+    assert captured["request"].context_window == 200000
+
+
+def test_release_client_resolves_model_env_and_base_url_env_at_runtime(monkeypatch):
+    import asyncio
+
+    llm = pytest.importorskip("openjiuwen.core.foundation.llm")
+
+    from corsi.substrate.configuration import ConfigurationError
+    from corsi.substrate.metering.model_client import AgentCoreClient
+
+    captured = {}
+
+    class Model:
+        def __init__(self, client, request):
+            captured.update(client=client, request=request)
+
+        async def invoke(self, **kwargs):
+            captured["invoke"] = kwargs
+            return "tool-ok"
+
+    monkeypatch.setattr(llm, "Model", Model)
+    normalized = AgentCoreClient.normalize_config(
+        dict(
+            client_provider="OpenAI",
+            api_key_env="CORSI_TEST_KEY",
+            base_url_env="CORSI_TEST_BASE",
+            model_env="CORSI_TEST_MODEL",
+            timeout=45,
+            max_tokens=2048,
+        ),
+        base_dir=None,
+    )
+    assert "model" not in normalized and "api_base" not in normalized
+    assert normalized["model_env"] == "CORSI_TEST_MODEL"
+    assert normalized["base_url_env"] == "CORSI_TEST_BASE"
+
+    with pytest.raises(ConfigurationError, match="model"):
+        AgentCoreClient.normalize_config(
+            dict(
+                client_provider="OpenAI",
+                api_key_env="CORSI_TEST_KEY",
+                base_url_env="CORSI_TEST_BASE",
+                model="explicit",
+                model_env="CORSI_TEST_MODEL",
+            ),
+            base_dir=None,
+        )
+
+    monkeypatch.setenv("CORSI_TEST_KEY", "secret-val")
+    monkeypatch.setenv("CORSI_TEST_BASE", "https://example.invalid/v1")
+    monkeypatch.setenv("CORSI_TEST_MODEL", "runtime-model-v1")
+    client = AgentCoreClient(**normalized)
+    assert client.model_name == "runtime-model-v1"
+    assert captured["client"].api_base == "https://example.invalid/v1"
+    assert captured["request"].model_name == "runtime-model-v1"
+    assert asyncio.run(client.invoke(messages=[dict(role="user", content="hi")], tools=[{"name": "t"}])) == "tool-ok"
+    assert captured["invoke"]["tools"] == [{"name": "t"}]

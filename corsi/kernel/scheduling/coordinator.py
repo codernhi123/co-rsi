@@ -41,7 +41,7 @@ class ExecutionRequest:
 # Scheduling-only metadata attached to `ExecutionRequest.kwargs` (e.g. by `ManagedEvaluation.iterate`
 # for 4-D AIMD model quotas or exclusive device leases) that must be stripped before calling the
 # non-driver supervisor `kernel.executor.iterate(*args, **executor_kwargs)`.
-_SCHEDULER_METADATA_KWARGS = frozenset({"model_endpoint", "resource_request"})
+_SCHEDULER_METADATA_KWARGS = frozenset({"model_endpoint", "resource_request", "clock_budget", "artifacts_dir"})
 
 
 @dataclass
