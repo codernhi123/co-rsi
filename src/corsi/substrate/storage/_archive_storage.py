@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -105,6 +106,24 @@ def durable_publish(path: Path, data: bytes, *, replace: bool = False) -> None:
     publish_chunks(path, (data,), replace=replace)
 
 
+def _replace_once(temporary: Path, path: Path) -> None:
+    if os.name == "nt":
+        _publish_windows(temporary, path, replace=True)
+    else:
+        os.replace(temporary, path)
+
+
+def _replace_file(temporary: Path, path: Path) -> None:
+    # Windows readers can briefly block renames even from a Linux bind mount.
+    for delay in (0.02, 0.04, 0.08, 0.16, 0.32):
+        try:
+            _replace_once(temporary, path)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    _replace_once(temporary, path)
+
+
 def publish_chunks(path, chunks, *, replace=False, expected=None):
     temporary = None
     try:
@@ -123,10 +142,10 @@ def publish_chunks(path, chunks, *, replace=False, expected=None):
                 raise ValueError("Execution artifact length or digest mismatch")
             stream.flush()
             os.fsync(stream.fileno())
-        if os.name == "nt":
-            _publish_windows(temporary, path, replace=replace)
-        elif replace:
-            os.replace(temporary, path)
+        if replace:
+            _replace_file(temporary, path)
+        elif os.name == "nt":
+            _publish_windows(temporary, path, replace=False)
         else:
             try:
                 os.link(temporary, path)

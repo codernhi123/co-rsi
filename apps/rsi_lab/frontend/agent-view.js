@@ -2,12 +2,8 @@
 (() => {
   const SVG_NS = "http://www.w3.org/2000/svg";
 
-  const CASE_CARDS = [
+  const CASE_ART = [
     {
-      index: 0,
-      title: "昇腾算子 RSI",
-      meta: "Ascend C · CANNBench",
-      strategy: "算子性能加速 · 默认 3 轮",
       icon: "code",
       art: [
         ["path", { d: "M24 4v48M35 4v48M46 4v48M57 4v48M12 17h56M12 28h56M12 39h56" }],
@@ -17,10 +13,6 @@
       ],
     },
     {
-      index: 1,
-      title: "推理引擎 RSI",
-      meta: "批调度 · 流量回放",
-      strategy: "延迟约束有效吞吐 · 默认 3 轮",
       icon: "versions",
       art: [
         ["path", { d: "M5 12h13q8 0 14 16t14 16h28M5 28h69M5 44h13q8 0 14-16t14-16h28M67 6l7 6-7 6m0 4 7 6-7 6m0 4 7 6-7 6" }],
@@ -30,10 +22,6 @@
       ],
     },
     {
-      index: 2,
-      title: "Harness-Model 协同演进",
-      meta: "工具调用 · BFCL",
-      strategy: "Harness → 模型训练 → 联合复验",
       icon: "swarm",
       art: [
         ["path", { d: "m8 38 32 14 32-14-32-14Z" }],
@@ -502,7 +490,7 @@
 
     const stylesheet = document.createElement("link");
     stylesheet.rel = "stylesheet";
-    stylesheet.href = "./agent-view.css?v=20261217-planner";
+    stylesheet.href = "./agent-view.css?v=20261222-panels";
 
     const shell = document.createElement("div");
     shell.className = "shell is-home";
@@ -574,7 +562,192 @@
     ringCanvas.setAttribute("aria-hidden", "true");
     const core = document.createElement("div");
     core.className = "core";
-    engineOrb.append(ringCanvas, core);
+    const inspectRun = button("查看运行进度", null, "inspect-run");
+    inspectRun.setAttribute("aria-haspopup", "dialog");
+    inspectRun.hidden = true;
+    engineOrb.append(ringCanvas, core, inspectRun);
+
+    const monitor = document.createElement("dialog");
+    monitor.className = "case-guide run-monitor";
+    monitor.setAttribute("aria-labelledby", "monitorTitle");
+    const monitorTitle = document.createElement("h2");
+    monitorTitle.id = "monitorTitle";
+    const summaryLine = document.createElement("p");
+    const warning = document.createElement("p");
+    warning.className = "monitor-warning";
+    const stageList = document.createElement("ul");
+    const eventTitle = document.createElement("strong");
+    eventTitle.textContent = "最近事件";
+    const eventList = document.createElement("ol");
+    const monitorActions = document.createElement("div");
+    const dismiss = button("关闭");
+    const update = button("刷新进度");
+    dismiss.onclick = () => monitor.close();
+    update.onclick = () => onAction("monitor-refresh");
+    monitorActions.append(dismiss, update);
+    const facts = document.createElement("dl");
+    facts.className = "orbit-facts";
+    monitor.append(monitorTitle, summaryLine, warning, facts, stageList, eventTitle, eventList, monitorActions);
+    let focusKey = "";
+    function inspect(key = "") {
+      focusKey = key;
+      renderMonitor(currentModel, currentModel.monitor);
+      if (!monitor.open) monitor.showModal();
+      onAction("monitor-refresh");
+    }
+    inspectRun.onclick = () => inspect();
+    monitor.addEventListener("close", () => { if (!monitor.open) focusKey = ""; });
+
+    const stepDefs = [
+      ["select", "选择版本"], ["rollout", "执行采样"], ["diagnose", "诊断归因"],
+      ["optimize", "生成候选"], ["filter", "候选筛选"], ["gate", "验证准入"],
+    ];
+    const sockets = [
+      ["编排策略", "swarm", [0]], ["评测基准", "lab", [1, 5]],
+      ["修改范围", "sliders", [3, 4]], ["优化执行器", "versions", [2, 3]],
+    ];
+    const graph = document.createElement("div");
+    graph.className = "orbit-graph";
+    const wires = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    wires.setAttribute("viewBox", "0 0 100 100");
+    wires.setAttribute("aria-hidden", "true");
+    graph.append(wires);
+    const nodes = stepDefs.map(([key, label], i) => {
+      const node = document.createElement("button");
+      node.type = "button";
+      node.className = "orbit-step";
+      node.dataset.stage = key;
+      node.setAttribute("aria-haspopup", "dialog");
+      const x = 50 + Math.sin(i * Math.PI / 3) * 43;
+      const y = 50 - Math.cos(i * Math.PI / 3) * 43;
+      node.style.left = `${x}%`;
+      node.style.top = `${y}%`;
+      const state = document.createElement("small");
+      node.append(document.createTextNode(label), state);
+      node.onclick = () => inspect(key);
+      graph.append(node);
+      return {node, state, x, y};
+    });
+    engineOrb.append(graph);
+    const links = document.createElement("div");
+    links.className = "orbit-links";
+    const cards = sockets.map(([label, icon, indices], i) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "orbit-port";
+      card.setAttribute("aria-haspopup", "dialog");
+      const value = document.createElement("strong");
+      card.append(iconSvg(icon), document.createTextNode(label), value);
+      card.onclick = () => inspect(label);
+      links.append(card);
+      const paths = indices.map(index => {
+        const path = document.createElementNS(wires.namespaceURI, "path");
+        const {x, y} = nodes[index];
+        const start = i % 2 ? 106 : -6;
+        const top = i < 2 ? 19 : 81;
+        const bend = i % 2 ? 98 : 2;
+        path.setAttribute("d", `M${start} ${top} C${bend} ${top} ${bend} ${y} ${x} ${y}`);
+        wires.append(path);
+        return path;
+      });
+      return {card, value, paths};
+    });
+    engine.append(links);
+
+    function renderOrbit(model) {
+      const orbit = model.monitor?.orbit;
+      const show = Boolean(model.runName && orbit?.enabled);
+      engine.classList.toggle("has-orbit", show);
+      graph.hidden = links.hidden = !show;
+      if (!show) return;
+      const plan = model.summary || {};
+      const values = [orbit.method || plan.method, plan.dataset, plan.scope, model.roles?.worker?.backend || plan.worker];
+      const tones = stepDefs.map(([key, label], i) => {
+        const step = model.stages.find(item => item.stage === key);
+        const {node, state} = nodes[i];
+        const tone = step?.tone || "";
+        node.dataset.tone = tone;
+        state.textContent = ({active: "▶ 执行中", done: "✓ 已结束", failed: "! 失败"})[tone] ||
+          (step ? (step.status === "由编排处理" ? "编排处理" : "暂无调用") : "未配置");
+        node.title = [label, step?.operator, step?.status].filter(Boolean).join(" · ");
+        return tone;
+      });
+      cards.forEach(({card, value, paths}, i) => {
+        value.textContent = values[i] || "未提供";
+        card.title = `${sockets[i][0]}：${value.textContent}`;
+        const active = sockets[i][2].map((index, j) => {
+          const live = tones[index] === "active";
+          paths[j].classList.toggle("live", live);
+          return live;
+        });
+        card.classList.toggle("live", active.includes(true));
+      });
+    }
+
+
+
+    function monitorRows(list, rows) {
+      list.replaceChildren(...rows.map(text => {
+        const li = document.createElement("li");
+        li.textContent = text;
+        return li;
+      }));
+    }
+
+    function renderMonitor(model, data) {
+      if (monitor.open && monitor.dataset.run !== model.runName) monitor.close();
+      inspectRun.hidden = !model.runName;
+      if (!model.runName) return;
+      monitor.dataset.run = model.runName;
+      inspectRun.querySelector(".btn-text").textContent = model.canStop ? "监看进度" : "查看记录";
+      update.disabled = model.busy || model.disabled;
+      const panel = data?.orbit?.panels[focusKey];
+      facts.hidden = !panel;
+      facts.replaceChildren();
+      if (panel) {
+        const step = model.stages.find(item => item.stage === focusKey);
+        const label = stepDefs.find(([key]) => key === focusKey)?.[1];
+        monitorTitle.textContent = label || focusKey;
+        summaryLine.textContent = panel.intro;
+        warning.textContent = model.notice || "";
+        warning.hidden = !warning.textContent;
+        const fields = [...panel.fields];
+        if (label) fields.push(["阶段状态", step?.status || "未配置"], ["算子", step?.operator]);
+        for (const [name, value] of fields) {
+          const term = document.createElement("dt");
+          const definition = document.createElement("dd");
+          term.textContent = name;
+          definition.textContent = value === "" || value == null ? "暂无记录" : value;
+          facts.append(term, definition);
+        }
+        for (const {label, value, total} of panel.progress || []) {
+          const term = document.createElement("dt");
+          const row = document.createElement("dd");
+          const bar = document.createElement("progress");
+          bar.setAttribute("aria-label", label);
+          bar.max = total;
+          bar.value = value;
+          term.textContent = label;
+          row.append(`${value} / ${total} 题`, bar);
+          facts.append(term, row);
+        }
+        stageList.hidden = true;
+        stageList.replaceChildren();
+        eventTitle.textContent = panel.heading;
+        const rows = [...(data.orbit.byStage[focusKey] || []), ...panel.records];
+        monitorRows(eventList, rows.length ? rows : [label ? "本阶段暂无执行记录" : "暂无相关记录"]);
+        return;
+      }
+      monitorTitle.textContent = `${model.runStatus} · ${model.summary?.dataset || model.runName}`;
+      summaryLine.textContent = [model.stage, ...model.metrics.map(m => `${m.label} ${m.value}`),
+        data?.updated && `记录更新 ${data.updated}`, model.canStop && "自动刷新中"].filter(Boolean).join(" · ");
+      warning.textContent = [model.notice, data?.reason].filter(Boolean).join(" · ");
+      warning.hidden = !warning.textContent;
+      monitorRows(stageList, model.stages.map(step => [step.label, step.operator, step.status].filter(Boolean).join(" · ")));
+      stageList.hidden = !model.stages.length;
+      eventTitle.textContent = "最近事件";
+      monitorRows(eventList, data?.events.length ? data.events : [data ? "暂无执行事件" : "正在读取运行记录…"]);
+    }
 
     const enginePorts = document.createElement("div");
     enginePorts.className = "engine-ports";
@@ -930,25 +1103,36 @@
     homeNotice.setAttribute("aria-live", "polite");
     homeNotice.hidden = true;
 
-    // 3 Case Cards
+    // Workspace recommendations
     const caseShelf = document.createElement("section");
     caseShelf.className = "case-shelf home-only";
-    caseShelf.setAttribute("aria-label", "典型案例（点击直接送规划）");
+    caseShelf.setAttribute("aria-label", "典型案例与环境预检");
 
-    const caseButtons = CASE_CARDS.map((item) => {
+    let expanded = false;
+    let caseKey;
+    const more = document.createElement("button");
+    more.className = "case-more home-only";
+    more.onclick = () => {
+      expanded = !expanded;
+      updateCases();
+    };
+    let recommendations = [];
+    let casesDisabled = false;
+    function createCard(item, index) {
+      const artStyle = CASE_ART[index % CASE_ART.length];
       const card = document.createElement("button");
       card.type = "button";
       card.className = "case-card";
-      card.setAttribute("aria-label", `${item.title}：点击将直接发送至规划助手`);
+
 
       const art = svgEl("svg", { class: "case-art", viewBox: "0 0 80 56", "aria-hidden": "true" });
-      for (const [tag, attrs] of item.art) art.appendChild(svgEl(tag, attrs));
+      for (const [tag, attrs] of artStyle.art) art.appendChild(svgEl(tag, attrs));
 
       const meta = document.createElement("span");
       meta.className = "case-meta";
       const metaText = document.createElement("span");
       metaText.textContent = item.meta;
-      meta.append(iconSvg(item.icon), metaText);
+      meta.append(iconSvg(artStyle.icon), metaText);
 
       const title = document.createElement("strong");
       title.textContent = item.title;
@@ -958,26 +1142,77 @@
       const strat = document.createElement("span");
       strat.textContent = item.strategy;
       const actionTag = document.createElement("span");
-      actionTag.textContent = "一键适配";
-      actionTag.appendChild(iconSvg("arrow"));
-      foot.append(strat, actionTag);
+      actionTag.className = "case-status";
+      strat.className = "case-strategy";
+      const link = document.createElement("span");
+      const verb = document.createTextNode("");
+      link.append(verb, iconSvg("arrow"));
+      foot.append(actionTag, link);
 
-      card.append(art, meta, title, foot);
+      card.append(art, meta, title, strat, foot);
       card.addEventListener("click", () => {
         if (!currentModel.disabled && !currentModel.busy) {
           flushModelInput();
-          onAction("case", item.index);
+          onAction("case", item.path);
         }
       });
-      caseShelf.appendChild(card);
+      actionTag.textContent = item.label;
+      actionTag.dataset.ready = String(!!item.ready);
+      verb.textContent = item.ready ? "生成方案" : "配置指引";
+      card.title = item.path;
+      card.setAttribute("aria-label", `${item.title}，${item.label}，${verb.textContent}`);
       return card;
-    });
+    }
 
-    main.append(stageSection, convSection, homeNotice, caseShelf);
+    function updateCases() {
+      const visible = expanded ? recommendations : recommendations.slice(0, 3);
+      const key = JSON.stringify(visible);
+      if (key !== caseKey) {
+        caseKey = key;
+        caseShelf.replaceChildren(...visible.map(createCard));
+      }
+      for (const card of caseShelf.children) card.disabled = casesDisabled;
+      caseShelf.hidden = !visible.length;
+      more.hidden = recommendations.length <= 3;
+      more.textContent = expanded ? "收起案例" : `更多案例（${recommendations.length - 3}）`;
+      more.setAttribute("aria-expanded", String(expanded));
+    }
+
+    const guide = document.createElement("dialog");
+    guide.className = "case-guide";
+    guide.setAttribute("aria-labelledby", "caseTitle");
+    const guideTitle = document.createElement("h2");
+    guideTitle.id = "caseTitle";
+    const guideInfo = document.createElement("p");
+    guideInfo.setAttribute("role", "status");
+    const guideList = document.createElement("ul");
+    const actions = document.createElement("div");
+    const closeGuide = document.createElement("button");
+    closeGuide.textContent = "关闭";
+    closeGuide.onclick = () => guide.close();
+    const configure = document.createElement("button");
+    configure.onclick = () => {
+      guide.close();
+      onAction(configure.dataset.action);
+    };
+    const retry = document.createElement("button");
+    retry.onclick = () => onAction("case-refresh");
+    actions.append(closeGuide, configure, retry);
+    guide.append(guideTitle, guideInfo, guideList, actions);
+    guide.addEventListener("close", () => onAction("case-close"));
+
+    const caseEmpty = document.createElement("div");
+    caseEmpty.className = "case-empty home-only";
+    const emptyText = document.createElement("span");
+    const reload = document.createElement("button");
+    reload.textContent = "重新检查";
+    reload.onclick = () => onAction("case-refresh");
+    caseEmpty.append(emptyText, reload);
+    main.append(stageSection, convSection, homeNotice, caseShelf, more, caseEmpty);
 
     const footer = document.createElement("footer");
     footer.className = "home-only";
-    footer.textContent = "规划使用已配置的助手模型，确认方案后才会启动实验。案例取决于当前工作区的模板与资源。";
+    footer.textContent = "本地预检不验证模型连通性。点击通过的案例会调用规划模型，确认方案后才启动实验。";
 
     // Role override modal (Target / Worker in review state)
     const roleBackdrop = document.createElement("div");
@@ -1088,7 +1323,7 @@
     roleModal.append(roleModalHead, roleCurrentBox, roleAlert, roleForm);
     roleBackdrop.append(roleModal);
 
-    shell.append(sprite, header, main, footer, roleBackdrop);
+    shell.append(sprite, header, main, footer, roleBackdrop, guide, monitor);
     shadow.append(stylesheet, shell);
 
     const ring = createRingController(ringCanvas);
@@ -1756,7 +1991,18 @@
       const sub = document.createElement("span");
       sub.className = "core-sub";
 
-      if (model.runName) {
+      if (model.runName && model.monitor?.orbit?.enabled) {
+        const orbit = model.monitor.orbit;
+        const active = stepDefs.filter(([key]) => model.stages.some(s => s.stage === key && s.tone === "active"));
+        eyebrow.textContent = "Target · " + model.runStatus;
+        title.textContent = model.roles?.target?.backend || model.summary?.target || model.summary?.backend || model.summary?.optimization_object || "未提供";
+        sub.textContent = active.map(item => item[1]).join(" / ") || (orbit.baseline ? "初始验证" : model.stage || model.runStatus);
+        if (orbit.progress) {
+          const line = document.createElement("small");
+          line.textContent = orbit.progress;
+          sub.append(line);
+        }
+      } else if (model.runName) {
         eyebrow.textContent = model.runStatus || "实验运行";
         title.textContent = model.summary?.dataset || model.runName;
         sub.textContent = model.stage || model.runName;
@@ -1941,6 +2187,7 @@
         runStatus: typeof rawModel?.runStatus === "string" ? rawModel.runStatus : "",
         stage: typeof rawModel?.stage === "string" ? rawModel.stage : "",
         metrics: Array.isArray(rawModel?.metrics) ? rawModel.metrics : [],
+        monitor: rawModel?.monitor,
         stages: Array.isArray(rawModel?.stages) ? rawModel.stages : [],
         canStart: Boolean(rawModel?.canStart),
         canStop: Boolean(rawModel?.canStop),
@@ -2009,7 +2256,9 @@
         (Boolean(model.runName) && model.canStop);
       const ringStatic = model.status === "failed" && !model.busy;
       ring.setState(model.dark, ringActive ? "active" : ringStatic ? "static" : "ambient");
+      renderOrbit(model);
       renderCore(model);
+      renderMonitor(model, rawModel.monitor);
       renderPorts(model);
 
       // Composer & cases
@@ -2034,9 +2283,31 @@
         : model.busy
           ? "正在处理请求…"
           : "Enter 发送 · Shift+Enter 换行";
-      for (const card of caseButtons) {
-        card.disabled = sendDisabled;
-      }
+      recommendations = rawModel.caseChecks || [];
+      casesDisabled = sendDisabled;
+      updateCases();
+      caseEmpty.hidden = recommendations.length > 0;
+      emptyText.textContent = rawModel.caseLoading ? "正在读取工作区模板…" : rawModel.caseError
+        ? "未取得最新模板清单。" : "当前工作区暂无可演进模板，请在手动配置中检查。";
+      reload.hidden = rawModel.caseLoading;
+      reload.disabled = sendDisabled;
+      const check = rawModel.guide;
+      if (model.home && check) {
+        guideTitle.textContent = `${check.title} · ${check.label}`;
+        guideInfo.textContent = model.busy ? "正在重新检查，未调用模型…" : check.ready
+          ? "本地预检通过。关闭后再次点击卡片生成方案。" : "未调用模型。补齐依赖后请重新检查。";
+        guideList.replaceChildren(...(check.issues || []).map(issue => {
+          const li = document.createElement("li");
+          li.textContent = issue;
+          return li;
+        }));
+        configure.hidden = !check.action;
+        configure.disabled = retry.disabled = sendDisabled;
+        configure.dataset.action = check.action || "";
+        configure.textContent = check.action === "manual" ? "手动配置" : "环境配置";
+        retry.textContent = model.busy ? "检查中…" : "重新检查";
+        if (!guide.open) guide.showModal();
+      } else if (guide.open) guide.close();
 
       // Home notice
       homeNotice.hidden = !(model.home && model.notice);
@@ -2143,7 +2414,7 @@
 
           runStageLine.hidden = !model.stage;
           runStageLine.textContent = model.stage ? `当前阶段：${model.stage}` : "";
-          pipeline.hidden = !model.stages.length;
+          pipeline.hidden = !model.stages.length || Boolean(model.monitor?.orbit?.enabled);
           pipeline.replaceChildren(...model.stages.map(({label, operator, tone, status}) => {
             const step = document.createElement("li");
             step.className = tone;
@@ -2174,6 +2445,7 @@
           stopBtn.hidden = !model.canStop;
           stopBtn.disabled = !model.canStop || model.busy || model.disabled;
           resumeBtn.hidden = !model.canResume;
+          resumeBtn.querySelector(".btn-text").textContent = rawModel.recoveryGuide ? "查看恢复方案" : "恢复运行";
           resumeBtn.disabled = !model.canResume || model.busy || model.disabled;
         }
 

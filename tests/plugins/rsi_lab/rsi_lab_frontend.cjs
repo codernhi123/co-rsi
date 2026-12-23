@@ -14,6 +14,7 @@ function app({blockedStorage = false, hostRoot} = {}) {
       classList: { add() {}, remove() {}, toggle() {} },
       listeners: new Map(),
       addEventListener(name, fn) { this.listeners.set(name, fn); }, querySelectorAll() { return []; },
+      setAttribute(name, value) { this[name] = value; },
       removeAttribute(name) { delete this[name]; },
       replaceChildren(...options) { this.options = options; },
       options: [],
@@ -67,7 +68,8 @@ function agent() {
   run(fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/agent.js'),'utf8'));
   run(`
     state.root = '/project'; state.catalog = {experiments:[
-      {path:'artifact:cannbench', benchmark:'cannbench', optimization_objects:['artifact']},
+      {path:'artifact:cannbench', benchmark:'cannbench', optimization_objects:['artifact'],
+        preflight:{docker:true,missing_images:[],missing_environment:[]}},
     ]};
     document.documentElement = {dataset:{theme:'light'}};
     location.hash = '#/agent';
@@ -87,7 +89,7 @@ function agent() {
       if (body.action === 'plan') return {...review,revision:(body.revision || 0)+1};
       return started;
     };
-    api = async path => path.startsWith('/api/run?') ? detail : started;
+    api = async path => path.startsWith('/api/bootstrap?') ? state.catalog : path.startsWith('/api/run?') ? detail : started;
     window.rsiAgent.enter(state.root, '', true);
   `);
   return run;
@@ -284,16 +286,18 @@ test('standalone streams steps, reasoning and reply into an inline live message 
 test('a missing case does not silently start a different experiment or invoke the planner', async t => {
   const run = agent();
   t.after(() => run('window.rsiAgent.leave()'));
-  run(`act('case', 2)`);
+  run(`act('case', 'missing:bfcl')`);
   await settle();
-  assert.match(run('model.messages.at(-1).text'), /未识别.*BFCL/);
+  assert.equal(run('model.caseChecks.length'), 1);
+  assert.equal(run('model.guide'), undefined);
+  assert.equal(run('model.home'), true);
   assert.equal(run('requests.length'), 0);
 });
 
 test('Agent revises by version, requires a click, suppresses duplicate starts and returns from Lab', async t => {
   const run = agent();
   t.after(() => run('window.rsiAgent.leave()'));
-  run(`act('case', 0)`);
+  run(`act('case', 'artifact:cannbench')`);
   await settle();
   assert.match(run('requests[0].body.prompt'), /CANNBench/);
   assert.equal(run('model.preview'), 'name: sample');
@@ -467,6 +471,307 @@ test('storage method failures preserve page state and removals', () => {
   assert.equal(run("labStorage.getItem('task')"), null);
 });
 
+const officialCases = require('../../../config/official_cases.json');
+const searchqaBase = officialCases.configurations['searchqa/searchqa.yaml'];
+const sampledPath = method =>
+  officialCases.configurations[`searchqa/variants/liteagent-sampled/liteagent-searchqa-${method}.yaml`];
+
+function galleryApp() {
+  const {element, run} = app();
+  const harness = {
+    benchmark: 'searchqa', backend: 'liteagent', origin: 'example', optimization_objects: ['harness'],
+    counts: {train: 32, val: 16, test: 32}, token_limit: null, scoring: 'skillopt-hard-f1',
+  };
+  const experiments = [
+    {...harness, path: 'examples/searchqa_harness/other.yaml'},
+    {...harness, path: searchqaBase},
+    {...harness, path: officialCases.configurations['searchqa/variants/liteagent-full/liteagent-searchqa-ahe-full.yaml'],
+      official_variant: true, method: 'ahe', counts: {train:'all', val:'all', test:'all'}},
+    ...['ahe', 'ace'].map(method => ({
+      ...harness, method, path: sampledPath(method), official_variant: true, max_attempts: method === 'ahe' ? 4 : 8,
+    })),
+    ...Object.keys(officialCases.artifacts).map(benchmark => ({
+      benchmark, path: 'artifact:' + benchmark, optimization_objects: ['artifact'], max_attempts: 3,
+      ...(benchmark === 'cannbench' ? {runner: 'cannbench-product'} : {configuration_kind: 'file_recipe'}),
+    })),
+  ];
+  run(`
+    state.root = '/platform';
+    state.catalog = {scale_defaults:{max_attempts:3}, method_templates:[], recent_templates:[], scope_control:true};
+    document.querySelector = selector => selector.startsWith('[data-page=') ? $('page') : null;
+    window.scrollTo = animateRoute = toast = () => {};
+    api = async () => ({images:[]});
+    const writes = [];
+    post = async (url, payload) => {
+      if (url === '/api/experiment' && payload.action === 'scope') {
+        return {selection:{available:true, kind:'rules', rules:[]}};
+      }
+      writes.push({url, payload});
+      if (url === '/api/start') return payload.dry_run
+        ? {ready:true, commands:[]} : {job:{run_name:payload.run_name}};
+      return {path:'draft.yaml', chain:[]};
+    };
+  `);
+  run('state.catalog').experiments = experiments;
+  element('imageList').options = [];
+  element('optimizationObject').value = 'harness';
+  element('confirmRun').checked = true;
+  element('galleryGuide').hidden = element('galleryNotice').hidden = true;
+  // HTMLInputElement.value always returns text, including for number fields set by template defaults.
+  let attempts = '';
+  Object.defineProperty(element('maxAttempts'), 'value', {
+    get: () => attempts, set: value => { attempts = String(value); },
+  });
+  run('renderExperimentSelectors(); defaultExperimentName()');
+  const open = (id, variant) => {
+    run('location').hash = `#/new?case=${id}&variant=${variant}`;
+    return run('showRoute()');
+  };
+  return {element, run, open, experiments};
+}
+
+test('Gallery routing preserves existing entries and rejects malformed selections', () => {
+  const {run} = app();
+  const route = hash => {
+    run('location').hash = hash;
+    return run('currentRoute()');
+  };
+  assert.deepEqual({...route('#/new')}, {page:'new'});
+  assert.equal(route('#/new/dataset').page, 'dataset');
+  assert.equal(route('#/runs/previous').name, 'previous');
+  assert.deepEqual({...route('#/new?variant=baseline&case=searchqa-harness').gallery},
+    {caseId:'searchqa-harness', variant:'baseline'});
+  for (const query of ['case=searchqa-harness', 'variant=once', 'case=searchqa-harness&case=tank-arena&variant=baseline',
+    'case=searchqa-harness&variant=once&variant=once', 'case=tank-arena&variant=once', 'case=unknown&variant=once',
+    'case=searchqa-harness&variant=constructor', 'case=__proto__&variant=once',
+    'case=searchqa-harness&variant=once&base=other.yaml', 'case=searchqa-harness&variant=once&root=override']) {
+    assert.equal(route('#/new?' + query).gallery?.invalid, true, query);
+  }
+});
+
+test('Gallery ignores URL workspace overrides while ordinary Lab links still accept them', async () => {
+  const {run} = app();
+  run(`
+    window.rsiLabHost.defaultRoot = async () => '/platform';
+    location.search = '?root=/another-project';
+    location.hash = '#/new?case=searchqa-harness&variant=baseline';
+  `);
+  assert.equal(await run('initialWorkspaceRoot()'), '/platform');
+  run("location.hash = '#/new'");
+  assert.equal(await run('initialWorkspaceRoot()'), '/another-project');
+});
+
+test('Gallery opens the sampled SearchQA baseline and one-attempt forms without writing or starting', async () => {
+  const {element, run, open} = galleryApp();
+  const names = new Set();
+  for (const [variant, attempts] of [['baseline', 0], ['once', 1]]) {
+    element('confirmRun').checked = true;
+    await open('searchqa-harness', variant);
+    assert.equal(element('galleryGuide').hidden, false);
+    assert.equal(element('galleryNotice').hidden, true);
+    assert.equal(element('confirmRun').checked, false);
+    assert.equal(element('benchmarkSelect').value, 'searchqa');
+    assert.equal(element('harnessBase').value, 'liteagent');
+    const payload = run('experimentPayload()');
+    assert.equal(payload.base, searchqaBase);
+    assert.equal(payload.method, '');
+    assert.equal(payload.training_mode, 'attempts');
+    assert.equal(payload.max_attempts, attempts);
+    assert.equal(payload.counts_mode, 'sample');
+    assert.deepEqual({...payload.counts}, {train:32, val:16, test:32});
+    names.add(payload.name);
+    await run('createAndRun()');
+    assert.equal(run('writes.length'), 0);
+  }
+  assert.equal(names.size, 2);
+});
+
+test('A confirmed Gallery run creates its recipe, checks readiness, then starts that same recipe', async () => {
+  const {element, run, open} = galleryApp();
+  await open('searchqa-harness', 'once');
+  element('confirmRun').checked = true;
+  await run('createAndRun()');
+  assert.deepEqual(Array.from(run('writes'), write => write.url), ['/api/experiment', '/api/start', '/api/start']);
+  const [create, check, launch] = run('writes.map(write => write.payload)');
+  assert.equal(create.base, searchqaBase);
+  assert.equal(create.max_attempts, 1);
+  assert.equal(check.dry_run, true);
+  assert.equal(launch.dry_run, false);
+  assert.equal(launch.confirm, true);
+  for (const request of [check, launch]) {
+    assert.equal(request.experiment, 'draft.yaml');
+    assert.equal(request.run_name, create.name);
+    assert.equal(request.root, '/platform');
+  }
+  assert.equal(run('location.hash'), '#/runs/' + create.name);
+});
+
+test('Gallery ignores duplicate submits and honors withdrawn consent while checking readiness', async () => {
+  const {element, run, open} = galleryApp();
+  await open('searchqa-harness', 'baseline');
+  element('confirmRun').checked = true;
+  run(`
+    const record = post;
+    post = async (url, body) => {
+      const result = await record(url, body);
+      if (body.dry_run) $('confirmRun').checked = false;
+      return result;
+    };
+  `);
+  await run('Promise.all([createAndRun(), createAndRun()])');
+  assert.equal(run('writes.length'), 2);
+  assert.equal(run('writes[1].payload.dry_run'), true);
+  assert.equal(element('runBtn').disabled, true);
+  assert.equal(element('configFields').inert, false);
+});
+
+test('Gallery research variants inherit their exact sampled recipe, including its attempts and budget', async () => {
+  const {element, run, open} = galleryApp();
+  for (const [method, attempts] of [['ahe', '4'], ['ace', '8']]) {
+    await open('searchqa-harness', method);
+    const payload = run('experimentPayload()');
+    assert.equal(payload.base, sampledPath(method));
+    assert.equal(payload.method, '');
+    assert.equal(element('maxAttempts').value, attempts);
+    assert.equal(element('counts').value, '32/16/32');
+    for (const key of ['counts', 'counts_mode', 'training_mode', 'max_attempts', 'token_limit']) {
+      assert.equal(Object.hasOwn(payload, key), false, key);
+    }
+  }
+});
+
+test('Gallery artifact routes select the registered task instead of the first available recipe', async () => {
+  const {element, run, open} = galleryApp();
+  for (const [id, variant, benchmark] of [['paper-refinement','paired','paper_refinement'],
+    ['tank-arena','group','tank_arena'], ['cannbench-operator','src','cannbench']]) {
+    await open(id, variant);
+    assert.equal(element('galleryGuide').hidden, false, id);
+    assert.equal(element('benchmarkSelect').value, benchmark);
+    const payload = run('experimentPayload()');
+    assert.equal(payload.base, 'artifact:' + benchmark);
+    assert.equal(payload.optimization_object, 'artifact');
+    assert.equal(payload.method, '');
+  }
+});
+
+test('Gallery blocks a confirmed CANNBench run before writing when dependencies are missing', async () => {
+  const {element, run, open, experiments} = galleryApp();
+  experiments.find(row => row.path === 'artifact:cannbench').missing = ['cannbench-runtime'];
+  await open('cannbench-operator', 'src');
+  assert.match(element('galleryDependencies').textContent, /cannbench-runtime/);
+  element('confirmRun').checked = true;
+  element('confirmRun').listeners.get('change')();
+  await run('createAndRun()');
+  assert.equal(run('writes.length'), 0);
+  assert.equal(element('runBtn').disabled, true);
+});
+
+test('Gallery waits for the full catalog and skips a stale request after navigation', async () => {
+  const {element, run, open} = galleryApp();
+  run(`const full = state.catalog;
+    state.catalog = {catalog_pending:true, experiments:[]};
+    state.catalogReady = new Promise(resolve => { complete = resolve; });`);
+  const old = open('searchqa-harness', 'baseline');
+  run("location.hash = '#/new'");
+  const latest = run('showRoute()');
+  assert.equal(element('baseSelect').value, 'examples/searchqa_harness/other.yaml');
+  run('state.catalog = full; complete(full)');
+  await Promise.all([old, latest]);
+  assert.equal(element('baseSelect').value, 'examples/searchqa_harness/other.yaml');
+  assert.equal(element('galleryGuide').hidden, true);
+  assert.equal(run('writes.length'), 0);
+});
+
+test('Gallery offers to retry a failed catalog load and hides the unavailable manual entry', async () => {
+  const {element, run, open} = galleryApp();
+  element('galleryRetry').hidden = true;
+  run('state.catalogReady = Promise.resolve(null)');
+  await open('searchqa-harness', 'once');
+  assert.equal(element('galleryNotice').hidden, false);
+  assert.equal(element('galleryRetry').hidden, false);
+  assert.equal(element('galleryManual').hidden, true);
+  assert.equal(run('writes.length'), 0);
+});
+
+test('Returning to the same Gallery preset keeps the draft but resets consent', async () => {
+  const {element, run, open} = galleryApp();
+  await open('searchqa-harness', 'once');
+  element('expName').value = 'edited-once';
+  element('configFields').listeners.get('input')({target:{closest: () => null}});
+  element('confirmRun').checked = true;
+  element('confirmRun').listeners.get('change')();
+  assert.equal(element('runBtn').disabled, false);
+  await run("location.hash = '#/new/dataset'; showRoute()");
+  await open('searchqa-harness', 'once');
+  assert.equal(element('expName').value, 'edited-once');
+  assert.equal(element('confirmRun').checked, false);
+  assert.equal(element('runBtn').disabled, true);
+});
+
+test('Returning from Gallery to plain #/new restores the existing dry-run action', async () => {
+  const {element, run, open} = galleryApp();
+  await open('searchqa-harness', 'baseline');
+  run("location.hash = '#/new'");
+  await run('showRoute()');
+  assert.equal(element('galleryGuide').hidden, true);
+  assert.equal(element('galleryNotice').hidden, true);
+  element('confirmRun').checked = false;
+  await run('createAndRun()');
+  assert.deepEqual(Array.from(run('writes'), write => write.url), ['/api/experiment', '/api/start']);
+  assert.equal(run('writes[1].payload.dry_run'), true);
+});
+
+test('Gallery shows a notice for unknown, missing or failed templates and never selects a substitute', async () => {
+  const {element, run, open, experiments} = galleryApp();
+  experiments.find(row => row.path === searchqaBase).error = 'template unavailable';
+  experiments.splice(experiments.findIndex(row => row.path === sampledPath('ahe')), 1);
+  run(`renderBaseOptions('${sampledPath('ace')}')`);
+  for (const [id, variant] of [['missing','once'], ['tank-arena','once'],
+    ['searchqa-harness','baseline'], ['searchqa-harness','ahe']]) {
+    await open(id, variant);
+    assert.equal(element('galleryNotice').hidden, false, variant);
+    assert.ok(element('galleryMessage').textContent);
+    assert.equal(element('galleryGuide').hidden, true);
+    assert.equal(element('baseSelect').value, sampledPath('ace'));
+    element('confirmRun').checked = true;
+    await run('createOnly()');
+    await run('createAndRun()');
+    assert.equal(run('writes.length'), 0);
+  }
+});
+
+test('Gallery rejects catalog records with the right path but the wrong backend or benchmark', async () => {
+  const {element, run, open, experiments} = galleryApp();
+  experiments.find(row => row.path === searchqaBase).backend = 'jiuwenswarm';
+  experiments.find(row => row.path === sampledPath('ace')).benchmark = 'aime';
+  for (const variant of ['baseline', 'ace']) {
+    await open('searchqa-harness', variant);
+    assert.equal(element('galleryNotice').hidden, false, variant);
+    assert.equal(element('galleryGuide').hidden, true, variant);
+    assert.equal(element('baseSelect').value, 'examples/searchqa_harness/other.yaml');
+    assert.equal(run('writes.length'), 0);
+  }
+});
+
+test('Gallery leaves a modified draft intact until replacement is explicitly accepted', async () => {
+  const {element, run, open} = galleryApp();
+  await open('searchqa-harness', 'baseline');
+  element('expName').value = 'my-draft';
+  run('state.galleryDirty = true');
+  await open('searchqa-harness', 'baseline');
+  assert.equal(element('expName').value, 'my-draft');
+  await open('tank-arena', 'group');
+  assert.equal(element('galleryNotice').hidden, false);
+  assert.equal(element('galleryGuide').hidden, true);
+  assert.equal(element('baseSelect').value, searchqaBase);
+  assert.equal(element('expName').value, 'my-draft');
+  element('confirmRun').checked = true;
+  run('applyGalleryRoute(currentRoute().gallery, true)');
+  assert.equal(element('baseSelect').value, 'artifact:tank_arena');
+  assert.equal(element('confirmRun').checked, false);
+  assert.equal(element('galleryNotice').hidden, true);
+});
+
 test('archive copies render as historical records rather than live execution', () => {
   const {element,run}=app();
   element('compareToggle').setAttribute=()=>{};
@@ -500,6 +805,163 @@ test('records appear before scoring and usage enrichment completes', async () =>
   await run('state.runsLoading');
   assert.equal(run('state.runs[0].tokens'), 123);
   assert.equal(run('state.runsSummaryPending'), false);
+});
+
+test('overview includes every status and keeps stopped runs out of failures', () => {
+  const {run} = app();
+  assert.deepEqual({...run('overviewGroups({})')}, {running:0, completed:0, failed:0, other:0});
+  const counts = run('overviewGroups({running:3,completed:4,failed:2,interrupted:1,stopped:5,archived:3,unknown:1,preparing:2})');
+  assert.deepEqual({...counts}, {running:3, completed:4, failed:3, other:11});
+});
+
+test('a pending retained validation never substitutes for a Test score', () => {
+  const {element, run} = app();
+  run(`
+    const row = {name:'qa<run>',status:'completed',score_pending:true,selected_version:'v1',
+      config:{primary_metric:'f1',metric_definitions:{f1:{format:'percent'}}},latest:{f1:0.99}};
+    renderRecentRuns([{...row,test:{f1:0.625}}]);
+  `);
+  const html = element('recentRuns').innerHTML;
+  assert.match(html, /qa&lt;run&gt;/);
+  assert.match(html, /Test/i);
+  assert.match(html, /62\.5%/);
+  run('renderRecentRuns([{...row,test:{f1:null}}])');
+  assert.match(element('recentRuns').innerHTML, /当前保留版本待测评/);
+  assert.doesNotMatch(element('recentRuns').innerHTML, /62\.5%|99%/);
+});
+
+function runListApp() {
+  const {element, run} = app();
+  element('compareToggle').setAttribute = () => {};
+  const visible = (status = '', order = '') => {
+    element('runStatus').value = status;
+    element('runOrder').value = order;
+    run('renderRuns()');
+    return Array.from(element('runList').innerHTML.matchAll(/data-name="([^"]+)"/g), match => match[1]);
+  };
+  return {element, run, visible};
+}
+
+test('run filters distinguish archive copies from runs that merely have archives', () => {
+  const {element, run, visible} = runListApp();
+  run(`state.runs = [
+    {name:'qa-live',status:'running',live:true,has_archive:true},
+    {name:'qa-old',status:'completed',execution:{source:'archive_copy'}},{name:'old',status:'archived'},
+    {name:'qa-error',status:'interrupted'},{name:'paused',status:'stopped'},{name:'lost',status:'unknown'},
+  ]`);
+  assert.deepEqual(visible('archive').sort(), ['old','qa-old']);
+  assert.deepEqual(visible('running'), ['qa-live']);
+  assert.deepEqual(visible('completed'), ['qa-old']);
+  assert.deepEqual(visible('failed'), ['qa-error']);
+  assert.deepEqual(visible('other').sort(), ['lost','old','paused']);
+  element('runFilter').value = 'QA';
+  assert.deepEqual(visible('archive'), ['qa-old']);
+  assert.deepEqual(visible('other'), []);
+});
+
+test('record ordering uses update times, names and known Token amounts including zero', () => {
+  const {element, run, visible} = runListApp();
+  run(`state.runs = [
+    {name:'zulu',status:'completed',updated_ts:1,tokens:0},
+    {name:'bravo',status:'completed',updated_ts:3,tokens:null},
+    {name:'alpha',status:'completed',updated_ts:2,tokens:128},
+  ]`);
+  assert.deepEqual(visible(), ['bravo','alpha','zulu']);
+  assert.deepEqual(visible('all','oldest'), ['zulu','alpha','bravo']);
+  assert.deepEqual(visible('all','name'), ['alpha','bravo','zulu']);
+  assert.deepEqual(visible('all','tokens'), ['alpha','zulu','bravo']);
+  const rows = element('runList').innerHTML.split('data-name=').slice(1).map(row => row.replace(/<[^>]*>/g, ' '));
+  assert.match(rows[1], /\b0\b/);
+  assert.match(rows[2], /—/);
+});
+
+test('filtering does not discard or reorder escaped comparison picks', () => {
+  const {element, run, visible} = runListApp();
+  run(`
+    state.compareMode=true; state.comparePicked=new Set(['second<x>', 'first&old']);
+    state.runs=[{name:'second<x>',status:'running'},{name:'first&old',status:'completed'}];
+  `);
+  visible('completed');
+  assert.deepEqual(Array.from(run('state.comparePicked')), ['second<x>', 'first&old']);
+  const picked = element('comparePickedList').innerHTML;
+  assert.match(picked, /second&lt;x&gt;[\s\S]*first&amp;old/);
+  assert.doesNotMatch(picked, /second<x>/);
+  assert.equal((picked.match(/<button\b/g) || []).length, 2);
+  assert.equal(element('compareStart').disabled, false);
+});
+
+test('changing the stopped-container scope starts a new request and ignores late responses', async () => {
+  const {element, run} = runListApp();
+  run(`
+    state.root='/platform'; state.page='runs'; state.runs=[{name:'prior'}];
+    const calls=[]; api=url=>new Promise(resolve=>calls.push({url,resolve}));
+  `);
+  element('showStopped').checked = false;
+  const first = run('loadRuns({fast:false})');
+  element('showStopped').checked = true;
+  const second = run('loadRuns({fast:false})');
+  assert.equal(run('calls.length'), 2);
+  assert.match(run('calls[0].url'), /stopped=0/);
+  assert.match(run('calls[1].url'), /stopped=1/);
+  run("calls[1].resolve({runs:[{name:'latest',status:'stopped'}]})");
+  await second;
+  run("calls[0].resolve({runs:[{name:'obsolete'}],summary_pending:true})");
+  await first;
+  assert.equal(run('state.runs[0].name'), 'latest');
+  assert.equal(run('state.runsSummaryPending'), false);
+  assert.doesNotMatch(element('runList').innerHTML, /obsolete/);
+});
+
+test('failed refresh keeps cached rows, selections and counts until the next successful read', async () => {
+  const {element, run} = runListApp();
+  run(`
+    state.root = '/platform';
+    state.compareMode = true;
+    state.comparePicked = new Set(['prior']);
+    const success = async () => ({
+      total:1, counts:{completed:1}, board:[{name:'prior',status:'completed',config:{operators:{}}}],
+      runs:[{name:'prior',status:'completed'}],
+    });
+    api = success;
+  `);
+  const refresh = () => run('Promise.all([loadOverview(),loadRuns()])');
+  await refresh();
+  run('api = async () => { throw new Error("offline"); }');
+  await refresh();
+  for (const id of ['overviewWarning', 'runsWarning']) {
+    assert.equal(element(id).hidden, false);
+    assert.match(element(id).textContent, /offline/);
+  }
+  for (const id of ['recentRuns','runList','comparePickedList']) assert.match(element(id).innerHTML, /prior/);
+  assert.equal(String(element('tickCompleted').textContent), '1');
+  run('api = success');
+  await refresh();
+  for (const id of ['overviewWarning', 'runsWarning']) assert.equal(element(id).hidden, true);
+});
+
+test('an older run without selected_version uses only its own validation metric', () => {
+  const {element, run} = app();
+  run(`
+    const legacy = {name:'legacy',status:'completed',config:{primary_metric:'f1'},score:99,latest:{f1:99}};
+    renderRecentRuns([{...legacy,val:{f1:0}}]);
+  `);
+  assert.match(element('recentRuns').innerHTML, /<strong>0<\/strong>[\s\S]+Val · f1/);
+  run('renderRecentRuns([legacy])');
+  assert.doesNotMatch(element('recentRuns').innerHTML, /99|Val · f1/);
+});
+
+test('a late overview cannot overwrite a new workspace generation at the same root', async () => {
+  const {run, element} = app();
+  run("state.root='/platform'; state.workspaceRequest=Symbol(); api=()=>new Promise(resolve=>reply=resolve)");
+  const pending = run('loadOverview()');
+  run(`
+    state.workspaceRequest=Symbol(); state.overview={total:0,board:[]};
+    reply({total:1, board:[{name:'previous-workspace',status:'running'}]});
+  `);
+  await pending;
+  assert.equal(run('state.overview.total'), 0);
+  assert.equal(element('tickTotal').textContent, '');
+  assert.doesNotMatch(element('recentRuns').innerHTML,/previous-workspace/);
 });
 
 test('API reports malformed JSON from a successful HTTP response', async () => {
@@ -904,7 +1366,7 @@ test('each new root edge gets its own point color even in a later round', () => 
  assert.equal(fills[1],fills[3]);
  assert.notEqual(fills[4],fills[1]);assert.notEqual(fills[4],fills[2]);
  const shipped=fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/index.html'),'utf8');
- assert.match(shipped,/app\.js\?v=20261217-harness/);
+ assert.match(shipped,/app\.js\?v=20261222-runs/);
  assert.match(shipped,/styles\.css\?v=20261217-roles/);
  assert.match(shipped,/model-settings\.js\?v=20261217-harness/);
 });
@@ -969,13 +1431,34 @@ test('workspace switch clears retained states and drops outstanding list respons
   assert.equal(element('chartStatusLegend').innerHTML, '');
 });
 
+test('unconfirmed termination previews the latest round without starting a run', async () => {
+  const { element, run } = app();
+  const dialog = element('recoveryDialog');
+  dialog.showModal = () => { dialog.open = true; };
+  await run(`state.selected='source'; state.detail={name:'source', status:'failed',
+    job:{error:'termination unconfirmed'}, phase:{max_attempts:4}};
+    const recoveryCalls=[];
+    post=async (path,body)=>{
+      recoveryCalls.push([path,body.action,body.selection?.checkpoint_id]);
+      return body.action==='list' ? {checkpoints:[2,1].map(n=>({completed_round:n,source_run_id:'id',checkpoint_id:'round:'+n}))}
+        : {start_round:3,inherit:{evaluations:[1,2]},reevaluate:[]};
+    }; resumeSelected()`);
+  assert.match(element('recoverySummary').textContent, /第 3 轮继续，剩余 2 轮/);
+  assert.equal(element('recoveryCreate').disabled, false);
+  dialog.open = false;
+  await run('createRecoveryBranch()');
+  assert.equal(run('recoveryCalls.map(r=>r[1]).join()'), 'list,preview');
+  assert.equal(run('recoveryCalls[1][2]'), 'round:2');
+  assert.equal(run(`needsRecoveryGuide({status:'failed',error:'other'})`), false);
+});
+
 test('checkpoint preview shows carry-over and invalidates after an input change', async () => {
   const { element, run } = app();
   element('checkpointPoint').value = JSON.stringify({ source_run_id: 'source-id', checkpoint_id: 'round:3' });
   element('checkpointName').value = 'branch';
   element('checkpointOverrides').value = '{"loop":{"max_attempts":8}}';
   run(`
-    checkpointSource = 'source';
+    checkpointSource = {name: 'source', root: state.root, route: location.hash};
     post = async (route, body) => {
       checkpointRequest = {route, body};
       return {start_round:4, overrides:body.overrides, inherit:{tasks:true},
@@ -993,6 +1476,23 @@ test('checkpoint preview shows carry-over and invalidates after an input change'
   assert.equal(run('checkpointPlan'), null);
 });
 
+test('checkpoint creation cannot reuse a preview from another workspace', async () => {
+  const { element, run } = app();
+  element('checkpointPoint').value = JSON.stringify({source_run_id:'source-id', checkpoint_id:'round:3'});
+  element('checkpointName').value = 'MyBranch';
+  run(`
+    state.root = 'first';
+    checkpointSource = {name: 'source', root: state.root, route: location.hash};
+    const actions = [];
+    post = async (_, body) => { actions.push(body.action); return {}; };
+  `);
+  await run('previewCheckpoint()');
+  assert.equal(run('checkpointPlan.branch_name'), 'mybranch');
+  await run("state.root = 'second'; createCheckpointBranch()");
+  assert.equal(run('actions.join()'), 'preview');
+  assert.equal(element('checkpointCreate').disabled, true);
+});
+
 test('history groups candidates and checkpoints by round and submits distinct stable selections', async () => {
   const { element, run } = app();
   run(`
@@ -1005,7 +1505,7 @@ test('history groups candidates and checkpoints by round and submits distinct st
       source_run_id:"run", completed_round:round, checkpoint_id:"round:" + round,
     }));
     renderCheckpointPoints($("checkpointPoint"), {candidates, checkpoints});
-    checkpointSource = "source";
+    checkpointSource = {name: "source", root: state.root, route: location.hash};
     post = async (route, body) => {
       requests.push(body.selection);
       return {start_round:1, inherit:{}, rebuild:[], reevaluate:[]};
@@ -1084,6 +1584,119 @@ test('detail cards follow the retained snapshot and keep final-test status visib
   assert.match(element('metricTest').innerHTML, /77/);
 });
 
+
+test('run headline distinguishes the initial test, actual work, failure and archive copies', () => {
+  const {element, run} = app();
+  element('metricTokens').textContent = '—';
+  run(`renderCalls=renderDetailScore=renderTimeline=renderEvaluations=renderAttempts=renderLogOptions=()=>{};
+    const report = {snapshot_id:'initial', split:'test', complete:true, coverage:1, metrics:{score:31}};
+    const other = {...report, metrics:{score:999}};
+    state.detail = {name:'qa', status:'completed', phase:{attempts_started:0, max_attempts:0},
+      result:{selected_version:'initial', reason:'evaluation_only'}, metrics:{test:other.metrics},
+      evaluations:[report, {...other, snapshot_id:'discarded'}, {...other, is_probe:true},
+        {...other, is_showcase:true}, {...other, coverage:0.5}, {...other, complete:false}]};
+    renderDetail();`);
+  assert.match(element('runHeadline').textContent, /初始/);
+  assert.doesNotMatch(element('phaseLine').textContent, /0\s*\/\s*0/);
+  assert.match(element('metricTest').innerHTML, /31/);
+  assert.doesNotMatch(element('metricTest').innerHTML, /999/);
+  run('state.detail.evaluations.shift(); renderDetail()');
+  assert.match(element('metricTest').innerHTML, /尚未完成最终测试/);
+  run("state.detail.execution={source:'archive_copy',status:'completed'}; renderDetail()");
+  assert.match(element('runContext').textContent, /归档/);
+  run(`state.detail={name:'ongoing', status:'running', execution:{status:'running'},
+    phase:{label:'运行中 · 准备输入', attempts_started:0, max_attempts:3}}; renderDetail();`);
+  assert.match(element('runHeadline').textContent, /准备输入/);
+  assert.doesNotMatch(element('runContext').textContent, /归档/);
+  run("state.detail={name:'failed', status:'failed', status_detail:'exit 1'}; renderDetail()");
+  assert.match(element('runHeadline').textContent, /失败/);
+});
+
+test('review selects the retained candidate, separates attempt outcomes and escapes evidence', () => {
+  const {element, run} = app();
+  run(`const review = {status:'completed', selected_version:'kept',
+    attempts:['promoted','admitted','failed','updated','rejected_gate'].map((status,i) => ({
+      attempt_id:'attempt-'+i, status, reason:i===4?'<script>unsafe</script>':'evidence-'+i,
+      parent_snapshot_id:'parent', candidate_snapshot_id:i===0?'kept':'candidate-'+i, finished_at:100+i
+    }))};
+    renderVersionReview(review);`);
+  const list = element('versionList').innerHTML;
+  assert.match(list, /<button/);
+  for (const label of ['已晋升','已入选','失败','已更新','未通过门控']) assert.ok(list.includes(label), label);
+  assert.equal((list.match(/最终选中/g) || []).length, 1);
+  assert.match(element('versionEvidence').innerHTML, /evidence-0/);
+  run("state.reviewAttempt='attempt-4'; renderVersionReview(review)");
+  assert.match(element('versionEvidence').innerHTML, /&lt;script&gt;unsafe/);
+  assert.doesNotMatch(element('versionEvidence').innerHTML, /<script>/);
+  run("state.reviewAttempt=null; review.selected_version='parent'; renderVersionReview(review)");
+  assert.doesNotMatch(element('versionList').innerHTML, /最终选中/);
+  assert.match(element('versionEvidence').innerHTML, /unsafe/);
+});
+
+test('candidate changes use matched validation reports and exclude incomplete or unrelated measurements', () => {
+  const {run} = app();
+  run(`
+    const attempt = {attempt_id:'t2', parent_snapshot_id:'p', candidate_snapshot_id:'c'};
+    const parent = {snapshot_id:'p', split:'val', complete:true, coverage:1, attempt_id:'t2', metrics:{score:0.5}};
+    const candidate = {...parent, snapshot_id:'c', metrics:{score:0.625}};
+    const detail = {config:{primary_metric:'score',metric_definitions:{score:{format:'percent'}}},
+      evaluations:[parent, candidate, {...parent, attempt_id:'t1', metrics:{score:1}}]};
+  `);
+  assert.match(run('versionScores(detail,attempt)'), /\+12\.5 个百分点/);
+  for (const override of ["split:'test'", 'is_showcase:true', 'is_probe:true', 'complete:false', 'coverage:0.8',
+    "snapshot_id:'another'", "conditions:{metrics:{score:{format:'number'}}}"]) {
+    assert.equal(run(`versionScores({...detail,evaluations:[parent,{...candidate,${override}}]},attempt)`), '', override);
+  }
+  assert.equal(run('versionScores({...detail,group_series:[{}]},attempt)'), '');
+});
+
+test('baseline, terminal and non-paper runs keep their own controls and progress', () => {
+  const {run, element} = app();
+  run(`const unfinished = {calls:[{stage:'gate',status:'running'}]};
+    renderPipeline({...unfinished,status:'failed'});`);
+  assert.doesNotMatch(element('pipeline').innerHTML, /stage active|1 运行/);
+  run('renderPipeline({...unfinished,config:{max_attempts:0}})');
+  assert.equal(element('pipeline').innerHTML, '');
+  assert.equal(run("hasPaperView({job:{kind:'artifact'},config:{scenario:'tank_arena'}})"), false);
+  assert.equal(run("hasPaperView({job:{kind:'artifact'},config:{scenario:'paper_refinement'}})"), true);
+});
+
+test('pair comparison preserves B minus A, percentage points, ties and a minimized metric unit', () => {
+  const {element, run} = app();
+  const summary = element('pairSummary');
+  element('compareTestMetric').value = 'score';
+  run(`const pair = ['<A>', 'run-B'].map((name,i) => ({
+    name, scenario:'searchqa', scoring:'skillopt-hard-f1', test:{score:i?0.625:0.5, duration:i?3:5},
+    metric_definitions:{score:{format:'percent',unit:'fraction',direction:'maximize'},
+      duration:{format:'number',unit:'s',direction:'minimize'}}
+  })); renderPairSummary(pair);`);
+  assert.equal(summary.hidden, false);
+  assert.match(summary.innerHTML, /&lt;A&gt;/);
+  assert.match(summary.innerHTML, /run-B/);
+  const text = () => summary.innerHTML.replace(/<[^>]*>/g, '');
+  assert.match(text(), /\+\s*12\.5/);
+  assert.match(summary.innerHTML, /百分点/);
+  run('pair[1].test.score=0.5; renderPairSummary(pair)');
+  assert.equal(summary.hidden, false);
+  assert.match(text(), /0|持平|相同/);
+  element('compareTestMetric').value = 'duration';
+  run('renderPairSummary(pair)');
+  assert.match(text(), /[-−]\s*2(?:\.0+)?\s*s/);
+  assert.doesNotMatch(summary.innerHTML, /百分点/);
+  for (const change of ["scenario:'other'", "scoring:'other'", "scenario:''", "scoring:null",
+    "test:{}", "test:{duration:'3'}", "test:{duration:NaN}",
+    "metric_definitions:{duration:{format:'number',unit:'ms'}}",
+    "metric_definitions:{duration:{format:'percent',unit:'s'}}"]) {
+    run(`renderPairSummary(pair); renderPairSummary([pair[0], {...pair[1], ${change}}])`);
+    assert.equal(summary.hidden, true, change);
+  }
+  run('renderPairSummary(pair.map(item => ({...item, scoring:null})))');
+  assert.equal(summary.hidden, true);
+  run('renderPairSummary(pair); renderPairSummary([pair[0]])');
+  assert.equal(summary.hidden, true);
+  run('renderPairSummary(pair); renderPairSummary([...pair, pair[0]])');
+  assert.equal(summary.hidden, true);
+});
 
 test('overview labels retained-version score and pending measurement separately', () => {
   const {run, element} = app();
@@ -1365,4 +1978,143 @@ test('collectForm produces a valid payload for a selected model template', () =>
   assert.equal(payload.base, 'model:dummy');
   assert.equal(payload.name, 'my-model-exp');
   assert.equal(payload.max_attempts, 2);
+});
+
+test('standalone without an Agent hides the new experiment assistant', () => {
+  const {run, element} = app();
+  run('window.rsiLabHost.runtime="standalone"; window.rsiLabHost.capabilities={assistant:false}');
+  run(fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/experiment-assistant.js'),'utf8'));
+  assert.equal(element('experimentBee').hidden, true);
+});
+
+
+test('case preflight blocks stale ready cards and never plans when rechecking', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  assert.equal(run('model.caseChecks[0].ready'), true);
+  await run(`const base = state.catalog.experiments[0];
+    api = async path => ({experiments:[{...base, runner:'cannbench-product',
+      missing:['CANNBENCH_ROOT','CORSI_CANNBENCH_PASSWORD','corsi-cannbench-runtime:local']}]});
+    act('case', 'artifact:cannbench')`);
+  assert.match(run('model.caseChecks[0].label'), /缺 3 项/);
+  assert.match(run('model.caseChecks[0].issues.join()'), /env.rsi-lab.*credentials.env.*corsi-cannbench-runtime/);
+  await run(`api = async () => state.catalog; act('case-refresh')`);
+  assert.equal(run('model.caseChecks[0].ready'), true);
+  assert.equal(run('requests.length'), 0);
+});
+
+test('case cards require fresh Docker evidence before planning', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  await run(`const row = state.catalog.experiments[0];
+    let check = {...row.preflight, missing_images:['kitchen:local'], build:'docker build example'};
+    api = async () => ({experiments:[{...row,preflight:check}]});
+    act('case','artifact:cannbench')`);
+  assert.match(run('model.guide.issues.join()'), /kitchen:local.*docker build example/);
+  await run(`check = {...row.preflight,docker:false}; act('case-refresh')`);
+  assert.equal(run('model.guide.label'), 'Docker 不可用');
+  await run(`check = undefined; act('case-refresh')`);
+  assert.equal(run('model.guide.label'), '待复查');
+  await run(`check = {...row.preflight,missing_environment:['MODEL_NAME']}; act('case-refresh')`);
+  assert.match(run('model.guide.issues.join()'), /MODEL_NAME/);
+  await run(`check = row.preflight; act('case-refresh')`);
+  assert.equal(run('model.guide.ready'), true);
+  assert.equal(run('requests.length'), 0);
+});
+
+test('case preflight rejects check failures and a late response after leaving', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  await run(`api = async () => {throw Error('offline')}; act('case', 'artifact:cannbench')`);
+  assert.equal(run('model.guide.label'), '待复查');
+  await run(`api = async () => state.catalog; act('case-refresh')`);
+  run(`api = () => new Promise(resolve => finish = resolve); act('case', 'artifact:cannbench');
+    window.rsiAgent.leave(); finish(state.catalog)`);
+  await settle();
+  assert.equal(run('requests.length'), 0);
+});
+
+
+test('recommendations rank ready templates first and deduplicate benchmark variants', t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`const row = state.catalog.experiments[0]; state.catalog.experiments = [
+    {...row, missing:['docker']}, {...row, benchmark:'aime', path:'a1', missing:['tool']},
+    {...row, benchmark:'aime', path:'a2'}, {...row, benchmark:'searchqa', path:'s'},
+    {...row, benchmark:'unknown', path:'custom'}, {...row, benchmark:'baseline',max_attempts:0},
+    {...row, benchmark:'frozen',frozen_only:true}, {...row, benchmark:'invalid',error:'broken'}
+  ]; window.rsiAgent.enter(state.root, '', true)`);
+  assert.equal(run("model.caseChecks.map(c => c.path).join(',')"), 's,a2,custom,artifact:cannbench');
+  assert.equal(run('requests.length'), 0);
+});
+
+test('case refresh cannot silently substitute another recipe for the selected benchmark', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  await run(`api = async () => ({experiments:[{...state.catalog.experiments[0],path:'replacement'}]});
+    act('case','artifact:cannbench')`);
+  assert.equal(run('model.guide.label'), '模板已变更');
+  assert.equal(run('requests.length'), 0);
+});
+
+test('orbit separates baseline from current round and hides evolution for evaluation only', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run('window.rsiAgent.enter(state.root, started.id, true)');
+  await settle();
+  await run(`detail.phase.attempts_started=0; detail.calls=[];
+    detail.evaluation_progress=[{evaluation_id:'baseline',split:'val',evaluated_questions:0,question_count:16}];
+    act('monitor-refresh')`);
+  assert.equal(run('model.monitor.orbit.baseline'), true);
+  assert.equal(run('model.monitor.orbit.progress'), 'val · 已评 0/16 题');
+  await run(`detail.phase.attempts_started=2;
+    detail.round_progress={rounds:[{branches:[{attempt_id:'new'}]}]};
+    detail.calls=[{stage:'rollout',attempt_id:'old',status:'failed'}, {stage:'rollout',attempt_id:'new',status:'running'}];
+    detail.evaluation_progress.push({attempt_id:'new',split:'train',evaluated_questions:10,question_count:32});
+    act('monitor-refresh')`);
+  assert.equal(run('model.monitor.orbit.baseline'), false);
+  assert.match(run('model.monitor.orbit.byStage.rollout.join()'), /10\/32/);
+  assert.doesNotMatch(run('model.monitor.orbit.byStage.rollout.join()'), /old/);
+  assert.equal(run('model.stages.find(s=>s.stage==="rollout").tone'), 'active');
+  await run(`detail.optimization_flow='evaluation'; act('monitor-refresh')`);
+  assert.equal(run('model.monitor.orbit.enabled'), false);
+  assert.equal(run('requests.length'), 0);
+});
+
+test('independent orbit panels keep stage events and worker tasks out of unrelated views', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run('window.rsiAgent.enter(state.root, started.id, true)');
+  await settle();
+  await run(`detail.events=[{kind:'global-only'}, {kind:'trace-only',stage:'diagnose',attempt_id:'a'},
+    {kind:'previous',stage:'diagnose',attempt_id:'b'}];
+    detail.round_progress={rounds:[{round:2, branches:[{attempt_id:'a'}]}]};
+    detail.calls=[{attempt_id:'a',stage:'optimize',workers:[{execution_id:'worker-job'}]}];
+    detail.evaluation_progress=[{attempt_id:'a',split:'train',evaluated_questions:0,question_count:8}];
+    act('monitor-refresh')`);
+  run('const panels=model.monitor.orbit.panels');
+  assert.equal(run('Object.keys(panels).length'), 10);
+  assert.equal(run('new Set(Object.values(panels).map(p=>p.intro)).size'), 10);
+  assert.equal(run('panels.rollout.progress[0].value'), 0);
+  assert.equal(run('panels.gate.progress.length'), 0);
+  assert.match(run('panels.diagnose.records.join()'), /trace-only/);
+  assert.doesNotMatch(run('JSON.stringify(panels)'), /global-only|previous/);
+  assert.match(run('panels["优化执行器"].records.join()'), /worker-job/);
+  assert.doesNotMatch(run('JSON.stringify(panels["评测基准"])'), /worker-job|trace-only/);
+  assert.match(run('model.monitor.events.join()'), /global-only/);
+  assert.equal(run('requests.length'), 0);
+});
+
+test('ring monitor refreshes events and failure reason without posting or changing chat', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run("window.rsiAgent.enter(state.root, started.id, true)");
+  await settle();
+  run("const before = model.messages.length; detail.events = [{kind:'first'}, {kind:'last'}]");
+  await run("act('monitor-refresh')");
+  assert.equal(run('model.monitor.events[0]'), 'last');
+  await run("detail.status='failed'; detail.status_detail='External Broker has no call budget for the selected model'; act('monitor-refresh')");
+  assert.match(run('model.monitor.reason'), /调用预算/);
+  assert.equal(run('model.messages.length'),run('before'));
+  assert.equal(run('requests.length'),0);
 });

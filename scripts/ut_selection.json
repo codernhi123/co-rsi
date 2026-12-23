@@ -324,6 +324,7 @@
       ],
       "tests": [
         "tests/unit_tests/plugins/rsi_lab/test_artifact_jobs.py",
+        "tests/unit_tests/plugins/rsi_lab/test_case_preflight.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py"
       ]
     },
@@ -365,15 +366,18 @@
     "lab-core-catalog-and-run-control": {
       "sources": [
         "plugins/rsi-lab/tools/rsi_lab_core.py",
-        "apps/rsi_lab/tools/rsi_lab_core.py"
+        "apps/rsi_lab/tools/rsi_lab_core.py",
+        "apps/rsi_lab/tools/rsi_lab_models.py"
       ],
       "tests": [
         "tests/unit_tests/plugins/rsi_lab/test_cannbench_launch.py",
+        "tests/unit_tests/plugins/rsi_lab/test_case_preflight.py",
         "tests/unit_tests/plugins/rsi_lab/test_external_run_control.py",
         "tests/unit_tests/plugins/rsi_lab/test_game_catalog.py",
         "tests/unit_tests/plugins/rsi_lab/test_local_model_runner.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab_harness.py",
+        "tests/unit_tests/plugins/rsi_lab/test_run_loading.py",
         "tests/unit_tests/run/test_single_file_experiment.py"
       ]
     },

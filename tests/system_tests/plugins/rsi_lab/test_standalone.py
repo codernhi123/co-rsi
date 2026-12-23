@@ -611,6 +611,8 @@ def test_http_local_model_runner_subprocess_stop_and_resume(root, monkeypatch):
                 "    global stop",
                 "    stop = True",
                 "signal.signal(signal.SIGINT, on_sigint)",
+                "if hasattr(signal, 'SIGBREAK'):",
+                "    signal.signal(signal.SIGBREAK, on_sigint)",
                 "write_state({'stage': 'sft_round_1', 'val_acc': 0.42})",
                 "deadline = time.monotonic() + 30",
                 "while not stop and time.monotonic() < deadline:",

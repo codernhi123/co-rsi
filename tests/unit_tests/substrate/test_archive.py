@@ -27,6 +27,48 @@ from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, bui
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize("failures", [0, 2, 5, 6])
+def test_atomic_replace_retries_reader_conflicts(tmp_path, monkeypatch, failures):
+    path = tmp_path / "report.json"
+    path.write_bytes(b"old")
+    original = storage._replace_once
+    attempts = []
+    delays = []
+
+    def replace(source, destination):
+        attempts.append(source)
+        assert destination.read_bytes() == b"old"
+        if len(attempts) <= failures:
+            raise PermissionError("busy")
+        original(source, destination)
+
+    monkeypatch.setattr(storage, "_replace_once", replace)
+    monkeypatch.setattr(storage.time, "sleep", delays.append)
+    if failures == 6:
+        with pytest.raises(PermissionError, match="busy"):
+            storage.durable_publish(path, b"new", replace=True)
+        assert path.read_bytes() == b"old"
+    else:
+        storage.durable_publish(path, b"new", replace=True)
+        assert path.read_bytes() == b"new"
+    assert len(attempts) == min(failures + 1, 6)
+    assert len(set(attempts)) == 1
+    assert len(delays) == len(attempts) - 1
+    assert sum(delays) < 1
+    assert not list(tmp_path.glob(".archive-*"))
+
+
+def test_atomic_replace_other_errors_are_immediate(tmp_path, monkeypatch):
+    def fail(source, destination):
+        raise OSError("disk error")
+
+    monkeypatch.setattr(storage, "_replace_once", fail)
+    monkeypatch.setattr(storage.time, "sleep", lambda delay: pytest.fail("unexpected retry"))
+    with pytest.raises(OSError, match="disk error"):
+        storage.durable_publish(tmp_path / "report.json", b"new", replace=True)
+    assert not list(tmp_path.iterdir())
+
+
 def event(kind, record_id, **fields):
     return {
         "run_id": "run",
@@ -500,7 +542,8 @@ def test_new_archive_append_syncs_file_then_directory_before_return(ledger, monk
 
     monkeypatch.setattr(os, "fsync", observe)
     start(ledger)
-    assert calls == ["file", "directory"]
+    # Windows flushes the file but cannot fsync a directory handle.
+    assert calls == (["file"] if os.name == "nt" else ["file", "directory"])
 
 
 def test_promotion_sync_failure_pauses_state_until_disk_is_checked(ledger, parent, candidate, monkeypatch):
@@ -622,7 +665,7 @@ def test_repair_failure_keeps_original_or_complete_replacement(tmp_path, monkeyp
         start(ledger)
         original_bytes = ledger.path.read_bytes() + b'{"unfinished":'
         ledger.path.write_bytes(original_bytes)
-        original_replace = os.replace
+        original_replace = storage._replace_once
 
         def fail_replace(source, destination, _orig=original_replace, _pt=point):
             if _pt == "after_replace":
@@ -630,7 +673,7 @@ def test_repair_failure_keeps_original_or_complete_replacement(tmp_path, monkeyp
             raise OSError("interrupted replacement")
 
         with monkeypatch.context() as patch:
-            patch.setattr(os, "replace", fail_replace)
+            patch.setattr(storage, "_replace_once", fail_replace)
             with pytest.raises(ArchiveError):
                 ledger.repair_tail()
         with pytest.raises(ArchivePaused):
@@ -722,7 +765,12 @@ def test_artifact_symlink_and_ancestor_symlink_are_rejected(ledger, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret").write_bytes(b"private")
-    (ledger.directory / "link").symlink_to(outside, target_is_directory=True)
+    try:
+        (ledger.directory / "link").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows requires symlink privileges or Developer Mode")
+        raise
     with pytest.raises(ArchiveError):
         ledger.write_artifact("link/secret", b"overwrite")
     assert (outside / "secret").read_bytes() == b"private"

@@ -155,8 +155,10 @@ def dispatch(
                 if light
                 else core.build_catalog(root, force=_text(params.get("refresh")).lower() in ("1", "true", "yes"))
             )
+            payload = dict(payload, settings=core.read_settings(root))
+            if not light and not payload.get("catalog_refreshing"):
+                payload["experiments"] = core.case_preflight(root, payload["experiments"], payload["settings"])
             payload["ui"] = {"mode": "sidebar"}
-            payload["settings"] = core.read_settings(root)
             payload["model_config"] = core.models.settings_view(root, payload["settings"])
             payload["model_env"] = core.model_env_state(root)
             payload["agent_backends"] = [

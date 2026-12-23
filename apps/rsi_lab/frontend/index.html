@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="./fonts.css?v=20261116-startup" />
     <link rel="stylesheet" href="./experiment-assistant.css?v=20261118-mingshi-bee" />
     <script src="./theme.js?v=20261117-theme"></script>
-    <link rel="stylesheet" href="./styles.css?v=20261217-roles" />
+    <link rel="stylesheet" href="./styles.css?v=20261217-roles-recovery" />
     <link rel="stylesheet" href="./model-settings.css?v=20261217-harness" />
   </head>
   <body class="booting">
@@ -59,65 +59,104 @@
         <div class="route-pulse" aria-hidden="true"></div>
       </div>
       <section data-page="settings" id="modelSettingsPage" aria-label="环境配置" hidden></section>
-      <section data-page="overview" aria-label="实验概览">
-        <section class="ticker" id="ticker">
-          <div class="tick">
-            <span class="tick-label">RUNNING</span>
-            <span class="tick-value" id="tickRunning">0</span>
-            <span class="tick-sub">运行中</span>
+      <section class="panel overview" data-page="overview" aria-label="实验概览">
+        <div class="lab-heading">
+          <h2>实验概览</h2>
+          <span class="lab-caption" id="overviewTime"></span>
+          <button id="analyticsRefresh" class="lab-action"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-1 6M20 4v6h-6"/></svg>刷新</button>
+          <a class="lab-action primary" href="#/new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建实验</a>
+        </div>
+        <div class="lab-warning" id="overviewWarning" role="status" hidden></div>
+        <div class="overview-hero" id="ticker">
+          <div class="overview-total">
+            <details class="overview-scope">
+              <summary title="查看统计范围">实验总数 <span aria-hidden="true">i</span></summary>
+              <p>概览统计最近最多 400 项，不额外扫描已结束容器。实验记录最多显示 200 项，默认包含已结束容器，并会重新核对状态。</p>
+            </details>
+            <strong id="tickTotal">—</strong>
+            <svg class="overview-art" viewBox="0 0 300 160" aria-hidden="true">
+              <defs>
+                <linearGradient id="layerFace" x1="0" y1="0" x2=".9" y2=".8">
+                  <stop stop-color="#f5ffff"/><stop offset=".38" stop-color="#89d8ff"/><stop offset="1" stop-color="#3666fb"/>
+                </linearGradient>
+                <linearGradient id="layerSide">
+                  <stop stop-color="#789dff"/><stop offset=".5" stop-color="#1b55fc"/><stop offset="1" stop-color="#67ceff"/>
+                </linearGradient>
+                <g id="labLayer" stroke-linejoin="round">
+                  <path d="M70 51v8q0 4 6 7l67 32q7 3 14 0l67-32q6-3 6-7v-8Z" fill="url(#layerSide)"/>
+                  <path d="M76 45l67-32q7-3 14 0l67 32q12 6 0 12l-67 32q-7 3-14 0L76 57q-12-6 0-12Z" fill="url(#layerFace)" stroke="#e8faff" stroke-width="1.6"/>
+                </g>
+              </defs>
+              <g stroke="currentColor" stroke-width=".8" fill="none" opacity=".3">
+                <path d="M5 19l279 134M15 132L280 5M24 80l126 61 126-61-126-61Z" stroke-dasharray="3 4"/>
+                <ellipse cx="150" cy="81" rx="141" ry="47" transform="rotate(-15 150 81)"/>
+              </g>
+              <g fill="currentColor"><circle cx="35" cy="121" r="3"/><circle cx="268" cy="39" r="3"/><circle cx="80" cy="31" r="2"/></g>
+              <use href="#labLayer" y="48" opacity=".64"/><use href="#labLayer" y="24" opacity=".82"/>
+              <use href="#labLayer"/>
+              <path d="M102 57l31-15 18 9 36-17m-19-1 19 1-3 10" fill="none" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
           </div>
-          <div class="tick">
-            <span class="tick-label">COMPLETED</span>
-            <span class="tick-value" id="tickCompleted">0</span>
-            <span class="tick-sub">已结束</span>
-          </div>
-          <div class="tick">
-            <span class="tick-label">FAILED</span>
-            <span class="tick-value warn" id="tickFailed">0</span>
-            <span class="tick-sub">失败 / 中断</span>
-          </div>
-          <div class="tick">
-            <span class="tick-label">EVALS</span>
-            <span class="tick-value" id="tickEvals">0</span>
-            <span class="tick-sub">最近 5 个实验</span>
-          </div>
-          <div class="tick">
-            <span class="tick-label">TOTAL RUNS</span>
-            <span class="tick-value" id="tickTotal">0</span>
-            <span class="tick-sub">local_runs + 容器</span>
-          </div>
-        </section>
-        <section class="panel analytics">
-          <div class="panel-head">
-            <h2>实验概览</h2>
-            <div class="runs-tools">
-              <button id="analyticsRefresh" class="btn ghost tiny">刷新概览</button>
+          <div class="overview-mix">
+            <div class="status-links">
+              <button data-run-status="running"><span>运行中</span><strong id="tickRunning">—</strong></button>
+              <button data-run-status="completed"><span>已结束</span><strong id="tickCompleted">—</strong></button>
+              <button data-run-status="failed"><span>失败或中断</span><strong id="tickFailed">—</strong></button>
+              <button data-run-status="other" title="含已停止、准备中、待确认等状态"><span>其他</span><strong id="tickOther">—</strong></button>
             </div>
+            <div id="chartStatusLegend" class="status-distribution" aria-hidden="true"></div>
           </div>
-          <div class="analytics-grid">
-            <div class="analytics-cell recent-cell">
-              <h3 class="overview-caption">最近实验</h3>
-              <div id="recentRuns" class="recent-runs"></div>
-            </div>
-            <div class="analytics-cell">
-              <h3 class="overview-caption">运行状态分布</h3>
-              <div class="status-mix">
-                <svg id="chartStatus" class="chart-svg" viewBox="0 0 220 140"></svg>
-                <div id="chartStatusLegend" class="chart-legend mono"></div>
-              </div>
-            </div>
-          </div>
-        </section>
+        </div>
+        <div class="recent-heading">
+          <h3>最近实验</h3>
+          <span class="lab-caption" id="tickEvals"></span>
+          <a href="#/runs" id="allRuns">全部记录 <span aria-hidden="true">→</span></a>
+        </div>
+        <div id="recentRuns"></div>
       </section>
 
-      <aside class="panel config" data-page="new" hidden>
+      <aside id="experimentConfig" class="panel config" data-page="new" hidden>
+        <div class="gallery-notice" id="galleryNotice" hidden>
+          <p id="galleryMessage" role="status"></p>
+          <div class="actions">
+            <a id="galleryManual" class="btn ghost" href="#/new">手动配置</a>
+            <button id="galleryReplace" class="btn primary" hidden>替换草稿</button>
+            <button id="galleryRetry" class="btn primary" hidden>重新连接</button>
+          </div>
+        </div>
+        <header id="galleryGuide" class="gallery-guide" hidden>
+          <svg class="gallery-art" viewBox="0 0 420 180" aria-hidden="true" fill="none" stroke="currentColor">
+            <defs>
+              <g id="galleryOrbit">
+                <ellipse cx="210" cy="90" rx="194" ry="52"/>
+                <ellipse cx="210" cy="90" rx="188" ry="56" transform="rotate(4 210 90)"/>
+                <ellipse cx="210" cy="90" rx="181" ry="60" transform="rotate(8 210 90)"/>
+                <ellipse cx="210" cy="90" rx="172" ry="64" transform="rotate(12 210 90)"/>
+              </g>
+            </defs>
+            <use href="#galleryOrbit" transform="rotate(-42 210 90)"/>
+            <use href="#galleryOrbit" transform="rotate(-27 210 90)"/>
+            <use href="#galleryOrbit" transform="rotate(-12 210 90)"/>
+            <use href="#galleryOrbit" transform="rotate(3 210 90)"/>
+            <use href="#galleryOrbit" transform="rotate(18 210 90)"/>
+          </svg>
+          <div>
+            <div class="gallery-kicker">CO-RSI GALLERY <span id="galleryMode">快速体验</span></div>
+            <h2 id="galleryTitle"></h2>
+            <p id="galleryGoal"></p>
+          </div>
+          <div class="gallery-tools">
+            <select id="galleryVariant" aria-label="SearchQA 试用方式"></select>
+            <button class="btn ghost" id="galleryAdvanced" aria-controls="configFields">专业配置</button>
+          </div>
+        </header>
         <div class="panel-head">
           <h2>新建实验</h2>
-          <span class="panel-hint mono">yaml → prepare → init → run</span>
+          <a class="btn ghost small" href="#/new?case=searchqa-harness&amp;variant=baseline">快速体验 SearchQA ↗</a>
         </div>
         <div id="configHint" class="health-strip"></div>
 
-        <div class="config-grid">
+        <div class="config-grid" id="configFields">
           <section class="config-column" aria-labelledby="baseConfigTitle">
             <h3 id="baseConfigTitle" class="config-column-title">基础配置</h3>
             <details class="section api-box" id="apiBox" open>
@@ -135,29 +174,30 @@
             </details>
 
             <div class="section">
-              <span class="section-label">运行环境</span>
+              <span class="section-label advanced-only">运行环境</span>
               <label class="field">
-                <span>镜像 image</span>
+                <span id="imageLabel">Docker 镜像</span>
                 <span class="inline">
                   <select id="imageList" aria-label="本地 Docker 镜像"><option value="__custom__">手动输入镜像</option></select>
                   <button id="imageRefresh" class="btn ghost tiny" title="刷新本地镜像">↻</button>
                 </span>
               </label>
               <input id="imageInput" aria-label="自定义 Docker 镜像" spellcheck="false" placeholder="repository:tag" hidden />
-              <label class="field">
+              <p id="galleryDependencies" class="hint" role="status" hidden></p>
+              <label class="field advanced-only">
                 <span>Agent 后端（仅用于 agentic_mutator）</span>
                 <select id="agentBackend" aria-describedby="agentHint"></select>
               </label>
-              <label class="field">
+              <label class="field advanced-only">
                 <span>Agent 模型（CLI 后端用）</span>
                 <input id="agentModel" spellcheck="false" placeholder="留空则用镜像默认" />
               </label>
-              <p class="hint mono" id="agentHint"></p>
+              <p class="hint mono advanced-only" id="agentHint"></p>
             </div>
           </section>
           <section class="config-column" aria-labelledby="taskConfigTitle">
             <h3 id="taskConfigTitle" class="config-column-title">任务配置</h3>
-            <div class="section">
+            <div class="section advanced-only">
               <div class="dataset-section-head">
                 <span class="section-label">场景与模板</span>
                 <a class="btn ghost small" href="#/new/dataset">接入新数据集</a>
@@ -203,35 +243,42 @@
               </fieldset>
             </div>
 
-            <div class="section">
+            <div class="section advanced-only">
               <span class="section-label">阶段算子</span>
               <div id="operatorFields" class="operator-fields"></div>
             </div>
 
             <div class="section">
-              <span class="section-label">运行规模</span>
+              <span class="section-label advanced-only">运行规模</span>
+              <div id="gallerySummary" hidden>
+                <div class="gallery-scale">
+                  <div><span>演进尝试上限</span><strong id="galleryAttempts"></strong></div>
+                  <div><span id="galleryMetric"></span><strong id="galleryScale"></strong></div>
+                </div>
+                <div id="galleryTemplate" class="mono"></div>
+              </div>
               <div class="grid2">
                 <label class="field"><span>实验名</span><input id="expName" spellcheck="false" /></label>
-                <label class="field"><span>最大尝试</span><input id="maxAttempts" type="number" min="0" title="0 表示不执行演进尝试；初始版本评估仍可能调用模型" /></label>
-                <label class="field"><span>Token 预算</span><input id="tokenLimit" type="number" min="0" placeholder="不限" /></label>
-                <label class="field"><span>Train/Validation/Test</span><input id="counts" placeholder="8/4/4" /></label>
+                <label class="field advanced-only"><span>最大尝试</span><input id="maxAttempts" type="number" min="0" title="0 表示不执行演进尝试；初始版本评估仍可能调用模型" /></label>
+                <label class="field token-field"><span>Token 预算</span><input id="tokenLimit" type="number" min="0" placeholder="不限" /></label>
+                <label class="field advanced-only"><span>Train/Validation/Test</span><input id="counts" placeholder="8/4/4" /></label>
               </div>
               <div id="cannParallelFields" class="grid2" hidden>
                 <label class="field"><span>探索并行数（父本 / 实现 Agent）</span><input id="cannExplorationWorkers" type="number" min="1" value="4" /></label>
                 <label class="field"><span>测评并行数</span><input id="cannEvaluationWorkers" type="number" min="1" value="4" /></label>
               </div>
-              <div class="row">
+              <div class="row advanced-only">
                 <label class="field"><span>算子并发上限</span><input id="maxOperatorCalls" type="number" min="1" placeholder="继承模板" title="max_operator_calls：同时推进的算子调用上限" /></label>
                 <label class="field"><span>活跃 Worker 上限</span><input id="maxActiveWorkers" type="number" min="1" placeholder="继承模板" title="max_active_workers：正在工作的 Worker 上限；等待子评测时让出名额" /></label>
               </div>
-              <p class="hint">调用上限控制同时推进的算子；Worker 上限控制正在工作的执行，等待子评测时让出名额。留空继承模板。</p>
+              <p class="hint advanced-only">调用上限控制同时推进的算子；Worker 上限控制正在工作的执行，等待子评测时让出名额。留空继承模板。</p>
             </div>
           </section>
         </div>
         <div class="config-submit">
           <label class="check">
             <input type="checkbox" id="confirmRun" checked />
-            <span>确认调用真实模型</span>
+            <span>确认调用真实模型<span id="galleryCost" hidden>，可能产生费用</span></span>
           </label>
 
           <div class="actions">
@@ -280,44 +327,73 @@
         </div>
       </section>
 
-      <section class="panel runs" data-page="runs" hidden>
-        <div class="panel-head">
+      <section class="panel runs" data-page="runs" aria-label="实验记录" hidden>
+        <div class="lab-heading">
           <h2 id="runsTitle">实验记录</h2>
+          <span class="lab-caption" id="runCount" role="status"></span>
           <div class="runs-tools">
-            <label class="check tiny"><input type="checkbox" id="autoRefresh" checked /><span>自动刷新</span></label>
-            <label class="check tiny"><input type="checkbox" id="showStopped" checked /><span>含已结束容器</span></label>
-            <button id="refreshBtn" class="btn ghost tiny">刷新</button>
-            <button id="compareToggle" class="btn ghost tiny" aria-pressed="false">对比实验</button>
+            <label><input type="checkbox" id="autoRefresh" checked />自动刷新</label>
+            <label title="同时扫描已结束的 Docker 容器，不影响本地记录"><input type="checkbox" id="showStopped" checked />含已结束容器</label>
           </div>
+          <button id="refreshBtn" class="lab-action"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-1 6M20 4v6h-6"/></svg>刷新</button>
+          <button id="compareToggle" class="lab-action primary" aria-pressed="false">对比实验</button>
+        </div>
+        <div class="lab-warning" id="runsWarning" role="status" hidden></div>
+        <div class="run-filters">
+          <label class="run-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg>
+            <input type="search" id="runFilter" placeholder="搜索实验名称" aria-label="搜索实验名称" spellcheck="false" />
+          </label>
+          <select id="runStatus" aria-label="筛选实验">
+            <option value="all">全部状态</option>
+            <option value="running">运行中</option>
+            <option value="completed">已结束</option>
+            <option value="failed">失败或中断</option>
+            <option value="other">其他状态</option>
+            <option value="archive">仅归档副本</option>
+          </select>
+          <select id="runOrder" aria-label="记录排序">
+            <option value="recent">最近更新</option>
+            <option value="oldest">最早更新</option>
+            <option value="tokens">Token 从高到低</option>
+            <option value="name">名称 A–Z</option>
+          </select>
+          <button id="runReset" type="button">重置</button>
         </div>
         <div id="compareSelection" class="compare-selection" hidden>
           <span id="compareCount" role="status"></span>
-          <button id="compareClear" class="btn ghost tiny" type="button">清空</button>
-          <button id="compareStart" class="btn tiny" type="button" disabled>开始对比</button>
+          <div id="comparePickedList"></div>
+          <button id="compareClear" type="button">清空</button>
+          <button id="compareStart" class="lab-action primary" type="button" disabled>开始对比</button>
         </div>
-        <input id="runFilter" class="filter" placeholder="筛选运行名，例如 cummin / searchqa" spellcheck="false" />
-        <div class="runlist-head mono">
-          <span>实验名称</span><span>趋势</span><span>状态</span><span>更新时间</span>
+        <div class="runlist-head" aria-hidden="true">
+          <span>实验名称</span><span>来源</span><span>状态</span><span>已记录 Token</span><span>更新时间</span>
         </div>
         <div id="runList" class="runlist"></div>
       </section>
 
       <section class="panel comparison" data-page="compare" hidden>
         <div class="panel-head">
-          <a class="route-back" href="#/runs">← 返回实验记录</a>
+          <a id="detailBack" class="route-back" href="#/runs">← 返回实验记录</a>
           <h2>实验对比</h2>
         </div>
         <p id="compareMessage" class="meta" role="status" hidden></p>
         <div id="compareContent" class="comparison-content" hidden>
+          <section id="pairSummary" aria-label="两次实验的 Test 变化" hidden></section>
           <section class="comparison-card">
-            <h3>Test 成绩</h3>
+            <div class="comparison-heading">
+              <h3>Test 成绩</h3>
+              <label id="compareScopeField" class="comparison-control" hidden>图表分组 <select id="compareScope"></select></label>
+              <label class="comparison-control">对比指标 <select id="compareTestMetric"></select></label>
+              <label id="allMetricsLabel" class="comparison-control" hidden><input id="allMetrics" type="checkbox" />全部指标</label>
+            </div>
+            <p id="compareCaution" class="meta" hidden></p>
             <div id="compareTable" class="comparison-table"></div>
           </section>
-          <label id="compareScopeField" class="comparison-control" hidden>图表分组 <select id="compareScope"></select></label>
           <section class="comparison-card">
-            <div class="comparison-heading"><h3>Token 与 Test 效果</h3><label class="comparison-control">指标 <select id="compareTestMetric"></select></label></div>
+            <h3>Token 与 Test 效果</h3>
             <div id="compareScatter"></div>
-            <p class="meta">横轴为已记录的实际 Token 消耗。</p>
+            <p class="meta">横轴为已记录的 Token 消耗，部分统计仅包含已计量调用。</p>
           </section>
           <section class="comparison-card">
             <div class="comparison-heading"><h3>Validation 成绩趋势</h3><label class="comparison-control">指标 <select id="compareValMetric"></select></label></div>
@@ -333,73 +409,98 @@
         <div id="detailBody" hidden>
           <div class="detail-head">
             <div class="detail-title">
+              <span id="detailStatus" class="chip">-</span>
               <h2 id="detailName">-</h2>
-              <p id="artifactExportPath" class="meta mono" hidden></p>
-              <div id="detailPath" class="path mono"></div>
             </div>
             <div class="detail-head-right">
-              <span id="detailStatus" class="chip">-</span>
               <button id="reloadBtn" class="btn ghost small" title="重新同步容器产物；失败时保留上次成功内容">重新载入产物</button>
-              <button id="deleteBtn" class="btn danger small" title="删除实验及其容器/卷">删除实验</button>
-              <button id="checkpointBtn" class="btn ghost small" hidden>历史分支</button>
               <button id="resumeBtn" class="btn ghost small" hidden title="由框架检查恢复条件；已完成结果复用，未完成调用可能重新执行">恢复</button>
-
               <button id="artifactResume" class="btn ghost small" hidden>恢复运行</button>
               <button id="artifactExport" class="btn ghost small" hidden>导出产物 ZIP</button>
               <button id="stopBtn" class="btn danger small" hidden>停止</button>
+              <button id="compareFromDetail" class="btn primary small" hidden>选择对比实验</button>
             </div>
           </div>
+          <p id="artifactExportPath" class="meta mono" hidden></p>
 
-          <section class="run-summary" aria-label="实验摘要">
-            <div id="phaseLine" class="phase"></div>
-            <details>
-              <summary>运行详情</summary>
-              <dl id="runSummaryFields"></dl>
-            </details>
-            <p id="summaryWarnings" class="meta" hidden></p>
-          </section>
-
-          <div id="pipeline" class="pipeline"></div>
-
-          <div class="cards">
-            <div class="card"><span class="card-label">TRAIN</span><dl id="metricTrain" class="metric-list"></dl></div>
-            <div class="card"><span class="card-label">VALIDATION</span><dl id="metricVal" class="metric-list"></dl></div>
-            <div id="testCard" class="card"><span class="card-label">TEST · 最终测试</span><dl id="metricTest" class="metric-list"></dl></div>
-            <div class="card"><span class="card-label">TOKENS</span><strong id="metricTokens">-</strong></div>
-          </div>
-
-          <div class="charts">
-            <figure class="chart chart-score">
-              <figcaption class="score-header">
-                <span id="chartScoreTitle" class="chart-cap mono">评测得分趋势</span>
-                <div class="score-switch" role="group" aria-label="选择评测划分">
-                  <button id="scoreVal" class="btn ghost small" type="button" aria-pressed="false">Validation 验证</button>
-                  <button id="scoreTrain" class="btn ghost small" type="button" aria-pressed="false">Train 训练</button>
-                </div>
-              </figcaption>
-              <div class="chart-viewport-tools mono" role="group" aria-label="图表缩放">
-                <button id="chartZoomOut" class="btn ghost small" type="button" aria-label="缩小图表">−</button>
-                <output id="chartZoomLevel" aria-live="polite">100%</output>
-                <button id="chartZoomIn" class="btn ghost small" type="button" aria-label="放大图表">＋</button>
-                <button id="chartZoomReset" class="btn ghost small" type="button">复位</button>
-                <span>Ctrl + 滚轮缩放 · 拖动平移</span>
+          <section class="run-focus" aria-labelledby="runHeadline">
+            <svg class="run-ribbon" viewBox="0 0 590 210" aria-hidden="true" fill="none" stroke="currentColor">
+              <path d="M0 160 C145 161,200 -130,315 35 S455 240,590 65"/>
+              <path d="M0 164 C145 145,200 -95,315 47 S455 215,590 61"/>
+              <path d="M0 168 C145 129,200 -60,315 59 S455 190,590 57"/>
+              <path d="M0 172 C145 113,200 -25,315 71 S455 165,590 53"/>
+              <path d="M0 176 C145 97,200 10,315 83 S455 140,590 49"/>
+              <path d="M0 180 C145 81,200 45,315 95 S455 115,590 45"/>
+              <path d="M0 184 C145 65,200 80,315 107 S455 90,590 41"/>
+              <path d="M0 188 C145 49,200 115,315 119 S455 65,590 37"/>
+              <path d="M0 192 C145 33,200 150,315 131 S455 40,590 33"/>
+              <path d="M0 196 C145 17,200 185,315 143 S455 15,590 29"/>
+              <path d="M0 200 C145 1,200 220,315 155 S455 -10,590 25"/>
+              <path d="M0 204 C145 -15,200 255,315 167 S455 -35,590 21"/>
+              <path d="M0 208 C145 -31,200 290,315 179 S455 -60,590 17"/>
+            </svg>
+            <div class="run-narrative">
+              <p class="run-context" id="runContext"></p>
+              <h3 id="runHeadline"></h3>
+              <p id="phaseLine" class="phase"></p>
+              <div class="run-facts">
+                <span id="retainedVersion" hidden></span>
+                <span>已用 Token <strong id="metricTokens">—</strong></span>
               </div>
-              <div class="evolution-chart-scroll"><svg id="chartScore" class="chart-svg" role="img" aria-labelledby="chartScoreTitle" viewBox="0 0 720 340"></svg></div>
-              <div id="chartScoreLegend" class="chart-legend mono"></div>
-              <div id="evolutionTooltip" class="evolution-tooltip" role="tooltip" hidden></div>
-            </figure>
-          </div>
+            </div>
+            <div id="runSpotlight"></div>
+          </section>
+          <p id="summaryWarnings" class="meta" role="status" hidden></p>
 
-          <div class="tabs">
-            <button class="tab active" data-tab="timeline">时间线</button>
+          <div class="tabs" role="group" aria-label="实验记录视图">
+            <button class="tab" data-tab="versions" id="tabBtnVersions" hidden>版本选择</button>
+            <button class="tab" data-tab="trend">得分与趋势</button>
+            <button class="tab active" data-tab="timeline">执行进度</button>
             <button class="tab" data-tab="evaluations" id="tabBtnEval">评测</button>
             <button class="tab" data-tab="attempts" id="tabBtnAttempt">尝试</button>
             <button class="tab" data-tab="logs" id="tabBtnLogs">日志</button>
             <button class="tab" data-tab="game" id="tabBtnGame" hidden>最佳版本对局</button>
             <button class="tab" data-tab="paper" id="tabBtnPaper" hidden>论文产物</button>
           </div>
+          <div id="tab-versions" class="tabpane" hidden>
+            <div class="version-review">
+              <div id="versionList" role="group" aria-label="选择一次尝试"></div>
+              <section id="versionEvidence" aria-label="候选与父版本" aria-live="polite"></section>
+            </div>
+          </div>
 
+          <div id="tab-trend" class="tabpane" hidden>
+            <div class="cards">
+              <div class="card"><span class="card-label">TRAIN</span><dl id="metricTrain" class="metric-list"></dl></div>
+              <div class="card"><span class="card-label">VALIDATION</span><dl id="metricVal" class="metric-list"></dl></div>
+              <div id="testCard" class="card"><span class="card-label">TEST · 最终测试</span><dl id="metricTest" class="metric-list"></dl></div>
+            </div>
+
+            <div class="charts">
+              <figure class="chart chart-score">
+                <figcaption class="score-header">
+                  <span id="chartScoreTitle" class="chart-cap mono">评测得分趋势</span>
+                  <div class="score-switch" role="group" aria-label="选择评测划分">
+                    <button id="scoreVal" class="btn ghost small" type="button" aria-pressed="false">Validation 验证</button>
+                    <button id="scoreTrain" class="btn ghost small" type="button" aria-pressed="false">Train 训练</button>
+                  </div>
+                </figcaption>
+                <div class="chart-viewport-tools mono" role="group" aria-label="图表缩放">
+                  <button id="chartZoomOut" class="btn ghost small" type="button" aria-label="缩小图表">−</button>
+                  <output id="chartZoomLevel" aria-live="polite">100%</output>
+                  <button id="chartZoomIn" class="btn ghost small" type="button" aria-label="放大图表">＋</button>
+                  <button id="chartZoomReset" class="btn ghost small" type="button">复位</button>
+                  <span>Ctrl + 滚轮缩放 · 拖动平移</span>
+                </div>
+                <div class="evolution-chart-scroll"><svg id="chartScore" class="chart-svg" role="img" aria-labelledby="chartScoreTitle" viewBox="0 0 720 340"></svg></div>
+                <div id="chartScoreLegend" class="chart-legend mono"></div>
+                <div id="evolutionTooltip" class="evolution-tooltip" role="tooltip" hidden></div>
+              </figure>
+            </div>
+          </div>
           <div id="tab-timeline" class="tabpane">
+            <label class="check progress-options"><input type="checkbox" id="technicalEvents" />显示算子名与事件标识</label>
+            <div id="pipeline" class="pipeline"></div>
             <ol id="timeline" class="timeline"></ol>
           </div>
 
@@ -473,6 +574,15 @@
             </section>
           </div>
 
+          <details id="runInfo" class="run-summary">
+            <summary>运行详情与管理</summary>
+            <div id="detailPath" class="path mono"></div>
+            <dl id="runSummaryFields"></dl>
+            <div class="run-management">
+              <button id="checkpointBtn" class="btn ghost small" hidden>历史分支</button>
+              <button id="deleteBtn" class="btn danger small" title="删除实验及其容器/卷">删除实验</button>
+            </div>
+          </details>
           <details class="operator-call-details">
             <summary>阶段执行明细</summary>
             <div id="callList" aria-label="算子调用"></div>
@@ -484,6 +594,17 @@
         title="实验助手 · 可拖动" aria-haspopup="dialog" hidden>
       <img src="./bee-static.png?v=20261118-mingshi" alt="" draggable="false" width="96" height="96" />
     </button>
+    <dialog id="recoveryDialog" class="yaml-dialog" aria-labelledby="recoveryTitle">
+      <h2 id="recoveryTitle">上次执行未确认退出</h2>
+      <p>原实验不能直接续跑。可从已提交的轮末检查点创建新分支，保留原实验。中断轮次需要重新执行。</p>
+      <section id="recoverySummary" role="status"></section>
+      <p>创建分支不会调用模型。请确认旧任务已退出，再在新分支中点击「恢复」。Windows 分支使用 Docker，运行可能产生费用。</p>
+      <footer>
+        <button id="recoveryCancel" class="btn ghost">取消</button>
+        <button id="recoveryOther" class="btn ghost">选择其他历史点</button>
+        <button id="recoveryCreate" class="btn" disabled>从检查点创建分支</button>
+      </footer>
+    </dialog>
     <dialog id="checkpointDialog" class="yaml-dialog" aria-labelledby="checkpointHeading">
       <h2 id="checkpointHeading">从历史创建分支</h2>
       <label>历史点 <select id="checkpointPoint"></select></label>
@@ -546,9 +667,9 @@
     <div id="toast" class="toast" hidden></div>
     <script src="./host-bridge.js?v=20261217-agent"></script>
     <script src="./model-settings.js?v=20261217-harness"></script>
-    <script src="./agent-view.js?v=20261217-harness"></script>
-    <script src="./agent.js?v=20261217-harness"></script>
-    <script src="./app.js?v=20261217-harness"></script>
+    <script src="./agent-view.js?v=20261222-preflight"></script>
+    <script src="./agent.js?v=20261222-preflight"></script>
+    <script src="./app.js?v=20261222-runs-recovery"></script>
     <script src="./experiment-assistant.js?v=20261217-agent"></script>
   </body>
 </html>

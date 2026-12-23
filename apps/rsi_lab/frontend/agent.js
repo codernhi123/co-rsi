@@ -2,23 +2,10 @@
 // The assistant owns the plan; Lab owns execution. Neither is advanced by the canvas.
 window.rsiAgent = (() => {
   const endpoint = "/api/experiment-assistant";
-  const cases = [
-    {
-      title: "昇腾算子 RSI",
-      matches: name => /cannbench/i.test(name),
-      prompt: "用 CANNBench 评测昇腾算子，优化 Ascend C 实现，在保持正确性的前提下提高性能。先演进 3 轮。",
-    },
-    {
-      title: "推理引擎流量回放",
-      matches: name => /vllm|推理引擎/i.test(name) && /replay|流量回放/i.test(name),
-      prompt: "优化推理引擎的批调度策略，使用流量回放评测延迟约束下的有效吞吐，先演进 3 轮。",
-    },
-    {
-      title: "BFCL · Harness-Model 协同演进",
-      matches: name => /bfcl/i.test(name) && /harness[-_+ ]*model|hybrid|协同演进/i.test(name),
-      prompt: "用 BFCL 评测工具调用，按 Harness 优化、模型训练、联合复验三个阶段协同演进。",
-    },
-  ];
+  const caseNames = new Map([
+    ["searchqa", "SearchQA 搜索问答"], ["aime", "AIME 数学推理"],
+    ["swebench", "SWE-Bench 代码修复"], ["cannbench", "CANNBench 昇腾算子"],
+  ]);
   const KNOWN_HARNESS_LABELS = {
     liteagent: "LiteAgent",
     jiuwenswarm: "JiuwenSwarm",
@@ -447,6 +434,123 @@ window.rsiAgent = (() => {
     });
   }
 
+  function orbitPanels(detail, job, round, inRound) {
+    const config = detail.config || {};
+    const plan = job?.summary || {};
+    const phase = detail.phase || {};
+    const counts = {...plan.counts, ...config.counts};
+    const mode = detail.round_progress?.mode || phase.round_progress?.mode;
+    const calls = (detail.calls || []).filter(inRound);
+    const attempts = (detail.attempts || []).filter(inRound);
+    const samples = (detail.evaluation_progress || []).filter(row => row.attempt_id && inRound(row));
+    const workers = calls.flatMap(call => (call.workers || []).map(worker =>
+      [STAGE_NAMES[call.stage] || call.stage, worker.execution_id, STATUS[worker.status]?.[0] || worker.status, worker.reason]
+        .filter(Boolean).join(" · ")));
+    const candidates = attempts.filter(row => row.candidate_snapshot_id);
+    const snapshots = candidates.map(row => `${row.attempt_id} · ${row.candidate_snapshot_id.slice(0, 12)}`);
+    const split = name => samples.filter(row => row.split === name);
+    const progress = name => split(name).map(row => ({
+      label: `${row.attempt_id} · ${name}`, value: row.evaluated_questions, total: row.question_count,
+    })).filter(row => Number.isFinite(row.value) && row.total > 0);
+    const metric = config.primary_metric;
+    const definition = config.metric_definitions?.[metric];
+    const scores = ["val", "test"].flatMap(key => {
+      const value = detail.metrics?.[key]?.[metric];
+      return Number.isFinite(value) ? [[key === "val" ? "验证集" : "测试集", formatMetric(value, definition)]] : [];
+    });
+    const panels = {
+      select: {intro: "选择本轮修改所依据的父本版本。", fields: [["已记录版本数", detail.versions?.length],
+        ["本轮父本", attempts.map(row => row.parent_snapshot_id?.slice(0, 12)).filter(Boolean).join("、")]]},
+      rollout: {intro: "在训练任务上运行目标，采集后续诊断所需的轨迹。", fields: [["采样基准", plan.dataset || config.scenario],
+        ["训练集题数", counts.train]], progress: progress("train")},
+      diagnose: {intro: "分析采样轨迹，定位可以修正的问题。", fields: [["诊断输入", "本轮采样轨迹"],
+        ["采样失败数", split("train").filter(r => Number.isFinite(r.failed_samples)).map(r => `${r.attempt_id}：${r.failed_samples}`).join("、")]]},
+      optimize: {intro: "由优化执行器在允许范围内生成候选版本。", fields: [["执行器", job?.roles?.worker?.backend || plan.worker],
+        ["可修改范围", plan.scope], ["候选快照", snapshots.join("、")]]},
+      filter: {intro: "检查候选是否满足进入验证的条件。算子结束不代表候选通过。", fields: [["已记录候选", snapshots.join("、")],
+        ["筛选调用数", calls.filter(row => row.stage === "filter").length]]},
+      gate: {intro: "比较父本和候选在同一验证指标下的结果。", fields: [["主指标", definition?.label || metric],
+        ...candidates.flatMap(row => {
+          const comparison = versionScores(detail, row, true);
+          return [[row.attempt_id, attemptOutcome(row, detail.status === "running")],
+            ["父本 → 候选", comparison || "暂无可比的完整验证结果"], ...(row.reason ? [["原因", row.reason]] : [])];
+        })], progress: progress("val")},
+      "编排策略": {intro: "决定每轮如何派发算子与执行器。", fields: [["优化方法", config.method || plan.method],
+        ["运行模式", ({serial: "串行", parallel: "并行"})[mode] || mode], ["轮次上限", phase.max_attempts ?? config.max_attempts ?? plan.max_attempts],
+        ["算子并发上限", phase.concurrency?.max_operator_calls], ["执行器并发上限", phase.concurrency?.max_active_workers]],
+        heading: "算子编排", records: STAGES.filter(([key]) => config.operators?.[key]).map(([key]) =>
+          `${STAGE_NAMES[key]}：${typeof config.operators[key] === "string" ? config.operators[key] : "已配置"}`)},
+      "评测基准": {intro: plan.dataset || config.scenario || "数据集与评测协议", fields: [["训练集题数", counts.train], ["验证集题数", counts.val],
+        ["测试集题数", counts.test], ["主指标", definition?.label || metric], ["指标说明", definition?.description], ...scores],
+        heading: "最近评测", records: (detail.evaluation_progress || []).slice(-8).reverse().map(row =>
+          [row.evaluation_id, row.split, Number.isFinite(row.evaluated_questions) && `${row.evaluated_questions}/${row.question_count ?? "—"} 题`].filter(Boolean).join(" · "))},
+      "修改范围": {intro: "这里显示方案允许修改的内容，不代表已经改动的文件。", fields: [["优化对象", plan.optimization_object],
+        ["范围声明", plan.scope], ["方案模板", plan.template]], heading: "本轮候选快照", records: snapshots},
+      "优化执行器": {intro: "执行优化任务的 Worker，与被评测的 Target 分开记录。", fields: [["执行后端", job?.roles?.worker?.backend || plan.worker],
+        ["执行器并发上限", phase.concurrency?.max_active_workers], ["本轮执行记录数", workers.length]], heading: "执行任务", records: workers},
+    };
+    for (const [key] of STAGES) {
+      const panel = panels[key];
+      panel.heading = "阶段记录";
+      panel.fields.unshift(["轮次", round?.round]);
+      panel.records = (detail.events || []).filter(row => row.stage === key && inRound(row)).slice(-12).reverse().map(row =>
+        [row.at && fmtTime(row.at), EVENT_NAMES[row.kind] || row.kind, row.attempt_id, STATUS[row.status]?.[0] || row.status].filter(Boolean).join(" · "));
+    }
+    return panels;
+  }
+
+  function orbitData(detail, job) {
+    const rows = detail.evaluation_progress || [];
+    const last = rows.at(-1);
+    const progress = row => row && Number.isFinite(row.evaluated_questions) && Number.isFinite(row.question_count)
+      ? `${row.split || "评测"} · 已评 ${row.evaluated_questions}/${row.question_count} 题` : "";
+    const round = (detail.round_progress || detail.phase?.round_progress)?.rounds?.at(-1);
+    const ids = new Set((round?.branches || []).map(row => row.attempt_id).filter(Boolean));
+    const inRound = row => !ids.size || ids.has(row.attempt_id);
+    const attempts = (detail.attempts || []).filter(inRound);
+    const byStage = {};
+    for (const [stage] of STAGES) {
+      const calls = (detail.calls || []).filter(row => row.stage === stage && inRound(row));
+      const items = calls.map(call => [call.attempt_id, call.call_id, STATUS[call.status]?.[0] || call.status,
+        call.reason].filter(Boolean).join(" · "));
+      if (stage === "select") {
+        for (const row of attempts) {
+          if (row.parent_snapshot_id) items.unshift(`${row.attempt_id} · 父本 ${row.parent_snapshot_id.slice(0, 12)}`);
+        }
+      }
+      for (const row of rows.filter(inRound)) {
+        if (row.attempt_id && ((stage === "rollout" && row.split === "train") || (stage === "gate" && row.split === "val"))) {
+          items.unshift([row.attempt_id, progress(row), row.failed_samples && `失败 ${row.failed_samples}`].filter(Boolean).join(" · "));
+        }
+      }
+      byStage[stage] = items.slice(0, 12);
+    }
+    return {
+      enabled: !evaluationOnly(detail), byStage, panels: orbitPanels(detail, job, round, inRound),
+      progress: progress(last),
+      baseline: last?.evaluation_id === "baseline" && !last.complete && !detail.phase?.attempts_started && detail.status === "running",
+      method: detail.config?.method,
+    };
+  }
+
+  function monitorData(detail, job) {
+    if (!detail) return null;
+    const error = detail.status === "failed" ? String(detail.status_detail || detail.job?.error || detail.error || "") : "";
+    const failure = error.match(/"status"\s*:\s*"fail"[^{}]*?"reason"\s*:\s*"([^"\n]+)"/);
+    const reason = failure?.[1] || error.slice(-600);
+    return {
+      orbit: orbitData(detail, job),
+      reason: reason.includes("External Broker has no call budget for the selected model")
+        ? "启动检查未通过：External Broker 未为所选模型配置调用预算。请核对实验模型与预算配置。" : reason,
+      events: (detail.events || []).slice(-30).reverse().map(event => [
+        event.at && fmtTime(event.at), EVENT_NAMES[event.kind] || event.kind,
+        STAGE_NAMES[event.stage] || event.stage, event.split, event.attempt_id,
+        STATUS[event.status]?.[0] || event.status,
+      ].filter(Boolean).join(" · ")),
+      updated: detail.updated_at ? fmtTimeFull(detail.updated_at) : "",
+    };
+  }
+
   function progress(detail) {
     const phase = detail?.phase || {};
     const metrics = [];
@@ -460,6 +564,11 @@ window.rsiAgent = (() => {
     const usage = tokenSummary(detail?.usage || {});
     if (Number.isFinite(usage.tokens)) {
       metrics.push({ label: usage.complete ? "Token" : "已知 Token", value: fmtTokens(usage.tokens) });
+    }
+    const metric = detail?.config?.primary_metric;
+    const score = detail?.metrics?.val?.[metric];
+    if (Number.isFinite(score)) {
+      metrics.push({label: "验证集", value: fmtMetrics({[metric]: score}, detail.config.metric_definitions)});
     }
     const selected = detail?.selected_version || detail?.result?.selected_version;
     if (selected) metrics.push({ label: "选中版本", value: selected.slice(0, 12) });
@@ -475,7 +584,8 @@ window.rsiAgent = (() => {
       runStatus: detail?.stop_requested ? "停止中" : STATUS[detail?.status]?.[0] || "待确认",
       stage: phase.label || detail?.status_detail || "",
       canStop: detail?.status === "running" && !detail.stop_requested,
-      canResume: Boolean(detail?.resume_available && !detail.stop_requested && detail.status !== "running"),
+      recoveryGuide: needsRecoveryGuide(detail),
+      canResume: Boolean((detail?.resume_available || needsRecoveryGuide(detail)) && !detail.stop_requested && detail.status !== "running"),
     };
   }
 
@@ -511,8 +621,14 @@ window.rsiAgent = (() => {
         }
       : null;
 
+    const recommendations = s.id ? [] : recommendCases(s);
     view.render({
       ...live,
+      monitor: monitorData(detail, job),
+      caseChecks: recommendations,
+      caseLoading: !s.caseCatalog,
+      caseError: !Array.isArray(s.caseCatalog?.experiments) || s.caseCatalog.catalog_refreshing,
+      guide: s.guideCase && inspectCase(s, s.guideCase),
       runtimes: s.runtimes,
       runtime: s.runtime,
       staleRuntime: s.staleRuntime,
@@ -777,6 +893,7 @@ window.rsiAgent = (() => {
       render(s);
       return;
     }
+    if (!stop && needsRecoveryGuide(s.detail)) return guideRecovery(s.job.run_name, s.detail);
     const warning = stop ? "停止不等于暂停，可能无法恢复。" : "恢复会继续调用已配置的模型。";
     if (window.confirm(`${warning}\n确认${stop ? "停止" : "恢复"}实验 ${s.job.run_name}？`)) submit(s, action);
   }
@@ -836,58 +953,137 @@ window.rsiAgent = (() => {
     return true;
   }
 
-  async function adapt(s, preset) {
-    s.pending = "正在核对当前工作区的模板…";
-    render(s);
-    const catalog = await (state.catalogReady || state.catalog);
-    s.pending = false;
-    if (session !== s || state.root !== s.root || !view) return;
-    const rawMatches = (catalog?.experiments || []).filter(row =>
-      !row.error && !row.frozen_only && row.benchmark &&
-      (row.backend || row.optimization_objects?.includes("artifact")) &&
-      preset.matches([row.path, row.benchmark, row.name, row.scenario_label].join(" ")));
-    const harnesses = getHarnessesState();
-    const rowHarnessAvailable = (row) => {
-      if (!harnesses || row.optimization_objects?.includes("artifact")) return true;
-      const targetReady = !row.backend || isHarnessReady(harnesses.items.find(h => h?.id === row.backend), "target");
-      const workerReady = row.frozen_only || !row.worker_backend ||
-        isHarnessReady(harnesses.items.find(h => h?.id === row.worker_backend), "worker");
-      return targetReady && workerReady;
-    };
-    const matches = harnesses ? rawMatches.filter(rowHarnessAvailable) : rawMatches;
-    if (!matches.length) {
-      message(s, preset.title, true);
-      if (rawMatches.length > 0 && harnesses) {
-        const sample = rawMatches[0];
-        const missingId = (!rowHarnessAvailable(sample) && sample.backend &&
-          !isHarnessReady(harnesses.items.find(h => h?.id === sample.backend), "target"))
-          ? sample.backend
-          : (sample.worker_backend || sample.backend || "");
-        const missingLabel = harnessLabel(harnesses, missingId) || "Harness";
-        const hint = rawMatches.length === 1 ? `使用已注册模板 ${rawMatches[0].path}。` : "";
-        const fullPrompt = preset.prompt + hint + "若模板不满足要求，请先澄清，不要替换任务。";
-        s.pendingContinue = {
-          prompt: fullPrompt,
-          harnessId: missingId,
-          role: missingId === sample.backend ? "target" : "worker",
-          harnessLabel: missingLabel,
-          guide: harnesses.items.find(h => h?.id === missingId)?.guide || "",
-          reason: `模板依赖的「${missingLabel}」尚未接入或未就绪`,
-        };
-        message(s, `「${preset.title}」依赖的「${missingLabel}」尚未接入或未就绪，已保留案例需求，未产生计费。请先接入后一键继续。`);
-      } else {
-        message(s, !catalog ? "模板清单读取失败。请检查工作台连接后重试。" :
-          `当前工作区未识别到「${preset.title}」的可演进模板，未提交规划。请在「手动配置」中检查或导入模板，也可以直接输入已注册模板和目标。`);
-      }
-      render(s);
-      return;
+  function eligibleCase(row) {
+    return row.path && !row.error && !row.frozen_only && row.max_attempts !== 0 && row.benchmark &&
+      (row.backend || row.optimization_objects?.includes("artifact"));
+  }
+
+  function recommendCases(s) {
+    const catalog = s.caseCatalog;
+    if (!Array.isArray(catalog?.experiments) || catalog.catalog_refreshing) return [];
+    const candidates = catalog.experiments.filter(eligibleCase).map(row => ({
+      path: row.path, benchmark: row.benchmark,
+      title: caseNames.get(row.benchmark) || row.scenario_label || row.name || row.benchmark,
+      meta: [row.benchmark, row.backend || "Artifact"].join(" · "),
+      strategy: [row.method, row.max_attempts ? `最多 ${row.max_attempts} 轮` : "沿用模板设置"].filter(Boolean).join(" · "),
+      ...checkDependencies(s, row),
+    }));
+    // Prefer a ready recipe before deduplicating variants of the same benchmark.
+    candidates.sort((a, b) => Number(!!b.ready) - Number(!!a.ready) ||
+      Number(b.benchmark === "searchqa") - Number(a.benchmark === "searchqa"));
+    const seen = new Set();
+    return candidates.filter(item => {
+      if (seen.has(item.benchmark)) return false;
+      seen.add(item.benchmark);
+      return true;
+    });
+  }
+
+  function inspectCase(s, selected) {
+    const catalog = s.caseCatalog;
+    if (!Array.isArray(catalog?.experiments) || catalog.catalog_refreshing) {
+      return {title: selected.title, label: "待复查", issues: ["未取得最新模板清单，请检查工作区连接并重新检查。"]};
     }
-    const hint = matches.length === 1 ? `使用已注册模板 ${matches[0].path}。` : "";
-    send(s, preset.prompt + hint + "若模板不满足要求，请先澄清，不要替换任务。");
+    const row = catalog.experiments.find(item => item.path === selected.path &&
+      item.benchmark === selected.benchmark && eligibleCase(item));
+    if (!row) return {title: selected.title, label: "模板已变更", action: "manual",
+      issues: ["原模板已不可用，请关闭后重新选择。不会自动替换为其他模板。"]};
+    return {title: selected.title, ...checkDependencies(s, row)};
+  }
+
+  function checkDependencies(s, row) {
+    const harnesses = s.caseCatalog.harnesses || getHarnessesState();
+    const check = row.preflight;
+    if (!check || check.unknown || typeof check.docker !== "boolean" ||
+        !Array.isArray(check.missing_images) || !Array.isArray(check.missing_environment)) {
+      return {label: "待复查", issues: ["无法确认模板依赖，请检查服务版本和模板配置后重新检查。"]};
+    }
+    const images = check.missing_images;
+    const fields = check.missing_environment;
+    const missing = [...new Set(row.missing || [])].filter(key => key !== row.runtime_image);
+    const roles = [];
+    if (harnesses && !row.optimization_objects?.includes("artifact")) {
+      for (const [role, id] of [["target", row.backend], ["worker", row.worker_backend]]) {
+        if (id && !isHarnessConnected(harnesses, id, role)) roles.push(`${harnessLabel(harnesses, id)} · ${role}`);
+      }
+    }
+    if (harnesses && !isHarnessConnected(harnesses, s.runtime, "planner")) roles.push("规划助手");
+    const count = missing.length + roles.length + images.length + fields.length;
+    if (check.docker && !count) return {label: "本地预检通过", ready: true};
+    const issues = roles.map(role => `在环境配置中接入并启用 ${role}。`);
+    if (!check.docker) {
+      issues.push("无法读取本地镜像。请启动 Docker Desktop，确认当前用户可访问 Docker 后重新检查。");
+    } else if (images.length) {
+      issues.push(`缺少本地镜像：${images.join("、")}。`);
+      if (check.build) issues.push("请先按案例 README 准备基础镜像，再在仓库根目录执行：", check.build);
+      else if (row.runner === "cannbench-product") issues.push("按 containers/cannbench/README.md 构建运行镜像。");
+      else issues.push(`按模板 ${row.path} 的说明准备上述镜像，再重新检查。`);
+    }
+    if (fields.length) issues.push(`请在模型设置或运行环境中补齐：${fields.join("、")}。不要在对话中发送密钥。`);
+    if (missing.length && row.runner === "cannbench-product") {
+      const paths = {
+        CANNBENCH_ROOT: "包含 tasks/level1/exp 的任务根目录",
+        CANN_RESOURCES_ROOT: "CANN 资源目录",
+        MODEL_CONFIG_DIR: "包含 config.yaml 的执行模型配置目录",
+        SSH_KNOWN_HOSTS: "验证机的 known_hosts 文件",
+        INITIAL_PROJECT: "初始算子工程压缩包",
+        GRADING_CONFIG: "验证机评分配置 YAML",
+      };
+      const keys = missing.filter(key => Object.hasOwn(paths, key));
+      if (keys.length) issues.push("在 containers/cannbench/.env.rsi-lab 中填写以下路径（相对路径从仓库根目录计算）：",
+        ...keys.map(key => `${key}：${paths[key]}`));
+      if (missing.includes("CORSI_CANNBENCH_PASSWORD")) issues.push(
+        "在服务环境或 containers/cannbench/credentials.env 中设置 CORSI_CANNBENCH_PASSWORD。不要在对话中发送密码。");
+      if (missing.includes("corsi-cannbench-runtime:local")) issues.push(
+        "启动 Docker，按 containers/cannbench/README.md 构建 corsi-cannbench-runtime:local 镜像。");
+      for (const key of missing) {
+        if (!Object.hasOwn(paths, key) && !["CORSI_CANNBENCH_PASSWORD", "corsi-cannbench-runtime:local"].includes(key)) {
+          issues.push(`按 containers/cannbench/README.md 检查 ${key}。`);
+        }
+      }
+    } else if (missing.length) {
+      issues.push(`在手动配置中检查模板 ${row.path}，补齐：${missing.join("、")}。`);
+    }
+    const label = !check.docker ? "Docker 不可用" : count === images.length ? "缺少运行镜像"
+      : count === fields.length ? "缺少运行配置" : `缺 ${count} 项依赖`;
+    return {label, issues, action: roles.length ? "connect-harness" : "manual"};
+  }
+
+  // A recheck never submits a plan. Only an explicit click on a ready card can send.
+  async function refreshCases(s, selected = null) {
+    const request = s.caseRequest = Symbol();
+    const generation = state.catalogReady;
+    s.pending = "正在检查案例依赖…";
+    render(s);
+    let catalog;
+    try {
+      catalog = await api(`/api/bootstrap?root=${encodeURIComponent(s.root)}&refresh=1`);
+    } catch {
+      catalog = {};
+    }
+    if (s.caseRequest !== request) return;
+    s.caseRequest = null;
+    s.pending = false;
+    if (s !== session || s.root !== state.root || suspended || !view || s.id) return;
+    if (generation !== state.catalogReady) return render(s);
+    s.caseCatalog = catalog || {};
+    if (selected) {
+      if (inspectCase(s, selected).ready) {
+        s.guideCase = null;
+        return send(s, `使用已注册模板 ${selected.path} 为「${selected.title}」生成演进方案。` +
+          "沿用模板的评测协议、轮次和预算。若条件不满足请先澄清，不要替换任务。");
+      }
+      s.guideCase = selected;
+    }
+    render(s);
   }
 
   function act(action, value) {
     const s = session;
+    if (action === "case-close") {
+      s.guideCase = null;
+      return;
+    }
     if (action === "lab") location.hash = s.job?.run_name ? runRoute(s.job.run_name) : "#/lab";
     else if (action === "runs") location.hash = "#/runs";
     else if (action === "manual") location.hash = "#/new";
@@ -966,12 +1162,20 @@ window.rsiAgent = (() => {
       closeStream(s);
       labStorage.removeItem(assistantJobKey(s.root));
       session = fresh(s.root);
+      loadCases(session);
       clearTimeout(timer);
       if (location.hash !== "#/agent") location.hash = "#/agent";
       render(session);
-    } else if (action === "refresh") refresh(s, true);
-    else if (action === "case" && cases[value] && !s.id) {
-      adapt(s, cases[value]);
+    } else if (action === "monitor-refresh" && s.job?.run_name && !s.reading) return refresh(s);
+    else if (action === "refresh") refresh(s, true);
+    else if (action === "case" && !s.id) {
+      const selected = recommendCases(s).find(item => item.path === value);
+      if (!selected) return false;
+      if (selected.ready) return refreshCases(s, selected);
+      s.guideCase = selected;
+      render(s);
+    } else if (action === "case-refresh" && !s.id) {
+      return refreshCases(s);
     } else if (action === "send") return send(s, value.trim());
     else if (action === "start" && !s.error && !s.reading && s.job?.status === "review") submit(s, action);
     else if (action === "stop" || action === "resume") controlRun(s, action);
@@ -981,9 +1185,26 @@ window.rsiAgent = (() => {
     clearTimeout(timer);
     closeStream(session);
     suspended = true;
+    if (session?.caseRequest) {
+      session.caseRequest = null;
+      session.pending = false;
+    }
+    if (session) session.guideCase = null;
     if (keepDraft) return;
     view?.destroy();
     view = null;
+  }
+
+  function loadCases(s) {
+    const generation = state.catalogReady;
+    s.caseCatalog = generation ? null : state.catalog;
+    if (!generation) return;
+    Promise.resolve(generation).catch(() => null).then(catalog => {
+      if (s !== session || suspended || generation !== state.catalogReady || s.caseCatalog || s.caseRequest) return;
+      if (catalog?.catalog_refreshing && !s.pending && !s.id && !s.messages.length) return refreshCases(s);
+      s.caseCatalog = catalog ? {...catalog, harnesses: getHarnessesState()} : {};
+      render(s);
+    });
   }
 
   function enter(root, jobId, connected) {
@@ -1000,6 +1221,7 @@ window.rsiAgent = (() => {
       $("agentPage").replaceChildren(host);
       view = window.createAgentView(host, act);
     }
+    if (connected && !id && !session.pending) loadCases(session);
     if (session.job) remember(session);
     render(session);
     if (connected && id) refresh(session);

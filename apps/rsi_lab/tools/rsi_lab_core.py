@@ -823,6 +823,10 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
                 "backend": agent.get("backend"),
                 "worker_backend": models.worker_backend(config) if agent.get("backend") else "",
                 "runtime_image": HARNESS_IMAGES.get(agent.get("backend")),
+                "case_images": [
+                    item["container_image"] for item in (agent.get("runtime"), models.active_worker(config))
+                    if isinstance(item, dict) and item.get("container_image")
+                ],
                 "locked_operator_stages": ["diagnose", "optimize"]
                 if jiuwen_methods and agent.get("backend") == "jiuwenswarm" and has_scope_or_evo
                 else [],
@@ -1570,7 +1574,9 @@ def create_artifact_experiment(root: Path, payload: dict[str, Any]) -> dict[str,
     return result
 
 
-def _artifact_environment(env_file: Path | None, manifest: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
+def _artifact_environment(
+    env_file: Path | None, manifest: dict[str, Any], *, overrides: dict[str, str] | None = None
+) -> tuple[dict[str, str], list[str]]:
     env = os.environ.copy()
     required = set(manifest.get("required_environment", []))
     mappings = manifest.get("environment_fallbacks") or {}
@@ -1584,6 +1590,8 @@ def _artifact_environment(env_file: Path | None, manifest: dict[str, Any]) -> tu
                 if key in allowed:
                     value = value.strip()
                     env[key] = value[1:-1] if value[:1] in ("'", '"') and value[-1:] == value[:1] else value
+    if overrides:
+        env.update((key, value) for key, value in overrides.items() if key in allowed)
     for key, fallback in mappings.items():
         if not env.get(key) and env.get(fallback):
             env[key] = env[fallback]
@@ -3447,6 +3455,66 @@ def resolve_env_file(root: Path, payload: dict[str, Any] | None = None) -> Path 
     if managed.is_file() and managed.stat().st_size > 0:
         return managed
     return find_env_file(root)
+
+
+def _artifact_case_check(root, key, templates):
+    runtime, path = templates[key]
+    _, manifest = _load_artifact_template(path)
+    image = manifest.get("runtime_image") or ARTIFACT_IMAGE
+    env_file, overrides = models.preview_artifact_environment(root, manifest)
+    if not env_file and not overrides:
+        env_file = resolve_env_file(root)
+    env, _ = _artifact_environment(env_file, manifest, overrides=overrides)
+    missing = [name for name in manifest.get("required_environment", []) if not env.get(name)]
+    build = path.parent / "plugin-runtime.Dockerfile"
+    hint = None
+    base = root.resolve()
+    build = build.resolve()
+    if runtime.resolve() == base and build.is_file() and build.is_relative_to(base):
+        relative = build.relative_to(base).as_posix()
+        if re.fullmatch(r"examples/[a-z0-9._-]+/plugin-runtime[.]Dockerfile", relative) and re.fullmatch(
+            r"[a-z0-9][a-z0-9._:/-]*", image
+        ):
+            hint = f"docker build -f {relative} -t {image} ."
+    return [image, *(manifest.get("docker_images") or [])], missing, hint
+
+
+def case_preflight(root, rows, settings):
+    """Attach live checks to response copies only, never to the cached catalog."""
+    output = docker_text(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], timeout=5)
+    available = set(output.splitlines()) if output is not None else set()
+    templates = None
+    result = []
+    for row in rows:
+        key = row.get("path", "")
+        artifact = "artifact" in (row.get("optimization_objects") or [])
+        if row.get("error") or not (row.get("backend") or artifact):
+            result.append(row)
+            continue
+        check = {"docker": output is not None, "missing_images": [], "missing_environment": []}
+        try:
+            hint = None
+            if artifact and row.get("runner") != "cannbench-product":
+                if templates is None:
+                    templates, _ = _artifact_templates(root)
+                images, missing, hint = _artifact_case_check(root, key, templates)
+                check["missing_environment"] = missing
+            else:
+                images = [
+                    row.get("runtime_image") or settings.get("image") or DEFAULT_IMAGE,
+                    *(row.get("case_images") or []),
+                ]
+            if output is not None:
+                for image in dict.fromkeys(images):
+                    tag = image if ":" in image.rsplit("/", 1)[-1] else image + ":latest"
+                    if tag not in available:
+                        check["missing_images"].append(image)
+                if hint and images[0] in check["missing_images"]:
+                    check["build"] = hint
+        except (LabError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            check["unknown"] = True
+        result.append(dict(row, preflight=check))
+    return result
 
 
 def list_images(force: bool = False) -> list[dict[str, Any]]:
@@ -5352,6 +5420,7 @@ def build_pipeline(
     broker_project: str | None = None,
     evaluate_only: bool = False,
     transfer_from: str | None = None,
+    checkpoint_branch: bool = False,
 ) -> list[dict[str, Any]]:
     """Build the docker commands for one experiment pipeline."""
     root = root.resolve()
@@ -5364,7 +5433,7 @@ def build_pipeline(
         else:
             config_id = (PurePosixPath("/opt/corsi") / _relative_to(root, path)).as_posix()
     run_root = (local_runs_dir(root) / run_name).resolve()
-    managed = _uses_managed_experiments(root, run_root)
+    managed = not checkpoint_branch and _uses_managed_experiments(root, run_root)
     work = docker_mount(run_root, "/work")
     cache_dir = local_runs_dir(root) / LAB_STATE_DIR / "dataset-cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -5546,7 +5615,7 @@ def build_pipeline(
                 "run",
                 "--resume",
                 "--output",
-                "/work/run",
+                "/work" if checkpoint_branch else "/work/run",
                 "--audit-final",
                 "--format",
                 "json",
@@ -5615,6 +5684,14 @@ def _paper_pipeline(root, run_root, config, env_file, steps):
 
 def _quote(value: str) -> str:
     return f'"{value}"' if " " in value else value
+
+
+def _broker_project(root: Path, env_file: Path | None) -> str:
+    project = "corsi-lab-" + hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:12]
+    if env_file and env_file.is_relative_to(models.directory(root)):
+        # --no-recreate must never attach a new binding to a previous Broker's credentials.
+        project += "-" + hashlib.sha256(os.fsencode(env_file)).hexdigest()[:12]
+    return project
 
 
 def _ensure_broker(root: Path, project: str, env_file: Path | None) -> None:
@@ -5727,16 +5804,11 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             runtime_cfg = agent_config.get("target") or {}
             worker_cfg = agent_config.get("worker") or {}
             backend = agent_config.get("backend")
-        broker_project = (
-            "corsi-lab-" + hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:12]
-            if runtime_cfg.get("container_image") or worker_cfg.get("container_image")
-            else None
-        )
+        needs_broker = bool(runtime_cfg.get("container_image") or worker_cfg.get("container_image"))
         if "prepare" in steps and not payload.get("env_file"):
-            env_file = models.run_environment(root, payload, cfg, bool(broker_project)) or env_file
-        if broker_project and env_file and env_file.is_relative_to(models.directory(root)):
-            # --no-recreate must never attach a new binding to a previous Broker's credentials.
-            broker_project += "-" + hashlib.sha256(os.fsencode(env_file)).hexdigest()[:12]
+            env_file = models.run_environment(root, payload, cfg, needs_broker) or env_file
+        if needs_broker:
+            broker_project = _broker_project(root, env_file)
         harness_image = HARNESS_IMAGES.get(backend)
         previous = old_job if "prepare" not in steps else None
         if previous:
@@ -6383,7 +6455,14 @@ def _start_step(run_name: str, argv: list[str], log_path: Path, *, env=None):
         stream.write("$ " + " ".join(_quote(item) for item in argv) + "\n\n")
         stream.flush()
         try:
-            process = subprocess.Popen(argv, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True, env=env)
+            process = subprocess.Popen(
+                argv,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                env=env,
+                start_new_session=os.name != "nt",
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
         except OSError as exc:
             stream.write(f"\n启动失败：{exc}\n")
             return None
@@ -6735,6 +6814,68 @@ except (OSError, ValueError, RuntimeError) as exc:
 """
 
 
+def _checkpoint_query(root, action, directory, request):
+    if sys.platform != "win32":
+        return framework_json(root, _CHECKPOINT_REQUEST, action, directory, payload=request)
+    # The framework requires POSIX. Never expose the live workspace or model credentials.
+    docker = _docker_bin()
+    if not docker:
+        raise LabError("DOCKER_MISSING", "Windows 检查点需要 Docker Desktop，请先启动 Docker")
+    argv = [
+        docker,
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        "none",
+        "--pull",
+        "never",
+        "--mount",
+        docker_mount(directory.resolve(), "/source", readonly=True),
+    ]
+    with tempfile.TemporaryDirectory(dir=local_runs_dir(root), prefix=".checkpoint-") as temp:
+        if action == "create":
+            destination = Path(request["output"])
+            if destination.exists() or destination.is_symlink():
+                raise LabError("RUN_EXISTS", "运行名已存在，请换一个名称")
+            argv.extend(["--mount", docker_mount(Path(temp).resolve(), "/export")])
+            request = dict(request, output="/export/branch")
+        argv.extend(
+            [
+                "--entrypoint",
+                "/opt/corsi-env/bin/python",
+                DEFAULT_IMAGE,
+                "-I",
+                "-c",
+                _CHECKPOINT_REQUEST,
+                action,
+                "/source",
+            ]
+        )
+        try:
+            result = subprocess.run(
+                argv,
+                input=json.dumps(request),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                check=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            response = json.loads(result.stdout.splitlines()[-1])
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            raise LabError("CHECKPOINT", f"无法读取检查点，请检查 Docker 和本地镜像 {DEFAULT_IMAGE}") from None
+        if action == "create" and "result" in response:
+            # Windows rename is atomic and refuses an existing destination.
+            try:
+                (Path(temp) / "branch").rename(destination)
+            except OSError:
+                raise LabError("CHECKPOINT", "无法保存分支，请检查名称冲突和目录权限") from None
+        return response
+
+
 def checkpoint_request(root, payload):
     name = _safe_name(payload.get("name"), "运行名")
     action = payload.get("action")
@@ -6782,9 +6923,9 @@ def checkpoint_request(root, payload):
             )
             if not copied["success"]:
                 raise LabError("CHECKPOINT_ARCHIVE", copied["error"])
-            response = framework_json(root, _CHECKPOINT_REQUEST, action, directory, payload=request)
+            response = _checkpoint_query(root, action, directory, request)
     else:
-        response = framework_json(root, _CHECKPOINT_REQUEST, action, directory, payload=request)
+        response = _checkpoint_query(root, action, directory, request)
     if "error" in response:
         raise LabError("CHECKPOINT", response["error"])
     return dict(success=True, **response["result"])
@@ -6795,7 +6936,46 @@ def _is_checkpoint_branch(directory):
     return (directory / "runtime" / f"{token}.json").is_file()
 
 
+def _resume_windows_branch(root, name, run_root, payload, job):
+    identity = _read_json(run_root / RECIPE_IDENTITY) or {}
+    cfg = identity.get("config") or {}
+    target = ((cfg.get("target") or {}).get("adapter") or {}).get("config") or {}
+    worker = ((cfg.get("worker") or {}).get("client") or {}).get("config") or {}
+    previous_env = (job or {}).get("env_file")
+    env_file = resolve_env_file(root, {"env_file": previous_env} if previous_env else payload)
+    project = None
+    if target.get("container_image") or worker.get("container_image"):
+        project = _broker_project(root, env_file)
+    image = (job or {}).get("image") or read_settings(root).get("image") or DEFAULT_IMAGE
+    commands = build_pipeline(root, name, "", image, env_file, ("run",), broker_project=project, checkpoint_branch=True)
+    if payload.get("dry_run", True):
+        return dict(success=True, dry_run=True, run_name=name, commands=commands)
+    if payload.get("confirm") is not True:
+        raise LabError("CONFIRM_REQUIRED", "运行分支可能调用模型，需要 confirm=true")
+    if project:
+        _ensure_broker(root, project, env_file)
+    with _JOBS_LOCK:
+        jobs = read_jobs(root)
+        jobs["jobs"][name] = dict(
+            run_name=name,
+            run_root=str(run_root),
+            host=False,
+            image=image,
+            env_file=str(env_file) if env_file else None,
+            status="running",
+            current_step="run",
+            started_at=now_iso(),
+            steps=["run"],
+            logs={"run": commands[0]["log"]},
+        )
+        save_jobs(root, jobs)
+    launch_pipeline(root, name, commands)
+    return dict(success=True, dry_run=False, run_name=name)
+
+
 def _resume_branch(root, name, run_root, payload, job):
+    if sys.platform == "win32":
+        return _resume_windows_branch(root, name, run_root, payload, job)
     python = _framework_python(root)
     argv = []
     env_file = resolve_env_file(root, payload)
@@ -6941,7 +7121,10 @@ def _stop_host_run(root, name):
     try:
         process = _PROCESSES.get(name)
         if process and process.poll() is None:
-            os.killpg(process.pid, signal.SIGINT)
+            if os.name == "nt":
+                process.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                os.killpg(process.pid, signal.SIGINT)
             if process.wait(timeout=45) not in (0, 130, -signal.SIGINT):
                 raise LabError("STOP_UNCONFIRMED", "宿主进程未确认完成停止交接")
         _job_update(root, name, status="stopped", finished_at=now_iso(), current_step=None, error=None)

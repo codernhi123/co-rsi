@@ -178,14 +178,19 @@ def default_path(root, config):
     return directory(root) / config["revision"] / "default.env"
 
 
+def _environment_values(target, worker):
+    return {
+        name: item[field.removesuffix("_env")]
+        for names, item in ((TARGET_ENV, target), (WORKER_ENV, worker))
+        for field, name in names.items()
+    }
+
+
 def write_environment(path, target, worker):
     """Each immutable runner file contains only the two selected connections."""
     if path.resolve() != path:
         raise ValueError("模型运行环境路径无效")
-    values = {}
-    for names, item in ((TARGET_ENV, target), (WORKER_ENV, worker)):
-        for field, name in names.items():
-            values[name] = item[field.removesuffix("_env")]
+    values = _environment_values(target, worker)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as stream:
         temporary = Path(stream.name)
@@ -263,19 +268,32 @@ def artifact_worker(manifest):
     return any(path.startswith("worker.") and ref == "MODEL_NAME" for path, ref in fields.items())
 
 
-def artifact_environment(root, payload, manifest):
+def _artifact_binding(root, payload, manifest):
     if payload.get("env_file") or not artifact_worker(manifest):
-        return None
+        return None, None
     config = read(root)
     if payload.get("connection_revision", config["revision"]) != config["revision"]:
         raise ValueError("模型设置已更新，请重新核对方案")
     if not config["revision"]:
-        return None
+        return None, None
     worker = selected(config, "worker", payload.get("role_profiles", {}).get("worker", ""))
     if worker["id"] == config["default_id"]:
-        return default_path(root, config)
+        return default_path(root, config), None
     path = directory(root) / config["revision"] / f"artifact-{worker['version']}.env"
-    if not path.exists():
+    return path, worker
+
+
+def preview_artifact_environment(root, manifest):
+    """Resolve the same worker as launch without writing a credential file."""
+    path, worker = _artifact_binding(root, {}, manifest)
+    if worker and not path.exists():
+        return None, _environment_values(worker, worker)
+    return path, {}
+
+
+def artifact_environment(root, payload, manifest):
+    path, worker = _artifact_binding(root, payload, manifest)
+    if worker and not path.exists():
         write_environment(path, worker, worker)
     return path
 

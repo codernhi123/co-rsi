@@ -73,15 +73,6 @@ const CONTAINER_STATES = {
 };
 
 const SPLIT_COLORS = { train: COLORS.accent, val: COLORS.blue, test: COLORS.violet };
-const STATUS_COLORS = {
-  running: COLORS.blue,
-  completed: COLORS.accent,
-  failed: COLORS.bad,
-  stopped: COLORS.warn,
-  preparing: "var(--status-preparing)",
-  no_log: "var(--status-empty)",
-  unknown: COLORS.ink3,
-};
 
 const state = {
   root: "",
@@ -92,7 +83,7 @@ const state = {
   selected: null,
   detail: null,
   overview: null,
-  lastBoard: {},
+  runsError: "",
   logName: null,
   logOffset: 0,
   logTail: "",
@@ -100,10 +91,18 @@ const state = {
   compare: null,
   compareMode: false,
   comparePicked: new Set(),
+  reviewAttempt: null,
+  detailTab: null,
   yamlSource: null,
   templateImage: null,
   scopeRequest: null,
   scopeSelection: null,
+  gallery: null,
+  galleryDirty: false,
+  galleryBlocked: false,
+  galleryAdvanced: false,
+  galleryCustom: false,
+  galleryStarting: false,
 };
 
 /* --------------------------------------------------------------- utilities */
@@ -638,70 +637,6 @@ function renderScoreChart(svg, evaluations, split, metric) {
   ].join("");
 }
 
-function donut(svg, items, centerLabel) {
-  const total = items.reduce((sum, item) => sum + item.value, 0);
-  const cx = 70;
-  const cy = 70;
-  const radius = 52;
-  const thickness = 16;
-  if (!total) {
-    svg.innerHTML = `<text x="110" y="72" text-anchor="middle" fill="${COLORS.ink3}" font-size="10">无数据</text>`;
-    return;
-  }
-  let angle = -Math.PI / 2;
-  const slices = items
-    .filter((item) => item.value > 0)
-    .map((item, index) => {
-      const portion = item.value / total;
-      const end = angle + portion * Math.PI * 2;
-      const large = portion > 0.5 ? 1 : 0;
-      const x1 = cx + Math.cos(angle) * radius;
-      const y1 = cy + Math.sin(angle) * radius;
-      const x2 = cx + Math.cos(end) * radius;
-      const y2 = cy + Math.sin(end) * radius;
-      const xi = cx + Math.cos(end) * (radius - thickness);
-      const yi = cy + Math.sin(end) * (radius - thickness);
-      const xo = cx + Math.cos(angle) * (radius - thickness);
-      const yo = cy + Math.sin(angle) * (radius - thickness);
-      const path = `M${x1.toFixed(1)},${y1.toFixed(1)} A${radius},${radius} 0 ${large} 1 ${x2.toFixed(1)},${y2.toFixed(1)}
-        L${xi.toFixed(1)},${yi.toFixed(1)} A${radius - thickness},${radius - thickness} 0 ${large} 0 ${xo.toFixed(1)},${yo.toFixed(1)} Z`;
-      angle = end;
-      return `<path class="donut-slice" d="${path}" fill="${item.color}" style="animation-delay:${index * 70}ms">
-        <title>${escapeHtml(item.label)}: ${item.value}</title></path>`;
-    })
-    .join("");
-  svg.innerHTML = `${slices}
-    <text class="donut-center" x="${cx}" y="${cy - 2}" text-anchor="middle" font-size="15">${total}</text>
-    <text x="${cx}" y="${cy + 12}" text-anchor="middle" fill="${COLORS.ink3}" font-size="8.5">${escapeHtml(
-      centerLabel || "TOTAL",
-    )}</text>`;
-}
-
-function animateNumber(node, target, suffix) {
-  if (!node) return;
-  const from = Number(String(node.dataset.value || "").replace(/[^0-9.-]/g, "")) || 0;
-  const to = Number(target) || 0;
-  if (from === to) {
-    node.textContent = `${fmtNumber(to)}${suffix || ""}`;
-    node.dataset.value = String(to);
-    return;
-  }
-  node.dataset.value = String(to);
-  const workspace = state.workspaceRequest;
-  const start = performance.now();
-  const duration = 520;
-  const tick = (now) => {
-    if (state.workspaceRequest !== workspace) return;
-    const ratio = Math.min(1, (now - start) / duration);
-    const eased = 1 - Math.pow(1 - ratio, 3);
-    const value = from + (to - from) * eased;
-    node.textContent = `${fmtNumber(to >= 100 || Number.isInteger(to) ? Math.round(value) : value)}${suffix || ""}`;
-    if (ratio < 1) requestAnimationFrame(tick);
-    else node.textContent = `${fmtNumber(to)}${suffix || ""}`;
-  };
-  requestAnimationFrame(tick);
-}
-
 /* --------------------------------------------------------------- bootstrap */
 
 async function connect({ startup = false } = {}) {
@@ -716,12 +651,18 @@ async function connect({ startup = false } = {}) {
     state.harnesses = null;
     state.lastRouteHash = "";
     window.rsiAgent?.leave();
+    state.gallery = null;
+    state.galleryDirty = false;
+    state.yamlSource = null;
     state.workspaceRequest = Symbol(root);
     state.routeRequest = null;
     state.catalog = null;
     state.runs = [];
     state.overview = null;
-    state.lastBoard = {};
+    state.runsError = "";
+    state.runsSummaryPending = false;
+    state.compareMode = false;
+    resetRunFilters();
     state.runsLoading = null;
     state.overviewLoading = null;
     state.detail = null;
@@ -730,10 +671,15 @@ async function connect({ startup = false } = {}) {
     state.comparePicked.clear();
     document.querySelectorAll("[data-page]").forEach((item) => { item.hidden = true; });
     $("detailBody").hidden = true;
-    $("runList").innerHTML = "";
-    $("recentRuns").innerHTML = "";
+    updateLabRows($("runList"), "");
+    updateLabRows($("recentRuns"), "");
+    $("overviewWarning").hidden = true;
+    $("runsWarning").hidden = true;
+    $("refreshBtn").ariaBusy = "false";
+    $("analyticsRefresh").ariaBusy = "false";
+    $("runCount").textContent = "";
+    renderCompareSelection();
     renderTicker();
-    renderStatusMix({});
   }
   state.root = root;
   labStorage.setItem("rsiLabRoot", root);
@@ -747,9 +693,12 @@ async function connect({ startup = false } = {}) {
     state.harnesses = payload.harnesses;
     if (payload.capabilities) window.rsiLabHost.capabilities = payload.capabilities;
     state.health = payload.health || {};
-    renderAgentBackends(payload.agent_backends);
-    syncSettingsToForm(payload);
-    state.templateImage = null;
+    const keepDraft = state.galleryDirty && currentRoute().gallery;
+    if (!keepDraft) {
+      renderAgentBackends(payload.agent_backends);
+      syncSettingsToForm(payload);
+      state.templateImage = null;
+    }
     const catalogReady = api(`/api/bootstrap?root=${encodeURIComponent(root)}${startup ? "" : "&refresh=1"}`).then(async (catalog) => {
       if (state.root !== root || state.catalogReady !== catalogReady) return null;
       state.catalog = catalog;
@@ -757,8 +706,11 @@ async function connect({ startup = false } = {}) {
       await refreshTemplateHistory();
       if (state.root !== root || state.catalogReady !== catalogReady) return null;
       renderHealth(state.health, catalog);
-      renderExperimentSelectors();
-      defaultExperimentName();
+      if (!keepDraft) {
+        state.gallery = null;
+        renderExperimentSelectors();
+        defaultExperimentName();
+      }
       return catalog;
     }).catch((error) => {
       if (state.root === root && state.catalogReady === catalogReady) toast(error.message, "bad");
@@ -776,8 +728,12 @@ async function connect({ startup = false } = {}) {
     }
     if (startup) $("startupProgress").value = 2;
     startTimers();
-    if (!startup) toast("已连接平台目录", "ok");
+    if (!startup && await catalogReady) toast("已连接平台目录", "ok");
   } catch (error) {
+    if (state.root === root && currentRoute().gallery) {
+      showGalleryNotice("连接 Lab 失败，请检查平台目录并重新连接。", "retry");
+      $("experimentConfig").hidden = false;
+    }
     toast(error.message, "bad");
   }
 }
@@ -791,6 +747,169 @@ function assistantJobKey(root) {
   return "rsiLabExperimentAssistant:" + root;
 }
 
+/* -------------------------------------------------------------- Gallery */
+
+// Accept only public IDs here. The running workspace supplies the actual
+// templates, editable scope and recipe defaults, never a path from the URL.
+const SEARCHQA_BASE = "examples/searchqa_harness/searchqa.yaml";
+const GALLERY_PRESETS = [
+  {caseId: "searchqa-harness", variant: "baseline", benchmark: "searchqa", path: SEARCHQA_BASE,
+    title: "SearchQA", label: "评测基线", attempts: 0,
+    goal: "先测初始版本的答题表现。完成后，用相同题量试一次演进。"},
+  {caseId: "searchqa-harness", variant: "once", benchmark: "searchqa", path: SEARCHQA_BASE,
+    title: "SearchQA", label: "一次演进", attempts: 1,
+    goal: "让 Harness 尝试改进一次。运行结束后，在「实验记录」里勾选它和基线，比较测试集得分。"},
+  ...["ahe", "ace"].map((variant) => ({
+    caseId: "searchqa-harness", variant, benchmark: "searchqa",
+    path: `examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-${variant}.yaml`,
+    title: "SearchQA", label: `${variant.toUpperCase()} 抽样研究`,
+    goal: "沿用研究配方的算子、尝试次数和预算。比较结果前，请核对两组的评测条件。",
+  })),
+  {caseId: "paper-refinement", variant: "paired", benchmark: "paper_refinement", path: "artifact:paper_refinement",
+    title: "论文精修", label: "LaTeX 修订", attempts: 1, image: "corsi-artifact-runtime:local",
+    goal: "尝试修订一次论文，在实验详情对照修改前后的原文和编译结果。"},
+  {caseId: "tank-arena", variant: "group", benchmark: "tank_arena", path: "artifact:tank_arena",
+    title: "坦克对战", label: "策略演进", attempts: 1, image: "corsi-tank-arena:local",
+    goal: "尝试改进一次策略，查看四个角色的得分和修改是否被采用。"},
+  {caseId: "cannbench-operator", variant: "src", benchmark: "cannbench", path: "artifact:cannbench",
+    title: "CANNBench", label: "算子优化", attempts: 1, image: "corsi-cannbench-runtime:local",
+    goal: "尝试优化算子实现。先检查正确性，再看耗时和加速比。"},
+];
+
+function galleryPreset(gallery) {
+  return GALLERY_PRESETS.find((item) => item.caseId === gallery.caseId && item.variant === gallery.variant);
+}
+
+function galleryTemplate(preset) {
+  const base = state.catalog?.experiments?.find((item) => item.path === preset.path);
+  if (!base || base.error || base.benchmark !== preset.benchmark) return null;
+  if (preset.benchmark !== "searchqa") {
+    return base.optimization_objects?.includes("artifact") ? base : null;
+  }
+  if (base.backend !== "liteagent" || !(base.optimization_objects || ["harness"]).includes("harness")) return null;
+  if (preset.path !== SEARCHQA_BASE && (!usesPresetDefaults(base) || base.method !== preset.variant
+      || [base.counts?.train, base.counts?.val, base.counts?.test].join("/") !== "32/16/32")) return null;
+  return base;
+}
+
+function galleryRunBlocked() {
+  return state.galleryBlocked || state.galleryStarting || Boolean(state.gallery
+    && (!$("confirmRun").checked || currentBase()?.missing?.length));
+}
+
+function updateGalleryRunButton() {
+  $("runBtn").disabled = Boolean(galleryRunBlocked() || !$("baseSelect").value);
+}
+
+function showGalleryNotice(message, action = "manual") {
+  state.galleryBlocked = true;
+  $("experimentConfig").classList.add("gallery-blocked");
+  $("galleryNotice").hidden = false;
+  $("galleryGuide").hidden = true;
+  $("galleryMessage").textContent = message;
+  $("galleryReplace").hidden = action !== "replace";
+  $("galleryRetry").hidden = action !== "retry";
+  $("galleryManual").hidden = action === "retry" || action === "loading";
+  $("galleryManual").textContent = action === "replace" ? "保留草稿，手动配置" : "手动配置";
+  $("confirmRun").checked = false;
+  updateGalleryRunButton();
+}
+
+function updateGalleryDependencies() {
+  const node = $("galleryDependencies");
+  const base = state.gallery && currentBase();
+  const warnings = [];
+  if (base) {
+    if (base.runner === "cannbench-product") warnings.push("使用 CANNBench 独立模型配置，请检查 MODEL_CONFIG_DIR");
+    if (base.missing?.length) warnings.push(`缺少依赖：${base.missing.join("、")}。补齐后请重新连接`);
+    if (base.path === "artifact:paper_refinement") warnings.push("编译论文还需 paper-tex:min");
+    if ($("imageList").value === "__custom__" && !base.missing?.length) {
+      warnings.push(isFileRecipe(base) ? "本地列表未检出指定镜像，请检查 Docker" : "请核对本地镜像名称与版本");
+    }
+    if (state.catalog.scope_control && !isFileRecipe(base)) {
+      if (!state.scopeSelection) warnings.push("正在读取编辑范围…");
+      else if (!state.scopeSelection.available) warnings.push(state.scopeSelection.reason || "编辑范围不可用");
+    }
+  }
+  node.hidden = !warnings.length;
+  node.textContent = warnings.join(" · ");
+}
+
+function renderGalleryMode() {
+  const preset = state.gallery;
+  const quick = preset && !state.galleryAdvanced;
+  const base = preset && currentBase();
+  const fixedImage = Boolean(base && isFileRecipe(base));
+  $("imageLabel").textContent = fixedImage ? "Docker 镜像 · 由模板指定" : "Docker 镜像";
+  $("imageList").disabled = fixedImage;
+  $("imageInput").readOnly = fixedImage;
+  $("experimentConfig").classList.toggle("gallery-cann", base?.runner === "cannbench-product");
+  $("experimentConfig").classList.remove("gallery-blocked");
+  $("experimentConfig").classList.toggle("gallery-active", Boolean(preset));
+  $("experimentConfig").classList.toggle("gallery-quick", Boolean(quick));
+  state.galleryBlocked = false;
+  $("galleryGuide").hidden = !preset;
+  $("galleryNotice").hidden = true;
+  $("galleryCost").hidden = !preset;
+  $("gallerySummary").hidden = !quick;
+  updateGalleryRunButton();
+  updateGalleryDependencies();
+  if (!preset) return;
+  $("galleryTitle").textContent = state.galleryCustom ? "自定义实验" : `${preset.title} · ${preset.label}`;
+  $("galleryMode").textContent = quick ? "快速体验" : "专业配置";
+  $("galleryGoal").textContent = state.galleryCustom ? "已修改专业参数，运行时将采用当前配置。" : preset.goal;
+  $("galleryAdvanced").textContent = quick ? "专业配置" : state.galleryCustom ? "恢复快速预设" : "快速体验";
+  const variants = GALLERY_PRESETS.filter((item) => item.caseId === preset.caseId);
+  $("galleryVariant").hidden = variants.length === 1 || state.galleryCustom;
+  $("galleryVariant").replaceChildren(...variants.map((item) => new Option(item.label, item.variant)));
+  $("galleryVariant").value = preset.variant;
+  $("galleryAttempts").textContent = `${$("maxAttempts").value} 次`;
+  const qa = preset.benchmark === "searchqa";
+  $("galleryMetric").textContent = qa ? "训练 / 验证 / 测试" : "优化对象";
+  $("galleryScale").textContent = qa ? $("counts").value.replaceAll("/", " / ") : currentBase().operator || "Artifact";
+  $("galleryTemplate").textContent = preset.path;
+}
+
+function applyGalleryRoute(gallery, force = false) {
+  if (!gallery) {
+    state.gallery = null;
+    renderGalleryMode();
+    return;
+  }
+  const preset = galleryPreset(gallery);
+  if (!preset) return showGalleryNotice("无法识别这个案例或试用方式。请从 Gallery 重新选择，或手动配置实验。");
+  const base = galleryTemplate(preset);
+  if (!base) return showGalleryNotice(`当前工作区没有匹配的「${preset.title} · ${preset.label}」模板，请检查 Lab 版本和项目目录。`);
+  if (!force && state.gallery === preset) {
+    $("confirmRun").checked = false;
+    renderGalleryMode();
+    return;
+  }
+  if (!force && (state.galleryDirty || activeYaml())) {
+    return showGalleryNotice(`当前实验有未保存的修改。要用「${preset.title} · ${preset.label}」替换这份草稿吗？`, "replace");
+  }
+
+  state.gallery = preset;
+  state.galleryDirty = false;
+  state.galleryAdvanced = false;
+  state.galleryCustom = false;
+  state.yamlSource = null;
+  $("commandPreview").hidden = true;
+  $("confirmRun").checked = false;
+  $("optimizationObject").value = preset.benchmark === "searchqa" ? "harness" : "artifact";
+  $("benchmarkSelect").value = preset.benchmark;
+  renderBaseOptions(base.path);
+  if ($("baseSelect").value !== base.path) return showGalleryNotice("无法载入指定模板，请检查项目目录。");
+  applyTemplateImage(base.runtime_image || preset.image || "corsi-corsi:latest");
+  if (preset.path === SEARCHQA_BASE) $("counts").value = "32/16/32";
+  if (preset.attempts !== undefined) $("maxAttempts").value = preset.attempts;
+  const suffix = preset.variant === "once" ? "evolution" : preset.variant;
+  $("expName").value = `${preset.benchmark}-${suffix}-${Date.now()}`;
+  const env = state.catalog.model_env;
+  $("apiBox").open = base.runner !== "cannbench-product" && !(env?.has_key || env?.repo_env);
+  renderGalleryMode();
+}
+
 function currentRoute() {
   const hash = location.hash;
   // Keep #/ (including old bookmarks) and the embedded plugin on the workbench.
@@ -801,6 +920,11 @@ function currentRoute() {
   const settings = /^#\/settings(?:\/(harness|models|roles))?$/.exec(hash);
   if (settings) return { page: "settings", tab: settings[1] || "models" };
   if (hash === "#/new") return { page: "new" };
+  if (hash.startsWith("#/new?")) {
+    const query = new URLSearchParams(hash.slice("#/new?".length));
+    const gallery = {caseId: query.get("case"), variant: query.get("variant")};
+    return {page: "new", gallery: [...query].length === 2 && galleryPreset(gallery) ? gallery : {invalid: true}};
+  }
   if (hash === "#/new/dataset") return { page: "dataset" };
   if (hash === "#/runs") return { page: "runs" };
   if (hash.startsWith("#/compare?")) {
@@ -890,7 +1014,7 @@ function openModelSettings() {
 }
 
 async function showRoute() {
-  const { page, name, names, jobId } = currentRoute();
+  const { page, name, names, jobId, gallery } = currentRoute();
   if (page !== "settings") {
     if (!closeModelSettings()) {
       history.replaceState(null, "", "#/settings");
@@ -903,7 +1027,7 @@ async function showRoute() {
   const request = Symbol(page);
   state.routeRequest = request;
   state.page = page;
-  if (page !== "new" && $("yamlDialog").open) $("yamlDialog").close();
+  if ((page !== "new" || gallery) && $("yamlDialog").open) $("yamlDialog").close();
   const loader = $("routeLoading");
   const panel = document.querySelector(`[data-page="${page}"]`);
   document.querySelectorAll("[data-page]").forEach((item) => { item.hidden = true; });
@@ -935,14 +1059,23 @@ async function showRoute() {
       window.rsiAgent.enter(state.root, jobId, Boolean(state.catalog));
       return;
     }
-    if (!state.catalog) return;
+    if (!state.catalog) {
+      if (gallery) showGalleryNotice("正在连接 Lab 并读取本机模板…", "loading");
+      return;
+    }
     if (page === "settings") return openModelSettings();
     if ((page === "new" || page === "dataset") && state.catalogReady) {
       const catalog = await state.catalogReady;
-      if (!catalog || state.routeRequest !== request) return;
+      if (state.routeRequest !== request) return;
+      if (!catalog) {
+        if (gallery || state.galleryBlocked) showGalleryNotice("无法读取实验模板，请检查平台目录并重新连接。", "retry");
+        return;
+      }
     }
     if (page === "overview") await loadOverview();
     if (page === "new") {
+      applyGalleryRoute(gallery);
+      if (state.galleryBlocked) return;
       updateYamlStatus();
       await loadImages();
     }
@@ -979,8 +1112,8 @@ function renderHealth(health, payload) {
   const envReady = modelEnv.has_key || modelEnv.repo_env;
   chips.push(
     envReady
-      ? `<span class="chip ok">模型凭证就绪</span>`
-      : `<span class="chip warn clickable" data-open-api="1">缺少模型凭证 · 点此填写</span>`,
+      ? `<span class="chip ok model-credential">模型凭证就绪</span>`
+      : `<span class="chip warn clickable model-credential" data-open-api="1">缺少模型凭证 · 点此填写</span>`,
   );
   const warnings = (health.warnings || []).filter((item) =>
     !item.startsWith("未找到模型凭证") && !item.startsWith("未找到 docker") && !item.startsWith("docker 查询失败"),
@@ -1476,6 +1609,7 @@ async function renderEditableScope() {
   displayScope(selection);
   renderOperatorFields();
   updateYamlStatus();
+  if (state.gallery) updateGalleryDependencies();
 }
 
 function selectedScope() {
@@ -1755,6 +1889,7 @@ async function validateEditedYaml(apply) {
     status.textContent = "校验通过";
     if (apply) {
       state.yamlSource = {root, template, content, surface: result.surface};
+      markGalleryDraft(true);
       updateYamlStatus();
       dialog.close();
     }
@@ -1774,6 +1909,7 @@ function experimentPayload() {
 }
 
 async function createOnly() {
+  if (state.galleryBlocked || state.galleryStarting) return;
   try {
     const payload = experimentPayload();
     const result = await post("/api/experiment", payload);
@@ -1891,6 +2027,17 @@ async function applyDatasetJob() {
 }
 
 async function createAndRun() {
+  const gallery = state.gallery;
+  if (galleryRunBlocked()) return;
+  const root = state.root;
+  const route = location.hash;
+  const cancelled = () => state.root !== root || location.hash !== route
+    || (gallery && (state.gallery !== gallery || !$("confirmRun").checked));
+  if (gallery) {
+    state.galleryStarting = true;
+    $("configFields").inert = true;
+    updateGalleryRunButton();
+  }
   try {
     const payload = experimentPayload();
     const connection_revision = state.modelConfig?.revision || "";
@@ -1901,6 +2048,7 @@ async function createAndRun() {
       && (currentBase().operators?.optimize !== "agentic_mutator"
         || !["codex", "workswarm"].includes(payload.agent_backend));
     const experiment = runPreset ? {path: payload.base} : await post("/api/experiment", payload);
+    if (cancelled()) return;
     labStorage.setItem("rsiLabLastExperiment", experiment.path);
     const started = await post(
       "/api/start",
@@ -1914,13 +2062,15 @@ async function createAndRun() {
         steps: ["prepare", "init", "run"],
       }),
     );
+    if (cancelled()) return;
     const preview = $("commandPreview");
     preview.hidden = false;
     preview.textContent = (started.commands || [])
       .map((command) => `# ${command.step}\n${command.display}`)
       .join("\n\n");
     if (started.ready === false) {
-      toast(`缺少运行依赖：${started.missing.join("、")}`, "bad");
+      const retry = gallery && isFileRecipe(currentBase()) ? "。配置已生成，补齐依赖后请更换实验名再试" : "";
+      toast(`缺少运行依赖：${started.missing.join("、")}${retry}`, "bad");
       return;
     }
     if (!$("confirmRun").checked) {
@@ -1940,10 +2090,22 @@ async function createAndRun() {
         steps: ["prepare", "init", "run"],
       }),
     );
+    if (gallery && state.gallery === gallery) {
+      state.galleryDirty = false;
+      $("confirmRun").checked = false;
+      state.gallery = null;
+    }
     toast(`已启动 ${launched.job.run_name}`, "ok");
+    if (location.hash !== route || state.root !== root) return;
     location.hash = runRoute(launched.job.run_name);
   } catch (error) {
     toast(error.message, "bad");
+  } finally {
+    if (gallery) {
+      state.galleryStarting = false;
+      $("configFields").inert = false;
+      updateGalleryRunButton();
+    }
   }
 }
 
@@ -1991,6 +2153,7 @@ async function loadImages(force = false) {
     const refresh = force ? "&force=1" : "";
     const payload = await api(`/api/images?root=${encodeURIComponent(state.root)}${refresh}`);
     renderImagePicker(payload.images || []);
+    if (state.gallery) updateGalleryDependencies();
   } catch (error) {
     if (force) toast(error.message, "bad");
     if ($("imageList").value === "__custom__") $("imageInput").hidden = false;
@@ -2001,104 +2164,155 @@ async function loadImages(force = false) {
 
 async function loadRuns(options = {}) {
   if (!state.root) return;
-  if (state.runsLoading) {
-    if (!options.fast && state.runsLoadingFast) {
-      await state.runsLoading;
-      return loadRuns(options);
-    }
-    return state.runsLoading;
-  }
-  state.runsLoadingFast = Boolean(options.fast);
-  const request = loadRunsInner(options);
-  state.runsLoading = request;
+  const stopped = !options.fast && $("showStopped").checked ? "1" : "0";
+  if (state.runsLoading && stopped === state.runsScope) return state.runsLoading;
+  // A scope change supersedes both the initial list and its delayed summary.
+  state.runsScope = stopped;
+  const request = Symbol();
+  state.runsRequest = request;
+  $("refreshBtn").ariaBusy = "true";
+  const pending = loadRunsInner(request, stopped, options.light ?? state.runs.length === 0);
+  state.runsLoading = pending;
   try {
-    await request;
+    await pending;
   } finally {
-    if (state.runsLoading === request) state.runsLoading = null;
+    if (state.runsLoading === pending) {
+      state.runsLoading = null;
+      $("refreshBtn").ariaBusy = "false";
+    }
   }
 }
 
-async function loadRunsInner(opts) {
+async function loadRunsInner(request, stopped, light) {
   const root = state.root;
   const workspace = state.workspaceRequest;
-  const stopped = $("showStopped").checked ? "1" : "0";
-  const light = opts.light ?? state.runs.length === 0;
+  const isCurrent = () => state.root === root && state.workspaceRequest === workspace && state.runsRequest === request;
   try {
     const payload = await api(
-      `/api/runs?root=${encodeURIComponent(root)}&stopped=${opts.fast ? "0" : stopped}${light ? "&light=1" : ""}`,
+      `/api/runs?root=${encodeURIComponent(root)}&stopped=${stopped}${light ? "&light=1" : ""}`,
     );
-    if (state.root !== root || state.workspaceRequest !== workspace) return;
+    if (!isCurrent()) return;
     state.runs = payload.runs || [];
+    state.runsError = "";
     state.runsSummaryPending = Boolean(payload.summary_pending);
     renderRuns();
-    renderTicker();
-    if (state.runsSummaryPending) {
+    if (light && state.runsSummaryPending) {
       setTimeout(() => {
-        if (state.root === root && state.workspaceRequest === workspace && state.page === "runs") {
-          void loadRuns({ ...opts, light: false });
-        }
+        if (isCurrent() && state.page === "runs") void loadRuns({ fast: stopped === "0", light: false });
       }, 0);
     }
   } catch (error) {
-    if (state.root !== root || state.workspaceRequest !== workspace) return;
-    if (state.runs.length) {
-      renderRuns();
-      $("runsTitle").textContent += ` · 查询失败：${error.message}`;
-    } else {
-      $("runList").innerHTML = `<div class="empty">状态待确认 · ${escapeHtml(error.message)}</div>`;
-    }
+    if (!isCurrent()) return;
+    state.runsError = error.message || "查询失败";
+    state.runsSummaryPending = false;
+    renderRuns();
   }
+}
+
+function runGroup(status) {
+  if (status === "running" || status === "completed") return status;
+  return status === "failed" || status === "interrupted" ? "failed" : "other";
+}
+
+function isArchiveCopy(run) {
+  return run.status === "archived" || run.execution?.source === "archive_copy";
+}
+
+function runSource(run) {
+  if (isArchiveCopy(run)) return "归档副本";
+  if (run.kind !== "container") return "本地";
+  if (run.container_state === "volume") return "历史卷";
+  if (run.container_state === "mirror") return "容器归档";
+  return "Docker";
+}
+
+function runTimestamp(run) {
+  if (Number.isFinite(run.updated_ts)) return run.updated_ts;
+  return typeof run.updated_at === "number" ? run.updated_at : Date.parse(run.updated_at) / 1000;
+}
+
+function filteredRuns() {
+  const filter = $("runFilter").value.trim().toLowerCase();
+  const status = $("runStatus").value || "all";
+  const order = $("runOrder").value;
+  const rows = state.runs.filter((run) => {
+    if (!run.name.toLowerCase().includes(filter)) return false;
+    return status === "archive" ? isArchiveCopy(run) : status === "all" || status === runGroup(run.status);
+  });
+  return rows.sort((a, b) => {
+    if (order === "name") return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+    const left = order === "tokens" ? a.tokens : runTimestamp(a);
+    const right = order === "tokens" ? b.tokens : runTimestamp(b);
+    if (!Number.isFinite(left) || !Number.isFinite(right)) {
+      return Number(Number.isFinite(right)) - Number(Number.isFinite(left));
+    }
+    return order === "oldest" ? left - right : right - left;
+  });
+}
+
+function resetRunFilters(status = "all") {
+  $("runFilter").value = "";
+  $("runStatus").value = status;
+  $("runOrder").value = "recent";
+}
+
+function runTime(run) {
+  const value = run.updated_at || run.updated_ts;
+  return `<span class="run-time" title="${escapeHtml(fmtTimeFull(value))}">${escapeHtml(fmtTime(value, {short: true}))}</span>`;
+}
+
+// Polling should leave unchanged buttons, keyboard focus and open disclosures alone.
+function updateLabRows(node, html) {
+  if (node.labMarkup === html) return;
+  const focused = document.activeElement;
+  const focusKey = focused?.closest?.("[data-name]")?.dataset.name;
+  const restore = focusKey && node.contains(focused);
+  const expanded = new Set(Array.from(node.querySelectorAll("details[open]"), item => item.dataset.name));
+  node.innerHTML = html;
+  node.labMarkup = html;
+  if (expanded.size) node.querySelectorAll("details").forEach(item => { item.open = expanded.has(item.dataset.name); });
+  if (restore) {
+    const match = Array.from(node.querySelectorAll("[data-name]")).find(item =>
+      item.dataset.name === focusKey && (item.tagName === "DETAILS") === (focused.tagName === "SUMMARY"));
+    (match?.querySelector("summary") || match)?.focus({ preventScroll: true });
+  }
+}
+
+function runRow(run) {
+  const picked = state.comparePicked.has(run.name);
+  const name = escapeHtml(run.name);
+  const deferred = run.kind === "container" && run.data_loaded === false && !isArchiveCopy(run);
+  const hint = run.sync_error || (deferred ? "点击载入" : "");
+  const status = run.status === "archived" ? '<span class="chip idle">已归档</span>' : statusChip(run.status);
+  const check = state.compareMode ? `<span class="compare-check" aria-hidden="true">${picked ? "✓" : ""}</span>` : "";
+  return `<button class="run-row" data-name="${name}" ${state.compareMode ? `aria-pressed="${picked}"` : ""}
+    title="${escapeHtml(run.container || run.run_root || run.name)}">
+    <span class="run-identity">${check}<span class="run-name" title="${name}">${name}</span></span>
+    <span class="run-source">${runSource(run)}${hint ? `<small title="${escapeHtml(hint)}">${escapeHtml(hint)}</small>` : ""}</span>
+    <span class="run-state">${status}</span>
+    <span class="run-tokens">${Number.isFinite(run.tokens) ? fmtTokens(run.tokens) : "—"}</span>
+    ${runTime(run)}
+  </button>`;
 }
 
 function renderRuns() {
   renderCompareSelection();
-  const filter = ($("runFilter").value || "").trim().toLowerCase();
-  const visible = filter ? state.runs.filter((run) => run.name.toLowerCase().includes(filter)) : state.runs;
-  $("runsTitle").textContent = `实验记录 ${visible.length}/${state.runs.length}${state.runsSummaryPending ? " · 评分与用量加载中" : ""}`;
+  const visible = filteredRuns();
+  const count = visible.length === state.runs.length ? `${visible.length}` : `${visible.length} / ${state.runs.length}`;
+  const scope = state.runs.length === 200 ? "最近 " : "";
+  const summary = state.runsError && !state.runs.length ? "" :
+    `${scope}${count} 项${state.runsSummaryPending ? " · 用量加载中" : ""}`;
+  if ($("runCount").textContent !== summary) $("runCount").textContent = summary;
+  $("runsWarning").hidden = !state.runsError || !state.runs.length;
+  $("runsWarning").textContent = state.runsError ? `刷新失败，保留上次记录。${state.runsError}` : "";
+  $("runReset").disabled = !$("runFilter").value && $("runStatus").value === "all" && $("runOrder").value === "recent";
+  let html = visible.map(runRow).join("");
   if (!visible.length) {
-    $("runList").innerHTML = `<div class="empty">${
-      state.runs.length ? "没有匹配的运行名" : "local_runs 下还没有运行记录"
-    }</div>`;
-    return;
+    const message = state.runs.length ? "没有匹配的实验，请调整筛选条件" : state.runsError
+      ? `状态待确认 · ${escapeHtml(state.runsError)}` : emptyLab();
+    html = `<div class="lab-empty">${message}</div>`;
   }
-  $("runList").innerHTML = visible
-    .map((run) => {
-      const picked = state.comparePicked.has(run.name);
-      const active = (state.compareMode ? picked : run.name === state.selected) ? " active" : "";
-      const job = run.status;
-      const series = (state.lastBoard[run.name] || {}).series || [];
-      const values = series.map((item) => item.score).filter((value) => typeof value === "number");
-      const spark = values.length > 1 ? sparkline(values, 62, 18, run.live ? COLORS.blue : COLORS.accent) : "";
-      const sub = run.has_result
-        ? "result.json"
-        : run.kind === "container" && !run.data_loaded
-          ? run.container_state === "volume"
-            ? "历史 · 点击载入"
-            : "点击加载"
-          : "";
-      return `<button class="run-row${active}" data-name="${escapeHtml(run.name)}" ${state.compareMode ? `aria-pressed="${picked}"` : ""} title="${escapeHtml(
-        run.container || run.run_root || "",
-      )}">
-        <span>
-          <span class="run-name" title="${escapeHtml(run.name)}">${state.compareMode ? `<span class="compare-check" aria-hidden="true">${picked ? "✓" : ""}</span>` : ""}${escapeHtml(run.name)}</span>
-          ${sub || run.sync_error ? `<span class="run-sub">${escapeHtml(run.sync_error || sub)}</span>` : ""}
-        </span>
-        <svg class="run-spark" viewBox="0 0 62 18" preserveAspectRatio="none">${spark}</svg>
-        <span class="run-state">${statusChip(job)}${
-          run.live ? `<span class="chip busy small">LIVE</span>` : ""
-        }</span>
-        <span class="run-time" title="${escapeHtml(fmtTimeFull(run.updated_at))}">${escapeHtml(
-          fmtTime(run.updated_at, { short: true }),
-        )}</span>
-      </button>`;
-    })
-    .join("");
-  $("runList").querySelectorAll(".run-row").forEach((row) => {
-    row.addEventListener("click", () => {
-      if (state.compareMode) toggleCompareRun(row);
-      else location.hash = runRoute(row.dataset.name);
-    });
-  });
+  updateLabRows($("runList"), html);
 }
 
 let gameReplayKey = null;
@@ -2200,13 +2414,18 @@ async function selectRun(name) {
   state.logOffset = 0;
   state.logTail = "";
   state.detail = null;
+  state.reviewAttempt = null;
+  state.detailTab = null;
+  $("runInfo").open = false;
+  $("technicalEvents").checked = false;
+  document.querySelector(".operator-call-details").open = false;
   $("artifactExportPath").hidden = true;
   resetPaper();
   $("tabBtnPaper").hidden = true;
   $("detailBody").hidden = true;
   $("detailEmpty").hidden = true;
   $("detailEmpty").textContent = "";
-  document.querySelector('.tab[data-tab="timeline"]').click();
+  showDetailTab("timeline");
   await loadDetail(true, true);
 }
 
@@ -2257,6 +2476,173 @@ async function loadDetail(resetLog, force) {
   }
 }
 
+function completeReport(row) {
+  return row.complete === true && (row.coverage == null || row.coverage === 1) && !row.is_probe && !row.is_showcase;
+}
+
+function retainedSnapshot(detail) {
+  return detail.selected_version || detail.result?.selected_version;
+}
+
+function evaluationOnly(detail) {
+  return detail.optimization_flow === "evaluation" || detail.result?.reason === "evaluation_only"
+    || (detail.phase?.max_attempts ?? detail.config?.max_attempts) === 0;
+}
+
+function runHeadline(detail, hasTest) {
+  const phase = detail.phase || {};
+  if (detail.status === "running") {
+    const task = phase.label?.replace(/^运行中(?: · )?/, "");
+    return task || (evaluationOnly(detail) ? "正在评测初始版本" : "实验运行中");
+  }
+  if (detail.status === "failed") return "运行失败";
+  if (detail.status === "archived") return hasTest ? "已归档的测试结果" : "历史实验记录";
+  if (detail.status !== "completed") return STATUS[detail.status]?.[0] || "状态待确认";
+  if (detail.experiment_status === "unfinished") return "执行结束，结果尚未确认";
+  if (evaluationOnly(detail)) return hasTest ? "初始版本评测完成" : "初始版本尚无完整测试成绩";
+  const selected = retainedSnapshot(detail);
+  if (!selected) return hasTest ? "最终测试已完成" : "实验已结束";
+  if (detail.evaluations?.some(row => row.evaluation_id === "baseline" && row.snapshot_id === selected)) {
+    return "保留了初始版本";
+  }
+  const attempts = detail.attempts || [];
+  const matches = attempts.filter(row => row.candidate_snapshot_id === selected);
+  if (matches.length === 1 && !detail.group_series?.length && !detail.round_progress?.mode) {
+    return `选中第 ${attempts.indexOf(matches[0]) + 1} 次尝试的版本`;
+  }
+  return "已选定最终版本";
+}
+
+function renderRunFocus(detail, test, definitions, active, phaseNotes) {
+  const selected = retainedSnapshot(detail);
+  const config = detail.config || {};
+  const archive = detail.execution?.source === "archive_copy" && detail.status !== "archived";
+  const metricKeys = Object.keys(test || {}).filter(key => Number.isFinite(test[key]));
+  const primary = config.primary_metric;
+  const keys = [primary, ...metricKeys.filter(key => key !== primary && definitions[key]?.visibility !== "detail")]
+    .filter(key => key && Number.isFinite(test?.[key])).slice(0, 2);
+  if (!keys.length && metricKeys.length) keys.push(metricKeys[0]);
+  const scenario = config.scenario_label || (config.scenario === "searchqa" ? "SearchQA" : config.scenario);
+  $("runContext").textContent = [scenario || "RSI Lab", config.method, archive && "归档副本"].filter(Boolean).join("  /  ");
+  $("runHeadline").textContent = runHeadline(detail, keys.length > 0);
+  $("phaseLine").textContent = phaseNotes.filter(Boolean).join(" · ");
+  $("retainedVersion").hidden = !selected;
+  $("retainedVersion").textContent = selected ? `选中版本 ${selected.slice(0, 12)}` : "";
+  $("compareFromDetail").hidden = detail.status === "running" || !keys.length;
+  $("tabBtnAttempt").hidden = !detail.attempts?.length;
+
+  const spot = $("runSpotlight");
+  if (active.length) {
+    const row = active[0];
+    const bar = row.question_count > 0 && Number.isSafeInteger(row.question_count)
+      && Number.isSafeInteger(row.evaluated_questions) && row.evaluated_questions >= 0 && row.evaluated_questions <= row.question_count
+      ? `<progress value="${row.evaluated_questions}" max="${row.question_count}" aria-label="已评题目"></progress>` : "";
+    spot.innerHTML = `<span>当前评测</span><strong>${escapeHtml(row.quantity)}</strong>${bar}`
+      + (active.length > 1 ? `<small>${escapeHtml(active.slice(1).map(item => item.quantity).join(" · "))}</small>` : "");
+  } else if (keys.length) {
+    spot.innerHTML = `<span>最终测试 · TEST</span><div class="run-scores">${keys.map(key =>
+      `<div><strong>${escapeHtml(formatMetric(test[key], definitions[key]))}</strong>
+      <span>${escapeHtml(definitions[key]?.label || key)}</span></div>`).join("")}</div>`;
+  } else {
+    const running = detail.status === "running";
+    spot.innerHTML = `<span>最终测试 · TEST</span><p>${running ? "等待完整评测" : "暂无完整测试成绩"}</p>`;
+  }
+}
+
+const ATTEMPT_OUTCOMES = {
+  promoted: "已晋升", admitted: "已入选", updated: "已更新", evaluated: "已评测", search_decided: "已完成搜索决策",
+  rejected_filter: "未通过筛选", rejected_gate: "未通过门控", no_change: "无改动", failed: "失败",
+};
+
+function attemptOutcome(attempt, running) {
+  if (Object.hasOwn(ATTEMPT_OUTCOMES, attempt.status)) return ATTEMPT_OUTCOMES[attempt.status];
+  if (!attempt.finished_at) return running ? "进行中" : "无结束记录";
+  return attempt.status || "已结束";
+}
+
+function metricDifference(a, b, definition) {
+  const percent = definition?.format === "percent";
+  const delta = (b - a) * (percent ? 100 : 1);
+  const value = Number(delta.toPrecision(10));
+  const unit = percent ? " 个百分点" : definition?.unit ? ` ${definition.unit}` : "";
+  return `${value > 0 ? "+" : ""}${value}${unit}`;
+}
+
+// Only compare validation reports for the two actual snapshots. Never use Test
+// or a training probe as the reference score for an evolution attempt.
+function versionScores(detail, attempt, plainText = false) {
+  const key = detail.config?.primary_metric;
+  if (!key || !attempt.parent_snapshot_id || !attempt.candidate_snapshot_id || detail.group_series?.length) return "";
+  const reports = (detail.evaluations || []).filter(row =>
+    row.split === "val" && completeReport(row) && Number.isFinite(row.metrics?.[key]));
+  const find = id => {
+    const matches = reports.filter(row => row.snapshot_id === id);
+    return matches.length === 1 ? matches[0] : matches.findLast(row => row.attempt_id === attempt.attempt_id);
+  };
+  const parent = find(attempt.parent_snapshot_id), candidate = find(attempt.candidate_snapshot_id);
+  if (!parent || !candidate) return "";
+  const definition = row => row.conditions?.metrics?.[key] || detail.config.metric_definitions?.[key];
+  const def = definition(parent);
+  if (!compatibleMetric(def, definition(candidate)) || attempt.candidate_snapshot_id === attempt.parent_snapshot_id) return "";
+  const a = parent.metrics[key], b = candidate.metrics[key];
+  if (plainText) return `${formatMetric(a, def)} → ${formatMetric(b, def)} (${metricDifference(a, b, def)})`;
+  return `<div class="review-score"><span>验证集 · ${escapeHtml(def?.label || key)}</span>
+    <strong>${escapeHtml(formatMetric(a, def))} → ${escapeHtml(formatMetric(b, def))}</strong>
+    <span>${escapeHtml(metricDifference(a, b, def))}</span></div>`;
+}
+
+function revealReviewedAttempt() {
+  const list = $("versionList");
+  const button = list.querySelector?.('[aria-pressed="true"]');
+  if (button && (button.offsetTop < list.scrollTop || button.offsetTop + button.offsetHeight > list.scrollTop + list.clientHeight)) {
+    list.scrollTop = button.offsetTop;
+  }
+}
+
+function renderVersionReview(detail) {
+  const attempts = detail.attempts || [];
+  $("tabBtnVersions").hidden = !attempts.length;
+  if (!attempts.length) return;
+  const selected = retainedSnapshot(detail);
+  const retained = attempt => selected && selected === attempt.candidate_snapshot_id;
+  const final = detail.status === "completed" && detail.experiment_status !== "unfinished";
+  const running = detail.status === "running";
+  const current = attempts.find(row => row.attempt_id === state.reviewAttempt)
+    || (final && attempts.findLast(retained)) || attempts.at(-1);
+  const list = $("versionList");
+  const buttons = attempts.map((attempt, index) => {
+    const chosen = retained(attempt) ? `<small>${final ? "最终选中" : "当前选中"}</small>` : "";
+    return `<button type="button" data-attempt="${escapeHtml(attempt.attempt_id)}" aria-pressed="${attempt === current}">
+      <span class="review-index">${String(index + 1).padStart(2, "0")}</span>
+      <span>${escapeHtml(attemptOutcome(attempt, running))}</span>${chosen}</button>`;
+  }).join("");
+  if (list.dataset.content !== buttons) {
+    const focused = list.contains?.(document.activeElement);
+    list.innerHTML = buttons;
+    list.dataset.content = buttons;
+    if (focused) list.querySelector('[aria-pressed="true"]')?.focus({preventScroll: true});
+    revealReviewedAttempt();
+  }
+  const snapshot = (label, id) => `<div><span>${label}</span>
+    <code title="${escapeHtml(id || "")}">${id ? escapeHtml(id.slice(0, 12)) : "未记录"}</code></div>`;
+  const reasons = {
+    validation_improved: "验证成绩提高", candidate_not_better: "候选版本未优于父版本",
+    worker_timeout: "Worker 响应超时", no_change: "候选版本没有产生改动",
+  };
+  const reasonText = Object.hasOwn(reasons, current.reason) ? reasons[current.reason] : current.reason;
+  const reason = reasonText ? `<p class="review-reason" title="${escapeHtml(current.reason)}">${escapeHtml(reasonText)}</p>` : "";
+  const versions = current.parent_snapshot_id || current.candidate_snapshot_id
+    ? `<div class="review-snapshots">${snapshot("父版本", current.parent_snapshot_id)}
+      <span aria-hidden="true">→</span>${snapshot("候选版本", current.candidate_snapshot_id)}</div>` : "";
+  const html = `<div class="review-heading"><h3>${escapeHtml(attemptOutcome(current, running))}</h3>
+    <code title="${escapeHtml(current.attempt_id)}">第 ${attempts.indexOf(current) + 1} 次尝试</code></div>${reason}${versions}${versionScores(detail, current)}`;
+  const evidence = $("versionEvidence");
+  if (evidence.dataset.content !== html) {
+    evidence.dataset.content = html;
+    evidence.innerHTML = html;
+  }
+}
+
 function renderDetail() {
   renderGameReplay();
   const detail = state.detail;
@@ -2280,7 +2666,8 @@ function renderDetail() {
   );
   $("stopBtn").disabled = Boolean(detail.stop_requested);
   $("stopBtn").textContent = Boolean(detail.stop_requested) ? "停止中…" : "停止";
-  $("resumeBtn").hidden = !detail.resume_available;
+  $("resumeBtn").hidden = !detail.resume_available && !needsRecoveryGuide(detail);
+  $("resumeBtn").textContent = needsRecoveryGuide(detail) ? "查看恢复方案" : "恢复";
   $("checkpointBtn").hidden = !detail.checkpoint_available;
   const deleteBtn = $("deleteBtn");
   if (deleteBtn) {
@@ -2291,19 +2678,19 @@ function renderDetail() {
 
   const phase = detail.phase || {};
   const activeQuantities = [];
-  if (detail.execution?.status === "running") {
+  if (jobStatus === "running" && detail.execution?.status === "running") {
     const finished = new Set((detail.attempts || []).filter(row => row.finished_at).map(row => row.attempt_id));
     const active = (detail.evaluation_progress || []).filter(row => !row.reported && !finished.has(row.attempt_id));
     const labels = {train:"训练", val:"验证", test:"最终评测", probe:"训练探针",
       initial_validation:"初始验证", parent_validation:"父本验证", candidate_validation:"候选验证"};
     for (const row of active) {
       const quantity = evaluationQuantity(row);
-      if (quantity) activeQuantities.push(`${labels[row.role || row.split] || "评测"} ${quantity}`);
+      if (quantity) activeQuantities.push({...row, quantity: `${labels[row.role || row.split] || "评测"} ${quantity}`});
     }
   }
   const artifact = detail.job?.kind === "artifact";
   const modelJob = detail.job?.kind === "model";
-  const selected = detail.selected_version || detail.result?.selected_version;
+  const selected = retainedSnapshot(detail);
   $("artifactResume").hidden = !(
     (artifact && (detail.job.runner === "cannbench-product"
       ? detail.cannbench_resume : ["failed", "stopped"].includes(detail.job.status)))
@@ -2322,7 +2709,7 @@ function renderDetail() {
   const description = reason ? reasons[reason] || reason
     : jobStatus === "failed" ? detail.status_detail || "执行异常退出"
     : jobStatus === "stopped" ? "已确认执行退出"
-    : jobStatus === "running" ? phase.label?.replace(/^运行中(?: · )?/, "") : "";
+    : "";
   const warnings = [
     detail.sync?.sync_error && `刷新失败，保留已有数据：${detail.sync.sync_error}`,
     detail.archive_error && `正式记录不完整：${detail.archive_error}`,
@@ -2330,11 +2717,13 @@ function renderDetail() {
     detail.usage?.errors?.length && "部分正式用量引用不可读",
     jobStatus !== "failed" && detail.status_detail,
   ].filter(Boolean);
-  const attempts = phase.attempts_started ?? 0;
-  const tries = phase.max_attempts == null ? attempts : `${attempts}/${phase.max_attempts}`;
-  $("phaseLine").textContent = [
-    `${detail.round_progress || phase.round_progress ? "轮次" : "尝试次数"} ${tries}`, ...activeQuantities, description && `${reason ? "结束原因 " : ""}${description}`,
-  ].filter(Boolean).join(" · ");
+  const progress = detail.round_progress || phase.round_progress;
+  const attempts = phase.attempts_started;
+  const limit = phase.max_attempts ?? detail.config?.max_attempts;
+  const unit = progress?.rounds?.length || progress?.mode ? "轮" : "次尝试";
+  const tries = evaluationOnly(detail) ? "仅评测，不执行演进" : attempts == null ? ""
+    : `已启动 ${attempts}${limit == null || reason === "attempt_limit" ? "" : ` / ${limit}`} ${unit}`;
+  const notes = [tries, reason === "evaluation_only" ? "" : description];
   $("summaryWarnings").textContent = warnings.join(" · ");
   $("summaryWarnings").hidden = !warnings.length;
   const concurrency = phase.concurrency;
@@ -2361,17 +2750,16 @@ function renderDetail() {
   const metrics = detail.metrics || {};
   const evaluations = detail.evaluations || [];
   const definitions = (item) => item?.conditions?.metrics || detail.config?.metric_definitions || {};
-  const scoreSnapshot = detail.selected_version;
-  const scoreEvaluations = evaluations.filter(item => !item.is_showcase &&
-    (!scoreSnapshot || item.snapshot_id === scoreSnapshot));
-  const completeScore = item => item.complete === true && (item.coverage == null || item.coverage === 1);
-  const latestTrain = [...scoreEvaluations].reverse().find(item => item.split === "train" && !item.is_probe && completeScore(item));
+  const scoreEvaluations = evaluations.filter(item => !selected || item.snapshot_id === selected);
+  const report = split => scoreEvaluations.findLast(item => item.split === split && completeReport(item));
+  const latestTrain = report("train"), selectedVal = report("val"), latestTest = report("test");
+  // Aggregate-only legacy runs do not carry snapshot-linked evaluation rows.
+  const fallback = split => !selected && !evaluations.some(item => item.split === split) ? metrics[split] : null;
   updateCard("metricTrain", latestTrain?.metrics, definitions(latestTrain));
-  const selectedVal = [...scoreEvaluations].reverse().find(item => item.split === "val" && completeScore(item));
-  updateCard("metricVal", scoreSnapshot ? selectedVal?.metrics : metrics.val, definitions(selectedVal));
-  const testRows = scoreEvaluations.filter(item => item.split === "test");
-  const latestTest = testRows.findLast(completeScore);
-  const testMetrics = testRows.length ? latestTest?.metrics : scoreSnapshot ? null : metrics.test;
+  updateCard("metricVal", selectedVal?.metrics || fallback("val"), definitions(selectedVal));
+  const testMetrics = latestTest?.metrics || fallback("test");
+  renderRunFocus(detail, testMetrics, definitions(latestTest), activeQuantities, notes);
+  renderVersionReview(detail);
   $("testCard").hidden = false;
   updateCard("metricTest", testMetrics, definitions(latestTest));
   if (!testMetrics || !Object.values(testMetrics).some(Number.isFinite)) {
@@ -2383,23 +2771,23 @@ function renderDetail() {
   const usageSummary = tokenSummary(detail.usage || {});
   const tokens = Number.isFinite(usageSummary.tokens)
     ? `${fmtTokens(usageSummary.tokens)}${usageSummary.complete ? '' : '（部分）'}` : '—';
-  if (tokenNode.textContent !== tokens) {
-    tokenNode.textContent = tokens;
-    tokenNode.closest(".card").classList.remove("bump");
-    void tokenNode.closest(".card").offsetWidth;
-    tokenNode.closest(".card").classList.add("bump");
-  }
+  tokenNode.textContent = tokens;
   tokenNode.title = `已知调用 ${detail.usage?.calls ?? 0} 次 · 调用数未知记录 ${detail.usage?.unknown_call_counts ?? 0} · 用量不完整 ${detail.usage?.incomplete_usage ?? 0} · 未计量 ${detail.usage?.unmetered ?? 0}`;
   if (native) tokenNode.title = `框架已记录 ${detail.usage.known_tokens || 0} Token；Agent 原生记录 · 输入 ${native.input_tokens} · 输出 ${native.output_tokens} · ${native.calls} 次调用 · ${native.sessions} 个会话；未计量用量仍未知，不等同于费用账单`;
 
   renderPipeline(detail);
   renderCalls(detail);
-  renderDetailScore(evaluations);
+  if (!$("tab-trend").hidden) renderDetailScore(evaluations);
   renderTimeline(detail.events || []);
   renderEvaluations(detail.evaluations || []);
   renderAttempts(detail.attempts || []);
   renderLogOptions(detail.logs || []);
-  $("tabBtnPaper").hidden = !isArtifactRun(detail);
+  $("tabBtnPaper").hidden = !hasPaperView(detail);
+  if (!state.detailTab || document.querySelector(`.tab[data-tab="${state.detailTab}"]`)?.hidden) {
+    const initial = jobStatus === "running" ? "timeline"
+      : detail.attempts?.length ? "versions" : evaluations.length ? "evaluations" : "timeline";
+    if ($(`tab-${initial}`).hidden && document.querySelector(`.tab[data-tab="${initial}"]`)) showDetailTab(initial);
+  }
 }
 
 const METRIC_PERCENT = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
@@ -2440,6 +2828,8 @@ function updateCard(id, metrics, definitions = {}) {
 }
 
 
+const STAGE_NAMES = {select: "选择", rollout: "采样", diagnose: "诊断", optimize: "优化", filter: "筛选", gate: "门控"};
+
 function pipelineStages(detail) {
   const calls = detail.calls || [];
   const operators = detail.config?.operators || {};
@@ -2451,15 +2841,17 @@ function pipelineStages(detail) {
   const stages = STAGES.filter(([stage]) => Object.hasOwn(operators, stage) || observed.has(stage));
   return stages.map(([stage, label]) => {
     const grouped = calls.filter(call => call.stage === stage);
-    const counts = current?.stages?.[stage] || {
+    let counts = current?.stages?.[stage] || {
       total: grouped.length,
-      running: grouped.filter(call => call.status === "running" && !call.finished_at).length,
+      running: grouped.filter(call => ["running", "processing"].includes(call.status) && !call.finished_at).length,
       completed: grouped.filter(call => call.finished_at).length,
       failed: grouped.filter(call => call.finished_at && ["failed", "error", "timeout", "cancelled"].includes(call.status)).length,
     };
+    if (detail.status && detail.status !== "running") counts = {...counts, running: 0};
     const status = counts.total ? `${counts.running} 运行 · ${counts.completed}/${counts.total} 已结束${counts.failed ? ` · ${counts.failed} 失败` : ""}`
       : fixed.includes(stage) ? "由编排处理" : "暂无本轮调用";
     return {
+      stage,
       label: label + (fixed.includes(stage) ? "（固定）" : ""),
       operator: typeof operators[stage] === "string" ? operators[stage] : "",
       tone: counts.running ? "active" : counts.failed ? "failed" : counts.completed ? "done" : "",
@@ -2469,6 +2861,10 @@ function pipelineStages(detail) {
 }
 
 function renderPipeline(detail) {
+  if (evaluationOnly(detail)) {
+    $("pipeline").innerHTML = "";
+    return;
+  }
   const stageCards = pipelineStages(detail).map(({label, operator, tone, status}) => {
     const binding = operator
       ? `<code class="stage-operator" title="${escapeHtml(operator)}">${escapeHtml(operator.split(".").at(-1))}</code>` : "";
@@ -2537,23 +2933,30 @@ function renderCalls(detail) {
   });
 }
 
+const EVENT_NAMES = {
+  attempt_started: "开始尝试", attempt_finished: "尝试结束", evaluation_completed: "评测完成",
+  evaluation_started: "开始评测", version_promoted: "版本晋升", call_started: "调用算子",
+  call_result: "算子返回", stage_result: "阶段结束", run_started: "运行开始", run_finished: "运行结束",
+};
+
 function renderTimeline(events) {
   const list = $("timeline");
-  const sliced = events.slice(-200);
+  const sliced = events.slice(-200).reverse();
   if (!sliced.length) {
-    list.innerHTML = `<li><span class="t">-</span><span class="k">暂无事件</span></li>`;
+    list.innerHTML = '<li><span class="t">—</span><span class="k">暂无事件</span></li>';
     return;
   }
-  list.innerHTML = sliced
-    .map((event) => {
-      const extras = [event.stage, event.status, event.split, event.attempt_id, event.call_id, event.execution_id].filter(Boolean).join(" · ");
-      const status = String(event.status || "");
-      const klass = status === "failed" ? "bad" : status === "completed" ? "ok" : "";
-      const kind = `<b>${escapeHtml(String(event.kind || ""))}</b>`;
-      return `<li><span class="t">${escapeHtml(fmtTime(event.at))}</span>
-        <span class="k">${kind} ${extras ? `<span class="${klass}">${escapeHtml(extras)}</span>` : ""}</span></li>`;
-    })
-    .join("");
+  list.innerHTML = sliced.map(event => {
+    const kind = Object.hasOwn(EVENT_NAMES, event.kind) ? EVENT_NAMES[event.kind] : event.kind;
+    const parts = [STAGE_NAMES[event.stage] || event.stage, event.split, event.attempt_id];
+    if (event.status && event.status !== "completed") {
+      parts.push(STATUS[event.status]?.[0] || ATTEMPT_OUTCOMES[event.status] || event.status);
+    }
+    const refs = [event.kind, event.stage, event.status, event.call_id, event.execution_id].filter(Boolean);
+    return `<li><span class="t">${escapeHtml(fmtTime(event.at))}</span>
+      <span class="k"><b>${escapeHtml(kind)}</b> ${escapeHtml(parts.filter(Boolean).join(" · "))}
+        <code class="technical">${escapeHtml(refs.join(" · "))}</code></span></li>`;
+  }).join("");
 }
 
 function evaluationQuantity(row) {
@@ -2572,6 +2975,18 @@ function evaluationQuantity(row) {
   return parts.join(" · ");
 }
 
+// Use the actual column names when tables stack vertically on small screens.
+function labelResultCells(container) {
+  const table = container.closest?.("table") || container.querySelector?.("table");
+  if (!table?.tHead) return;
+  const labels = [...table.tHead.rows[0].cells].map(cell => cell.textContent);
+  for (const row of table.tBodies[0].rows) {
+    for (const cell of row.cells) {
+      if (cell.colSpan === 1) cell.dataset.label = labels[cell.cellIndex];
+    }
+  }
+}
+
 function renderEvaluations(evaluations) {
   const total = (evaluations || []).length;
   const limit = 200;
@@ -2586,12 +3001,13 @@ function renderEvaluations(evaluations) {
             <td title="${escapeHtml(item.evaluation_id || "")}">${escapeHtml((item.evaluation_id || "").slice(0, 16))}</td>
             <td>${escapeHtml(item.is_probe ? "TrainProbe（Train 子集）" : item.split || "-")}</td>
             <td>${escapeHtml(fmtMetrics(item.metrics, item.conditions?.metrics))}</td>
-            <td>${item.complete === true ? "✓" : '<span class="chip warn small">不完整或未知</span>' }${quantity ? ` · ${quantity}` : ""}</td>
+            <td>${item.complete === true && (item.coverage == null || item.coverage === 1) ? "✓" : '<span class="chip warn small">不完整或未知</span>' }${quantity ? ` · ${quantity}` : ""}</td>
             <td>${escapeHtml(fmtTime(item.at))}</td>
           </tr>`;
         })
         .join("")
     : `<tr><td colspan="5" class="muted">暂无评测</td></tr>`;
+  labelResultCells($("evalRows"));
 }
 
 function renderAttempts(attempts) {
@@ -2606,12 +3022,12 @@ function renderAttempts(attempts) {
           const stages = Object.entries(attempt.stages || {})
             .map(([stage, status]) => `${stage}:${status}`)
             .join(" · ");
-          const status = attempt.status === "failed" ? "failed" : attempt.status || "running";
+          const status = attemptOutcome(attempt, state.detail?.status === "running");
           const candidate = attempt.candidate_snapshot_id
             ? `<div class="a-stages">候选快照 ${escapeHtml(attempt.candidate_snapshot_id)}</div>`
             : "";
           return `<div class="attempt">
-            <div><div class="a-id">${escapeHtml(attempt.attempt_id || "-")} ${statusChip(status)}</div>
+            <div><div class="a-id">${escapeHtml(attempt.attempt_id || "-")} <span class="chip small">${escapeHtml(status)}</span></div>
             <div class="a-stages">${escapeHtml(stages || "无阶段记录")}</div>
             ${attempt.reason ? `<div class="a-stages">${escapeHtml(attempt.reason)}</div>` : ""}${candidate}</div>
             <div class="a-time" title="${escapeHtml(fmtTimeFull(attempt.started_at))}"><span>${escapeHtml(fmtTime(attempt.started_at, { short: true }))}</span><br /><span>${escapeHtml(attempt.finished_at ? fmtTime(attempt.finished_at, { short: true }) : "…")}</span></div>
@@ -2774,11 +3190,14 @@ function renderCheckpointPoints(points, history) {
   for (const round of ordered) points.appendChild(groups.get(round));
 }
 
-async function openCheckpointDialog() {
-  const name = state.selected;
+async function openCheckpointDialog(source) {
+  const name = typeof source === "string" ? source : state.selected;
+  const root = state.root;
+  const route = location.hash;
   try {
     const history = await post("/api/checkpoints", withRoot({ name, action: "list" }));
-    checkpointSource = name;
+    if (state.root !== root || location.hash !== route) return;
+    checkpointSource = {name, root, route};
     const points = $("checkpointPoint");
     renderCheckpointPoints(points, history);
     $("checkpointName").value = "";
@@ -2792,17 +3211,20 @@ async function openCheckpointDialog() {
 
 async function previewCheckpoint() {
   resetCheckpointPreview();
+  const source = checkpointSource;
+  if (!source || source.root !== state.root || source.route !== location.hash) return;
   const branchName = $("checkpointName").value.trim();
   const generation = checkpointGeneration;
   try {
     const request = {
-      name: checkpointSource,
-      branch_name: branchName,
+      root: source.root,
+      name: source.name,
+      branch_name: branchName.toLowerCase(),
       selection: JSON.parse($("checkpointPoint").value),
       overrides: JSON.parse($("checkpointOverrides").value || "{}"),
     };
-    const preview = await post("/api/checkpoints", withRoot({...request, action: "preview"}));
-    if (generation !== checkpointGeneration) return;
+    const preview = await post("/api/checkpoints", {...request, action: "preview"});
+    if (generation !== checkpointGeneration || source.root !== state.root || source.route !== location.hash) return;
     $("checkpointPreview").textContent = JSON.stringify({
       起始轮次: preview.start_round,
       覆盖配置: preview.overrides,
@@ -2820,10 +3242,14 @@ async function previewCheckpoint() {
 
 async function createCheckpointBranch() {
   const request = checkpointPlan;
-  if (!request) return;
+  if (!request || request.root !== state.root || checkpointSource.route !== location.hash) {
+    resetCheckpointPreview();
+    return;
+  }
   $("checkpointCreate").disabled = true;
   try {
-    await post("/api/checkpoints", withRoot({...request, action: "create"}));
+    await post("/api/checkpoints", {...request, action: "create"});
+    if (checkpointPlan !== request || request.root !== state.root || checkpointSource.route !== location.hash) return;
     $("checkpointDialog").close();
     toast(`已创建分支 ${request.branch_name}`, "ok");
     await loadRuns();
@@ -2834,9 +3260,101 @@ async function createCheckpointBranch() {
   }
 }
 
+function needsRecoveryGuide(detail) {
+  return detail?.status === "failed" && [detail.status_detail, detail.job?.error, detail.error].some(value =>
+    /termination unconfirmed|Execution termination is not confirmed|Execution termination proof is incomplete/i.test(value));
+}
+
+let recovery = null;
+function currentRecovery(item) {
+  return recovery === item && item.root === state.root && item.route === location.hash && $("recoveryDialog").open;
+}
+
+async function guideRecovery(name, detail) {
+  const dialog = $("recoveryDialog");
+  if (dialog.open) return;
+  const item = {root: state.root, name, route: location.hash};
+  recovery = item;
+  const summary = $("recoverySummary");
+  const create = $("recoveryCreate");
+  create.disabled = true;
+  create.textContent = "从检查点创建分支";
+  $("recoveryOther").disabled = true;
+  summary.textContent = "正在检查已提交的轮末记录…";
+  dialog.showModal();
+  try {
+    const history = await post("/api/checkpoints", {root: item.root, name, action: "list"});
+    if (!currentRecovery(item)) return;
+    $("recoveryOther").disabled = !(history.candidates?.length || history.checkpoints?.length);
+    const point = (history.checkpoints || []).filter(row => row.checkpoint_id && row.source_run_id &&
+      Number.isInteger(row.completed_round) && row.completed_round > 0)
+      .sort((a, b) => b.completed_round - a.completed_round)[0];
+    if (!point) {
+      summary.textContent = "没有已提交的轮末检查点。若有历史候选，可选择候选从第 1 轮重新开始。";
+      return;
+    }
+    const selection = {source_run_id: point.source_run_id, checkpoint_id: point.checkpoint_id};
+    const request = {root: item.root, name, selection, overrides: {}};
+    const plan = await post("/api/checkpoints", {...request, action: "preview"});
+    if (!currentRecovery(item)) return;
+    const start = plan.start_round;
+    const max = detail.phase?.max_attempts ?? detail.config?.max_attempts;
+    if (start !== point.completed_round + 1 || (Number.isInteger(max) && start > max)) {
+      summary.textContent = "最近的检查点没有可继续的轮次，请选择其他历史点。";
+      return;
+    }
+    const branch = `${name.slice(0, 36)}-r${point.completed_round}-${Date.now().toString(36)}`;
+    const evaluations = plan.inherit?.evaluations;
+    summary.textContent = [
+      `第 ${point.completed_round} 轮已保存，从第 ${start} 轮继续${Number.isInteger(max) ? `，剩余 ${max - start + 1} 轮` : ""}。`,
+      Array.isArray(evaluations) && `复用 ${evaluations.length} 条历史评测${Array.isArray(plan.reevaluate) ? `，需补评 ${plan.reevaluate.length} 项` : ""}。`,
+      `新运行名：${branch}`,
+    ].filter(Boolean).join("\n");
+    item.request = {...request, branch_name: branch, action: "create"};
+    create.textContent = `从第 ${start} 轮创建分支`;
+    create.disabled = false;
+  } catch (error) {
+    if (currentRecovery(item)) summary.textContent = `无法预览检查点：${error.message}`;
+  }
+}
+
+async function createRecoveryBranch() {
+  const item = recovery;
+  if (!item?.request || !currentRecovery(item) || item.saving) return;
+  item.saving = true;
+  $("recoveryCreate").disabled = $("recoveryOther").disabled = $("recoveryCancel").disabled = true;
+  try {
+    await post("/api/checkpoints", item.request);
+    if (!currentRecovery(item)) return;
+    $("recoveryDialog").close();
+    location.hash = runRoute(item.request.branch_name);
+    toast("已创建分支，尚未启动。确认原任务已退出后，再点击恢复。", "ok");
+  } catch (error) {
+    if (currentRecovery(item)) {
+      $("recoverySummary").textContent = `创建未确认：${error.message}。请检查运行列表后再试。`;
+      $("recoveryOther").disabled = false;
+    }
+  } finally {
+    item.saving = false;
+    $("recoveryCancel").disabled = false;
+  }
+}
+
+$("recoveryCancel").addEventListener("click", () => $("recoveryDialog").close());
+$("recoveryDialog").addEventListener("cancel", event => { if (recovery?.saving) event.preventDefault(); });
+$("recoveryCreate").addEventListener("click", createRecoveryBranch);
+$("recoveryOther").addEventListener("click", () => {
+  if (!recovery || !currentRecovery(recovery) || recovery.saving) return;
+  $("recoveryDialog").close();
+  openCheckpointDialog(recovery.name);
+});
+
 async function resumeSelected() {
   if (!state.selected) return;
   try {
+    if (state.detail?.name !== state.selected) return;
+    if (needsRecoveryGuide(state.detail)) return guideRecovery(state.selected, state.detail);
+    if (!window.confirm(`请确认旧任务已退出。恢复 ${state.selected} 可能调用模型并产生费用，继续吗？`)) return;
     await post("/api/resume", withRoot({ name: state.selected, dry_run: false, confirm: true }));
     toast("恢复已提交，由框架检查并继续实验", "ok");
     await loadDetail();
@@ -2868,8 +3386,12 @@ async function stopSelected() {
 function loadOverview() {
   if (!state.root) return;
   if (!state.overviewLoading) {
+    $("analyticsRefresh").ariaBusy = "true";
     const request = fetchOverview().finally(() => {
-      if (state.overviewLoading === request) state.overviewLoading = null;
+      if (state.overviewLoading === request) {
+        state.overviewLoading = null;
+        $("analyticsRefresh").ariaBusy = "false";
+      }
     });
     state.overviewLoading = request;
   }
@@ -2883,138 +3405,144 @@ async function fetchOverview() {
     const payload = await api(`/api/overview?root=${encodeURIComponent(root)}&limit=5`);
     if (state.root !== root || state.workspaceRequest !== workspace) return;
     state.overview = payload;
-    state.lastBoard = {};
-    (payload.board || []).forEach((row) => {
-      state.lastBoard[row.name] = row;
-    });
+    $("overviewWarning").hidden = true;
     renderTicker();
     renderRecentRuns(payload.board || []);
-    renderStatusMix(payload.counts || {});
-    if (state.page === "runs") renderRuns();
   } catch (error) {
     if (state.root !== root || state.workspaceRequest !== workspace) return;
-    if (state.overview) renderRecentRuns(state.overview.board || []);
-    else $("recentRuns").textContent = "状态待确认";
-    const warning = document.createElement("p");
-    warning.className = "recent-run-error";
-    warning.textContent = `查询失败：${error.message}`;
-    $("recentRuns").append(warning);
+    $("overviewWarning").hidden = false;
+    $("overviewWarning").textContent = `${state.overview ? "刷新失败，保留上次概览" : "状态待确认"}。${error.message}`;
+    if (!state.overview) {
+      renderTicker();
+      updateLabRows($("recentRuns"), '<div class="lab-empty">请检查连接后刷新</div>');
+    }
   }
+}
+
+function overviewGroups(counts) {
+  const groups = { running: 0, completed: 0, failed: 0, other: 0 };
+  for (const [status, count] of Object.entries(counts)) groups[runGroup(status)] += count;
+  return groups;
 }
 
 function renderTicker() {
   const overview = state.overview;
-  if (!overview) {
-    for (const id of ["tickRunning", "tickCompleted", "tickFailed", "tickTotal", "tickEvals"]) {
-      const node = $(id);
-      node.dataset.value = "0";
-      node.textContent = "—";
-    }
-    return;
+  const groups = overviewGroups(overview?.counts || {});
+  $("tickTotal").textContent = overview?.total ?? "—";
+  for (const [key, count] of Object.entries(groups)) {
+    $(`tick${key[0].toUpperCase()}${key.slice(1)}`).textContent = overview ? count : "—";
   }
-  const counts = overview.counts || {};
-  animateNumber($("tickRunning"), counts.running || 0);
-  animateNumber($("tickCompleted"), counts.completed || 0);
-  animateNumber($("tickFailed"), (counts.failed || 0) + (counts.stopped || 0));
-  animateNumber($("tickTotal"), overview.total || 0);
-  const evals = (overview.board || []).slice(0, 5).reduce(
-    (sum, row) => sum + (row.evaluations ?? (row.series || []).length),
-    0,
-  );
-  animateNumber($("tickEvals"), evals);
+  $("chartStatusLegend").innerHTML = Object.entries(groups)
+    .filter(([, count]) => count > 0)
+    .map(([key, count]) => `<i data-run-status="${key}" style="flex-grow:${Number(count)}"></i>`).join("");
+  const recent = (overview?.board || []).slice(0, 5);
+  const evals = recent.reduce((sum, row) => sum + (row.evaluations ?? row.series?.length ?? 0), 0);
+  $("tickEvals").textContent = recent.length ? `${recent.length} 项 · 共 ${evals} 次评测` : "";
+  const stamp = overview?.generated_at ? `更新于 ${fmtTime(overview.generated_at)}` : "";
+  $("overviewTime").textContent = overview?.overview_refreshing ? `${stamp} · 正在更新` : stamp;
+}
+
+function emptyLab() {
+  return `还没有实验记录 <a href="#/new?case=searchqa-harness&variant=baseline">快速体验 SearchQA →</a>`;
+}
+
+function scenarioMark(scenario) {
+  const [kind, path] = /search|qa/i.test(scenario)
+    ? ["search", "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6M7 9h6m-6 3h3"]
+    : /paper|doc/i.test(scenario)
+      ? ["paper", "M5 3h9l5 5v13H5zM14 3v6h5M9 12h6m-6 4h4"]
+      : /arena|game/i.test(scenario)
+        ? ["arena", "M8 6h8q3 0 4 4l2 8q-1 4-6-1H8q-5 5-6 1l2-8q1-4 4-4Zm-2 6h4m-2-2v4m7-3h.5M17 13h.5"]
+        : ["general", "M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"];
+  return `<span class="scenario-mark ${kind}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg></span>`;
+}
+
+function recentConfig(row) {
+  const config = row.config || {};
+  const counts = config.counts || {};
+  const parameters = [
+    `场景 ${config.scenario_label || config.scenario || "未记录"}`,
+    config.method && `方法 ${config.method.toUpperCase()}`,
+    ["train", "val", "test"].some((key) => counts[key] != null)
+      && `样本 Train/Validation/Test ${["train", "val", "test"].map((key) => counts[key] ?? "—").join("/")}`,
+    config.max_attempts != null && `最大尝试 ${config.max_attempts}`,
+    config.token_limit != null && `Token 预算 ${fmtTokens(config.token_limit)}`,
+  ].filter((value) => value);
+  const stageLabels = { select: "选择", rollout: "采样", diagnose: "诊断", optimize: "变异", filter: "护栏", gate: "准入" };
+  const operators = Object.entries(stageLabels)
+    .filter(([stage]) => config.operators?.[stage])
+    .map(([stage, label]) => `${label} ${config.operators[stage]}`);
+  const test = fmtMetrics(row.test, config.metric_definitions || {});
+  const definition = config.metric_definitions?.[config.primary_metric];
+  const score = row.score_pending ? "当前保留版本待测评" : row.selected_version && Number.isFinite(row.score)
+    ? `当前保留版本评分 ${formatMetric(row.score, definition)}` : "";
+  const notes = [
+    score, test !== "-" && `测试评估 ${test}`, row.image || config.image,
+    row.updated_at && `更新 ${fmtTimeFull(row.updated_at)}`, row.error,
+  ].filter(Boolean);
+  return [...parameters, ...operators, ...notes].map(text => `<span>${escapeHtml(text)}</span>`).join("");
+}
+
+function recentScore(row) {
+  const config = row.config || {};
+  const key = Number.isFinite(row.test?.[config.primary_metric]) ? config.primary_metric :
+    Object.keys(row.test || {}).find(key => Number.isFinite(row.test[key]));
+  const val = row.selected_version ? row.score : row.val?.[config.primary_metric];
+  if (!key && (row.score_pending || !Number.isFinite(val))) {
+    return `<span class="recent-score">${row.score_pending ? "待测评" : "—"}</span>`;
+  }
+  const metric = key || config.primary_metric;
+  const def = config.metric_definitions?.[metric] || {};
+  const label = [key ? "Test" : "Val", def.label || metric].filter(Boolean).join(" · ");
+  return `<span class="recent-score"><strong>${escapeHtml(formatMetric(key ? row.test[key] : val, def))}</strong>
+    <small title="${escapeHtml(label)}">${escapeHtml(label)}</small></span>`;
+}
+
+function recentTrend(row) {
+  const trend = row.trend || {};
+  const values = (trend.values || []).filter(Number.isFinite);
+  if (!values.length) return '<span class="recent-trend" aria-label="暂无趋势数据">—</span>';
+  const splits = { val: "验证集", train: "训练集", test: "测试集" };
+  const label = [row.selected_version && "保留版本", splits[trend.split] || trend.split, trend.definition?.label || trend.metric]
+    .filter(Boolean).join(" · ");
+  const plot = values.length > 1 ? sparkline(values, 108, 26, "currentColor") :
+    '<circle cx="54" cy="13" r="2.5" fill="currentColor"/>';
+  const caption = [row.selected_version && "保留版本", splits[trend.split] || trend.split].filter(Boolean).join(" · ");
+  return `<span class="recent-trend" title="${escapeHtml(label)}">
+    <svg viewBox="-3 -3 114 32" role="img" aria-label="${escapeHtml(label)}">${plot}</svg>
+    <small>${escapeHtml(caption || label)}</small></span>`;
 }
 
 function renderRecentRuns(board) {
-  const node = $("recentRuns");
   const recent = board.slice(0, 5);
   if (!recent.length) {
-    node.innerHTML = '<p class="empty">暂无实验记录</p>';
+    updateLabRows($("recentRuns"), `<div class="lab-empty">${emptyLab()}</div>`);
     return;
   }
-  const versionNotice = recent.some((row) => !Object.hasOwn(row.config || {}, "operators"))
-    ? '<p class="recent-run-meta">请重新启动 Lab 服务 以加载阶段算子。</p>'
-    : "";
+  const versionNotice = recent.some(row => !Object.hasOwn(row.config || {}, "operators"))
+    ? '<p class="lab-caption">请重新启动 Lab 服务以加载阶段算子。</p>' : "";
   const steps = { prepare: "准备输入", init: "初始化", run: "运行" };
-  const splits = { val: "验证集", train: "训练集", test: "测试集" };
-  node.innerHTML = versionNotice + recent.map((row) => {
+  const html = recent.map(row => {
     const config = row.config || {};
-    const counts = config.counts || {};
-    const parameters = [
-      `场景 ${config.scenario_label || config.scenario || "未记录"}`,
-      config.method && `方法 ${config.method.toUpperCase()}`,
-      ["train", "val", "test"].some((key) => counts[key] != null)
-        && `样本 Train/Validation/Test ${["train", "val", "test"].map((key) => counts[key] ?? "—").join("/")}`,
-      config.max_attempts != null && `最大尝试 ${config.max_attempts}`,
-      config.token_limit != null && `Token 预算 ${fmtTokens(config.token_limit)}`,
-    ].filter((value) => value);
-    const stageLabels = { select: "选择", rollout: "采样", diagnose: "诊断", optimize: "变异", filter: "护栏", gate: "准入" };
-    const operators = Object.entries(stageLabels)
-      .filter(([stage]) => config.operators?.[stage])
-      .map(([stage, label]) => `${label} ${config.operators[stage]}`);
-    const trend = row.trend || {};
-    const values = (trend.values || []).filter(Number.isFinite);
-    const caption = values.length
-      ? `${row.selected_version ? "保留版本 · " : ""}${splits[trend.split] || trend.split} · ${trend.definition?.label || trend.metric}`
-      : "暂无趋势数据";
-    const plot = values.length > 1
-      ? sparkline(values, 180, 42, COLORS.accent)
-      : '<circle cx="90" cy="21" r="3.5" fill="currentColor" />';
-    const chart = values.length
-      ? `<svg viewBox="-3 -3 186 48" role="img" aria-label="${escapeHtml(caption)}">${plot}</svg>`
-      : "";
-
-    const metadata = [
-      row.score_pending ? "当前保留版本待测评" : row.selected_version && Number.isFinite(row.score)
-        ? `当前保留版本评分 ${new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 4}).format(row.score)}` : null,
-      row.current_step ? steps[row.current_step] : null,
-      row.image || config.image || (row.kind === "container" ? "Docker 容器" : null),
-      row.updated_at ? `更新 ${fmtTimeFull(row.updated_at)}` : null,
-    ].filter(Boolean);
-    const progress = row.has_archive || row.attempts || row.evaluations
-      ? `${row.rounds_started != null ? `${row.rounds_started} 轮` : `${row.attempts || 0} 次尝试`} · ${row.evaluations ?? (row.series || []).length} 条评测`
-      : "暂无归档";
-    const test = row.test && Object.keys(row.test).length
-      ? `<div class="recent-run-meta">测试评估 ${escapeHtml(fmtMetrics(row.test, config.metric_definitions))}</div>`
-      : "";
-    return `<a class="recent-run" href="${escapeHtml(runRoute(row.name))}">
-      <div class="recent-run-head"><strong>${escapeHtml(row.name)}</strong>${statusChip(row.status)}</div>
-      <div class="recent-run-body">
-        <div>
-          <div class="recent-run-meta">${escapeHtml([progress, ...metadata].join(" · "))}</div>
-          ${parameters.length ? `<div class="recent-run-config">${parameters.map((text) => `<span>${escapeHtml(text)}</span>`).join("")}</div>` : ""}
-          ${operators.length ? `<div class="recent-run-config" aria-label="阶段算子">${operators.map((text) => `<span>${escapeHtml(text)}</span>`).join("")}</div>` : ""}
-          ${test}
-        </div>
-        <div class="recent-run-trend">${chart}<span>${escapeHtml(caption)}</span></div>
-      </div>
-      ${row.error ? `<div class="recent-run-error">${escapeHtml(row.error)}</div>` : ""}
-    </a>`;
+    const scenario = config.scenario_label || config.scenario;
+    const subtitle = [scenario, config.method?.toUpperCase()].filter(Boolean).join(" · ");
+    const progress = row.rounds_started != null ? `${row.rounds_started} 轮` : row.attempts
+      ? `${row.attempts} 次尝试` : row.status === "running" ? steps[row.current_step] : "";
+    const name = escapeHtml(row.name);
+    return `<article class="recent-item">
+      <a class="recent-run" href="${escapeHtml(runRoute(row.name))}" data-name="${name}">
+        ${scenarioMark(config.scenario || scenario)}
+        <span class="recent-label"><strong title="${name}">${name}</strong><small>${escapeHtml(subtitle)}</small></span>
+        <span class="recent-status">${statusChip(row.status)}<small>${escapeHtml(progress)}</small></span>
+        ${recentScore(row)}${recentTrend(row)}${runTime(row)}
+      </a>
+      <details data-name="${name}">
+        <summary aria-label="实验配置与评测 ${name}" title="实验配置与评测"></summary>
+        <div class="recent-config">${recentConfig(row)}</div>
+      </details>
+    </article>`;
   }).join("");
-}
-
-function renderStatusMix(counts) {
-  const labels = {
-    running: ["运行中", STATUS_COLORS.running],
-    completed: ["已结束", STATUS_COLORS.completed],
-    failed: ["失败", STATUS_COLORS.failed],
-    stopped: ["已停止", STATUS_COLORS.stopped],
-    preparing: ["准备中", STATUS_COLORS.preparing],
-    no_log: ["无日志", STATUS_COLORS.no_log],
-    unknown: ["待确认", STATUS_COLORS.unknown],
-  };
-  const items = Object.entries(counts)
-    .filter(([key]) => key in labels)
-    .map(([key, value]) => ({ label: labels[key][0], value, color: labels[key][1] }));
-  donut($("chartStatus"), items, "RUNS");
-  const total = items.reduce((sum, item) => sum + item.value, 0) || 1;
-  $("chartStatusLegend").innerHTML = items
-    .map(
-      (item) =>
-        `<span><i style="background:${item.color}"></i>${item.label} ${item.value} (${Math.round(
-          (item.value / total) * 100,
-        )}%)</span>`,
-    )
-    .join("");
+  updateLabRows($("recentRuns"), versionNotice + html);
 }
 
 function renderCompareSelection() {
@@ -3022,9 +3550,16 @@ function renderCompareSelection() {
   $("compareToggle").setAttribute("aria-pressed", String(state.compareMode));
   $("compareToggle").textContent = state.compareMode ? "退出多选" : "对比实验";
   $("compareSelection").hidden = !state.compareMode;
-  $("compareCount").textContent = `已选 ${count} 条 · 可选 2–10 条`;
+  const summary = count ? `已选 ${count} / 10` : "选择 2–10 项实验";
+  if ($("compareCount").textContent !== summary) $("compareCount").textContent = summary;
   $("compareClear").disabled = !count;
-  $("compareStart").disabled = count < 2;
+  $("compareStart").disabled = count < 2 || count > 10;
+  const html = Array.from(state.comparePicked, (name, index) => {
+    const label = escapeHtml(name);
+    return `<button type="button" data-name="${label}" title="${label}" aria-label="移除 ${label}">
+      <b>${String.fromCharCode(65 + index)}</b><span>${label}</span>×</button>`;
+  }).join("");
+  updateLabRows($("comparePickedList"), html);
 }
 
 function toggleCompareRun(row) {
@@ -3032,11 +3567,7 @@ function toggleCompareRun(row) {
   if (state.comparePicked.has(name)) state.comparePicked.delete(name);
   else if (state.comparePicked.size >= 10) return toast("最多可选 10 个实验", "warn");
   else state.comparePicked.add(name);
-  const picked = state.comparePicked.has(name);
-  row.classList.toggle("active", picked);
-  row.setAttribute("aria-pressed", String(picked));
-  row.querySelector(".compare-check").textContent = picked ? "✓" : "";
-  renderCompareSelection();
+  renderRuns();
 }
 
 function openComparison() {
@@ -3092,7 +3623,7 @@ async function loadComparison(names, request) {
     const groups = new Map(state.compare.map((row) => [row.group, row.scoring ? `${row.scenario} · ${row.scoring}` : row.name]));
     comparisonOptions("compareScope", [...groups], true);
     $("compareScopeField").hidden = groups.size < 2;
-    renderComparisonTable(state.compare);
+    $("allMetrics").checked = false;
     renderComparisonCharts(true);
     content.hidden = false;
   } catch (error) {
@@ -3102,8 +3633,38 @@ async function loadComparison(names, request) {
   }
 }
 
+function compatibleMetric(a, b) {
+  return ["format", "unit", "direction"].every(key => (a?.[key] || "") === (b?.[key] || ""));
+}
+
+function renderPairSummary(rows) {
+  const panel = $("pairSummary");
+  panel.hidden = true;
+  if (rows.length !== 2) return;
+  const [a, b] = rows;
+  const key = $("compareTestMetric").value;
+  const definition = a.metric_definitions?.[key];
+  if (!a.scenario || !a.scoring || comparisonGroup(a) !== comparisonGroup(b)
+      || !compatibleMetric(definition, b.metric_definitions?.[key])
+      || !rows.every(row => Number.isFinite(row.test?.[key]))) return;
+  const direction = {minimize:"越低越好", maximize:"越高越好"}[definition?.direction];
+  const delta = metricDifference(a.test[key], b.test[key], definition);
+  const item = (row, label) => `<div class="pair-run"><span>${label} · ${escapeHtml(row.name)}</span>
+    <strong>${escapeHtml(formatMetric(row.test[key], definition))}</strong></div>`;
+  panel.innerHTML = `<div class="pair-values">${item(a, "A")}${item(b, "B")}
+    <div class="pair-delta"><span>${escapeHtml(definition?.label || key)} · B − A${direction ? ` · ${direction}` : ""}</span>
+    <strong>${escapeHtml(delta)}</strong></div></div>
+    <p>按选取顺序比较 Test。请核对模型、初始版本、测试集与评分协议是否一致。</p>`;
+  panel.hidden = false;
+}
+
 function renderComparisonTable(rows) {
-  const metrics = comparisonMetrics(rows.map((row) => row.test));
+  const keys = comparisonMetrics(rows.map(row => row.test));
+  const secondary = key => rows.every(row => !Number.isFinite(row.test?.[key])
+    || row.metric_definitions?.[key]?.visibility === "detail");
+  const selected = $("compareTestMetric").value;
+  $("allMetricsLabel").hidden = !keys.some(secondary);
+  const metrics = keys.filter(key => key === selected || $("allMetrics").checked || !secondary(key));
   const header = metrics.map((metric) => {
     const label = rows.find((row) => row.metric_definitions?.[metric])?.metric_definitions[metric].label;
     return `<th scope="col">${escapeHtml(label || metric)}</th>`;
@@ -3115,31 +3676,39 @@ function renderComparisonTable(rows) {
       const values = peers.map((peer) => peer.test?.[metric]).filter(Number.isFinite);
       const definition = row.metric_definitions?.[metric];
       const preferred = definition?.direction === "minimize" ? Math.min : Math.max;
-      const best = values.length > 1 && score === preferred(...values);
+      const best = values.length > 1 && score === preferred(...values)
+        && peers.every(peer => compatibleMetric(definition, peer.metric_definitions?.[metric]));
       const formatted = escapeHtml(formatMetric(score, definition));
       return `<td>${best ? `<strong class="comparison-best">${formatted}</strong>` : formatted}</td>`;
     }).join("");
     const budget = Number.isFinite(row.token_limit) ? fmtTokens(row.token_limit) : row.scoring ? "不限" : "—";
-    const tokens = Number.isFinite(row.tokens) ? fmtTokens(row.tokens) : "—";
+    const tokens = Number.isFinite(row.tokens) ? fmtTokens(row.tokens) + (row.usage_incomplete ? "（部分）" : "") : "—";
     const settings = [row.scenario_label || row.scenario, row.scoring, row.method?.toUpperCase()].filter(Boolean).join(" · ");
     return `<tr><th scope="row"><a href="${escapeHtml(runRoute(row.name))}">${escapeHtml(row.name)}</a><span>${escapeHtml(settings)}</span></th>${scores}<td>${tokens}</td><td>${budget}</td></tr>`;
   }).join("");
   $("compareTable").innerHTML = `<table><thead><tr><th scope="col">实验</th>${header}<th scope="col">实际 Token</th><th scope="col">Token 预算</th></tr></thead><tbody>${body}</tbody></table>${metrics.length ? "" : '<p class="meta">所选实验暂无完整 Test 成绩。</p>'}`;
+  labelResultCells($("compareTable"));
 }
 
 function renderComparisonCharts(reset = false) {
   const all = state.compare || [];
   const rows = all.filter((row) => row.group === $("compareScope").value);
-  const options = (records) => comparisonMetrics(records).map((key) => [key, key]);
+  const options = records => comparisonMetrics(records)
+    .sort((a, b) => Number(b === rows[0]?.primary_metric) - Number(a === rows[0]?.primary_metric))
+    .map(key => [key, rows[0]?.metric_definitions?.[key]?.label || key]);
   comparisonOptions("compareTestMetric", options(rows.map((row) => row.test)), reset);
   comparisonOptions("compareValMetric", options(rows.flatMap((row) => row.val_series.map((item) => item.metrics))), reset);
   const testKey = $("compareTestMetric").value;
+  renderPairSummary(all);
+  renderComparisonTable(all);
+  $("compareCaution").hidden = all.length !== 2 || !$("pairSummary").hidden;
+  $("compareCaution").textContent = "两条记录需具备相同场景、评分协议与指标单位，并都有完整 Test 成绩，才显示差值。";
   const valKey = $("compareValMetric").value;
   const points = rows.filter((row) => Number.isFinite(row.tokens) && Number.isFinite(row.test?.[testKey]))
-    .map((row) => ({ row, points: [{x: row.tokens, y: row.test[testKey], label: `${fmtTokens(row.tokens)} Token`}]}));
+    .map((row) => ({ row, points: [{x: row.tokens, y: row.test[testKey], label: `${fmtTokens(row.tokens)} Token${row.usage_incomplete ? "（部分）" : ""}`}]}));
   const val = rows.map((row) => ({ row, points: row.val_series.map((item, index) =>
     ({x: index + 1, y: item.metrics[valKey], label: item.id || `第 ${index + 1} 次 Validation`}))}));
-  const rounds = Math.max(1, ...all.map((row) => row.val_series.length));
+  const rounds = Math.max(1, ...rows.map((row) => row.val_series.length));
   renderComparisonPlot("compareScatter", points, testKey, "实际 Token", 0, Math.max(1, ...points.map((item) => item.points[0].x)), false);
   renderComparisonPlot("compareVal", val, valKey, "Validation 轮次", 1, rounds, true);
 }
@@ -3151,13 +3720,18 @@ function renderComparisonPlot(id, series, metric, xLabel, minimumX, maximumX, li
   let low = Math.min(...values), high = Math.max(...values);
   const margin = Math.max((high - low) * 0.08, Math.abs(high) * 0.01, 0.001);
   low -= margin; high += margin;
-  const left = 82, right = 860, top = 20, bottom = 266;
+  const compact = window.matchMedia?.("(max-width: 650px)").matches;
+  const width = compact ? 390 : 890;
+  const left = 82, right = width - 42, top = 20, bottom = 266;
   const x = (value) => minimumX === maximumX ? (left + right) / 2 : left + (value - minimumX) / (maximumX - minimumX) * (right - left);
   const y = (value) => bottom - (value - low) / (high - low) * (bottom - top);
   const ticksY = Array.from({length: 5}, (_, i) => low + i / 4 * (high - low));
-  const ticksX = [...new Set(Array.from({length: 6}, (_, i) => Math.round(minimumX + i / 5 * (maximumX - minimumX))))];
+  const intervals = compact ? 2 : 5;
+  const ticksX = [...new Set(Array.from({length: intervals + 1}, (_, i) => Math.round(minimumX + i / intervals * (maximumX - minimumX))))];
   const tick = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 4});
-  const axis = ticksY.map((v) => `<line x1="${left}" x2="${right}" y1="${y(v)}" y2="${y(v)}" class="chart-grid"/><text x="${left-10}" y="${y(v)}" text-anchor="end" dominant-baseline="central">${tick.format(v)}</text>`).join("")
+  const definition = series[0]?.row.metric_definitions?.[metric];
+  const tickY = definition?.format === "percent" ? new Intl.NumberFormat("zh-CN", {style:"percent", maximumFractionDigits:2}) : tick;
+  const axis = ticksY.map((v) => `<line x1="${left}" x2="${right}" y1="${y(v)}" y2="${y(v)}" class="chart-grid"/><text x="${left-10}" y="${y(v)}" text-anchor="end" dominant-baseline="central">${tickY.format(v)}</text>`).join("")
     + ticksX.map((v) => `<text x="${x(v)}" y="${bottom+24}" text-anchor="middle">${tick.format(v)}</text>`).join("");
   const visible = series.filter(({points}) => points.some(({y: score}) => Number.isFinite(score)));
   const drawing = visible.map(({row, points}) => {
@@ -3169,15 +3743,16 @@ function renderComparisonPlot(id, series, metric, xLabel, minimumX, maximumX, li
     return trend + dots;
   }).join("");
   const legend = visible.map(({row}) => `<span><i style="background:${row.color}"></i>${escapeHtml([row.method?.toUpperCase(), row.name].filter(Boolean).join(" · "))}</span>`).join("");
-  node.innerHTML = `<div class="comparison-plot"><svg viewBox="0 0 890 330" role="img" aria-label="${escapeHtml(`${xLabel}与 ${metric}`)}">${axis}<path class="chart-axis" d="M${left},${top} V${bottom} H${right}" fill="none" /><text x="${(left+right)/2}" y="317" text-anchor="middle">${xLabel}</text><text x="17" y="${(top+bottom)/2}" text-anchor="middle" transform="rotate(-90 17 ${(top+bottom)/2})">${escapeHtml(metric)}</text>${drawing}</svg></div><div class="comparison-legend">${legend}</div>`;
+  node.innerHTML = `<div class="comparison-plot"><svg viewBox="0 0 ${width} 330" role="img" aria-label="${escapeHtml(`${xLabel}与 ${metric}`)}">${axis}<path class="chart-axis" d="M${left},${top} V${bottom} H${right}" fill="none" /><text x="${(left+right)/2}" y="317" text-anchor="middle">${xLabel}</text><text x="14" y="${(top+bottom)/2}" text-anchor="middle" transform="rotate(-90 14 ${(top+bottom)/2})">${escapeHtml(definition?.label || metric)}</text>${drawing}</svg></div><div class="comparison-legend">${legend}</div>`;
 }
 
 /* ------------------------------------------------------------------- paper */
 
 const paper = { name: null, snapshots: [], main: "", snapshot: "", file: "", data: null, token: 0 };
 
-function isArtifactRun(detail) {
+function hasPaperView(detail) {
   const job = detail?.job || {};
+  if (detail?.game_replay || detail?.group_series?.length || detail?.config?.scenario === "tank_arena") return false;
   if (job.kind === "artifact") return job.runner !== "cannbench-product";
   return job.image === "host .venv";  // runs launched before the containerized artifact runner
 }
@@ -3493,6 +4068,46 @@ $("artifactExport").addEventListener("click", async () => {
     toast(error.message, "bad");
   }
 });
+function markGalleryDraft(advanced) {
+  state.galleryDirty = true;
+  if (!state.gallery || state.galleryBlocked) return;
+  $("confirmRun").checked = false;
+  if (advanced) {
+    state.galleryCustom = true;
+    state.galleryAdvanced = true;
+    renderGalleryMode();
+  } else {
+    updateGalleryRunButton();
+    updateGalleryDependencies();
+  }
+}
+
+for (const event of ["input", "change"]) {
+  $("configFields").addEventListener(event, ({target}) => {
+    if (target.closest("#apiBox")) {
+      if (state.gallery) {
+        $("confirmRun").checked = false;
+        updateGalleryRunButton();
+      }
+      return;
+    }
+    markGalleryDraft(Boolean(target.closest(".advanced-only, #cannParallelFields")));
+  });
+}
+$("galleryVariant").addEventListener("change", () => {
+  location.hash = `#/new?case=${state.gallery.caseId}&variant=${$("galleryVariant").value}`;
+});
+$("galleryAdvanced").addEventListener("click", () => {
+  if (state.galleryCustom) return showGalleryNotice("恢复快速预设将替换当前实验的自定义配置。", "replace");
+  state.galleryAdvanced = !state.galleryAdvanced;
+  renderGalleryMode();
+});
+$("galleryRetry").addEventListener("click", () => connect());
+$("galleryReplace").addEventListener("click", () => {
+  applyGalleryRoute(currentRoute().gallery, true);
+  if (!state.galleryBlocked) void loadImages();
+});
+$("confirmRun").addEventListener("change", updateGalleryRunButton);
 $("benchmarkSelect").addEventListener("change", () => {
   const scenario = $("benchmarkSelect").value;
   const options = (state.catalog.experiments || []).filter((row) => row.benchmark === scenario && !row.error);
@@ -3551,6 +4166,34 @@ $("imageList").addEventListener("change", () => {
 $("refreshBtn").addEventListener("click", () => loadRuns({ fast: false }));
 $("analyticsRefresh").addEventListener("click", loadOverview);
 $("runFilter").addEventListener("input", renderRuns);
+$("runStatus").addEventListener("change", renderRuns);
+$("runOrder").addEventListener("change", renderRuns);
+$("runReset").addEventListener("click", () => {
+  resetRunFilters();
+  renderRuns();
+  $("runFilter").focus();
+});
+$("runList").addEventListener("click", event => {
+  const row = event.target.closest(".run-row");
+  if (!row) return;
+  if (state.compareMode) toggleCompareRun(row);
+  else location.hash = runRoute(row.dataset.name);
+});
+$("comparePickedList").addEventListener("click", event => {
+  const button = event.target.closest("button[data-name]");
+  if (!button) return;
+  const next = button.nextElementSibling || button.previousElementSibling;
+  toggleCompareRun(button);
+  const remaining = Array.from($("comparePickedList").querySelectorAll("button"));
+  (remaining.find(item => item.dataset.name === next?.dataset.name) || $("runFilter")).focus({ preventScroll: true });
+});
+document.querySelectorAll("button[data-run-status]").forEach(button => {
+  button.addEventListener("click", () => {
+    resetRunFilters(button.dataset.runStatus);
+    location.hash = "#/runs";
+  });
+});
+$("allRuns").addEventListener("click", () => resetRunFilters());
 $("showStopped").addEventListener("change", () => loadRuns({ fast: false }));
 $("stopBtn").addEventListener("click", stopSelected);
 $("checkpointBtn").addEventListener("click", openCheckpointDialog);
@@ -3595,23 +4238,52 @@ $("compareClear").addEventListener("click", () => {
   renderRuns();
 });
 $("compareStart").addEventListener("click", openComparison);
+$("allMetrics").addEventListener("change", () => renderComparisonTable(state.compare));
+window.matchMedia?.("(max-width: 650px)").addEventListener("change", () => {
+  if (state.page === "compare" && !$("compareContent").hidden) renderComparisonCharts();
+});
 $("compareScope").addEventListener("change", () => renderComparisonCharts(true));
 $("compareTestMetric").addEventListener("change", () => renderComparisonCharts());
 $("compareValMetric").addEventListener("change", () => renderComparisonCharts());
 
-document.querySelectorAll(".tab").forEach((tab) => {
+$("compareFromDetail").addEventListener("click", () => {
+  if (!state.selected) return;
+  state.comparePicked = new Set([state.selected]);
+  state.compareMode = true;
+  resetRunFilters();
+  location.hash = "#/runs";
+});
+
+$("versionList").addEventListener("click", event => {
+  const button = event.target.closest("button[data-attempt]");
+  if (!button || !state.detail) return;
+  state.reviewAttempt = button.dataset.attempt;
+  renderVersionReview(state.detail);
+});
+
+function showDetailTab(name) {
+  document.querySelectorAll(".tab").forEach(item => {
+    item.classList.toggle("active", item.dataset.tab === name);
+    item.setAttribute("aria-pressed", String(item.dataset.tab === name));
+  });
+  document.querySelectorAll(".tabpane").forEach(pane => {
+    pane.hidden = pane.id !== `tab-${name}`;
+  });
+  if (name === "trend" && state.detail) renderDetailScore(state.detail.evaluations || []);
+  if (name === "versions") requestAnimationFrame(revealReviewedAttempt);
+  if (name === "logs" && state.logName) loadLog();
+  if (name === "game") loadGameReplay();
+  else if (!$("gameReplayFrame").hidden) {
+    resetGameReplay();
+    $("tabBtnGame").hidden = !state.detail?.game_replay;
+  }
+  if (name === "paper") loadPaper();
+}
+
+document.querySelectorAll(".tab").forEach(tab => {
   tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((item) => item.classList.toggle("active", item === tab));
-    document.querySelectorAll(".tabpane").forEach((pane) => {
-      pane.hidden = pane.id !== `tab-${tab.dataset.tab}`;
-    });
-    if (tab.dataset.tab === "logs" && state.logName) loadLog();
-    if (tab.dataset.tab === "game") loadGameReplay();
-    else if (!$('gameReplayFrame').hidden) {
-      resetGameReplay();
-      $("tabBtnGame").hidden = !state.detail?.game_replay;
-    }
-    if (tab.dataset.tab === "paper") loadPaper();
+    state.detailTab = tab.dataset.tab;
+    showDetailTab(state.detailTab);
   });
 });
 
@@ -3647,7 +4319,7 @@ if (typeof ResizeObserver === "function") {
 
 async function initialWorkspaceRoot() {
   const fromUrl = new URLSearchParams(location.search).get("root");
-  if (fromUrl && window.rsiLabHost.runtime !== "standalone") return fromUrl;
+  if (fromUrl && window.rsiLabHost.runtime !== "standalone" && !currentRoute().gallery) return fromUrl;
   const stored = labStorage.getItem("rsiLabRoot");
   let configured;
   try {
@@ -3675,7 +4347,12 @@ async function initialWorkspaceRoot() {
     $("rootInput").value = root;
     await showRoute();
     if (root) await connect({ startup: true });
+    else if (currentRoute().gallery) showGalleryNotice("请先在顶部填写 CO-RSI 项目目录，再连接 Lab。", "retry");
   } catch (error) {
+    if (currentRoute().gallery) {
+      showGalleryNotice("无法读取工作区，请在顶部填写项目目录并重新连接。", "retry");
+      $("experimentConfig").hidden = false;
+    }
     toast(error.message, "bad");
   } finally {
     document.body.classList.remove("booting");
