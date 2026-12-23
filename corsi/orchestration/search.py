@@ -146,7 +146,9 @@ class Search:
                         seq,
                         consumed=list(legacy["consumed"]),
                         cancelled=list(legacy.get("cancel", ())),
-                        successors=list(legacy["successors"]),
+                        successors=legacy["successors"]
+                        if isinstance(legacy["successors"], dict)
+                        else list(legacy["successors"]),
                         state=legacy["state"],
                         champion_generation=int(legacy.get("champion_generation", 0)),
                     )

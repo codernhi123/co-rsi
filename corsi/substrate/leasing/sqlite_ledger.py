@@ -786,7 +786,7 @@ class SqliteLedger:
         *,
         consumed: Sequence[str],
         cancelled: Sequence[str],
-        successors: Sequence[object],
+        successors: object,
         state: object,
         champion_generation: int = 0,
         now: float | None = None,
@@ -794,6 +794,7 @@ class SqliteLedger:
         if seq < 0:
             raise ValueError("Decision sequence must be nonnegative")
         ts = time.time() if now is None else float(now)
+        stored_successors = successors if isinstance(successors, dict) else list(successors)
         with self.immediate_tx() as conn:
             row = conn.execute(
                 "SELECT COALESCE(MAX(seq), -1) AS max_seq FROM decision_records WHERE stream_id = ?",
@@ -817,7 +818,7 @@ class SqliteLedger:
                     seq,
                     _json_dumps(list(consumed)),
                     _json_dumps(list(cancelled)),
-                    _json_dumps(list(successors)),
+                    _json_dumps(stored_successors),
                     _json_dumps(state),
                     int(champion_generation),
                     ts,
@@ -828,7 +829,7 @@ class SqliteLedger:
                 "seq": seq,
                 "consumed": list(consumed),
                 "cancelled": list(cancelled),
-                "successors": list(successors),
+                "successors": stored_successors,
                 "state": state,
                 "champion_generation": int(champion_generation),
                 "created_at": ts,

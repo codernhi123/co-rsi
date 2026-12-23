@@ -223,3 +223,33 @@ def test_terminal_state_overwrite_blocked_has_decisions_and_no_duplicate_acquiri
     assert ledger.has_decisions("stream-empty") is True
     assert ledger.has_decisions("stream-other") is False
     ledger.close()
+
+
+def test_append_decision_preserves_wire_buffered_successors(tmp_path: Path) -> None:
+    from corsi.orchestration.runtime import _identity
+    from corsi.substrate.execution.supervisor import decode
+
+    ledger = SqliteLedger(tmp_path / "wirebuf.sqlite3")
+    reqs = [
+        {
+            "key": "digest-1:diagnose",
+            "kind": "call",
+            "operator": "diagnose",
+            "stage_input": {"blob": b"x" * 20000},
+        }
+    ]
+    encoded = _identity(reqs)
+    assert isinstance(encoded, dict)
+    assert "$wire_buffers" in encoded
+
+    appended = ledger.append_decision("stream-wire", 0, consumed=[], cancelled=[], successors=encoded, state={"ok": True})
+    assert appended["successors"] == encoded
+
+    reloaded = ledger.load_decisions("stream-wire")
+    assert len(reloaded) == 1
+    assert isinstance(reloaded[0]["successors"], dict)
+    decoded = decode(reloaded[0]["successors"])
+    assert decoded == reqs
+    assert decoded[0]["key"] == "digest-1:diagnose"
+    assert decoded[0]["stage_input"]["blob"] == b"x" * 20000
+    ledger.close()
