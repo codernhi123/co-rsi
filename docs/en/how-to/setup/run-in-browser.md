@@ -23,10 +23,10 @@ On Windows WSL2, pass the native WSL2 Linux absolute path (avoid `/mnt/<drive>`)
 Browsing local records does not require a model call. To run SearchQA, start Docker and build the framework image from the connected checkout:
 
 ```sh
-docker buildx build --platform linux/amd64 --target framework -f containers/agents/Dockerfile -t corsi-corsi:latest --load .
+uv run corsi image build --target framework
 ```
 
-Open **Model settings** and save the answering model connection. The planner, Target and Worker share the default connection unless you assign separate ones. During plan review, select an editable Target or Worker on the loop to change it for this experiment only. Review the revised plan before confirming. Keep the same answering model and data splits for both baseline and evolution. First runs also need access to the example dataset. See [SearchQA setup](../../../../examples/searchqa_harness/README.md) for dataset, image, and Worker settings.
+Open **Model settings** and save the answering model connection. The planner, Target and Worker share the default connection unless you assign separate ones. During plan review, select an editable Target or Worker on the loop to change it for this experiment only. Review the revised plan before confirming. Keep the same answering model and data splits for both baseline and evolution. First runs also need access to the example dataset. See [SearchQA setup](../../../../examples/searchqa/README.md) for dataset, image, and Worker settings.
 
 ## Select the SearchQA template
 
@@ -34,14 +34,14 @@ Under **Scenario and template**, select **searchqa → Harness → LiteAgent**, 
 
 | Run | Task template | Settings |
 | --- | --- | --- |
-| Baseline | `examples/searchqa_harness/searchqa.yaml` | Name `searchqa-baseline`, Train/Validation/Test `32/16/32`, maximum attempts `0` |
-| Evolution | `examples/searchqa_harness/searchqa.yaml` | Name `searchqa-evolution`, Train/Validation/Test `32/16/32`, maximum attempts `1` |
+| Baseline | `examples/searchqa/recipe.yaml` | Name `searchqa-baseline`, Train/Validation/Test `32/16/32`, maximum attempts `0` |
+| Evolution | `examples/searchqa/recipe.yaml` | Name `searchqa-evolution`, Train/Validation/Test `32/16/32`, maximum attempts `1` |
 
 A baseline with zero attempts evaluates the initial version on final Test. Evolution tries one candidate modification and evaluates the selected version on final Test. Use distinct run names and optionally set a Token budget to cap spend.
 
 ![Shared template selection interface](../../images/workswarm/workswarm-template.png)
 
-Confirm `searchqa.yaml` is selected on the right and check `agent:liteagent` and `scoring:skillopt_hard_f1` above it.
+Confirm `recipe.yaml` is selected on the right and check `agent:liteagent` and `scoring:skillopt_hard_f1` above it.
 
 ## Launch both runs and track progress
 
@@ -72,7 +72,7 @@ Interrupted runs show a **Resume** button on the detail page when an original ex
 
 ## Adjust templates and runs
 
-Method comparisons and frozen transfers are grouped by research question under task templates. Selecting a research recipe carries over its task, method, budget, and edit scope. Switching methods on a general template uses product defaults and computes editable paths for the selected Harness. [SearchQA variants and paired baselines](../../../../examples/searchqa_harness/README.md#方法变体与配对基线)
+Method comparisons and frozen transfers are grouped by research question under task templates. Selecting a research recipe carries over its task, method, budget, and edit scope. Switching methods on a general template uses product defaults and computes editable paths for the selected Harness. [SearchQA variants and paired baselines](../../../../examples/searchqa/README.md#方法变体与配对基线)
 
 - Use **Advanced options · Edit YAML** to inspect or adjust the generated config before launch.
 - **New experiment** also supports importing YAML, picking a method template, and narrowing editable scope. Empty concurrency limits inherit the template; check archived config details for effective values.
@@ -107,7 +107,7 @@ Stopping Web with `Ctrl+C` leaves the Agent service running for reconnection. St
 uv run corsi-lab-agent --root /absolute/path/to/co-rsi --port 8081 --stop
 ```
 
-Wait for active tasks to finish or cancel them first. See [service configuration](../../../../apps/rsi_lab/README.md).
+Wait for active tasks to finish or cancel them first. See [service configuration](../../../../corsi/lab/README.md).
 
 ## Optional: connect via the WorkSwarm plugin
 

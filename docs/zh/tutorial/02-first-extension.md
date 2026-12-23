@@ -10,7 +10,7 @@
 
 ## 1. 编写算子实现
 
-在 `library/common/operators/filter/prompt_length.py` 创建新文件，继承 [FilterOperator](../../../src/corsi/contracts/interfaces.py) 并实现 `normalize_config` 与 `check`：
+在 `corsi/orchestration/operator/filter/prompt_length.py` 创建新文件，继承 [FilterOperator](../../../corsi/contracts/interfaces.py) 并实现 `normalize_config` 与 `check`：
 
 ```python
 from corsi.contracts.interfaces import FilterOperator
@@ -48,23 +48,23 @@ class PromptLengthLimit(FilterOperator):
 orchestrator:
   operators:
     filter:
-      module: library.common.operators.filter.prompt_length
+      module: corsi.orchestration.operator.filter.prompt_length
       name: PromptLengthLimit
       config:
         max_bytes: 2048
 ```
 
-如需以短名复用，可在 Python 装配入口注册到 `OperatorRegistry`（内置算子登记在 [builtin_registry](../../../src/corsi/kernel/registry.py)）：
+如需以短名复用，可在 Python 装配入口注册到 `OperatorRegistry`（内置算子登记在 [builtin_registry](../../../corsi/orchestration/registry.py)）：
 
 ```python
 from corsi.kernel.recipe import load_recipe
-from corsi.kernel.registry import builtin_registry
+from corsi.orchestration.registry import builtin_registry
 
 registry = builtin_registry()
 registry.register(
     "filter",
     "prompt_length",
-    module="library.common.operators.filter.prompt_length",
+    module="corsi.orchestration.operator.filter.prompt_length",
     implementation="PromptLengthLimit",
 )
 recipe = load_recipe("recipe.yaml", registry=registry)
@@ -72,11 +72,11 @@ recipe = load_recipe("recipe.yaml", registry=registry)
 
 ## 3. 编写并运行离线单元测试
 
-在 `tests/unit_tests/library/common/test_prompt_length.py` 构造真实 `ScopeView` 覆盖达标、超限与缺失三种情形：
+在 `tests/unit_tests/corsi/orchestration/common/test_prompt_length.py` 构造真实 `ScopeView` 覆盖达标、超限与缺失三种情形：
 
 ```python
 from corsi.contracts.models import ScopeView
-from library.common.operators.filter.prompt_length import PromptLengthLimit
+from corsi.orchestration.operator.filter.prompt_length import PromptLengthLimit
 
 
 def test_prompt_length_limit():
@@ -93,7 +93,7 @@ def test_prompt_length_limit():
 运行测试：
 
 ```sh
-uv run pytest tests/unit_tests/library/common/test_prompt_length.py
+uv run pytest tests/unit_tests/corsi/orchestration/common/test_prompt_length.py
 ```
 
 预期输出：

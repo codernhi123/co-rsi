@@ -4,7 +4,7 @@ import copy
 import pytest
 
 from corsi.contracts.benchmark import Task
-from corsi.substrate.evaluation.evaluator import _execution_result
+from corsi.kernel.evaluation.evaluator import _execution_result
 
 
 def receipt():

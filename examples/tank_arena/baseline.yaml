@@ -2,7 +2,7 @@ name: tank-local-baseline
 target:
   kind: workspace
   source: seed
-  context: ../../adapters/benchmarks/games/tank/context
+  context: ../../corsi/adapters/benchmark/games/tank/context
   include:
   - agents/**
   - context/RULES.md
@@ -14,7 +14,7 @@ target:
   - context/viewer.html
   - context/probe.py
   adapter:
-    module: adapters.targets.games.tank
+    module: corsi.adapters.target.games.tank
     name: Target
 scope:
   editable: [agents/**]

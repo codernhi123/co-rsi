@@ -80,4 +80,4 @@ Train 为优化提供依据，Validation 用于候选选择，Test 为最终留�
 - 费用从框架报告读取，核对价格依据、已知费用和完整性；缺失费用标注未知。
 - 对比时核对数据划分、模型、题数、评估完整性和预算。缺少 Test 时标注最终留出尚未完成。
 
-源码追溯位于 `apps/rsi_lab/tools/rsi_lab_records.py`（读取、关联与去重）、`rsi_lab_core.py`（详情、对比与同步）和 `rsi_lab_api.py`（页面路由）。本文件解释当前行为，操作步骤见同目录的[运行操作](run-operations.md)。
+源码追溯位于 `corsi/lab/tools/rsi_lab_records.py`（读取、关联与去重）、`rsi_lab_core.py`（详情、对比与同步）和 `rsi_lab_api.py`（页面路由）。本文件解释当前行为，操作步骤见同目录的[运行操作](run-operations.md)。

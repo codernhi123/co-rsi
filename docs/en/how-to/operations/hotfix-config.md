@@ -55,7 +55,7 @@ corsi hotfix --output runs/my-experiment
 
 - Only the modified component rotates its `component_state_dir` and `component_revision`; unmodified roles retain existing sessions and state.
 - If a round is interrupted mid-flight, resume in place; that round finishes with its original binding and queued patches apply on the next round.
-- Python readers can inspect state using `corsi.run.hotfix.inspect(RUN)`, `preview(RUN, PATCH, expected_revision=N)`, and `configuration(RUN, revisions=...)`.
+- Python readers can inspect state using `corsi.application.hotfix.inspect(RUN)`, `preview(RUN, PATCH, expected_revision=N)`, and `configuration(RUN, revisions=...)`.
 - Run `corsi hotfix --output runs/my-experiment` to verify queued revisions and the revision number pinned to each round.
 
 ## Related Reference

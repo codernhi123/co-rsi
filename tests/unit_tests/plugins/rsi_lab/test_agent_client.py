@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 
 import pytest
 
-from apps.rsi_lab.agent_client import AgentClient
+from corsi.lab.agent_client import AgentClient
 
 
 @pytest.mark.parametrize("http_error, payload, failure", [

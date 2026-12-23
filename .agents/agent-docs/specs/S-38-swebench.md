@@ -8,11 +8,11 @@ modules:
 - benchmark-integration
 - harness-integration
 files:
-- adapters/benchmarks/swebench/data.py
-- adapters/benchmarks/swebench/benchmark.py
-- src/corsi/contracts/benchmark.py
-- src/corsi/run/experiment_run.py
-- src/corsi/adapters/shared/broker_task.py
+- corsi/adapters/benchmark/swebench/data.py
+- corsi/adapters/benchmark/swebench/benchmark.py
+- corsi/contracts/benchmark.py
+- corsi/application/experiment_run.py
+- corsi/adapters/shared/broker_task.py
 ---
 
 # SWE-bench 评估与双轨迹规约
@@ -25,7 +25,7 @@ files:
 
 Experiment 通过 `benchmark.use: swebench` 绑定官方评分器。`benchmark.config.source: swebench_lite_v1` 按固定数据修订和配方中的实例名单准备切分。`local_manifest` 接受绝对路径或相对于配置文件的路径，规划和准备均核对清单的 SHA-256。Benchmark 将题面和实例身份作为公开输入，通过 `Task.execution_input.workspace` 交付基础提交和工作区工件回执，并持有参考补丁与官方测试字段。准备结果固定 `workspace.kind: git` 和 `result.kind: git_patch`。研究配方通过配置文件路径选择。
 
-准备基础提交时，Git 拉取超时与其他可恢复网络错误共用尝试额度。耗尽尝试后报告提交和失败原因，且不发布工作区索引。[工作区准备默认值](../../../config/defaults/swebench_workspace.yaml)
+准备基础提交时，Git 拉取超时与其他可恢复网络错误共用尝试额度。耗尽尝试后报告提交和失败原因，且不发布工作区索引。[工作区准备默认值](../../../corsi/substrate/defaults/swebench_workspace.yaml)
 
 配方装配核对所选 Harness 的工作区入口。Broker 从可信存储核对工作区工件并只读挂载，Task 底座校验基础提交和初始状态，为本次执行准备私有可写副本。Harness 在指定目录按后端工具策略运行。JiuwenSwarm 的配置、日志和会话文件写入 checkout 旁的私有运行目录。Task 底座用独立 Git index 导出相对于冻结基础提交的补丁。Target 在结构化执行结果中关联实例身份并发布 `result_artifacts.git_patch`。Benchmark 按名称读取并核对补丁摘要，按官方评分入口要求解析 UTF-8 文本，再核对当前实例和官方报告。成功解析正式报告后记录 `resolved`，并单独使用可信网关账单计算 `tokens`。空补丁和未解决报告仍可产生零分。无法核验的报告按评分错误处理。
 

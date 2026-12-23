@@ -1,0 +1,10 @@
+name: searchqa-gepa
+target:
+  kind: agent
+  backend: liteagent
+orchestrator:
+  preset: gepa
+evaluation:
+  benchmark:
+    use: searchqa
+    profile: smoke

@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import yaml
 
+from corsi.algorithm.dynamic_cheatsheet.operators.optimize.curator import SHEET
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
-from library.algorithms.dynamic_cheatsheet.operators.optimize.curator import SHEET
 from tests.fixtures.hgm_searchqa_smoke import prepare as prepare_searchqa
 from tests.support.recipe_components import OfflineModel, Usage
 from tests.support.recipe_components import Target as BaseTarget
@@ -53,7 +53,7 @@ def prepare(destination):
     config["scope"].update(editable=[SHEET])
     config["worker"].update(client=dict(module=__spec__.name, name="Worker"))
     config["loop"]["max_attempts"] = 2
-    fragment = Path(__file__).resolve().parents[2] / "library/algorithms/dynamic_cheatsheet/recipe.yaml"
+    fragment = Path(__file__).resolve().parents[2] / "corsi/algorithm/dynamic_cheatsheet/recipe.yaml"
     method = yaml.safe_load(fragment.read_bytes())["orchestrator"]
     config.update(name="dynamic-cheatsheet-searchqa-smoke", orchestrator=method)
     recipe.write_text(yaml.safe_dump(config), encoding="utf-8")

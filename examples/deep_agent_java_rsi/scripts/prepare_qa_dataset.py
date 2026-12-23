@@ -24,11 +24,11 @@ from pathlib import Path
 DEFAULT_CORSI_HOME = Path(__file__).resolve().parents[3]
 SPLIT_ORDER = ("train", "val", "test")
 BENCHMARK_MODULES = {
-    "searchqa": "adapters.benchmarks.searchqa.data",
-    "hotpotqa": "adapters.benchmarks.hotpotqa.data",
-    "musique": "adapters.benchmarks.musique.data",
-    "nq": "adapters.benchmarks.nq.data",
-    "triviaqa": "adapters.benchmarks.triviaqa.data",
+    "searchqa": "corsi.adapters.benchmark.searchqa.data",
+    "hotpotqa": "corsi.adapters.benchmark.hotpotqa.data",
+    "musique": "corsi.adapters.benchmark.musique.data",
+    "nq": "corsi.adapters.benchmark.nq.data",
+    "triviaqa": "corsi.adapters.benchmark.triviaqa.data",
 }
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
 

@@ -16,7 +16,7 @@ def write_experiment_profile(path, name):
 
 def fixture_source_plan(monkeypatch, definition, raw):
     """Expose the same synthetic source manifest to preflight and preparation."""
-    from corsi.run import experiment
+    from corsi.application import experiment
 
     original = experiment.plan_experiment
 

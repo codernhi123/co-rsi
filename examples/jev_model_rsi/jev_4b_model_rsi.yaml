@@ -26,7 +26,7 @@ target:
     - "**/*.gguf"
     - "**/__pycache__/**"
   adapter:
-    module: corsi.adapters.targets.jev_model
+    module: corsi.adapters.target.jev_model
     name: JevBatchServingTarget
     config:
       blob_store_dir: ./shared_blobs
@@ -55,7 +55,7 @@ worker:
       max_tokens: 32768
 
 trainer:
-  module: corsi.adapters.trainers.jev_trainer
+  module: corsi.adapters.trainer.jev_trainer
   name: JevDecisionTrainerAdapter
   config:
     blob_store_dir: ./shared_blobs
@@ -141,7 +141,7 @@ evaluation:
   grading_timeout: 10
   total_timeout: 1200
   benchmark:
-    module: corsi.adapters.benchmarks.jevbench.harness_jev
+    module: corsi.adapters.benchmark.jevbench.harness_jev
     name: HarnessAndDataJevBenchmark
     config:
       dev_pool_manifest: ./datasets/jev_dev_pool_v1/manifest.json

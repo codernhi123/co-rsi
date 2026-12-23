@@ -3,7 +3,7 @@
 
 import pytest
 
-from corsi.run.config import infer_strategy, run_mode
+from corsi.application.recipe.loader import infer_strategy, run_mode
 from tests.unit_tests.run.experiment_configurations import configuration
 
 pytestmark = pytest.mark.unit

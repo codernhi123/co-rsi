@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-from adapters.benchmarks.games.werewolf.context.game.game import LANES, ROLES
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES, ROLES
 
 
 def test_local_probe_exposes_records_without_native_session_storage(tmp_path, monkeypatch, capsys):
@@ -7,7 +7,7 @@ def test_local_probe_exposes_records_without_native_session_storage(tmp_path, mo
     import runpy
     from pathlib import Path
 
-    from adapters.benchmarks.games.werewolf.context.tools import match
+    from corsi.adapters.benchmark.games.werewolf.context.tools import match
 
     context = tmp_path / "context"
     context.mkdir()
@@ -41,7 +41,7 @@ def test_local_probe_exposes_records_without_native_session_storage(tmp_path, mo
     monkeypatch.setattr(match, "match", fake_match)
     monkeypatch.setenv("CORSI_ACTIVE_AGENT", LANES[0]["id"])
     monkeypatch.chdir(tmp_path)
-    runpy.run_module("adapters.benchmarks.games.werewolf.context.tools.probe", run_name="__main__")
+    runpy.run_module("corsi.adapters.benchmark.games.werewolf.context.tools.probe", run_name="__main__")
     output = capsys.readouterr().out
     result = json.loads(output)
     assert result["training_record"]["events"][0]["action"] == dict(target=4)

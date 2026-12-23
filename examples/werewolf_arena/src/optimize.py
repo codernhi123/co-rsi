@@ -5,8 +5,8 @@ import gzip
 import json
 import hashlib
 from pathlib import Path
-from adapters.benchmarks.games.werewolf.context.game.game import Game, LANES
-from adapters.benchmarks.games.werewolf.context.game.harness import digest, publish, runtime_fingerprint
+from corsi.adapters.benchmark.games.werewolf.context.game.game import Game, LANES
+from corsi.adapters.benchmark.games.werewolf.context.game.harness import digest, publish, runtime_fingerprint
 from .managed import evolve
 
 

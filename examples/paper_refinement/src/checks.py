@@ -7,7 +7,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from adapters.benchmarks.paper.evidence import (
+from corsi.adapters.benchmark.paper.evidence import (
     EVIDENCE_DIR,
     EvidenceIndex,
     check_citations,
@@ -15,7 +15,7 @@ from adapters.benchmarks.paper.evidence import (
 )
 from corsi.contracts.models import Decision
 from corsi.substrate.configuration import ConfigurationError, fields, number, text
-from examples.paper_refinement.src import _paper_latex as latex
+from corsi.adapters.benchmark.paper import latex
 
 READONLY_PREFIXES = (EVIDENCE_DIR, "private/")
 _INCLUDE = re.compile(r"\\(?:input|include)\{([^}]+)\}")

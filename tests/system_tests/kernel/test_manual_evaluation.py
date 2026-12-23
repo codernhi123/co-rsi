@@ -5,7 +5,7 @@ import pytest
 
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import normalize_recipe
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.recipe_components import Target
 
 pytestmark = [pytest.mark.usefixtures("local_component_checks"), pytest.mark.replay_e2e]
@@ -72,7 +72,7 @@ def test_manual_evaluation_after_run_updates_cumulative_usage(recipe_config, tmp
 
 
 def test_manual_evaluation_restores_output_after_index_interruption(recipe_config, tmp_path, monkeypatch):
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 
     recipe_config["loop"]["max_attempts"] = 0
     directory = tmp_path / "run"

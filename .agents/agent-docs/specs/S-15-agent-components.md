@@ -7,76 +7,76 @@ id: S-15-agent-components
 modules:
 - harness-integration
 files:
-- src/corsi/agents/jiuwenswarm/source/build.py
-- src/corsi/agents/jiuwenswarm/source/task.py
-- src/corsi/agents/jiuwenswarm/runner.py
-- adapters/workers/jiuwenswarm/worker.py
-- src/corsi/agents/codex/runner.py
-- src/corsi/agents/codex/source/build.py
-- src/corsi/agents/dsh/runner.py
-- src/corsi/agents/dsh/source/build.py
-- src/corsi/agents/pi/runner.py
-- src/corsi/agents/claude/runner.py
-- src/corsi/agents/pi/source/build.py
-- src/corsi/agents/node_source.py
-- src/corsi/agents/source_artifact.py
-- src/corsi/substrate/sandbox/gateways/messages.py
-- adapters/workers/codex/worker.py
-- src/corsi/substrate/sandbox/gateways/responses.py
-- library/common/operators/filter/resource_guard.py
-- src/corsi/agents/jiuwenswarm/runtime/run_agent.py
-- src/corsi/agents/jiuwenswarm/runtime/output.py
-- src/corsi/agents/jiuwenswarm/runtime/profile.py
-- src/corsi/agents/jiuwenswarm/runtime/prompt_guard.py
-- src/corsi/agents/jiuwenswarm/runtime/skill_tools.py
-- src/corsi/adapters/shared/broker_task.py
-- src/corsi/substrate/sandbox/experiment_broker.py
-- src/corsi/adapters/workers/streaming.py
+- corsi/harness/jiuwenswarm/source/build.py
+- corsi/harness/jiuwenswarm/source/task.py
+- corsi/harness/jiuwenswarm/runner.py
+- corsi/adapters/worker/jiuwenswarm/worker.py
+- corsi/harness/codex/runner.py
+- corsi/harness/codex/source/build.py
+- corsi/harness/dsh/runner.py
+- corsi/harness/dsh/source/build.py
+- corsi/harness/pi/runner.py
+- corsi/harness/claude/runner.py
+- corsi/harness/pi/source/build.py
+- corsi/harness/node_source.py
+- corsi/harness/source_artifact.py
+- corsi/substrate/sandbox/gateways/messages.py
+- corsi/adapters/worker/agent.py
+- corsi/substrate/sandbox/gateways/responses.py
+- corsi/orchestration/operator/filter/resource_guard.py
+- corsi/harness/jiuwenswarm/runtime/run_agent.py
+- corsi/harness/jiuwenswarm/runtime/output.py
+- corsi/harness/jiuwenswarm/runtime/profile.py
+- corsi/harness/jiuwenswarm/runtime/prompt_guard.py
+- corsi/harness/jiuwenswarm/runtime/skill_tools.py
+- corsi/adapters/shared/broker_task.py
+- corsi/adapters/shared/experiment_broker.py
+- corsi/adapters/worker/streaming.py
 - compose.yaml
-- src/corsi/agents/liteagent/resources.yaml
-- src/corsi/adapters/shared/task_entry.py
-- src/corsi/adapters/targets/harness/dispatch.py
-- adapters/targets/harness/codex.py
-- adapters/targets/harness/jiuwenswarm.py
-- adapters/targets/harness/dsh.py
-- adapters/targets/harness/pi.py
-- adapters/targets/harness/claude.py
-- adapters/targets/harness/liteagent.py
-- adapters/workers/liteagent/worker.py
-- src/corsi/agents/codex/runtime/run_agent.py
-- src/corsi/agents/liteagent/runtime/run_agent.py
-- src/corsi/substrate/sandbox/gateways/chat.py
-- src/corsi/agents/liteagent/runtime/process.py
-- src/corsi/agents/liteagent/resources/tools/files.py
-- src/corsi/substrate/sandbox/gateways/local.py
+- corsi/harness/liteagent/resources.yaml
+- corsi/adapters/shared/task_entry.py
+- corsi/adapters/target/harness/dispatch.py
+- corsi/adapters/target/harness/codex.py
+- corsi/adapters/target/harness/jiuwenswarm.py
+- corsi/adapters/target/harness/dsh.py
+- corsi/adapters/target/harness/pi.py
+- corsi/adapters/target/harness/claude.py
+- corsi/adapters/target/harness/liteagent.py
+- corsi/adapters/worker/liteagent/worker.py
+- corsi/harness/codex/runtime/run_agent.py
+- corsi/harness/liteagent/runtime/run_agent.py
+- corsi/substrate/sandbox/gateways/chat.py
+- corsi/harness/liteagent/runtime/process.py
+- corsi/harness/liteagent/resources/tools/files.py
+- corsi/substrate/sandbox/gateways/local.py
 - tests/system_tests/substrate/sandbox/test_task_container.py
-- src/corsi/adapters/targets/harness/agent.py
-- src/corsi/agents/registry.py
-- src/corsi/agents/components.py
-- src/corsi/agents/jiuwenswarm/resources.yaml
-- src/corsi/agents/liteagent/runner.py
-- src/corsi/adapters/workers/workspace/candidate_bridge.py
-- src/corsi/adapters/workers/client.py
-- library/common/operators/diagnose/native_agent.py
-- library/common/operators/optimize/native_agent.py
-- src/corsi/adapters/workers/response.py
-- src/corsi/orchestration/worker_capability.py
-- src/corsi/orchestration/native_worker.py
-- library/common/operators/gate/agent_gate.py
-- src/corsi/run/harness.py
-- src/corsi/agents/assets.py
-- src/corsi/agents/environment.py
-- src/corsi/agents/jiuwenswarm/environment.py
-- containers/agents/Dockerfile
-- src/corsi/run/experiment.py
-- src/corsi/adapters/workers/agentic/cli.py
-- src/corsi/adapters/workers/agentic/workspace.py
-- src/corsi/adapters/workers/continuous_session/manager.py
-- src/corsi/adapters/workers/continuous_session/dispatch.py
-- src/corsi/adapters/workers/continuous_session/driver.py
-- src/corsi/adapters/workers/continuous_session/registry.py
-- adapters/workers/jiuwenswarm/session.py
-- src/corsi/agents/project_source.py
+- corsi/adapters/target/harness/agent.py
+- corsi/harness/registry.py
+- corsi/harness/components.py
+- corsi/harness/jiuwenswarm/resources.yaml
+- corsi/harness/liteagent/runner.py
+- corsi/adapters/worker/workspace/candidate_bridge.py
+- corsi/adapters/worker/client.py
+- corsi/orchestration/operator/diagnose/native_agent.py
+- corsi/orchestration/operator/optimize/native_agent.py
+- corsi/adapters/worker/response.py
+- corsi/orchestration/worker_capability.py
+- corsi/orchestration/native_worker.py
+- corsi/orchestration/operator/gate/agent_gate.py
+- corsi/application/harness.py
+- corsi/harness/assets.py
+- corsi/harness/environment.py
+- corsi/harness/jiuwenswarm/environment.py
+- corsi/substrate/container/runtime/Dockerfile
+- corsi/application/experiment.py
+- corsi/adapters/worker/agentic/cli.py
+- corsi/adapters/worker/agentic/workspace.py
+- corsi/adapters/worker/continuous_session/manager.py
+- corsi/adapters/worker/continuous_session/dispatch.py
+- corsi/adapters/worker/continuous_session/driver.py
+- corsi/adapters/worker/continuous_session/registry.py
+- corsi/adapters/worker/jiuwenswarm/session.py
+- corsi/harness/project_source.py
 ---
 
 # Agent 正式接入组件规约
@@ -85,7 +85,7 @@ files:
 
 Harness 注册负责选择候选资源和后端。框架通过 `corsi experiment prepare` 装配 Recipe，交由公共 Target 或 Worker 执行。Benchmark 独立提供公开任务与评分。
 
-具体 Harness 的 Task 与 Worker 从 `adapters.targets.harness` 和 `adapters.workers` 加载。JiuwenSwarm Worker 提供 `adapters.workers.jiuwenswarm.session` 中的原生会话驱动，旧模块引用由兼容入口解析。JiuwenSwarm Task 核对控制端发送的当前发行身份，其中包含源清单、依赖锁和任务策略摘要。
+具体 Harness 的 Task 与 Worker 从 `corsi.adapters.target.harness` 和 `corsi.adapters.worker` 加载。具体 Target 和内置连续会话 Driver 保留旧模块引用。直接引用六个具体 Worker 模块的配置和 Python 导入须改用 `corsi.adapters.worker.<后端>`。Broker 在镜像中优先选择当前入口，按顺序尝试历史入口。控制端保留迁移前冻结的 JiuwenSwarm 运行身份和源码环境收据。JiuwenSwarm Task 核对控制端发送的当前发行身份，其中包含源清单、依赖锁和任务策略摘要；执行冻结的 Task 时，镜像内容须与所记录的运行身份一致。
 
 ## 官方 Harness 的角色与候选范围
 
@@ -97,7 +97,7 @@ Pi 和 DSH 的 Node 构建端先在私有环境的 `artifact-identities/` 写入
 
 ## Harness 公共注册与资源交接
 
-agents/registry 显式登记资源声明、种子准备、任务执行器、可选 Worker、环境/资源检查、配置 normalizer 与 task_kinds；`adapters/benchmarks/registry.py` 登记正式 Benchmark 名称、variant、实现、数据提供者与 task_kind。来源、参数与评分协议由具体实现维护。工厂、配置校验、CLI 和正式准备共享登记，不增加动态插件发现或第二套循环。不兼容任务类型在下载或模型执行前拒绝。当前共享桥处理文本 Prompt；非文本任务需另行实现所需 Target/环境契约，登记本身不代表组合验收。
+agents/registry 显式登记资源声明、种子准备、任务执行器、可选 Worker、环境/资源检查、配置 normalizer 与 task_kinds；`corsi/adapters/benchmark/registry.py` 登记正式 Benchmark 名称、variant、实现、数据提供者与 task_kind。来源、参数与评分协议由具体实现维护。工厂、配置校验、CLI 和正式准备共享登记，不增加动态插件发现或第二套循环。不兼容任务类型在下载或模型执行前拒绝。当前共享桥处理文本 Prompt；非文本任务需另行实现所需 Target/环境契约，登记本身不代表组合验收。
 
 Harness 可注册 `workspace_entry` 接收 Task 底座准备的 Git checkout，也可注册 `workspace_validate` 检查工作区任务使用的候选资源。入口按后端约束执行，返回输出、轨迹、用量、错误和布尔值 `ready_for_result`。只有入口确认工作区就绪时，Task 底座才按执行条件导出补丁。缺少就绪回执或完成状态不一致时，记录执行错误。
 
@@ -126,7 +126,7 @@ Harness 可注册 `workspace_entry` 接收 Task 底座准备的 Git checkout，�
 
 `AgentTarget` 实现现有 TargetAdapter 的 normalize_config、from_runtime 和 execute。配置显式携带 backend，使用登记的任务执行器；共同模型选项接受凭据环境变量名、provider、max_tokens、max_turns、timeout、model_api、failure_policy 与 max_retry_tokens，凭据在 execute 内读取，不进入生效配置。
 
-execute 按指定 snapshot_id 加载并物化完整资源，与任务工作目录分离。runner 接收候选目录、公开 prompt、任务工作目录及 ctx，其中包含运行、任务、执行标识和截止时间。派发由 `src/corsi/adapters/targets/harness/dispatch.py` 选择宿主或 Broker。容器 Task 先经公共入口准备请求、候选和工作目录，再调用后端入口。runner 校验所选资源并装配上游 SDK、CLI 或隔离进程。旧源码快照的外围资源兼容见项目范围一节。答案、轨迹、原始聚合用量、外部账单完整性和任务/快照身份在清理临时资源前写入 Archive。
+execute 按指定 snapshot_id 加载并物化完整资源，与任务工作目录分离。runner 接收候选目录、公开 prompt、任务工作目录及 ctx，其中包含运行、任务、执行标识和截止时间。派发由 `corsi/adapters/target/harness/dispatch.py` 选择宿主或 Broker。容器 Task 先经公共入口准备请求、候选和工作目录，再调用后端入口。runner 校验所选资源并装配上游 SDK、CLI 或隔离进程。旧源码快照的外围资源兼容见项目范围一节。答案、轨迹、原始聚合用量、外部账单完整性和任务/快照身份在清理临时资源前写入 Archive。
 
 成功时返回正式输出与 token_usage 汇总。默认 failure_policy=stop 处理执行错误、取消、设施故障等失败，以 fatal AdapterError 阻断评估。缺 usage 本身不属于无条件 fatal：仅在 Target 独立声明 requires_usage=true 时，才可按其输出契约判定失败并交 failure_policy 处理；requires_usage=false 时记录 usage_unknown 并 WARN，不因缺失本身 fatal。metering=external 的缺失用量同样记 unknown/WARN，metering=none 标 unmetered/WARN，未知消耗不当零；这两个标记都不自动推断或覆盖 requires_usage。显式 score 时，已终止的单题执行错误以非 fatal facts 进入固定失败计分并继续；认证/配置、取消、设施和持久化故障仍硬失败。底座杀死执行进程后的账单仍可能未知，不冒称可完整恢复。AgentTarget 按 requires_usage 独立判定缺用量是否导致输出失败。
 
@@ -134,7 +134,7 @@ Target 的 token_usage.complete 传递当前执行的外部账单完整性。正
 
 max_retry_tokens 为显式增长上限，默认不增长；执行失败 facts 保存 request_max_tokens/failure_kind，execute_with_recovery 从既有失败事实重建预算。仅 output_limit 翻倍至上限，临时 429/5xx/连接/请求超时有限重试，content_filter（终态或明确 HTTP 错误码）不重试。次数/退避由 evaluation.recovery 管理；每次监督执行独立归档与计量。score 模式成功题的 tokens 包含此前全部执行尝试的已知 Token；失败题依旧使用固定失败分，累计账本另外保留全部实际消耗。AgentGate 拒绝任一失败题或任一不完整请求的晋升。
 
-旧 `corsi.adapters.targets.snapshot_harness:SnapshotHarness` 引用仍可导入。恢复按已保存 Recipe、快照与评估标识读取记录，受支持的前驱实现摘要通过固定映射校验。
+旧 `corsi.adapters.target.snapshot_harness:SnapshotHarness` 引用仍可导入。恢复按已保存 Recipe、快照与评估标识读取记录，受支持的前驱实现摘要通过固定映射校验。
 
 ## 2. 候选编辑桥
 
@@ -214,9 +214,9 @@ run/preflight 时限、max_turns、max_tokens 与环境变量名列表。模型�
 `best_effort` 表示恢复 Jiuwen 原生历史并验证持久消息数，不保证模型收到完整且未经压缩的历史。
 当前 Driver 不具备完整消息观测及压缩控制能力，故 `full_required` 派发前拒绝。
 时限包含源码检查、原生查询、模型/API 等待、进程退出和清理；外层 Optimize/stage/total 时限仍有权提前终止。
-配置示例与各层时限开销见[连续会话配置](../../../library/README.md#显式连续会话-optimize)。
+配置示例与各层时限开销见[连续会话配置](../../../corsi/orchestration/README.md#显式连续会话-optimize)。
 
-已派发调用的恢复须沿原原生会话与已核对身份；新逻辑尝试仍须通过 Manager 的状态和重复身份检查。后端协议支持重连时，由 Worker 核对回执并在原调用身份下重连。当前 Jiuwen Driver 通过已确认回执复用原生会话处理下一轮；已派发且终态不明的 attempt 保持 blocked。Kernel 的重派许可独立按 S-07 检查。 [会话管理器](../../../src/corsi/adapters/workers/continuous_session/manager.py) · [Driver 测试](../../../tests/unit_tests/adapters/workers/continuous_session/test_continuous_session_driver.py) · [进程恢复测试](../../../tests/unit_tests/library/common/operators/optimize/test_agentic_worker_session.py)
+已派发调用的恢复须沿原原生会话与已核对身份；新逻辑尝试仍须通过 Manager 的状态和重复身份检查。后端协议支持重连时，由 Worker 核对回执并在原调用身份下重连。当前 Jiuwen Driver 通过已确认回执复用原生会话处理下一轮；已派发且终态不明的 attempt 保持 blocked。Kernel 的重派许可独立按 S-07 检查。 [会话管理器](../../../corsi/adapters/worker/continuous_session/manager.py) · [Driver 测试](../../../tests/unit_tests/adapters/worker/continuous_session/test_continuous_session_driver.py) · [进程恢复测试](../../../tests/unit_tests/orchestration/common/operators/optimize/test_agentic_worker_session.py)
 
 连续会话恢复核对当前实现摘要、会话配置、后端和 Scope 身份。实现摘要不匹配时拒绝恢复，需要用当前绑定新开运行。
 
@@ -224,13 +224,13 @@ run/preflight 时限、max_turns、max_tokens 与环境变量名列表。模型�
 
 原生 Worker 适配器统一检查顶层和子记录失败、执行完成、用量完整与文本。受管层在校验前保存回执，失败同时保存原因。编辑后的文件字节经 CandidateWorkspace 交付。结构化算子收到普通模型的截断响应时，本次调用失败，保留响应和终止原因。
 
-JiuwenSwarm Worker 的固定询问与编辑提示放在[适配器模板](../../../adapters/workers/jiuwenswarm/prompts.py)，与实际工作路径和创建权限一起在派发前组装。
+JiuwenSwarm Worker 的固定询问与编辑提示放在[适配器模板](../../../corsi/adapters/worker/jiuwenswarm/prompts.py)，与实际工作路径和创建权限一起在派发前组装。
 
 AgentClient 声明 usage_protocol=corsi.external-agent.v1，由 worker_model.build_model 选择 BoundExternalAgent。包装器绑定 CallContext、预算和存储路径，每个逻辑 Agent 调用先持久化 receipt，再启动后端，最后以 aggregate 粒度和可观察的实际模型请求次数保存 UsageMeter 事实。未完成调用的 receipt 在执行器确认终止后由 collect_usage 转为未知事实；重复收集不重复计量。账单缺失或矛盾导致用量未知时，目标契约要求记录 usage_unknown、已知部分及 WARN，未知用量本身不耗尽全局预算。要求完整回执的阶段会拒绝本次结果，后续尝试按编排决定；metering=external/none 的未知同样不自动触发预算停止，标记与完整性语义沿用 S-06。是否晋升仍按 S-05 的 Gate policy 及 Target/场景显式契约判断，本条不修改 usage_complete 或 AgentGate 规则。预算沿用 S-06：本地 meter 在逻辑调用派发前检查已登记事实，Kernel 在阶段/评测项边界收集并持久化后检查 run 的 settled 可见用量；不要求 Worker 每请求向调度者申请许可，在途完成可能超额。
 
 宿主使用 `AgentClient` 接收 Worker 调用，并按角色配置选择本机进程或共享 `ContainerWorker`。Recipe 规范化将退役的客户端引用转换为同一 `AgentClient` 绑定。转换后的 Worker 和直接使用该绑定的 Worker 共享执行选择与预算校验。恢复归档继续核对冻结实现摘要，旧实现身份不匹配时由原发行版恢复。`operations` 从后端支持的 `ask` 和 `edit` 中选择，默认启用支持的操作。`max_turns` 和 `timeout` 是通用预算，`edit_max_turns` 和 `edit_timeout` 只覆盖编辑。内置 AHE 装配默认每次编辑 30 轮、1200 秒。Target 每题预算独立配置。
 
-宿主派发由 `src/corsi/adapters/targets/harness/dispatch.py` 选择本机 runner 或 Broker。容器使用注册的适配器入口和 `adapters/shared/task_entry.py` 读取任务包、展开候选和准备工作目录。适配器消费框架请求及角色字段，将候选资源、工作目录、工具限制、模型配置、冻结发布身份、超时及可选源码产物交给 runner。DSH、Pi、Claude Worker 的候选文件作为工作区数据，只有 Target 加载候选插件、扩展或 Skill。runner 装配上游环境，直接调用 SDK/CLI 或启动 `runtime/run_agent.py`。Codex 以隔离 Python 调用其 SDK，JiuwenSwarm 的 Target 和连续会话 Driver 共用后端脚本，继续加载上游 `machine_entry.py`。固定版与源码版保留各自的资源和产物选择。
+宿主派发由 `corsi/adapters/target/harness/dispatch.py` 选择本机 runner 或 Broker。容器使用注册的适配器入口和 `corsi/adapters/shared/task_entry.py` 读取任务包、展开候选和准备工作目录。适配器消费框架请求及角色字段，将候选资源、工作目录、工具限制、模型配置、冻结发布身份、超时及可选源码产物交给 runner。DSH、Pi、Claude Worker 的候选文件作为工作区数据，只有 Target 加载候选插件、扩展或 Skill。runner 装配上游环境，直接调用 SDK/CLI 或启动 `runtime/run_agent.py`。Codex 以隔离 Python 调用其 SDK，JiuwenSwarm 的 Target 和连续会话 Driver 共用后端脚本，继续加载上游 `machine_entry.py`。固定版与源码版保留各自的资源和产物选择。
 
 已冻结容器沿用原镜像及原发布身份。宿主派发可识别历史入口。JiuwenSwarm Task 和源码环境核对发行身份，重派旧运行时使用与归档身份匹配的控制端、Task 镜像和源码环境。
 
@@ -365,7 +365,7 @@ Target 与通用 Worker 通过 Broker 创建隔离容器。控制端把冻结 Re
 
 Target 的 `allow_web_search` 缺省为 `false`。容器启动参数与 Broker 网关分别执行该策略。Worker 固定关闭搜索。控制端要求 Broker 提供 `responses_sse`、`responses_tool_policy` 与 `physical_max_calls` 能力。
 
-Compose 从 `corsi.substrate.sandbox.experiment_broker` 启动服务，新建 Responses 网关使用 `corsi.substrate.sandbox.gateways.responses`。Broker 按已核实归属的容器入口发出停止信号并收集审计，收尾同时识别历史入口 `corsi.adapters.broker.responses_gateway`。
+Compose 从 `corsi.adapters.shared.experiment_broker` 启动服务，新建 Responses 网关使用 `corsi.substrate.sandbox.gateways.responses`。Broker 按已核实归属的容器入口发出停止信号并收集审计，收尾同时识别历史入口 `corsi.adapters.broker.responses_gateway`。
 
 Responses 网关复用 Broker 生命周期和账单回收。网关固定模型、上游、输出预算与 reasoning effort，并转发原生事件。用量完整且合法时才发出成功终态。EOF、仅收到 DONE、收到 failed/incomplete 或缺失 usage 均判为失败。
 
@@ -385,7 +385,7 @@ Responses 网关复用 Broker 生命周期和账单回收。网关固定模型�
 
 `AGENTS.md` 是候选指令入口，允许空初值。上游内置系统提示词由固定二进制提供。Target 将快照指令、Skill 和插件复制到私有任务目录。候选 `config.toml` 仅声明启用的本地插件。插件来自快照市场目录，运行时用官方 Codex 安装到本次调用的私有 HOME。Filter 与 Target 检查候选路径及配置，模型连接、凭据、网络和状态目录由可信侧设置。
 
-LiteAgent 资源 profile 使用 text、benchmark-initial 或 benchmark-evolution。受管 Chat Completions 出口由 `src/corsi/substrate/sandbox/gateways/chat.py` 提供。框架管理本地服务和结算，容器任务入口由 Broker 选择。网关启动兼容镜像中的历史 Responses 与 Messages 模块。历史 Chat 镜像可以执行框架提供的独立 Chat 网关。LiteAgent 运行时用框架分配的地址和任务 token 构造客户端。宿主工具使用运行时注入的文档端点。容器保留内部网络，Broker 只为批准的服务地址和端口建立限时 TCP 转发。工具构造 HTTP 请求，并对原端点执行 TLS 校验。模型出口没有文档 HTTP 路由。工具配置注入任务环境，模型真实密钥由模型出口持有。FlashRSI 的算法与 SearchQA 评分来源见根第三方声明。旧专用Worker类型和编排仍按上文退役，不以模块别名恢复已移除实现。旧Target引用在只读配对中按当前兼容映射归一化，其他镜像、模型、预算及资源条件不放宽；已有运行不因入口别名而自动获得新实现身份。
+LiteAgent 资源 profile 使用 text、benchmark-initial 或 benchmark-evolution。受管 Chat Completions 出口由 `corsi/substrate/sandbox/gateways/chat.py` 提供。框架管理本地服务和结算，容器任务入口由 Broker 选择。网关启动兼容镜像中的历史 Responses 与 Messages 模块。历史 Chat 镜像可以执行框架提供的独立 Chat 网关。LiteAgent 运行时用框架分配的地址和任务 token 构造客户端。宿主工具使用运行时注入的文档端点。容器保留内部网络，Broker 只为批准的服务地址和端口建立限时 TCP 转发。工具构造 HTTP 请求，并对原端点执行 TLS 校验。模型出口没有文档 HTTP 路由。工具配置注入任务环境，模型真实密钥由模型出口持有。FlashRSI 的算法与 SearchQA 评分来源见根第三方声明。旧专用Worker类型和编排仍按上文退役，不以模块别名恢复已移除实现。旧Target引用在只读配对中按当前兼容映射归一化，其他镜像、模型、预算及资源条件不放宽；已有运行不因入口别名而自动获得新实现身份。
 
 
 ## DeepSeek Harness RC
@@ -416,7 +416,7 @@ Anthropic 公开 SDK 发行与 CLI 发行物，闭源内核没有受支持的源
 
 ## JiuwenSwarm 统一 Broker Worker 与源码 Target
 
-`agent.target.source_layout` 可选 `entry`、`process-cli`、`harness-behavior` 或 `harness-subtrees`。子树布局从固定上游清单冻结初始 Python 文件和增删改范围，保留两个 Process CLI 入口以及受信 shell 环境、审批模块和同名包路径。构建以基线补齐布局外文件，以同一候选的文件内容和删除状态覆盖布局内的源码。未指定布局时沿用完整项目模式。联合编辑时，候选的系统提示词与 Skill 随源码快照评估。JiuwenSwarm 源码仓库补丁任务使用原生提示 profile。Harness 候选按源码快照准备。注册的 `workspace_entry` 接收 Task 底座已准备的 checkout 和执行时限。工具清单、Skill 注入上限和环境预检输出上限由镜像随包发行的任务策略指定。候选配置选择实际提示词和 Skill。[任务策略](../../../config/defaults/jiuwenswarm_task.yaml) · [仓库任务及评分规约](S-38-swebench.md)
+`agent.target.source_layout` 可选 `entry`、`process-cli`、`harness-behavior` 或 `harness-subtrees`。子树布局从固定上游清单冻结初始 Python 文件和增删改范围，保留两个 Process CLI 入口以及受信 shell 环境、审批模块和同名包路径。构建以基线补齐布局外文件，以同一候选的文件内容和删除状态覆盖布局内的源码。未指定布局时沿用完整项目模式。联合编辑时，候选的系统提示词与 Skill 随源码快照评估。JiuwenSwarm 源码仓库补丁任务使用原生提示 profile。Harness 候选按源码快照准备。注册的 `workspace_entry` 接收 Task 底座已准备的 checkout 和执行时限。工具清单、Skill 注入上限和环境预检输出上限由镜像随包发行的任务策略指定。候选配置选择实际提示词和 Skill。[任务策略](../../../corsi/substrate/defaults/jiuwenswarm_task.yaml) · [仓库任务及评分规约](S-38-swebench.md)
 
 内置 AHE Optimize 配置 `workspace_rounds` 后，LiteAgent 通过受管 JSON 请求逐轮列出、查找、读取并编辑 Scope 内的临时候选。每轮调用单独计量，下一轮只带有界工具结果与进度。Optimize 在收到有效清单后提交候选文件，未完成的编辑留在临时状态。选用原生编辑入口时仍按 Worker 的编辑预算执行。
 
@@ -459,8 +459,8 @@ HybridJevAgentTarget 按评估快照加载 JEV 模型。每个服务实例拥有
 
 ## 原生 Target 执行入口
 
-原生 Harness 执行由 `corsi.adapters.targets.local.LocalTarget` 承接，生成的新 Recipe
+原生 Harness 执行由 `corsi.adapters.target.local.LocalTarget` 承接，生成的新 Recipe
 默认使用该入口。该类保留原有候选资源、工具、执行环境、轨迹、用量和重试交接契约，
-宿主及 Broker 配置继续生效。历史 `corsi.adapters.targets.harness.agent.AgentTarget`
+宿主及 Broker 配置继续生效。历史 `corsi.adapters.target.harness.agent.AgentTarget`
 是同一实现的兼容入口。旧配置无须改名，已冻结运行仍按原实现身份核验，不自动迁移。
 公共基类 `Target` 不增加六阶段；带目录准备的 `SnapshotTarget` 可用于自定义桥接。

@@ -1,7 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Input-resource and backend field checks without running a Recipe."""
 
-from corsi.doctor import failed, input_resource_checks
+from corsi.application.doctor import failed, input_resource_checks
 
 
 def test_generated_exemption_exact_and_only_before_preparation(tmp_path):
@@ -18,7 +18,7 @@ def test_generated_exemption_exact_and_only_before_preparation(tmp_path):
 
 
 def test_directory_permissions_and_no_mutation(tmp_path, monkeypatch):
-    import corsi.doctor as doctor
+    import corsi.application.doctor as doctor
 
     resources = {"target.adapter": [dict(field="folder", path=str(tmp_path), kind="directory")]}
     monkeypatch.setattr(doctor.os, "access", lambda path, mode: False)
@@ -29,12 +29,12 @@ def test_directory_permissions_and_no_mutation(tmp_path, monkeypatch):
 
 
 def test_native_backend_still_checks_its_declared_runtime_fields(tmp_path):
-    from corsi.doctor import environment_checks
+    from corsi.application.doctor import environment_checks
 
     config = dict(
         target=dict(
             adapter=dict(
-                module="corsi.adapters.targets.harness.legacy",
+                module="corsi.adapters.target.harness.legacy",
                 name="SnapshotHarness",
                 config=dict(backend="liteagent", python_executable=str(tmp_path / "missing")),
             )
@@ -65,7 +65,7 @@ def test_declared_file_rejects_missing_path_and_directory(tmp_path):
 
 
 def test_missing_worker_credential_does_not_create_output(recipe_config, tmp_path, monkeypatch):
-    from corsi.doctor import environment_checks
+    from corsi.application.doctor import environment_checks
     from corsi.kernel.recipe import normalize_recipe
 
     config = normalize_recipe(recipe_config, base_dir=tmp_path, components=False).config

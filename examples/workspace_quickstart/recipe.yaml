@@ -1,0 +1,77 @@
+name: workspace-quickstart
+
+target:
+  kind: workspace
+  source: seed
+  include:
+    - solution.py
+  exclude: []
+  adapter:
+    module: corsi.adapters.target.command
+    name: LocalCommandTarget
+    config:
+      command:
+        - python3
+        - solution.py
+
+worker:
+  client:
+    module: corsi.substrate.metering.model_client
+    name: AgentCoreClient
+    config:
+      model: configured-model
+      client_provider: OpenAI
+      api_base: https://api.example.invalid/v1
+      api_key_env: CORSI_MODEL_API_KEY
+      timeout: 120
+      max_tokens: 4096
+  provider: custom
+  model_name: configured-model
+
+scope:
+  editable:
+    - solution.py
+  readonly: []
+  no_access: []
+
+orchestrator:
+  use: default
+  config: {}
+  operators:
+    select:
+      use: greedy_best
+    rollout:
+      use: full_or_random_sampler
+    diagnose:
+      use: raw_passthrough
+    optimize:
+      use: direct_llm_patch
+      config:
+        objective: >
+          Improve solution.py so normalize_records filters active==false or blank id/name records,
+          normalizes id (strip+lower), collapses internal whitespace in name, parses int priority,
+          deduplicates by id picking max (priority, updated_at) while merging lowercase sorted tags,
+          and sorts output records by (-priority, id) returning records, count, and total_priority.
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          solution.py: true
+    gate:
+      use: simple_hillclimb_gate
+
+loop:
+  max_attempts: 3
+  run_seed: 0
+  stage_timeout: 120
+  max_retries: 1
+  total_timeout: 600
+  budget:
+    token_limit: null
+    cost_limit: null
+
+evaluation:
+  benchmark:
+    use: local_command
+    config:
+      script: src/benchmark.py

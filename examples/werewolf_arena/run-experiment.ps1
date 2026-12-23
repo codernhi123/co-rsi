@@ -40,7 +40,7 @@ cp /source/examples/__init__.py /runtime/examples/__init__.py
 cp -R /source/examples/werewolf_arena /runtime/examples/werewolf_arena
 export PYTHONPATH=/runtime/src:/runtime
 cd /runtime
-/opt/corsi-env/bin/python -c 'from examples.werewolf_arena.src.arena import schedule; from corsi.agents.liteagent import LiteAgent; from corsi.agents.jiuwenswarm.runner import JiuwenSwarmAdapter; assert len(schedule(1,6)) == 6; print("Frozen source preflight passed",flush=True)'
+/opt/corsi-env/bin/python -c 'from examples.werewolf_arena.src.arena import schedule; from corsi.harness.liteagent import LiteAgent; from corsi.harness.jiuwenswarm.runner import JiuwenSwarmAdapter; assert len(schedule(1,6)) == 6; print("Frozen source preflight passed",flush=True)'
 warmup="${8:-}"
 set -- --output /out/run --rounds "$1" --games "$2" --optimize-seconds "$3" --decision-seconds "$4" --game-seconds "$5" --match-workers "$6" --optimizer-workers "$7"
 if [ -n "$warmup" ]; then set -- "$@" --warmup-from "$warmup"; fi

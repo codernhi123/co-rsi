@@ -8,8 +8,8 @@ import yaml
 
 from corsi.kernel.assembly import RunConflict, create_run, resume_run
 from corsi.kernel.recipe import load_recipe, normalize_recipe
-from corsi.kernel.registry import builtin_registry
-from library.common.operators.rollout.full_or_random_sampler import FullOrRandomSampler
+from corsi.orchestration.operator.rollout.full_or_random_sampler import FullOrRandomSampler
+from corsi.orchestration.registry import builtin_registry
 from tests.support.recipe import journal
 from tests.unit_tests.cli.commands import contents
 
@@ -22,7 +22,7 @@ def test_custom_yaml_pipeline_resume_and_changed_mapping(recipe_config, tmp_path
     registry.register(
         "rollout",
         "custom",
-        module="library.common.operators.rollout.full_or_random_sampler",
+        module="corsi.orchestration.operator.rollout.full_or_random_sampler",
         implementation="FullOrRandomSampler",
     )
     recipe_config["orchestrator"]["operators"]["rollout"] = {"use": "custom"}
@@ -37,7 +37,7 @@ def test_custom_yaml_pipeline_resume_and_changed_mapping(recipe_config, tmp_path
         assert result["usage"]["known_tokens"] == 30
     saved = journal(directory, run_id).get("recipe:identity")
     assert saved["config"]["orchestrator"]["operators"]["rollout"] == {
-        "module": "library.common.operators.rollout.full_or_random_sampler",
+        "module": "corsi.orchestration.operator.rollout.full_or_random_sampler",
         "name": "FullOrRandomSampler",
         "config": {"sample_size": None},
         "metering": "none",

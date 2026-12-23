@@ -84,7 +84,7 @@ orchestrator:
           Explain how the change addresses observed behavior. Avoid task names, benchmark details, repository-specific
           instructions and fixed answers.
     filter:
-      module: library.domains.swebench.operators.filter.jiuwenswarm_native_filter
+      module: corsi.algorithm.ahe.swebench.operators.filter.jiuwenswarm_native_filter
       name: JiuwenAutoSaddlerFilter
       config:
         required_entries:

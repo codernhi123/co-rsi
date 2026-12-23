@@ -11,23 +11,33 @@ from copy import deepcopy
 import pytest
 import yaml
 
+from corsi.application.doctor import diagnose
+from corsi.application.evolution import compile_policy
+from corsi.application.experiment import ExperimentError, load_experiment
+from corsi.application.experiment_run import _emit_warnings
 from corsi.cli import main as cli_main
 from corsi.contracts.models import OperatorContext, TrainTask
-from corsi.doctor import diagnose
-from corsi.run.evolution import compile_policy
-from corsi.run.experiment import ExperimentError, load_experiment
-from corsi.run.experiment_run import _emit_warnings
-from library.common.operators.diagnose._method import MethodDiagnoser
-from library.common.operators.rollout.epoch_batch import EpochBatchSampler
+from corsi.orchestration.operator.diagnose._method import MethodDiagnoser
+from corsi.orchestration.operator.rollout.epoch_batch import EpochBatchSampler
 from tests.support.paths import PROJECT
 
 pytestmark = pytest.mark.unit
 
-SEARCHQA_DIR = PROJECT / "examples/searchqa_harness"
-
-
 def _load_sample(rel):
-    return yaml.safe_load((SEARCHQA_DIR / rel).read_text(encoding="utf-8"))
+    from tests.unit_tests.run.experiment_configurations import configuration
+
+    if rel == "searchqa.yaml":
+        return configuration("searchqa", method="component")
+    if rel.endswith("-skillopt.yaml"):
+        raw = {
+            "name": "liteagent-searchqa-skillopt",
+            "target": {"kind": "agent", "backend": "liteagent"},
+            "orchestrator": {"preset": "skillopt"},
+            "evaluation": {"benchmark": {"use": "searchqa", "profile": "smoke"}},
+        }
+        return load_experiment("skillopt.yaml", content=yaml.safe_dump(raw).encode("utf-8"))["config"]
+    method = rel.rsplit("-", 1)[-1].removesuffix(".yaml")
+    return configuration("searchqa", method=method)
 
 
 def _write_temp(tmp_path, doc, name="exp.yaml"):
@@ -130,7 +140,7 @@ def test_fine_grained_editable_readonly_specificity_and_optional_modules(tmp_pat
 def test_single_source_of_truth_drift_rejection_and_modules_alias(tmp_path):
     # Explicit operator policy conflicting with scope is rejected
     bad_policy = _load_sample("searchqa.yaml")
-    bad_policy["orchestrator"]["operators"]["diagnose"]["config"]["policy"] = {
+    bad_policy["orchestrator"]["operators"]["diagnose"].setdefault("config", {})["policy"] = {
         "strategy": "component_rca",
         "editable": ["prompt"],
         "readonly": [],
@@ -140,7 +150,9 @@ def test_single_source_of_truth_drift_rejection_and_modules_alias(tmp_path):
 
     # Explicit operator declarations conflicting with Harness declarations is rejected
     bad_decl = _load_sample("searchqa.yaml")
-    bad_decl["orchestrator"]["operators"]["diagnose"]["config"]["declarations"] = {"prompt": ["prompts/**"]}
+    bad_decl["orchestrator"]["operators"]["diagnose"].setdefault("config", {})["declarations"] = {
+        "prompt": ["prompts/**"]
+    }
     with pytest.raises(ExperimentError, match="Conflicts with Harness declarations"):
         load_experiment(_write_temp(tmp_path, bad_decl, "bad_decl.yaml"))
 
@@ -233,7 +245,7 @@ def test_warn_channel_propagation_without_changing_frozen_identity(tmp_path):
     assert len(warn_checks) == 1 and warn_checks[0]["status"] == "warn"
 
     # RSI Lab preview returns structured warnings
-    lab_path = PROJECT / "apps/rsi_lab/tools/rsi_lab_core.py"
+    lab_path = PROJECT / "corsi/lab/tools/rsi_lab_core.py"
     spec = importlib.util.spec_from_file_location("rsi_lab_core_test", lab_path)
     lab = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lab)
@@ -244,8 +256,8 @@ def test_warn_channel_propagation_without_changing_frozen_identity(tmp_path):
 
 
 def test_jiuwenswarm_source_swebench_joint_ahe_receives_strategy(tmp_path, monkeypatch):
-    from corsi.agents.jiuwenswarm import source
-    from corsi.agents.jiuwenswarm.source import build
+    from corsi.harness.jiuwenswarm import source
+    from corsi.harness.jiuwenswarm.source import build
 
     monkeypatch.setattr(source, "load_environment", lambda _path: {"files_sha256": "lint-fixture"})
     monkeypatch.setattr(
@@ -262,7 +274,7 @@ def test_jiuwenswarm_source_swebench_joint_ahe_receives_strategy(tmp_path, monke
 
 
 def test_reconcile_method_operators_resolves_standard_use_and_matches_scope_preview(tmp_path):
-    from corsi.run.experiment_scope import query_experiment_scope
+    from corsi.application.recipe.scope import query_experiment_scope
 
     ace = _load_sample("variants/liteagent-sampled/liteagent-searchqa-ace.yaml")
     loaded = load_experiment(_write_temp(tmp_path, ace, "ace_scope_preview.yaml"))["config"]

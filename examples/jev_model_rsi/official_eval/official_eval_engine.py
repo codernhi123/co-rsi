@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import torch
 from transformers import AutoTokenizer
 
-from corsi.adapters.targets.jev_model.piccolo_protocol import (
+from corsi.adapters.target.jev_model.piccolo_protocol import (
     attach_bidirectional_full_attention_hooks,
     forward_candidate_logits,
     load_hf_decision_model,

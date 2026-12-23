@@ -2,7 +2,7 @@
 """In-memory target, benchmark and evaluation factories shared by tests."""
 
 from corsi.contracts.benchmark import AdapterError, Task
-from corsi.substrate.evaluation.evaluator import Evaluator
+from corsi.kernel.evaluation.evaluator import Evaluator
 from tests.support.benchmark import evaluation_prepared
 
 

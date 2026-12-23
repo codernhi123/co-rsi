@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.kernel.registry import RegistryError, builtin_registry
+from corsi.orchestration.registry import RegistryError, builtin_registry
 
 
 def test_cannbench_task_resolves_generic_implementations():

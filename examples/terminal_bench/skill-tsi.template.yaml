@@ -4,7 +4,7 @@ target:
   source: ./seed
   include: [skills/**]
   adapter:
-    module: adapters.targets.terminal_bench.harbor
+    module: corsi.adapters.target.terminal_bench.harbor
     name: HarborBridgeTarget
     config:
       bridge_command: /absolute/path/to/trusted-harbor-bridge

@@ -52,7 +52,7 @@ flowchart LR
 
 ## 怎样复核这类问题
 
-从同一任务的生产报告追到最终调用，核对 findings、计划、失败任务和引用是否仍可见；消费者有二次限长时单独检查。相关行为由 [S-08](../specs/S-08-basic-operators.md)定义，[反馈证据测试](../../../tests/unit_tests/library/common/operators/optimize/test_feedback_evidence.py)覆盖消费边界。
+从同一任务的生产报告追到最终调用，核对 findings、计划、失败任务和引用是否仍可见；消费者有二次限长时单独检查。相关行为由 [S-08](../specs/S-08-basic-operators.md)定义，[反馈证据测试](../../../tests/unit_tests/orchestration/common/operators/optimize/test_feedback_evidence.py)覆盖消费边界。
 
 历史模型复测曾确认摘要可解析、证据交付及源码修改链路可用，但包含模型失败、未配对的 Test 与成本变化，不能推出稳定提分，也不能证明过去未改源码只有这一种原因。本次精简未重跑这些实验。
 

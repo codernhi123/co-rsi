@@ -7,10 +7,10 @@ id: D-20261105-metering
 modules:
 - metering
 files:
-- src/corsi/substrate/metering/llm_meter.py
-- src/corsi/substrate/metering/pricing.py
-- src/corsi/substrate/metering/external_agent_meter.py
-- src/corsi/kernel/execution/worker_model.py
+- corsi/substrate/metering/llm_meter.py
+- corsi/substrate/metering/pricing.py
+- corsi/substrate/metering/external_agent_meter.py
+- corsi/kernel/dispatch/worker_model.py
 sources:
 - id: S_06_call-metering
   author: zhangzhongteng
@@ -56,16 +56,16 @@ sources:
 
 ```text
 ./
-└── src/corsi/
+└── corsi/
     ├── substrate/metering/
     │   ├── llm_meter.py  # 调用登记与汇总
     │   ├── pricing.py  # 价格与费用
     │   └── external_agent_meter.py  # 外部 Agent 用量
-    └── kernel/execution/
+    └── kernel/dispatch/
         └── worker_model.py  # Worker 模型调用
 ```
 
-[llm_meter.py](../../../../src/corsi/substrate/metering/llm_meter.py) · [pricing.py](../../../../src/corsi/substrate/metering/pricing.py) · [external_agent_meter.py](../../../../src/corsi/substrate/metering/external_agent_meter.py) · [worker_model.py](../../../../src/corsi/kernel/execution/worker_model.py)
+[llm_meter.py](../../../../corsi/substrate/metering/llm_meter.py) · [pricing.py](../../../../corsi/substrate/metering/pricing.py) · [external_agent_meter.py](../../../../corsi/substrate/metering/external_agent_meter.py) · [worker_model.py](../../../../corsi/kernel/dispatch/worker_model.py)
 
 ## 机制与交接
 

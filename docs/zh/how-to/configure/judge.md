@@ -24,8 +24,8 @@
 推荐使用草稿审阅流生成并冻结清单：
 
 ```sh
-PYTHONPATH=src:. .venv/bin/python -m adapters.benchmarks.common.judge.planning draft --input tasks.json --output draft.json
-PYTHONPATH=src:. .venv/bin/python -m adapters.benchmarks.common.judge.planning confirm --input draft.json --output confirmed.json --reviewer '<复核者>' --digest '<draft.digest>'
+PYTHONPATH=src:. .venv/bin/python -m corsi.adapters.benchmark.common.judge.planning draft --input tasks.json --output draft.json
+PYTHONPATH=src:. .venv/bin/python -m corsi.adapters.benchmark.common.judge.planning confirm --input draft.json --output confirmed.json --reviewer '<复核者>' --digest '<draft.digest>'
 ```
 
 ### 2. 在 Recipe 中绑定 `ConfiguredBenchmark` 与 Gate
@@ -35,7 +35,7 @@ PYTHONPATH=src:. .venv/bin/python -m adapters.benchmarks.common.judge.planning c
 ```yaml
 evaluation:
   benchmark:
-    module: adapters.benchmarks.configured.benchmark
+    module: corsi.adapters.benchmark.configured.benchmark
     name: ConfiguredBenchmark
     config:
       manifest: confirmed.json
@@ -50,7 +50,7 @@ orchestrator:
       use: task_function_gate
       config:
         function:
-          module: adapters.benchmarks.common.judge.policy
+          module: corsi.adapters.benchmark.common.judge.policy
           name: admit
 ```
 
@@ -63,11 +63,11 @@ orchestrator:
 ```yaml
 evaluation:
   benchmark:
-    module: adapters.benchmarks.hybrid.benchmark
+    module: corsi.adapters.benchmark.hybrid.benchmark
     name: HybridBenchmark
     config:
       native:
-        module: adapters.benchmarks.humanevalplus.benchmark
+        module: corsi.adapters.benchmark.humanevalplus.benchmark
         name: HumanEvalPlus
         config:
           dataset: frozen-data.jsonl
@@ -80,7 +80,7 @@ evaluation:
   primary_metric: native.correct
 ```
 
-如需正式正反双向文本或多产物盲评，可在 `evaluation.pairwise` 配置 `adapters.benchmarks.configured.pairwise.ConfiguredPairwiseEvaluator`（支持 `paths` 或 `sources`）。
+如需正式正反双向文本或多产物盲评，可在 `evaluation.pairwise` 配置 `corsi.adapters.benchmark.configured.pairwise.ConfiguredPairwiseEvaluator`（支持 `paths` 或 `sources`）。
 
 ### 4. 容器产物离线复评
 

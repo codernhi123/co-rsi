@@ -537,8 +537,8 @@ def _seed_ruff_repo(root: Path) -> None:
 
 def test_clean_repo_writes_no_report_and_removes_stale_report(tmp_path: Path) -> None:
     _seed_ruff_repo(tmp_path)
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src/mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tmp_path / "corsi").mkdir()
+    (tmp_path / "corsi/mod.py").write_text("VALUE = 1\n", encoding="utf-8")
     test_dir = tmp_path / "tests/unit_tests"
     test_dir.mkdir(parents=True)
     (test_dir / "test_ok.py").write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
@@ -583,8 +583,8 @@ def test_catches_test_f821_f823_and_ignores_test_f401_and_stdout(tmp_path: Path)
 
 def test_catches_prod_tid251_and_f821_and_ignores_prod_f401(tmp_path: Path) -> None:
     _seed_ruff_repo(tmp_path)
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src/demo.py").write_text(
+    (tmp_path / "corsi").mkdir()
+    (tmp_path / "corsi/demo.py").write_text(
         "import json\n"
         "import sys\n\n"
         "def run() -> int:\n"
@@ -609,8 +609,8 @@ def test_local_dir_sync_cleans_stale_and_publishes_failure_report(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_ruff_repo(tmp_path)
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src/good.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tmp_path / "corsi").mkdir()
+    (tmp_path / "corsi/good.py").write_text("VALUE = 1\n", encoding="utf-8")
 
     local_dir = tmp_path / "local_obs"
     stale_mirror = local_dir / "demo-repo/ruff_codecheck/42/ruff_codecheck.md"
@@ -629,7 +629,7 @@ def test_local_dir_sync_cleans_stale_and_publishes_failure_report(
     assert not stale_mirror.exists()
     assert not report.exists()
 
-    (tmp_path / "src/bad.py").write_text("def f():\n    return missing_sym\n", encoding="utf-8")
+    (tmp_path / "corsi/bad.py").write_text("def f():\n    return missing_sym\n", encoding="utf-8")
     rc_fail = check_ruff.main(
         ["--root", str(tmp_path), "--report", str(report), "--local-dir", str(local_dir), "--skip-upload"]
     )

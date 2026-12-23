@@ -10,7 +10,7 @@ files:
 - examples/paper_refinement/src/task.py
 - examples/paper_refinement/src/checks.py
 - examples/paper_refinement/src/gate.py
-- adapters/benchmarks/paper/pairwise_evaluator.py
+- corsi/adapters/benchmark/paper/pairwise_evaluator.py
 sources:
 - id: D-20261112-2041-paper-artifact-refinement
   author: sun_yuqi
@@ -42,7 +42,7 @@ sources:
 ├── examples/paper_refinement/src/task.py
 ├── examples/paper_refinement/src/checks.py
 ├── examples/paper_refinement/src/gate.py
-└── adapters/benchmarks/paper/pairwise_evaluator.py
+└── corsi/adapters/benchmark/paper/pairwise_evaluator.py
 ```
 
 ## 论文输入与候选
@@ -60,13 +60,13 @@ case-0 的 main.tex、sections/*.tex、refs.bib 和 evidence/ 进入根快照。
 | Filter | PaperIntegrityGuard 对真实候选作 L0 检查，核验路径、编译、引用、数字和结构。 |
 | Gate | PaperPairedGate 依据 L1 父子分数与 L2 比较裁决。归档保存候选、拒绝原因及接受终态。 |
 
-[候选执行](../../../../adapters/targets/paper.py) · [案例配方](../../../../examples/paper_refinement/recipe.yaml)
+[候选执行](../../../../corsi/adapters/target/paper.py) · [案例配方](../../../../examples/paper_refinement/recipe.yaml)
 
 ## 双量表、双向盲评与准入
 
 **L1 双量表筛选。** Judge 用 General 和 Experiment Rigor 评估各版论文。默认正式评分每份量表采样 5 次，汇总维度分数及离散标记，两份量表各占综合分的一半。Train 使用章节级单次 General 反馈。裁判条件进入缓存身份，可用 `CORSI_JUDGE_MODEL` 等环境配置独立裁判。Gate 用同条件的父子报告核对有效性、候选离散度和综合分门槛。评分无效时记录 `abstain:l1_invalid`，候选离散或综合分未达门槛时分别记录 `reject:dispersion`、`reject:composite`。这些情况均跳过 L2。
 
-**L2 双向盲评裁决。** 配置成对端口且 L1 通过后，Judge 对父稿和候选去标识、交换呈现顺序做两次比较，再映射回版本。双向盲评判断裁判更偏好哪一稿。候选胜出时接受，父稿胜出时记录 `reject:parent_win`，平局按 `accept_tie` 决定。双向比较发生位置冲突或输出无效时，分别记录 `abstain:position_conflict`、`abstain:invalid`。弃权表示裁判无法可靠选择，也会阻止晋升。评分与比较的缓存及用量归评估维护，Gate 消费裁判报告并记录裁决。 [Benchmark](../../../../adapters/benchmarks/paper/benchmark.py) · [成对评估](../../../../adapters/benchmarks/paper/pairwise_evaluator.py) · [裁决](../../../../adapters/benchmarks/paper/judge/decision.py) · [评估设计](../D-20261105-evaluation/design.md)
+**L2 双向盲评裁决。** 配置成对端口且 L1 通过后，Judge 对父稿和候选去标识、交换呈现顺序做两次比较，再映射回版本。双向盲评判断裁判更偏好哪一稿。候选胜出时接受，父稿胜出时记录 `reject:parent_win`，平局按 `accept_tie` 决定。双向比较发生位置冲突或输出无效时，分别记录 `abstain:position_conflict`、`abstain:invalid`。弃权表示裁判无法可靠选择，也会阻止晋升。评分与比较的缓存及用量归评估维护，Gate 消费裁判报告并记录裁决。 [Benchmark](../../../../corsi/adapters/benchmark/paper/benchmark.py) · [成对评估](../../../../corsi/adapters/benchmark/paper/pairwise_evaluator.py) · [裁决](../../../../corsi/adapters/benchmark/paper/judge/decision.py) · [评估设计](../D-20261105-evaluation/design.md)
 
 验收以 case-0 为输入，检查越权或编译失败候选在 L0 停止，L1 未通过时跳过 L2，并核对双向冲突、无效比较和父稿胜出的归档原因各自准确。交付从归档读取 selected_version 和初始、候选快照，可按版本对比文件；产品模板如何生成与启动由 RSI Lab 主设计维护。 [集成测试](../../../../tests/system_tests/examples/paper_refinement/test_paper_recipe.py) · [产品入口](../D-20261123-rsi-lab/design.md)
 

@@ -8,7 +8,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from corsi.adapters.benchmarks.pinned_data import digest, encode
+from corsi.adapters.benchmark.pinned_data import digest, encode
 from corsi.contracts.benchmark import AdapterError, Task, metric, prepared_benchmark
 from corsi.substrate.configuration import fields, text
 from corsi.substrate.json_io import load_json_strict

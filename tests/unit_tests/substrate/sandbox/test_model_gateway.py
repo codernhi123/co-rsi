@@ -170,7 +170,7 @@ def test_stream_retry_after_generation_stop_keeps_original_usage(tmp_path, finis
 def test_jiuwen_native_retry_after_rate_limit(tmp_path, budget, enabled, expected):
     from types import SimpleNamespace
 
-    from corsi.adapters.targets.local import LocalTarget
+    from corsi.adapters.target.local import LocalTarget
     from corsi.substrate.metering.external_usage import collect_usage
     from corsi.substrate.sandbox.audit import recovered_rate_limits
 

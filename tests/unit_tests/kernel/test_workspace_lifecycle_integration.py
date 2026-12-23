@@ -9,18 +9,18 @@ from pathlib import Path
 
 import pytest
 
-from corsi.adapters.workers.agentic.workspace import scan_live
-from corsi.adapters.workers.workspace.staging import ScopeSpec as WorkerScopeSpec
-from corsi.adapters.workers.workspace.staging import edit_scoped
-from corsi.agents.liteagent.resources.tools.files import TaskFiles
+from corsi.adapters.worker.agentic.workspace import scan_live
+from corsi.adapters.worker.workspace.staging import ScopeSpec as WorkerScopeSpec
+from corsi.adapters.worker.workspace.staging import edit_scoped
 from corsi.contracts.models import FileState, ScopeSpec
 from corsi.contracts.validation import InvalidOperatorOutput
+from corsi.harness.liteagent.resources.tools.files import TaskFiles
 from corsi.kernel.assembly import _resumable_workspace_execution_ids, create_run, resume_run
 from corsi.kernel.recipe import normalize_recipe
 from corsi.kernel.state.versions import promote
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 from tests.support.paths import PROJECT
-from tests.unit_tests.library.common.operators.optimize.test_managed_mutation import call_optimize
+from tests.unit_tests.orchestration.common.operators.optimize.test_managed_mutation import call_optimize
 
 pytestmark = pytest.mark.unit
 
@@ -28,7 +28,7 @@ pytestmark = pytest.mark.unit
 @pytest.mark.usefixtures("local_component_checks")
 def test_kernel_workspace_lifecycle_pins_and_orphan_reconcile(recipe_config, tmp_path: Path) -> None:
     recipe_config["worker"] = None
-    recipe_config["loop"]["budget"]["price_file"] = str(PROJECT / "config/model_prices.example.yaml")
+    recipe_config["loop"]["budget"]["price_file"] = str(PROJECT / "corsi/substrate/model/model_prices.example.yaml")
     recipe_config["orchestrator"]["operators"]["optimize"] = {
         "module": "tests.support.workspace_edit",
         "name": "WorkspaceEdit",

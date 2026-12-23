@@ -65,7 +65,7 @@ Co-RSI 采用**「策略归算子，调度归内核，机制归底座」**的分
 
 ![同一组算子，两种搜索流程](../images/architecture/orchestrator-search.svg)
 
-除 `default` 与 `multi_candidate` 外，仓库还内置 `tree_exploration`（多父本演化树探索）、`artifact_group`（群体协同优化）、`composite`（跨层组合）与 `evaluation`（纯评测），以及 GEPA、ACE、AHE、OPRO、RRSI、SkillOpt、AutoSaddler 等 17 个算法编排器与 `model_harness_rsi` 算子集（完整清单见[内置编排器与算法目录](../reference/orchestrator-catalog.md)），并支持通过 `corsi hotfix` 在轮间调整下一轮算子、Worker 与预算上限。[默认编排](../../../library/common/orchestrators/default.py) · [多候选编排](../../../library/common/orchestrators/multi_candidate.py) · [演化树编排](../../../library/common/orchestrators/tree_exploration.py)
+除 `default` 与 `multi_candidate` 外，仓库还内置 `tree_exploration`（多父本演化树探索）、`artifact_group`（群体协同优化）、`composite`（跨层组合）与 `evaluation`（纯评测），以及 GEPA、ACE、AHE、OPRO、RRSI、SkillOpt、AutoSaddler 等 17 个算法编排器与 `model_harness_rsi` 算子集（完整清单见[内置编排器与算法目录](../reference/orchestrator-catalog.md)），并支持通过 `corsi hotfix` 在轮间调整下一轮算子、Worker 与预算上限。[默认编排](../../../corsi/orchestration/orchestrator/default.py) · [多候选编排](../../../corsi/orchestration/orchestrator/multi_candidate.py) · [演化树编排](../../../corsi/orchestration/orchestrator/tree_exploration.py)
 
 ### 2. 跨层级交替协同编排
 
@@ -81,7 +81,7 @@ Co-RSI 采用**「策略归算子，调度归内核，机制归底座」**的分
 | 复用阶段策略，改变调用次数、并行度或流转条件 | **Orchestrator** | 将一次诊断扇出给多个修改分支，或在停滞时切换下一演进阶段 |
 | 同时改变搜索拓扑与阶段判断 | **Orchestrator + Operator** | 设计多父本树搜索时，由专用 `Select` 挑选父本集，由编排器分配分支预算 |
 
-自定义编排器均通过受管运行时发起阶段调用，并为每次逻辑调用提供稳定的调用键（Call Key）。内核据此记录并提交每步结果；中断恢复时，已提交步骤直接复用，不同分支的改动与裁决按各自调用键区分。[受管运行时](../../../src/corsi/orchestration/runtime.py) · [执行与恢复](execution-and-recovery.md)
+自定义编排器均通过受管运行时发起阶段调用，并为每次逻辑调用提供稳定的调用键（Call Key）。内核据此记录并提交每步结果；中断恢复时，已提交步骤直接复用，不同分支的改动与裁决按各自调用键区分。[受管运行时](../../../corsi/orchestration/runtime.py) · [执行与恢复](execution-and-recovery.md)
 
 ---
 
@@ -117,24 +117,24 @@ Co-RSI 采用**「策略归算子，调度归内核，机制归底座」**的分
 | 更换数据集、任务环境或评分协议 | **Benchmark** | 准备冻结切分的任务、投送隔离环境载荷，并按固定协议给出可比较的评测报告。 |
 | 对接外部模型微调、强化学习或权重合并引擎 | **Trainer** *(模型演进扩展方向)* | 接收去污染后的训练集与父模型引用，执行训练并返回新权重引用与算力回执。 |
 
-同一种 Harness（如 `LiteAgent`、`JiuwenSwarm`、`Codex`）可以分别或同时承担 `Target` 与 `Worker` 两种角色。以 `LiteAgent` 为例：用它回答 SearchQA 题目时，框架需要的是**指定候选快照对题目的回答**（`Target`）；委托它调整提示词时，框架需要的是**修改任务结束后的工作区改动**（`Worker`）。两种角色按输入、交付物和计费归属明确分离，可独立配置与替换。[组件契约](../../../src/corsi/contracts/) · [适配器实现](../../../src/corsi/adapters/)
+同一种 Harness（如 `LiteAgent`、`JiuwenSwarm`、`Codex`）可以分别或同时承担 `Target` 与 `Worker` 两种角色。以 `LiteAgent` 为例：用它回答 SearchQA 题目时，框架需要的是**指定候选快照对题目的回答**（`Target`）；委托它调整提示词时，框架需要的是**修改任务结束后的工作区改动**（`Worker`）。两种角色按输入、交付物和计费归属明确分离，可独立配置与替换。[组件契约](../../../corsi/contracts/) · [适配器实现](../../../corsi/adapters/)
 
 ### 2. 源码目录职责速查
 
 | 目录 | 维护职责 |
 | :--- | :--- |
-| [`src/corsi/contracts/`](../../../src/corsi/contracts/) | 六类算子接口、阶段数据模型与输入输出校验契约 |
-| [`src/corsi/orchestration/`](../../../src/corsi/orchestration/) | 算子绑定、阶段输入适配与受管运行时调用 |
-| [`src/corsi/kernel/`](../../../src/corsi/kernel/) | 调用调度（`scheduling/`）、阶段提交、稳定调用键复用与断点恢复 |
-| [`src/corsi/checkpoint/`](../../../src/corsi/checkpoint/) | 轮末清单（schema 2）、历史分支预览与创建、训练步日志、会话现场与 `ModelRef` 读取 |
-| [`src/corsi/substrate/`](../../../src/corsi/substrate/) | Scope 校验、双线 CAS 快照存储（`storage/`）、V2 三边界沙箱（`sandbox/{backends,control,egress}/`）、两阶段评测（`evaluation/`）、SQLite 租约（`leasing/`）、计量与观测 |
-| [`src/corsi/adapters/`](../../../src/corsi/adapters/) · [`src/corsi/agents/`](../../../src/corsi/agents/) | 共享适配工具、模型 Target（`causal_lm/`、`jev_model/`、`harness/`）与各 Harness 后端环境 |
-| [`adapters/`](../../../adapters/) | 顶层正式适配器：`benchmarks/`、`targets/`、`workers/` |
-| [`library/`](../../../library/) | 通用阶段算子（`common/`）、内置算法配方（`algorithms/`）与领域知识策略（`domains/`） |
-| [`src/corsi/run/`](../../../src/corsi/run/) · [`src/corsi/views/`](../../../src/corsi/views/) | CLI、配方装配、沙箱环境配置、`hotfix` 入口，以及基于正式归档的视图与可比性报告 |
-| [`apps/rsi_lab/`](../../../apps/rsi_lab/) · [`plugins/rsi-lab/`](../../../plugins/rsi-lab/) | 独立网页版 RSI Lab（含 `LocalModelRunner` 协议）与 WorkSwarm 桌面插件 |
+| [`corsi/contracts/`](../../../corsi/contracts/) | 六类算子接口、阶段数据模型与输入输出校验契约 |
+| [`corsi/substrate/`](../../../corsi/substrate/) | Scope 校验、双线 CAS 快照存储（`storage/`）、V2 三边界沙箱（`sandbox/`）、容器构建（`container/`）、SQLite 租约（`leasing/`）、计量与观测 |
+| [`corsi/kernel/`](../../../corsi/kernel/) | 步骤执行、两阶段评测（`evaluation/`）、轮末检查点与历史分支（`checkpoint/`）、版本状态与断点恢复 |
+| [`corsi/orchestration/`](../../../corsi/orchestration/) | 通用六阶段算子（`operator/`）、通用编排流（`orchestrator/`）、受管运行时调用与注册表（`registry.py`） |
+| [`corsi/algorithm/`](../../../corsi/algorithm/) | GEPA、ACE、AHE、OPRO、RRSI、SkillOpt、AutoSaddler 等 18 个内置演进算法配方与专属算子 |
+| [`corsi/harness/`](../../../corsi/harness/) | LiteAgent、JiuwenSwarm、Codex、DSH、Pi、Claude Code 等 Harness 能力声明与运行环境 |
+| [`corsi/adapters/`](../../../corsi/adapters/) | 正式外部适配：`benchmark/`、`target/`、`worker/` 与共享桥接（`shared/`） |
+| [`corsi/application/`](../../../corsi/application/) | 实验装配、极简 Recipe 解析、`init`/`doctor`/`hotfix` 编排与官方案例目录（`catalog/`） |
+| [`corsi/report/`](../../../corsi/report/) · [`corsi/cli/`](../../../corsi/cli/) | 基于正式归档的可比性报告、统一 CLI 入口（14 项子命令） |
+| [`corsi/lab/`](../../../corsi/lab/) · [`plugins/rsi-lab/`](../../../plugins/rsi-lab/) | 独立网页版 RSI Lab（含 `LocalModelRunner` 协议与离线静态资源）及 WorkSwarm 桌面插件 |
 
-容器沙箱侧由 `Target` 将题目和候选快照提交给 Broker，由 Broker 管理任务容器，Responses 网关在独立容器内代持上游凭据并回收用量；各组件共用底座的进程管理与沙箱命令载荷入口。[Broker Task 客户端](../../../src/corsi/adapters/shared/broker_task.py) · [Broker 服务](../../../src/corsi/substrate/sandbox/experiment_broker.py) · [Responses 网关](../../../src/corsi/substrate/sandbox/gateways/responses.py) · [进程管理](../../../src/corsi/substrate/process) · [沙箱命令载荷](../../../src/corsi/substrate/sandbox/process.py)
+容器沙箱侧由 `Target` 将题目和候选快照提交给 Broker，由 Broker 管理任务容器，Responses 网关在独立容器内代持上游凭据并回收用量；各组件共用底座的进程管理与沙箱命令载荷入口。[Broker Task 客户端](../../../corsi/adapters/shared/broker_task.py) · [Broker 服务](../../../corsi/adapters/shared/experiment_broker.py) · [Responses 网关](../../../corsi/substrate/sandbox/gateways/responses.py) · [进程管理](../../../corsi/substrate/process) · [沙箱命令载荷](../../../corsi/substrate/sandbox/process.py)
 
 <a id="模块索引与扩展位置"></a>
 

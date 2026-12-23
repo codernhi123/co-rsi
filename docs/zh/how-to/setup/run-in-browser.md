@@ -25,10 +25,10 @@ uv run corsi-lab --root /absolute/path/to/co-rsi --no-agent
 首次使用 SearchQA 模板时，在 CO-RSI 源码根目录构建运行镜像：
 
 ```sh
-docker buildx build --platform linux/amd64 --target framework -f containers/agents/Dockerfile -t corsi-corsi:latest --load .
+uv run corsi image build --target framework
 ```
 
-打开「模型设置」，填写连接名称、服务地址、密钥和模型名，点击「保存设置」。可为规划助手、Target 和 Worker 选择不同连接，未指定时共用默认连接。两次运行使用同一个答题模型。首次运行还需访问案例题库。 [镜像、题库和 Worker 模型配置](../../../../examples/searchqa_harness/README.md#模型与运行环境)
+打开「模型设置」，填写连接名称、服务地址、密钥和模型名，点击「保存设置」。可为规划助手、Target 和 Worker 选择不同连接，未指定时共用默认连接。两次运行使用同一个答题模型。首次运行还需访问案例题库。 [镜像、题库和 Worker 模型配置](../../../../examples/searchqa/README.md#模型与运行环境)
 
 首页案例卡片优先展示本地预检通过的模板。预检只读取 Docker 镜像清单、模板声明的运行和辅助镜像、产物模板必填环境变量及角色接入状态，不调用模型。缺少镜像时，点击卡片查看镜像名和准备指引；补齐后点「重新检查」不会自动生成方案。再次点击已通过的卡片会先复查，再调用规划模型。预检不验证远端密钥、网络、预算或镜像内部版本。
 
@@ -46,14 +46,14 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 
 | 运行 | 任务模板 | 本例设置 |
 | --- | --- | --- |
-| 基线 | `examples/searchqa_harness/searchqa.yaml` | 实验名 `searchqa-baseline`，Train/Validation/Test 填 `32/16/32`，最大尝试填 `0`。 |
-| 演进 | `examples/searchqa_harness/searchqa.yaml` | 实验名 `searchqa-evolution`，Train/Validation/Test 同样填 `32/16/32`，最大尝试填 `1`。 |
+| 基线 | `examples/searchqa/recipe.yaml` | 实验名 `searchqa-baseline`，Train/Validation/Test 填 `32/16/32`，最大尝试填 `0`。 |
+| 演进 | `examples/searchqa/recipe.yaml` | 实验名 `searchqa-evolution`，Train/Validation/Test 同样填 `32/16/32`，最大尝试填 `1`。 |
 
 基线的最大尝试为零，最终 Test 评测初始版本。演进尝试一次修改，最终 Test 评测选中版本。两次运行使用各自的实验名。需要限制支出时可填写 Token 预算，并在结果页确认最终 Test 已完成。
 
 ![任务模板选择页面](../../images/workswarm/workswarm-template.png)
 
-在右侧「任务模板」确认选中了 `searchqa.yaml`，并核对上方的 `agent:liteagent` 和 `scoring:skillopt_hard_f1`。
+在右侧「任务模板」确认选中了 `recipe.yaml`，并核对上方的 `agent:liteagent` 和 `scoring:skillopt_hard_f1`。
 
 ## 启动两次运行并跟踪进度
 
@@ -83,7 +83,7 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 
 ## 比较两份结果并继续
 
-回到「实验记录」，点击「对比实验」，选中基线与演进两条记录，再点击「开始对比」。如果某条记录缺少成绩，点实验名回到详情确认 Test 是否完成。两次运行的 Test 都完成后，确认它们使用同一初始版本、同一组测试题、同一评分协议和同一答题模型，再比较「Test 成绩」中的 Hard 和「实际 Token」。需要核对这些条件时，请查看两份报告。 [核对 SearchQA 的对照条件](../../../../examples/searchqa_harness/README.md#固定数据和配置)
+回到「实验记录」，点击「对比实验」，选中基线与演进两条记录，再点击「开始对比」。如果某条记录缺少成绩，点实验名回到详情确认 Test 是否完成。两次运行的 Test 都完成后，确认它们使用同一初始版本、同一组测试题、同一评分协议和同一答题模型，再比较「Test 成绩」中的 Hard 和「实际 Token」。需要核对这些条件时，请查看两份报告。 [核对 SearchQA 的对照条件](../../../../examples/searchqa/README.md#固定数据和配置)
 
 离线示例的基线和选中版本在同一题上分别得到 0% 和 100%。选中版本来自第一次尝试，并修改了 `prompts/system.md`。可以据此说明这份记录中采用了哪个候选，以及它在固定题目上的表现。正式实验也可能保留初始版本，这时报告应明确最终 Test 仍对应初始 Harness。
 
@@ -91,9 +91,9 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 
 ## 调整模板和运行
 
-方法比较与冻结迁移在任务模板中按研究问题分组。选中研究配方后，页面带入该配方的任务、方法、预算和编辑范围。保留这些设置即可直接运行该 YAML。在通用模板上切换方法时，页面采用产品默认策略，并按当前 Harness 的资源计算可编辑范围。 [SearchQA 变体与配对基线](../../../../examples/searchqa_harness/README.md#方法变体与配对基线)
+方法比较与冻结迁移在任务模板中按研究问题分组。选中研究配方后，页面带入该配方的任务、方法、预算和编辑范围。保留这些设置即可直接运行该 YAML。在通用模板上切换方法时，页面采用产品默认策略，并按当前 Harness 的资源计算可编辑范围。 [SearchQA 变体与配对基线](../../../../examples/searchqa/README.md#方法变体与配对基线)
 
-- 「高级选项 · 编辑 YAML」可以在启动前核对或调整生成的配置。 [SearchQA 的训练和尝试模式](../../../../examples/searchqa_harness/README.md#固定数据和配置)
+- 「高级选项 · 编辑 YAML」可以在启动前核对或调整生成的配置。 [SearchQA 的训练和尝试模式](../../../../examples/searchqa/README.md#固定数据和配置)
 - 「新建实验」还可导入 YAML、选择方法模板或收窄可编辑范围。算子并发上限和活跃 Worker 上限留空时继承模板。实际值见详情中的归档配置。
 - 点击「停止」后，等待「停止中」变成「已停止」。想继续时，回到详情页点击「恢复」。如果页面提示无法恢复，按详情给出的原因排查。 [中断后的恢复条件](../../explanation/execution-and-recovery.md#中断发生在哪一步)
 - 移除 `--no-agent` 重新启动后，默认进入 Co-RSI Agent。点「模型设置」保存支持工具调用的 Chat Completions 服务信息，内置 LiteAgent 即可规划，无需 Codex。新对话可在输入框旁选择规划连接或切换到已安装的 JiuwenSwarm、Codex。发送需求即会调用规划模型。审查时可点击环上标有「调整」的 Target 或 Worker 修改本次实验，核对新方案和预算后再确认运行。只有选择 Codex CLI 或让助手生成数据集适配代码时才需要配置 Codex CLI。
@@ -123,7 +123,7 @@ docker buildx build --platform linux/amd64 --target framework -f containers/agen
 uv run corsi-lab-agent --root /absolute/path/to/co-rsi --port 8081 --stop
 ```
 
-有执行中任务时需先等待完成或取消。更多说明见 [RSI Lab 服务配置](../../../../apps/rsi_lab/README.md)。
+有执行中任务时需先等待完成或取消。更多说明见 [RSI Lab 服务配置](../../../../corsi/lab/README.md)。
 
 ## 可选：通过 WorkSwarm 插件接入
 

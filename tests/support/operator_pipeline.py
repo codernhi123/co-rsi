@@ -7,8 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from corsi.contracts.benchmark import AdapterError, Task
+from corsi.kernel.evaluation.evaluator import Recovery
 from corsi.kernel.runtime import Kernel
-from corsi.substrate.evaluation.evaluator import Recovery
 from corsi.substrate.metering.llm_meter import UsageMeter, UsageRecorder
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
@@ -98,7 +98,7 @@ def make_kernel(
         "gate": ("simple_hillclimb_gate", "SimpleHillclimbGate"),
     }
     operators = {
-        stage: spec(f"library.common.operators.{stage}.{module}", cls) for stage, (module, cls) in classes.items()
+        stage: spec(f"corsi.orchestration.operator.{stage}.{module}", cls) for stage, (module, cls) in classes.items()
     }
     operators["optimize"]["config"] = dict(objective="Return the required result while preserving behavior")
     if response is None:

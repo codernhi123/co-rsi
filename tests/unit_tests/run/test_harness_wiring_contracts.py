@@ -8,16 +8,16 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.adapters.shared.harness_options import native_llm, normalize_native
-from corsi.agents.jiuwenswarm.runner import prompt_profile_identity
-from corsi.run.experiment import ExperimentError, _merge, load_experiment
+from corsi.application.experiment import ExperimentError, _merge, load_experiment
+from corsi.harness.harness_options import native_llm, normalize_native
+from corsi.harness.jiuwenswarm.runner import prompt_profile_identity
 from tests.support.paths import PROJECT
 
 
 @pytest.mark.unit
 def test_public_experiment_freezes_profile_before_recipe_preparation(tmp_path, monkeypatch):
-    from corsi.run.experiment import load_experiment, plan_experiment
-    from corsi.run.experiment_composition import verify_frozen
+    from corsi.application.experiment import load_experiment, plan_experiment
+    from corsi.application.recipe.composition import verify_frozen
     from tests.unit_tests.run.experiment_configurations import entry, write_single_config
 
     path = tmp_path / "public.yaml"
@@ -31,7 +31,7 @@ def test_public_experiment_freezes_profile_before_recipe_preparation(tmp_path, m
     assert resolved["config"]["target"]["runtime"]["prompt_profile_identity"] == expected
     verify_frozen(resolved, resolved["config"])
     monkeypatch.setattr(
-        "corsi.agents.jiuwenswarm.environment.load_environment",
+        "corsi.harness.jiuwenswarm.environment.load_environment",
         lambda _: dict(backend="jiuwenswarm", source_dir=str(tmp_path), python_executable=sys.executable),
     )
     plan = plan_experiment(path, tmp_path / "prepared")
@@ -44,7 +44,7 @@ def test_public_experiment_freezes_profile_before_recipe_preparation(tmp_path, m
     frozen.write_text(yaml.safe_dump(resolved["config"]), encoding="utf-8")
     changed = deepcopy(expected)
     changed["profile_version"] = "unknown"
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.runner.prompt_profile_identity", lambda _: changed)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.runner.prompt_profile_identity", lambda _: changed)
     with pytest.raises(ValueError, match="identity changed"):
         load_experiment(frozen)
 
@@ -52,10 +52,10 @@ def test_public_experiment_freezes_profile_before_recipe_preparation(tmp_path, m
 @pytest.mark.unit
 @pytest.mark.usefixtures("local_component_checks")
 def test_resume_accepts_formatting_but_rejects_profile_version_change(tmp_path, monkeypatch):
-    from corsi.agents.jiuwenswarm.runtime import profile
+    from corsi.application import experiment_run
+    from corsi.application.experiment import plan_experiment
+    from corsi.harness.jiuwenswarm.runtime import profile
     from corsi.kernel.recipe import RecipeError
-    from corsi.run import experiment_run
-    from corsi.run.experiment import plan_experiment
     from tests.unit_tests.run.experiment_configurations import write_config
 
     config = write_config(
@@ -66,7 +66,7 @@ def test_resume_accepts_formatting_but_rejects_profile_version_change(tmp_path, 
         dataset="sampled",
     )
     monkeypatch.setattr(
-        "corsi.run.experiment.load_managed_environment",
+        "corsi.application.experiment.load_managed_environment",
         lambda *args: dict(source_dir=str(tmp_path), python_executable=sys.executable),
     )
     root = tmp_path / "experiment"
@@ -81,7 +81,7 @@ def test_resume_accepts_formatting_but_rejects_profile_version_change(tmp_path, 
     def stop_before_preparation(*args, **kwargs):
         raise PreparationReached
 
-    monkeypatch.setattr("corsi.doctor.environment_checks", stop_before_preparation)
+    monkeypatch.setattr("corsi.application.doctor.environment_checks", stop_before_preparation)
     with pytest.raises(PreparationReached):
         experiment_run.execute(run, resume=True, prepare_only=True, offline=True)
 

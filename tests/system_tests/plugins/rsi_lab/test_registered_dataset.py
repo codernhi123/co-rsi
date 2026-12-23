@@ -21,7 +21,7 @@ def test_dataset_import_packages_explicit_benchmark_and_grades(lab, monkeypatch)
     dataset = load("lab_dataset_test", PLUGIN / "tools/rsi_lab_dataset.py")
     project = PLUGIN.parents[1]
     workspace = root / "checkout"
-    for part in ("src", "examples", "library", "adapters", "config"):
+    for part in ("corsi", "examples"):
         shutil.copytree(project / part, workspace / part, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(project / "pyproject.toml", workspace)
     source = root / "sums.json"
@@ -52,7 +52,7 @@ def test_dataset_import_packages_explicit_benchmark_and_grades(lab, monkeypatch)
     def command(checkout, *args):
         env = dict(
             os.environ,
-            PYTHONPATH=os.pathsep.join((str(checkout / "src"), str(checkout))),
+            PYTHONPATH=str(checkout),
             OPENAI_API_KEY="offline-dataset-validation",
             OPENAI_BASE_URL="http://127.0.0.1:1",
             MODEL_NAME="offline-dataset-model",
@@ -92,7 +92,7 @@ def test_dataset_import_packages_explicit_benchmark_and_grades(lab, monkeypatch)
     assert status["status"] == "review", status.get("error")
     assert dataset.apply(core, workspace, job.name)["status"] == "applied"
 
-    benchmarks = workspace / "adapters/benchmarks"
+    benchmarks = workspace / "corsi/adapters/benchmark"
     assert {p.name for p in (benchmarks / slug).iterdir()} == {
         "__init__.py",
         "benchmark.py",
@@ -105,12 +105,12 @@ def test_dataset_import_packages_explicit_benchmark_and_grades(lab, monkeypatch)
     flat = json.loads(baseline.read_text())
     assert "schema_version" not in flat and flat["target"]["kind"] == "agent"
     assert flat["orchestrator"]["use"] == "evaluation" and flat["loop"]["max_attempts"] == 0
-    assert flat["evaluation"]["benchmark"]["module"] == "adapters.benchmarks.fixture_sums.benchmark"
-    assert (workspace / "adapters/benchmarks/registry.py").read_bytes() == (
-        project / "adapters/benchmarks/registry.py"
+    assert flat["evaluation"]["benchmark"]["module"] == "corsi.adapters.benchmark.fixture_sums.benchmark"
+    assert (workspace / "corsi/adapters/benchmark/registry.py").read_bytes() == (
+        project / "corsi/adapters/benchmark/registry.py"
     ).read_bytes()
-    assert (workspace / "src/corsi/views/reading.py").read_bytes() == (
-        project / "src/corsi/views/reading.py"
+    assert (workspace / "corsi/report/reading.py").read_bytes() == (
+        project / "corsi/report/reading.py"
     ).read_bytes()
     assert not {"extends", "dataset", "method", "harness"} & flat.keys()
     assert not baseline.with_name("dataset.yaml").exists()
@@ -121,9 +121,9 @@ def test_dataset_import_packages_explicit_benchmark_and_grades(lab, monkeypatch)
         """
 from pathlib import Path
 import sys
-from corsi.adapters.benchmarks.binding import resolve_type
+from corsi.adapters.benchmark.binding import resolve_type
 from corsi.contracts.benchmark import Task
-from corsi.run.experiment import load_experiment
+from corsi.application.experiment import load_experiment
 from corsi.substrate.preparation import PreparationContext, ScoringContext
 
 root = Path(sys.argv[1])

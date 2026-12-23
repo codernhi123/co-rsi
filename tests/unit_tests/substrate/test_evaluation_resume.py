@@ -6,23 +6,23 @@ from pathlib import Path
 
 import pytest
 
-from corsi.adapters.targets.harness.agent import AgentTarget
+from corsi.adapters.target.harness.agent import AgentTarget
 from corsi.contracts.benchmark import AdapterError, Task
 from corsi.kernel.assembly import create_run, resume_run
-from corsi.kernel.evaluation.managed import ManagedEvaluation
-from corsi.kernel.execution.supervisor import ProcessExecutor
-from corsi.kernel.recipe import normalize_recipe
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
-from corsi.substrate.evaluation.evaluator import (
+from corsi.kernel.dispatch.worker import ProcessExecutor
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
+from corsi.kernel.evaluation.evaluator import (
     Evaluator,
     Recovery,
     operator_feedback,
 )
+from corsi.kernel.evaluation.managed import ManagedEvaluation
+from corsi.kernel.recipe import normalize_recipe
+from corsi.report.reporting import read_report
 from corsi.substrate.metering.external_usage import UsageStats
 from corsi.substrate.metering.llm_meter import CallContext, UsageMeter, UsageRecorder
 from corsi.substrate.storage.archive import EventValidationError
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
-from corsi.views.reporting import read_report
 from tests.support.benchmark import evaluation_prepared, prepare_benchmark
 from tests.support.evaluation import Benchmark, Target
 from tests.support.recipe_components import Benchmark as RecipeBenchmark

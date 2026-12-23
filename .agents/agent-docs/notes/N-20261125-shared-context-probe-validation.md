@@ -7,10 +7,10 @@ id: N-20261125-shared-context-probe-validation
 modules:
 - operator-library
 files:
-- src/corsi/adapters/workers/agentic/workspace.py
-- adapters/benchmarks/cannbench/measurements/public_validation.py
+- corsi/adapters/worker/agentic/workspace.py
+- corsi/adapters/benchmark/cannbench/measurements/public_validation.py
 - tests/unit_tests/substrate/test_snapshot_projection.py
-- tests/unit_tests/adapters/benchmarks/cannbench/test_public_validation.py
+- tests/unit_tests/adapters/benchmark/cannbench/test_public_validation.py
 status: frozen
 sources:
 - id: B_20261125_1743_shared-context-probe-validation

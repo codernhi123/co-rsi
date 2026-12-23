@@ -100,7 +100,7 @@ class UtCheck:
             cmd.extend(["--base", base_ref])
         if args.head:
             cmd.extend(["--head", args.head])
-        return [*cmd, "--", "--cov=src/corsi", "--cov=library", *pytest_opts]
+        return [*cmd, "--", "--cov=corsi", *pytest_opts]
 
     def execute(self, args: argparse.Namespace) -> int:
         """执行 UT 流程并在 finally 中确保回传状态与 HTML 报告。"""
@@ -126,7 +126,7 @@ class UtCheck:
             "OBS_SK",
             "GITCODE_TOKEN",
             "PYTEST_ADDOPTS",
-            extra={"PYTHONPATH": f"{self.root / 'src'}:{self.root}"},
+            extra={"PYTHONPATH": str(self.root)},
         )
         rc = 1
         try:

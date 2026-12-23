@@ -39,7 +39,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 OBS_TYPE = "ruff_codecheck"
 REPORT_FILENAME = "ruff_codecheck.md"
 
-PROD_PATHS = ("src", "library", "adapters", "plugins", "apps", "scripts")
+PROD_PATHS = ("corsi", "plugins", "scripts")
 PROD_RULES = ("F821", "F823", "TID251")
 TEST_PATHS = ("tests/unit_tests", "tests/system_tests", "tests/support")
 TEST_RULES = ("F821", "F823")

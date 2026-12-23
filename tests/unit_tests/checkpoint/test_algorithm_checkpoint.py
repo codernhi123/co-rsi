@@ -3,12 +3,12 @@
 
 import pytest
 
-from corsi.checkpoint.algorithm import decode_state, encode_state
-from corsi.checkpoint.binding import checkpoint_for
-from corsi.checkpoint.compatibility import accepts, normalize
-from corsi.checkpoint.contracts import ImportContext, IncompatibleCheckpoint, UnsupportedStateVersion
 from corsi.contracts.models import AttemptStatus, AttemptSummary, Stage
-from corsi.kernel.execution.supervisor import encode
+from corsi.kernel.checkpoint.algorithm import decode_state, encode_state
+from corsi.kernel.checkpoint.binding import checkpoint_for
+from corsi.kernel.checkpoint.compatibility import accepts, normalize
+from corsi.kernel.checkpoint.contracts import ImportContext, IncompatibleCheckpoint, UnsupportedStateVersion
+from corsi.kernel.dispatch.worker import encode
 
 
 def _history():
@@ -118,7 +118,7 @@ def _context(*, scoring=False, source=None, target=None, scores=()):
 def test_dump_protocol_accepts_publish_keywords():
     import inspect
 
-    from corsi.checkpoint.contracts import AlgorithmCheckpoint
+    from corsi.kernel.checkpoint.contracts import AlgorithmCheckpoint
 
     parameters = inspect.signature(AlgorithmCheckpoint.dump).parameters
     assert parameters["index"].kind is inspect.Parameter.KEYWORD_ONLY
@@ -224,7 +224,7 @@ def test_algorithm_dump_declares_snapshots_and_evaluations(method, state, snapsh
 
 
 def test_undeclared_method_dump_omits_caller_baseline():
-    from corsi.checkpoint.algorithm import JsonCheckpoint
+    from corsi.kernel.checkpoint.algorithm import JsonCheckpoint
 
     saved = JsonCheckpoint("custom").dump(dict(versions=["root"]), baseline="base")
     assert saved.evaluations == ()

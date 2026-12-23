@@ -2,7 +2,6 @@
 """Exercise Artifact through the plugin API and the real Recipe subprocess."""
 
 import importlib.util
-import json
 import shutil
 import subprocess
 import time
@@ -38,7 +37,7 @@ def test_artifact_recipe_runs_and_exports(artifact_api, tmp_path, paper):
     if subprocess.run([docker, "image", "inspect", TEST_IMAGE], capture_output=True).returncode:
         pytest.skip("Requires the local RSI Lab artifact runtime image")
     runtime = tmp_path / "runtime"
-    for folder in ("src", "library", "tests", "config"):
+    for folder in ("corsi", "tests"):
         shutil.copytree(PROJECT / folder, runtime / folder, ignore=shutil.ignore_patterns("__pycache__"))
     scenario = "paper" if paper else "solver"
     scenario_dir = runtime / "examples" / scenario
@@ -54,7 +53,6 @@ def test_artifact_recipe_runs_and_exports(artifact_api, tmp_path, paper):
         expected = b"def solve():\n    return 1  # optimized\n"
     else:
         paper_scenario = PROJECT / "examples/paper_refinement"
-        shutil.copy2(PROJECT / "examples/__init__.py", runtime / "examples/__init__.py")
         shutil.copytree(
             paper_scenario,
             runtime / "examples/paper_refinement",
@@ -91,8 +89,10 @@ def test_artifact_recipe_runs_and_exports(artifact_api, tmp_path, paper):
         encoding="utf-8",
     )
     relative_manifest = (scenario_dir / "rsi-lab-artifact.yaml").relative_to(runtime)
-    (runtime / "config/official_cases.json").write_text(
-        json.dumps({"configurations": {}, "artifacts": {scenario: relative_manifest.as_posix()}}),
+    catalog_path = runtime / "corsi/application/catalog/catalog.yaml"
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    catalog_path.write_text(
+        yaml.safe_dump({"configurations": {}, "artifacts": {scenario: relative_manifest.as_posix()}}),
         encoding="utf-8",
     )
 

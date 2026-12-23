@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from apps.rsi_lab import swarm_planner
+from corsi.lab import swarm_planner
 from tests.support.replay import chat_sse_frame, dynamic_replay_server
 
 pytestmark = pytest.mark.live_env

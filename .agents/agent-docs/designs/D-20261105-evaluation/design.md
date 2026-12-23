@@ -7,14 +7,14 @@ id: D-20261105-evaluation
 modules:
 - evaluation
 files:
-- src/corsi/substrate/evaluation/evaluator.py
-- src/corsi/substrate/evaluation/evaluation_records.py
-- src/corsi/substrate/evaluation/outcomes.py
-- src/corsi/substrate/evaluation/bundles.py
-- src/corsi/substrate/evaluation/regrade.py
-- src/corsi/substrate/evaluation/guardrail_check.py
-- src/corsi/kernel/evaluation/managed.py
-- adapters/benchmarks/harbor/loader.py
+- corsi/kernel/evaluation/evaluator.py
+- corsi/kernel/evaluation/evaluation_records.py
+- corsi/kernel/evaluation/outcomes.py
+- corsi/kernel/evaluation/bundles.py
+- corsi/kernel/evaluation/regrade.py
+- corsi/substrate/storage/guardrail_check.py
+- corsi/kernel/evaluation/managed.py
+- corsi/adapters/benchmark/harbor/loader.py
 sources:
 - id: D-20261105-1420-evaluation-engine
   author: zhangzhongteng
@@ -40,34 +40,34 @@ Benchmark 的当前接入职责、任务准备与评分绑定已由[Benchmark �
 
 ## 职责与代码组织
 
-本模块维护评估计划与逐题调度（`evaluator.py`）、持久事实与终态归档（`evaluation_records.py`）、内核受管执行桥接（`managed.py`），以及 V1 离线双包防作弊评估组件：结果态模型（`outcomes.py`）、双阶段沙箱编排与清单（`bundles.py`）、零重跑复评（`regrade.py`）、护栏树不可变校验（`guardrail_check.py`）和 Harbor 任务前置静态检查与校准加载器（`harbor/loader.py`）。相邻的算子子进程环境隔离由 [command.py](../../../../src/corsi/substrate/process/command.py) 承担，结构化动作基元校验归 [actions.py](../../../../src/corsi/contracts/actions.py)。
+本模块维护评估计划与逐题调度（`evaluator.py`）、持久事实与终态归档（`evaluation_records.py`）、内核受管执行桥接（`managed.py`），以及 V1 离线双包防作弊评估组件：结果态模型（`outcomes.py`）、双阶段沙箱编排与清单（`bundles.py`）、零重跑复评（`regrade.py`）、护栏树不可变校验（`guardrail_check.py`）和 Harbor 任务前置静态检查与校准加载器（`harbor/loader.py`）。相邻的算子子进程环境隔离由 [command.py](../../../../corsi/substrate/process/command.py) 承担，结构化动作基元校验归 [actions.py](../../../../corsi/contracts/actions.py)。
 
 ```text
-src/corsi/substrate/evaluation/
+corsi/kernel/evaluation/
+├── managed.py             # ManagedEvaluation、批次波次派发与受管超时控制
 ├── evaluator.py           # 主评估调度、恢复计数、失败计分与反馈投影
 ├── evaluation_records.py  # 逐题事实增量落盘、失败重放与正式报告引用
 ├── outcomes.py            # VerdictState (GRADED/NO_VERDICT/GUARDRAIL_REJECTED) 与聚合
 ├── bundles.py             # CandidateBundle/VerifierBundle、ArtifactManifest、TwoStageEvaluator
-├── regrade.py             # 基于 ArtifactManifest 的零重跑阶段 B 复评
+└── regrade.py             # 基于 ArtifactManifest 的零重跑阶段 B 复评
+corsi/substrate/storage/
 └── guardrail_check.py     # 8 类资产分类与 verify_guardrail_tree_diff 护栏防篡改校验
-src/corsi/kernel/evaluation/
-└── managed.py             # ManagedEvaluation、批次波次派发与受管超时控制
-adapters/benchmarks/harbor/
+corsi/adapters/benchmark/harbor/
 └── loader.py              # HarborTaskLoader 三项前置静态安全检查与 oracle 校准
 ```
 
-入口见 [evaluator.py](../../../../src/corsi/substrate/evaluation/evaluator.py)、[managed.py](../../../../src/corsi/kernel/evaluation/managed.py)、[bundles.py](../../../../src/corsi/substrate/evaluation/bundles.py)、[outcomes.py](../../../../src/corsi/substrate/evaluation/outcomes.py)、[regrade.py](../../../../src/corsi/substrate/evaluation/regrade.py)、[guardrail_check.py](../../../../src/corsi/substrate/evaluation/guardrail_check.py) 与 [loader.py](../../../../adapters/benchmarks/harbor/loader.py)。
+入口见 [evaluator.py](../../../../corsi/kernel/evaluation/evaluator.py)、[managed.py](../../../../corsi/kernel/evaluation/managed.py)、[bundles.py](../../../../corsi/kernel/evaluation/bundles.py)、[outcomes.py](../../../../corsi/kernel/evaluation/outcomes.py)、[regrade.py](../../../../corsi/kernel/evaluation/regrade.py)、[guardrail_check.py](../../../../corsi/substrate/storage/guardrail_check.py) 与 [loader.py](../../../../corsi/adapters/benchmark/harbor/loader.py)。
 
 | 组成部分 | 负责的行为 | 交接对象与内容 | 代码入口 |
 | --- | --- | --- | --- |
-| 主评估引擎 | 固定任务清单/重复次数/失败计分规则，协调执行、判分与有限恢复，投影 Train/Validation 反馈 | 消费 `ManagedEvaluation` 与 `EvaluationRecorder`，向 Gate 与 Diagnose 交付不可变报告 | [evaluator.py](../../../../src/corsi/substrate/evaluation/evaluator.py) |
-| 受管评估桥接 | 为 Target/Benchmark 提供 `ProcessExecutor` 生命周期包装、`plan_dispatch_steps` 波次调度与 `EvaluationRecorder` | 绑定 `run_id`、`snapshot_id` 与固定 `conditions` | [managed.py](../../../../src/corsi/kernel/evaluation/managed.py) |
-| 评估记录器 | 顺序写入 `evaluations/<token>/<seq>.json` 逐题事实与 `metadata.report_path` | 持久化 `execute` 输出、`TaskScore` 与恢复计数 | [evaluation_records.py](../../../../src/corsi/substrate/evaluation/evaluation_records.py) |
-| 双包防作弊编排 | 拆分 `CandidateBundle`/`VerifierBundle`、编排阶段 A 销毁后执行阶段 B 断网判分、产出 `ArtifactManifest` | 调用 `SandboxBackend` 协议并接入 `verify_guardrail_tree_diff` | [bundles.py](../../../../src/corsi/substrate/evaluation/bundles.py) |
-| 裁决态与聚合 | 严格区分 `GRADED`、`NO_VERDICT`（6 类设施故障）与 `GUARDRAIL_REJECTED`，禁止故障折零 | 解析 `reward.txt`/`reward.json` 并输出 `judged_mean_score` 与 `conservative_mean_score` | [outcomes.py](../../../../src/corsi/substrate/evaluation/outcomes.py) |
-| 零重跑复评 | 校验已保存 `ArtifactManifest` 与磁盘文件 SHA-256 后重跑阶段 B | 直接交付 `EvaluationOutcome(agent_execution=None)` | [regrade.py](../../../../src/corsi/substrate/evaluation/regrade.py) |
-| 护栏防篡改校验 | 定义 8 类 Harness 资产分类，对前后文件树哈希差执行 `GUARDRAILS` 不可变检查 | 被 `TwoStageEvaluator` 调用；与 [command.py](../../../../src/corsi/substrate/process/command.py) 和 [actions.py](../../../../src/corsi/contracts/actions.py) 协同限制算子能力 | [guardrail_check.py](../../../../src/corsi/substrate/evaluation/guardrail_check.py) |
-| Harbor 加载与校准 | 执行 `allow_internet`、离线判分工具、Compose 宿主机挂载三项静态拦截，及 `oracle` 校准 | 产生强隔离 `HarborTaskPackage` 并调用 `TwoStageEvaluator` | [loader.py](../../../../adapters/benchmarks/harbor/loader.py) |
+| 主评估引擎 | 固定任务清单/重复次数/失败计分规则，协调执行、判分与有限恢复，投影 Train/Validation 反馈 | 消费 `ManagedEvaluation` 与 `EvaluationRecorder`，向 Gate 与 Diagnose 交付不可变报告 | [evaluator.py](../../../../corsi/kernel/evaluation/evaluator.py) |
+| 受管评估桥接 | 为 Target/Benchmark 提供 `ProcessExecutor` 生命周期包装、`plan_dispatch_steps` 波次调度与 `EvaluationRecorder` | 绑定 `run_id`、`snapshot_id` 与固定 `conditions` | [managed.py](../../../../corsi/kernel/evaluation/managed.py) |
+| 评估记录器 | 顺序写入 `evaluations/<token>/<seq>.json` 逐题事实与 `metadata.report_path` | 持久化 `execute` 输出、`TaskScore` 与恢复计数 | [evaluation_records.py](../../../../corsi/kernel/evaluation/evaluation_records.py) |
+| 双包防作弊编排 | 拆分 `CandidateBundle`/`VerifierBundle`、编排阶段 A 销毁后执行阶段 B 断网判分、产出 `ArtifactManifest` | 调用 `SandboxBackend` 协议并接入 `verify_guardrail_tree_diff` | [bundles.py](../../../../corsi/kernel/evaluation/bundles.py) |
+| 裁决态与聚合 | 严格区分 `GRADED`、`NO_VERDICT`（6 类设施故障）与 `GUARDRAIL_REJECTED`，禁止故障折零 | 解析 `reward.txt`/`reward.json` 并输出 `judged_mean_score` 与 `conservative_mean_score` | [outcomes.py](../../../../corsi/kernel/evaluation/outcomes.py) |
+| 零重跑复评 | 校验已保存 `ArtifactManifest` 与磁盘文件 SHA-256 后重跑阶段 B | 直接交付 `EvaluationOutcome(agent_execution=None)` | [regrade.py](../../../../corsi/kernel/evaluation/regrade.py) |
+| 护栏防篡改校验 | 定义 8 类 Harness 资产分类，对前后文件树哈希差执行 `GUARDRAILS` 不可变检查 | 被 `TwoStageEvaluator` 调用；与 [command.py](../../../../corsi/substrate/process/command.py) 和 [actions.py](../../../../corsi/contracts/actions.py) 协同限制算子能力 | [guardrail_check.py](../../../../corsi/substrate/storage/guardrail_check.py) |
+| Harbor 加载与校准 | 执行 `allow_internet`、离线判分工具、Compose 宿主机挂载三项静态拦截，及 `oracle` 校准 | 产生强隔离 `HarborTaskPackage` 并调用 `TwoStageEvaluator` | [loader.py](../../../../corsi/adapters/benchmark/harbor/loader.py) |
 
 ## 核心模型与事实归属
 
@@ -85,13 +85,13 @@ adapters/benchmarks/harbor/
 
 单题模型调用额度由可信网关核对，Target 负责验证拒绝、结算和清理回执。启用额度失败计分后，评估条件冻结策略，Evaluator 按单题结算，恢复路径复用这条终态。覆盖率继续反映官方判分数量，汇总使用全计划分母。确认单题执行超时后，评估器先用完冻结的重试额度，再确认本题是否按超时计分。接续评估保存这条终态及其重试事实。 [失败与完整性契约](../../specs/S-05-evaluation-engine.md)
 
-[评估器](../../../../src/corsi/substrate/evaluation/evaluator.py) · [受管评估](../../../../src/corsi/kernel/evaluation/managed.py) · [单题恢复测试](../../../../tests/unit_tests/kernel/evaluation/test_evaluation_recovery.py)
+[评估器](../../../../corsi/kernel/evaluation/evaluator.py) · [受管评估](../../../../corsi/kernel/evaluation/managed.py) · [单题恢复测试](../../../../tests/unit_tests/kernel/evaluation/test_evaluation_recovery.py)
 
 ## 一次完整运行
 
 ### 1. 任务准备与三分评估主链
 
-准备过程固定数据来源、成员、顺序、分割及评分协议，将题面与判分资料分开。抽样、全量与固定包具有不同身份；固定包校验预期成员和摘要。QA 的上下文、答案规约和评分细则随基准适配器维护。SearchQA 的文本 EM/F1 与 SkillOpt Hard/F1 保持独立，HotpotQA 只按所选答案评分协议汇总。协议、任务成员、执行条件或 grader 变化时，保留为独立比较条件。Train 提供允许的逐题反馈，Gate 比较父子报告并向普通优化输入投影公开字段，Test 用于最终审计。独立基线或冻结迁移可以走 `evaluate`，Sealed-only 的真实分割保留为零 Train、零 Gate。[评分契约](../../specs/S-05-evaluation-engine.md) · [Benchmark 注册](../../../../adapters/benchmarks/registry.py) · [相关设计](../D-20261105-benchmark-integration/design.md)
+准备过程固定数据来源、成员、顺序、分割及评分协议，将题面与判分资料分开。抽样、全量与固定包具有不同身份；固定包校验预期成员和摘要。QA 的上下文、答案规约和评分细则随基准适配器维护。SearchQA 的文本 EM/F1 与 SkillOpt Hard/F1 保持独立，HotpotQA 只按所选答案评分协议汇总。协议、任务成员、执行条件或 grader 变化时，保留为独立比较条件。Train 提供允许的逐题反馈，Gate 比较父子报告并向普通优化输入投影公开字段，Test 用于最终审计。独立基线或冻结迁移可以走 `evaluate`，Sealed-only 的真实分割保留为零 Train、零 Gate。[评分契约](../../specs/S-05-evaluation-engine.md) · [Benchmark 注册](../../../../corsi/adapters/benchmark/registry.py) · [相关设计](../D-20261105-benchmark-integration/design.md)
 
 
 
@@ -109,7 +109,7 @@ JiuwenSwarm 连续遇到已归档的网关 502 并在重试中超时时，内核
 3. 可重试失败先核对旧执行结束状态，再按对应阶段恢复计数和延迟；`grade` 重试复用已保存输出，`execute` 失败依可重试性决定是否重派。取消、预算、执行不确定和重试耗尽保留各自状态。
 4. 汇总记录计划数、实际覆盖和失败计分并保留完成性；Diagnose 与 Gate 消费各自的反馈投影。
 
-此外，ACE 的 Train 反思通过 `ACEReflectionBenchmark` 改变执行题面而不改原题评分含义（详见 [S-05](../../specs/S-05-evaluation-engine.md)），`TrainProbe` 测初筛所需的训练成绩，论文成对评测发生在父子 Gate 报告之后（见 [TrainProbe](../../../../src/corsi/kernel/evaluation/probe.py) 与 [论文场景](../D-20261112-paper-refinement/design.md)）。
+此外，ACE 的 Train 反思通过 `ACEReflectionBenchmark` 改变执行题面而不改原题评分含义（详见 [S-05](../../specs/S-05-evaluation-engine.md)），`TrainProbe` 测初筛所需的训练成绩，论文成对评测发生在父子 Gate 报告之后（见 [TrainProbe](../../../../corsi/kernel/evaluation/probe.py) 与 [论文场景](../D-20261112-paper-refinement/design.md)）。
 
 ### 2. V1 双包离线防作弊评测、护栏与复评
 
@@ -141,7 +141,7 @@ sequenceDiagram
 ```
 
 1. **阶段 A 强制销毁与阶段 B 断网独占**：阶段 A 完成后经 `sanitize_copy_out_tar(raw_tar, collect_rejected=True)` 提取输出产物落盘并生成 `ArtifactManifest`，随后在 `finally` 中调用 `backend_a.destroy(handle_a)`；若 `destroy()` 未返回 `True`，直接抛出 `RuntimeError` 中止，绝不在候选进程存活时启动阶段 B。阶段 B 通过 `enforce_stage_b_spec` 强制 `role="verifier"`、`network_mode="no-network"`、`allowed_domains=()`、`proxy_port=None`，并让 `VerifierBundle` 文件覆写同名产物路径，确保候选无法篡改判分脚本。
-2. **8 类资产护栏 Diff 校验**：`guardrail_check.py` 定义 8 类资产（`HarnessAssetClass`），仅有 `GUARDRAILS` 经 `is_immutable()` 判定为绝对不可变。阶段 A 结束后，`TwoStageEvaluator` 调用 `verify_guardrail_tree_diff(before, after, guardrail_globs)` 检查受保护文件是否发生新增、删除或修改；若命中直接返回 `VerdictState.GUARDRAIL_REJECTED` 并阻断评分。配合算子侧 [command.py](../../../../src/corsi/substrate/process/command.py) 的 `run_operator_in_subprocess`（使用 `ExecEnvPolicy.sanitize_env(..., disable_local_hooks=True)` 清洗环境及进程组超时强杀）与 [actions.py](../../../../src/corsi/contracts/actions.py)（将算子动作限制为 `READ_FILE`/`PATCH_FILE`/`RUN_PUBLIC_TESTS`/`QUERY_HISTORY`/`SUBMIT_CANDIDATE` 五种结构化原语），从动作、子进程和文件树三层收口自演化越权。
+2. **8 类资产护栏 Diff 校验**：`guardrail_check.py` 定义 8 类资产（`HarnessAssetClass`），仅有 `GUARDRAILS` 经 `is_immutable()` 判定为绝对不可变。阶段 A 结束后，`TwoStageEvaluator` 调用 `verify_guardrail_tree_diff(before, after, guardrail_globs)` 检查受保护文件是否发生新增、删除或修改；若命中直接返回 `VerdictState.GUARDRAIL_REJECTED` 并阻断评分。配合算子侧 [command.py](../../../../corsi/substrate/process/command.py) 的 `run_operator_in_subprocess`（使用 `ExecEnvPolicy.sanitize_env(..., disable_local_hooks=True)` 清洗环境及进程组超时强杀）与 [actions.py](../../../../corsi/contracts/actions.py)（将算子动作限制为 `READ_FILE`/`PATCH_FILE`/`RUN_PUBLIC_TESTS`/`QUERY_HISTORY`/`SUBMIT_CANDIDATE` 五种结构化原语），从动作、子进程和文件树三层收口自演化越权。
 3. **区分 `NO_VERDICT` 与 `GRADED(0.0)` 及零重跑复评**：`aggregate_outcomes` 独立统计 `graded_count`、`no_verdict_count`、`guardrail_rejected_count` 与 `no_verdict_rate`，分别计算 `judged_mean_score`（分母仅计 `GRADED`）和 `conservative_mean_score`（分母计 `GRADED + GUARDRAIL_REJECTED`），绝不将 `PREFLIGHT_UNAVAILABLE`、OOM 或超时 `124` 伪装成能力得分 `0.0`。复评阶段通过 `regrade_from_manifest` 核验 `source_completed=True`、`task_id`、`required_inputs`、无符号链接及磁盘产物 SHA-256 一致性后，仅启动阶段 B 重跑评分（`agent_execution=None`），无需再次运行昂贵的候选代理。
 4. **Harbor 前置静态安检与 `oracle` 校准**：`HarborTaskLoader.load()` 在创建任何沙箱之前执行 `validate_harbor_task_static` 三项阻塞校验：
    - `_check_allow_internet`：拒绝 `task.toml` 顶层或 `[verifier]`/`[environment]` 中的 `allow_internet=true` 及 `network="public"`/`network_mode="public"`。
@@ -158,7 +158,7 @@ sequenceDiagram
 ## 关键选择与适用边界
 
 - **当前已接入主链**：`Evaluator`、`ManagedEvaluation` 与 `EvaluationRecorder` 已承担全仓三分评估、波次并发调度、逐题恢复、失败计分与反馈投影，且主 `Evaluator` 报告已通过 `verdict_summary_from_items` 原生输出兼容的 `judged_mean_score`、`no_verdict_count` 与 `guardrail_rejected_count`（`NO_VERDICT` 绝不折算为 `0.0`，合法 `0.0` 仍计入均分）；`ACEReflectionBenchmark` 反思包装已在 ACE 算法主链运行；`TwoStageEvaluator` 已在 `evaluate_task` 内接入 `verify_guardrail_tree_diff` 护栏检查并直接复用 `payload.py` tar 原语，且被 `HarborTaskLoader.run_oracle_calibration` 直接调用。
-- **已实现待接主链 / 待目标环境验收**：`TwoStageEvaluator` 与 `regrade_from_manifest` 尚待接入主 `Evaluator` 作为容器型基准的默认调度通路；`HarborTaskLoader` 尚待在 [Benchmark 注册表](../../../../adapters/benchmarks/registry.py) 注册为正式 `Benchmark` 适配器；基于真实 Docker/Linux 容器的双阶段沙箱与 Harbor 任务执行尚待在独立 Linux 宿主机现场验收（当前以内存双阶段假后端及本地单测验证契约）。
+- **已实现待接主链 / 待目标环境验收**：`TwoStageEvaluator` 与 `regrade_from_manifest` 尚待接入主 `Evaluator` 作为容器型基准的默认调度通路；`HarborTaskLoader` 尚待在 [Benchmark 注册表](../../../../corsi/adapters/benchmark/registry.py) 注册为正式 `Benchmark` 适配器；基于真实 Docker/Linux 容器的双阶段沙箱与 Harbor 任务执行尚待在独立 Linux 宿主机现场验收（当前以内存双阶段假后端及本地单测验证契约）。
 
 | 选择 | 依据 | 代价 | 重新考虑条件 |
 | --- | --- | --- | --- |
@@ -166,7 +166,7 @@ sequenceDiagram
 | 先销毁阶段 A 沙箱再启动断网阶段 B | 彻底阻断候选后台残留进程在判分期偷窥 `VerifierBundle` 或篡改奖励文件 | 每次双阶段评测需经历两次容器/沙箱创建与销毁开销 | 仅在轻量不可变快照复用且确认零状态泄漏时考虑镜像级热复用 |
 | Harbor 加载期静态拒绝未离线工具安装与宿主机 bind | 在拉起任何容器前拦截隐藏联机依赖与宿主逃逸配置 | 部分未预先打入镜像的旧 Harbor 任务需重新构建离线镜像后方可接入 | 建立统一受控私有 PyPI/APT 镜像代理后可扩展白名单校验规则 |
 
-验证入口见 [主评估器测试](../../../../tests/unit_tests/substrate/test_evaluator.py)、[评估断点续跑测试](../../../../tests/unit_tests/substrate/test_evaluation_resume.py)、[单题恢复测试](../../../../tests/unit_tests/kernel/evaluation/test_evaluation_recovery.py)、[分包与裁决单测](../../../../tests/unit_tests/substrate/evaluation/test_bundles_and_outcomes.py)、[双阶段与复评重放测试](../../../../tests/system_tests/substrate/evaluation/test_two_stage_replay_e2e.py)、[护栏树校验测试](../../../../tests/unit_tests/substrate/evaluation/test_guardrail_check.py)、[主评估三态汇总测试](../../../../tests/unit_tests/substrate/evaluation/test_evaluator_verdict_summary.py) 与 [Harbor 加载测试](../../../../tests/unit_tests/adapters/benchmarks/test_harbor_loader.py)。
+验证入口见 [主评估器测试](../../../../tests/unit_tests/substrate/test_evaluator.py)、[评估断点续跑测试](../../../../tests/unit_tests/substrate/test_evaluation_resume.py)、[单题恢复测试](../../../../tests/unit_tests/kernel/evaluation/test_evaluation_recovery.py)、[分包与裁决单测](../../../../tests/unit_tests/substrate/evaluation/test_bundles_and_outcomes.py)、[双阶段与复评重放测试](../../../../tests/system_tests/substrate/evaluation/test_two_stage_replay_e2e.py)、[护栏树校验测试](../../../../tests/unit_tests/substrate/evaluation/test_guardrail_check.py)、[主评估三态汇总测试](../../../../tests/unit_tests/substrate/evaluation/test_evaluator_verdict_summary.py) 与 [Harbor 加载测试](../../../../tests/unit_tests/adapters/benchmark/test_harbor_loader.py)。
 
 ## 契约划分与关联
 

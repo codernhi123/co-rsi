@@ -7,17 +7,17 @@ id: S-14-runtime-logging
 modules:
 - observability
 files:
-- src/corsi/substrate/telemetry/runtime_logging.py
-- src/corsi/substrate/telemetry/log_redaction.py
-- src/corsi/kernel/execution/output_capture.py
-- src/corsi/kernel/execution/supervisor.py
-- src/corsi/kernel/assembly.py
-- src/corsi/cli.py
-- src/corsi/substrate/storage/run_events.py
-- src/corsi/substrate/telemetry/observation_stream.py
-- src/corsi/kernel/execution/worker_model.py
-- src/corsi/kernel/runtime.py
-- src/corsi/kernel/execution/worker_events.py
+- corsi/substrate/telemetry/runtime_logging.py
+- corsi/substrate/telemetry/log_redaction.py
+- corsi/substrate/execution/output_capture.py
+- corsi/substrate/execution/supervisor.py
+- corsi/kernel/assembly.py
+- corsi/cli/main.py
+- corsi/substrate/storage/run_events.py
+- corsi/substrate/telemetry/observation_stream.py
+- corsi/kernel/dispatch/worker_model.py
+- corsi/kernel/runtime.py
+- corsi/kernel/dispatch/worker_events.py
 - tests/unit_tests/kernel/test_worker_events.py
 ---
 

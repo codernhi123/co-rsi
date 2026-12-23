@@ -7,7 +7,7 @@ import pytest
 
 from corsi.contracts.benchmark import AdapterError, Task, metric, prepared_benchmark
 from corsi.contracts.evaluation import validate_report
-from corsi.substrate.evaluation.evaluator import Evaluator, Recovery, operator_feedback
+from corsi.kernel.evaluation.evaluator import Evaluator, Recovery, operator_feedback
 from tests.support.benchmark import evaluation_prepared
 from tests.support.evaluation import Benchmark, Target, run, setup
 
@@ -146,7 +146,7 @@ def test_execution_timeout_scoring_does_not_override_fatal_facility_failure():
 
 @pytest.mark.parametrize("max_retries", [0, 2])
 def test_excluded_timeout_preserves_failure_without_scoring(max_retries):
-    from corsi.substrate.scheduling.retry_policy import RetryPolicy
+    from corsi.substrate.execution.retry_policy import RetryPolicy
 
     evaluator, target, _, _ = setup("test")
     target.requires_usage = True
@@ -251,7 +251,7 @@ def test_conditions_exclude_snapshot_and_include_grader():
 def test_validation_accepts_reordering_rejects_identity_errors():
     import copy
 
-    from corsi.substrate.evaluation.evaluator import validate_comparable, validate_report
+    from corsi.kernel.evaluation.evaluator import validate_comparable, validate_report
 
     evaluator, _, _, _ = setup("val")
     report = run(evaluator, split="val")
@@ -398,7 +398,7 @@ def test_rollout_rejects_non_train_feedback():
 
 def test_malformed_execution_usage_does_not_crash_metric_or_gate_projection():
     from corsi.contracts.benchmark import observed_tokens
-    from corsi.substrate.evaluation.evaluator import validation_feedback
+    from corsi.kernel.evaluation.evaluator import validation_feedback
 
     for receipt, tokens in (
         ("malformed", 0),
@@ -458,7 +458,7 @@ def test_archive_persists_each_fact_before_grading(tmp_path):
     import json
 
     from corsi.contracts.models import FileState
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
     from corsi.substrate.storage.archive import Archive
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 
@@ -598,7 +598,7 @@ def test_repetition_and_seed_reach_target():
 
 
 def test_recorder_retry_never_reexecutes_completed_work(tmp_path, monkeypatch):
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
     from corsi.substrate.storage.archive import Archive
 
     archive = Archive(tmp_path, "run", snapshots={})
@@ -732,7 +732,7 @@ def test_required_usage_cannot_be_bypassed_by_payload_marker():
 
 
 def test_failure_rule_change_conflicts_with_saved_evaluation(tmp_path):
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
     from corsi.substrate.storage.archive import Archive
     from tests.unit_tests.substrate.solver_snapshot import solver_snapshot
 
@@ -747,7 +747,7 @@ def test_failure_rule_change_conflicts_with_saved_evaluation(tmp_path):
 
 
 def _incomplete_evaluation(tmp_path, split, *, invocation=None):
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
     from corsi.substrate.storage.archive import Archive
     from tests.unit_tests.substrate.solver_snapshot import solver_snapshot
 
@@ -792,7 +792,7 @@ def incomplete_test(tmp_path):
 
 
 def test_train_recovery_keeps_graded_facts_and_completes_same_attempt(tmp_path):
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 
     archive, options, source = _incomplete_evaluation(tmp_path, "train")
     assert [item["status"] for item in source["items"]] == ["graded", "error"] + ["not_started"] * 8
@@ -823,7 +823,7 @@ def test_train_recovery_keeps_graded_facts_and_completes_same_attempt(tmp_path):
 
 
 def test_train_recovery_rejects_nonmatching_or_unmanaged_evaluation(tmp_path):
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 
     for mismatch in ("attempt", "val", "manual_source"):
         work = tmp_path / mismatch
@@ -846,7 +846,7 @@ def test_train_recovery_rejects_nonmatching_or_unmanaged_evaluation(tmp_path):
 def test_new_test_recovers_only_official_item_facts(incomplete_test, parallelism):
     from unittest.mock import Mock
 
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 
     archive, options, source = incomplete_test
     evaluator, target, benchmark, _ = setup("test", save=EvaluationRecorder(archive))
@@ -906,7 +906,7 @@ def test_new_test_recovers_only_official_item_facts(incomplete_test, parallelism
 
 
 def test_test_recovery_resumes_after_saving_reused_item(incomplete_test, monkeypatch):
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 
     archive, options, source = incomplete_test
     request = dict(evaluation_id="test-audit-recovered", recover_from=source["evaluation_id"], **options)
@@ -939,7 +939,7 @@ def test_test_recovery_resumes_after_saving_reused_item(incomplete_test, monkeyp
 
 @pytest.mark.parametrize("mismatch", ["conditions", "tampered_fact"])
 def test_test_recovery_rejects_invalid_source_before_dispatch(incomplete_test, mismatch):
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 
     archive, options, source = incomplete_test
     evaluator, target, _, _ = setup("test", save=EvaluationRecorder(archive))

@@ -22,7 +22,7 @@
 ```yaml
 evaluation:
   benchmark:
-    module: adapters.benchmarks.configured.benchmark
+    module: corsi.adapters.benchmark.configured.benchmark
     name: ConfiguredBenchmark
     config:
       manifest: tasks.json
@@ -34,7 +34,7 @@ orchestrator:
       use: task_function_gate
       config:
         function:
-          module: examples.configured_judge.gate
+          module: examples.configured_judge.src.gate
           name: admit
 ```
 
@@ -58,8 +58,8 @@ model:
 ## 3. 独立消费公共判断能力
 
 ```python
-from adapters.benchmarks.common.judge.checks import EvaluationPlan, evaluate
-from adapters.benchmarks.common.judge.evidence import collect
+from corsi.adapters.benchmark.judge.checks import EvaluationPlan, evaluate
+from corsi.adapters.benchmark.judge.evidence import collect
 
 plan = EvaluationPlan.create(task_plan)
 evidence = collect(source_specs, read_verified_bytes)
@@ -90,11 +90,11 @@ v1/v2已准备的运行不能直接用v3恢复；应保留旧实现恢复原运�
 
 ```yaml
 benchmark:
-  module: adapters.benchmarks.hybrid.benchmark
+  module: corsi.adapters.benchmark.hybrid.benchmark
   name: HybridBenchmark
   config:
     native:
-      module: adapters.benchmarks.humanevalplus.benchmark
+      module: corsi.adapters.benchmark.humanevalplus.benchmark
       name: HumanEvalPlus
       config:
         dataset: frozen-data.jsonl
@@ -109,9 +109,9 @@ primary_metric: native.correct
 
 checks.json 的任务 ID、split 与原生任务一致；源代码由 Target 发布为 answer。输出保留 native.correct、checks.quality_lower_bound 和 native_pass 等独立指标。不把附加得分当作代码测试通过。
 
-通用任务 Gate 使用 `adapters.benchmarks.common.judge.policy.admit`，通过 TaskFunctionGate 的 parameters 配置主指标方向、最小改善、上下界和退化容忍。必须检查就绪和硬条件；已声明的原生／必需检查失败不能由省略阈值或 Pairwise 胜出绕过。
+通用任务 Gate 使用 `corsi.adapters.benchmark.judge.policy.admit`，通过 TaskFunctionGate 的 parameters 配置主指标方向、最小改善、上下界和退化容忍。必须检查就绪和硬条件；已声明的原生／必需检查失败不能由省略阈值或 Pairwise 胜出绕过。
 
-可选正式文本比较设置 `evaluation.pairwise`，module 为 `adapters.benchmarks.configured.pairwise`，name 为 `ConfiguredPairwiseEvaluator`，config 为 `{paths: [report.md], requirements: 明确任务要求, rubric: 比较尺度, timeout: 120}`。模型配置复用 ConfiguredBenchmark 的 model（混合任务使用 checks.model）。比较报告进入既有归档和恢复，不直接改版本状态。
+可选正式文本比较设置 `evaluation.pairwise`，module 为 `corsi.adapters.benchmark.configured.pairwise`，name 为 `ConfiguredPairwiseEvaluator`，config 为 `{paths: [report.md], requirements: 明确任务要求, rubric: 比较尺度, timeout: 120}`。模型配置复用 ConfiguredBenchmark 的 model（混合任务使用 checks.model）。比较报告进入既有归档和恢复，不直接改版本状态。
 
 ## 6. PPT 结构、数值与页图检查
 
@@ -123,7 +123,7 @@ checks.json 的任务 ID、split 与原生任务一致；源代码由 Target 发
 
 该证据用于声明的 vlm 检查。所有页图均归档，但模型只读取检查项引用的页；报告 coverage 表示检查项完成比例，不代表视觉检查了整份 PPT。配合 pptx_count、pptx_bounds、pptx_text、pptx_number 做页数、几何边界、章节与数值检查。数值真值应绑定受信任的准备参考或只读原始数据，不允许候选同时改动来源和结论后自行证明正确。
 
-`examples.configured_judge.target.FrozenArtifactsTarget` 可把快照内显式 files 映射发布为命名产物，例如 `files: {deck: deck.pptx}`；这是评估已冻结文件的 Target，不负责自动生成或修改 PPT。
+`examples.configured_judge.src.target.FrozenArtifactsTarget` 可把快照内显式 files 映射发布为命名产物，例如 `files: {deck: deck.pptx}`；这是评估已冻结文件的 Target，不负责自动生成或修改 PPT。
 
 结构范围不涵盖继承/旋转/分组坐标；这些情形返回未知，不冒充通过。视觉检查依据真实页图判断遮挡，不能仅看对象框高度。现有 PPT 集成测试可用 CORSI_TEST_PPTX 指定受控四页样本运行，验证归档与恢复；实际裁判效果需另看受控样本报告，不能由此单测推导。
 
@@ -144,8 +144,8 @@ PDF 与重算需配置 renderer_image。现有基础镜像可用 Dockerfile.offi
 标准工作流（在仓库根目录、既有虚拟环境执行）：
 
 ```bash
-PYTHONPATH=src:. .venv/bin/python -m adapters.benchmarks.common.judge.planning draft --input tasks.json --output draft.json
-PYTHONPATH=src:. .venv/bin/python -m adapters.benchmarks.common.judge.planning confirm --input draft.json --output confirmed.json --reviewer '<实际复核者>' --digest '<实际审阅的draft.digest>'
+PYTHONPATH=. .venv/bin/python -m corsi.adapters.benchmark.judge.planning draft --input tasks.json --output draft.json
+PYTHONPATH=. .venv/bin/python -m corsi.adapters.benchmark.judge.planning confirm --input draft.json --output confirmed.json --reviewer '<实际复核者>' --digest '<实际审阅的draft.digest>'
 ```
 
 模型草稿使用 `propose --input proposal-request.json --output draft.json --model <模型名>`；输入包含 task_id、requirements、evidence、references、split 和可选 timeout，模型环境变量沿用公共客户端。生成失败输出 error 而非可执行清单。确认时必须实际审阅条款和证据，不把摘要校验当成语义完整性校验；confirmed.json 可直接作为 Benchmark.manifest。原有人工清单兼容。
@@ -155,7 +155,7 @@ PYTHONPATH=src:. .venv/bin/python -m adapters.benchmarks.common.judge.planning c
 - 论文模板：`paper_profile.paper_row(...)` 接收明确条款、实验JSON及BibTeX，生成普通清单；数值、结论范围和引用键分别核验，不替换旧论文L1/L2。
 - 正式多产物比较：Pairwise配置以 sources 替代 paths，例如 `[{"id":"page","path":"report.pptx","format":"pptx_page","selector":{"slide":2}}, {"id":"data","path":"data.json","format":"json","selector":{"path":[]}}]`。复用 Benchmark 的模型与渲染镜像。没有声明的页或文件不算已比较。
 
-真实受控验证脚本为 `validate_capabilities.py --output <全新目录> --model-env <已有环境文件> --ppt-fixtures <已有四页PPT样本目录>`；先冻结输入与预期，再评估，不覆盖旧目录。结果不能外推通用准确率，详见运行目录的协议、逐项报告和验收说明。完整契约见 S-39。
+真实受控验证脚本为 `python -m tests.acceptance.configured_judge.validate_capabilities --output <全新目录> --model-env <已有环境文件> --ppt-fixtures <已有四页PPT样本目录>`；先冻结输入与预期，再评估，不覆盖旧目录。结果不能外推通用准确率，详见运行目录的协议、逐项报告和验收说明。完整契约见 S-39。
 
 
 ## 公共能力补充配置
@@ -172,4 +172,4 @@ PYTHONPATH=src:. .venv/bin/python -m adapters.benchmarks.common.judge.planning c
 
 证据格式新增`docx_pages`（空selector）、`pdf_page_ocr`（`page/language/min_confidence`）和`png_ocr`（`language/min_confidence`）。需使用包含Tesseract的固定Office镜像；低于门槛的OCR返回未知。段落重复导致的分页歧义单独记录，页码对应实际渲染版本。
 
-混合评估可接收`metering=gateway`的原生适配器，可信网关审计可通过`common.judge.gateway_usage.receipts`转成逐请求回执。先完成网关settle，再返回回执；不再额外上报同批调用的总账。受管恢复验证在`tests/system_tests/adapters/benchmarks/test_gateway_recipe.py`，分页/OCR容器验证在`test_pagination_ocr_integration.py`。
+混合评估可接收`metering=gateway`的原生适配器，可信网关审计可通过`corsi.adapters.benchmark.judge.gateway_usage.receipts`转成逐请求回执。先完成网关settle，再返回回执；不再额外上报同批调用的总账。受管恢复验证在`tests/system_tests/adapters/benchmark/test_gateway_recipe.py`，分页/OCR容器验证在`test_pagination_ocr_integration.py`。

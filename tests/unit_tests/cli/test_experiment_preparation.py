@@ -6,9 +6,9 @@ import json
 import pytest
 import yaml
 
+from corsi.application import experiment_run as workflow
 from corsi.cli import main
-from corsi.reports import publication as output
-from corsi.run import experiment_run as workflow
+from corsi.report import publication as output
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile
 
 pytestmark = pytest.mark.unit
@@ -17,9 +17,8 @@ pytestmark = pytest.mark.unit
 @pytest.fixture(autouse=True)
 def reading_view_preflight(monkeypatch):
     """These unit tests use fake archives; real preflight is covered by integration tests."""
-    from corsi import doctor
+    from corsi.application import doctor, experiment
     from corsi.kernel import recipe
-    from corsi.run import experiment
 
     def validate(path, destination, **kwargs):
         resolved = experiment.load_experiment(path)
@@ -36,7 +35,7 @@ def reading_view_preflight(monkeypatch):
     monkeypatch.setattr(doctor, "environment_checks", lambda *a, **kw: [])
     # This fixture has no real archive or snapshots. Public-flow integration
     # tests exercise the authoritative usage interpretation separately.
-    from corsi.reports import usage as experiment_usage
+    from corsi.report import usage as experiment_usage
 
     monkeypatch.setattr(
         experiment_usage,

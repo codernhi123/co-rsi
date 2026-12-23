@@ -6,8 +6,8 @@ import json
 
 import pytest
 
+from corsi.kernel.dispatch.worker import ProcessExecutor
 from corsi.kernel.evaluation.managed import ManagedEvaluation
-from corsi.kernel.execution.supervisor import ProcessExecutor
 from tests.support.benchmark import evaluation_prepared
 from tests.support.evaluation import Benchmark as BaseBenchmark
 from tests.support.evaluation import run, setup
@@ -118,7 +118,7 @@ def test_real_grade_timeout_remains_fatal(tmp_path):
 
 
 def test_current_execution_cannot_use_legacy_deadline_exception(current_execution_copy):
-    from corsi.kernel.execution.supervisor import ExecutionUncertain
+    from corsi.kernel.dispatch.worker import ExecutionUncertain
 
     executor, directory = current_execution_copy
     path = directory / "request.json"

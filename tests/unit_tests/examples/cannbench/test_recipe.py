@@ -8,7 +8,7 @@ import pytest
 from examples.cannbench.optimize_operator import build_recipe, prepare_seed
 from tests.support.cannforge import write_fake_cannforge
 from tests.support.paths import PROJECT
-from tests.unit_tests.adapters.benchmarks.cannbench.product_inputs import inputs, make_dataset
+from tests.unit_tests.adapters.benchmark.cannbench.product_inputs import inputs, make_dataset
 from tests.unit_tests.examples.cannbench.knowledge_files import resources
 
 pytestmark = [

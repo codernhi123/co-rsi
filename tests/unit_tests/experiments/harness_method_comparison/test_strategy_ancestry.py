@@ -3,16 +3,29 @@
 
 import pytest
 
-from tests.support.paths import PROJECT
-
 pytestmark = pytest.mark.unit
 
 
-def test_a_configuration_has_no_legacy_strategy_ancestors():
-    from corsi.run.experiment import load_experiment
+def test_a_configuration_has_no_legacy_strategy_ancestors(tmp_path):
+    import yaml
 
-    path = PROJECT / "examples/searchqa_harness/variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-component.yaml"
+    from corsi.application.experiment import load_experiment
+    from tests.unit_tests.run.experiment_configurations import configuration
+
+    path = tmp_path / "jiuwenswarm-component.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            configuration(
+                benchmark="searchqa",
+                method="component",
+                harness="jiuwenswarm",
+                overrides={"orchestrator": {"operators": {"rollout": {"config": {"batch_size": 8}}}}},
+            )
+        ),
+        encoding="utf-8",
+    )
     result = load_experiment(path)
     assert all("/tests/" not in s["path"].replace("\\", "/") for s in result["sources"])
-    assert result["config"]["orchestrator"]["operators"]["rollout"]["name"] == "EpochBatchSampler"
-    assert result["config"]["orchestrator"]["operators"]["rollout"]["config"]["batch_size"] == 8
+    rollout = result["config"]["orchestrator"]["operators"]["rollout"]
+    assert rollout["use"] == "full_or_random_sampler"
+    assert rollout["config"]["batch_size"] == 8

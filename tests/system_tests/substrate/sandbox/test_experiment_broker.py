@@ -15,8 +15,8 @@ import pytest
 import yaml
 
 from corsi.adapters.shared.broker_task import ExperimentClient
+from corsi.adapters.shared.experiment_broker import ExperimentBroker
 from corsi.substrate.sandbox.docker_api import DockerAPI
-from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
 from corsi.substrate.sandbox.payload import decode_files
 from tests.support.benchmark_sources import searchqa_source as searchqa_source_fixture
 from tests.support.container_resources import address, assert_removed
@@ -52,7 +52,7 @@ def test_liteagent_workers_use_chat_in_process_and_container(
 ):
     import asyncio
 
-    from corsi.adapters.workers.client import AgentClient
+    from corsi.adapters.worker.client import AgentClient
 
     image = os.environ.get("CORSI_WORKER_TEST_IMAGE")
     if not image:
@@ -111,7 +111,7 @@ def test_liteagent_workers_use_chat_in_process_and_container(
 def test_ahe_native_worker_edits_scoped_files_in_real_container(tmp_path, monkeypatch):
     import asyncio
 
-    from corsi.adapters.workers.client import AgentClient
+    from corsi.adapters.worker.client import AgentClient
 
     image = os.environ.get("CORSI_WORKER_TEST_IMAGE")
     if not image:
@@ -165,7 +165,7 @@ def test_ahe_native_worker_edits_scoped_files_in_real_container(tmp_path, monkey
 def test_cancelling_one_native_worker_leaves_another_run_live(tmp_path, monkeypatch):
     import asyncio
 
-    from corsi.adapters.workers.client import AgentClient
+    from corsi.adapters.worker.client import AgentClient
 
     image = os.environ.get("CORSI_WORKER_TEST_IMAGE")
     if not image:
@@ -216,7 +216,7 @@ def test_cancelling_one_native_worker_leaves_another_run_live(tmp_path, monkeypa
 
 @pytest.mark.parametrize("recovery_point", ["running", "delivery"])
 def test_managed_native_worker_recovery_uses_execution_ownership(tmp_path, monkeypatch, recovery_point):
-    from corsi.kernel.execution.supervisor import ProcessExecutor
+    from corsi.kernel.dispatch.worker import ProcessExecutor
 
     image = os.environ.get("CORSI_WORKER_TEST_IMAGE")
     if not image:
@@ -278,7 +278,7 @@ def test_managed_native_worker_recovery_uses_execution_ownership(tmp_path, monke
 def test_native_worker_model_failure_delivers_no_files_and_releases_resources(tmp_path, monkeypatch):
     import asyncio
 
-    from corsi.adapters.workers.client import AgentClient
+    from corsi.adapters.worker.client import AgentClient
 
     image = os.environ.get("CORSI_WORKER_TEST_IMAGE")
     if not image:
@@ -439,11 +439,11 @@ def test_public_gepa_baseline_evolution_frozen_transfer_with_real_broker(tmp_pat
     import subprocess
     import sys
 
-    from corsi.reports.verify_experiment_pair import verify
-    from corsi.substrate.reporting import read_report
+    from corsi.application.verify_experiment_pair import verify
+    from corsi.report.reporting import read_report
 
     dataset = {}
-    from adapters.benchmarks.searchqa import data
+    from corsi.adapters.benchmark.searchqa import data
 
     source = data.definition()
     cache = tmp_path / "cache"
@@ -451,7 +451,7 @@ def test_public_gepa_baseline_evolution_frozen_transfer_with_real_broker(tmp_pat
     fixture = tmp_path / "fixture-runtime"
     fixture.mkdir()
     (fixture / "sitecustomize.py").write_text(
-        f"from adapters.benchmarks.searchqa import data\ndata.definition = lambda: {source!r}\n"
+        f"from corsi.adapters.benchmark.searchqa import data\ndata.definition = lambda: {source!r}\n"
     )
     monkeypatch.syspath_prepend(str(fixture))
     dataset["dataset_cache"] = cache
@@ -647,7 +647,7 @@ class NativeWorkerRecoveryProbe:
         import asyncio
         from pathlib import Path
 
-        from corsi.adapters.workers.client import AgentClient
+        from corsi.adapters.worker.client import AgentClient
 
         worker = AgentClient(container_image=image, reasoning_effort="high", max_turns=1, timeout=30)
         result = asyncio.run(worker.invoke(instruction="Answer with 42."))
@@ -675,7 +675,7 @@ def test_real_broker_resources_through_public_baseline(
     import subprocess
     import sys
 
-    from adapters.benchmarks.searchqa import data
+    from corsi.adapters.benchmark.searchqa import data
 
     source = data.definition()
     cache = tmp_path / "cache"
@@ -683,7 +683,7 @@ def test_real_broker_resources_through_public_baseline(
     fixture = tmp_path / "fixture-runtime"
     fixture.mkdir()
     (fixture / "sitecustomize.py").write_text(
-        f"from adapters.benchmarks.searchqa import data\ndata.definition = lambda: {source!r}\n"
+        f"from corsi.adapters.benchmark.searchqa import data\ndata.definition = lambda: {source!r}\n"
     )
     monkeypatch.syspath_prepend(str(fixture))
     image = os.environ["CORSI_TASK_IMAGE"]
@@ -781,8 +781,8 @@ def test_real_broker_resources_through_public_baseline(
 def test_local_target_physical_budget(tmp_path, monkeypatch, searchqa_source, requested, ceiling, expected):
     import shutil
 
-    from adapters.benchmarks.searchqa import data
-    from corsi.run.experiment_run import execute
+    from corsi.adapters.benchmark.searchqa import data
+    from corsi.application.experiment_run import execute
 
     source = data.definition()
     cache = tmp_path / "cache"
@@ -790,7 +790,7 @@ def test_local_target_physical_budget(tmp_path, monkeypatch, searchqa_source, re
     fixture = tmp_path / "fixture-runtime"
     fixture.mkdir()
     (fixture / "sitecustomize.py").write_text(
-        f"from adapters.benchmarks.searchqa import data\ndata.definition = lambda: {source!r}\n"
+        f"from corsi.adapters.benchmark.searchqa import data\ndata.definition = lambda: {source!r}\n"
     )
     monkeypatch.syspath_prepend(str(fixture))
     image = os.environ["CORSI_TASK_IMAGE"]

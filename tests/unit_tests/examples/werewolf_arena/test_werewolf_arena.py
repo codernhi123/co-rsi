@@ -8,16 +8,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from adapters.benchmarks.games.werewolf.context.game.game import LANES, ROLES, Game
-from adapters.benchmarks.games.werewolf.context.game.harness import digest
-from adapters.benchmarks.games.werewolf.context.game.players import Player
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES, ROLES, Game
+from corsi.adapters.benchmark.games.werewolf.context.game.harness import digest
+from corsi.adapters.benchmark.games.werewolf.context.game.players import Player
 from examples.werewolf_arena.src.arena import play, schedule
 from examples.werewolf_arena.src.seed import baseline
 
 
 class ArenaTests(unittest.TestCase):
     def test_parallel_game_failure_waits_for_other_decision_cleanup(self):
-        from corsi.substrate.evaluation.evaluator import ExecutionUncertain
+        from corsi.kernel.evaluation.evaluator import ExecutionUncertain
 
         async def run():
             active, cleaned = [], []
@@ -34,7 +34,7 @@ class ArenaTests(unittest.TestCase):
                 finally:
                     cleaned.append(obs["seat"])
 
-            from adapters.benchmarks.games.werewolf.context.game.arena import Player as ArenaPlayer
+            from corsi.adapters.benchmark.games.werewolf.context.game.arena import Player as ArenaPlayer
 
             with tempfile.TemporaryDirectory() as tmp, patch.object(ArenaPlayer, "decide", decide):
                 with self.assertRaises(ExecutionUncertain):
@@ -46,8 +46,8 @@ class ArenaTests(unittest.TestCase):
         asyncio.run(asyncio.wait_for(run(), timeout=5))
 
     def test_reused_native_training_game_replays_and_does_not_reuse_scores(self):
-        from adapters.benchmarks.games.werewolf.context.game.harness import publish
-        from adapters.benchmarks.games.werewolf.context.game.players import preview_action
+        from corsi.adapters.benchmark.games.werewolf.context.game.harness import publish
+        from corsi.adapters.benchmark.games.werewolf.context.game.players import preview_action
         from examples.werewolf_arena.src.optimize import reuse_training_history
 
         products = {lane["id"]: baseline(lane) for lane in LANES}
@@ -81,7 +81,7 @@ class ArenaTests(unittest.TestCase):
                 reuse_training_history(root / "preview.json", root / "rejected", products)
 
     def test_native_player_keeps_memory_in_its_own_seat(self):
-        from adapters.benchmarks.games.werewolf.context.game import players
+        from corsi.adapters.benchmark.games.werewolf.context.game import players
 
         async def run(work):
             game = Game(7, roles=ROLES)
@@ -103,8 +103,8 @@ class ArenaTests(unittest.TestCase):
             asyncio.run(run(Path(tmp)))
 
     def test_uncertain_native_cleanup_stops_instead_of_falling_back(self):
-        from adapters.benchmarks.games.werewolf.context.game import players
-        from corsi.substrate.evaluation.evaluator import ExecutionUncertain
+        from corsi.adapters.benchmark.games.werewolf.context.game import players
+        from corsi.kernel.evaluation.evaluator import ExecutionUncertain
 
         with tempfile.TemporaryDirectory() as tmp:
             player = Player(LANES[0], baseline(LANES[0]), mode="native", work=Path(tmp))

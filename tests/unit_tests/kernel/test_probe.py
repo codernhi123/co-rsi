@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.contracts.validation import InvalidEvaluationResult
+from corsi.kernel.dispatch.worker import publish, read
 from corsi.kernel.evaluation.probe import ProbeService
-from corsi.kernel.execution.supervisor import publish, read
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 from tests.support.rollout_report import report
 

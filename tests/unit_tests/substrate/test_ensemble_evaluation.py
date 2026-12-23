@@ -8,8 +8,8 @@ import pytest
 
 from corsi.contracts.benchmark import Task, metric
 from corsi.contracts.evaluation import validate_comparable, validate_report
-from corsi.substrate.evaluation.ensemble import evaluate_ensemble, extract_first_order_predictions
-from corsi.substrate.evaluation.evaluator import Evaluator
+from corsi.kernel.evaluation.ensemble import evaluate_ensemble, extract_first_order_predictions
+from corsi.kernel.evaluation.evaluator import Evaluator
 from tests.support.benchmark import evaluation_prepared
 from tests.support.evaluation import Benchmark, Target
 

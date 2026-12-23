@@ -22,24 +22,24 @@ def rules():
 
 
 def test_all_relationships_accumulate_and_missing_file_is_reported(tmp_path, rules):
-    source = "library/sample/source.py"
-    mirror = selection.UT + "library/sample/test_source.py"
+    source = "corsi/sample/source.py"
+    mirror = selection.UT + "sample/test_source.py"
     direct = selection.UT + "test_direct.py"
     indirect = selection.UT + "test_indirect.py"
     helper_test = selection.UT + "test_with_helper.py"
     group_dir = selection.UT + "dynamic/"
     grouped = group_dir + "test_dynamic.py"
-    missing = "library/unconnected.py"
+    missing = "corsi/unconnected.py"
     files = {
         source: "",
         mirror: "",
-        direct: "from library.sample import source as subject",
+        direct: "from corsi.sample import source as subject",
         indirect: "from tests.support import helper as shared",
-        "tests/support/helper.py": "import library.sample.bridge as bridge",
+        "tests/support/helper.py": "import corsi.sample.bridge as bridge",
         helper_test: "from tests.support import subject_helper as helper",
-        "tests/support/subject_helper.py": "from library.sample import source",
-        "library/sample/bridge.py": "from . import source as implementation",
-        selection.UT + "test_relative.py": "from library.sample.bridge import value as other",
+        "tests/support/subject_helper.py": "from corsi.sample import source",
+        "corsi/sample/bridge.py": "from . import source as implementation",
+        selection.UT + "test_relative.py": "from corsi.sample.bridge import value as other",
         grouped: "",
         missing: "",
     }
@@ -48,14 +48,14 @@ def test_all_relationships_accumulate_and_missing_file_is_reported(tmp_path, rul
     rules["base"] = [grouped + "::test_node"]
     rules["groups"] = {
         "dynamic": {"sources": [source], "tests": [group_dir]},
-        "secondary": {"sources": ["library/sample/"], "tests": [grouped, mirror]},
+        "secondary": {"sources": ["corsi/sample/"], "tests": [grouped, mirror]},
     }
     selected = selection.select(tmp_path, files.keys(), [("M", source)], rules)
     assert selected.targets == sorted([mirror, direct, selection.UT + "test_relative.py", group_dir, helper_test])
     assert selected.reasons[mirror] == {f"{source}: mirror", f"{source}: group secondary"}
     assert selected.reasons[direct] == {f"{source}: direct import"}
     assert selected.reasons[selection.UT + "test_relative.py"] == {
-        f"{source}: two-hop import via library/sample/bridge.py"
+        f"{source}: two-hop import via corsi/sample/bridge.py"
     }
     assert selected.reasons[helper_test] == {f"{source}: two-hop import via tests/support/subject_helper.py"}
     assert indirect not in selected.reasons  # Three hops.
@@ -74,7 +74,7 @@ def test_classification(tmp_path, rules):
     cases = [
         ([("M", "docs/testing.md"), ("A", ".agents/skills/tool/run.py")], [selection.DOCUMENT_UT]),
         ([("T", "docs/testing.md")], [selection.UT]),
-        ([("M", "src/corsi/agents/codex/seed/prompts/system.md")], []),
+        ([("M", "corsi/harness/codex/seed/prompts/system.md")], []),
         ([("M", "tests/conftest.py")], [selection.UT]),
         ([("M", selection.SELECTOR)], [selection.UT]),
         ([("M", selection.COMMON_SELECTOR)], [selection.UT]),
@@ -88,8 +88,8 @@ def test_classification(tmp_path, rules):
 
 
 def test_bad_python_analysis_forces_full_even_with_a_mirror(tmp_path, rules):
-    source = "library/sample.py"
-    test = selection.UT + "library/test_sample.py"
+    source = "corsi/sample.py"
+    test = selection.UT + "test_sample.py"
     write(tmp_path, source, "from . import")
     write(tmp_path, test)
     plan = selection.select(tmp_path, {source, test}, [("M", source)], rules)
@@ -99,8 +99,8 @@ def test_bad_python_analysis_forces_full_even_with_a_mirror(tmp_path, rules):
 
 
 def test_st_change_keeps_targeted_ut_and_records_local_st(tmp_path, rules):
-    source = "library/sample.py"
-    test = selection.UT + "library/test_sample.py"
+    source = "corsi/sample.py"
+    test = selection.UT + "test_sample.py"
     st = selection.ST + "test_sample.py"
     for path in (source, test, st):
         write(tmp_path, path)
@@ -205,8 +205,8 @@ def test_historical_replay_reads_head_files_and_current_rules(tmp_path, rules):
     git("init", "-q")
     git("config", "user.email", "tests@example.invalid")
     git("config", "user.name", "selection test")
-    source = "library/sample.py"
-    test = selection.UT + "library/test_sample.py"
+    source = "corsi/sample.py"
+    test = selection.UT + "test_sample.py"
     write(tmp_path, source, "before = True")
     write(tmp_path, test, "def test_sample(): pass")
     git("add", ".")
@@ -229,13 +229,13 @@ def test_historical_replay_reads_head_files_and_current_rules(tmp_path, rules):
 def test_light_validation_reports_field_and_path(tmp_path, rules):
     for replacement, message in (
         ('["../escape"]', "invalid repository path"),
-        ('["library/typo/"]', "no matching file"),
-        ('["library/", "library/"]', "duplicate entry"),
+        ('["corsi/typo/"]', "no matching file"),
+        ('["corsi/", "corsi/"]', "duplicate entry"),
     ):
         rules["groups"]["sample"] = {"sources": json.loads(replacement), "tests": []}
         write(tmp_path, selection.RULES, json.dumps(rules))
         with pytest.raises(selection.RuleError, match=rf"groups\.sample\.sources: .*{message}"):
-            selection.load_rules(tmp_path, {"library/sample.py"})
+            selection.load_rules(tmp_path, {"corsi/sample.py"})
 
 
 def test_duplicate_group_names_fail(tmp_path):
@@ -275,8 +275,8 @@ def test_collection_and_real_execution_deduplicate(tmp_path):
 def test_bad_rules_fail_before_pytest(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger=selection.PLAN_LOG.name)
     monkeypatch.setattr(selection, "ROOT", tmp_path)
-    monkeypatch.setattr(selection, "changes_for", lambda *_: [("M", "library/change.py")])
-    monkeypatch.setattr(selection, "inventory", lambda *_: {"library/change.py"})
+    monkeypatch.setattr(selection, "changes_for", lambda *_: [("M", "corsi/change.py")])
+    monkeypatch.setattr(selection, "inventory", lambda *_: {"corsi/change.py"})
     write(tmp_path, selection.RULES, "{")
     calls = []
 
@@ -293,7 +293,7 @@ def test_bad_rules_fail_before_pytest(tmp_path, monkeypatch, caplog):
 
 
 def test_gepa_recipe_change_selects_real_binding_test():
-    path = "library/algorithms/gepa/recipe.yaml"
+    path = "corsi/algorithm/gepa/recipe.yaml"
     test = selection.UT + "orchestration/test_recipe_stages.py"
     paths = selection.inventory(selection.ROOT)
     rules = selection.load_rules(selection.ROOT, paths)
@@ -305,41 +305,41 @@ def test_gepa_recipe_change_selects_real_binding_test():
 @pytest.mark.parametrize(
     "source,expected,unrelated",
     [
-        ("config/model_prices.example.yaml", "substrate/test_pricing", "run/test_harness_selection"),
+        ("corsi/substrate/model/model_prices.example.yaml", "substrate/test_pricing", "run/test_harness_selection"),
         (
-            "apps/rsi_lab/tools/rsi_lab_api.py",
+            "corsi/lab/tools/rsi_lab_api.py",
             "plugins/rsi_lab/test_artifact_jobs",
-            "agents/liteagent/test_resource_profiles",
+            "harness/liteagent/test_resource_profiles",
         ),
         (
-            "examples/searchqa_harness/variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-ahe.yaml",
-            "run/test_role_binding",
+            "examples/searchqa/recipe.yaml",
+            "examples/test_example_catalog_and_init",
             "run/test_worker_execution_binding",
         ),
         (
-            "src/corsi/agents/jiuwenswarm/source/exclusions.yaml",
-            "agents/jiuwenswarm/test_source_target",
+            "corsi/harness/jiuwenswarm/source/exclusions.yaml",
+            "harness/jiuwenswarm/test_source_target",
             "adapters/test_swebench_workspace",
         ),
         (
-            "config/defaults/ahe_workspace.yaml",
-            "library/algorithms/ahe/operators/optimize/test_ahe_liteagent",
+            "corsi/substrate/defaults/ahe_workspace.yaml",
+            "algorithm/ahe/operators/optimize/test_ahe_liteagent",
             "orchestration/test_recipe_stages",
         ),
         (
-            "config/defaults/broker.yaml",
+            "corsi/substrate/defaults/broker.yaml",
             "adapters/broker/test_experiment_broker",
             "reports/test_epoch_coverage",
         ),
         (
-            "config/defaults/jiuwenswarm_task.yaml",
-            "agents/jiuwenswarm/test_source_target",
+            "corsi/substrate/defaults/jiuwenswarm_task.yaml",
+            "harness/jiuwenswarm/test_source_target",
             "adapters/test_swebench_workspace",
         ),
         (
-            "config/defaults/swebench_workspace.yaml",
+            "corsi/substrate/defaults/swebench_workspace.yaml",
             "adapters/test_swebench_workspace",
-            "agents/jiuwenswarm/test_source_target",
+            "harness/jiuwenswarm/test_source_target",
         ),
     ],
 )
@@ -358,9 +358,9 @@ def test_repository_rules_run_related_dynamic_consumers(source, expected, unrela
 
 
 def test_group_overlap_requires_every_trigger_to_select_all_targets(tmp_path):
-    source = "library/example.py"
-    target = "tests/unit_tests/library/test_example.py"
-    extra = "tests/unit_tests/library/test_other.py"
+    source = "corsi/example.py"
+    target = "tests/unit_tests/test_example.py"
+    extra = "tests/unit_tests/test_other.py"
     paths = {source, target, extra}
     for path in paths:
         file = tmp_path / path
@@ -376,13 +376,13 @@ def test_group_overlap_requires_every_trigger_to_select_all_targets(tmp_path):
 @pytest.mark.parametrize(("count", "group_warning", "table_warning"), [(2, False, False), (3, True, True)])
 def test_overlap_review_thresholds(tmp_path, count, group_warning, table_warning, caplog):
     target = "tests/unit_tests/test_consumer.py"
-    sources = [f"library/source{i}.py" for i in range(15)]
+    sources = [f"corsi/source{i}.py" for i in range(15)]
     paths = {*sources, target}
     for path in paths:
         file = tmp_path / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.touch()
-    (tmp_path / target).write_text("".join(f"import library.source{i}\n" for i in range(count)))
+    (tmp_path / target).write_text("".join(f"import corsi.source{i}\n" for i in range(count)))
     groups = {
         "feature": {"sources": sources[:5], "tests": [target]},
         "other": {"sources": sources[5:], "tests": [target]},
@@ -396,7 +396,7 @@ def test_overlap_review_thresholds(tmp_path, count, group_warning, table_warning
 
 def test_base_registers_node_ids_only(tmp_path, rules):
     folder = selection.UT + "demo/"
-    paths = {folder + "test_sample.py", "library/source.py"}
+    paths = {folder + "test_sample.py", "corsi/source.py"}
     node = folder + "test_sample.py::test_one"
     rules["base"] = [node]
     write(tmp_path, selection.RULES, json.dumps(rules))
@@ -412,7 +412,7 @@ def test_ci_plan_uses_tested_commit_without_pytest(tmp_path, rules, monkeypatch)
     root = tmp_path / "repo"
     output = tmp_path / "plan.json"
     write(root, selection.RULES, json.dumps(rules))
-    write(root, "library/source.py")
+    write(root, "corsi/source.py")
 
     def git(*args):
         return selection.git(root, *args).decode().strip()
@@ -444,7 +444,7 @@ def test_non_product_changes_include_base(tmp_path, rules):
     rules["base"] = [base]
     for change, extra in (
         (("M", "docs/testing.md"), [selection.DOCUMENT_UT]),
-        (("M", "src/corsi/agents/AGENTS.md"), [selection.DOCUMENT_UT]),
+        (("M", "corsi/harness/AGENTS.md"), [selection.DOCUMENT_UT]),
         (("M", ".agents/skills/corsi-dev/SKILL.md"), [selection.DOCUMENT_UT]),
         (("M", "plugins/rsi-lab/skills/rsi-lab/SKILL.md"), [selection.DOCUMENT_UT]),
         (("M", ".agents/skills/tool/run.py"), []),
@@ -462,7 +462,7 @@ def test_ci_uses_only_pr_changes(tmp_path, rules, monkeypatch, capsys, caplog):
     ut = selection.UT + "test_new.py"
     st = selection.ST + "test_pr.py"
     write(root, selection.RULES, json.dumps(rules))
-    write(root, "library/source.py")
+    write(root, "corsi/source.py")
     write(root, "uv.lock", "original")
     git = selection.git
     git(root, "init", "-q")
@@ -509,15 +509,15 @@ def test_ci_uses_only_pr_changes(tmp_path, rules, monkeypatch, capsys, caplog):
 
 
 def test_rule_change_selects_old_and_new_group_tests(tmp_path, rules):
-    source = "library/sample.py"
+    source = "corsi/sample.py"
     before = selection.UT + "test_before.py"
     after = selection.UT + "test_after.py"
     selector_test = selection.UT + "scripts/test_select_ut.py"
     untouched = selection.UT + "test_unrelated.py"
-    unchanged = {"sources": ["library/other.py"], "tests": [untouched]}
+    unchanged = {"sources": ["corsi/other.py"], "tests": [untouched]}
     old = {"groups": {"edit": {"sources": [source], "tests": [before]}, "other": unchanged}}
     rules["groups"] = {"edit": {"sources": [source], "tests": [after]}, "other": unchanged}
-    paths = {selection.RULES, source, "library/other.py", before, after, selector_test, untouched}
+    paths = {selection.RULES, source, "corsi/other.py", before, after, selector_test, untouched}
     write(tmp_path, selection.RULES, json.dumps(rules))
     plan = selection.plan_for(tmp_path, paths, [("M", selection.RULES)], collect=False, previous=old)
     assert plan.targets == sorted([before, after, selector_test])
@@ -563,7 +563,7 @@ def test_ci_can_repair_invalid_baseline_rules(tmp_path, monkeypatch, caplog, old
 def test_st_changes_are_recorded_in_system_without_polluting_ut_targets(tmp_path):
     base = selection.UT + "test_base.py"
     st_target = selection.ST + "test_replay.py"
-    source = "library/mod.py"
+    source = "corsi/mod.py"
     for path in (base, st_target, source):
         write(tmp_path, path)
     paths = {base, st_target, source, "docs/testing.md"}
@@ -595,7 +595,7 @@ def test_base_and_groups_cannot_overlap(tmp_path, rules):
     folder = selection.UT + "demo/"
     base_file = folder + "test_shared.py"
     other_file = selection.UT + "other/test_other.py"
-    source = "library/source.py"
+    source = "corsi/source.py"
     paths = {base_file, other_file, source}
     write(tmp_path, source)
     write(tmp_path, base_file)
@@ -649,7 +649,7 @@ def test_base_and_groups_cannot_overlap(tmp_path, rules):
 def test_group_rejects_node_in_sources_or_directory(tmp_path, rules):
     folder = selection.UT + "demo/"
     test_file = folder + "test_shared.py"
-    source = "library/source.py"
+    source = "corsi/source.py"
     paths = {test_file, source}
 
     rules["groups"] = {"bad_source": {"sources": [source + "::func"], "tests": [test_file]}}
@@ -674,7 +674,7 @@ def test_deduplicate_and_removed_group_node_fallback(tmp_path, rules):
         [sibling_a, sibling_b, suite]
     )
 
-    source = "library/sample.py"
+    source = "corsi/sample.py"
     old_node = test_file + "::test_old"
     new_node = test_file + "::test_new"
     selector_test = selection.UT + "scripts/test_select_ut.py"
@@ -687,16 +687,16 @@ def test_deduplicate_and_removed_group_node_fallback(tmp_path, rules):
 
 
 def test_two_hop_truncates_cross_subsystem_and_hub_fanout(tmp_path, rules):
-    same_leaf = "src/corsi/kernel/a.py"
-    same_mid = "src/corsi/kernel/b.py"
+    same_leaf = "corsi/kernel/a.py"
+    same_mid = "corsi/kernel/b.py"
     same_test = selection.UT + "kernel/test_b.py"
 
-    cross_src = "src/corsi/contracts/models.py"
-    cross_mid = "src/corsi/kernel/service.py"
+    cross_src = "corsi/contracts/models.py"
+    cross_mid = "corsi/kernel/service.py"
     cross_test = selection.UT + "kernel/test_service.py"
 
-    hub_leaf = "src/corsi/kernel/leaf.py"
-    hub_mid = "src/corsi/kernel/hub.py"
+    hub_leaf = "corsi/kernel/leaf.py"
+    hub_mid = "corsi/kernel/hub.py"
     hub_tests = [f"{selection.UT}kernel/test_hub_{i}.py" for i in range(selection.HUB_FANOUT_LIMIT + 1)]
 
     write(tmp_path, same_leaf, "VALUE = 1\n")
@@ -742,8 +742,8 @@ def test_readme_exempt_does_not_bypass_runtime_markdown():
         selection.ROOT,
         paths,
         [
-            ("M", "library/algorithms/darwinx/README.md"),
-            ("M", "library/algorithms/darwinx/README.zh.md"),
+            ("M", "corsi/algorithm/darwinx/README.md"),
+            ("M", "corsi/algorithm/darwinx/README.zh.md"),
         ],
         rules,
     )
@@ -751,7 +751,7 @@ def test_readme_exempt_does_not_bypass_runtime_markdown():
     assert not readme_plan.fallback
     assert not readme_plan.unmatched
     assert set(readme_plan.targets) == {selection.DOCUMENT_UT, *rules["base"]}
-    assert "library/algorithms/darwinx/README.md: documentation" in readme_plan.reasons[selection.DOCUMENT_UT]
+    assert "corsi/algorithm/darwinx/README.md: documentation" in readme_plan.reasons[selection.DOCUMENT_UT]
 
     assert not selection.documentation("examples/swebench/team/prompts/system.md")
     assert not selection.documentation("examples/swebench/team/skills/team_repair/SKILL.md")

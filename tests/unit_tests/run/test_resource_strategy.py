@@ -4,11 +4,11 @@
 import pytest
 import yaml
 
-from corsi.agents.liteagent import materialize_benchmark
+from corsi.application.evolution import compile_policy
+from corsi.application.experiment import _merge, load_experiment
+from corsi.application.resource_transfer import install_resources
 from corsi.contracts.models import FileState
-from corsi.run.evolution import compile_policy
-from corsi.run.experiment import _merge, load_experiment
-from corsi.run.resource_transfer import install_resources
+from corsi.harness.liteagent import materialize_benchmark
 from tests.support.paths import PROJECT
 
 SKILL = dict(editable=["skill"], readonly=[])
@@ -73,8 +73,8 @@ def test_transfer_replaces_skill_tree_and_checks_fixed_harness(tmp_path):
 
 
 def test_archived_source_export_rebases_only_the_destination_tree(tmp_path):
-    from corsi.agents.components import freeze_declaration
-    from corsi.run.resource_transfer import rebase_source_export
+    from corsi.application.resource_transfer import rebase_source_export
+    from corsi.harness.components import freeze_declaration
 
     frozen = {
         "components.yaml": FileState(b"code: [project/**]\nprompt: [AGENTS.md]\n"),

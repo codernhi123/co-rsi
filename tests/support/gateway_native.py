@@ -3,9 +3,9 @@
 import json
 import os
 
-from adapters.benchmarks.common.judge.client import JudgeTransportError, attempt_usage
-from adapters.benchmarks.common.judge.gateway_usage import receipts
-from adapters.benchmarks.configured.benchmark import ConfiguredBenchmark
+from corsi.adapters.benchmark.configured.benchmark import ConfiguredBenchmark
+from corsi.adapters.benchmark.judge.client import JudgeTransportError, attempt_usage
+from corsi.adapters.benchmark.judge.gateway_usage import receipts
 from corsi.contracts.benchmark import AdapterError
 from corsi.substrate.sandbox.gateways.chat import Gateway
 

@@ -7,9 +7,9 @@
 需要本地已运行 Docker daemon 且缓存基础镜像（smoke 示例使用 `debian:bookworm-slim`）：
 
 ```bash
-PYTHONPATH=src:. python -m corsi prepare --recipe examples/harbor/recipe.yaml --output runs/harbor-smoke --format json
-PYTHONPATH=src:. python -m corsi evaluate --snapshot <ROOT_ID> --split val --evaluation-id smoke-1 --output runs/harbor-smoke --format json
-PYTHONPATH=src:. python -m corsi report --output runs/harbor-smoke --format json
+uv run corsi prepare --config examples/harbor/recipe.yaml --output runs/harbor-smoke --format json
+uv run corsi evaluate --snapshot <ROOT_ID> --split val --evaluation-id smoke-1 --output runs/harbor-smoke --format json
+uv run corsi report --output runs/harbor-smoke --format json
 ```
 
 > 注：CO-RSI 核对契约要求在 `corsi run` 完成选定版本后再对 `test` 切分执行 `evaluate --split test`（或使用 `corsi run --resume --audit-final`）。

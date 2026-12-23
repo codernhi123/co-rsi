@@ -1,6 +1,6 @@
 """Deterministic receipt fixture for real-process billing/recovery integration."""
 
-from adapters.benchmarks.configured.benchmark import ConfiguredBenchmark
+from corsi.adapters.benchmark.configured.benchmark import ConfiguredBenchmark
 
 
 class MeteredNative(ConfiguredBenchmark):

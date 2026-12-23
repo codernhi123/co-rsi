@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def dispatch(argv):
-    from corsi.adapters.workers.agentic.workswarm_tools import discover
+    from corsi.adapters.worker.agentic.workswarm_tools import discover
 
     endpoint = argv[argv.index("--corsi-stage-tools") + 1]
     assert [tool["name"] for tool in discover(endpoint)] == ["benchmark_practice"]

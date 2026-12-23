@@ -2,7 +2,7 @@ name: werewolf-harness-group
 target:
   kind: workspace
   source: ./seed
-  context: ../../adapters/benchmarks/games/werewolf/context
+  context: ../../corsi/adapters/benchmark/games/werewolf/context
   include:
   - agents/jiuwenswarm-evidence/harness.json
   - agents/jiuwenswarm-planning/harness.json
@@ -12,7 +12,7 @@ target:
   - agents/codex-planning/harness.json
   - context/**
   adapter:
-    module: adapters.targets.games.werewolf
+    module: corsi.adapters.target.games.werewolf
     name: Target
     config:
       mode: native
@@ -52,7 +52,7 @@ orchestrator:
             command: /opt/corsi-env/bin/python
             args:
             - -m
-            - corsi.adapters.workers.native_edit
+            - corsi.adapters.worker.native_edit
             - --backend
             - jiuwenswarm
             - --workspace
@@ -85,7 +85,7 @@ orchestrator:
             command: /opt/corsi-env/bin/python
             args:
             - -m
-            - corsi.adapters.workers.native_edit
+            - corsi.adapters.worker.native_edit
             - --backend
             - jiuwenswarm
             - --workspace
@@ -118,7 +118,7 @@ orchestrator:
             command: /opt/corsi-env/bin/python
             args:
             - -m
-            - corsi.adapters.workers.native_edit
+            - corsi.adapters.worker.native_edit
             - --backend
             - liteagent
             - --workspace
@@ -151,7 +151,7 @@ orchestrator:
             command: /opt/corsi-env/bin/python
             args:
             - -m
-            - corsi.adapters.workers.native_edit
+            - corsi.adapters.worker.native_edit
             - --backend
             - liteagent
             - --workspace
@@ -184,7 +184,7 @@ orchestrator:
             command: /opt/corsi-env/bin/python
             args:
             - -m
-            - corsi.adapters.workers.native_edit
+            - corsi.adapters.worker.native_edit
             - --backend
             - codex
             - --workspace
@@ -217,7 +217,7 @@ orchestrator:
             command: /opt/corsi-env/bin/python
             args:
             - -m
-            - corsi.adapters.workers.native_edit
+            - corsi.adapters.worker.native_edit
             - --backend
             - codex
             - --workspace

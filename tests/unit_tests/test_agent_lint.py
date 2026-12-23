@@ -233,13 +233,12 @@ def test_example_lint_reports_broken_entries(project):
     case.mkdir(parents=True)
     (case / "recipe.yaml").write_text("runner: unknown\n")
     (case.parent / "README.md").write_text("[demo](demo/README.md)\n")
-    catalog = project / "config/official_cases.json"
-    catalog.parent.mkdir()
-    catalog.write_text(json.dumps({
-        "configurations": {"demo": "examples/demo/missing.yaml"},
-        "artifacts": {"demo": "examples/demo/recipe.yaml"},
-    }))
-    runner = Path("apps/rsi_lab/tools/rsi_lab_cannbench.py")
+    catalog = project / "corsi/application/catalog/catalog.yaml"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(
+        "configurations:\n  demo: examples/demo/missing.yaml\nartifacts:\n  demo: examples/demo/recipe.yaml\n"
+    )
+    runner = Path("corsi/lab/tools/rsi_lab_cannbench.py")
     (project / runner.parent).mkdir(parents=True)
     shutil.copyfile(ROOT / runner, project / runner)
     subprocess.run([git_executable(), "-C", project, "add", "examples"], check=True)
@@ -248,7 +247,11 @@ def test_example_lint_reports_broken_entries(project):
     assert result.returncode == 1
     for diagnostic in ("EXAMPLE_README", "EXAMPLE_INDEX", "configurations.demo", "未知 runner"):
         assert diagnostic in result.stdout
-    catalog.write_text('{"configurations":{"demo":"a.yaml","demo":"b.yaml"},"artifacts":{}}')
+    (case / "recipe.yaml").rename(project / "recipe.yaml")
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert "EXAMPLE_README" not in result.stdout
+    assert "EXAMPLE_INDEX" in result.stdout
+    catalog.write_text("configurations:\n  demo: a.yaml\n  demo: b.yaml\nartifacts: {}\n")
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 1 and "重复的登记名：demo" in result.stdout
     shutil.copyfile(ROOT / "scripts/_selection_common.py", project / "scripts/_selection_common.py")
@@ -330,12 +333,11 @@ def test_stop_rechecks_edited_yaml_and_deleted_recipe(project):
     (case / "manifest.yaml").write_text("recipe: run.yaml")
     recipe = case / "run.yaml"
     recipe.write_text("name: demo")
-    catalog = project / "config/official_cases.json"
-    catalog.parent.mkdir()
-    catalog.write_text(json.dumps({
-        "configurations": {"demo": "examples/demo/run.yaml"},
-        "artifacts": {"demo": "examples/demo/manifest.yaml"},
-    }))
+    catalog = project / "corsi/application/catalog/catalog.yaml"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(
+        "configurations:\n  demo: examples/demo/run.yaml\nartifacts:\n  demo: examples/demo/manifest.yaml\n"
+    )
     subprocess.run([git_executable(), "-C", project, "add", "examples"], check=True)
     stop = harness.make_stop(False)
     assert harness.notify(project, stop) == {}
@@ -358,8 +360,8 @@ def test_fragmentless_link_doc_ref_claude_import_and_skill_meta(project):
     stop = CLAUDE.make_stop(False)
     (project / "AGENTS.md").write_text(
         "[missing](missing.py)\n\n"
-        "`S_12_unified-cli.md` `config/profiles/_base/liteagent.yaml` "
-        "`corsi.adapters.targets.agent_target:AgentTarget`\n"
+        "`S_12_unified-cli.md` `examples/_base/liteagent.yaml` "
+        "`corsi.adapters.target.agent_target:AgentTarget`\n"
     )
     (project / "CLAUDE.md").write_text("@OTHER.md\n")
     skill = project / ".agents/skills/example/SKILL.md"
@@ -369,8 +371,8 @@ def test_fragmentless_link_doc_ref_claude_import_and_skill_meta(project):
     for expected in (
         "DOC_LINK 本地引用不存在：missing.py",
         "DOC_REF 引用路径不存在：S_12_unified-cli.md",
-        "DOC_REF 引用路径不存在：config/profiles/_base/liteagent.yaml",
-        "DOC_REF 模块引用不存在：corsi.adapters.targets.agent_target:AgentTarget",
+        "DOC_REF 引用路径不存在：examples/_base/liteagent.yaml",
+        "DOC_REF 模块引用不存在：corsi.adapters.target.agent_target:AgentTarget",
         "CLAUDE_IMPORT",
         "SKILL_META",
     ):
@@ -378,7 +380,7 @@ def test_fragmentless_link_doc_ref_claude_import_and_skill_meta(project):
 
 
 def test_layer_diagnostics_blocks_upward_imports(project):
-    bad = project / "src/corsi/substrate/bad_upward.py"
+    bad = project / "corsi/substrate/bad_upward.py"
     bad.parent.mkdir(parents=True, exist_ok=True)
     bad.write_text("from corsi.kernel import runtime\n", encoding="utf-8")
     result = subprocess.run([sys.executable, project / "scripts/agent_lint/check.py"], capture_output=True, text=True)
@@ -906,26 +908,6 @@ def test_stop_reports_e302_err_13_fnm_03_and_typ_07(project):
     assert "src/codecheck_sediment.py:48: G.TYP.07" not in reason
 
 
-def test_layer_diagnostics_blocks_new_reverse_adapter_imports(tmp_path):
-    from scripts.agent_lint import check
-
-    bad = tmp_path / "src/corsi/adapters/trainers/custom.py"
-    bad.parent.mkdir(parents=True)
-    bad.write_text("from adapters.trainers.custom import CustomTrainer\n")
-
-    allowlisted = tmp_path / "src/corsi/run/harness.py"
-    allowlisted.parent.mkdir(parents=True)
-    allowlisted.write_text(
-        "from adapters.workers.jiuwenswarm.worker import Foo\n"
-        "from adapters.trainers.custom import CustomTrainer\n"
-    )
-
-    issues = check.layer_diagnostics(tmp_path)
-    assert any("src/corsi/adapters/trainers/custom.py:1 LAYER_BOUNDARY" in issue for issue in issues)
-    assert not any("src/corsi/run/harness.py:1 LAYER_BOUNDARY" in issue for issue in issues)
-    assert any("src/corsi/run/harness.py:2 LAYER_BOUNDARY" in issue for issue in issues)
-
-
 def test_example_diagnostics_validates_optional_models_section(project):
     from scripts.agent_lint import check
 
@@ -935,13 +917,13 @@ def test_example_diagnostics_validates_optional_models_section(project):
     (project / "examples/README.md").write_text("[demo_model](demo_model/README.md#demo-model)\n")
     (examples / "rsi-lab-model.yaml").write_text("title: Demo Model\nrunner: unknown_model_runner\n")
 
-    runner_dst = project / "apps/rsi_lab/tools/rsi_lab_local_model.py"
+    runner_dst = project / "corsi/lab/tools/rsi_lab_local_model.py"
     runner_dst.parent.mkdir(parents=True)
-    shutil.copyfile(ROOT / "apps/rsi_lab/tools/rsi_lab_local_model.py", runner_dst)
+    shutil.copyfile(ROOT / "corsi/lab/tools/rsi_lab_local_model.py", runner_dst)
     subprocess.run([git_executable(), "-C", project, "add", "examples"], check=True)
 
-    catalog = project / "config/official_cases.json"
-    catalog.parent.mkdir(exist_ok=True)
+    catalog = project / "corsi/application/catalog/catalog.yaml"
+    catalog.parent.mkdir(parents=True, exist_ok=True)
     catalog.write_text(json.dumps({"configurations": {}, "artifacts": {}, "models": {}}))
     assert check.example_diagnostics(project) == []
 
@@ -969,6 +951,78 @@ def test_example_diagnostics_validates_optional_models_section(project):
     runner_stub.unlink()
     issues = check.example_diagnostics(project)
     assert any("models.demo" in issue and "model runner 模块缺失" in issue for issue in issues)
+
+@pytest.mark.unit
+def test_layer_diagnostics_enforces_ten_boundary_rules(tmp_path):
+    from scripts.agent_lint import check
+
+    violations = {
+        "corsi/contracts/bad.py": "import corsi.substrate.storage\n",
+        "corsi/substrate/bad.py": "from corsi.kernel import recipe\n",
+        "corsi/kernel/bad_app.py": "import corsi.application.command\n",
+        "corsi/kernel/bad_algo.py": 'TARGET = "corsi.algorithm.ahe.orchestrator"\n',
+        "corsi/algorithm/bad.py": "import corsi.report.catalog\n",
+        "corsi/orchestration/bad_import.py": "from corsi.algorithm.gepa import operators\n",
+        "corsi/orchestration/bad_literal.py": 'TARGET = "corsi.algorithm.gepa.operators"\n',
+        "corsi/harness/bad.py": "import corsi.application.experiment\n",
+        "corsi/adapters/bad.py": "from corsi.application import harness\n",
+        "corsi/application/bad_swebench.py": "import corsi.adapters.benchmark.swebench.reference\n",
+        "corsi/application/bad_games.py": "from corsi.adapters.target.games import finish\n",
+        "corsi/lab/bad.py": "import corsi.cli.main\n",
+        "corsi/cli/bad.py": "import corsi.lab.server\n",
+        "corsi/report/bad_adapter.py": "from corsi.adapters.shared import harness_options\n",
+        "corsi/report/bad_app.py": "import corsi.application.resource_transfer\n",
+    }
+    for rel, content in violations.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    issues = check.layer_diagnostics(tmp_path)
+    assert {issue.split(":", 1)[0] for issue in issues} == set(violations)
+    for rel in violations:
+        assert any(issue.startswith(f"{rel}:1 LAYER_BOUNDARY ") for issue in issues), rel
+
+
+@pytest.mark.unit
+def test_layer_diagnostics_accepts_valid_layer_imports(tmp_path):
+    from scripts.agent_lint import check
+
+    valid_files = {
+        "corsi/substrate/ok.py": "import corsi.contracts.models\n",
+        "corsi/kernel/ok.py": (
+            "import corsi.contracts.models\n"
+            "import corsi.substrate.execution\n"
+            "import corsi.harness.harness_options\n"
+        ),
+        "corsi/orchestration/ok.py": "import corsi.kernel.runtime\nimport corsi.contracts.registry\n",
+        "corsi/algorithm/ok.py": "import corsi.orchestration.registry\nimport corsi.kernel.runtime\n",
+        "corsi/application/ok.py": (
+            "import corsi.kernel.assembly\n"
+            "import corsi.report.catalog\n"
+            "import corsi.adapters.benchmark.lifecycle\n"
+        ),
+        "corsi/cli/ok.py": "import corsi.application.command\nimport corsi.report.progress\n",
+        "corsi/lab/ok.py": "import corsi.application.experiment\nimport corsi.report.catalog\n",
+        "corsi/report/ok.py": (
+            "import corsi.contracts.methods\n"
+            "import corsi.substrate.storage.snapshot_store\n"
+            "import corsi.kernel.state.run\n"
+        ),
+    }
+    for rel, content in valid_files.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    assert check.layer_diagnostics(tmp_path) == []
+
+
+@pytest.mark.unit
+def test_layer_allowlist_is_empty():
+    from scripts.agent_lint import check
+
+    assert check.LAYER_ALLOWLIST == set()
 
 
 def test_missing_pylint_reports_explicitly_for_cli_without_blocking_stop_hook(project):
@@ -1149,11 +1203,11 @@ def test_cli_auto_discovers_changed_files_and_forwards_base_for_plr6301(project)
 
 
 def test_architecture_lint_blocks_layer_violations_and_orphans(project):
-    bad_src = project / "src/corsi/views/bad.py"
+    bad_src = project / "corsi/application/bad.py"
     bad_src.parent.mkdir(parents=True)
-    bad_src.write_text("from corsi.reports import summary\nimport examples.demo\n", encoding="utf-8")
+    bad_src.write_text("from corsi.cli import main\nimport examples.demo\n", encoding="utf-8")
 
-    algo = project / "library/algorithms/demo"
+    algo = project / "corsi/algorithm/demo"
     algo.mkdir(parents=True)
     (algo / "__init__.py").write_text("", encoding="utf-8")
     (algo / "orchestrator.py").write_text("import tests.helper\n", encoding="utf-8")
@@ -1171,16 +1225,16 @@ def test_architecture_lint_blocks_layer_violations_and_orphans(project):
     )
     assert bad.returncode == 1
     for expected in (
-        "LAYER_BOUNDARY views 层禁止反向引用 corsi.reports",
-        "LAYER_BOUNDARY src/corsi 层禁止反向引用 examples.demo",
-        "LAYER_BOUNDARY library 层禁止反向引用 tests.helper",
+        "LAYER_BOUNDARY application 层禁止反向引用 corsi.cli",
+        "LAYER_BOUNDARY corsi 层禁止反向引用 examples.demo",
+        "LAYER_BOUNDARY corsi 层禁止反向引用 tests.helper",
         "ALGORITHM_LAYER_BOUNDARY",
-        "library/algorithms/demo/orphan.py ALGORITHM_ORPHAN",
+        "corsi/algorithm/demo/orphan.py ALGORITHM_ORPHAN",
     ):
         assert expected in bad.stdout
 
     bad_src.write_text("VALUE = 1\n", encoding="utf-8")
-    (algo / "orchestrator.py").write_text("from library.algorithms.demo import orphan\n_ = orphan.VALUE\n")
+    (algo / "orchestrator.py").write_text("from corsi.algorithm.demo import orphan\n_ = orphan.VALUE\n")
     (algo / "recipe.yaml").write_text(
         "scope_limit:\n  editable: [prompt]\n  readonly: []\n",
         encoding="utf-8",
@@ -1197,21 +1251,21 @@ def test_architecture_lint_blocks_layer_violations_and_orphans(project):
 def test_algorithm_orphan_matches_symbol_suffix_with_dot_boundary(project):
     from scripts.agent_lint import check
 
-    algo = project / "library/algorithms/demo"
+    algo = project / "corsi/algorithm/demo"
     algo.mkdir(parents=True)
     (algo / "__init__.py").write_text("", encoding="utf-8")
     (algo / "helper.py").write_text("class DemoHelper:\n    pass\n", encoding="utf-8")
     (algo / "recipe.yaml").write_text(
         "scope_limit:\n  editable: [prompt]\n  readonly: []\n"
-        "helper: library.algorithms.demo.helper_extra.Foo\n",
+        "helper: corsi.algorithm.demo.helper_extra.Foo\n",
         encoding="utf-8",
     )
     issues = check.algorithm_orphan_diagnostics(project)
-    assert issues == ["library/algorithms/demo/helper.py ALGORITHM_ORPHAN 算法模块未被任何入口、编排器或注册路径引用"]
+    assert issues == ["corsi/algorithm/demo/helper.py ALGORITHM_ORPHAN 算法模块未被任何入口、编排器或注册路径引用"]
 
     (algo / "recipe.yaml").write_text(
         "scope_limit:\n  editable: [prompt]\n  readonly: []\n"
-        "helper: library.algorithms.demo.helper.DemoHelper\n",
+        "helper: corsi.algorithm.demo.helper.DemoHelper\n",
         encoding="utf-8",
     )
     assert check.algorithm_orphan_diagnostics(project) == []
@@ -1329,12 +1383,12 @@ def test_python_rules_diverged_base_uses_merge_base(project):
 def test_algorithm_orphan_scans_subpackages_and_runnable_examples(project):
     from scripts.agent_lint import check
 
-    algo_op_dir = project / "library/algorithms/demo/operators/optimize"
+    algo_op_dir = project / "corsi/algorithm/demo/operators/optimize"
     algo_op_dir.mkdir(parents=True)
-    (project / "library/algorithms/demo/__init__.py").write_text("", encoding="utf-8")
+    (project / "corsi/algorithm/demo/__init__.py").write_text("", encoding="utf-8")
     (algo_op_dir / "unused_op.py").write_text("class UnusedOp:\n    pass\n", encoding="utf-8")
     expected = (
-        "library/algorithms/demo/operators/optimize/unused_op.py "
+        "corsi/algorithm/demo/operators/optimize/unused_op.py "
         "ALGORITHM_ORPHAN 算法模块未被任何入口、编排器或注册路径引用"
     )
     assert check.algorithm_orphan_diagnostics(project) == [expected]
@@ -1342,19 +1396,89 @@ def test_algorithm_orphan_scans_subpackages_and_runnable_examples(project):
     test_dir = project / "tests/unit_tests"
     test_dir.mkdir(parents=True, exist_ok=True)
     (test_dir / "test_demo.py").write_text(
-        "from library.algorithms.demo.operators.optimize.unused_op import UnusedOp\n",
+        "from corsi.algorithm.demo.operators.optimize.unused_op import UnusedOp\n",
         encoding="utf-8",
     )
     ex_dir = project / "examples/demo"
     ex_dir.mkdir(parents=True)
     (ex_dir / "demo.example.yaml").write_text(
-        "module: library.algorithms.demo.operators.optimize.unused_op.UnusedOp\n",
+        "module: corsi.algorithm.demo.operators.optimize.unused_op.UnusedOp\n",
         encoding="utf-8",
     )
     assert check.algorithm_orphan_diagnostics(project) == [expected]
 
     (ex_dir / "run.yaml").write_text(
-        "module: library.algorithms.demo.operators.optimize.unused_op.UnusedOp\n",
+        "module: corsi.algorithm.demo.operators.optimize.unused_op.UnusedOp\n",
         encoding="utf-8",
     )
     assert check.algorithm_orphan_diagnostics(project) == []
+
+
+def test_codecheck_rules_catch_ser03_psl03_nam04_and_fmt07_compat(tmp_path):
+    from scripts.agent_lint import python_rules
+
+    bad_ser = tmp_path / "pkg/bad_ser.py"
+    bad_ser.parent.mkdir(parents=True, exist_ok=True)
+    bad_ser.write_text(
+        "import yaml\n"
+        "from yaml import load as yload\n"
+        "\n"
+        "def f(text):\n"
+        "    a = yaml.load(text, Loader=yaml.SafeLoader)\n"
+        "    b = yload(text, Loader=yaml.SafeLoader)\n"
+        "    c = yaml.safe_load(text)\n"
+        "    loader = yaml.SafeLoader(text)\n"
+        "    d = loader.get_single_data()\n"
+        "    return a, b, c, d\n",
+        encoding="utf-8",
+    )
+    ser_issues = python_rules.check_file(tmp_path, Path("pkg/bad_ser.py"))
+    assert [i for i in ser_issues if "G.SER.03" in i] == [
+        "pkg/bad_ser.py:5: G.SER.03 禁止使用 yaml.load()，请改用 yaml.safe_load() 或 SafeLoader.get_single_data()",
+        "pkg/bad_ser.py:6: G.SER.03 禁止使用 yaml.load()，请改用 yaml.safe_load() 或 SafeLoader.get_single_data()",
+    ]
+
+    bad_psl = tmp_path / "pkg/bad_psl.py"
+    bad_psl.write_text(
+        "import sys\n"
+        "sys.path.insert(0, '/x')\n"
+        "sys.path.insert(1, '/y')\n"
+        "sys.path.append('/z')\n",
+        encoding="utf-8",
+    )
+    psl_issues = python_rules.check_file(tmp_path, Path("pkg/bad_psl.py"))
+    assert [i for i in psl_issues if "G.PSL.03" in i] == [
+        "pkg/bad_psl.py:2: G.PSL.03 修改 sys.path 时避免使用 insert(0, ...) "
+        "以防模块重名覆盖，请改用 sys.path.append() 或标准包导入"
+    ]
+
+    bad_nam = tmp_path / "pkg/bad_nam.py"
+    bad_nam.write_text(
+        "class H:\n"
+        "    def log_message(self, format, *args):  # noqa: A002\n"
+        "        return format, args\n"
+        "\n"
+        "    def ok_message(self, fmt, *args):\n"
+        "        return fmt, args\n",
+        encoding="utf-8",
+    )
+    nam_issues = python_rules.check_file(tmp_path, Path("pkg/bad_nam.py"))
+    assert len([i for i in nam_issues if "G.NAM.04" in i]) == 1
+    assert "pkg/bad_nam.py:2: G.NAM.04 参数名 'format' 重用了内置名" in nam_issues[0]
+
+    bad_fmt_from = tmp_path / "pkg/bad_fmt_from.py"
+    bad_fmt_from.write_text("import tomllib\nfrom pathlib import Path\n", encoding="utf-8")
+    fmt_from_issues = python_rules.check_file(tmp_path, Path("pkg/bad_fmt_from.py"))
+    assert len([i for i in fmt_from_issues if "G.FMT.07" in i]) == 1
+    assert "pkg/bad_fmt_from.py:2: G.FMT.07 标准库导入 'pathlib' 不应位于 'tomllib' 之后" in fmt_from_issues[0]
+
+    bad_fmt_imp = tmp_path / "pkg/bad_fmt_imp.py"
+    bad_fmt_imp.write_text("import tomllib\nimport urllib\n", encoding="utf-8")
+    fmt_imp_issues = python_rules.check_file(tmp_path, Path("pkg/bad_fmt_imp.py"))
+    assert len([i for i in fmt_imp_issues if "G.FMT.07" in i]) == 1
+    assert "pkg/bad_fmt_imp.py:2: G.FMT.07 标准库导入 'urllib' 不应位于 'tomllib' 之后" in fmt_imp_issues[0]
+
+    good_fmt = tmp_path / "pkg/good_fmt.py"
+    good_fmt.write_text("from pathlib import Path\nfrom tomllib import loads as load_toml\n", encoding="utf-8")
+    assert python_rules.check_file(tmp_path, Path("pkg/good_fmt.py")) == []
+

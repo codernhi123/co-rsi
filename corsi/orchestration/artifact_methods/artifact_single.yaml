@@ -1,0 +1,71 @@
+label: 通用单体产物优化
+description: 根据任务知识、目标和公开反馈诊断并修改产物；沿用任务检查与评分。
+optimization_objects:
+- artifact
+orchestrator:
+  use: default
+  config: {}
+  operators:
+    select:
+      use: greedy_best
+    rollout:
+      use: full_or_random_sampler
+    diagnose:
+      use: artifact_agent_diagnoser
+      config:
+        agent:
+          backend: command
+          command: python3
+          args:
+          - -m
+          - corsi.adapters.worker.native_edit
+          - --backend
+          - liteagent
+          - --workspace
+          - '{workspace}'
+          - --state-dir
+          - '{state_dir}'
+          - --prompt-file
+          - '{prompt_file}'
+          - --agent-id
+          - artifact
+          - --seconds
+          - '1100'
+          env:
+          - PYTHONPATH
+          - MODEL_NAME
+          - OPENAI_API_KEY
+          - OPENAI_BASE_URL
+    optimize:
+      use: artifact_agent
+      config:
+        agent:
+          backend: command
+          command: python3
+          args:
+          - -m
+          - corsi.adapters.worker.native_edit
+          - --backend
+          - liteagent
+          - --workspace
+          - '{workspace}'
+          - --state-dir
+          - '{state_dir}'
+          - --prompt-file
+          - '{prompt_file}'
+          - --agent-id
+          - artifact
+          - --seconds
+          - '1100'
+          env:
+          - PYTHONPATH
+          - MODEL_NAME
+          - OPENAI_API_KEY
+          - OPENAI_BASE_URL
+    filter:
+      use: resource_guard
+    gate:
+      use: simple_hillclimb_gate
+runtime:
+  environment_fallbacks:
+    OPENAI_API_KEY: CORSI_MODEL_API_KEY

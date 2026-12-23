@@ -8,7 +8,7 @@ target:
   - brief.md
   exclude: []
   adapter:
-    module: adapters.targets.cannbench.cannforge
+    module: corsi.adapters.target.cannbench.cannforge
     name: CannforgeAgent
     config:
       dataset_root: /opt/cann-bench

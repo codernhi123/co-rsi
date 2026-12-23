@@ -7,8 +7,8 @@ id: D-20261124-host-runtime
 modules:
 - host-runtime
 files:
-- src/corsi/run/broker_environment.py
-- src/corsi/substrate/sandbox/local_broker.py
+- corsi/application/broker_environment.py
+- corsi/substrate/sandbox/local_broker.py
 - compose.yaml
 sources:
 - id: D-20261124-2216-corsi-host-runtime
@@ -32,7 +32,7 @@ sources:
 
 ```text
 ./
-├── src/corsi/
+├── corsi/
 │   ├── run/
 │   │   └── broker_environment.py  # 选择和准备 Broker 环境
 │   └── substrate/sandbox/
@@ -40,7 +40,7 @@ sources:
 └── compose.yaml  # 容器部署入口
 ```
 
-[broker_environment.py](../../../../src/corsi/run/broker_environment.py) · [local_broker.py](../../../../src/corsi/substrate/sandbox/local_broker.py) · [compose.yaml](../../../../compose.yaml)
+[broker_environment.py](../../../../corsi/application/broker_environment.py) · [local_broker.py](../../../../corsi/substrate/sandbox/local_broker.py) · [compose.yaml](../../../../compose.yaml)
 
 ## 机制与交接
 

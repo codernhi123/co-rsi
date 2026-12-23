@@ -24,8 +24,8 @@ Supported check methods include `equals`, `number_close`, `contains`, `llm`, `vl
 Generate and freeze a reviewed manifest with the draft/confirm workflow:
 
 ```sh
-PYTHONPATH=src:. .venv/bin/python -m adapters.benchmarks.common.judge.planning draft --input tasks.json --output draft.json
-PYTHONPATH=src:. .venv/bin/python -m adapters.benchmarks.common.judge.planning confirm --input draft.json --output confirmed.json --reviewer '<reviewer>' --digest '<draft.digest>'
+PYTHONPATH=src:. .venv/bin/python -m corsi.adapters.benchmark.common.judge.planning draft --input tasks.json --output draft.json
+PYTHONPATH=src:. .venv/bin/python -m corsi.adapters.benchmark.common.judge.planning confirm --input draft.json --output confirmed.json --reviewer '<reviewer>' --digest '<draft.digest>'
 ```
 
 ### 2. Bind `ConfiguredBenchmark` and Gate in Your Recipe
@@ -35,7 +35,7 @@ Merge the snippet below into `evaluation` and `orchestrator` of a working experi
 ```yaml
 evaluation:
   benchmark:
-    module: adapters.benchmarks.configured.benchmark
+    module: corsi.adapters.benchmark.configured.benchmark
     name: ConfiguredBenchmark
     config:
       manifest: confirmed.json
@@ -50,7 +50,7 @@ orchestrator:
       use: task_function_gate
       config:
         function:
-          module: adapters.benchmarks.common.judge.policy
+          module: corsi.adapters.benchmark.common.judge.policy
           name: admit
 ```
 
@@ -63,11 +63,11 @@ To keep native pass/fail grading as the primary metric while enforcing extra che
 ```yaml
 evaluation:
   benchmark:
-    module: adapters.benchmarks.hybrid.benchmark
+    module: corsi.adapters.benchmark.hybrid.benchmark
     name: HybridBenchmark
     config:
       native:
-        module: adapters.benchmarks.humanevalplus.benchmark
+        module: corsi.adapters.benchmark.humanevalplus.benchmark
         name: HumanEvalPlus
         config:
           dataset: frozen-data.jsonl
@@ -80,7 +80,7 @@ evaluation:
   primary_metric: native.correct
 ```
 
-Optionally configure `evaluation.pairwise` with `adapters.benchmarks.configured.pairwise.ConfiguredPairwiseEvaluator` (`paths` or `sources`) for swapped-order blind comparisons.
+Optionally configure `evaluation.pairwise` with `corsi.adapters.benchmark.configured.pairwise.ConfiguredPairwiseEvaluator` (`paths` or `sources`) for swapped-order blind comparisons.
 
 ### 4. Regrade Collected Artifacts Offline
 

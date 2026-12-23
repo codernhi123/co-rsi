@@ -8,7 +8,7 @@ Co-RSI 将运行身份冻结、四阶段生命周期调度、排他资源租约�
 
 一次演进任务经历 **Experiment YAML → Recipe → 运行目录** 三级固化。作者配置表达实验意图，Recipe 解析出实际执行的 Python 类与 `scope_limit`，运行目录记录不可变的执行事实。如果恢复时直接重新读取仓库当前注册表短名，同一次中断恢复可能把前半程和后半程跑在两个不同算法上。
 
-内核因此把有效组件绑定、实现源码摘要与初始快照指纹写入 `recipe:identity`，作为续跑校验的唯一依据。算法模板（`library/algorithms/<algo>/recipe.yaml`）在顶层声明 `scope_limit` 限定可编辑资源类别，完整用户配置通过 `scope` 限定具体路径。
+内核因此把有效组件绑定、实现源码摘要与初始快照指纹写入 `recipe:identity`，作为续跑校验的唯一依据。算法模板（`corsi/algorithm/<algo>/recipe.yaml`）在顶层声明 `scope_limit` 限定可编辑资源类别，完整用户配置通过 `scope` 限定具体路径。
 
 <a id="短名变化怎样影响原来的运行"></a>
 
@@ -22,7 +22,7 @@ Co-RSI 将运行身份冻结、四阶段生命周期调度、排他资源租约�
 | 原目录恢复 | 核对已保存的实现 A 引用、配置与输入 | 实现 A 或其摘要变化时报告身份冲突 |
 | 恢复时传入新 Recipe（解析到 B） | 比较有效实现与原运行身份 | 拒绝继续原运行；使用新策略须另开运行目录或从检查点分叉 |
 
-源码入口：[实验准备](../../../src/corsi/run/experiment.py) · [Recipe 解析](../../../src/corsi/kernel/recipe.py) · [运行装配](../../../src/corsi/kernel/assembly.py)
+源码入口：[实验准备](../../../corsi/application/experiment.py) · [Recipe 解析](../../../corsi/kernel/recipe.py) · [运行装配](../../../corsi/kernel/assembly.py)
 
 ---
 
@@ -36,7 +36,7 @@ Co-RSI 将运行身份冻结、四阶段生命周期调度、排他资源租约�
 
 遇到 `infeasible`（例如请求资源数超过机器上限或健康卡池为空）时，调度器直接抛出 `InfeasibleRequestError` 快速失败，而不是让任务在 `Queued` 状态死等超时。
 
-源码入口：[生命周期状态机](../../../src/corsi/substrate/scheduling/lifecycle.py)
+源码入口：[生命周期状态机](../../../corsi/substrate/execution/lifecycle.py)
 
 ---
 
@@ -70,7 +70,7 @@ Co-RSI 将运行身份冻结、四阶段生命周期调度、排他资源租约�
 
 取消动作通过线程安全的 `CancelToken` 向子令牌传播；`CancelToken.bounded_drain` 确保收尾回调严格在 `timeout_sec` 内结束，防止退出挂死。
 
-源码入口：[调度配置解析](../../../src/corsi/substrate/scheduling/config_mapping.py) · [重试策略与取消令牌](../../../src/corsi/substrate/scheduling/retry_policy.py)
+源码入口：[调度配置解析](../../../corsi/substrate/execution/config_mapping.py) · [重试策略与取消令牌](../../../corsi/substrate/execution/retry_policy.py)
 
 ---
 
@@ -91,7 +91,7 @@ Co-RSI 将运行身份冻结、四阶段生命周期调度、排他资源租约�
 - **野生 PID 分类避让**：`classify_wild_pids` 将非受管进程分为 `adopted_occupied`（同 UID）与 `foreign_occupied`（其他 UID），**只避让不误杀**；被占卡不会分配给新任务。
 - **隔离防泄漏**：收尾阶段若 `verify_released` 未确认进程退出且资源回归空闲，租约不会回到 `available`，而是打入 `Quarantined` 等待人工清理。
 
-源码入口：[SQLite WAL 账本](../../../src/corsi/substrate/leasing/sqlite_ledger.py) · [硬件租约管理器](../../../src/corsi/substrate/leasing/lease_manager.py) · [ResourceProbe SPI](../../../src/corsi/substrate/leasing/probe_spi.py) · [归档实现](../../../src/corsi/substrate/storage/archive.py)
+源码入口：[SQLite WAL 账本](../../../corsi/substrate/leasing/sqlite_ledger.py) · [硬件租约管理器](../../../corsi/substrate/leasing/lease_manager.py) · [ResourceProbe SPI](../../../corsi/substrate/leasing/probe_spi.py) · [归档实现](../../../corsi/substrate/storage/archive.py)
 
 ---
 
@@ -108,7 +108,7 @@ Co-RSI 将运行身份冻结、四阶段生命周期调度、排他资源租约�
 | 默认流程已正式晋升 | 同一轮 `attempt_finished` 状态为 `promoted`（其他编排可为 `admitted` 或 `updated`） | 快照已落盘至对象池 |
 | 最终交付的版本 | 报告顶层的 `selected_version` 字段 | 仅凭最后一次候选尝试的 ID |
 
-源码入口：[归档事件](../../../src/corsi/contracts/records.py) · [版本状态](../../../src/corsi/kernel/state/versions.py)
+源码入口：[归档事件](../../../corsi/contracts/records.py) · [版本状态](../../../corsi/kernel/state/versions.py)
 
 ---
 
@@ -132,7 +132,7 @@ Co-RSI 将运行身份冻结、四阶段生命周期调度、排他资源租约�
 - **远端 SSH 评测（如 CANNBench）**：当前实现面对超时或 SSH 退出码 `255` 断连时，落盘含 `nonce` 与 `remote_reports` 的 `uncertain` 凭证并抛出 `AdapterError(fatal=True, retryable=False)`，留待人工核查；不会在未确认远端停止前自动重跑。
 - **轮内恢复与跨轮分叉**：轮内中断在原目录执行 `corsi run --resume`；跨轮尝试新策略须使用 `corsi checkpoint` 创建独立分支目录，原运行字节保持不变。
 
-源码入口：[受管运行时](../../../src/corsi/orchestration/runtime.py) · [监督器](../../../src/corsi/kernel/execution/supervisor.py) · [进程组监督](../../../src/corsi/substrate/process/process_scope.py) · [连续会话管理](../../../src/corsi/adapters/workers/continuous_session/manager.py) · [CANNBench 客户端](../../../adapters/benchmarks/cannbench/client.py)
+源码入口：[受管运行时](../../../corsi/orchestration/runtime.py) · [监督器](../../../corsi/substrate/execution/supervisor.py) · [进程组监督](../../../corsi/substrate/process/process_scope.py) · [连续会话管理](../../../corsi/adapters/worker/continuous_session/manager.py) · [CANNBench 客户端](../../../corsi/adapters/benchmark/cannbench/operator_probe_client.py)
 
 ---
 

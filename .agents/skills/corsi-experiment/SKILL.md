@@ -5,11 +5,11 @@ description: 在 CO-RSI 中准备、运行或恢复 baseline/evolution/transfer 
 
 # CO-RSI 实验运行
 
-实现见 `src/corsi/run/experiment_run.py`，CLI 参数以 `python -m corsi --help` 为准；适配器开发转交 [corsi-adapter](../corsi-adapter/SKILL.md)。
+实现见 `corsi/application/experiment_run.py`，CLI 参数以 `python -m corsi --help` 为准；适配器开发转交 [corsi-adapter](../corsi-adapter/SKILL.md)。
 
 ## 入口与授权门禁
 
-- **入口核对**：用 `BENCHMARKS`（`adapters/benchmarks/registry.py`）与 `HARNESSES`（`src/corsi/agents/registry.py`）确认是否走 Experiment YAML；未注册实现需用户同意后再走 Recipe。
+- **入口核对**：用 `BENCHMARKS`（`corsi/adapters/benchmark/registry.py`）与 `HARNESSES`（`corsi/harness/registry.py`）确认是否走 Experiment YAML；未注册实现需用户同意后再走 Recipe。
 - **停止与硬预算门禁**：缺少模型/预算授权、清理未确认、或声明值与实际生效值不一致时停止真实调用（`--deep` 与 `--probe-model` 仅在明确授权下运行）。缺必要模型价格时 `doctor` 给出 `warn` 并设 `cost_limit_ignored=true`，若要求硬性费用上限必须停止并补齐价格或改用外部硬限额；框架自身 `cost_limit`/`token_limit` 为软预算（在途并发调用可能超额，`null` 表无限额、`0` 表立即触限）。`loop.stage_overrides` 仅支持正数 `timeout`。同一逻辑调用的重试与恢复共享原截止时间。
 
 ```sh

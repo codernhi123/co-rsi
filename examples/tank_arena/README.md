@@ -1,6 +1,6 @@
 # 本地坦克竞技场
 
-根据 [AGX 公开坦克规则](https://agx.cool/#/docs/tank)独立实现的四人游戏，接入 CO-RSI 通用 `artifact_group`，提供本地对战、训练轨迹及独立 Canvas 回放。不是官方引擎，没有使用官方源码或美术；尚未做官方轨迹差分验收。规则与差异见 [RULES.md](../../adapters/benchmarks/games/tank/context/RULES.md)。
+根据 [AGX 公开坦克规则](https://agx.cool/#/docs/tank)独立实现的四人游戏，接入 CO-RSI 通用 `artifact_group`，提供本地对战、训练轨迹及独立 Canvas 回放。不是官方引擎，没有使用官方源码或美术；尚未做官方轨迹差分验收。规则与差异见 [RULES.md](../../corsi/adapters/benchmark/games/tank/context/RULES.md)。
 
 ## 不调用模型的本地对战
 
@@ -27,7 +27,7 @@ uv run python -m corsi report --output logs/tank-baseline --format json
 正式 Validation/Test 的 `task-evidence/` 仅保存结果、身份、诊断与进程生命周期，不保存回放或训练轨迹。需要观战时，独立生成指定快照的展示局，再按返回路径转换为页面：
 
 ```sh
-uv run python -m corsi.run.game_showcase --run-dir logs/tank-baseline --snapshot <SNAPSHOT_ID>
+uv run python -m corsi.application.game_showcase --run-dir logs/tank-baseline --snapshot <SNAPSHOT_ID>
 uv run python -m examples.tank_arena.cli render logs/tank-baseline/game-rollouts/<SNAPSHOT_ID>/<EXECUTION>/replay.json.gz --output logs/tank-baseline/replay.html
 ```
 
@@ -48,7 +48,7 @@ uv run python -m examples.tank_arena.cli render logs/tank-baseline/game-rollouts
 先准备 `corsi-runtime-base:local`，其中需要 Node、Python、CPU PyTorch和Jiuwen后端的公共运行副本 `/opt/corsi-process`；执行隔离要求Linux Landlock可用，不支持时拒绝启动。然后构建任务镜像：
 
 ```sh
-docker build --network none -f examples/tank_arena/plugin-runtime.Dockerfile -t corsi-tank-arena:local .
+docker build --network none -f examples/tank_arena/docker/Dockerfile -t corsi-tank-arena:local .
 ```
 
 RSI Lab 的产物任务列表提供“坦克竞技场 · 四方向群体优化”。从已有模型环境选择 `MODEL_NAME`、`CORSI_MODEL_API_KEY`、`CORSI_MODEL_BASE_URL`，设置轮数后启动。已有 Tetris 归档无需修改；坦克使用新的规则身份、快照和运行目录。
@@ -71,10 +71,10 @@ RSI Lab 的产物任务列表提供“坦克竞技场 · 四方向群体优化�
 规则回归和真实离线对局测试：
 
 ```sh
-uv run python -m pytest tests/system_tests/examples/tank_arena/test_tank_arena.py tests/system_tests/library/common/orchestrators/test_artifact_group.py
+uv run python -m pytest tests/system_tests/examples/tank_arena/test_tank_arena.py tests/system_tests/orchestration/common/orchestrators/test_artifact_group.py
 ```
 
 测试覆盖基础物理、观察隔离、策略故障、正式群体评测与评分后中断恢复。真实模型优化收益、AGX线上兼容性和跨平台资源上限一致性需要独立验证。
 
 
-接口、固定数据集、独立展示和用量口径见[统一游戏任务](../games/README.md)。Agent可直接阅读工作区内的 `context/GAME_API.md`。
+接口、固定数据集、独立展示和用量口径见[统一游戏任务](../../docs/zh/how-to/configure/games.md)。Agent可直接阅读工作区内的 `context/GAME_API.md`。

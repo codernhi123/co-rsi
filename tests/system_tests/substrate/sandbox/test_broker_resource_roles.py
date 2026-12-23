@@ -11,10 +11,10 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.adapters.shared import broker_task
-from corsi.run.broker_environment import gateway_policy
+from corsi.adapters.shared.experiment_broker import ExperimentBroker
+from corsi.application.broker_environment import gateway_policy
 from corsi.substrate.sandbox.audit import decode_audit, role_usage
 from corsi.substrate.sandbox.client import BrokerClient
-from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
 from tests.support.container_resources import address
 from tests.support.liteagent_http import provider
 from tests.support.sandbox_broker import SECRET, service
@@ -208,11 +208,11 @@ raise SystemExit(0)
 
 @pytest.mark.parametrize("alternate_model", ["local-test", "research-alt"])
 def test_task_routes_distinct_role_credentials_and_meters_last_call(tmp_path, monkeypatch, alternate_model):
+    from corsi.report.usage import explain
     from corsi.substrate.metering.llm_meter import CallContext, UsageMeter, UsageRecorder
     from corsi.substrate.sandbox.audit import aggregate_usage
     from corsi.substrate.sandbox.payload import stdout_bytes
     from corsi.substrate.storage.archive import Archive
-    from corsi.views.usage import explain
     from tests.support.container_resources import assert_removed
 
     image = os.environ["CORSI_TASK_IMAGE"]

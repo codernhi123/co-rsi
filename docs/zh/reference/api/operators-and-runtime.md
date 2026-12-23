@@ -2,7 +2,7 @@
 
 本页收录面向算法与编排扩展开发者的公开 SPI：六类阶段算子抽象基类、上下文与能力协议、阶段数据模型及 `OrchestrationRuntime` 关键方法。内部调度与编码辅助函数不收录在此页。
 
-## [src/corsi/contracts/interfaces.py](../../../../src/corsi/contracts/interfaces.py)
+## [corsi/contracts/interfaces.py](../../../../corsi/contracts/interfaces.py)
 
 ### SelectOperator
 
@@ -337,7 +337,7 @@ class GateContext(OperatorContext):
     record: Callable[[str, object], None] | None = None
 ```
 
-## [src/corsi/contracts/models.py](../../../../src/corsi/contracts/models.py)
+## [corsi/contracts/models.py](../../../../corsi/contracts/models.py)
 
 ### OperatorContext
 
@@ -473,7 +473,7 @@ class AttemptSummary:
     failed_stage: Stage | None
 ```
 
-## [src/corsi/orchestration/runtime.py](../../../../src/corsi/orchestration/runtime.py)
+## [corsi/orchestration/runtime.py](../../../../corsi/orchestration/runtime.py)
 
 ### CallResult
 

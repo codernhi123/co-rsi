@@ -63,7 +63,7 @@ loop:
 
 报价文件按 `loop.budget.price_file` → 环境变量 `CORSI_PRICES_FILE` → `${XDG_CONFIG_HOME:-~/.config}/corsi/model_prices.yaml` 的顺序查找，并在首次加载时冻结保存到运行目录的 `preparation/prices.yaml`（中断恢复沿用已冻结字节）。
 
-复制 `config/model_prices.example.yaml` 并按渠道和模型填写单价（单位固定为 `per_million_tokens`，单价使用非负十进制字符串，未知填 `null`）：
+复制 `corsi/substrate/model/model_prices.example.yaml` 并按渠道和模型填写单价（单位固定为 `per_million_tokens`，单价使用非负十进制字符串，未知填 `null`）：
 
 ```yaml
 unit: per_million_tokens

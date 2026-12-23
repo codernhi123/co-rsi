@@ -126,7 +126,7 @@ def collect(args):
 
 
 def private_collect(args):
-    from adapters.targets.games.client import practice
+    from corsi.adapters.target.games.client import practice
     args.output.mkdir(parents=True, exist_ok=False)
     source = args.policy.read_text(encoding="utf-8")
     seed = args.seed if args.seed is not None else secrets.randbelow(1_000_000_000) + 1_000_000

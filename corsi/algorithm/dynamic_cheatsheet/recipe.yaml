@@ -1,0 +1,12 @@
+scope_limit:
+  editable: [prompt]
+  readonly: any
+orchestrator:
+  use: dynamic_cheatsheet
+  config: {}
+  operators:
+    optimize:
+      module: corsi.algorithm.dynamic_cheatsheet.operators.optimize.curator
+      name: Curator
+    filter:
+      use: resource_guard

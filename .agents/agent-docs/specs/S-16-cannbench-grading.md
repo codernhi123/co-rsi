@@ -7,12 +7,12 @@ id: S-16-cannbench-grading
 modules:
 - cannbench
 files:
-- adapters/benchmarks/cannbench/benchmark.py
-- adapters/benchmarks/cannbench/client.py
-- src/corsi/substrate/process/command.py
+- corsi/adapters/benchmark/cannbench/benchmark.py
+- corsi/adapters/target/cannbench/client.py
+- corsi/substrate/process/command.py
 - examples/cannbench/src/optimize_brief.py
 - examples/cannbench/src/grade_project.py
-- adapters/benchmarks/cannbench/feedback.py
+- corsi/adapters/benchmark/cannbench/feedback.py
 ---
 
 

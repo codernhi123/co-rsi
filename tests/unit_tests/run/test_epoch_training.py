@@ -4,7 +4,7 @@
 import pytest
 import yaml
 
-from corsi.run.experiment import load_experiment
+from corsi.application.experiment import load_experiment
 from tests.unit_tests.run.experiment_configurations import write_config
 
 

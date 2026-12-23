@@ -13,7 +13,7 @@ RSIagent 的 `cannforge` 提供算子 agent，平台只负责固定输入、切�
 
 | 角色 | 实现 | 说明 |
 | --- | --- | --- |
-| 目标 | `adapters.targets.cannbench.cannforge.CannforgeAgent` | 每个算子调一次 `cannforge`，把产出的算子目录打包成运行产物 |
+| 目标 | `corsi.adapters.target.cannbench.cannforge.CannforgeAgent` | 每个算子调一次 `cannforge`，把产出的算子目录打包成运行产物 |
 | 基准 | `use: cannbench`、`variant: operator-split` | 扫描 `tasks/levelN/<算子>`，按 seed 切分 Train/Validation/Test，用官方脚本判分 |
 | 可编辑面 | `brief.md` | 追加给算子 agent 的环境与依赖说明，是唯一的演化面 |
 | 命令入口 | `python -m examples.cannbench.optimize_brief` | `init` / `run` 的薄封装，可配合 `corsi prepare/run` |
@@ -48,7 +48,7 @@ Target 归档候选工程，按 `evaluation.benchmark.config.eval.command` 执�
 先构建镜像（首次或改代码后）：
 
 ```powershell
-docker build -f containers/agents/Dockerfile --target framework --build-arg CORSI_EXTRA=cannbench -t corsi-framework .
+docker build -f corsi/substrate/container/runtime/Dockerfile --target framework --build-arg CORSI_EXTRA=cannbench -t corsi-framework .
 ```
 
 准备挂载点：数据集、RSIagent 检出、场景目录、运行目录：
@@ -134,4 +134,4 @@ python examples/cannbench/grade_project.py `
 2026-11-09 已用验证机现有 Exp 源码工程完成正式评分：20/20 case 通过，
 `correct=1.0`、官方 `score=56.91351598746899`，全程约 123 秒。
 证据保存在 `local_runs/exp-real-20261109-03/`，实施记录见
-评分身份、报告发现和分数校验由 [Benchmark 实现](../../adapters/benchmarks/cannbench/benchmark.py)统一维护。
+评分身份、报告发现和分数校验由 [Benchmark 实现](../../corsi/adapters/benchmark/cannbench/benchmark.py)统一维护。

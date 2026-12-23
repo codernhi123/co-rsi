@@ -5,8 +5,8 @@ import io
 import json
 import os
 
-from corsi.reports.progress import Progress, failure_reason
-from corsi.run.experiment_run import _Log
+from corsi.report.progress import Progress, failure_reason
+from corsi.substrate.telemetry.command_logging import _Log
 
 
 def plan(root, repetitions=1):
@@ -151,7 +151,7 @@ def test_slow_final_poll_keeps_the_committed_score_before_exit(tmp_path, monkeyp
 
 
 def test_overview_update_uses_recorded_test_time_without_regressing_for_old_events(tmp_path):
-    from corsi.views.records import overview
+    from corsi.report.records import overview
 
     initial = dict(kind="attempt_started", run_id="run", record_id="init", occurred_at="2026-12-09T07:20:00+00:00")
     test = dict(
@@ -190,7 +190,7 @@ def test_progress_does_not_split_streaming_secret_redaction(monkeypatch):
 def test_committed_report_recovers_counts_when_a_mirrored_item_is_missing(tmp_path):
     import hashlib
 
-    from corsi.views.records import evaluation_progress
+    from corsi.report.records import evaluation_progress
 
     folder = plan(tmp_path)
     item(folder, 1, "PRIVATE_TASK_1")
@@ -211,7 +211,7 @@ def test_committed_report_recovers_counts_when_a_mirrored_item_is_missing(tmp_pa
 
 
 def test_evaluation_role_uses_reserved_kernel_identity():
-    from corsi.views.records import evaluation_role
+    from corsi.report.records import evaluation_role
 
     assert evaluation_role("val", "baseline", None) == "initial_validation"
     assert evaluation_role("val", "attempt-2-group:baseline", None) == "parent_validation"
@@ -223,7 +223,7 @@ def test_evaluation_role_uses_reserved_kernel_identity():
 def test_stage_view_preserves_formal_verdict_over_artifact(tmp_path):
     import hashlib
 
-    from corsi.views.records import RunContext
+    from corsi.report.records import RunContext
 
     data = json.dumps(dict(value=dict(accepted=False, reason="old artifact"))).encode()
     (tmp_path / "gate.json").write_bytes(data)

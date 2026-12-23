@@ -76,7 +76,7 @@ def crash_driver(directory):
 
 def rollout_kernel(directory, crash=False):
     from corsi.contracts.benchmark import Task
-    from corsi.kernel.execution.supervisor import encode
+    from corsi.kernel.dispatch.worker import encode
     from tests.unit_tests.kernel.runtime_scenarios import make_kernel
 
     kernel, root = make_kernel(

@@ -8,13 +8,13 @@ import pytest
 
 from corsi.contracts.models import ArtifactRef, OperatorContext, ScopeSpec, ScopeView
 from corsi.contracts.validation import InvalidOperatorOutput
-from corsi.kernel.execution.supervisor import encode
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.hotfix import RoundConfiguration
 from corsi.kernel.scheduling import Coordinator
+from corsi.orchestration.operator.filter.resource_guard import ResourceGuard
 from corsi.orchestration.operators import OperatorBindings
 from corsi.orchestration.runtime import BoundOperator, OrchestrationRuntime
 from corsi.substrate.storage.scope_guard import ScopeGuard
-from library.common.operators.filter.resource_guard import ResourceGuard
 
 
 @pytest.mark.parametrize(

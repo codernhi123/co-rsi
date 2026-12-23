@@ -8,8 +8,8 @@ network client is imported and no production behavior selects this driver.
 import time
 from pathlib import Path
 
-from corsi.adapters.workers.continuous_session.driver import DriverCapabilities, SessionDriver
-from corsi.adapters.workers.continuous_session.manager import TURN_IDENTITY, read_json, write_json
+from corsi.adapters.worker.continuous_session.driver import DriverCapabilities, SessionDriver
+from corsi.adapters.worker.continuous_session.manager import TURN_IDENTITY, read_json, write_json
 
 
 class OfflineSessionDriver(SessionDriver):

@@ -5,9 +5,9 @@ from importlib import import_module
 
 import pytest
 
-from adapters.benchmarks.games.kitchen.rules import ROLES as KITCHEN_PLAYERS
-from adapters.benchmarks.games.werewolf.context.game.game import LANES as WEREWOLF_LANES
-from corsi.adapters.benchmarks.binding import resolve_type
+from corsi.adapters.benchmark.binding import resolve_type
+from corsi.adapters.benchmark.games.kitchen.rules import ROLES as KITCHEN_PLAYERS
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES as WEREWOLF_LANES
 from tests.support.paths import PROJECT as ROOT
 
 
@@ -15,7 +15,7 @@ def game_workspace(tmp_path, game_id, source):
     workspace = tmp_path / game_id
     shutil.copytree(ROOT / source / "agents", workspace / "agents")
     shutil.copytree(
-        ROOT / "adapters/benchmarks/games" / game_id / "context",
+        ROOT / "corsi/adapters/benchmark/games" / game_id / "context",
         workspace / "context",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
@@ -91,7 +91,7 @@ def test_game_presets_freeze_validation_test_worlds_and_rotations(
     order = [player["id"] for player in descriptor["players"]]
     evidence = tmp_path / game_name
     evidence.mkdir()
-    module = import_module(f"adapters.targets.games.{name}")
+    module = import_module(f"corsi.adapters.target.games.{name}")
     _, request = getattr(module, game_name)().prepare(
         workspace,
         evidence,

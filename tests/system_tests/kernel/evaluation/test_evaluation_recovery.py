@@ -27,7 +27,7 @@ def test_confirmed_timeout_policy(policy, reason, retryable):
 
 @pytest.mark.parametrize("retryable,fatal,wait", [(True, False, 15), (False, True, 0), (False, False, 0)])
 def test_managed_error_transport_preserves_recovery_facts(tmp_path, retryable, fatal, wait):
-    from corsi.kernel.execution.supervisor import ProcessExecutor
+    from corsi.kernel.dispatch.worker import ProcessExecutor
 
     runner = ManagedEvaluation(
         ProcessExecutor(tmp_path / "executions"),
@@ -48,7 +48,7 @@ def test_managed_error_transport_preserves_recovery_facts(tmp_path, retryable, f
     error = raised.value
     assert (error.retryable, error.fatal) == (retryable, fatal)
     assert error.wait == wait
-    assert error.facts == {"cause": "test", "attempted": True}
+    assert error.facts == {"cause": "test", "attempted": True, "failure_kind": "AdapterError"}
     with pytest.raises(AdapterError, match="controlled failure") as recovered:
         runner.recover("failure")
     assert (recovered.value.retryable, recovered.value.fatal) == (retryable, fatal)

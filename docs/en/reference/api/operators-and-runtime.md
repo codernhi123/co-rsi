@@ -2,7 +2,7 @@
 
 This reference documents the public extension SPIs for algorithm and orchestration authors: the six operator ABCs, context and capability protocols, stage data models, and core `OrchestrationRuntime` methods. Internal scheduling and encoding helpers are intentionally excluded.
 
-## [src/corsi/contracts/interfaces.py](../../../../src/corsi/contracts/interfaces.py)
+## [corsi/contracts/interfaces.py](../../../../corsi/contracts/interfaces.py)
 
 ### SelectOperator
 
@@ -314,7 +314,7 @@ class GateContext(OperatorContext):
     record: Callable[[str, object], None] | None = None
 ```
 
-## [src/corsi/contracts/models.py](../../../../src/corsi/contracts/models.py)
+## [corsi/contracts/models.py](../../../../corsi/contracts/models.py)
 
 ### OperatorContext
 
@@ -450,7 +450,7 @@ class AttemptSummary:
     failed_stage: Stage | None
 ```
 
-## [src/corsi/orchestration/runtime.py](../../../../src/corsi/orchestration/runtime.py)
+## [corsi/orchestration/runtime.py](../../../../corsi/orchestration/runtime.py)
 
 ### CallResult
 

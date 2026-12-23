@@ -6,14 +6,20 @@ import sys
 import pytest
 import yaml
 
+from corsi.application.experiment import ExperimentError, load_experiment
 from corsi.kernel.recipe import RecipeError, load_recipe
-from corsi.run.experiment import ExperimentError, load_experiment
 from tests.support.paths import PROJECT
 
 
+def _ace_yaml_text():
+    from tests.unit_tests.run.experiment_configurations import configuration
+
+    doc = configuration(benchmark="searchqa", method="ace", harness="liteagent")
+    return yaml.safe_dump(doc, sort_keys=False)
+
+
 def test_experiment_yaml_size_limit_in_bytes(tmp_path):
-    source = PROJECT / "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-ace.yaml"
-    prefix = source.read_bytes() + "\n# 注释".encode()
+    prefix = _ace_yaml_text().encode() + "\n# 注释".encode()
     content = prefix.ljust(256 * 1024, b" ")
     path = tmp_path / "experiment.yaml"
     path.write_bytes(content)
@@ -44,14 +50,21 @@ def test_lab_cli_and_recipe_share_anchor_semantics(tmp_path, recipe_config, monk
     spec.loader.exec_module(lab)
     monkeypatch.setattr(lab, "_framework_python", lambda _root: sys.executable)
 
-    raw = (
-        PROJECT / "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-ace.yaml"
-    ).read_text()
+    raw = _ace_yaml_text()
     config = yaml.safe_load(raw)
     flow = config["orchestrator"]
-    raw = raw.replace("  stage_timeout: 7200", "  stage_timeout: &timeout 7200", 1)
-    raw = raw.replace("  execution_timeout: 420", "  execution_timeout: *timeout", 1)
-    raw = raw.replace("  runtime:\n", "  runtime:\n    <<: &options {upstream_stream: false}\n", 1)
+    stage_timeout = config["loop"]["stage_timeout"]
+    exec_timeout = config["evaluation"]["execution_timeout"]
+    if raw.index(f"  stage_timeout: {stage_timeout}") < raw.index(f"  execution_timeout: {exec_timeout}"):
+        raw = raw.replace(f"  stage_timeout: {stage_timeout}", f"  stage_timeout: &timeout {stage_timeout}", 1)
+        raw = raw.replace(f"  execution_timeout: {exec_timeout}", "  execution_timeout: *timeout", 1)
+    else:
+        raw = raw.replace(f"  execution_timeout: {exec_timeout}", f"  execution_timeout: &timeout {exec_timeout}", 1)
+        raw = raw.replace(f"  stage_timeout: {stage_timeout}", "  stage_timeout: *timeout", 1)
+    if "  runtime:\n" not in raw:
+        raw = raw.replace("    runtime:\n", "    runtime:\n      <<: &options {upstream_stream: false}\n", 1)
+    else:
+        raw = raw.replace("  runtime:\n", "  runtime:\n    <<: &options {upstream_stream: false}\n", 1)
     raw = raw.replace("\nworker:\n", "\nworker:\n  <<: [*options, {max_turns: 15}]\n", 1)
     path = tmp_path / "experiment.yaml"
     path.write_text(raw)

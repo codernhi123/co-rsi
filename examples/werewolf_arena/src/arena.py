@@ -5,12 +5,12 @@ import math
 import random
 from pathlib import Path
 
-from adapters.benchmarks.games.werewolf.context.game import arena
-from adapters.benchmarks.games.werewolf.context.game.arena import gather_owned
+from corsi.adapters.benchmark.games.werewolf.context.game import arena
+from corsi.adapters.benchmark.games.werewolf.context.game.arena import gather_owned
 
-from adapters.benchmarks.games.werewolf.context.game.game import LANES, ROLES
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES, ROLES
 from .seed import baseline
-from adapters.benchmarks.games.werewolf.context.game.harness import digest, publish, runtime_fingerprint
+from corsi.adapters.benchmark.games.werewolf.context.game.harness import digest, publish, runtime_fingerprint
 
 
 def schedule(seed, games=None):

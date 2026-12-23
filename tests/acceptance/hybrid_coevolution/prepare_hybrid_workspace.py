@@ -23,9 +23,9 @@ from pathlib import Path
 
 import yaml
 
-from corsi.adapters.benchmarks.registration import registration
-from corsi.agents.liteagent import materialize_benchmark
+from corsi.adapters.benchmark.registration import registration
 from corsi.contracts.model_rsi import ModelRef
+from corsi.harness.liteagent import materialize_benchmark
 from corsi.kernel.recipe import load_recipe
 from corsi.substrate.storage.blob_store import BlobStore
 from examples.jev_model_rsi.src.bfcl_v3_benchmark import (
@@ -34,6 +34,7 @@ from examples.jev_model_rsi.src.bfcl_v3_benchmark import (
 from examples.jev_model_rsi.src.local_corpus_benchmark import (
     prepare_local_corpus_hotpotqa,
 )
+from tests.support.hybrid_datasets import prepare_mock_bfcl, prepare_mock_hotpotqa
 
 
 def _build_workspace_seed(
@@ -95,7 +96,7 @@ def _build_workspace_seed(
         encoding="utf-8",
     )
 
-    from corsi.agents.components import rules
+    from corsi.harness.components import rules
 
     decl = rules(
         {
@@ -268,17 +269,17 @@ def _harness_operator_configs(
     }
     return {
         "diagnose": {
-            "module": "library.algorithms.model_harness_rsi.operators.diagnose.component_rca",
+            "module": "corsi.algorithm.model_harness_rsi.operators.diagnose.component_rca",
             "name": "ComponentDiagnose",
             "config": {"policy": deepcopy(policy), "declarations": deepcopy(declarations)},
         },
         "optimize": {
-            "module": "library.algorithms.model_harness_rsi.operators.optimize.component_rca",
+            "module": "corsi.algorithm.model_harness_rsi.operators.optimize.component_rca",
             "name": "ComponentOptimize",
             "config": {
                 "policy": deepcopy(policy),
                 "declarations": deepcopy(declarations),
-                "resource_validator": "corsi.agents.components:validate_agent",
+                "resource_validator": "corsi.harness.components:validate_agent",
             },
         },
         "filter": {
@@ -291,7 +292,7 @@ def _harness_operator_configs(
             },
         },
         "gate": {
-            "module": "library.algorithms.model_harness_rsi.operators.gate.agent_gate",
+            "module": "corsi.algorithm.model_harness_rsi.operators.gate.agent_gate",
             "name": "AgentGate",
             "config": {
                 "require_strict_improvement": True,
@@ -370,7 +371,7 @@ def _model_operator_configs(
             },
         },
         "gate": {
-            "module": "library.algorithms.model_harness_rsi.operators.gate.agent_gate",
+            "module": "corsi.algorithm.model_harness_rsi.operators.gate.agent_gate",
             "name": "AgentGate",
             "config": {
                 "require_strict_improvement": False,
@@ -433,7 +434,7 @@ def build_recipes(
         "include": include,
         "exclude": ["**/*.safetensors", "**/*.bin", "**/__pycache__/**"],
         "adapter": {
-            "module": "corsi.adapters.targets.harness",
+            "module": "corsi.adapters.target.harness",
             "name": "HybridJevAgentTarget",
             "config": {
                 "backend": "liteagent",
@@ -462,7 +463,7 @@ def build_recipes(
     }
 
     trainer_block = {
-        "module": "corsi.adapters.trainers.jev_trainer",
+        "module": "corsi.adapters.trainer.jev_trainer",
         "name": "JevDecisionTrainerAdapter",
         "config": {
             "blob_store_dir": str(blob_dir),
@@ -477,7 +478,7 @@ def build_recipes(
 
     worker_block = {
         "client": {
-            "module": "corsi.adapters.workers.client",
+            "module": "corsi.adapters.worker.client",
             "name": "AgentClient",
             "config": {
                 "backend": "liteagent",
@@ -548,7 +549,7 @@ def build_recipes(
             "grading_timeout": 10,
             "total_timeout": 7200,
             "benchmark": {
-                "module": "adapters.benchmarks.searchqa.benchmark",
+                "module": "corsi.adapters.benchmark.searchqa.benchmark",
                 "name": "SearchQA",
                 "config": {"manifest": str(primary_manifest.resolve())},
             },
@@ -651,7 +652,7 @@ def build_recipes(
             "operators": {
                 "select": {"use": "greedy_best"},
                 "rollout": {
-                    "module": "library.common.operators.rollout.epoch_batch",
+                    "module": "corsi.orchestration.operator.rollout.epoch_batch",
                     "name": "EpochBatchSampler",
                     "config": {"num_epochs": 1, "batch_size": 8, "seed": seed},
                 },
@@ -946,24 +947,30 @@ def main() -> None:
     cache_root = Path(args.cache_root).resolve()
     ood_manifest: Path | None = None
     if args.benchmark == "local_corpus_hotpotqa":
-        primary_manifest = prepare_local_corpus_hotpotqa(
-            work_dir / "datasets" / "local_corpus_hotpotqa",
-            splits_dir=args.hotpotqa_splits_dir,
-            cache_root=cache_root,
-            counts={"train": 32, "val": val_count, "test": test_count},
-            seed=args.seed,
-            offline=args.offline,
-            mock=args.mock_datasets_for_validation,
-        )
+        dataset_dir = work_dir / "datasets" / "local_corpus_hotpotqa"
+        if args.mock_datasets_for_validation:
+            primary_manifest = prepare_mock_hotpotqa(dataset_dir)
+        else:
+            primary_manifest = prepare_local_corpus_hotpotqa(
+                dataset_dir,
+                splits_dir=args.hotpotqa_splits_dir,
+                cache_root=cache_root,
+                counts={"train": 32, "val": val_count, "test": test_count},
+                seed=args.seed,
+                offline=args.offline,
+            )
     elif args.benchmark == "bfcl_v3_multi_turn":
-        primary_manifest = prepare_bfcl_v3_multi_turn(
-            work_dir / "datasets" / "bfcl_v3_multi_turn",
-            cache_root=cache_root,
-            counts={"train": 32, "val": val_count, "test": test_count},
-            seed=args.seed,
-            offline=args.offline,
-            mock=args.mock_datasets_for_validation,
-        )
+        dataset_dir = work_dir / "datasets" / "bfcl_v3_multi_turn"
+        if args.mock_datasets_for_validation:
+            primary_manifest = prepare_mock_bfcl(dataset_dir)
+        else:
+            primary_manifest = prepare_bfcl_v3_multi_turn(
+                dataset_dir,
+                cache_root=cache_root,
+                counts={"train": 32, "val": val_count, "test": test_count},
+                seed=args.seed,
+                offline=args.offline,
+            )
     else:
         primary_manifest = (
             _prepare_mock_searchqa(work_dir)

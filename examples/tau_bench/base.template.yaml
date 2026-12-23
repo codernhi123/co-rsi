@@ -4,7 +4,7 @@ target:
   source: ./seed
   include: [prompt.md, skills/**]
   adapter:
-    module: adapters.targets.tau_bench
+    module: corsi.adapters.target.tau_bench
     name: TauTarget
     config:
       python: /absolute/path/to/venv/bin/python

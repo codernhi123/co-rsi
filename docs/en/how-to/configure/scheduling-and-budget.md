@@ -63,7 +63,7 @@ loop:
 
 Pricing files are resolved in order: `loop.budget.price_file` → `CORSI_PRICES_FILE` → `${XDG_CONFIG_HOME:-~/.config}/corsi/model_prices.yaml`, then frozen to `preparation/prices.yaml` inside the run directory so resumes stay reproducible.
 
-Copy `config/model_prices.example.yaml` and populate rates (unit is always `per_million_tokens`, decimal strings, `null` for unknown):
+Copy `corsi/substrate/model/model_prices.example.yaml` and populate rates (unit is always `per_million_tokens`, decimal strings, `null` for unknown):
 
 ```yaml
 unit: per_million_tokens

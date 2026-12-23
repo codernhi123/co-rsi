@@ -84,7 +84,7 @@ config:
       rollout:
         use: full_or_random_sampler
       diagnose:
-        module: library.common.operators.diagnose.component_rca
+        module: corsi.orchestration.operator.diagnose.component_rca
         name: ComponentDiagnose
         config:
           policy: *id001
@@ -96,7 +96,7 @@ config:
             config:
             - agent.yaml
       optimize:
-        module: library.common.operators.optimize.component_rca
+        module: corsi.orchestration.operator.optimize.component_rca
         name: ComponentOptimize
         config:
           policy: *id001
@@ -107,7 +107,7 @@ config:
           required_entries:
             prompts/system.md: true
       gate:
-        module: library.common.operators.gate.agent_gate
+        module: corsi.orchestration.operator.gate.agent_gate
         name: AgentGate
         config:
           require_strict_improvement: true

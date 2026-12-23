@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
+from corsi.adapters.benchmark.paper import latex
 from corsi.contracts.models import FileChange, SurfaceView
+from corsi.orchestration.operator.filter.task_function import TaskFunctionFilter
 from corsi.substrate.configuration import ConfigurationError
-from examples.paper_refinement.src import _paper_latex as latex
-from library.common.operators.filter.task_function import TaskFunctionFilter
 
 MAIN = """\\documentclass{article}
 \\usepackage{graphicx}

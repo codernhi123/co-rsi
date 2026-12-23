@@ -7,23 +7,23 @@ id: S-10-managed-execution
 modules:
 - managed-execution
 files:
-- src/corsi/adapters/shared/task_entry.py
-- src/corsi/substrate/sandbox/gateways/chat.py
-- src/corsi/adapters/workers/agentic/workspace.py
+- corsi/adapters/shared/task_entry.py
+- corsi/substrate/sandbox/gateways/chat.py
+- corsi/adapters/worker/agentic/workspace.py
 - compose.yaml
-- src/corsi/kernel/execution/supervisor.py
-- src/corsi/kernel/evaluation/managed.py
-- src/corsi/substrate/process/supervision.py
-- src/corsi/substrate/process/_parent_guard.py
-- src/corsi/kernel/scheduling/coordinator.py
-- src/corsi/substrate/process/process_scope.py
-- src/corsi/kernel/execution/worker_events.py
+- corsi/substrate/execution/supervisor.py
+- corsi/kernel/evaluation/managed.py
+- corsi/substrate/process/supervision.py
+- corsi/substrate/process/_parent_guard.py
+- corsi/kernel/scheduling/coordinator.py
+- corsi/substrate/process/process_scope.py
+- corsi/kernel/dispatch/worker_events.py
 - tests/unit_tests/kernel/test_worker_events.py
-- src/corsi/adapters/workers/agentic/cli.py
-- src/corsi/substrate/sandbox/experiment_broker.py
-- src/corsi/adapters/shared/broker_task.py
-- config/broker.yaml
-- src/corsi/substrate/sandbox/local_broker.py
+- corsi/adapters/worker/agentic/cli.py
+- corsi/adapters/shared/experiment_broker.py
+- corsi/adapters/shared/broker_task.py
+- corsi/substrate/sandbox/broker.yaml
+- corsi/substrate/sandbox/local_broker.py
 - tests/system_tests/substrate/sandbox/test_experiment_broker.py
 updated: '2026-12-02'
 ---
@@ -51,7 +51,7 @@ ProcessExecutor 管理所属执行及其后台子进程的生命周期，保存�
 
 `execution_id` 标识一次实际执行，与 run、attempt、evaluation 的逻辑身份分开。重执行使用新执行身份；对原身份的恢复查询用于核对已有执行。阶段与评测项的执行序号由其调用方持久化。
 
-请求携带实现描述、方法、参数、可选工作区及模型配置。返回结果携带执行身份、状态和可用结果；失败时保留原因、恢复分类及可取得的事实。具体结构与序列化类型见 [execution.py](../../../src/corsi/kernel/execution/supervisor.py)。
+请求携带实现描述、方法、参数、可选工作区及模型配置。返回结果携带执行身份、状态和可用结果；失败时保留原因、恢复分类及可取得的事实。具体结构与序列化类型见 [supervisor.py](../../../corsi/substrate/execution/supervisor.py) 与 [worker.py](../../../corsi/kernel/dispatch/worker.py)。
 
 - **I-1** 相同执行身份不能绑定不同的逻辑请求。
 - **I-2** 结果文件存在与旧执行已结束是两个条件，恢复须分别核对。
@@ -86,7 +86,7 @@ ProcessExecutor 管理所属执行及其后台子进程的生命周期，保存�
 
 请求与载荷约束见[沙箱 S-28](S-28-profiles-and-payloads.md)，资源身份及恢复见[沙箱 S-31](S-31-broker-lifecycle.md)。
 
-从源码检出自动准备镜像时，Broker 将 `src/`、`library/`、`adapters/`、`config/` 和 `examples/` 下经过筛选的常规文件复制到临时 Docker 构建上下文，并加入 `pyproject.toml`、`uv.lock`、`LICENSE`、`Third_Party_Open_Source_Software_Notice.txt`、`.dockerignore` 和 `containers/agents/Dockerfile`。上下文排除文档、插件、测试、研究实验目录、本地凭据和缓存。必需入口缺失或类型不符时报告相对路径。Broker 按相对路径、文件权限和内容计算摘要，并在构建前核对临时副本；根许可文件变化也改变镜像身份。通过 wheel 安装时使用发布镜像的查找方式。已有运行恢复依据归档的镜像身份。
+从源码检出自动准备镜像时，Broker 将 `src/`、`library/`、`adapters/`、`config/` 和 `examples/` 下经过筛选的常规文件复制到临时 Docker 构建上下文，并加入 `pyproject.toml`、`uv.lock`、`LICENSE`、`Third_Party_Open_Source_Software_Notice.txt`、`.dockerignore` 和 `corsi/substrate/container/runtime/Dockerfile`。上下文排除文档、插件、测试、研究实验目录、本地凭据和缓存。必需入口缺失或类型不符时报告相对路径。Broker 按相对路径、文件权限和内容计算摘要，并在构建前核对临时副本；根许可文件变化也改变镜像身份。通过 wheel 安装时使用发布镜像的查找方式。已有运行恢复依据归档的镜像身份。
 
 ### 3.5 公共模型网关（目标契约）
 
@@ -163,7 +163,7 @@ Broker 重试与清理/审计交接见[沙箱 S-31](S-31-broker-lifecycle.md)。
 
 ## 8. 并发执行额度与关联上下文
 
-执行额度限制同时工作的受管执行单元，不等同于全部存活的 OS 进程数。监督进程和等待框架子调用的外层 Worker 不重复计入正在工作的执行额度；等待者仍属于原逻辑调用，数量受 `SearchFrontierQuota`（`loop.scheduling.quotas.search.frontier`）限制。进程/容器的所有权、终止确认和清理职责保持第 4 节不变。独占硬件/节点资源通过 `SqliteResourceLeaseManager` 与 Fail-Closed `ResourceProbe` SPI 实施 WAL 账本租约、`VerifyingRelease` 物理清场核验及 `Quarantined` 隔离；CANNBench 的 `detached_ssh` 脱离会话执行在适配器 `adapters/targets/cannbench/client.py` 内自包含实现（独立 `runner` 目录、远端 `/bin/bash`、`pgid` 进程组终止与 Fail-Closed 空组验证，不设框架级远端守护进程驱动）。
+执行额度限制同时工作的受管执行单元，不等同于全部存活的 OS 进程数。监督进程和等待框架子调用的外层 Worker 不重复计入正在工作的执行额度；等待者仍属于原逻辑调用，数量受 `SearchFrontierQuota`（`loop.scheduling.quotas.search.frontier`）限制。进程/容器的所有权、终止确认和清理职责保持第 4 节不变。独占硬件/节点资源通过 `SqliteResourceLeaseManager` 与 Fail-Closed `ResourceProbe` SPI 实施 WAL 账本租约、`VerifyingRelease` 物理清场核验及 `Quarantined` 隔离；CANNBench 的 `detached_ssh` 脱离会话执行在适配器 `corsi/adapters/target/cannbench/client.py` 内自包含实现（独立 `runner` 目录、远端 `/bin/bash`、`pgid` 进程组终止与 Fail-Closed 空组验证，不设框架级远端守护进程驱动）。
 
 ### 8.1 等待子调用时的额度
 

@@ -7,11 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from adapters.benchmarks.cannbench.benchmark import CannBench
-from corsi.adapters.workers.agentic.benchmark_tools import ToolSession
+from corsi.adapters.benchmark.cannbench.benchmark import CannBench
+from corsi.adapters.worker.agentic.benchmark_tools import ToolSession
 from corsi.contracts.benchmark_tools import ToolContext
 from corsi.contracts.validation import InvalidOperatorOutput
-from tests.unit_tests.adapters.benchmarks.cannbench.product_inputs import inputs
+from tests.unit_tests.adapters.benchmark.cannbench.product_inputs import inputs
 
 
 @pytest.fixture(name="session")

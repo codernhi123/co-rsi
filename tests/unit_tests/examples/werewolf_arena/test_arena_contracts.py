@@ -6,8 +6,8 @@ import unittest
 from collections import Counter
 from unittest.mock import patch
 
-from adapters.benchmarks.games.werewolf.context.game.game import LANES, ROLES
-from adapters.benchmarks.games.werewolf.context.game.harness import parse_answer
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES, ROLES
+from corsi.adapters.benchmark.games.werewolf.context.game.harness import parse_answer
 from examples.werewolf_arena.src.arena import paired, schedule
 from examples.werewolf_arena.src.server import checked_config
 
@@ -87,7 +87,7 @@ class ArenaContractTests(unittest.TestCase):
         self.assertEqual(checked_config({})["evaluation_games"], 6)
 
     def test_reasoning_models_receive_sufficient_configurable_output_budget(self):
-        from adapters.benchmarks.games.werewolf.context.game.players import model_config, output_limit
+        from corsi.adapters.benchmark.games.werewolf.context.game.players import model_config, output_limit
 
         with patch.dict(
             "os.environ",

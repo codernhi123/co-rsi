@@ -6,7 +6,7 @@ import pytest
 from examples.cannbench.knowledge.build_bundle import SKILLS, build_bundle
 from examples.cannbench.knowledge.knowledge_query import read, search
 from examples.cannbench.optimize_operator import build_recipe, prepare_seed
-from tests.unit_tests.adapters.benchmarks.cannbench.product_inputs import inputs
+from tests.unit_tests.adapters.benchmark.cannbench.product_inputs import inputs
 from tests.unit_tests.examples.cannbench.knowledge_files import resources
 
 
@@ -37,7 +37,7 @@ def test_cann_profile_assembly_and_legacy_compatibility(tmp_path, monkeypatch, f
         optimization_flow=flow,
     ).config
     stages = config["orchestrator"]["operators"]
-    from corsi.kernel.registry import builtin_registry
+    from corsi.orchestration.registry import builtin_registry
 
     generic_modules = {entry.module for entry in builtin_registry().list(scope="generic")}
     assert all(binding["module"] in generic_modules for binding in stages.values())

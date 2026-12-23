@@ -9,11 +9,11 @@ from pathlib import Path
 
 import yaml
 
-from adapters.benchmarks.cannbench.benchmark import CannBench
-from adapters.targets.cannbench.execution import CannBenchExecution
+from corsi.adapters.benchmark.cannbench.benchmark import CannBench
+from corsi.adapters.target.cannbench.execution import CannBenchExecution
 from corsi.adapters.shared.project_bundle import digest, pack
 from corsi.contracts.benchmark import Task
-from corsi.substrate.evaluation.evaluator import _execution_result
+from corsi.kernel.evaluation.evaluator import _execution_result
 
 
 def main(argv=None):

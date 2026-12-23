@@ -6,8 +6,8 @@ import re
 import time
 from pathlib import Path
 
+from corsi.kernel.evaluation.evaluator import AdapterError
 from corsi.substrate.configuration import fields
-from corsi.substrate.evaluation.evaluator import AdapterError
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from tests.support.recipe_components import Target as BaseTarget
 

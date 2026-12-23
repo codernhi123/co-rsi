@@ -11,13 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from corsi.adapters.targets.causal_lm import LocalCausalChatTarget
-from corsi.adapters.trainers.verl_agent_rl import VerlAgentRLTrainerAdapter
+from corsi.adapters.target.causal_lm import LocalCausalChatTarget
+from corsi.adapters.trainer.verl_agent_rl import VerlAgentRLTrainerAdapter
+from corsi.algorithm.model_harness_rsi.model_data import build_verl_rollout_records
 from corsi.contracts.model_rsi import ModelRef, TrainRecipeConfig
 from corsi.substrate.storage.blob_store import BlobStore, ModelCatalog
 from corsi.substrate.storage.decontaminate import DecontaminationGuard
 from corsi.substrate.storage.snapshot_store import FileRules, FileState, SnapshotStore, build_snapshot
-from library.algorithms.model_harness_rsi.operators._shared.model_data import build_verl_rollout_records
 
 
 @dataclass(frozen=True)

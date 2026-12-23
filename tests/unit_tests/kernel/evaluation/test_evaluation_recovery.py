@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from corsi.kernel.evaluation.evaluator import AdapterError
 from corsi.kernel.evaluation.managed import ManagedEvaluation
-from corsi.substrate.evaluation.evaluator import AdapterError
 
 
 @pytest.mark.parametrize(

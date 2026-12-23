@@ -64,7 +64,7 @@ export function act(observation, actionSpace) {
 
 def match(runtime, sources, seed, seat=0):
     if os.environ.get('CORSI_GAME_PROBE_MAILBOX'):
-        from adapters.targets.games.client import practice
+        from corsi.adapters.target.games.client import practice
         own = practice(sources[seat], seed, seat, RULES['maxTicks'])
         return dict(private=own, decisions=[dict(d, player=f'p{seat}') for d in own['decisions']],
             invalid={}, record=dict(durationTicks=own['duration_ticks']))

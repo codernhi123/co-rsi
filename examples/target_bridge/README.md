@@ -1,6 +1,6 @@
 # Local and bridged Targets
 
-`corsi.adapters.targets.base.Target` is the common interface. Native execution
+`corsi.adapters.target.base.Target` is the common interface. Native execution
 uses `LocalTarget`; external bridges can extend `SnapshotTarget`, which adds
 candidate materialization. The six operator stages keep their current interfaces.
 
@@ -22,11 +22,11 @@ Do not mark a bridge `retry_safe=True` without a backend guarantee.
 
 ## Native local execution
 
-`corsi.adapters.targets.local.LocalTarget` owns the complete previous
+`corsi.adapters.target.local.LocalTarget` owns the complete previous
 `AgentTarget` execution flow: model configuration, candidate resources, Harness
 runner dispatch, host or Broker environments, tools, traces, usage, retry feedback
 and result publication. Newly generated Harness Recipes select `LocalTarget`.
-The historical `corsi.adapters.targets.harness.agent.AgentTarget` entry remains
+The historical `corsi.adapters.target.harness.agent.AgentTarget` entry remains
 an alias to the same implementation. "Local" means the framework's native
 execution flow; configured container/Broker execution remains supported.
 
@@ -34,7 +34,7 @@ For an existing native Recipe, use this binding and keep its backend config:
 
 ```yaml
 adapter:
-  module: corsi.adapters.targets.local
+  module: corsi.adapters.target.local
   name: LocalTarget
   config:
     backend: liteagent
@@ -45,8 +45,8 @@ their own Target rather than changing the native flow.
 
 ## Optional command execution
 
-`corsi.adapters.targets.command.LocalCommandTarget` actually executes a candidate
-program through the shared process supervisor. [LocalProgramTarget](local.py)
+`corsi.adapters.target.command.LocalCommandTarget` actually executes a candidate
+program through the shared process supervisor. [LocalProgramTarget](src/local.py)
 shows a subclass; [seed/run.py](seed/run.py) is a runnable candidate. Set the
 adapter in an otherwise complete Recipe:
 
@@ -55,7 +55,7 @@ target:
   source: seed
   include: [run.py]
   adapter:
-    module: corsi.adapters.targets.command
+    module: corsi.adapters.target.command
     name: LocalCommandTarget
 ```
 
@@ -82,7 +82,7 @@ file-reading offline contract fixture; use `LocalCommandTarget` for execution.
 Subclass `SnapshotTarget` and call your SDK in `run_candidate`:
 
 ```python
-from corsi.adapters.targets.base import SnapshotTarget
+from corsi.adapters.target.base import SnapshotTarget
 
 class TeamTarget(SnapshotTarget):
     def include_resource(self, path):
@@ -117,10 +117,10 @@ needs it. Uploading a trace does not automatically make it visible to Diagnose.
 
 ## CANN server example
 
-[`CannBenchProduct`](../../adapters/targets/cannbench/product.py) subclasses the
+[`CannBenchProduct`](../../corsi/adapters/target/cannbench/product.py) subclasses the
 same base. It selects only `project/`, publishes a source bundle, then invokes
-[`CANN execution`](../../adapters/targets/cannbench/execution.py). Its
-[`transport client`](../../adapters/targets/cannbench/client.py) uploads the
+[`CANN execution`](../../corsi/adapters/target/cannbench/execution.py). Its
+[`transport client`](../../corsi/adapters/target/cannbench/client.py) uploads the
 bundle, executes the official verifier and retrieves reports when `eval.kind`
 is `ssh`; `local` uses local execution.
 

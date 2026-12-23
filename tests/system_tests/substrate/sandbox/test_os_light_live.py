@@ -262,7 +262,7 @@ def test_liteagent_persistent_shell_preserves_state_without_polluting_workdir(tm
     import json as _json
     from types import SimpleNamespace
 
-    from corsi.agents.liteagent.resources.tools.shell import PersistentShell, shell
+    from corsi.harness.liteagent.resources.tools.shell import PersistentShell, shell
 
     work = tmp_path / "workspace"
     subdir = work / "sub"

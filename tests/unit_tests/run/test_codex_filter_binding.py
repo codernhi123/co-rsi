@@ -1,7 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Bind the Codex Target to its resource Filter and visible requirements."""
 
-from corsi.run.experiment import plan_experiment
+from corsi.application.experiment import plan_experiment
 from tests.support.paths import PROJECT
 
 
@@ -21,10 +21,10 @@ def test_codex_filter_only_requires_visible_resources(tmp_path):
 
 
 def test_direct_recipe_binds_generic_resource_filter_to_target(tmp_path):
+    from corsi.application.harness import bind_target_scoped_filter
     from corsi.kernel.assembly import _behavior
     from corsi.kernel.recipe import normalize_recipe
     from corsi.kernel.runtime import implementation
-    from corsi.run.harness import bind_target_scoped_filter
 
     plan = plan_experiment(
         PROJECT / "tests/fixtures/evolution/codex-searchqa.yaml",
@@ -32,7 +32,7 @@ def test_direct_recipe_binds_generic_resource_filter_to_target(tmp_path):
     )
     recipe = plan["recipe"]
     recipe["orchestrator"]["operators"]["filter"] = dict(
-        module="library.common.operators.filter.resource_guard",
+        module="corsi.orchestration.operator.filter.resource_guard",
         name="ResourceGuard",
         config={"backend": "liteagent"},
     )
@@ -45,7 +45,7 @@ def test_direct_recipe_binds_generic_resource_filter_to_target(tmp_path):
 
     # Kernel captures each implementation with a shallow copy before dispatch.
     # Binding an older run's Filter must leave its recorded config intact.
-    dispatch = dict(module="library.common.operators.filter.resource_guard", name="ResourceGuard", config={})
+    dispatch = dict(module="corsi.orchestration.operator.filter.resource_guard", name="ResourceGuard", config={})
     frozen = implementation(dispatch, "check")
     bind_target_scoped_filter(recipe["target"], {"filter": dispatch})
     assert frozen["config"] == {}

@@ -2,20 +2,18 @@ from __future__ import annotations
 
 import pytest
 
-from corsi.adapters.trainers import (
-    MockTrainerAdapter,
-)
 from corsi.contracts.model_rsi import ModelRef, TrainRecipeConfig
 from corsi.substrate.metering.llm_meter import CallContext, UsageMeter
 from corsi.substrate.storage.blob_store import (
     ModelCatalog,
 )
 from corsi.substrate.storage.decontaminate import DecontaminationGuard
+from tests.support.mock_trainer import MockTrainerAdapter
 
 
 @pytest.mark.parametrize("boundary", ["after_completion", "unknown_dispatch"])
 def test_trainer_receipt_replays_before_candidate_without_running_backend(tmp_path, monkeypatch, boundary):
-    from corsi.kernel.execution.worker_model import ArtifactFailure, BoundTrainer
+    from corsi.kernel.dispatch.worker_model import ArtifactFailure, BoundTrainer
 
     adapter = MockTrainerAdapter(blob_store_dir=str(tmp_path / "weights"))
     catalog = ModelCatalog(tmp_path / "catalog.json", adapter.blob_store)

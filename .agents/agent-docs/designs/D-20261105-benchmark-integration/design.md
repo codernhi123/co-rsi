@@ -7,11 +7,11 @@ author_email: zhangzhongteng1@huawei.com
 modules:
 - benchmark-integration
 files:
-- adapters/benchmarks/registry.py
-- src/corsi/contracts/benchmark.py
-- src/corsi/substrate/evaluation/evaluator.py
-- src/corsi/substrate/preparation.py
-- src/corsi/run/experiment.py
+- corsi/adapters/benchmark/registry.py
+- corsi/contracts/benchmark.py
+- corsi/kernel/evaluation/evaluator.py
+- corsi/substrate/preparation.py
+- corsi/application/experiment.py
 sources:
 - id: D-20261109-0949-corsi-qa-benchmarks
   author: longyongliu
@@ -36,7 +36,7 @@ Benchmark 将数据或任务定义转成可执行的公开任务，再按自己�
 本模块维护 Benchmark 的接入方式、数据解释和评分实现。它覆盖多种实现，共享的是准备与判分接口，不要求所有数据集使用同一种题面、评分算法或数据来源。
 
 ```text
-adapters/benchmarks/
+corsi/adapters/benchmark/
 ├── split_dataset.py     # QA 数据切分与准备的共享逻辑
 ├── searchqa/            # 固定来源、用户输入及两种评分协议
 ├── cannbench/           # 官方评分、报告核验与阶段工具
@@ -44,11 +44,11 @@ adapters/benchmarks/
 ├── common/judge/        # 共用模型调用、证据检查与双向比较机制
 ├── configured/          # 按任务配置组合检查
 └── games/tasks.py       # 游戏种子分区与任务计划
-adapters/benchmarks/registry.py         # 正式名称、变体与绑定声明
-src/corsi/adapters/benchmarks/registration.py # 注册数据类型、校验与按需加载
-src/corsi/contracts/benchmark.py        # Task、准备及判分契约
-src/corsi/adapters/benchmarks/binding.py # 接入及运行绑定
-library/algorithms/ace/reflection_grading.py # ACE 专属评分包装
+corsi/adapters/benchmark/registry.py         # 正式名称、变体与绑定声明
+corsi/adapters/benchmark/registration.py # 注册数据类型、校验与按需加载
+corsi/contracts/benchmark.py        # Task、准备及判分契约
+corsi/adapters/benchmark/binding.py # 接入及运行绑定
+corsi/algorithm/ace/reflection_grading.py # ACE 专属评分包装
 ```
 
 | 协作者 | 拥有的决定 | 与 Benchmark 的交接 |
@@ -60,7 +60,7 @@ library/algorithms/ace/reflection_grading.py # ACE 专属评分包装
 | Evaluator/受管执行 | 计划、调用、有限恢复、结果校验与报告 | 调用 `grade` 并按声明汇总，保存输出及判分事实 |
 | Gate | 根据正式结果决定准入 | 消费评估报告，不由 Benchmark 代做准入决策 |
 
-代码入口：[注册表](../../../../adapters/benchmarks/registry.py)、[Benchmark 契约](../../../../src/corsi/contracts/benchmark.py)、[准备数据结构](../../../../src/corsi/substrate/preparation.py)。评估调度仍由 [S-05](../../specs/S-05-evaluation-engine.md)维护；Recipe 初始化与恢复由 [S-11](../../specs/S-11-recipe-assembly.md)维护。
+代码入口：[注册表](../../../../corsi/adapters/benchmark/registry.py)、[Benchmark 契约](../../../../corsi/contracts/benchmark.py)、[准备数据结构](../../../../corsi/substrate/preparation.py)。评估调度仍由 [S-05](../../specs/S-05-evaluation-engine.md)维护；Recipe 初始化与恢复由 [S-11](../../specs/S-11-recipe-assembly.md)维护。
 
 ## 2. 两种接入入口
 
@@ -104,7 +104,7 @@ sequenceDiagram
     F->>F: 按指标声明汇总并保存正式报告
 ```
 
-这里的两个准备步骤可能分属不同运行阶段；完整运行的提交和恢复顺序由框架保证。已发布输入和已完成结果的复用不能通过重新读取用户原始文件来替代。相关调用链见[实验规划](../../../../src/corsi/run/experiment.py)、[实验执行](../../../../src/corsi/run/experiment_run.py)、[HotpotQA 准备与评分](../../../../adapters/benchmarks/hotpotqa/benchmark.py)和[受管评估](../../../../src/corsi/kernel/evaluation/managed.py)。
+这里的两个准备步骤可能分属不同运行阶段；完整运行的提交和恢复顺序由框架保证。已发布输入和已完成结果的复用不能通过重新读取用户原始文件来替代。相关调用链见[实验规划](../../../../corsi/application/experiment.py)、[实验执行](../../../../corsi/application/experiment_run.py)、[HotpotQA 准备与评分](../../../../corsi/adapters/benchmark/hotpotqa/benchmark.py)和[受管评估](../../../../corsi/kernel/evaluation/managed.py)。
 
 ## 5. 失败与边界
 
@@ -147,20 +147,20 @@ SWE-bench 数据模块读取固定数据修订，或按配置文件解析本地�
 
 JSONL 只按 LF/CRLF 分行，题面中的 U+2028 等字符属于字符串；准备输入与恢复产物必须使用一致边界。数据集名称相同不证明成员、顺序或评分协议相同，退役的 FlashRSI 固定题池不能自动替换为另一份本地题集。旧绑定按创建运行的版本恢复，报告可读不等于当前版本可继续执行；更换数据或评分需新配置、新运行。当前本地来源及兼容保证见 [S-29](../../specs/S-29-local-qa-inputs.md)。
 
-## 交互式环境契约（`interactive_env` / `env_artifacts`）
+## 交互式环境契约（interactive_env / env_artifacts）
 
-交互式 Benchmark（如 AppWorld、ALFWorld）不再注册专属 Agent Backend 或专属 Target，而是实现通用双通道协议 `corsi.contracts.environment.InteractiveEnvironment`，并在准备结果中成对声明：
+有状态交互式 Benchmark（`appworld`、`alfworld`）与执行 Harness 通过 `corsi/contracts/environment.py`（`InteractiveEnvironment`、`EnvironmentHandle`、`ToolCallEndpoint`）解耦，不再注册专属 Harness 或 `Target` 子类：
 
-- `execution.workspace`: `{"kind": "interactive_env", "provider": "<module>:<Class>", "config": {...}}`
-- `execution.result`: `{"kind": "env_artifacts", "artifact_name": "<name>"}`
-- `Task.execution_input`: `{"environment": {...}}`
+- `execution.workspace`：`{"kind": "interactive_env", "provider": "<module>:<Class>", "config": {...}}`
+- `execution.result`：`{"kind": "env_artifacts", "artifact_name": "<name>"}`
+- `Task.execution_input`：`{"environment": {...}}`
 
 环境子进程仅暴露 loopback HTTP `/call`（`execute_token`）与 `/finish`（`control_token`）两个通道；Agent 只通过桥接获得 `/call` 与工具 schema，无法触及控制口或私有评分数据。宿主 `LocalTarget` 托管 `from_execution -> start -> arun_task -> finish -> close` 生命周期，将 `execute_token` 纳入脱敏集合，并通过 `result_artifacts[artifact_name]` 发布环境产物（不发布 `answer`）；`ExecutionUncertain` 始终优先传播，阻止删除清理未确认的临时目录。
 
 `appworld` 与 `alfworld` 均已迁移到该协议并配合 `backend: liteagent`、`resources: resources` 使用：
 
-- **AppWorld**：环境实现位于 `adapters/benchmarks/appworld/environment.py`（`AppWorldEnvironment`），子进程 `session.py` 提供 `/call`、`/execute` 与 `/finish`。Experiment 负责从本地题池按种子选择任务，Benchmark 将共享资源与单题数据库保存为公开执行包、隐藏测试保存为私有评分包；`grade()` 直接读取 `result_artifacts["appworld_state"]` 并核验身份后在独立进程中评分。
-- **ALFWorld**：模拟器 `simulator.py`、子进程管理 `process.py` 与环境实现 `environment.py`（`ALFWorldEnvironment`）均位于 `adapters/benchmarks/alfworld/`，不再反向依赖 `corsi.agents`。`grade()` 直接通过 `read_execution_artifact()` 读取 `alfworld_episode` 产物判分。
+- **AppWorld**：环境实现位于 `corsi/adapters/benchmark/appworld/environment.py`（`AppWorldEnvironment`），子进程 `session.py` 提供 `/call`、`/execute` 与 `/finish`。Experiment 负责从本地题池按种子选择任务，Benchmark 将共享资源与单题数据库保存为公开执行包、隐藏测试保存为私有评分包；`grade()` 直接读取 `result_artifacts["appworld_state"]` 并核验身份后在独立进程中评分。
+- **ALFWorld**：模拟器 `simulator.py`、子进程管理 `process.py` 与环境实现 `environment.py`（`ALFWorldEnvironment`）均位于 `corsi/adapters/benchmark/alfworld/`，不再反向依赖 `corsi.harness`。`grade()` 直接通过 `read_execution_artifact()` 读取 `alfworld_episode` 产物判分。
 
 数据准备、参数和验证边界从[支持清单](../../../../docs/zh/reference/supported-components.md)查阅。
 

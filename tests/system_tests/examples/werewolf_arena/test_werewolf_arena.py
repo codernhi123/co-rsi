@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from adapters.benchmarks.games.werewolf.context.game.game import LANES
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES
 from examples.werewolf_arena.cli import main
 from examples.werewolf_arena.src.arena import paired
 

@@ -14,8 +14,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
-from corsi.agents.liteagent import materialize_benchmark
-from corsi.agents.liteagent.runner import LiteAgentAdapter
+from corsi.harness.liteagent import materialize_benchmark
+from corsi.harness.liteagent.runner import LiteAgentAdapter
 from corsi.substrate.sandbox.docker_api import DockerAPI
 from tests.support.container_resources import address, assert_clean
 from tests.support.liteagent_http import provider
@@ -315,7 +315,7 @@ def test_file_tools_and_non_model_egress_denied(tmp_path):
 
 
 def test_supervisor_sigterm_reaps_task_proxy_and_network(tmp_path, monkeypatch):
-    from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
+    from corsi.adapters.shared.experiment_broker import ExperimentBroker
     from tests.support.container_timeout import assert_outer_timeout_cleanup
 
     receipt = assert_outer_timeout_cleanup(

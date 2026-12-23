@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import yaml
 
-from adapters.benchmarks.hotpotqa.data import build_local, write_local_dataset
+from corsi.adapters.benchmark.hotpotqa.data import build_local, write_local_dataset
+from corsi.algorithm.memevolve.policy import MEMORY, POLICY, retrieve
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
-from library.algorithms.memevolve.policy import MEMORY, POLICY, retrieve
 from tests.support.recipe import make_config
 from tests.support.recipe_components import OfflineModel, Usage
 from tests.support.recipe_components import Target as BaseTarget
@@ -65,10 +65,10 @@ def prepare(destination):
     config.get("worker").update(client=dict(module=MODULE, name="Worker"))
     config.get("loop").update(max_attempts=2)
     config.get("evaluation").update(primary_metric="correct", benchmark=dict(
-        module="adapters.benchmarks.hotpotqa.benchmark", name="HotpotQA",
+        module="corsi.adapters.benchmark.hotpotqa.benchmark", name="HotpotQA",
         config=dict(manifest="dataset/manifest.json"),
     ))
-    fragment = Path(__file__).resolve().parents[2] / "library/algorithms/memevolve/recipe.yaml"
+    fragment = Path(__file__).resolve().parents[2] / "corsi/algorithm/memevolve/recipe.yaml"
     method = yaml.safe_load(fragment.read_bytes()).get("orchestrator")
     method.get("config").update(batch_size=2, candidates=2, finalists=2, resample=1)
     config.update(name="memevolve-hotpotqa-smoke", orchestrator=method)

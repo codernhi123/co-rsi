@@ -7,9 +7,9 @@ id: D-20261123-werewolf-arena
 modules:
 - werewolf-arena
 files:
-- adapters/benchmarks/games/werewolf/context/game/game.py
-- adapters/benchmarks/games/werewolf/context/game/players.py
-- adapters/benchmarks/games/werewolf/context/game/harness.py
+- corsi/adapters/benchmark/games/werewolf/context/game/game.py
+- corsi/adapters/benchmark/games/werewolf/context/game/players.py
+- corsi/adapters/benchmark/games/werewolf/context/game/harness.py
 - examples/werewolf_arena/src/optimize.py
 sources:
 - id: S_23_werewolf-arena
@@ -47,10 +47,10 @@ sources:
 游戏状态、玩家会话与多角色候选评估。跨模块接口沿所属 Spec 维护。
 
 ```text
-adapters/benchmarks/games/werewolf/
+corsi/adapters/benchmark/games/werewolf/
 ├── benchmark.py   # 固定任务和正式、开发评分
 └── context/       # 优化目标与 Worker 设置，正式资源由游戏库维护
-adapters/targets/games/werewolf.py  # 运行快照中的单局
+corsi/adapters/target/games/werewolf.py  # 运行快照中的单局
 examples/werewolf_arena/                    # 初始 Harness、配方与独立场景入口
 ```
 

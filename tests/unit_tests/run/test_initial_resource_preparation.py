@@ -1,20 +1,20 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Preparing an evaluation or evolution run starts from the same resources."""
 
-from corsi.run.experiment import plan_experiment
-from corsi.run.harness import prepare_profile
+from corsi.application.experiment import plan_experiment
+from corsi.application.harness import prepare_profile
 from tests.support.benchmark_sources import searchqa_source as searchqa_source_fixture
-from tests.unit_tests.agents.jiuwenswarm.planning_fixtures import _native
+from tests.unit_tests.harness.jiuwenswarm.planning_fixtures import _native
 from tests.unit_tests.run.experiment_configurations import write_config
 
 
 def test_preparation_keeps_initial_resources_when_search_is_enabled(searchqa_source, tmp_path, monkeypatch):
     metadata = _native(tmp_path, monkeypatch)
     monkeypatch.setattr(
-        "corsi.agents.jiuwenswarm.environment.check_environment",
+        "corsi.harness.jiuwenswarm.environment.check_environment",
         lambda *args, **kwargs: dict(metadata, backend="jiuwenswarm"),
     )
-    monkeypatch.setattr("adapters.benchmarks.searchqa.data.sources", lambda *args, **kwargs: searchqa_source)
+    monkeypatch.setattr("corsi.adapters.benchmark.searchqa.data.sources", lambda *args, **kwargs: searchqa_source)
     sources = []
     for mode in ("baseline", "evolution"):
         path = tmp_path / f"{mode}.yaml"

@@ -52,18 +52,18 @@ orchestrator:
     diagnose:
       config:
         history_enabled: false
-      module: library.algorithms.gepa.operators.diagnose.gepa_reflection_diagnoser
+      module: corsi.algorithm.gepa.operators.diagnose.gepa_reflection_diagnoser
       name: GEPAReflectionDiagnoser
     optimize:
       config:
         objective: Improve reusable AppWorld instructions from Train reflection. For this integration smoke
           test, make one small useful clarification to API discovery, state inspection, or completion checks;
           preserve all tool and scoring interfaces and do not hardcode task details.
-      module: library.algorithms.gepa.operators.optimize.gepa_instruction_mutator
+      module: corsi.algorithm.gepa.operators.optimize.gepa_instruction_mutator
       name: GEPAInstructionMutator
       workspace:
         max_operations: 4
-        resource_validator: corsi.agents.components:validate_agent
+        resource_validator: corsi.harness.components:validate_agent
     filter:
       use: gepa_minibatch_guard
     gate:

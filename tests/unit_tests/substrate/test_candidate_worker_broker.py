@@ -11,17 +11,17 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from adapters.workers.candidate_source import run_candidate_worker
 from corsi.adapters.shared import broker_task
 from corsi.adapters.shared.candidate_artifact import candidate_worker_mounts, pack_candidate_files
-from corsi.adapters.workers.client import AgentClient
-from corsi.adapters.workers.container import CandidateWorkerError, ContainerWorker
-from corsi.agents.registry import harness
+from corsi.adapters.shared.experiment_broker import CAPABILITIES, ExperimentBroker
+from corsi.adapters.worker.candidate_source import run_candidate_worker
+from corsi.adapters.worker.client import AgentClient
+from corsi.adapters.worker.container import CandidateWorkerError, ContainerWorker
+from corsi.harness.registry import harness
 from corsi.substrate.metering.external_agent_meter import BoundExternalAgent
 from corsi.substrate.metering.external_usage import UsageStats
 from corsi.substrate.metering.llm_meter import CallContext, UsageMeter, serialize_call_context
 from corsi.substrate.sandbox.broker import Broker, validate_request
-from corsi.substrate.sandbox.experiment_broker import CAPABILITIES, ExperimentBroker
 from corsi.substrate.sandbox.payload import decode_files
 from tests.support.sandbox_broker import SECRET, Engine, request
 
@@ -117,8 +117,8 @@ def test_broker_sandbox_hook_interrupted_delete_and_validation(tmp_path):
 def test_experiment_broker_capabilities_mounts_and_sandbox_hook(tmp_path, monkeypatch):
     assert "candidate_worker_v1" in CAPABILITIES
     assert "sandbox_hook_v1" in CAPABILITIES
-    assert harness("liteagent").source_worker_entry == "adapters.workers.candidate_source:run_candidate_worker"
-    assert harness("jiuwenswarm-source").source_worker_entry == "adapters.workers.candidate_source:run_candidate_worker"
+    assert harness("liteagent").source_worker_entry == "corsi.adapters.worker.candidate_source:run_candidate_worker"
+    assert harness("jiuwenswarm-source").source_worker_entry == "corsi.adapters.worker.candidate_source:run_candidate_worker"
 
     artifact_dir = tmp_path / "artifacts"
     descriptor = pack_candidate_files({"meta_agent.py": b"def run(): return 'ok'\n"}, artifact_dir)
@@ -248,7 +248,7 @@ def test_broker_task_forwards_candidate_worker_fields(tmp_path, monkeypatch):
     assert captured["payload"]["worker_source_artifact"] == descriptor
     assert captured["payload"]["worker_snapshot_id"] == "snap-cand-1"
     assert captured["payload"]["worker_entry"] == "coding_agent.py"
-    assert "adapters.workers.candidate_source" in captured["request"]["argv"][2]
+    assert "corsi.adapters.worker.candidate_source" in captured["request"]["argv"][2]
     container_step = next(step for step in steps if step["type"] == "task_container")
     assert container_step["mounts"] == 1
 
@@ -430,7 +430,7 @@ def test_agent_client_forwarding_and_scope_guard(tmp_path, monkeypatch):
             (Path(stage) / "editable.txt").write_text("after", encoding="utf-8")
         return "ok", [], UsageStats(prompt_tokens=2, completion_tokens=1, total_tokens=3, llm_calls=1), None
 
-    monkeypatch.setattr("corsi.adapters.workers.container.run_task", fake_run_task)
+    monkeypatch.setattr("corsi.adapters.worker.container.run_task", fake_run_task)
     client = AgentClient(container_image="worker:test")
     source_files = {"meta_agent.py": b"def run(): return 'ok'\n"}
 
@@ -495,9 +495,9 @@ def test_agent_client_forwarding_and_scope_guard(tmp_path, monkeypatch):
         model_api="responses",
         max_calls=2,
     )
-    monkeypatch.setattr("corsi.adapters.workers.client.create_worker", lambda *a, **kw: LegacyBackendWorker())
+    monkeypatch.setattr("corsi.adapters.worker.client.create_worker", lambda *a, **kw: LegacyBackendWorker())
     monkeypatch.setattr(
-        "corsi.adapters.workers.client.native_llm",
+        "corsi.adapters.worker.client.native_llm",
         lambda cfg: {"model_name": "m", "api_key": "k", "base_url": "http://x"},
     )
     with pytest.raises(ValueError, match="does not support candidate snapshot source"):
@@ -514,7 +514,7 @@ def test_agent_client_forwarding_and_scope_guard(tmp_path, monkeypatch):
 
 
 def test_container_worker_raises_candidate_worker_error_and_client_checks_cap(tmp_path, monkeypatch):
-    from corsi.adapters.workers.workspace.staging import ScopeSpec
+    from corsi.adapters.worker.workspace.staging import ScopeSpec
     from corsi.substrate.sandbox.client import SandboxError
 
     checkout = tmp_path / "checkout"
@@ -524,7 +524,7 @@ def test_container_worker_raises_candidate_worker_error_and_client_checks_cap(tm
     async def fail_run_task(worker, stage, prompt, context, **kwargs):
         return "", [], UsageStats(usage_unknown=True), "CandidateWorkerError: ImportError: missing module"
 
-    monkeypatch.setattr("corsi.adapters.workers.container.run_task", fail_run_task)
+    monkeypatch.setattr("corsi.adapters.worker.container.run_task", fail_run_task)
     cw = ContainerWorker.liteagent(
         {"api_key": "k", "base_url": "http://x", "model_name": "m"},
         {"timeout": 30, "container_image": "worker:test", "max_turns": 2},
@@ -544,7 +544,7 @@ def test_container_worker_raises_candidate_worker_error_and_client_checks_cap(tm
     async def infra_fail_run_task(worker, stage, prompt, context, **kwargs):
         return "", [], UsageStats(usage_unknown=True), "Sandbox gateway connection failed"
 
-    monkeypatch.setattr("corsi.adapters.workers.container.run_task", infra_fail_run_task)
+    monkeypatch.setattr("corsi.adapters.worker.container.run_task", infra_fail_run_task)
     with pytest.raises(RuntimeError, match="gateway") as exc_info:
         asyncio.run(
             cw.aedit(
@@ -579,13 +579,13 @@ def test_container_worker_raises_candidate_worker_error_and_client_checks_cap(tm
 
 
 def test_agent_client_and_recipe_candidate_snapshot_validation(tmp_path):
-    from corsi.adapters.workers.client import AgentClient
+    from corsi.adapters.worker.client import AgentClient
     from corsi.contracts.interfaces import OptimizeContext
     from corsi.contracts.models import DiagnosisReport, ScopeSpec
     from corsi.kernel.recipe import RecipeError, normalize_recipe
+    from corsi.orchestration.operator.optimize.native_agent import NativeOptimize
     from corsi.substrate.storage.scope_guard import ScopeGuard
     from corsi.substrate.storage.snapshot_store import CandidateDirectory
-    from library.common.operators.optimize.native_agent import NativeOptimize
 
     # Static default omits source and worker_entry for backward compatibility.
     static_cfg = AgentClient.normalize_config(
@@ -682,7 +682,7 @@ def test_agent_client_and_recipe_candidate_snapshot_validation(tmp_path):
         },
         "worker": {
             "client": {
-                "module": "corsi.adapters.workers.client",
+                "module": "corsi.adapters.worker.client",
                 "name": "AgentClient",
                 "config": {
                     "backend": "liteagent",
@@ -777,7 +777,7 @@ def test_agent_client_and_recipe_candidate_snapshot_validation(tmp_path):
     assert candidate.read_bytes("readonly.md") == b"keep"
 
     # Experiment v3 worker_selection preserves source and worker_entry into AgentClient config.
-    from corsi.run.harness import worker_selection
+    from corsi.application.harness import worker_selection
 
     selected_worker = worker_selection(
         {

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from corsi.kernel.execution.supervisor import RecoverableExecutionError
+from corsi.kernel.dispatch.worker import RecoverableExecutionError
 from corsi.kernel.runtime import implementation
 from tests.unit_tests.kernel.runtime_scenarios import Operators, make_kernel
 

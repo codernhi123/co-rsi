@@ -6,7 +6,7 @@ import yaml
 
 from corsi.kernel.assembly import create_run
 from corsi.kernel.recipe import load_recipe
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.liteagent_http import provider
 from tests.system_tests.substrate.evaluation.evaluation_recovery_recipe import environment, recipe
 

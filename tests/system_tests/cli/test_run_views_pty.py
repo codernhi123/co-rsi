@@ -67,7 +67,7 @@ def _run_in_terminal(command, *, interrupt_at=None, grading_paused=None):
 @pytest.mark.parametrize("repetitions", [1, 3])
 def test_live_run_views_resume_counts(tmp_path, monkeypatch, repetitions):
     root = tmp_path / "platform"
-    for part in ("src/corsi", "examples", "library"):
+    for part in ("corsi", "examples", "library"):
         (root / part).mkdir(parents=True)
     run = root / "local_runs/slow/run"
     config = make_config(root)

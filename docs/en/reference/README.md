@@ -17,6 +17,7 @@ Look up public extension APIs, configuration schemas, and built-in registries by
 - [Model pricing specification](model-pricing.md)
 - [Built-in operators](operator-catalog.md)
 - [Built-in orchestrators and algorithms](orchestrator-catalog.md)
+- [Support matrix](support-matrix.md)
 - [Supported components](supported-components.md)
 
 ## Key public symbols

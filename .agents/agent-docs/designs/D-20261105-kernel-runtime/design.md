@@ -7,22 +7,20 @@ id: D-20261105-kernel-runtime
 modules:
 - kernel-runtime
 files:
-- src/corsi/kernel/runtime.py
-- src/corsi/kernel/scheduling/__init__.py
-- src/corsi/kernel/scheduling/coordinator.py
-- src/corsi/kernel/scheduling/lifecycle.py
-- src/corsi/kernel/scheduling/quotas.py
-- src/corsi/kernel/scheduling/retry_policy.py
-- src/corsi/kernel/scheduling/config_mapping.py
-- src/corsi/substrate/scheduling/config_mapping.py
-- src/corsi/substrate/scheduling/lifecycle.py
-- src/corsi/substrate/scheduling/retry_policy.py
-- src/corsi/substrate/leasing/sqlite_ledger.py
-- src/corsi/kernel/state/journal.py
-- src/corsi/kernel/execution/supervisor.py
-- src/corsi/kernel/evaluation/managed.py
-- src/corsi/substrate/storage/archive.py
-- src/corsi/substrate/storage/_archive_storage.py
+- corsi/kernel/runtime.py
+- corsi/kernel/scheduling/__init__.py
+- corsi/kernel/scheduling/coordinator.py
+- corsi/substrate/execution/lifecycle.py
+- corsi/kernel/scheduling/quotas.py
+- corsi/substrate/execution/retry_policy.py
+- corsi/kernel/scheduling/config_mapping.py
+- corsi/substrate/execution/config_mapping.py
+- corsi/substrate/leasing/sqlite_ledger.py
+- corsi/kernel/state/journal.py
+- corsi/substrate/execution/supervisor.py
+- corsi/kernel/evaluation/managed.py
+- corsi/substrate/storage/archive.py
+- corsi/substrate/storage/_archive_storage.py
 sources:
 - id: D-20261105-1420-kernel-runtime
   author: zhangzhongteng
@@ -52,12 +50,12 @@ sources:
 ## 代码入口
 
 ```text
-src/corsi/substrate/scheduling/
+corsi/substrate/scheduling/
 ├── config_mapping.py                       # 零配置 / parallelism+profile / 专家 quotas 三层映射与 cgroup 推导
 ├── lifecycle.py                            # Queued/Acquiring/Running(Active/Suspended)/Teardown 与 DualClock
 └── retry_policy.py                         # retry_exclude_exceptions 黑名单、CancelToken 与 bounded_drain
 
-src/corsi/kernel/
+corsi/kernel/
 ├── runtime.py                              # Kernel 装配：持有 SqliteLedger、RunQuotaScope 与 Coordinator
 ├── scheduling/
 │   ├── coordinator.py                      # 单进程协作内核（四阶段+双时钟、四维准入、submit_call/wait_any/cancel）

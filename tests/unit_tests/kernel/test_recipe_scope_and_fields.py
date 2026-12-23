@@ -3,16 +3,15 @@
 
 import importlib.util
 from copy import deepcopy
-from pathlib import Path
 
 import pytest
 import yaml
 
-from corsi.agents.components import CATEGORIES, rules
+from corsi.harness.components import CATEGORIES, rules
 from corsi.kernel.recipe import RecipeError, normalize_recipe
 from corsi.orchestration.assembly import load
+from corsi.orchestration.orchestrator import BUILTINS
 from corsi.orchestration.scope_limit import load_scope_limit, validate_scope_limit_declaration
-from library.common.orchestrators import BUILTINS
 from tests.support.paths import PROJECT
 from tests.support.recipe import offline_recipe
 
@@ -71,12 +70,12 @@ def test_categories_closed_vocabulary_and_lint_checks(tmp_path):
     assert lint.resource_manifest_diagnostics(PROJECT) == []
     assert lint.algorithm_recipe_diagnostics(PROJECT) == []
 
-    bad_manifest = tmp_path / "src/corsi/agents/custom"
+    bad_manifest = tmp_path / "corsi/harness/custom"
     bad_manifest.mkdir(parents=True)
     (bad_manifest / "resources.yaml").write_text("custom:\n  instruction:\n  - prompts/**\n", encoding="utf-8")
     assert any("RESOURCE_CATEGORY" in item for item in lint.resource_manifest_diagnostics(tmp_path))
 
-    bad_algo = tmp_path / "library/algorithms/custom"
+    bad_algo = tmp_path / "corsi/algorithm/custom"
     bad_algo.mkdir(parents=True)
     (bad_algo / "recipe.yaml").write_text("name: custom\n", encoding="utf-8")
     assert any("ALGORITHM_SCOPE_LIMIT" in item for item in lint.algorithm_recipe_diagnostics(tmp_path))
@@ -209,19 +208,25 @@ def test_orchestrator_seed_retirement_and_frozen_exception(tmp_path):
     assert frozen.config["orchestrator"]["config"]["seed"] == 42
 
     # Valid unified Experiment -> plan_experiment -> normalize_recipe must remain idempotent
-    from corsi.run.experiment import plan_experiment
+    from corsi.application.experiment import plan_experiment
 
-    for variant in (
-        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-arbor.yaml",
-        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-evoprompt.yaml",
-        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-adas.yaml",
-        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-modular-rsi.yaml",
-        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-darwinx.yaml",
-        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-autosaddler.yaml",
-        "examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-harness2.yaml",
-    ):
-        plan_dir = tmp_path / Path(variant).stem
-        planned = plan_experiment(PROJECT / variant, plan_dir)
+    for method in ("arbor", "evoprompt", "adas", "modular_rsi", "darwinx", "autosaddler", "harness2"):
+        cfg_doc = {
+            "name": f"searchqa-{method}",
+            "target": {"kind": "agent", "backend": "liteagent", "runtime": {"trusted_model_gateway": True}},
+            "orchestrator": {"preset": method},
+            "evaluation": {"benchmark": {"use": "searchqa", "profile": "smoke"}},
+        }
+        if method in {"adas", "modular_rsi", "darwinx", "autosaddler", "harness2"}:
+            cfg_doc["scope"] = {
+                "editable": ["prompt", "code"],
+                "readonly": [],
+                "modules": {"instruction": ["prompts/system.md"], "core": ["runtime/agent.py"]},
+            }
+        cfg_path = tmp_path / f"{method}.yaml"
+        cfg_path.write_text(yaml.safe_dump(cfg_doc, sort_keys=False), encoding="utf-8")
+        plan_dir = tmp_path / f"plan-{method}"
+        planned = plan_experiment(cfg_path, plan_dir)
         assert "seed" not in planned["recipe"]["orchestrator"]["config"]
         normalize_recipe(planned["recipe"], base_dir=plan_dir, components=False)
 

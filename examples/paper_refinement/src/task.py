@@ -4,13 +4,13 @@
 import re
 from dataclasses import asdict
 
-from adapters.benchmarks.paper.document import includes
-from adapters.benchmarks.paper.evidence import EvidenceIndex, check_citations, check_numbers
-from adapters.benchmarks.paper.judge.rubric import EXPERIMENT_DIMENSIONS, GENERAL_DIMENSIONS
+from corsi.adapters.benchmark.paper.document import includes
+from corsi.adapters.benchmark.paper.evidence import EvidenceIndex, check_citations, check_numbers
+from corsi.adapters.benchmark.paper.judge.rubric import EXPERIMENT_DIMENSIONS, GENERAL_DIMENSIONS
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.substrate.configuration import fields, integer, text
-from library.common.operators.diagnose.artifact import ArtifactDiagnosisInput
-from library.common.operators.optimize.artifact import ArtifactPatchInput
+from corsi.orchestration.operator.diagnose.artifact import ArtifactDiagnosisInput
+from corsi.orchestration.operator.optimize.artifact import ArtifactPatchInput
 
 DIMENSIONS = (*GENERAL_DIMENSIONS, *EXPERIMENT_DIMENSIONS, "l0_integrity")
 
@@ -141,7 +141,7 @@ def normalize_diagnosis(config, *, base_dir):
     text(value["main"], "main")
     integer(value["evidence_chars"], "evidence_chars", 0)
     if value["components"] is not None:
-        from library.common.operators.optimize.targeted_component_mutator import validate_components
+        from corsi.orchestration.operator.optimize.targeted_component_mutator import validate_components
 
         validate_components(value["components"])
     return value
@@ -247,10 +247,12 @@ def patch_input(
         l0_warnings=warnings[:50],
     )
     if section_guides:
-        data["section_guides"] = {
-            path: SECTION_GUIDES[kind]
-            for path in paths if (kind := section_kind(path, main)) in SECTION_GUIDES
-        }
+        guides = {}
+        for path in paths:
+            kind = section_kind(path, main)
+            if kind in SECTION_GUIDES:
+                guides[path] = SECTION_GUIDES[kind]
+        data["section_guides"] = guides
     return ArtifactPatchInput(
         paths=paths,
         write_paths=tuple(path for path in paths if path in sections and path != main),

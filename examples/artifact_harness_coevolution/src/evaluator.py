@@ -16,7 +16,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import asdict
 
-from corsi.adapters.benchmarks.pinned_data import digest, encode
+from corsi.adapters.benchmark.pinned_data import digest, encode
 from corsi.contracts.benchmark import AdapterError, Task, metric, prepared_benchmark
 from corsi.substrate.configuration import fields, integer, number, text
 from corsi.substrate.json_io import load_json_strict

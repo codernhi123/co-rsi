@@ -4,10 +4,10 @@
 import pytest
 import yaml
 
-from corsi.agents.components import rules, validate_agent
+from corsi.application.evolution import compile_policy
+from corsi.application.experiment import _merge, load_experiment
 from corsi.contracts.models import ScopeSpec
-from corsi.run.evolution import compile_policy
-from corsi.run.experiment import _merge, load_experiment
+from corsi.harness.components import rules, validate_agent
 from corsi.substrate.storage.scope_guard import ScopeGuard
 from tests.support.paths import PROJECT
 

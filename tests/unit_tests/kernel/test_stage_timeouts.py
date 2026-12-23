@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from corsi.kernel.execution.supervisor import ExecutionFailed, ExecutionUncertain
+from corsi.kernel.dispatch.worker import ExecutionFailed, ExecutionUncertain
 from corsi.kernel.recipe import RecipeError
 from tests.support.recipe import resolve
 from tests.unit_tests.kernel.runtime_scenarios import make_kernel

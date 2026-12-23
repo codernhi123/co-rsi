@@ -7,7 +7,7 @@ id: N-20261208-general-judge
 designs: [D-20261105-benchmark-integration]
 design_note: 外部03/04方案由用户确认；实现归属仓内Benchmark接入设计。
 modules: [benchmark-integration, evaluation, paper-refinement]
-files: [adapters/benchmarks/ppteval/benchmark.py, adapters/benchmarks/ppteval/runner.py, adapters/benchmarks/ppteval/launcher.py, examples/ppteval/evaluate_files.py, tests/system_tests/adapters/benchmarks/test_ppteval.py, adapters/benchmarks/common/judge/pagination_ocr.py, adapters/benchmarks/common/judge/gateway_usage.py, tests/unit_tests/adapters/benchmarks/common/test_finalization.py, tests/system_tests/adapters/benchmarks/test_gateway_recipe.py, tests/system_tests/adapters/benchmarks/test_pagination_ocr_integration.py, adapters/benchmarks/common/judge/planning.py, adapters/benchmarks/common/judge/retrieval.py, adapters/benchmarks/common/judge/tool_judge.py, adapters/benchmarks/common/judge/paper_profile.py, adapters/benchmarks/common/judge/collection.py, adapters/benchmarks/configured/pairwise.py, examples/configured_judge/validate_capabilities.py, tests/unit_tests/adapters/benchmarks/common/test_capabilities.py, adapters/benchmarks/configured/benchmark.py, adapters/benchmarks/common/judge/checks.py, adapters/benchmarks/paper/judge/pairwise.py, adapters/benchmarks/humanevalplus/benchmark.py, tests/unit_tests/adapters/benchmarks/common/test_configured_judge.py, tests/unit_tests/adapters/benchmarks/humanevalplus/test_humanevalplus.py]
+files: [corsi/adapters/benchmark/ppteval/benchmark.py, corsi/adapters/benchmark/ppteval/runner.py, corsi/adapters/benchmark/ppteval/launcher.py, examples/ppteval/evaluate_files.py, tests/system_tests/adapters/benchmark/test_ppteval.py, corsi/adapters/benchmark/judge/pagination_ocr.py, corsi/adapters/benchmark/judge/gateway_usage.py, tests/unit_tests/adapters/benchmark/common/test_finalization.py, tests/system_tests/adapters/benchmark/test_gateway_recipe.py, tests/system_tests/adapters/benchmark/test_pagination_ocr_integration.py, corsi/adapters/benchmark/judge/planning.py, corsi/adapters/benchmark/judge/retrieval.py, corsi/adapters/benchmark/judge/tool_judge.py, corsi/adapters/benchmark/judge/paper_profile.py, corsi/adapters/benchmark/judge/collection.py, corsi/adapters/benchmark/configured/pairwise.py, tests/acceptance/configured_judge/validate_capabilities.py, tests/unit_tests/adapters/benchmark/common/test_capabilities.py, corsi/adapters/benchmark/configured/benchmark.py, corsi/adapters/benchmark/judge/checks.py, corsi/adapters/benchmark/paper/judge/pairwise.py, corsi/adapters/benchmark/humanevalplus/benchmark.py, tests/unit_tests/adapters/benchmark/common/test_configured_judge.py, tests/unit_tests/adapters/benchmark/humanevalplus/test_humanevalplus.py]
 ---
 
 # 通用裁判器开发计划与实施记录
@@ -75,7 +75,7 @@ G1→G2→G3→G4→G5→G6。先只读核对复用点，再确定新增模块�
 
 - 使用说明：examples/configured_judge/README.md；最小任务清单：examples/configured_judge/tasks.json。
 - 当前契约：[S-39](../specs/S-39-configured-judge.md)。
-- 对应公共源码：adapters/benchmarks/common/judge/；Benchmark接入：adapters/benchmarks/configured/benchmark.py。
+- 对应公共源码：`corsi/adapters/benchmark/judge/`；Benchmark 接入：`corsi/adapters/benchmark/configured/benchmark.py`。
 - 论文调用和缓存旧导入地址保留薄兼容，公共实现唯一；未迁移历史评分标准。
 
 
@@ -145,7 +145,7 @@ Docker可用，安装swebench==4.1.0与依赖到现有venv；锁文件与生产�
 
 ## 2026-12-09：固定 HumanEval+ 的代码裁判首轮交付
 
-用户确认先固定 HumanEval+ 研制代码裁判。复用已有原生Benchmark、公共模型检查和TaskFunctionGate，新增 `adapters/benchmarks/humanevalplus/`、`examples/humanevalplus_judge/` 及对应UT/ST；不修改Evaluator或论文评分语义。Recipe模块接入，不称为Experiment自动接入。
+用户确认先固定 HumanEval+ 研制代码裁判。复用已有原生Benchmark、公共模型检查和TaskFunctionGate，新增 `corsi/adapters/benchmark/humanevalplus/`、`examples/humanevalplus_judge/` 及对应UT/ST；不修改Evaluator或论文评分语义。Recipe模块接入，不称为Experiment自动接入。
 
 数据取官方HumanEvalPlus v0.1.10，解压JSONL SHA256为42526ec0e7d5f3ee0b06d6ced98f8c8bae3d76519151bfb3d36f79010645bd7f。GitHub release assets API获得原始发布包；曾下载HF官方组织转换格式作核对，但不用于最终判分。镜像在已有本地基础镜像上安装EvalPlus测试内核依赖，不拉取SWE镜像。
 

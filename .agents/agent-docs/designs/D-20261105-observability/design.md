@@ -7,10 +7,10 @@ id: D-20261105-observability
 modules:
 - observability
 files:
-- src/corsi/substrate/telemetry/runtime_logging.py
-- src/corsi/substrate/telemetry/observation_stream.py
-- src/corsi/substrate/telemetry/log_redaction.py
-- src/corsi/kernel/execution/worker_events.py
+- corsi/substrate/telemetry/runtime_logging.py
+- corsi/substrate/telemetry/observation_stream.py
+- corsi/substrate/telemetry/log_redaction.py
+- corsi/kernel/dispatch/worker_events.py
 sources:
 - id: S_14_runtime-logging
   author: zhangzhongteng
@@ -37,16 +37,16 @@ sources:
 
 ```text
 ./
-└── src/corsi/
+└── corsi/
     ├── substrate/telemetry/
     │   ├── runtime_logging.py  # 运行日志生命周期
     │   ├── observation_stream.py  # 过程事件流
     │   └── log_redaction.py  # 脱敏
-    └── kernel/execution/
+    └── kernel/dispatch/
         └── worker_events.py  # Worker 事件交接
 ```
 
-[runtime_logging.py](../../../../src/corsi/substrate/telemetry/runtime_logging.py) · [observation_stream.py](../../../../src/corsi/substrate/telemetry/observation_stream.py) · [log_redaction.py](../../../../src/corsi/substrate/telemetry/log_redaction.py) · [worker_events.py](../../../../src/corsi/kernel/execution/worker_events.py)
+[runtime_logging.py](../../../../corsi/substrate/telemetry/runtime_logging.py) · [observation_stream.py](../../../../corsi/substrate/telemetry/observation_stream.py) · [log_redaction.py](../../../../corsi/substrate/telemetry/log_redaction.py) · [worker_events.py](../../../../corsi/kernel/dispatch/worker_events.py)
 
 ## 机制与交接
 

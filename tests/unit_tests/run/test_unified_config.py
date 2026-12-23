@@ -9,12 +9,17 @@ from copy import deepcopy
 import pytest
 import yaml
 
+from corsi.application.doctor import diagnose, failed
+from corsi.application.experiment import ExperimentError
+from corsi.application.recipe.composition import verify_frozen
+from corsi.application.recipe.loader import (
+    ConfigLoadError,
+    detect_config_kind,
+    detect_config_kind_from_path,
+    load_config,
+)
 from corsi.cli import main as cli_main
-from corsi.doctor import diagnose, failed
 from corsi.kernel.recipe import RecipeError, normalize_recipe
-from corsi.run.config import ConfigLoadError, detect_config_kind, detect_config_kind_from_path, load_config
-from corsi.run.experiment import ExperimentError
-from corsi.run.experiment_composition import verify_frozen
 from tests.support.paths import PROJECT
 
 pytestmark = pytest.mark.unit

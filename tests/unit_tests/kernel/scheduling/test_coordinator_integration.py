@@ -12,8 +12,9 @@ import pytest
 
 from corsi.adapters.shared.resource_probes import AscendNpuProbe
 from corsi.contracts.benchmark import AdapterError, Task
+from corsi.kernel.dispatch.worker import ExecutionFailed
+from corsi.kernel.evaluation.evaluator import Evaluator, Recovery
 from corsi.kernel.evaluation.managed import ManagedEvaluation
-from corsi.kernel.execution.supervisor import ExecutionFailed
 from corsi.kernel.scheduling import (
     CallBatch,
     CancelToken,
@@ -26,7 +27,6 @@ from corsi.kernel.scheduling import (
     build_run_quota_scope,
     resolve_scheduling_config,
 )
-from corsi.substrate.evaluation.evaluator import Evaluator, Recovery
 from corsi.substrate.execution import ExecutionDriver, ExecutionHandle
 from corsi.substrate.leasing import ResourceRequest, SqliteLedger, SqliteResourceLeaseManager
 from tests.support.benchmark import evaluation_prepared

@@ -8,18 +8,13 @@ from pathlib import Path
 from corsi.substrate.preparation import PreparationContext
 from examples.jev_model_rsi.src.bfcl_v3_benchmark import (
     BfclV3MultiTurnBenchmark,
-    prepare_bfcl_v3_multi_turn,
 )
+from tests.support.hybrid_datasets import prepare_mock_bfcl
 
 
 def test_bfcl_v3_mock_prepare_and_score_answer(tmp_path: Path) -> None:
     ds_dir = tmp_path / "bfcl_ds"
-    manifest_path = prepare_bfcl_v3_multi_turn(
-        ds_dir,
-        cache_root=tmp_path / "cache",
-        counts={"train": 1, "val": 1, "test": 1},
-        mock=True,
-    )
+    manifest_path = prepare_mock_bfcl(ds_dir)
     assert manifest_path.is_file()
 
     norm = BfclV3MultiTurnBenchmark.resolve_config({"manifest": str(manifest_path)}, base_dir=tmp_path)
@@ -71,12 +66,7 @@ def test_bfcl_v3_mock_prepare_and_score_answer(tmp_path: Path) -> None:
 
 def test_bfcl_cli_session_isolation_and_error_filtering(tmp_path: Path) -> None:
     ds_dir = tmp_path / "bfcl_ds"
-    prepare_bfcl_v3_multi_turn(
-        ds_dir,
-        cache_root=tmp_path / "cache",
-        counts={"train": 1, "val": 1, "test": 1},
-        mock=True,
-    )
+    prepare_mock_bfcl(ds_dir)
     cli = ds_dir / "env" / "bfcl_cli.py"
     work = tmp_path / "agent_cwd"
     work.mkdir()

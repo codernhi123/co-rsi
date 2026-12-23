@@ -6,6 +6,7 @@
 
 - [第一次评测并演进一个 Agent](zh/tutorial/01-first-evolution.md)
 - [第一次扩展 Co-RSI：实现自定义 Filter 算子](zh/tutorial/02-first-extension.md)
+- [Workspace 快速入门：纯 Python 工程演进](zh/tutorial/03-workspace-quickstart.md)
 
 ## 操作指南
 
@@ -26,6 +27,8 @@
 
 ### 3. 运行控制、迁移与观测（operations）
 
+- [运行实验、评估基线与自动预算](zh/how-to/operations/run-experiment.md)
+- [评测候选版本与跨分集审计](zh/how-to/operations/evaluate-candidates.md)
 - [查看、恢复和比较已有运行](zh/how-to/operations/manage-runs.md)
 - [冻结迁移候选与跨条件评测](zh/how-to/operations/transfer-candidates.md)
 - [从检查点分叉与覆盖配置](zh/how-to/operations/branch-from-checkpoint.md)
@@ -46,11 +49,13 @@
 - [内置编排器](zh/reference/orchestrator-catalog.md)
 - [运行报告](zh/reference/run-reports.md)
 - [模型报价规范](zh/reference/model-pricing.md)
+- [三维支持矩阵（框架 / 算法 / 后端）](zh/reference/support-matrix.md)
 - [正式支持清单](zh/reference/supported-components.md)
 
 ## 原理
 
 - [Co-RSI 架构](zh/explanation/architecture.md)
+- [极简 Recipe、优先级溯源与 Target/Scope 边界](zh/explanation/recipe-and-targets.md)
 - [存储、双线快照与受限工作区](zh/explanation/storage-and-workspace.md)
 - [运行身份、调度、租约与恢复](zh/explanation/execution-and-recovery.md)
 - [V2 三边界清洁沙箱架构](zh/explanation/sandbox-architecture.md)
@@ -58,11 +63,12 @@
 
 ## 案例
 
-- [SearchQA](../examples/searchqa_harness/README.md)
-- [AIME](../examples/aime_harness/README.md)
+- [SearchQA](../examples/searchqa/README.md)
+- [AIME](../examples/aime/README.md)
 - [Hello World](../examples/hello_world/README.md)
+- [Workspace Quickstart](../examples/workspace_quickstart/README.md)
 - [论文改进](../examples/paper_refinement/README.md)
 - [Ascend C 算子](../examples/cannbench/README.md)
-- [统一游戏任务（Tank / Tetris / Kitchen / Werewolf）](../examples/games/README.md)
+- [统一游戏任务（Tank / Tetris / Kitchen / Werewolf）](zh/how-to/configure/games.md)
 - [JEV 模型演进](../examples/jev_model_rsi/README.md)
 - [全部官方案例](../examples/README.md)

@@ -10,7 +10,7 @@ import yaml
 from tests.support.paths import PROJECT
 
 # Imports the shared transport's path fixture for native-session subprocesses.
-from tests.unit_tests.adapters.workers.continuous_session.session_inputs import (
+from tests.unit_tests.adapters.worker.continuous_session.session_inputs import (
     fixture_import_path as fixture_import_path,
 )
 
@@ -24,7 +24,7 @@ CASE = ROOT / "examples/tank_arena"
 def test_real_tank_recipe_group_evaluations_and_resume(tmp_path):
     from corsi.kernel.assembly import create_run, resume_run
     from corsi.kernel.recipe import normalize_recipe
-    from tests.unit_tests.adapters.workers.continuous_session.session_inputs import config as session_config
+    from tests.unit_tests.adapters.worker.continuous_session.session_inputs import config as session_config
 
     config = yaml.safe_load((CASE / "recipe.yaml").read_text())
     rules = dict(map_size=21, max_ticks=300, lives=3)

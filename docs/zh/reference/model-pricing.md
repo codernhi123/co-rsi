@@ -1,6 +1,6 @@
 # 模型报价规范
 
-本页说明 Co-RSI 模型成本估算使用的报价文件查找顺序、YAML 结构、档位计价规则与校验约束。概念背景见[评估、版本比较与结果解释](../explanation/evaluation-and-comparison.md)；完整示例见 [model_prices.example.yaml](../../../config/model_prices.example.yaml)。
+本页说明 Co-RSI 模型成本估算使用的报价文件查找顺序、YAML 结构、档位计价规则与校验约束。概念背景见[评估、版本比较与结果解释](../explanation/evaluation-and-comparison.md)；完整示例见 [model_prices.example.yaml](../../../corsi/substrate/model/model_prices.example.yaml)。
 
 ## 报价文件查找顺序
 

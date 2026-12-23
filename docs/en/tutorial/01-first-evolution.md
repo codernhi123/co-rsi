@@ -20,22 +20,23 @@ Open <http://127.0.0.1:8080>, save model settings, and select SearchQA, Harness,
 
 Run the following commands from the checkout (use WSL2 on Windows). Replace `uv run corsi` with `corsi` for wheel installs. Commands supporting `--format json` write JSON to `stdout` and progress diagnostics to `stderr`.
 
-### 1. Preview the execution plan
+### 1. Initialize a starter workspace and preview the plan
 
 ```sh
 uv sync --locked
-uv run corsi agent plan --config builtin:searchqa/searchqa.yaml --format json
+uv run corsi init --dir demo
+uv run corsi plan --config demo/recipe.yaml --format json
 ```
 
-Expected output: exit code `0` with the expanded JSON plan (roles, images, and budgets) on stdout, without downloading data or calling models.
+Expected output: exit code `0` with the expanded JSON plan (roles, images, Scope, field provenance, and budgets) on stdout, without downloading data or calling models.
 
 ### 2. Configure model credentials and run baseline
 
-Create `.env` with `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `MODEL_NAME`, and `WORKER_MODEL_NAME` (reachable from inside containers), then run:
+Copy `demo/.env.example` to `demo/.env` with `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `MODEL_NAME`, and `WORKER_MODEL_NAME` (reachable from inside containers; or run `corsi example fetch searchqa --dest ./demo` for the full example directory), then run:
 
 ```sh
-uv run corsi doctor --config builtin:searchqa/searchqa.yaml
-uv run corsi evaluate --config builtin:searchqa/searchqa.yaml --output runs/searchqa-baseline
+uv run corsi doctor --config demo/recipe.yaml
+uv run corsi evaluate --config demo/recipe.yaml --output runs/searchqa-baseline
 ```
 
 Expected output: exit code `0` and generated `runs/searchqa-baseline/README.md` plus `reports/report.json`.
@@ -43,7 +44,7 @@ Expected output: exit code `0` and generated `runs/searchqa-baseline/README.md` 
 ### 3. Run evolution with final Test audit
 
 ```sh
-uv run corsi run --config builtin:searchqa/searchqa.yaml --output runs/searchqa-evolution --audit-final
+uv run corsi run --config demo/recipe.yaml --output runs/searchqa-evolution --audit-final
 ```
 
 Expected output: exit code `0`, `final_complete: true` in `reports/report.json`, and an updated `attempts` table plus `changes.md`.
@@ -63,6 +64,7 @@ Replace `evaluation.benchmark` in your YAML to evaluate or evolve against local 
 ## Next steps
 
 - [Your first Co-RSI extension: a custom Filter operator](02-first-extension.md)
+- [Workspace evolution quickstart (Pure Python)](03-workspace-quickstart.md)
 - [Branch from checkpoints and override configs](../how-to/operations/branch-from-checkpoint.md)
 - [Manage existing runs](../how-to/operations/manage-runs.md)
 - [Evaluation and comparison](../explanation/evaluation-and-comparison.md)

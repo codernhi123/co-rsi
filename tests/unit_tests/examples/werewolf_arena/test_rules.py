@@ -1,7 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import unittest
 
-from adapters.benchmarks.games.werewolf.context.game.game import LANES, ROLES, Game
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES, ROLES, Game
 
 
 def test_guard_blocks_wolf_attack_and_cannot_repeat_or_leak():
@@ -21,7 +21,7 @@ def test_guard_blocks_wolf_attack_and_cannot_repeat_or_leak():
 
 class GameTests(unittest.TestCase):
     def game(self):
-        from adapters.benchmarks.games.werewolf.context.game.game import LEGACY_ROLES
+        from corsi.adapters.benchmark.games.werewolf.context.game.game import LEGACY_ROLES
 
         lanes = [
             dict(id=f"{b}-{d}", backend=b, direction=d, name=d)

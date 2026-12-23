@@ -17,7 +17,7 @@
 ```yaml
 evaluation:
   benchmark:
-    module: adapters.benchmarks.humanevalplus.benchmark
+    module: corsi.adapters.benchmark.humanevalplus.benchmark
     name: HumanEvalPlus
     config:
       dataset: /absolute/path/HumanEvalPlus.jsonl
@@ -28,14 +28,14 @@ evaluation:
   grading_timeout: 150
 ```
 
-把此片段合入现有完整 Recipe。Target 返回完整 Python 源码，不能包含 Markdown 围栏；函数体补全需要调用方先和题面拼接。`examples.humanevalplus_judge.target.CodeFilesTarget` 用于裁判验收：读取已冻结快照中的 `HumanEval_0.py` 等源码，不调用模型生成答案。实际代码生成 Harness 可继续通过现有 Target 返回同类 answer。
+把此片段合入现有完整 Recipe。Target 返回完整 Python 源码，不能包含 Markdown 围栏；函数体补全需要调用方先和题面拼接。`examples.humanevalplus_judge.src.target.CodeFilesTarget` 用于裁判验收：读取已冻结快照中的 `HumanEval_0.py` 等源码，不调用模型生成答案。实际代码生成 Harness 可继续通过现有 Target 返回同类 answer。
 
-Gate 通过 `task_function_gate` 引用 `examples.humanevalplus_judge.gate:admit`。它要求同条件、完整 Validation 报告，候选所有选中任务正确且总体正确性严格改善；都正确时不晋升，模型偏好不能覆盖测试失败。Gate 只返回 Decision，不直接提交版本。
+Gate 通过 `task_function_gate` 引用 `examples.humanevalplus_judge.src.gate:admit`。它要求同条件、完整 Validation 报告，候选所有选中任务正确且总体正确性严格改善；都正确时不晋升，模型偏好不能覆盖测试失败。Gate 只返回 Decision，不直接提交版本。
 
 ## 独立模型判断
 
 ```python
-from adapters.benchmarks.humanevalplus.judge import judge_solution
+from corsi.adapters.benchmark.humanevalplus.judge import judge_solution
 report = judge_solution(candidate_id, public_prompt, candidate_source,
                         client=configured_client, timeout=180)
 ```
@@ -55,8 +55,8 @@ report = judge_solution(candidate_id, public_prompt, candidate_source,
 ## 验证
 
 ```bash
-PYTHONPATH=src:. .venv/bin/python -m pytest -q tests/unit_tests/adapters/benchmarks/humanevalplus
-CORSI_TEST_EVALPLUS_IMAGE=corsi-evalplus:0.3.1 PYTHONPATH=src:. .venv/bin/python -m pytest -q tests/system_tests/adapters/benchmarks/test_humanevalplus_native.py
+PYTHONPATH=. .venv/bin/python -m pytest -q tests/unit_tests/adapters/benchmark/humanevalplus
+CORSI_TEST_EVALPLUS_IMAGE=corsi-evalplus:0.3.1 PYTHONPATH=. .venv/bin/python -m pytest -q tests/system_tests/adapters/benchmark/test_humanevalplus_native.py
 ```
 
 首轮真实证据保存在 `local_runs/judge-humanevalplus-20261209/`：`protocol.json` 固定题目和候选，`model-frozen.json` 固定先于测试的模型判断，`native-reports-final.jsonl` 为最终原生结果，`managed-report-final.json` 为正式 Validation 汇总，`assessment.json` 为混淆统计和 Gate 策略回放。该目录为本机实验记录，不假定会被 Git 收录。
@@ -70,4 +70,4 @@ CORSI_TEST_EVALPLUS_IMAGE=corsi-evalplus:0.3.1 PYTHONPATH=src:. .venv/bin/python
 
 可选 task_splits 显式映射选中任务到 train/val/test；未指定仍沿用 split 默认 val。真实闭环使用现有 AgentCoreClient、raw_passthrough Diagnose、direct_llm_patch 和 native Gate，无新增生成服务。独立 Test 必须在候选选择后调用，不向 Optimize 提供其私有报告。
 
-`validate_generated.py` 从公开题面生成候选及受控隐蔽变异，匿名裁判全部冻结后才运行原生测试。使用新的 --output 目录，--dataset 指向冻结 JSONL，--task-ids 指定题目；凭证从环境读取。不要把裁判与原生分歧直接等同裁判错误：应独立核验给出的反例，并保留原生分数。新一轮调参应使用新的保留样本。
+`python -m tests.acceptance.humanevalplus_judge.validate_generated` 从公开题面生成候选及受控隐蔽变异，匿名裁判全部冻结后才运行原生测试。使用新的 --output 目录，--dataset 指向冻结 JSONL，--task-ids 指定题目；凭证从环境读取。不要把裁判与原生分歧直接等同裁判错误：应独立核验给出的反例，并保留原生分数。新一轮调参应使用新的保留样本。

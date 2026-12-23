@@ -9,8 +9,8 @@ import pytest
 
 from corsi.contracts.benchmark import AdapterError, Task, metric
 from corsi.contracts.evaluation import validate_report
-from corsi.substrate.evaluation.evaluator import Evaluator, Recovery
-from corsi.substrate.evaluation.outcomes import (
+from corsi.kernel.evaluation.evaluator import Evaluator, Recovery
+from corsi.kernel.evaluation.outcomes import (
     NoVerdictCategory,
     VerdictState,
     outcome_from_task_eval_result,
@@ -191,7 +191,7 @@ def test_outcome_from_task_eval_result_and_all_no_verdict_summary() -> None:
 
 
 def test_retry_policy_guardrail_cancel_token_and_working_limit_outcomes() -> None:
-    from corsi.substrate.scheduling.retry_policy import CancelToken, RetryPolicy
+    from corsi.substrate.execution.retry_policy import CancelToken, RetryPolicy
 
     calls = 0
 

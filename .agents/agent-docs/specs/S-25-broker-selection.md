@@ -7,9 +7,9 @@ id: S-25-broker-selection
 modules:
 - host-runtime
 files:
-- src/corsi/run/broker_environment.py
-- src/corsi/substrate/sandbox/local_broker.py
-- containers/agents/Dockerfile
+- corsi/application/broker_environment.py
+- corsi/substrate/sandbox/local_broker.py
+- corsi/substrate/container/runtime/Dockerfile
 - compose.yaml
 ---
 

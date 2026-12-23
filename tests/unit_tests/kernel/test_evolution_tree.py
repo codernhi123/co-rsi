@@ -96,8 +96,8 @@ def test_pending_round_is_hidden_and_commit_publishes_tree_and_pool(tmp_path):
 def test_real_archive_reports_and_acceptance_share_the_commit_marker(tmp_path):
     from corsi.contracts.models import FileState
     from corsi.kernel.state.journal import Journal
-    from corsi.run.run_format import publish
-    from corsi.substrate.reporting import read_report
+    from corsi.kernel.state.run import publish
+    from corsi.report.reporting import read_report
     from corsi.substrate.storage.archive import Archive
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
     from tests.support.paths import PROJECT
@@ -124,7 +124,7 @@ def test_real_archive_reports_and_acceptance_share_the_commit_marker(tmp_path):
     )
     preparation = tmp_path / "preparation"
     preparation.mkdir()
-    (preparation / "prices.yaml").write_bytes((PROJECT / "config/model_prices.example.yaml").read_bytes())
+    (preparation / "prices.yaml").write_bytes((PROJECT / "corsi/substrate/model/model_prices.example.yaml").read_bytes())
 
     def ref(s):
         return {"run_id": "run", "snapshot_id": s.snapshot_id}

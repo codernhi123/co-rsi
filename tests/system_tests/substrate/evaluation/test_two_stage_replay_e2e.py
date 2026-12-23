@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from corsi.substrate.evaluation.bundles import (
+from corsi.kernel.evaluation.bundles import (
     ArtifactEntry,
     ArtifactManifest,
     TwoStageEvaluator,
@@ -21,8 +21,8 @@ from corsi.substrate.evaluation.bundles import (
     extract_tar_bytes_map,
     split_task_bundles,
 )
-from corsi.substrate.evaluation.outcomes import NoVerdictCategory, VerdictState
-from corsi.substrate.evaluation.regrade import RegradeError, regrade_from_manifest
+from corsi.kernel.evaluation.outcomes import NoVerdictCategory, VerdictState
+from corsi.kernel.evaluation.regrade import RegradeError, regrade_from_manifest
 from corsi.substrate.sandbox.backends.protocol import (
     BackendCapabilities,
     ExecResult,

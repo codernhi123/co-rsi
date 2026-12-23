@@ -9,7 +9,7 @@ The plugin uses the existing training runtime with the standard RSI Lab Python
 entry point. Build the local wrapper before starting through RSI Lab:
 
 ```powershell
-docker build --network none -f examples/tetris_group/plugin-runtime.Dockerfile -t corsi-tetris-group:local .
+docker build --network none -f examples/tetris_group/docker/Dockerfile -t corsi-tetris-group:local .
 ```
 
 The base image `corsi-runtime-base:local` must already contain the Jiuwen
@@ -31,9 +31,9 @@ has a fresh private Worker and readonly history. Save training code and weights
 in the role's owned directory.
 
 Dataset sizes, final Test, independent showcase and token reporting follow the
-[shared game contract](../games/README.md). Seed policies, optimization goals
+[shared game contract](../../docs/zh/how-to/configure/games.md). Seed policies, optimization goals
 and training helpers live under `seed/`.
-The engine and formal rules live under `adapters/benchmarks/games/tetris`. The Recipe
+The engine and formal rules live under `corsi/adapters/benchmark/games/tetris`. The Recipe
 captures both roots in the initial snapshot.
 
 The six initial policies come from the first-round parents of the historical arena run. Each role can edit its own directory under `seed/agents/`. Its goal is bound by `seed/context/task.json`: expectimax searches future pieces, monte-carlo samples rollouts, tactics selects placement modes, adaptive responds to opponents, distillation learns from a teacher, and self-play learns from local games.

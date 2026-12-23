@@ -9,8 +9,8 @@ import sys
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from adapters.benchmarks.games.tank import rules
-from adapters.benchmarks.games.tank.rules import ROLES
+from corsi.adapters.benchmark.games.tank import rules
+from corsi.adapters.benchmark.games.tank.rules import ROLES
 from corsi.substrate.process.supervision import ProcessRun
 
 HERE = Path(__file__).resolve().parent

@@ -5,7 +5,7 @@ import hashlib
 import os
 import sys
 
-from corsi.kernel.execution.supervisor import ProcessExecutor
+from corsi.kernel.dispatch.worker import ProcessExecutor
 
 SPEC = dict(module=__name__, name="LogProducer")
 

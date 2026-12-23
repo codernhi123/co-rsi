@@ -160,7 +160,7 @@ def _evaluate_hotpotqa_ood(
             "grading_timeout": 10,
             "total_timeout": 7200,
             "benchmark": {
-                "module": "adapters.benchmarks.hotpotqa.benchmark",
+                "module": "corsi.adapters.benchmark.hotpotqa.benchmark",
                 "name": "HotpotQA",
                 "config": {"manifest": str(hotpotqa_manifest.resolve())},
             },

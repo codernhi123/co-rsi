@@ -2,7 +2,7 @@
 
 本页收录面向脚本与平台集成开发者的稳定 Python 入口：实验加载/规划/准备、检查点分支、算法检查点基类、`ModelRef` 读取、轮间热修复与 `ScopeGuard`。内部 CLI 排版与哈希辅助函数不收录在此页。
 
-## [src/corsi/run/experiment.py](../../../../src/corsi/run/experiment.py)
+## [corsi/application/experiment.py](../../../../corsi/application/experiment.py)
 
 ### load_experiment
 
@@ -38,9 +38,9 @@ def plan_experiment(path, destination, *, frozen=None, operation=None, transfer=
 最小示例：
 
 ```python
-from corsi.run.experiment import plan_experiment
+from corsi.application.experiment import plan_experiment
 
-plan = plan_experiment("examples/searchqa_harness/searchqa.yaml", "/tmp/preview-run")
+plan = plan_experiment("examples/searchqa/recipe.yaml", "/tmp/preview-run")
 ```
 
 ### prepare_experiment
@@ -67,7 +67,7 @@ def effective_experiment_config(config, operation)
 class ExperimentError(ValueError): ...
 ```
 
-## [src/corsi/checkpoint/branch.py](../../../../src/corsi/checkpoint/branch.py)
+## [corsi/kernel/checkpoint/branch.py](../../../../corsi/kernel/checkpoint/branch.py)
 
 ### BranchPlan
 
@@ -115,13 +115,13 @@ def create(directory, output, *, selection, overrides=None, base_dir=None, cance
 最小示例：
 
 ```python
-from corsi.checkpoint.branch import create, preview
+from corsi.kernel.checkpoint.branch import create, preview
 
 plan = preview("runs/source", selection="latest")
 create("runs/source", "runs/branch-v2", selection="latest")
 ```
 
-## [src/corsi/checkpoint/algorithm.py](../../../../src/corsi/checkpoint/algorithm.py)
+## [corsi/kernel/checkpoint/algorithm.py](../../../../corsi/kernel/checkpoint/algorithm.py)
 
 ### BaseCheckpoint
 
@@ -154,7 +154,7 @@ class BaseCheckpoint:
 class JsonCheckpoint(BaseCheckpoint): ...
 ```
 
-## [src/corsi/checkpoint/model_ref.py](../../../../src/corsi/checkpoint/model_ref.py)
+## [corsi/kernel/checkpoint/model_ref.py](../../../../corsi/kernel/checkpoint/model_ref.py)
 
 ### load_model_ref
 
@@ -168,7 +168,7 @@ def load_model_ref(files)
 | --- | --- | --- | --- |
 | `files` | `Mapping[str, bytes]` | 必填 | 包含 `model/checkpoint_ref.json` 的快照文件映射 |
 
-## [src/corsi/run/hotfix.py](../../../../src/corsi/run/hotfix.py)
+## [corsi/application/hotfix.py](../../../../corsi/application/hotfix.py)
 
 ### inspect
 
@@ -218,7 +218,7 @@ diff = hotfix.preview("runs/my-experiment", {"loop": {"max_attempts": 10}}, expe
 hotfix.submit("runs/my-experiment", {"loop": {"max_attempts": 10}}, reason="extend budget", expected_revision=state["revision"])
 ```
 
-## [src/corsi/substrate/storage/scope_guard.py](../../../../src/corsi/substrate/storage/scope_guard.py)
+## [corsi/substrate/storage/scope_guard.py](../../../../corsi/substrate/storage/scope_guard.py)
 
 ### ScopeGuard
 
@@ -251,7 +251,7 @@ class ScopeGuard:
 class ScopeConfigurationError(ValueError): ...
 ```
 
-## [src/corsi/substrate/storage/snapshot_store.py](../../../../src/corsi/substrate/storage/snapshot_store.py)
+## [corsi/substrate/storage/snapshot_store.py](../../../../corsi/substrate/storage/snapshot_store.py)
 
 ### ScopeViolation
 

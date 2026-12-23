@@ -7,14 +7,14 @@ id: S-02-snapshot-management
 modules:
 - snapshot-storage
 files:
-- src/corsi/contracts/models.py
-- src/corsi/contracts/storage.py
-- src/corsi/substrate/storage/hashing.py
-- src/corsi/substrate/storage/pin_store.py
-- src/corsi/substrate/storage/cas.py
-- src/corsi/substrate/storage/snapshot_manifest.py
-- src/corsi/substrate/storage/workspace_manager.py
-- src/corsi/substrate/storage/snapshot_store.py
+- corsi/contracts/models.py
+- corsi/contracts/storage.py
+- corsi/substrate/storage/hashing.py
+- corsi/substrate/storage/pin_store.py
+- corsi/substrate/storage/cas.py
+- corsi/substrate/storage/snapshot_manifest.py
+- corsi/substrate/storage/workspace_manager.py
+- corsi/substrate/storage/snapshot_store.py
 ---
 
 
@@ -73,7 +73,7 @@ SnapshotStore 持有完整快照；CandidateDirectory 绑定父本和固定 Scop
 
 `SnapshotStore.capture(source, paths)` 捕获根版本，`save(snapshot)` 与 `load(snapshot_id)` 保存和校验完整快照，`load_manifest(snapshot_id)` 加载轻量 `TreeManifest`；`view(snapshot, scope)` 提供文件视图，`materialize(snapshot)` 提供运行目录，`edit(parent, scope)` 与 `provision_workspace(parent, scope, ...)` 提供绑定父本与租约的编辑工作区。`create_candidate(parent, workspace)` 返回 CandidateResult，`release_workspace(lease_id)` 释放租约并清理工作区与 Stat 索引，`reconcile_orphans(...)` 在启动恢复后清理失联租约；`actual_diff` 生成权限校验使用的结构化变更。
 
-定义入口：[snapshot_store.py](../../../src/corsi/substrate/storage/snapshot_store.py)、[snapshot_manifest.py](../../../src/corsi/substrate/storage/snapshot_manifest.py)、[workspace_manager.py](../../../src/corsi/substrate/storage/workspace_manager.py)、[storage.py](../../../src/corsi/contracts/storage.py)、[models.py](../../../src/corsi/contracts/models.py)。
+定义入口：[snapshot_store.py](../../../corsi/substrate/storage/snapshot_store.py)、[snapshot_manifest.py](../../../corsi/substrate/storage/snapshot_manifest.py)、[workspace_manager.py](../../../corsi/substrate/storage/workspace_manager.py)、[storage.py](../../../corsi/contracts/storage.py)、[models.py](../../../corsi/contracts/models.py)。
 
 ### 3.1 完整存储与加载
 

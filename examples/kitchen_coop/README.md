@@ -2,19 +2,19 @@
 
 独立实现的 `local-kitchen-v2`，参考 AGX 公开 `rsi-kitchen-3.3` 文档；不是官方引擎，尚无官方轨迹一致性验证。
 
-公开来源（2026-11-30）：[完整规则](https://agx.cool/docs/kitchen.zh.md)、[地图](https://agx.cool/docs/schema/maps/kitchen.html)、[动作 schema](https://agx.cool/docs/schema/kitchen.action.schema.json)、[观察 schema](https://agx.cool/docs/schema/kitchen.observation.schema.json)。`adapters/benchmarks/games/kitchen/context/maps` 保留原始公开地图数据，`PUBLIC_RULES.md` 保留参考说明。引擎和种子策略独立编写，没有复制官方示例策略。地图资料的版权归原作者；未发现其明确开源许可证，本案例不将第三方资料重新声明为本仓许可证。
+公开来源（2026-11-30）：[完整规则](https://agx.cool/docs/kitchen.zh.md)、[地图](https://agx.cool/docs/schema/maps/kitchen.html)、[动作 schema](https://agx.cool/docs/schema/kitchen.action.schema.json)、[观察 schema](https://agx.cool/docs/schema/kitchen.observation.schema.json)。`corsi/adapters/benchmark/games/kitchen/context/maps` 保留原始公开地图数据，`PUBLIC_RULES.md` 保留参考说明。引擎和种子策略独立编写，没有复制官方示例策略。地图资料的版权归原作者；未发现其明确开源许可证，本案例不将第三方资料重新声明为本仓许可证。
 
 三关共6300拍，四名厨师同队。统一入口 `act(observation, actionSpace)` 返回 `{action: gameAction}`，测试入口 `python context/probe.py --output <new-directory>`。四个中性身份player_1至player_4共用同一个`context/OBJECTIVE.md`和逐字相同的初始策略、展示元数据。规则、搜索、网络训练和收益规划只作为所有席位相同的可选方法参考；不指定算法、岗位、工作台或signal含义。种子不发送预设signal编码，按当前位置选择可达工作台。身份、可写路径、座位和本人历史可以不同，任务提示与方法要求相同。
 
 四份提案在固定队友、同一任务种子和四次座位轮换下分别评估。以团队faults优先、团队score其次比较；复用通用artifact_group与group_lexicographic，每个Agent相较自己的父本独立判断晋升，同轮可接纳多个改进并按各自目录合并。未晋升尝试与训练轨迹保存在本人历史中，各轮新建隔离Worker并回收UID/进程范围。其他厨师公开状态是合法观察，其他策略和决策记录不可读取。
 
-默认Valid为3个固定世界、每个世界四席轮换；数据集配置、固定种子、自测与展示的共同约定见[统一游戏任务](../games/README.md)。
+默认Valid为3个固定世界、每个世界四席轮换；数据集配置、固定种子、自测与展示的共同约定见[统一游戏任务](../../docs/zh/how-to/configure/games.md)。
 
 观察合作分化时结合真实调用轨迹与回放检查分工、交接、争用与信号使用，不能仅凭分数上涨宣称涌现协作。四份代码保持相同也可能形成对称协作；本实验不要求代码或算法必须分化。
 
 正式游戏规则配置为 `{}`，Benchmark仍可通过 `seed_sets` 设置数据集。练习允许300–6300拍片段，不能参与正式准入。本地碰撞兜底投影、进度事件间隔和计算限制的执行方式与官方未证明一致；物理规则的已验证范围见行为测试。播放器为本地2.5D绘制，按记录帧插值播放，页面不会触发新对局。
 
-运行镜像：`docker build -f examples/kitchen_coop/plugin-runtime.Dockerfile -t corsi-kitchen-coop:local .`。实验入口 `run.py --rounds N` 会冻结源码并执行doctor、prepare、run、report，凭据通过独立只读环境文件挂载，不进入源码或归档。
+运行镜像：`docker build -f examples/kitchen_coop/docker/Dockerfile -t corsi-kitchen-coop:local .`。实验入口 `run.py --rounds N` 会冻结源码并执行doctor、prepare、run、report，凭据通过独立只读环境文件挂载，不进入源码或归档。
 
 ## 公开事件还原（v2）
 
@@ -44,5 +44,5 @@
 正式比赛均跑满 6300 拍。正式任务和赛果都须显式声明与所选变体一致的阵容。此次迁移移除了旧案例导入路径，使用旧路径的运行需要按当前配方重新准备。
 
 两套优化配方均向隔离 JiuwenSwarm Worker 开放 `benchmark_practice`。训练脚本可调用
-`adapters.targets.games.client.practice`，两条入口共用宿主预算、留出种子限制和席位反馈规则。
+`corsi.adapters.target.games.client.practice`，两条入口共用宿主预算、留出种子限制和席位反馈规则。
 `context/probe.py` 也可在包含完整阵容的导出工作区中手动试跑。

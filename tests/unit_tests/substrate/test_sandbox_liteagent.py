@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import httpx
 
 from corsi.adapters.shared.broker_task import run_task
-from corsi.agents.liteagent import materialize_benchmark
+from corsi.harness.liteagent import materialize_benchmark
 from tests.support.codex_provider import provider
 
 

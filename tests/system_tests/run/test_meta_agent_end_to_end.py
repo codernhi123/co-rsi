@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.run import hotfix
-from corsi.views import records
+from corsi.application import hotfix
+from corsi.report import records
 from tests.support.liteagent_http import provider
 from tests.support.recipe import offline_recipe
 

@@ -20,7 +20,7 @@ target:
   - '**/*.safetensors'
   - '**/*.bin'
   adapter:
-    module: corsi.adapters.targets.harness
+    module: corsi.adapters.target.harness
     name: HybridJevAgentTarget
     config:
       backend: liteagent
@@ -35,7 +35,7 @@ target:
       jev_backend: portable_jev
       blob_store_dir: ./shared_blobs
 trainer:
-  module: corsi.adapters.trainers.jev_trainer
+  module: corsi.adapters.trainer.jev_trainer
   name: JevDecisionTrainerAdapter
   config:
     blob_store_dir: ./shared_blobs
@@ -90,7 +90,7 @@ orchestrator:
           config:
             require_jev_gate: true
         gate:
-          module: library.algorithms.model_harness_rsi.operators.gate.agent_gate
+          module: corsi.algorithm.model_harness_rsi.operators.gate.agent_gate
           name: AgentGate
           config:
             require_strict_improvement: true
@@ -120,7 +120,7 @@ orchestrator:
           config:
             probe_task_count: 1
         gate:
-          module: library.algorithms.model_harness_rsi.operators.gate.agent_gate
+          module: corsi.algorithm.model_harness_rsi.operators.gate.agent_gate
           name: AgentGate
           config:
             require_strict_improvement: true
@@ -149,7 +149,7 @@ orchestrator:
           config:
             require_jev_gate: true
         gate:
-          module: library.algorithms.model_harness_rsi.operators.gate.agent_gate
+          module: corsi.algorithm.model_harness_rsi.operators.gate.agent_gate
           name: AgentGate
           config:
             require_strict_improvement: true
@@ -173,7 +173,7 @@ orchestrator:
       use: jev_hook_live_guard
       config: {}
     gate:
-      module: library.algorithms.model_harness_rsi.operators.gate.agent_gate
+      module: corsi.algorithm.model_harness_rsi.operators.gate.agent_gate
       name: AgentGate
       config: {}
 evaluation:

@@ -110,7 +110,7 @@ def test_mapping_order_does_not_change_call_identity(tmp_path):
 
 def test_guardrail_cannot_supply_formal_adoption_evidence(tmp_path):
     from corsi.contracts.models import Decision
-    from corsi.kernel.execution.supervisor import encode
+    from corsi.kernel.dispatch.worker import encode
 
     kernel, _ = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)

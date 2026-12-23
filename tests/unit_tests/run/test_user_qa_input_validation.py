@@ -27,7 +27,7 @@ def test_retired_experiment_reports_migration_before_creating_output(tmp_path, s
 def test_duplicate_members_and_replaced_inputs_are_rejected(tmp_path, monkeypatch):
     from hashlib import sha256
 
-    from corsi.run import experiment, experiment_run
+    from corsi.application import experiment, experiment_run
 
     row = dict(qid="first", question="An MRQA question?", context="Some context", answers=["42"])
     config = make_config(tmp_path, "nq", "text_em_f1", dict(test=[row, row]))

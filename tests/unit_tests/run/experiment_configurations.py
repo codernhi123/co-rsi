@@ -75,7 +75,7 @@ def _canonicalize_override(overrides):
         out["evaluation"] = evaluation
     if "training" in raw and isinstance(raw["training"], dict):
         rollout = {
-            "module": "library.common.operators.rollout.epoch_batch",
+            "module": "corsi.orchestration.operator.rollout.epoch_batch",
             "name": "EpochBatchSampler",
             "config": deepcopy(raw["training"]),
         }
@@ -136,13 +136,13 @@ def _apply_mode_and_policy(result, method_doc, method_id, mode, descriptor):
             flow_ops.setdefault("diagnose", {"use": "raw_passthrough"})
             flow_ops.setdefault(
                 "optimize",
-                {"module": "library.common.operators.optimize.resource_evolution", "name": "BoundedPatchOptimize"},
+                {"module": "corsi.orchestration.operator.optimize.resource_evolution", "name": "BoundedPatchOptimize"},
             )
     elif use == "ahe":
         flow_cfg.pop("edit_budget", None)
         flow_ops.setdefault("optimize", {"use": "ahe_liteagent_mutator"})
 
-    from corsi.run.native_methods import FLOW_STRATEGIES, METHODS, method_recipe
+    from corsi.application.native_methods import FLOW_STRATEGIES, METHODS, method_recipe
 
     effective_method = FLOW_STRATEGIES.get(use, strategy)
     if use == "default":
@@ -167,7 +167,7 @@ def _apply_mode_and_policy(result, method_doc, method_id, mode, descriptor):
     if isinstance(training, dict) and training and "rollout" not in override_ops:
         if "rollout" not in merged_ops or use == "default":
             merged_ops["rollout"] = {
-                "module": "library.common.operators.rollout.epoch_batch",
+                "module": "corsi.orchestration.operator.rollout.epoch_batch",
                 "name": "EpochBatchSampler",
                 "config": deepcopy(training),
             }
@@ -194,7 +194,7 @@ def _apply_mode_and_policy(result, method_doc, method_id, mode, descriptor):
     rollout = filtered_ops.get("rollout") or {}
     is_epoch_rollout = isinstance(rollout, dict) and (
         (rollout.get("module"), rollout.get("name"))
-        == ("library.common.operators.rollout.epoch_batch", "EpochBatchSampler")
+        == ("corsi.orchestration.operator.rollout.epoch_batch", "EpochBatchSampler")
         or rollout.get("use") == "epoch_batch_sampler"
     )
     if is_epoch_rollout and isinstance(counts.get("train"), int):
@@ -212,7 +212,8 @@ def _apply_mode_and_policy(result, method_doc, method_id, mode, descriptor):
         scope["editable"] = deepcopy(evo["editable_components"])
     if "readonly" not in scope:
         scope["readonly"] = deepcopy(evo.get("readonly_components", []))
-    if "modules" not in scope and evo.get("modules"):
+    scope_override = overrides.get("scope") or {}
+    if "modules" not in scope and evo.get("modules") and "editable" not in scope_override:
         scope["modules"] = deepcopy(evo["modules"])
     if scope:
         result["scope"] = scope
@@ -221,7 +222,7 @@ def _apply_mode_and_policy(result, method_doc, method_id, mode, descriptor):
 
 def compose_descriptor(descriptor, *, base_dir=None):
     """Compose a test descriptor dict into a validated canonical Agent dict."""
-    from corsi.run.experiment_composition import _limits
+    from corsi.application.recipe.composition import _limits
 
     if not isinstance(descriptor, dict) or "harness" not in descriptor:
         return deepcopy(descriptor)
@@ -316,7 +317,7 @@ def configuration(
     dataset="sampled",
     overrides=None,
 ):
-    from corsi.run.experiment import load_experiment
+    from corsi.application.experiment import load_experiment
 
     descriptor = entry(benchmark, method, mode, harness, dataset)
     if overrides:
@@ -346,7 +347,7 @@ def write_config(
 
 def write_single_config(path, value):
     """Materialize a canonical configuration YAML on disk."""
-    from corsi.run.experiment import load_experiment
+    from corsi.application.experiment import load_experiment
     from tests.unit_tests.run.experiment_fixture_materialization import portable_experiment
 
     path = Path(path)

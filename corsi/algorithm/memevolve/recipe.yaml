@@ -1,0 +1,10 @@
+scope_limit:
+  editable: [config]
+  readonly: any
+orchestrator:
+  use: memevolve
+  config: {}
+  operators:
+    optimize:
+      module: corsi.algorithm.memevolve.operators.optimize.proposal
+      name: MemoryProposal

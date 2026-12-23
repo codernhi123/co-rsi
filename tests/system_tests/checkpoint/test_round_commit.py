@@ -6,13 +6,13 @@ from collections import Counter
 
 import pytest
 
-from corsi.checkpoint import branch, catalog
 from corsi.kernel.assembly import create_run, resume_run
+from corsi.kernel.checkpoint import branch, catalog
 from corsi.kernel.recipe import normalize_recipe
 from corsi.orchestration.runtime import OrchestrationRuntime
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
+from tests.unit_tests.algorithm.rrsi.rrsi_recipe import recipe as rrsi_recipe
 from tests.unit_tests.cli.commands import contents
-from tests.unit_tests.library.algorithms.rrsi.rrsi_recipe import recipe as rrsi_recipe
 
 pytestmark = pytest.mark.replay_e2e
 
@@ -95,7 +95,7 @@ def method_recipe(root, method):
         return make_gepa_config(root)
     if method == "ace":
         from tests.support.recipe import make_config
-        from tests.system_tests.library.algorithms.ace.ace_recipe import ace_recipe
+        from tests.system_tests.algorithm.ace.ace_recipe import ace_recipe
 
         config = ace_recipe(make_config(root), root, "online")
         config["loop"]["max_attempts"] = 2

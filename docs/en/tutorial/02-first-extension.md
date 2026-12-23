@@ -10,7 +10,7 @@
 
 ## 1. Implement the operator
 
-Create `library/common/operators/filter/prompt_length.py`, subclass [FilterOperator](../../../src/corsi/contracts/interfaces.py), and implement `normalize_config` and `check`:
+Create `corsi/orchestration/operator/filter/prompt_length.py`, subclass [FilterOperator](../../../corsi/contracts/interfaces.py), and implement `normalize_config` and `check`:
 
 ```python
 from corsi.contracts.interfaces import FilterOperator
@@ -48,23 +48,23 @@ Bind directly by module and class name without touching framework internals:
 orchestrator:
   operators:
     filter:
-      module: library.common.operators.filter.prompt_length
+      module: corsi.orchestration.operator.filter.prompt_length
       name: PromptLengthLimit
       config:
         max_bytes: 2048
 ```
 
-To expose a short name programmatically, register it on an `OperatorRegistry` (bundled operators live in [builtin_registry](../../../src/corsi/kernel/registry.py)):
+To expose a short name programmatically, register it on an `OperatorRegistry` (bundled operators live in [builtin_registry](../../../corsi/orchestration/registry.py)):
 
 ```python
 from corsi.kernel.recipe import load_recipe
-from corsi.kernel.registry import builtin_registry
+from corsi.orchestration.registry import builtin_registry
 
 registry = builtin_registry()
 registry.register(
     "filter",
     "prompt_length",
-    module="library.common.operators.filter.prompt_length",
+    module="corsi.orchestration.operator.filter.prompt_length",
     implementation="PromptLengthLimit",
 )
 recipe = load_recipe("recipe.yaml", registry=registry)
@@ -72,11 +72,11 @@ recipe = load_recipe("recipe.yaml", registry=registry)
 
 ## 3. Write and run an offline unit test
 
-Create `tests/unit_tests/library/common/test_prompt_length.py` using real `ScopeView` objects to assert boundary, overflow, and missing-file cases:
+Create `tests/unit_tests/corsi/orchestration/common/test_prompt_length.py` using real `ScopeView` objects to assert boundary, overflow, and missing-file cases:
 
 ```python
 from corsi.contracts.models import ScopeView
-from library.common.operators.filter.prompt_length import PromptLengthLimit
+from corsi.orchestration.operator.filter.prompt_length import PromptLengthLimit
 
 
 def test_prompt_length_limit():
@@ -93,7 +93,7 @@ def test_prompt_length_limit():
 Run the test:
 
 ```sh
-uv run pytest tests/unit_tests/library/common/test_prompt_length.py
+uv run pytest tests/unit_tests/corsi/orchestration/common/test_prompt_length.py
 ```
 
 Expected output:

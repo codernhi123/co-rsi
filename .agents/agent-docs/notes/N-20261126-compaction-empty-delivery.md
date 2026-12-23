@@ -7,8 +7,8 @@ id: N-20261126-compaction-empty-delivery
 modules:
 - operator-library
 files:
-- adapters/benchmarks/cannbench/measurements/public_validation.py
-- tests/unit_tests/adapters/benchmarks/cannbench/test_public_validation.py
+- corsi/adapters/benchmark/cannbench/measurements/public_validation.py
+- tests/unit_tests/adapters/benchmark/cannbench/test_public_validation.py
 status: frozen
 sources:
 - id: B_20261126_1002_compaction-empty-delivery

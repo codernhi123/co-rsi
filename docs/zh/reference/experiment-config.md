@@ -1,10 +1,10 @@
 # 实验配置
 
-[SearchQA 示例配置](../../../examples/searchqa_harness/searchqa.yaml)
+[SearchQA 示例配置](../../../examples/searchqa/recipe.yaml)
 
 用户配置统一通过 `corsi prepare/run/evaluate/doctor --config <path>` 加载，不再使用 `schema_version`，并以 `target.kind`（`agent` 或 `workspace`）声明演化对象；旧版 `extends`、`schema_version: 1/2/3` 及顶层 `agent:` 已移除。
 
-规范顶层字段（见 `src/corsi/run/experiment.py` 的 `TOP_LEVEL_KEYS`）包括：`name`、`target`、`worker`、`scope`、`orchestrator`、`loop`、`evaluation`、`broker`、`sandbox`、`trace_reference`、`audit_initial_version`。
+规范顶层字段（见 `corsi/application/experiment.py` 的 `TOP_LEVEL_KEYS`）包括：`name`、`target`、`worker`、`scope`、`orchestrator`、`loop`、`evaluation`、`broker`、`sandbox`、`trace_reference`、`audit_initial_version`。
 
 ## `target.kind: agent` 与 `target.kind: workspace`
 
@@ -60,7 +60,7 @@ loop:
 
 ## `sandbox` 声明式沙箱配置
 
-顶层 `sandbox:` 由 `src/corsi/run/sandbox_environment.py` 校验，允许以下键：
+顶层 `sandbox:` 由 `corsi/application/sandbox_environment.py` 校验，允许以下键：
 
 | 键 | 含义与取值 |
 | --- | --- |

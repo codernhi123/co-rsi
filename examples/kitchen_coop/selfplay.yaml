@@ -2,10 +2,10 @@ name: kitchen-selfplay-baseline
 target:
   kind: workspace
   source: seeds/self-play
-  context: ../../adapters/benchmarks/games/kitchen/context
+  context: ../../corsi/adapters/benchmark/games/kitchen/context
   exclude: ["**/__pycache__/**", "**/*.pyc"]
   include: [agents/**, context/**]
-  adapter: {module: adapters.targets.games.kitchen, name: SelfPlayTarget}
+  adapter: {module: corsi.adapters.target.games.kitchen, name: SelfPlayTarget}
 scope:
   editable: [agents/team/**]
   readonly: [context/**]

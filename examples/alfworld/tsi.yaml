@@ -40,17 +40,17 @@ orchestrator:
     select:
       use: greedy_best
     rollout:
-      module: library.common.operators.rollout.epoch_batch
+      module: corsi.orchestration.operator.rollout.epoch_batch
       name: EpochBatchSampler
       config:
         num_epochs: 1
         batch_size: 20
         seed: 42
     filter:
-      module: library.common.operators.filter.resource_guard
+      module: corsi.orchestration.operator.filter.resource_guard
       name: ResourceGuard
     gate:
-      module: library.common.operators.gate.agent_gate
+      module: corsi.orchestration.operator.gate.agent_gate
       name: AgentGate
       config:
         quality_metric: success
@@ -58,14 +58,14 @@ orchestrator:
         minimum_retention: 1.0
         maximum_token_ratio: 2.0
     diagnose:
-      module: library.common.operators.diagnose.component_rca
+      module: corsi.orchestration.operator.diagnose.component_rca
       name: ComponentDiagnose
       config: {}
     optimize:
-      module: library.common.operators.optimize.component_rca
+      module: corsi.orchestration.operator.optimize.component_rca
       name: ComponentOptimize
       config:
-        resource_validator: corsi.agents.components:validate_agent
+        resource_validator: corsi.harness.components:validate_agent
 loop:
   max_attempts: 2
   run_seed: 42

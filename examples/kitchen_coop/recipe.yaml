@@ -2,13 +2,13 @@ name: kitchen-emergent-cooperation
 target:
   kind: workspace
   source: seeds/team
-  context: ../../adapters/benchmarks/games/kitchen/context
+  context: ../../corsi/adapters/benchmark/games/kitchen/context
   exclude: ["**/__pycache__/**", "**/*.pyc"]
   include:
   - agents/**
   - context/**
   adapter:
-    module: adapters.targets.games.kitchen
+    module: corsi.adapters.target.games.kitchen
     name: Target
 scope:
   editable:
@@ -27,7 +27,7 @@ orchestrator:
     report_train: true
   operators:
     optimize:
-      module: library.common.operators.optimize.private_artifact
+      module: corsi.orchestration.operator.optimize.private_artifact
       name: PrivateArtifactAgent
       config:
         timeout: 1900

@@ -15,7 +15,7 @@ from tests.support.paths import PROJECT
 
 
 def _load_module(stem: str):
-    path = PROJECT / "apps/rsi_lab/tools" / f"{stem}.py"
+    path = PROJECT / "corsi/lab/tools" / f"{stem}.py"
     spec = importlib.util.spec_from_file_location(f"test_mod_{stem}", path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -111,8 +111,8 @@ def test_dummy_local_model_runner_end_to_end_through_rsi_lab_core(tmp_path):
         "title: Dummy Model Runner\nrunner: dummy-local-model\ndescription: Pluggable model substrate test\n",
         encoding="utf-8",
     )
-    (tmp_path / "config").mkdir(parents=True)
-    (tmp_path / "config/official_cases.json").write_text(
+    (tmp_path / "corsi/application/catalog").mkdir(parents=True)
+    (tmp_path / "corsi/application/catalog/catalog.yaml").write_text(
         json.dumps(
             {
                 "configurations": {},
@@ -324,7 +324,7 @@ def test_dummy_local_model_runner_end_to_end_through_rsi_lab_core(tmp_path):
 
 def test_local_model_module_thread_safe_and_standalone_dispatch(tmp_path):
     """_local_model_module() caches per file thread-safely and _self_module() tolerates anonymous module execution."""
-    core_path = PROJECT / "apps/rsi_lab/tools/rsi_lab_core.py"
+    core_path = PROJECT / "corsi/lab/tools/rsi_lab_core.py"
     spec = importlib.util.spec_from_file_location("anon_rsi_lab_core_test", core_path)
     core = importlib.util.module_from_spec(spec)
     # Intentionally omit sys.modules registration to exercise _self_module() fallback.

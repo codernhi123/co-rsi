@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
+from corsi.application import experiment_run as workflow
 from corsi.contracts.benchmark import metric, observed_tokens
 from corsi.contracts.evaluation import validate_report
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 from corsi.kernel.state.journal import Journal
-from corsi.reports import publication as output
-from corsi.reports.reading import console
-from corsi.run import experiment_run as workflow
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+from corsi.report import publication as output
+from corsi.report.reading import console
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from tests.unit_tests.reports.pair_conditions import commit_preparation, config, prepared, score_conditions

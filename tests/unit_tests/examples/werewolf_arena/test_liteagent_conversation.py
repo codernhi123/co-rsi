@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from adapters.benchmarks.games.werewolf.context.game.conversation import Conversation
-from adapters.benchmarks.games.werewolf.context.game.harness import runtime_fingerprint
-from adapters.benchmarks.games.werewolf.context.game.liteagent_conversation import (
+from corsi.adapters.benchmark.games.werewolf.context.game.conversation import Conversation
+from corsi.adapters.benchmark.games.werewolf.context.game.harness import runtime_fingerprint
+from corsi.adapters.benchmark.games.werewolf.context.game.liteagent_conversation import (
     LiteAgentConversation,
 )
 from tests.support.liteagent_http import provider
@@ -46,7 +46,7 @@ def test_native_conversations_keep_history_and_isolate_owners(tmp_path):
 
 
 def test_cancelled_conversation_never_silently_starts_another_session(tmp_path, monkeypatch):
-    from adapters.benchmarks.games.werewolf.context.game import liteagent_conversation
+    from corsi.adapters.benchmark.games.werewolf.context.game import liteagent_conversation
 
     calls = []
 

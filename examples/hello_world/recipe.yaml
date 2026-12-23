@@ -1,0 +1,18 @@
+name: hello-world
+target:
+  kind: agent
+  backend: liteagent
+  system_prompt: Follow the user's requested output format exactly.
+orchestrator:
+  use: evaluation
+  operators: {}
+loop:
+  max_attempts: 0
+  run_seed: 42
+evaluation:
+  benchmark:
+    use: hello_world
+    config:
+      seed: 42
+      counts:
+        test: 1

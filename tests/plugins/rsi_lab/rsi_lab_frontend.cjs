@@ -43,7 +43,7 @@ function app({blockedStorage = false, hostRoot} = {}) {
   });
   if (hostRoot) sandbox.window.rsiLabHost.defaultRoot = async () => hostRoot;
   const context = vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../apps/rsi_lab/frontend/app.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../corsi/lab/static/app.js'), 'utf8'), context);
   return { element, run: (source) => vm.runInContext(source, context) };
 }
 
@@ -65,7 +65,7 @@ test('standalone defaults to Agent without hijacking manual, embedded or saved L
 
 function agent() {
   const {run} = app({blockedStorage:true});
-  run(fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/agent.js'),'utf8'));
+  run(fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/agent.js'),'utf8'));
   run(`
     state.root = '/project'; state.catalog = {experiments:[
       {path:'artifact:cannbench', benchmark:'cannbench', optimization_objects:['artifact'],
@@ -397,7 +397,7 @@ test('sandboxed storage does not block boot, connection or the assistant panel',
   assert.equal(run("labStorage.getItem('rsiDatasetJob:D:/code/co-rsi')"), null);
   run("state.root='D:/code/co-rsi'; state.catalog={}");
   element('experimentAssistant').showModal=function(){this.open=true;};
-  run(fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/experiment-assistant.js'),'utf8'));
+  run(fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/experiment-assistant.js'),'utf8'));
   element('experimentBee').listeners.get('click')({detail:0});
   assert.equal(element('experimentAssistant').open, true);
 });
@@ -471,10 +471,17 @@ test('storage method failures preserve page state and removals', () => {
   assert.equal(run("labStorage.getItem('task')"), null);
 });
 
-const officialCases = require('../../../config/official_cases.json');
-const searchqaBase = officialCases.configurations['searchqa/searchqa.yaml'];
-const sampledPath = method =>
-  officialCases.configurations[`searchqa/variants/liteagent-sampled/liteagent-searchqa-${method}.yaml`];
+const catalogText = fs.readFileSync(
+  path.resolve(__dirname, '../../../corsi/application/catalog/catalog.yaml'),
+  'utf8',
+);
+const artifactSection = catalogText.split(/\nartifacts:\s*\n/)[1] || '';
+const artifactKeys = artifactSection
+  .split('\n')
+  .filter(line => /^  [a-z0-9_]+:/.test(line))
+  .map(line => line.trim().split(':')[0]);
+const searchqaBase = 'examples/searchqa/recipe.yaml';
+const sampledPath = method => `examples/searchqa/variants/liteagent-searchqa-${method}.yaml`;
 
 function galleryApp() {
   const {element, run} = app();
@@ -485,12 +492,12 @@ function galleryApp() {
   const experiments = [
     {...harness, path: 'examples/searchqa_harness/other.yaml'},
     {...harness, path: searchqaBase},
-    {...harness, path: officialCases.configurations['searchqa/variants/liteagent-full/liteagent-searchqa-ahe-full.yaml'],
+    {...harness, path: 'examples/searchqa/variants/liteagent-searchqa-ahe-full.yaml',
       official_variant: true, method: 'ahe', counts: {train:'all', val:'all', test:'all'}},
     ...['ahe', 'ace'].map(method => ({
       ...harness, method, path: sampledPath(method), official_variant: true, max_attempts: method === 'ahe' ? 4 : 8,
     })),
-    ...Object.keys(officialCases.artifacts).map(benchmark => ({
+    ...artifactKeys.map(benchmark => ({
       benchmark, path: 'artifact:' + benchmark, optimization_objects: ['artifact'], max_attempts: 3,
       ...(benchmark === 'cannbench' ? {runner: 'cannbench-product'} : {configuration_kind: 'file_recipe'}),
     })),
@@ -1165,7 +1172,7 @@ test('launching an unchanged official variant uses its original YAML', async () 
   const { element, run } = app();
   run(`state.root = "/platform";
     state.catalog = {scale_defaults:{max_attempts:8}, experiments:[{
-      path:"examples/searchqa_harness/variants/liteagent-full/liteagent-searchqa-ace-full.yaml",
+      path:"examples/searchqa/recipe.yaml",
       benchmark:"searchqa", origin:"example", official_variant:true, method:"ace",
       counts:{train:"all",val:"all",test:"all"}, max_attempts:3, token_limit:null,
     }]};
@@ -1174,7 +1181,7 @@ test('launching an unchanged official variant uses its original YAML', async () 
     requests = [];
     post = async (route, payload) => { requests.push({route, payload}); return {commands:[]}; };
   `);
-  element('baseSelect').value = 'examples/searchqa_harness/variants/liteagent-full/liteagent-searchqa-ace-full.yaml';
+  element('baseSelect').value = 'examples/searchqa/recipe.yaml';
   element('expName').value = 'research';
   element('agentBackend').value = 'liteagent';
   run('applyBaseDefaults(currentBase())');
@@ -1277,7 +1284,7 @@ test('parallel CANN form forwards independent exploration and evaluation counts'
 
 
 test('shipped HTML contains every parallel CANN form control', () => {
-  const html=fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/index.html'),'utf8');
+  const html=fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/index.html'),'utf8');
   for (const id of ['cannParallelFields','cannExplorationWorkers','cannEvaluationWorkers']) {
     assert.match(html,new RegExp('id="'+id+'"'));
   }
@@ -1365,7 +1372,7 @@ test('each new root edge gets its own point color even in a later round', () => 
  assert.notEqual(fills[1],fills[2]);
  assert.equal(fills[1],fills[3]);
  assert.notEqual(fills[4],fills[1]);assert.notEqual(fills[4],fills[2]);
- const shipped=fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/index.html'),'utf8');
+ const shipped=fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/index.html'),'utf8');
  assert.match(shipped,/app\.js\?v=20261222-runs/);
  assert.match(shipped,/styles\.css\?v=20261217-roles/);
  assert.match(shipped,/model-settings\.js\?v=20261217-harness/);
@@ -1817,7 +1824,7 @@ test('embedded game component mounts only trusted assets after parent handshake'
     document:{documentElement:{dataset:{game:'tank'}},getElementById:id=>id==='data'?data:null,
       createElement:()=>({}),body:{append:node=>scripts.push(node),prepend(){}}},
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/games/player.js'),'utf8'),sandbox);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/games/player.js'),'utf8'),sandbox);
   const port={start(){},postMessage:message=>sent.push(message)};
   listeners.message({source:{},data:{type:'corsi-game-connect'},ports:[port]});
   assert.equal(sent.length,0);
@@ -1833,7 +1840,7 @@ test('embedded game component mounts only trusted assets after parent handshake'
 });
 
 test('all game component pages use external scripts and styles', () => {
-  const directory=path.join(__dirname,'../../../apps/rsi_lab/frontend/games');
+  const directory=path.join(__dirname,'../../../corsi/lab/static/games');
   for(const game of ['tank','tetris','kitchen','werewolf']) {
     const html=fs.readFileSync(path.join(directory,game+'.html'),'utf8');
     assert.match(html,new RegExp('data-game="'+game+'"'));
@@ -1983,7 +1990,7 @@ test('collectForm produces a valid payload for a selected model template', () =>
 test('standalone without an Agent hides the new experiment assistant', () => {
   const {run, element} = app();
   run('window.rsiLabHost.runtime="standalone"; window.rsiLabHost.capabilities={assistant:false}');
-  run(fs.readFileSync(path.join(__dirname,'../../../apps/rsi_lab/frontend/experiment-assistant.js'),'utf8'));
+  run(fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/experiment-assistant.js'),'utf8'));
   assert.equal(element('experimentBee').hidden, true);
 });
 

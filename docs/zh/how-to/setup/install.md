@@ -36,32 +36,28 @@ uv run corsi --help
 
 ## 使用 pip 安装
 
-如果已取得对应版本的 wheel，可以在自己的 Python 环境安装。首次使用且手头只有源码时，按上面的源码安装步骤操作。
-
-选择一个独立目录创建 Python 环境，或激活已有环境后从安装命令开始。示例使用 Python 3.12，请换成你安装的受支持版本，并填写 wheel 的实际路径。
-
-**Linux、macOS 与 Windows WSL2**
+外部用户无需克隆仓库源码，可直接在独立 Python 环境中通过 `pip install corsi` 安装：
 
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install /absolute/path/to/corsi-0.0.1-py3-none-any.whl
-corsi --help
+python -m pip install corsi
+corsi --version
+corsi doctor
 ```
 
-命令列表出现后，可以继续检查 Harness 和内置配置。
+说明：
 
-用 wheel 运行 SearchQA 时，还需取得与安装包版本和 Docker 平台匹配的运行镜像。按交付方式任选一种：
-
-- 收到镜像归档时，运行 `docker load -i /path/to/image.tar` 导入开发者提供的镜像。
-- 收到镜像仓库地址时，将 `CORSI_IMAGE_REPOSITORY` 设为提供的路径。使用私有仓库时先执行 `docker login` 登录对应仓库，运行案例时 CLI 会拉取镜像。
+- `corsi doctor` 遵循**只检不建**原则：检查 Python、Docker/Buildx、CPU 架构（Linux `x86_64` 与 Apple Silicon `arm64`）、本机镜像缓存与 `.env` 凭据指引。
+- 默认通过 `corsi image build --target framework` 或 `corsi run` 按包内定义在本机自动流式构建并缓存镜像；处于国内源或代理环境时，先导出构建透传变量：`CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL`、`CORSI_APT_MIRROR` 与 `HTTP_PROXY`/`HTTPS_PROXY`。若已有离线镜像归档，也可用 `docker load -i /path/to/image.tar` 或设置 `CORSI_IMAGE_REPOSITORY`。
+- 通过 `corsi init --dir demo` 初始化空白可编辑工作区，或用 `corsi example fetch <name> --dest DIR` 按需拉取官方案例（含 `SHA-256` 校验）。
 
 ## 配置模型并检查运行环境
 
-在执行命令的目录创建 `.env`。设置 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL_NAME` 供 Target 答题；运行演进时设置 `WORKER_MODEL_NAME`。容器中的运行时需要能够访问该服务。启动 Docker 后检查 SearchQA 的运行条件：
+通过 `corsi init --dir demo` 初始化目录并从 `demo/.env.example` 创建 `.env`（或通过 `corsi example fetch searchqa --dest ./demo` 获取案例）。设置 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL_NAME` 供 Target 答题；运行演进时设置 `WORKER_MODEL_NAME`。容器中的运行时需要能够访问该服务。启动 Docker 后检查 SearchQA 的运行条件：
 
 ```sh
-uv run corsi doctor --experiment builtin:searchqa/searchqa.yaml
+uv run corsi doctor --config demo/recipe.yaml
 ```
 
 ## 判断安装是否成功
@@ -70,9 +66,10 @@ pip 用户在已激活的环境执行下表的命令。源码用户把命令开�
 
 | 命令 | 预期输出 | 这项检查说明什么 |
 | --- | --- | --- |
-| `corsi --help` | 列出 `prepare`、`run`、`evaluate` 和 `report` 等命令 | 当前环境可以启动 CLI |
+| `corsi --help` | 列出 `doctor`、`init`、`plan`、`prepare`、`run`、`evaluate`、`report`、`example`、`harness`、`image` 等命令 | 当前环境可以启动 CLI |
+| `corsi harness list` | 列出内置 Harness 能力与支持成熟度（`LiteAgent`、`JiuwenSwarm` 为 GA） | 注册表与后端声明可加载 |
 | `corsi agent check --backend liteagent --format json` | `ready: true` 和 `model_calls: 0` | LiteAgent 的本地资源可以加载。检查只在本地执行，模型变量可以仍显示为未配置。 |
-| `corsi agent plan --config builtin:searchqa/searchqa.yaml --format json` | 显示展开后的 `searchqa-evolution` 配置、来源及 `status: planned` | 安装环境可以读取官方单文件案例并解析具体算子。 |
+| `corsi plan --config demo/recipe.yaml --format json` | 显示展开后的计划、字段来源溯源及 `Scope` 边界 | 安装环境可以解析配方并校验算子兼容 |
 
 要从页面开始，请按[网页端指南](run-in-browser.md)启动服务、准备运行镜像并填写模型设置。命令行用户也可按 [CLI 操作](../../tutorial/01-first-evolution.md#准备案例和运行环境) 配置模型。首次运行会获取题库，已有缓存时会复用。
 
@@ -100,7 +97,7 @@ pip 用户在已激活的环境执行下表的命令。源码用户把命令开�
 
 ## 安装 Claude Code
 
-Claude Code Task 镜像通过 `corsi[claude]` 安装官方 Agent SDK `0.2.189` 及随 wheel 提供的 CLI `2.1.332`。可以在 Task 镜像中运行 `corsi agent check --backend claude` 核对安装。Worker 与固定内核 Target 共用该镜像。[Hello World 自检](../../../../examples/hello_world/README.md#选择运行时)
+Claude Code Task 镜像通过 `corsi[claude]` 安装官方 Agent SDK `0.2.189` 及随 wheel 提供的 CLI `2.1.332`。可以在 Task 镜像中运行 `corsi agent check --backend claude` 核对安装。Worker 与固定内核 Target 共用该镜像。[Hello World 自检](../../../../examples/hello_world/README.md)
 
 ## 内核源码实验
 
@@ -112,11 +109,11 @@ Claude Code Task 镜像通过 `corsi[claude]` 安装官方 Agent SDK `0.2.189` �
 
 ```bash
 docker build -t corsi-codex-source-builder:1.99.1 \
-  -f src/corsi/agents/codex/source/Dockerfile src/corsi/agents/codex/source
+  -f corsi/harness/codex/source/Dockerfile corsi/harness/codex/source
 corsi agent setup --backend codex-source --directory /absolute/external/codex-source
 ```
 
-以 [Codex 固定内核配置](../../../../examples/hello_world/codex.yaml)为起点，将 `target.backend` 改为 `codex-source`，在 `target.runtime.source_environment` 填写已准备目录。Task 镜像用同一 Linux 架构构建，并加入 Broker 的镜像清单。Broker 的 `CORSI_CODEX_SOURCE_ARTIFACTS` 指向该外部目录下的 `artifacts`，Broker 进程和 Docker daemon 通过同一绝对路径读取它。运行控制端需要 Docker 来构建新候选。演进配置显式选择独立的 Worker 后端。
+以 [Hello World 基础配方](../../../../examples/hello_world/recipe.yaml)（详见 [Hello World 案例说明](../../../../examples/hello_world/README.md)）为起点，将 `target.backend` 改为 `codex-source`，在 `target.runtime.source_environment` 填写已准备目录。Task 镜像用同一 Linux 架构构建，并加入 Broker 的镜像清单。Broker 的 `CORSI_CODEX_SOURCE_ARTIFACTS` 指向该外部目录下的 `artifacts`，Broker 进程和 Docker daemon 通过同一绝对路径读取它。运行控制端需要 Docker 来构建新候选。演进配置显式选择独立的 Worker 后端。
 
 当前源码范围是 `codex-rs/core/src/session/world_state.rs`。同一源码内容与构建身份复用一个已发布产物。候选构建在独立目录中离线执行，基线、任务配置和真实模型凭据保留在可信侧。已登记产物缺失或摘要不符时，评测会失败。
 
@@ -127,22 +124,22 @@ corsi agent setup --backend codex-source --directory /absolute/external/codex-so
 在 Docker 原生 Linux 架构上构建专用镜像，并在仓外私有目录显式准备。
 
 ```sh
-docker build -t corsi-dsh-node-builder:0.2.2rc2 src/corsi/agents/dsh/source
+docker build -t corsi-dsh-node-builder:0.2.2rc2 corsi/harness/dsh/source
 corsi agent setup --backend dsh-source --directory /absolute/private/dsh-source --format json
 ```
 
-复制 [DSH 固定内核配置](../../../../examples/hello_world/dsh.yaml)，将 `target.backend` 设置为 `dsh-source`，并添加 `target.runtime.source_environment: /absolute/private/dsh-source`。构建阶段耗时计入任务时限。Broker 进程将 `CORSI_DSH_SOURCE_ARTIFACTS` 指向该环境的 `artifacts`，并能从 Docker daemon 访问同一物理路径。固定 Task 镜像不变，源码 Target 由官方 SDK 的绝对 `dsh_bin` 路径启动已核验的候选 Node 载体。候选 Scope 包含 `packages/core/agent/src/dispatch.ts`，构建产物按源码和构建身份归档。恢复使用原运行及原产物。
+基于 [Hello World 基础配方](../../../../examples/hello_world/recipe.yaml)（参考 [Hello World 案例说明](../../../../examples/hello_world/README.md)）创建配置副本，将 `target.backend` 设置为 `dsh-source`，并添加 `target.runtime.source_environment: /absolute/private/dsh-source`。构建阶段耗时计入任务时限。Broker 进程将 `CORSI_DSH_SOURCE_ARTIFACTS` 指向该环境的 `artifacts`，并能从 Docker daemon 访问同一物理路径。固定 Task 镜像不变，源码 Target 由官方 SDK 的绝对 `dsh_bin` 路径启动已核验的候选 Node 载体。候选 Scope 包含 `packages/core/agent/src/dispatch.ts`，构建产物按源码和构建身份归档。恢复使用原运行及原产物。
 
 ### Pi 内核源码实验
 
 在 Docker 原生 Linux 架构上构建专用镜像，并在仓外私有目录显式准备。
 
 ```sh
-docker build -t corsi-pi-node-builder:1.6.0 src/corsi/agents/pi/source
+docker build -t corsi-pi-node-builder:1.6.0 corsi/harness/pi/source
 corsi agent setup --backend pi-source --directory /absolute/private/pi-source --format json
 ```
 
-复制 [Pi 固定内核配置](../../../../examples/hello_world/pi.yaml)，将 `target.backend` 改为 `pi-source`，设置 `target.runtime.source_environment` 为上面的绝对路径。Scope 包含 `packages/agent/src/agent-loop.ts`。令 Broker 进程的 `CORSI_PI_SOURCE_ARTIFACTS` 指向该环境的 `artifacts`，并让 Broker 与 Docker daemon 访问同一物理路径。源码构建时间计入任务限时。每次 Task 从核验过的产物以绝对路径启动候选 CLI，少量外部 Node 模块仍从镜像的同版锁定依赖读取。
+基于 [Hello World 基础配方](../../../../examples/hello_world/recipe.yaml)（参考 [Hello World 案例说明](../../../../examples/hello_world/README.md)）创建配置副本，将 `target.backend` 改为 `pi-source`，设置 `target.runtime.source_environment` 为上面的绝对路径。Scope 包含 `packages/agent/src/agent-loop.ts`。令 Broker 进程的 `CORSI_PI_SOURCE_ARTIFACTS` 指向该环境的 `artifacts`，并让 Broker 与 Docker daemon 访问同一物理路径。源码构建时间计入任务限时。每次 Task 从核验过的产物以绝对路径启动候选 CLI，少量外部 Node 模块仍从镜像的同版锁定依赖读取。
 
 Claude Code 的公开发行物包含 SDK 和 CLI。闭源内核的 `claude-source` 在准备入口报错。
 
@@ -165,7 +162,7 @@ worker:
   timeout: 220
 ```
 
-Broker 持有模型凭据。Worker 使用独立可信模板，将候选文件作为工作区数据。原生文件工具支持读取、新增和修改，回执记录支持的操作。Broker 模式在镜像不可用时报告准备错误。独立进程 Worker 使用 `execution: process` 和托管 `environment`，并移除容器选项。现有研究配置显式指定 `process`。旧 Recipe 引用在加载时统一转换为 `corsi.adapters.workers.client:AgentClient`，执行方式由 Worker 配置决定。冻结实现身份已变化的归档使用原发行版恢复。连续会话沿用原协议。
+Broker 持有模型凭据。Worker 使用独立可信模板，将候选文件作为工作区数据。原生文件工具支持读取、新增和修改，回执记录支持的操作。Broker 模式在镜像不可用时报告准备错误。独立进程 Worker 使用 `execution: process` 和托管 `environment`，并移除容器选项。现有研究配置显式指定 `process`。旧 Recipe 引用在加载时统一转换为 `corsi.adapters.worker.client:AgentClient`，执行方式由 Worker 配置决定。冻结实现身份已变化的归档使用原发行版恢复。连续会话沿用原协议。
 
 源码 Target 在 Linux x86_64/Python 3.12 环境显式准备，首次准备会取得锁定来源并安装独立依赖：
 
@@ -174,11 +171,11 @@ corsi agent setup --backend jiuwenswarm-source --directory /absolute/private/jiu
 corsi agent check --backend jiuwenswarm-source --environment /absolute/private/jiuwenswarm-source
 ```
 
-以 [JiuwenSwarm 单题配置](../../../../examples/hello_world/jiuwenswarm.yaml)为起点，将 `target.backend` 改为 `jiuwenswarm-source`，移除 `target.environment`，将 `target.system_prompt` 设为空字符串，在 `target.runtime.source_environment` 填写上面的外部目录。运行时仍使用同版本的 JiuwenSwarm Task 镜像。Broker 的 `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` 指向外部目录的 `artifacts`，并让 Broker 与 Docker daemon 通过同一绝对路径只读访问。
+以 [Hello World 基础配方](../../../../examples/hello_world/recipe.yaml)（参考 [Hello World 案例说明](../../../../examples/hello_world/README.md)）为起点，将 `target.backend` 改为 `jiuwenswarm-source`，移除 `target.environment`，将 `target.system_prompt` 设为空字符串，在 `target.runtime.source_environment` 填写上面的外部目录。运行时仍使用同版本的 JiuwenSwarm Task 镜像。Broker 的 `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` 指向外部目录的 `artifacts`，并让 Broker 与 Docker daemon 通过同一绝对路径只读访问。
 
-默认源码 Target 使用完整项目布局。可通过 `target.runtime.source_layout` 选定 `process-cli` 或 `harness-subtrees` 等受限布局，再用 `scope.modules` 收窄编辑范围。子树配方固定布局外文件与启动所需的 Process CLI 文件，在声明范围内允许增加、修改和删除 Python 文件。源码产物准备计入任务时限，相同内容与环境复用产物，已登记产物损坏或缺失时停止。编辑者通过顶层 `worker` 独立选择。[HotpotQA 子树配方](../../../../examples/searchqa_harness/README.md#hotpotqa-源码子树演进)
+默认源码 Target 使用完整项目布局。可通过 `target.runtime.source_layout` 选定 `process-cli` 或 `harness-subtrees` 等受限布局，再用 `scope.modules` 收窄编辑范围。子树配方固定布局外文件与启动所需的 Process CLI 文件，在声明范围内允许增加、修改和删除 Python 文件。源码产物准备计入任务时限，相同内容与环境复用产物，已登记产物损坏或缺失时停止。编辑者通过顶层 `worker` 独立选择。[SearchQA 案例](../../../../examples/searchqa/README.md)
 
-已在 Docker 的 Linux amd64/Python 3.12 环境验证 POSIX 产物锁与恢复、真实 Worker 和源码 A/B/A；模型使用本地 HTTP 替身，不代表真实模型成绩或演进收益。测试入口为 `tests/unit_tests/agents/jiuwenswarm/test_source_target.py` 和 `tests/system_tests/agents/jiuwenswarm/test_jiuwenswarm_unified_harness.py`，后者使用本地模型替身。
+已在 Docker 的 Linux amd64/Python 3.12 环境验证 POSIX 产物锁与恢复、真实 Worker 和源码 A/B/A；模型使用本地 HTTP 替身，不代表真实模型成绩或演进收益。测试入口为 `tests/unit_tests/harness/jiuwenswarm/test_source_target.py` 和 `tests/system_tests/harness/jiuwenswarm/test_jiuwenswarm_unified_harness.py`，后者使用本地模型替身。
 
 已准备固定 JiuwenSwarm 环境时，可在源码 setup 命令追加 --source-cache /opt/corsi-backends/jiuwenswarm --offline。准备入口先完整核验该环境，再复制锁定的跟踪源码，避免重复安装依赖。
 

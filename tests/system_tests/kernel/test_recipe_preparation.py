@@ -13,7 +13,7 @@ import yaml
 
 from corsi.kernel import assembly
 from corsi.kernel.assembly import create_run, resume_run
-from corsi.kernel.execution.supervisor import decode
+from corsi.kernel.dispatch.worker import decode
 from corsi.kernel.state.journal import Journal
 from tests.support.recipe import journal, resolve
 
@@ -22,9 +22,9 @@ pytestmark = pytest.mark.replay_e2e
 
 @pytest.mark.usefixtures("local_component_checks")
 def test_swebench_first_prepare_after_resume_uses_frozen_workspace(recipe_config, tmp_path, monkeypatch):
-    from adapters.benchmarks.swebench.benchmark import EXECUTION
-    from corsi.adapters.benchmarks.pinned_data import digest, encode
-    from corsi.run.run_format import open_preflighted_run
+    from corsi.adapters.benchmark.pinned_data import digest, encode
+    from corsi.adapters.benchmark.swebench.benchmark import EXECUTION
+    from corsi.kernel.state.run import open_preflighted_run
 
     row = dict(
         instance_id="fixture__repo-1", base_commit="a" * 40, repo="fixture/repo", problem_statement="Repair formatting"
@@ -40,7 +40,7 @@ def test_swebench_first_prepare_after_resume_uses_frozen_workspace(recipe_config
     )
     recipe_config["orchestrator"] = dict(use="evaluation", operators={})
     recipe_config["target"]["adapter"] = dict(
-        module="corsi.adapters.targets.local",
+        module="corsi.adapters.target.local",
         name="LocalTarget",
         config=dict(
             backend="jiuwenswarm",
@@ -224,7 +224,7 @@ def test_real_interruption_during_preparation(recipe_config, tmp_path):
         assert preparation_log.exists(), "Timed out waiting for Benchmark preparation to start"
         process.kill()
         process.wait(timeout=10)
-        from corsi.kernel.execution.supervisor import ExecutionUncertain
+        from corsi.kernel.dispatch.worker import ExecutionUncertain
 
         executor = assembly.ProcessExecutor(directory / "executions")
         until = time.monotonic() + 10
@@ -249,7 +249,7 @@ def test_real_interruption_during_preparation(recipe_config, tmp_path):
 
 @pytest.mark.usefixtures("local_component_checks")
 def test_resume_rejects_invalid_format_without_editing_identity(recipe_config, tmp_path):
-    from corsi.run.run_format import FORMAT_FILE
+    from corsi.kernel.state.run import FORMAT_FILE
 
     recipe = resolve(recipe_config, tmp_path)
     directory = tmp_path / "run"

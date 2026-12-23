@@ -64,7 +64,7 @@ HOW_TO_VERB_PREFIXES = frozenset(
         "setup",
     }
 )
-MOD_FILE_RE = re.compile(r"\[(src/[^\]]+\.py|adapters/[^\]]+\.py)\]")
+MOD_FILE_RE = re.compile(r"\[(corsi/[^\]]+\.py)\]")
 CODE_BLOCK_RE = re.compile(r"```python\n(.*?)```", re.S)
 SIG_NAME_RE = re.compile(r"^(?:(?:async\s+)?def\s+)?([A-Za-z_][A-Za-z0-9_]*)\((.*)\)$")
 EXAMPLE_MARKER_RE = re.compile(r"^(?:最小示例|Minimal example)\s*[:：]", re.M)
@@ -164,14 +164,14 @@ def _check_legacy_syntax(root: Path, files: list[Path]) -> list[str]:
 
 def _check_catalogs_and_support(root: Path) -> list[str]:
     errors: list[str] = []
-    from adapters.benchmarks.registry import BENCHMARKS
-    from corsi.agents.registry import HARNESSES
-    from corsi.kernel.registry import builtin_registry
-    from library.common.orchestrators import BUILTINS
+    from corsi.adapters.benchmark.registry import BENCHMARKS
+    from corsi.harness.registry import HARNESSES
+    from corsi.orchestration.orchestrator import BUILTINS
+    from corsi.orchestration.registry import builtin_registry
 
     actual_ops = {(e.stage, e.name) for e in builtin_registry().list()}
     actual_orchs = set(BUILTINS.keys())
-    algos_dir = root / "library" / "algorithms"
+    algos_dir = root / "corsi" / "algorithm"
     actual_algos = (
         sorted(p.name for p in algos_dir.iterdir() if p.is_dir() and not p.name.startswith("__"))
         if algos_dir.is_dir()
@@ -218,7 +218,7 @@ def _check_catalogs_and_support(root: Path) -> list[str]:
 
 def _check_cli_coverage(root: Path) -> list[str]:
     errors: list[str] = []
-    from corsi.cli import _parser
+    from corsi.cli.main import _parser
 
     parser = _parser()
     usage_match = re.search(r"\{([a-z0-9_,\-\s]+)\}", parser.format_help())
@@ -305,9 +305,7 @@ def _check_api_refs(root: Path) -> list[str]:
                 if not (root / src_rel).is_file():
                     errors.append(f"{rel_md}: referenced source missing -> {src_rel}")
                     continue
-                mod_name = (
-                    src_rel.removeprefix("src/").removesuffix(".py").replace("/__init__", "").replace("/", ".")
-                )
+                mod_name = src_rel.removesuffix(".py").replace("/__init__", "").replace("/", ".")
                 mod_obj = importlib.import_module(mod_name)
                 for blk in re.split(r"^### ", sec, flags=re.M)[1:]:
                     sym = blk.splitlines()[0].strip()
@@ -492,11 +490,9 @@ def _check_svg_assets(root: Path) -> list[str]:
 
 def check_docs(root: Path = ROOT) -> list[str]:
     """Run all developer documentation anti-drift checks and return error messages."""
-    src_dir = str(root / "src")
     root_dir = str(root)
-    for entry in (root_dir, src_dir):
-        if entry not in sys.path:
-            sys.path.append(entry)
+    if root_dir not in sys.path:
+        sys.path.append(root_dir)
     files = _iter_developer_docs(root)
     errors: list[str] = []
     errors.extend(_check_links(root, files))

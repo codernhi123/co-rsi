@@ -54,7 +54,7 @@ Python 公开 API 规范 ──▶ Google Style Docstrings + openJiuwen/agent-co
 
 1. **严格划定 Public API 边界**：只文档化扩展 SPI（算子、上下文、协议、准入、适配器契约）与稳定 Python 入口（实验装配、检查点、热修复、`ScopeGuard`）。内部辅助函数不进入 API 文档，仅通过架构源码目录索引定位。
 2. **单符号具备完整语义结构**：按 `### SymbolName` → 精简签名代码块 → 一句话职责 → **参数 / 属性**表（`名称 | 类型 | 默认 / 必填 | 说明`）→ **返回 / 异常** → 关键入口最小可运行示例的顺序组织。禁止只倾倒裸签名和字段名。
-3. **源码对齐与自动校验**：每个 `##` 模块标题必须链接到真实源码路径（如 `[src/corsi/contracts/interfaces.py](../../../../src/corsi/contracts/interfaces.py)`），并由 `scripts/verify_docs.py --check` 校验符号存在性与签名参数一致。
+3. **源码对齐与自动校验**：每个 `##` 模块标题必须链接到真实源码路径（如 `[corsi/contracts/interfaces.py](../../../../corsi/contracts/interfaces.py)`），并由 `scripts/verify_docs.py --check` 校验符号存在性与签名参数一致。
 
 ## 4 仓库治理与双语校验
 

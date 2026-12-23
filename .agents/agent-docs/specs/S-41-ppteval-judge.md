@@ -6,12 +6,12 @@ author: sun_yuqi
 author_email: sunyuqi4@huawei.com
 modules: [benchmark-integration, evaluation]
 files:
-- adapters/benchmarks/ppteval/benchmark.py
-- adapters/benchmarks/ppteval/runner.py
-- adapters/benchmarks/ppteval/launcher.py
+- corsi/adapters/benchmark/ppteval/benchmark.py
+- corsi/adapters/benchmark/ppteval/runner.py
+- corsi/adapters/benchmark/ppteval/launcher.py
 - examples/ppteval/evaluate_files.py
 - examples/ppteval/fetch_source.py
-- tests/system_tests/adapters/benchmarks/test_ppteval.py
+- tests/system_tests/adapters/benchmark/test_ppteval.py
 ---
 
 # PPT-Eval原生评分接入

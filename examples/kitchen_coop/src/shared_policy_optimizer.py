@@ -1,6 +1,6 @@
 """Optimize a single policy shared by all four kitchen seats."""
 
-from library.common.operators.optimize.artifact import ArtifactAgent
+from corsi.orchestration.operator.optimize.artifact import ArtifactAgent
 
 
 class SelfPlayArtifactAgent(ArtifactAgent):

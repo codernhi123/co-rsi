@@ -9,13 +9,13 @@ modules:
 - rsi-lab
 files:
 - plugins/rsi-lab/tools/rsi_lab_cli.cjs
-- apps/rsi_lab/tools/rsi_lab_api.py
+- corsi/lab/tools/rsi_lab_api.py
 - plugins/rsi-lab/tools/rsi_lab_run_tool.py
-- apps/rsi_lab/tools/rsi_lab_core.py
-- apps/rsi_lab/tools/rsi_lab_records.py
-- apps/rsi_lab/frontend/app.js
-- src/corsi/views/records.py
-- src/corsi/run/experiment_run.py
+- corsi/lab/tools/rsi_lab_core.py
+- corsi/lab/tools/rsi_lab_records.py
+- corsi/lab/static/app.js
+- corsi/report/records.py
+- corsi/application/experiment_run.py
 - tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py
 - tests/unit_tests/plugins/rsi_lab/test_external_run_control.py
 ---
@@ -104,7 +104,7 @@ Lab 自建作业按插件返回的删除范围处理容器、同步镜像、工�
 
 ## 独立 HTTP 与工作区归属
 
-独立版 `apps/rsi_lab/server.py` 直接提供共享页面及 `/api/*`，调用与插件相同的业务路由。HTTP 成功响应为 200，业务失败为 400，JSON 保留 `success/code/error`；页面默认目录由 `/api/meta` 返回，附带 runtime 与 Agent 能力信息。默认只监听 `127.0.0.1`，拒绝跨站 Origin、非本机 Host、静态路径越界及请求切换绑定工作区。
+独立版 `corsi/lab/server.py` 直接提供共享页面及 `/api/*`，调用与插件相同的业务路由。HTTP 成功响应为 200，业务失败为 400，JSON 保留 `success/code/error`；页面默认目录由 `/api/meta` 返回，附带 runtime 与 Agent 能力信息。默认只监听 `127.0.0.1`，拒绝跨站 Origin、非本机 Host、静态路径越界及请求切换绑定工作区。
 
 归档、jobs 与镜像继续使用所选平台的原位置和格式。请求访问工作区前取得 `.rsi_lab/service.lock` 的 OS 进程锁，进程退出释放；第二个服务返回 `WORKSPACE_BUSY`。旧版 Gateway 不持锁，用户切换前必须停止旧版；不通过复制旧 jobs 启动两个写入服务。Agent 服务使用独立租约，允许在同一工作区独立存活。
 

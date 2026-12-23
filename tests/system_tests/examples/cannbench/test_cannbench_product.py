@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from examples.cannbench.optimize_operator import build_recipe, export_product, prepare_seed
-from tests.unit_tests.adapters.benchmarks.cannbench.product_inputs import inputs
+from tests.unit_tests.adapters.benchmark.cannbench.product_inputs import inputs
 from tests.unit_tests.examples.cannbench.knowledge_files import resources
 
 pytestmark = pytest.mark.replay_e2e
@@ -20,7 +20,7 @@ def test_generic_loop_accepts_rejects_and_resumes_without_replaying_diagnosis(tm
 
     backend = "codex"
     from corsi.kernel.assembly import create_run, resume_run
-    from corsi.views.reporting import read_report
+    from corsi.report.reporting import read_report
 
     dataset, source, _ = inputs(tmp_path)
     (dataset / "tasks/level1/exp/cases.yaml").write_text("cases: [{case_id: 1}]")
@@ -39,7 +39,7 @@ prompt=sys.stdin.read()
 w=Path(re.search(r'WORKSPACE: (.+)',prompt)[1])
 assert (w/'context/CANNBOT.md').is_file()
 assert (w/'context/knowledge/ROUTING.md').is_file()
-role='diagnose' if 'Platform diagnosis rules:' in prompt else 'optimize'
+role='diagnose' if ('Platform diagnosis rules:' in prompt or 'Source is read-only.' in prompt) else 'optimize'
 if role=='diagnose':
  (w/'.diagnosis/REPORT.md').write_text('Change project/cann_bench/__init__.py VALUE by one; preserve the interface.')
 else:
@@ -69,9 +69,6 @@ print('[staged_eval] stage 2/3: correctness')
     with grader.open("a") as stream:
         stream.write(f"\nwith open({str(measurement_calls)!r}, 'a') as stream: stream.write(str(v) + '\\n')\n")
     script = tmp_path / "scripts/run_evaluation.sh"
-    measurement_calls = tmp_path / "measurement-calls.jsonl"
-    with grader.open("a") as stream:
-        stream.write(f"\nwith open({str(measurement_calls)!r}, 'a') as stream: stream.write(str(v) + '\\n')\n")
     script.parent.mkdir()
     script.write_text(f'#!/bin/sh\nexec {sys.executable} {grader} "$@"\n')
     attempts = 2

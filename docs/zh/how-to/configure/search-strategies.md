@@ -17,11 +17,11 @@
 
 ### 1. 配置 RRSI 质量-成本权衡策略
 
-先用现有 SearchQA 配方预检并启动（在 `.env` 配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 与 `MODEL_NAME`）：
+先用 SearchQA 配方将 `orchestrator.preset` 设为 `rrsi` 后预检并启动（在 `.env` 配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 与 `MODEL_NAME`）：
 
 ```sh
-uv run corsi agent plan --config examples/searchqa_harness/variants/liteagent-rrsi.yaml
-uv run corsi run --config examples/searchqa_harness/variants/liteagent-rrsi.yaml --output ./runs/searchqa-rrsi --audit-final
+uv run corsi plan --config examples/searchqa/recipe.yaml
+uv run corsi run --config examples/searchqa/recipe.yaml --output ./runs/searchqa-rrsi --audit-final
 ```
 
 每轮固定一个父版本，按 Train 诊断 → 同父本提出多候选 → 核验与 Validation 质量/成本评测 → 选出最高归一化分合格候选（同分取序号最早者）的顺序推进。当分数变化落在噪声带内时，成本下降可使略低分候选成为下一轮父版本，因此 `selected_version` 的 Validation 分数可能略低于历史最高分 `best_version`。
@@ -96,7 +96,7 @@ orchestrator:
       config:
         count: 4
         function:
-          module: library.common.operators.select.quality_exploration
+          module: corsi.orchestration.operator.select.quality_exploration
           name: select_parents
         parameters:
           quality_weight: 0.4

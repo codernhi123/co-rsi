@@ -19,7 +19,7 @@ Target 仅见题面、起始实现和必要的只读接口。测试与辅助文�
 ```bash
 export PYTHONPATH="$PWD/src:$PWD"
 export CORSI_POLYGLOT_CACHE="$PWD/examples/polyglot/.audit.tmp/cache"
-# .venv/bin/python -c 'import os; from adapters.benchmarks.polyglot.data import sources; sources(os.environ["CORSI_POLYGLOT_CACHE"])'
+# .venv/bin/python -c 'import os; from corsi.adapters.benchmark.polyglot.data import sources; sources(os.environ["CORSI_POLYGLOT_CACHE"])'
 .venv/bin/python -m pytest -q tests/{unit_tests,system_tests}/adapters/benchmarks/polyglot
 MODEL_NAME=offline WORKER_MODEL_NAME=offline .venv/bin/python -m corsi prepare \
   --config examples/polyglot/jiuwenswarm-skill.yaml --offline \
@@ -36,12 +36,12 @@ MODEL_NAME=offline WORKER_MODEL_NAME=offline .venv/bin/python -m corsi prepare \
 
 ```bash
 CORSI_POLYGLOT_DOCKER=1 CORSI_POLYGLOT_MULTILINGUAL=1 \
-  .venv/bin/python -m pytest -q -ra tests/system_tests/adapters/benchmarks/polyglot
+  .venv/bin/python -m pytest -q -ra tests/system_tests/adapters/benchmark/polyglot
 ```
 
 `polyglot:docker-pass-at-1-v3` 将 Python 测试完成信号与标准输出、错误输出分开。普通打印、缓冲刷新和退出时打印不参与判分。评分入口摘要已变更，旧实验需用原版本复查。
 
-Python 34 题用 unittest 和已在本机的 Python 3.12 slim，按主机 arm64 或 amd64 选择 [固定镜像摘要](../../adapters/benchmarks/polyglot/scoring.py)。可单独授权运行 `CORSI_POLYGLOT_DOCKER=1 .venv/bin/python -m pytest -q tests/system_tests/adapters/benchmarks/polyglot -k python_docker` 验证正例、错答、语法错误、提前退出和超时。Docker CLI 只接受本机 Unix socket，macOS 也会检查 `~/.docker/run/docker.sock`。
+Python 34 题用 unittest 和已在本机的 Python 3.12 slim，按主机 arm64 或 amd64 选择 [固定镜像摘要](../../adapters/benchmarks/polyglot/scoring.py)。可单独授权运行 `CORSI_POLYGLOT_DOCKER=1 .venv/bin/python -m pytest -q tests/system_tests/adapters/benchmark/polyglot -k python_docker` 验证正例、错答、语法错误、提前退出和超时。Docker CLI 只接受本机 Unix socket，macOS 也会检查 `~/.docker/run/docker.sock`。
 
 其余 191 题需预置 `corsi-polyglot:1`，构建定义见 [Dockerfile](Dockerfile)，在获准构建的环境使用 `docker build -t corsi-polyglot:1 - < examples/polyglot/Dockerfile`。Go 39 题用 go test，C++ 26 题用 Catch，Java 47 题用 JUnit 5，JavaScript 49 题用 Jest，Rust 30 题用离线 Cargo。启用 C++ 全测、Java 与 JS 默认跳过的用例和 Rust ignored 测试。Go 的临时目录必须是可执行挂载下的独立子目录，避免 Go 忽略项目根目录的 go.mod。六语言正反例仅检查评分链路。与上游构建脚本、可选特性或 Aider 多次编辑得分的等价性仍待核实。
 

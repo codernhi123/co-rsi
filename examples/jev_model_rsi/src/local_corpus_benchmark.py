@@ -15,10 +15,10 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from adapters.benchmarks.hotpotqa.benchmark import HotpotQA, _answer_metrics
+from corsi.adapters.benchmark.hotpotqa.benchmark import HotpotQA, _answer_metrics
 from examples.jev_model_rsi.src.offline_searchqa import OfflineSearchQABenchmark
-from corsi.adapters.benchmarks.pinned_data import digest, encode
-from corsi.adapters.benchmarks.registration import registration
+from corsi.adapters.benchmark.pinned_data import digest, encode
+from corsi.adapters.benchmark.registration import registration
 from corsi.contracts.benchmark import accuracy, observed_tokens
 from corsi.substrate.configuration import fields, text
 from corsi.substrate.json_io import load_json_strict
@@ -111,7 +111,6 @@ def prepare_local_corpus_hotpotqa(
     counts: dict[str, int],
     seed: int = 42,
     offline: bool = False,
-    mock: bool = False,
     splits_dir: Path | None = None,
 ) -> Path:
     """Materialize deduplicated Wikipedia corpus files + clean split JSONL files."""
@@ -122,7 +121,7 @@ def prepare_local_corpus_hotpotqa(
 
     raw_hp_dir = out_dir / "_raw_hotpotqa"
     raw_manifest = raw_hp_dir / "manifest.json"
-    if not mock and raw_hp_dir.is_dir() and not raw_manifest.is_file() and any(raw_hp_dir.iterdir()):
+    if raw_hp_dir.is_dir() and not raw_manifest.is_file() and any(raw_hp_dir.iterdir()):
         raise FileExistsError(
             f"HotpotQA directory {raw_hp_dir} is nonempty and missing manifest.json. "
             "Move the directory aside before retrying."
@@ -130,62 +129,6 @@ def prepare_local_corpus_hotpotqa(
 
     corpus_dir = out_dir / "corpus"
     corpus_dir.mkdir(parents=True, exist_ok=True)
-
-    if mock:
-        docs = {
-            "Alpha City": "Alpha City is the capital of Mocklandia, founded by Jane Mock.",
-            "Jane Mock": "Jane Mock was born in 1984 in Beta Town.",
-            "Gamma River": "Gamma River flows north of Beta Town.",
-        }
-        for idx, (title, body) in enumerate(sorted(docs.items()), start=1):
-            (corpus_dir / f"doc_{idx:04d}_{_slugify(title)}.txt").write_text(
-                f"Title: {title}\n\n{body}\n", encoding="utf-8"
-            )
-        split_rows = {
-            "train": [
-                {
-                    "task_id": "lc-hp-train-0",
-                    "group": "lc-hp-train-g0",
-                    "prompt": "Corpus: $CORSI_CORPUS_DIR\nQ: Where was the founder of Alpha City born?",
-                    "expected": json.dumps(["Beta Town"]),
-                    "grading": LocalCorpusHotpotQA.scoring,
-                }
-            ],
-            "val": [
-                {
-                    "task_id": "lc-hp-val-0",
-                    "group": "lc-hp-val-g0",
-                    "prompt": "Corpus: $CORSI_CORPUS_DIR\nQ: Which river flows north of Jane Mock's birthplace?",
-                    "expected": json.dumps(["Gamma River"]),
-                    "grading": LocalCorpusHotpotQA.scoring,
-                }
-            ],
-            "test": [
-                {
-                    "task_id": "lc-hp-test-0",
-                    "group": "lc-hp-test-g0",
-                    "prompt": "Corpus: $CORSI_CORPUS_DIR\nQ: In what year was the founder of Alpha City born?",
-                    "expected": json.dumps(["1984"]),
-                    "grading": LocalCorpusHotpotQA.scoring,
-                }
-            ],
-        }
-        for split, rows in split_rows.items():
-            (out_dir / f"{split}.jsonl").write_text(
-                "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
-                encoding="utf-8",
-            )
-        manifest = {
-            "schema_version": 1,
-            "dataset": LocalCorpusHotpotQA.dataset,
-            "scoring": LocalCorpusHotpotQA.scoring,
-            "corpus_dir": str(corpus_dir),
-            "corpus_doc_count": len(docs),
-            "counts": {k: len(v) for k, v in split_rows.items()},
-            "files": {k: f"{k}.jsonl" for k in split_rows},
-        }
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        return manifest_path
 
     if not raw_manifest.is_file():
         inputs = splits_dir if splits_dir is not None else cache_root / "hotpotqa"
@@ -220,8 +163,10 @@ def prepare_local_corpus_hotpotqa(
             q_pos = raw_prompt.find(_QUESTION_MARKER)
             if ctx_pos < 0 or q_pos < 0 or q_pos <= ctx_pos:
                 raise ValueError(f"Unexpected HotpotQA prompt structure in {row.get('task_id')}")
-            ctx_block = raw_prompt[ctx_pos + len(_CONTEXT_MARKER) : q_pos]
-            question = raw_prompt[q_pos + len(_QUESTION_MARKER) :].strip()
+            ctx_start = ctx_pos + len(_CONTEXT_MARKER)
+            question_start = q_pos + len(_QUESTION_MARKER)
+            ctx_block = raw_prompt[ctx_start:q_pos]
+            question = raw_prompt[question_start:].strip()
 
             for p_line in ctx_block.splitlines():
                 p_line = p_line.strip()

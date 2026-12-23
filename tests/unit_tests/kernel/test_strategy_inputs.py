@@ -6,9 +6,9 @@ import pytest
 
 from corsi.contracts.models import DiagnosisReport, DiagnosticFinding
 from corsi.contracts.validation import InvalidOperatorOutput, validate_diagnosis
-from corsi.kernel.execution.supervisor import decode, encode
+from corsi.kernel.dispatch.worker import decode, encode
+from corsi.kernel.evaluation.evaluator import validation_feedback
 from corsi.kernel.runtime import Kernel
-from corsi.substrate.evaluation.evaluator import validation_feedback
 from tests.support.rollout_report import report
 
 pytestmark = pytest.mark.unit

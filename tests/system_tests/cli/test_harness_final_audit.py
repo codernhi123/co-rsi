@@ -11,9 +11,9 @@ import yaml
 from corsi.cli import main
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import load_recipe
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.liteagent_http import provider
-from tests.unit_tests.agents.smoke_recipe import prepare
+from tests.unit_tests.harness.smoke_recipe import prepare
 
 pytestmark = pytest.mark.replay_e2e
 
@@ -66,7 +66,7 @@ def test_public_run_final_audit_is_explicit_cumulative_and_idempotent(tmp_path, 
         for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "MODEL_NAME"):
             monkeypatch.delenv(key, raising=False)
         assert read_report(tmp_path / "run")["usage"] == result["usage"]
-        from corsi.doctor import PreflightError
+        from corsi.application.doctor import PreflightError
 
         with pytest.raises(PreflightError, match="model.credentials"):
             with resume_run(tmp_path / "run"):

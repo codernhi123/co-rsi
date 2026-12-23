@@ -1,7 +1,7 @@
 import json
 
-from adapters.benchmarks.common.judge.client import attempt_usage
-from adapters.benchmarks.configured.pairwise import ConfiguredPairwiseEvaluator
+from corsi.adapters.benchmark.configured.pairwise import ConfiguredPairwiseEvaluator
+from corsi.adapters.benchmark.judge.client import attempt_usage
 
 
 class FakeModel:

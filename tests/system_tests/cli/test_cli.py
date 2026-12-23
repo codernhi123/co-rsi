@@ -15,7 +15,7 @@ import yaml
 
 from corsi.contracts.benchmark import AdapterError
 from corsi.kernel.assembly import resume_run
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.paths import PROJECT
 from tests.support.recipe_components import Benchmark
 from tests.unit_tests.cli.commands import checked, command, contents
@@ -150,7 +150,7 @@ def test_readonly_report_preserves_archive_with_partial_tail(recipe_file, tmp_pa
 
     directory = tmp_path / "run"
     checked("prepare", "--recipe", recipe_file, "--output", directory, "--format", "json")
-    from corsi.views import reporting
+    from corsi.report import reporting
 
     path = directory / "archive.jsonl"
     (prepared,) = (
@@ -246,8 +246,8 @@ def test_prepare_resumes_before_recipe_identity_is_published(recipe_file, tmp_pa
 
 
 def test_resume_rejects_frozen_identity_before_preparing_broker(recipe_file, tmp_path, monkeypatch):
+    from corsi.application import broker_environment
     from corsi.kernel import assembly
-    from corsi.run import broker_environment
 
     directory = tmp_path / "run"
     checked("prepare", "--recipe", recipe_file, "--output", directory, "--format", "json")
@@ -291,7 +291,7 @@ def test_resume_rejects_frozen_identity_before_preparing_broker(recipe_file, tmp
             ),
         ),
         (("agent", "check"), ("ready: true means local checks passed", "No model is called")),
-        (("agent", "plan"), ("resolved Experiment configuration", "builtin:<case>/<config>.yaml")),
+        (("agent", "plan"), ("resolved Experiment configuration", "Configuration YAML path (Agent or Workspace)")),
         (
             ("agent", "setup"),
             ("Destination for the backend environment", "cached sources and dependencies"),
@@ -354,12 +354,17 @@ def test_retired_cli_entries_are_absent_from_help_and_rejected(tmp_path):
         "evaluate",
         "report",
         "doctor",
+        "init",
+        "plan",
+        "example",
+        "harness",
+        "image",
         "agent",
         "checkpoint",
         "hotfix",
         "meta-agent",
     }
-    for name in ("init", "eval", "experiment", "migrate-experiment"):
+    for name in ("eval", "experiment", "migrate-experiment"):
         assert command(name, "--help").returncode == 2
     for name in ("run", "report"):
         assert command(name, "--run-dir", tmp_path).returncode == 2
@@ -403,7 +408,7 @@ def test_sigint_stops_preparation_and_can_resume(recipe_config, tmp_path):
         process.send_signal(signal.SIGINT)
         out, err = process.communicate(timeout=15)
         assert process.returncode == 130, out + err
-        from corsi.kernel.execution.supervisor import ProcessExecutor
+        from corsi.kernel.dispatch.worker import ProcessExecutor
 
         ProcessExecutor(directory / "executions").reconcile()
         result = checked("prepare", "--resume", "--output", directory, "--format", "json")

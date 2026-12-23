@@ -4,17 +4,41 @@ build-backend = "hatchling.build"
 
 [project]
 name = "corsi"
-version = "0.0.1"
+dynamic = ["version"]
+readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "Third_Party_Open_Source_Software_Notice.txt"]
-description = "CO-RSI operator contracts and evolution framework"
+description = "CO-RSI is a framework for recursive self-improvement in AI systems, designed to evolve artifacts, agent harnesses, and models together and to compare improvement algorithms under consistent evaluation criteria and cost constraints."
 requires-python = ">=3.11,<3.14"
-dependencies = ["openjiuwen==0.1.20.post1", "openai==3.45.0", "PyYAML>=6,<7", "python-dotenv>=1,<2", "filelock>=3.30,<4"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "openjiuwen>=0.1.20.post1,<0.2",
+    "openai>=3.45.0,<4",
+    "PyYAML>=6,<7",
+    "python-dotenv>=1,<2",
+    "filelock>=3.30,<4",
+    "packaging>=24.2",
+]
+
+[project.urls]
+Homepage = "https://openjiuwen.com"
+Documentation = "https://openjiuwen.com/docs-page"
+Repository = "https://gitcode.com/openJiuwen/co-rsi.git"
+Changelog = "https://gitcode.com/openJiuwen/co-rsi/releases"
 
 [project.scripts]
 corsi = "corsi.cli:main"
-corsi-lab = "apps.rsi_lab.server:main"
-corsi-lab-agent = "apps.rsi_lab.agent_service:main"
+corsi-lab = "corsi.lab.server:main"
+corsi-lab-agent = "corsi.lab.agent_service:main"
 
 [project.optional-dependencies]
 codex = ["openai-codex==0.172.0"]
@@ -30,20 +54,15 @@ codecheck = ["pylint>=3"]
 include = [
     "/pyproject.toml",
     "/README.md",
+    "/LICENSE",
     "/Third_Party_Open_Source_Software_Notice.txt",
     "/README.zh.md",
     "/uv.lock",
-    "/src/corsi",
-    "/library",
-    "/adapters",
-    "/config",
+    "/corsi",
     "/examples",
-    "/experiments",
     "/docs",
-    "/containers",
     "/compose.yaml",
     "/plugins",
-    "/apps",
     "/tests",
     "/scripts",
     "/.dockerignore",
@@ -53,69 +72,14 @@ include = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/corsi", "library", "adapters", "apps"]
-exclude = ["/src/corsi/agents/jiuwenswarm/seed", "/src/corsi/agents/jiuwenswarm/sources.json", "/src/corsi/agents/jiuwenswarm/requirements-linux-py312.lock"]
+packages = ["corsi"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"examples/jev_model_rsi" = "examples/jev_model_rsi"
-"examples/werewolf_arena" = "examples/werewolf_arena"
-"examples/tank_arena" = "examples/tank_arena"
-"examples/kitchen_coop" = "examples/kitchen_coop"
-"examples/tetris_group" = "examples/tetris_group"
-"config/artifact_methods/artifact_single.yaml" = "config/artifact_methods/artifact_single.yaml"
-"config/artifact_methods/artifact_group.yaml" = "config/artifact_methods/artifact_group.yaml"
-"examples/paper_refinement/recipe.yaml" = "examples/paper_refinement/recipe.yaml"
-"examples/paper_refinement/rsi-lab-artifact.yaml" = "examples/paper_refinement/rsi-lab-artifact.yaml"
-"examples/paper_refinement/seed" = "examples/paper_refinement/seed"
-"examples/paper_refinement/src" = "examples/paper_refinement/src"
-"examples/__init__.py" = "examples/__init__.py"
-"examples/cannbench/PRODUCT_TUNING.md" = "examples/cannbench/PRODUCT_TUNING.md"
-"examples/cannbench/README.md" = "examples/cannbench/README.md"
-"examples/cannbench/RESOURCES.md" = "examples/cannbench/RESOURCES.md"
-"examples/cannbench/optimize_brief.py" = "examples/cannbench/optimize_brief.py"
-"examples/cannbench/optimize_operator.py" = "examples/cannbench/optimize_operator.py"
-"examples/cannbench/config" = "examples/cannbench/config"
-"examples/cannbench/grade_project.py" = "examples/cannbench/grade_project.py"
-"examples/cannbench/grading.ssh.example.yaml" = "examples/cannbench/grading.ssh.example.yaml"
-"examples/cannbench/recipe.yaml" = "examples/cannbench/recipe.yaml"
-"examples/cannbench/rsi-lab-artifact.yaml" = "examples/cannbench/rsi-lab-artifact.yaml"
-"examples/cannbench/knowledge/__init__.py" = "examples/cannbench/knowledge/__init__.py"
-"examples/cannbench/knowledge/build_bundle.py" = "examples/cannbench/knowledge/build_bundle.py"
-"examples/cannbench/knowledge/knowledge_query.py" = "examples/cannbench/knowledge/knowledge_query.py"
-"examples/cannbench/src/__init__.py" = "examples/cannbench/src/__init__.py"
-"examples/cannbench/src/optimize_brief.py" = "examples/cannbench/src/optimize_brief.py"
-"examples/cannbench/src/optimize_operator.py" = "examples/cannbench/src/optimize_operator.py"
-"examples/cannbench/src/checks.py" = "examples/cannbench/src/checks.py"
-"examples/cannbench/src/gate.py" = "examples/cannbench/src/gate.py"
-"examples/cannbench/src/grade_project.py" = "examples/cannbench/src/grade_project.py"
-"examples/cannbench/knowledge/assets" = "examples/cannbench/knowledge/assets"
-"examples/cannbench/seed" = "examples/cannbench/seed"
-"examples/cannbench/task" = "examples/cannbench/task"
-"src/corsi/agents/jiuwenswarm/sources.json" = "corsi/agents/jiuwenswarm/sources.json"
-"src/corsi/agents/jiuwenswarm/requirements-linux-py312.lock" = "corsi/agents/jiuwenswarm/requirements-linux-py312.lock"
-"src/corsi/agents/jiuwenswarm/resources.yaml" = "corsi/agents/jiuwenswarm/resources.yaml"
-"adapters/benchmarks/swebench/assets/source.json" = "adapters/benchmarks/swebench/assets/source.json"
-"adapters/benchmarks/swebench/assets/verified_source.json" = "adapters/benchmarks/swebench/assets/verified_source.json"
-"src/corsi/agents/jiuwenswarm/source/layouts.yaml" = "corsi/agents/jiuwenswarm/source/layouts.yaml"
-"src/corsi/agents/jiuwenswarm/source/exclusions.yaml" = "corsi/agents/jiuwenswarm/source/exclusions.yaml"
-"src/corsi/agents/liteagent/resources.yaml" = "corsi/agents/liteagent/resources.yaml"
-"src/corsi/agents/jiuwenswarm/smoke/agent.yaml" = "corsi/agents/jiuwenswarm/smoke/agent.yaml"
-"src/corsi/agents/jiuwenswarm/seed/config/config.yaml" = "corsi/agents/jiuwenswarm/seed/config/config.yaml"
-"src/corsi/agents/jiuwenswarm/seed/prompts/system.md" = "corsi/agents/jiuwenswarm/seed/prompts/system.md"
-"src/corsi/agents/jiuwenswarm/smoke/skills/strict_output/SKILL.md" = "corsi/agents/jiuwenswarm/smoke/skills/strict_output/SKILL.md"
-"src/corsi/agents/jiuwenswarm/swebench/skills/repository_repair/SKILL.md" = "corsi/agents/jiuwenswarm/swebench/skills/repository_repair/SKILL.md"
-"examples/searchqa_harness/searchqa.yaml" = "corsi/examples/searchqa_harness/searchqa.yaml"
-"examples/searchqa_harness/variants/liteagent-full" = "corsi/examples/searchqa_harness/variants/liteagent-full"
-"examples/searchqa_harness/variants/liteagent-sampled" = "corsi/examples/searchqa_harness/variants/liteagent-sampled"
-"examples/searchqa_harness/variants/jiuwenswarm-sampled" = "corsi/examples/searchqa_harness/variants/jiuwenswarm-sampled"
-"examples/hello_world" = "corsi/examples/hello_world"
-"examples/appworld" = "corsi/examples/appworld"
-"examples/mbpp_harness" = "corsi/examples/mbpp_harness"
-"examples/gpqa_harness" = "corsi/examples/gpqa_harness"
-"examples/aime_harness" = "corsi/examples/aime_harness"
-"config/official_cases.json" = "corsi/config/official_cases.json"
-"config/defaults" = "corsi/config/defaults"
-"pyproject.toml" = "corsi/config/pyproject.toml"
+"pyproject.toml" = "corsi/substrate/container/runtime/pyproject.toml"
+"uv.lock" = "corsi/substrate/container/runtime/uv.lock"
+"README.md" = "corsi/substrate/container/runtime/README.md"
+"LICENSE" = "corsi/substrate/container/runtime/LICENSE"
+"Third_Party_Open_Source_Software_Notice.txt" = "corsi/substrate/container/runtime/Third_Party_Open_Source_Software_Notice.txt"
 
 [tool.pytest.ini_options]
 markers = [
@@ -132,7 +96,7 @@ addopts = "-ra --junitxml=.cache/validation/pytest.xml"
 target-version = "py311"
 line-length = 120
 include = ["*.py"]
-extend-exclude = ["./examples", "./experiments"]
+extend-exclude = ["./examples"]
 force-exclude = true
 
 [tool.ruff.lint]
@@ -188,3 +152,19 @@ max-bool-expr = 3
 [tool.uv]
 # coverage 7.17.1 fails to combine worker data with SQLite < 3.34.
 constraint-dependencies = ["coverage!=7.17.1"]
+
+[tool.hatch.version]
+path = "corsi/__init__.py"
+
+[tool.corsi.dependencies]
+mode = "develop"
+
+[tool.corsi.dependencies.develop]
+openjiuwen = { ref = "agent-core/develop", range = "openjiuwen>=0.1.20.post1,<0.2" }
+openai = { range = "openai>=3.45.0,<4" }
+jiuwenswarm = { ref = "JiuwenSwarm/main", assets = "corsi/harness/jiuwenswarm/" }
+
+[tool.corsi.dependencies.release]
+openjiuwen = { range = "openjiuwen>=0.1.20.post1,<0.2" }
+openai = { range = "openai>=3.45.0,<4" }
+jiuwenswarm = { pinned_lock = "corsi/harness/jiuwenswarm/requirements-linux-py312.lock" }

@@ -16,7 +16,7 @@ import random
 from collections import Counter
 from pathlib import Path
 
-from corsi.adapters.benchmarks.jevbench.harness_jev import _normalize_official_record
+from corsi.adapters.benchmark.jevbench.harness_jev import _normalize_official_record
 from corsi.substrate.storage.decontaminate import DecontaminationGuard
 
 
@@ -711,12 +711,13 @@ def _stratified_split(
             c["split"] = "val"
             c["task_id"] = c["sample_id"]
             val_dev.append(c)
-        for r in items[k_val : k_val + k_trn]:
+        train_end = k_val + k_trn
+        for r in items[k_val:train_end]:
             c = dict(r)
             c["split"] = "train"
             c["task_id"] = c["sample_id"]
             train_dev.append(c)
-        pool.extend(items[k_val + k_trn :])
+        pool.extend(items[train_end:])
 
     rng.shuffle(train_dev)
     rng.shuffle(val_dev)

@@ -5,14 +5,35 @@ import pytest
 
 from corsi.kernel.assembly import create_run
 from corsi.kernel.recipe import RecipeError, normalize_recipe
-from tests.support.paths import PROJECT
-from tests.unit_tests.library.algorithms.rrsi.rrsi_recipe import recipe
+from tests.unit_tests.algorithm.rrsi.rrsi_recipe import recipe
 
 
-def test_rrsi_example_resolves_current_base_without_data_or_model_calls():
-    from corsi.run.experiment import load_experiment
+def test_rrsi_example_resolves_current_base_without_data_or_model_calls(tmp_path):
+    import yaml
 
-    value = load_experiment(PROJECT / "examples/searchqa_harness/variants/liteagent-rrsi.yaml")["config"]
+    from corsi.application.experiment import load_experiment
+
+    cfg = tmp_path / "rrsi.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "name": "liteagent-rrsi",
+                "target": {"kind": "agent", "backend": "liteagent"},
+                "orchestrator": {"preset": "rrsi", "config": {"candidates_per_round": 2}},
+                "loop": {"max_attempts": 4},
+                "evaluation": {
+                    "benchmark": {
+                        "use": "searchqa",
+                        "variant": "skillopt-hard-f1",
+                        "config": {"source": "skillopt2000", "seed": 42, "counts": {"train": 40, "val": 40, "test": 100}},
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    value = load_experiment(cfg)["config"]
     assert value["loop"]["max_attempts"] == 4
     assert value["orchestrator"]["use"] == "rrsi"
     assert value["orchestrator"]["config"]["candidates_per_round"] == 2
@@ -34,7 +55,7 @@ def test_rrsi_rejects_continuous_mutator_without_proposal_evidence_before_dispat
     monkeypatch.setenv("CORSI_MODEL_API_KEY", "offline-test-placeholder")
     monkeypatch.setenv("CORSI_MODEL_BASE_URL", "http://127.0.0.1:1")
     value = recipe(tmp_path)
-    from tests.unit_tests.adapters.workers.continuous_session.session_inputs import (
+    from tests.unit_tests.adapters.worker.continuous_session.session_inputs import (
         recipe_with_continuous_session,
     )
 

@@ -356,7 +356,7 @@ def test_cancelled_client_confirms_owned_cleanup(broker):
 
 
 def test_executor_blocks_until_broker_cleanup_is_confirmed(broker, tmp_path, monkeypatch):
-    from corsi.kernel.execution.supervisor import ExecutionUncertain, ProcessExecutor
+    from corsi.kernel.dispatch.worker import ExecutionUncertain, ProcessExecutor
 
     auth = tmp_path / "auth"
     auth.write_text(SECRET)

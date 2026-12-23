@@ -4,8 +4,8 @@
 import pytest
 import yaml
 
-from corsi.agents.jiuwenswarm import materialize_benchmark, resource_components, validate_components
-from corsi.run.experiment import plan_experiment
+from corsi.application.experiment import plan_experiment
+from corsi.harness.jiuwenswarm import materialize_benchmark, resource_components, validate_components
 from tests.unit_tests.run.experiment_configurations import write_config
 
 
@@ -20,7 +20,7 @@ def test_materialization_and_native_selection_are_separate_from_yaml_scope(tmp_p
 @pytest.mark.parametrize("kind", ["joint"])
 def test_same_public_harness_compiles_yaml_editable_readonly_and_modules(tmp_path, monkeypatch, kind):
     monkeypatch.setattr(
-        "corsi.agents.jiuwenswarm.environment.load_environment",
+        "corsi.harness.jiuwenswarm.environment.load_environment",
         lambda _: dict(backend="jiuwenswarm", source_dir=str(tmp_path), python_executable="python"),
     )
     policies = dict(
@@ -66,7 +66,7 @@ def test_same_public_harness_compiles_yaml_editable_readonly_and_modules(tmp_pat
     assert plan["profile"]["runtime"]["prompt_profile"] == "qa_skill_v1"
     assert (
         plan["recipe"]["orchestrator"]["operators"]["optimize"]["config"]["resource_validator"]
-        == "corsi.agents.jiuwenswarm:validate_agent"
+        == "corsi.harness.jiuwenswarm:validate_agent"
     )
     assert not (tmp_path / "not-created").exists()
 

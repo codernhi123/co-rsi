@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from corsi.run.sandbox_environment import managed_sandbox_session, resolve_sandbox_environment
+from corsi.application.sandbox_environment import managed_sandbox_session, resolve_sandbox_environment
 from corsi.substrate.sandbox.backends import registry as backend_registry_mod
 from corsi.substrate.sandbox.backends.protocol import (
     BackendCapabilities,

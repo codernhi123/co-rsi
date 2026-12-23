@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from corsi.substrate.evaluation.evaluator import Task
+from corsi.kernel.evaluation.evaluator import Task
 from corsi.substrate.storage.decontaminate import DecontaminationGuard
 
 

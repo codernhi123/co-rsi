@@ -7,14 +7,14 @@ id: D-20261105-snapshot-storage
 modules:
 - snapshot-storage
 files:
-- src/corsi/contracts/storage.py
-- src/corsi/substrate/storage/hashing.py
-- src/corsi/substrate/storage/pin_store.py
-- src/corsi/substrate/storage/cas.py
-- src/corsi/substrate/storage/snapshot_manifest.py
-- src/corsi/substrate/storage/workspace_manager.py
-- src/corsi/substrate/storage/snapshot_store.py
-- src/corsi/substrate/storage/blob_store.py
+- corsi/contracts/storage.py
+- corsi/substrate/storage/hashing.py
+- corsi/substrate/storage/pin_store.py
+- corsi/substrate/storage/cas.py
+- corsi/substrate/storage/snapshot_manifest.py
+- corsi/substrate/storage/workspace_manager.py
+- corsi/substrate/storage/snapshot_store.py
+- corsi/substrate/storage/blob_store.py
 sources:
 - id: S_02_snapshot-management
   author: zhangzhongteng
@@ -76,10 +76,10 @@ sources:
 +-----------------------------------------------------------------------------+
 ```
 
-模块自身核心源码分布如下（[storage.py](../../../../src/corsi/contracts/storage.py) · [hashing.py](../../../../src/corsi/substrate/storage/hashing.py) · [pin_store.py](../../../../src/corsi/substrate/storage/pin_store.py) · [cas.py](../../../../src/corsi/substrate/storage/cas.py) · [snapshot_manifest.py](../../../../src/corsi/substrate/storage/snapshot_manifest.py) · [workspace_manager.py](../../../../src/corsi/substrate/storage/workspace_manager.py) · [snapshot_store.py](../../../../src/corsi/substrate/storage/snapshot_store.py) · [blob_store.py](../../../../src/corsi/substrate/storage/blob_store.py)）：
+模块自身核心源码分布如下（[storage.py](../../../../corsi/contracts/storage.py) · [hashing.py](../../../../corsi/substrate/storage/hashing.py) · [pin_store.py](../../../../corsi/substrate/storage/pin_store.py) · [cas.py](../../../../corsi/substrate/storage/cas.py) · [snapshot_manifest.py](../../../../corsi/substrate/storage/snapshot_manifest.py) · [workspace_manager.py](../../../../corsi/substrate/storage/workspace_manager.py) · [snapshot_store.py](../../../../corsi/substrate/storage/snapshot_store.py) · [blob_store.py](../../../../corsi/substrate/storage/blob_store.py)）：
 
 ```text
-src/corsi/
+corsi/
 ├── contracts/storage.py                    # 数据契约层：WorkspaceLease、PinRecord
 └── substrate/storage/
     ├── hashing.py                          # 基础原语层：4 MiB 流式哈希、try_reflink、host_boot_id
@@ -106,9 +106,9 @@ src/corsi/
 <details>
 <summary>展开：上下游跨模块交接对象与代码入口清单</summary>
 
-- **内核调度与恢复**：`create_run` / `resume_run` 启动孤儿对账、一步分配优化工作区以及种子/评测/晋升加 Pin，代码见 [assembly.py](../../../../src/corsi/kernel/assembly.py)、[runtime.py](../../../../src/corsi/kernel/runtime.py) 与 [versions.py](../../../../src/corsi/kernel/state/versions.py)。
-- **沙箱与 Worker 只读守卫**：严格阻止可写与未受限路径硬链接，仅放行已确认不可写（`mode & 0o222 == 0`）的 `READONLY` 硬链接，代码见 [workspace_paths.py](../../../../src/corsi/substrate/sandbox/workspace_paths.py)、[staging.py](../../../../src/corsi/adapters/workers/workspace/staging.py)、[workspace.py](../../../../src/corsi/adapters/workers/agentic/workspace.py) 与 [files.py](../../../../src/corsi/agents/liteagent/resources/tools/files.py)。
-- **训练器、分支与运行视图消费**：剔除旧 `.blob-manifest.json` 过滤逻辑并同步 `.corsi-store/objects/`，代码见 [jev_trainer.py](../../../../src/corsi/adapters/trainers/jev_trainer.py)、[branch.py](../../../../src/corsi/checkpoint/branch.py)、[reading_view.py](../../../../src/corsi/views/reading_view.py)、[swebench_evolution_summary.py](../../../../src/corsi/reports/swebench_evolution_summary.py) 与 [rsi_lab_core.py](../../../../apps/rsi_lab/tools/rsi_lab_core.py)。
+- **内核调度与恢复**：`create_run` / `resume_run` 启动孤儿对账、一步分配优化工作区以及种子/评测/晋升加 Pin，代码见 [assembly.py](../../../../corsi/kernel/assembly.py)、[runtime.py](../../../../corsi/kernel/runtime.py) 与 [versions.py](../../../../corsi/kernel/state/versions.py)。
+- **沙箱与 Worker 只读守卫**：严格阻止可写与未受限路径硬链接，仅放行已确认不可写（`mode & 0o222 == 0`）的 `READONLY` 硬链接，代码见 [workspace_paths.py](../../../../corsi/substrate/sandbox/workspace_paths.py)、[staging.py](../../../../corsi/adapters/worker/workspace/staging.py)、[workspace.py](../../../../corsi/adapters/worker/agentic/workspace.py) 与 [files.py](../../../../corsi/harness/liteagent/resources/tools/files.py)。
+- **训练器、分支与运行视图消费**：剔除旧 `.blob-manifest.json` 过滤逻辑并同步 `.corsi-store/objects/`，代码见 [jev_trainer.py](../../../../corsi/adapters/trainer/jev_trainer.py)、[branch.py](../../../../corsi/kernel/checkpoint/branch.py)、[reading_view.py](../../../../corsi/report/reading_view.py)、[evolution_summary.py](../../../../corsi/adapters/benchmark/swebench/reports/evolution_summary.py) 与 [rsi_lab_core.py](../../../../corsi/lab/tools/rsi_lab_core.py)。
 
 </details>
 

@@ -2,7 +2,7 @@
 import json
 from copy import deepcopy
 
-from adapters.benchmarks.games.werewolf.context.game.context import ContextDelivery
+from corsi.adapters.benchmark.games.werewolf.context.game.context import ContextDelivery
 
 
 def observation(events):

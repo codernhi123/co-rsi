@@ -15,8 +15,8 @@ from tests.unit_tests.cli.commands import contents
 def test_checkpoint_commit_window_and_destination_conflict(recipe_config, tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
-    from corsi.checkpoint import branch, catalog
     from corsi.kernel.assembly import create_run, resume_run
+    from corsi.kernel.checkpoint import branch, catalog
     from corsi.kernel.recipe import normalize_recipe
 
     source = tmp_path / "source"
@@ -41,7 +41,7 @@ def test_checkpoint_commit_window_and_destination_conflict(recipe_config, tmp_pa
     with resume_run(source) as run:
         result = run.run()
         assert len(run._kernel.archive.query(kind="checkpoint_committed")) == 1
-        from corsi.checkpoint.publish import publish
+        from corsi.kernel.checkpoint.publish import publish
 
         with pytest.raises(ValueError, match="Checkpoint content conflict"):
             publish(run._kernel, "default", 0, {"unexpected": True}, [run.root_id])
@@ -95,8 +95,8 @@ def test_checkpoint_commit_window_and_destination_conflict(recipe_config, tmp_pa
     reason="opt-in managed storage measurement",
 )
 def test_storage_is_bound_to_selected_round(recipe_config, tmp_path):
-    from corsi.checkpoint import branch, catalog
     from corsi.kernel.assembly import create_run, resume_run
+    from corsi.kernel.checkpoint import branch, catalog
     from corsi.kernel.recipe import normalize_recipe
 
     source = tmp_path / "long-run"

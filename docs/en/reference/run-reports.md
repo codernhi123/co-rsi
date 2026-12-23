@@ -1,6 +1,6 @@
 # Run reports
 
-Run reports are reconstructed deterministically from committed archive records and evaluations without invoking models or graders. Implementation lives in [src/corsi/reports/reading.py](../../../src/corsi/reports/reading.py) and [src/corsi/views/comparison.py](../../../src/corsi/views/comparison.py); comparability methodology is covered in [Evaluation, version comparison, and interpreting results](../explanation/evaluation-and-comparison.md).
+Run reports are reconstructed deterministically from committed archive records and evaluations without invoking models or graders. Implementation lives in [corsi/report/reading.py](../../../corsi/report/reading.py) and [corsi/report/comparison.py](../../../corsi/report/comparison.py); comparability methodology is covered in [Evaluation, version comparison, and interpreting results](../explanation/evaluation-and-comparison.md).
 
 ## Generated files
 
@@ -37,4 +37,4 @@ If any check fails, the command refuses to compare scores and reports the mismat
 ## Logs and execution artifacts
 
 - Runtime logs live under `logs/` in managed experiments (or `logs/runtime.log` for direct Recipes).
-- Private execution artifact manifests recorded by sandboxed runs can be read with `corsi.reports.reading.execution_artifact_manifests(archive, record_id)` and ranged bytes retrieved via `Archive.read_artifact_range(...)`.
+- Private execution artifact manifests recorded by sandboxed runs can be read with `corsi.report.reading.execution_artifact_manifests(archive, record_id)` and ranged bytes retrieved via `Archive.read_artifact_range(...)`.

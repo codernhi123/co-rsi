@@ -7,9 +7,9 @@ import time
 
 import pytest
 
-from apps.rsi_lab.agent_client import AgentClient
-from apps.rsi_lab.agent_service import make_server as make_agent
-from apps.rsi_lab.server import attach_agent, make_server
+from corsi.lab.agent_client import AgentClient
+from corsi.lab.agent_service import make_server as make_agent
+from corsi.lab.server import attach_agent, make_server
 from tests.support.replay import chat_json_response, chat_sse_frame, dynamic_replay_server
 from tests.system_tests.plugins.rsi_lab.test_standalone import request, serving
 
@@ -56,9 +56,9 @@ def wait_for_plan(endpoint, body):
 
 def test_standalone_native_planning(tmp_path, monkeypatch):
     root = tmp_path.resolve()
-    for folder in ("src/corsi", "library", "examples", "config"):
+    for folder in ("corsi/application/catalog", "examples"):
         (root / folder).mkdir(parents=True)
-    (root / "config/official_cases.json").write_text(
+    (root / "corsi/application/catalog/official_cases.json").write_text(
         json.dumps({"configurations": {"searchqa": "examples/search.yaml"}, "artifacts": {}}), encoding="utf-8"
     )
     for skill in ("corsi-experiment", "corsi-adapter"):
@@ -157,9 +157,9 @@ def test_standalone_native_streaming_sse_and_events(tmp_path, monkeypatch):
     from urllib.request import ProxyHandler, Request, build_opener
 
     root = tmp_path.resolve()
-    for folder in ("src/corsi", "library", "examples", "config"):
+    for folder in ("corsi/application/catalog", "examples"):
         (root / folder).mkdir(parents=True)
-    (root / "config/official_cases.json").write_text(
+    (root / "corsi/application/catalog/official_cases.json").write_text(
         json.dumps({"configurations": {"searchqa": "examples/search.yaml"}, "artifacts": {}}), encoding="utf-8"
     )
     for skill in ("corsi-experiment", "corsi-adapter"):

@@ -50,7 +50,7 @@ orchestrator:
     max_evidence_chars: 60000
   operators:
     diagnose:
-      module: library.domains.swebench.operators.diagnose.swebench_ahe
+      module: corsi.algorithm.ahe.swebench.operators.diagnose.swebench_ahe
       name: SwebenchPatchDebugger
       config:
         evidence:
@@ -58,7 +58,7 @@ orchestrator:
           patch_preview_chars: 240
           trace_preview_chars: 256
     filter:
-      module: library.domains.swebench.operators.filter.jiuwenswarm_native_filter
+      module: corsi.algorithm.ahe.swebench.operators.filter.jiuwenswarm_native_filter
       name: JiuwenNativePromptFilter
       config:
         required_entries:
@@ -76,7 +76,7 @@ orchestrator:
           130% of its original character count. Preserve placeholders
           and tool contracts. Explain how the change addresses observed behavior.
           Avoid task names, benchmark details, repository-specific instructions and fixed answers.
-      module: library.algorithms.ahe.operators.optimize.ahe_liteagent_mutator
+      module: corsi.algorithm.ahe.operators.optimize.ahe_liteagent_mutator
       name: AHELiteAgentMutator
       workspace:
         max_operations: 8
@@ -84,7 +84,7 @@ orchestrator:
       config:
         batch_size: 1
         num_epochs: 1
-      module: library.common.operators.rollout.epoch_batch
+      module: corsi.orchestration.operator.rollout.epoch_batch
       name: EpochBatchSampler
   use: ahe
 loop:

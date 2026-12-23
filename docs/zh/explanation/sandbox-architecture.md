@@ -45,7 +45,7 @@ Co-RSI V2 沙箱将宿主机控制、执行隔离与上游凭据托管拆分为�
 
 本地快速开发与无网络单测优先使用 `os_light`（Linux 基于 `bubblewrap` 与 seccomp，macOS 基于 `sandbox-exec` SBPL 策略）；涉及受控出网、不可信容器镜像或正式评测时切换到 `docker`（强隔离环境优先 `runsc`）或独立部署的 `remote_broker`。
 
-主要源码入口：[控制面](../../../src/corsi/substrate/sandbox/control/) · [隔离执行后端](../../../src/corsi/substrate/sandbox/backends/) · [可信出口网关](../../../src/corsi/substrate/sandbox/egress/) · [Stage A 执行器](../../../src/corsi/substrate/sandbox/target_runner.py)
+主要源码入口：[控制面](../../../corsi/substrate/sandbox/control/) · [隔离执行后端](../../../corsi/substrate/sandbox/backends/) · [可信出口网关](../../../corsi/substrate/sandbox/egress/) · [Stage A 执行器](../../../corsi/substrate/sandbox/target_runner.py)
 
 ---
 

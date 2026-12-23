@@ -7,13 +7,13 @@ id: S-12-unified-cli
 modules:
 - run-entry
 files:
-- src/corsi/cli.py
-- src/corsi/run/command.py
-- src/corsi/run/config.py
-- src/corsi/run/experiment_run.py
-- src/corsi/views/publication.py
-- src/corsi/views/catalog.py
-- src/corsi/views/comparison.py
+- corsi/cli/main.py
+- corsi/application/command.py
+- corsi/application/recipe/loader.py
+- corsi/application/experiment_run.py
+- corsi/report/publication.py
+- corsi/report/catalog.py
+- corsi/report/comparison.py
 - tests/system_tests/run/experiments/test_experiment_output.py
 - tests/system_tests/cli/test_cli.py
 ---
@@ -112,7 +112,7 @@ Agent 检查与配置解析可在 Windows 导入 CLI，正式 prepare/run/evalua
 
 `agent plan --config FILE` 解析 Experiment YAML，默认显示实验、Benchmark、各角色的 Harness、执行方式、镜像、有效操作预算和编排概要。显式 `--format json` 返回展开的 `config`、语义 `sha256`、每份来源 YAML 的字节 SHA 和 `model_calls=0`。计划只读取配置和声明资源。执行就绪状态由 `doctor` 检查。
 
-`agent plan --config`、`doctor --experiment` 及新实验的 `prepare`、`run`、`evaluate` 的 `--config` 接受文件路径或 `builtin:<benchmark>/<profile>.yaml`。用户 YAML 和源码示例使用相同路径规则。`run --resume --output DIR` 从固定配置与原归档确定执行方式。新运行记下基线或演进模式，旧冻结评估从已有归档识别模式。已安装的 CLI 从 wheel 读取内置 profile，单文件规则由 [S-11](S-11-recipe-assembly.md) 定义。
+`plan --config`、`doctor --config` 及新实验的 `prepare`、`run`、`evaluate` 的 `--config` 接受文件路径（包括 `examples/<case>/recipe.yaml`、`corsi example fetch <case>` 下载到本地目录的配置或 `corsi init` 生成的空白项目 `recipe.yaml`）。`run --resume --output DIR` 从固定配置与原归档确定执行方式。新运行记下基线或演进模式，旧冻结评估从已有归档识别模式。已安装的 CLI 从包内注册表读取可用 Benchmark 与算法预设，单文件规则由 [S-11](S-11-recipe-assembly.md) 定义。
 
 输入可以是完整 V1 或 V2 组合。V1 可直接声明 `mode`，V2 将 `mode` 和所选方法一起保存为组合身份。新运行在创建输出目录前校验模式与动作。恢复读取冻结配置或 V2 选择，沿用原运行模式。字段约束见 [S-11 §3.9](S-11-recipe-assembly.md#37-experiment-配置与编译)。
 

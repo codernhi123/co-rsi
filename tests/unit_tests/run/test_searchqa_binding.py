@@ -5,9 +5,9 @@ import json
 
 import yaml
 
-from adapters.benchmarks.registry import BENCHMARKS
-from adapters.benchmarks.searchqa import data as data
-from corsi.run.experiment import load_experiment, prepare_experiment
+from corsi.adapters.benchmark.registry import BENCHMARKS
+from corsi.adapters.benchmark.searchqa import data as data
+from corsi.application.experiment import load_experiment, prepare_experiment
 from tests.support.benchmark_sources import searchqa_source as searchqa_source_fixture
 
 
@@ -51,7 +51,7 @@ def test_yaml_prepare_compiles_existing_recipe_and_standalone_configuration(sear
 
 def test_ace_defers_its_inner_searchqa_manifest_until_preparation(searchqa_source, tmp_path, monkeypatch):
     monkeypatch.setattr(data, "sources", lambda *args, **kwargs: searchqa_source)
-    from corsi.run.experiment import prepare_validated_experiment, validate_experiment
+    from corsi.application.experiment import prepare_validated_experiment, validate_experiment
     from tests.unit_tests.run.experiment_configurations import write_config
     from tests.unit_tests.run.experiment_profiles import fixture_source_plan
 
@@ -66,7 +66,7 @@ def test_ace_defers_its_inner_searchqa_manifest_until_preparation(searchqa_sourc
     assert not destination.exists()
     reference = plan["recipe"]["evaluation"]["benchmark"]
     assert set(reference) == {"module", "name", "config"}
-    assert reference["module"] == "library.algorithms.ace.reflection_grading"
+    assert reference["module"] == "corsi.algorithm.ace.reflection_grading"
     assert reference["name"] == "ACEReflectionBenchmark"
     assert "ace-reflection" not in BENCHMARKS
     assert reference["config"]["benchmark"]["variant"] == "skillopt-hard-f1"

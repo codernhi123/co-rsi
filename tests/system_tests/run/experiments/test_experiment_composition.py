@@ -7,8 +7,8 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from corsi.agents.registry import HARNESSES
-from corsi.run.experiment_run import execute
+from corsi.application.experiment_run import execute
+from corsi.harness.registry import HARNESSES
 from tests.support.liteagent_http import provider
 from tests.support.liteagent_search import offline_scene as offline_scene
 from tests.support.synthetic_dataset import install_synthetic_dataset, set_offline_models
@@ -24,7 +24,7 @@ def test_workspace_baseline_completes_and_resumes_without_replaying_test(tmp_pat
         "liteagent",
         replace(
             HARNESSES["liteagent"],
-            target="tests.unit_tests.agents.liteagent.local_execution:LocalMethodTarget",
+            target="tests.unit_tests.harness.liteagent.local_execution:LocalMethodTarget",
         ),
     )
     install_synthetic_dataset(monkeypatch, "searchqa")

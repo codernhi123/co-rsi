@@ -9,7 +9,7 @@ description: 通过 WorkSwarm 的 RSI Lab 侧边栏与插件工具创建、启�
 
 ## 确定入口
 
-`platform_root` 是CO-RSI 项目根目录的绝对路径，应包含 `examples/`、`src/corsi/`、`library/`。路径缺失时先核对插件设置和用户提供的仓库位置。
+`platform_root` 是CO-RSI 项目根目录的绝对路径，应包含 `examples/`、`corsi/`。路径缺失时先核对插件设置和用户提供的仓库位置。
 
 界面位于 WorkSwarm 侧边栏「CO-RSI」（`app:rsi-lab`），通过宿主 WebSocket 调用插件 API。看不到入口时检查扩展安装状态并重新加载 Gateway。查看请求使用只读入口。
 

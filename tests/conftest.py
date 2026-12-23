@@ -21,7 +21,7 @@ def local_component_checks(monkeypatch):
     Assembly/runtime executors and the process self-check remain real.
     """
     from corsi.kernel import recipe
-    from corsi.kernel.execution.supervisor import decode, encode
+    from corsi.kernel.dispatch.worker import decode, encode
 
     class ComponentChecks(recipe.ProcessExecutor):
         def execute(self, execution_id, operator, method, args, *, timeout, cancelled):
@@ -46,7 +46,7 @@ def direct_evaluation(monkeypatch, local_component_checks):
     Opt in only for rules; full-chain and process-lifecycle tests keep supervision.
     """
     from corsi.kernel import runtime
-    from corsi.substrate.evaluation.evaluator import Evaluator
+    from corsi.kernel.evaluation.evaluator import Evaluator
 
     def evaluator(*args, call_runner, **kwargs):
         if not (call_runner is not None):

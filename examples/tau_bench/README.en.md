@@ -25,7 +25,7 @@ git clone --branch v1.0.1 --depth 1 https://github.com/sierra-research/tau2-benc
 test "$(git -C "$TAU_TEST_ROOT" rev-parse HEAD)" = fc0055dc4e0a316c3f83133267fbd6faaa770992 || exit 1
 python3.12 -m venv "$(dirname "$(dirname "$TAU_TEST_PYTHON")")"
 "$TAU_TEST_PYTHON" -m pip install -e "${TAU_TEST_ROOT}[knowledge]"
-python -m pytest -q tests/unit_tests/adapters/benchmarks/test_tau_bench.py
+python -m pytest -q tests/unit_tests/adapters/benchmark/test_tau_bench.py
 ```
 
 The optional integration test requires both environment variables. It uses the actual isolated interpreter with scripted LiteLLM responses and network connections disabled. One Airline training task exercises three calls, agent-only guidance, official scoring and synthetic token accounting. This checks the integration only.

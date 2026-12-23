@@ -61,7 +61,7 @@ def test_process_crash_recovers_partial_batch_without_reexecuting_saved_calls(tm
     import sys
     import time
 
-    from corsi.kernel.execution.supervisor import ExecutionUncertain
+    from corsi.kernel.dispatch.worker import ExecutionUncertain
 
     process = subprocess.run(
         [sys.executable, "-m", "tests.unit_tests.kernel.concurrency_controls", str(tmp_path)],
@@ -153,7 +153,7 @@ def test_rollout_process_exit_during_postprocessing_reuses_completed_sample(tmp_
 def test_unknown_execution_termination_blocks_replacement(tmp_path):
     import hashlib
 
-    from corsi.kernel.execution.supervisor import ExecutionUncertain, publish
+    from corsi.kernel.dispatch.worker import ExecutionUncertain, publish
 
     kernel, root = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
@@ -178,7 +178,7 @@ def test_restart_after_fixed_deadline_does_not_refresh_or_dispatch(tmp_path):
     import sys
     import time
 
-    from corsi.kernel.execution.supervisor import ExecutionFailed
+    from corsi.kernel.dispatch.worker import ExecutionFailed
 
     program = """
 import os, sys

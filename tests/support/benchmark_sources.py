@@ -6,7 +6,7 @@ import pytest
 
 @pytest.fixture(name="searchqa_source")
 def searchqa_source(tmp_path, monkeypatch):
-    from adapters.benchmarks.searchqa import data as data
+    from corsi.adapters.benchmark.searchqa import data as data
 
     root = tmp_path / "raw"
     root.mkdir()

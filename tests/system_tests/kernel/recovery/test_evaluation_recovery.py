@@ -5,7 +5,7 @@ import pytest
 
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import load_recipe
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.liteagent_http import provider
 from tests.system_tests.substrate.evaluation.evaluation_recovery_recipe import environment, recipe
 
@@ -48,7 +48,7 @@ def test_frozen_budget_growth_filter_continue_and_replay(tmp_path, monkeypatch):
         for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "MODEL_NAME"):
             monkeypatch.delenv(key)
         assert read_report(tmp_path / "run")["evaluations"] == report["evaluations"]
-        from corsi.doctor import PreflightError
+        from corsi.application.doctor import PreflightError
 
         with pytest.raises(PreflightError, match="model.credentials"):
             with resume_run(tmp_path / "run"):

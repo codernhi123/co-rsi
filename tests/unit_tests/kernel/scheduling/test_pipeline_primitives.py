@@ -14,11 +14,11 @@ from corsi.contracts.models import Decision, OperatorContext
 from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
 from corsi.kernel.scheduling import Coordinator, ExecutionRequest
 from corsi.kernel.state.journal import Journal
+from corsi.orchestration.orchestrator.multi_candidate import MultiCandidateOrchestrator
 from corsi.orchestration.runtime import BoundOperator, CallResult, OrchestrationRuntime
 from corsi.orchestration.search import Search
 from corsi.substrate.leasing import SqliteLedger
 from corsi.substrate.storage.archive import Archive
-from library.common.orchestrators.multi_candidate import MultiCandidateOrchestrator
 
 
 def _make_tick_kernel(tmp_path: Path, *, with_ledger: bool = True, on_cancel=None):

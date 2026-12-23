@@ -51,15 +51,13 @@ def test_concurrent_interrupt_resume_and_cold_gateway_view(tmp_path, monkeypatch
     monkeypatch.setattr(core, "resolve_env_file", lambda root, payload=None: None)
     root = tmp_path / "platform"
     root.mkdir()
-    for name in ("src", "config", "adapters"):
-        (root / name).symlink_to(PROJECT / name, target_is_directory=True)
-    shutil.copytree(PROJECT / "library", root / "library", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(PROJECT / "corsi", root / "corsi", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(
         Path(__file__).with_name("docker_acceptance_components.py"),
-        root / "library/rsi_lab_acceptance.py",
+        root / "corsi/orchestration/rsi_lab_acceptance.py",
     )
-    with (root / "library/common/orchestrators/__init__.py").open("a") as stream:
-        stream.write('\nBUILTINS["lab_acceptance"] = "library.rsi_lab_acceptance"\n')
+    with (root / "corsi/orchestration/orchestrator/__init__.py").open("a") as stream:
+        stream.write('\nBUILTINS["lab_acceptance"] = "corsi.orchestration.rsi_lab_acceptance"\n')
     (root / "examples").mkdir()
     shutil.copy(
         PROJECT / "tests/fixtures/experiment-profiles/searchqa-smoke.yaml",
@@ -70,7 +68,7 @@ def test_concurrent_interrupt_resume_and_cold_gateway_view(tmp_path, monkeypatch
     inputs = run_root / "input"
     inputs.mkdir(parents=True)
     config = make_config(inputs)
-    module = "library.rsi_lab_acceptance"
+    module = "corsi.orchestration.rsi_lab_acceptance"
     config["target"]["adapter"] = dict(module=module, name="Target")
     config["evaluation"]["benchmark"] = dict(module=module, name="Benchmark")
     config["worker"] = dict(client=dict(module=module, name="OfflineModel"), provider="test", model_name="offline-lab")

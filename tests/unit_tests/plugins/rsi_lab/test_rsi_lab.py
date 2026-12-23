@@ -246,13 +246,12 @@ def test_compare_uses_archived_metric_declaration_and_preserves_scoring_alias(la
 
 def test_import_v2_template_with_local_fragments_rejects_unsupported_schema_version(lab):
     api, core, root = lab
-    for directory in ("src", "library", "config"):
-        shutil.copytree(
-            PROJECT / directory,
-            root / directory,
-            dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns("__pycache__"),
-        )
+    shutil.copytree(
+        PROJECT / "corsi",
+        root / "corsi",
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
     fragments = root / core.WORKSPACE_CONFIGS / "fragments"
     fragments.mkdir(parents=True)
     fixtures = PROJECT / "tests/fixtures/experiment-composition"

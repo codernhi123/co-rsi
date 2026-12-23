@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.contracts.benchmark import AdapterError
+from corsi.kernel.dispatch.worker_model import collect_usage
 from corsi.kernel.evaluation.managed import ManagedEvaluation
-from corsi.kernel.execution.worker_model import collect_usage
 from corsi.substrate.metering.llm_meter import UsageMeter, UsageRecorder
 from corsi.substrate.sandbox.audit import aggregate_usage, saved_audits
 from corsi.substrate.sandbox.client import BrokerClient, SandboxError, reconcile_scopes
@@ -177,7 +177,7 @@ def test_failed_managed_call_preserves_trusted_bill(method, provider):
 
 
 def test_executor_returns_audit_after_confirmed_process_timeout(tmp_path):
-    from corsi.kernel.execution.supervisor import ProcessExecutor
+    from corsi.kernel.dispatch.worker import ProcessExecutor
     from tests.unit_tests.kernel.runtime_scenarios import spec
 
     executor = ProcessExecutor(tmp_path / "executions")

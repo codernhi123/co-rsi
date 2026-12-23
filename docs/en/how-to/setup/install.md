@@ -36,28 +36,28 @@ Run subsequent source commands from the repository root. See the [supported comp
 
 ## Install with pip
 
-If you have a released wheel, install it into a dedicated Python environment. If you only have the source checkout, use the source installation steps above.
-
-Create or activate a virtual environment (the example uses Python 3.12; substitute your supported version and wheel path):
+For external users who do not need the source tree, install directly into a dedicated Python environment via `pip install corsi`:
 
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install /absolute/path/to/corsi-0.0.1-py3-none-any.whl
-corsi --help
+python -m pip install corsi
+corsi --version
+corsi doctor
 ```
 
-To run SearchQA from a wheel, obtain the runtime image matching your package version and Docker platform using either option:
+Notes:
 
-- If given an image archive, import it with `docker load -i /path/to/image.tar`.
-- If given a registry path, set `CORSI_IMAGE_REPOSITORY` to that path (run `docker login` first for private registries).
+- `corsi doctor` follows a **check-only, never build** contract: it inspects Python, Docker/Buildx, CPU architecture (Linux `x86_64` or Apple Silicon `arm64`), local image cache, and `.env` credential hints.
+- By default, `corsi image build --target framework` or `corsi run` builds and caches container images locally from package definitions. In restricted networks or behind domestic mirrors, export build-arg env vars first: `CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, `CORSI_APT_MIRROR`, and `HTTP_PROXY`/`HTTPS_PROXY`. If you already have an offline image archive, load it with `docker load -i /path/to/image.tar` or set `CORSI_IMAGE_REPOSITORY`.
+- Initialize an editable workspace with `corsi init --dir demo`, or fetch an official example on demand with `corsi example fetch <name> --dest DIR` (`SHA-256` verified).
 
 ## Configure models and check the environment
 
-Create `.env` in the working directory. Set `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `MODEL_NAME` for Target answering, plus `WORKER_MODEL_NAME` for evolution. Containerized runtimes must be able to reach that endpoint. Start Docker and check SearchQA readiness:
+Initialize a workspace with `corsi init --dir demo` and create `.env` from `demo/.env.example` (or fetch the SearchQA example with `corsi example fetch searchqa --dest ./demo`). Set `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `MODEL_NAME` for Target answering, plus `WORKER_MODEL_NAME` for evolution. Containerized runtimes must be able to reach that endpoint. Start Docker and check SearchQA readiness:
 
 ```sh
-uv run corsi doctor --experiment builtin:searchqa/searchqa.yaml
+uv run corsi doctor --config demo/recipe.yaml
 ```
 
 ## Verify the installation
@@ -66,9 +66,10 @@ Pip users run the commands below in the activated environment; source users pref
 
 | Command | Expected output | What it verifies |
 | --- | --- | --- |
-| `corsi --help` | Lists `prepare`, `run`, `evaluate`, `report`, and other subcommands | The CLI starts cleanly |
+| `corsi --help` | Lists `doctor`, `init`, `plan`, `prepare`, `run`, `evaluate`, `report`, `example`, `harness`, `image`, and other subcommands | The CLI starts cleanly |
+| `corsi harness list` | Built-in Harness capabilities and maturity tiers (`LiteAgent`, `JiuwenSwarm` as `GA`) | Registry and backend declarations load |
 | `corsi agent check --backend liteagent --format json` | `ready: true` and `model_calls: 0` | Local LiteAgent resources load without calling a model |
-| `corsi agent plan --config builtin:searchqa/searchqa.yaml --format json` | Expanded `searchqa-evolution` config, source, and `status: planned` | Built-in single-file examples and operators resolve |
+| `corsi plan --config demo/recipe.yaml --format json` | Expanded recipe plan, field-level provenance, and `Scope` boundaries | Installation resolves recipes and validates operator compatibility |
 
 To start in the browser, follow the [browser guide](run-in-browser.md). For the CLI walkthrough, continue to [your first evolution](../../tutorial/01-first-evolution.md). First runs download datasets if no local cache is present.
 
@@ -108,11 +109,11 @@ Select `codex-source` explicitly. Setup checks out the locked upstream source ou
 
 ```bash
 docker build -t corsi-codex-source-builder:1.99.1 \
-  -f src/corsi/agents/codex/source/Dockerfile src/corsi/agents/codex/source
+  -f corsi/harness/codex/source/Dockerfile corsi/harness/codex/source
 corsi agent setup --backend codex-source --directory /absolute/external/codex-source
 ```
 
-Start from [examples/hello_world/codex.yaml](../../../../examples/hello_world/codex.yaml), set `target.backend` to `codex-source`, and point `target.runtime.source_environment` to the prepared directory. Build the Task image on the same Linux architecture and add it to the Broker allowlist. Set `CORSI_CODEX_SOURCE_ARTIFACTS` to that directory's `artifacts` subfolder at the same absolute path on both the Broker process and Docker daemon.
+Start from [examples/hello_world/recipe.yaml](../../../../examples/hello_world/recipe.yaml) (see [Hello World runtime checks](../../../../examples/hello_world/README.md)), set `target.backend` to `codex-source`, and point `target.runtime.source_environment` to the prepared directory. Build the Task image on the same Linux architecture and add it to the Broker allowlist. Set `CORSI_CODEX_SOURCE_ARTIFACTS` to that directory's `artifacts` subfolder at the same absolute path on both the Broker process and Docker daemon.
 
 The current source scope is `codex-rs/core/src/session/world_state.rs`. Identical source and build identity reuse a published artifact. Candidate builds run offline in isolated directories while baseline, task configs, and real credentials stay trusted. Missing artifacts or digest mismatches fail evaluation.
 
@@ -123,22 +124,22 @@ The current source scope is `codex-rs/core/src/session/world_state.rs`. Identica
 Build the dedicated builder image on the native Linux Docker architecture and prepare a private directory outside the checkout:
 
 ```sh
-docker build -t corsi-dsh-node-builder:0.2.2rc2 src/corsi/agents/dsh/source
+docker build -t corsi-dsh-node-builder:0.2.2rc2 corsi/harness/dsh/source
 corsi agent setup --backend dsh-source --directory /absolute/private/dsh-source --format json
 ```
 
-Copy [examples/hello_world/dsh.yaml](../../../../examples/hello_world/dsh.yaml), set `target.backend` to `dsh-source`, and set `target.runtime.source_environment: /absolute/private/dsh-source`. Build time counts against the task timeout. Point `CORSI_DSH_SOURCE_ARTIFACTS` to the environment's `artifacts` folder at the same physical path on the Broker and Docker daemon. The candidate Scope covers `packages/core/agent/src/dispatch.ts`.
+Copy [examples/hello_world/recipe.yaml](../../../../examples/hello_world/recipe.yaml) (see [Hello World runtime checks](../../../../examples/hello_world/README.md)), set `target.backend` to `dsh-source`, and set `target.runtime.source_environment: /absolute/private/dsh-source`. Build time counts against the task timeout. Point `CORSI_DSH_SOURCE_ARTIFACTS` to the environment's `artifacts` folder at the same physical path on the Broker and Docker daemon. The candidate Scope covers `packages/core/agent/src/dispatch.ts`.
 
 ### Pi kernel source experiments
 
 Build the dedicated builder image on the native Linux Docker architecture and prepare a private directory outside the checkout:
 
 ```sh
-docker build -t corsi-pi-node-builder:1.6.0 src/corsi/agents/pi/source
+docker build -t corsi-pi-node-builder:1.6.0 corsi/harness/pi/source
 corsi agent setup --backend pi-source --directory /absolute/private/pi-source --format json
 ```
 
-Copy [examples/hello_world/pi.yaml](../../../../examples/hello_world/pi.yaml), set `target.backend` to `pi-source`, and set `target.runtime.source_environment` to the prepared path. The Scope covers `packages/agent/src/agent-loop.ts`. Point `CORSI_PI_SOURCE_ARTIFACTS` to the environment's `artifacts` folder at the same physical path on the Broker and Docker daemon. Build time counts against the task timeout, and small external Node modules continue loading from the matching locked dependencies inside the image.
+Copy [examples/hello_world/recipe.yaml](../../../../examples/hello_world/recipe.yaml) (see [Hello World runtime checks](../../../../examples/hello_world/README.md)), set `target.backend` to `pi-source`, and set `target.runtime.source_environment` to the prepared path. The Scope covers `packages/agent/src/agent-loop.ts`. Point `CORSI_PI_SOURCE_ARTIFACTS` to the environment's `artifacts` folder at the same physical path on the Broker and Docker daemon. Build time counts against the task timeout, and small external Node modules continue loading from the matching locked dependencies inside the image.
 
 Public Claude Code releases include SDK and CLI; closed-source `claude-source` fails during setup.
 
@@ -161,7 +162,7 @@ worker:
   timeout: 220
 ```
 
-The Broker holds model credentials. The Worker uses a separate trusted template and treats candidate files as workspace data. Standalone process Workers use `execution: process` with a managed `environment` and remove container options; existing research configs explicitly specify `process`. Legacy Recipe references normalize to `corsi.adapters.workers.client:AgentClient` on load.
+The Broker holds model credentials. The Worker uses a separate trusted template and treats candidate files as workspace data. Standalone process Workers use `execution: process` with a managed `environment` and remove container options; existing research configs explicitly specify `process`. Legacy Recipe references normalize to `corsi.adapters.worker.client:AgentClient` on load.
 
 Prepare the locked source Target explicitly on Linux x86-64 with Python 3.12:
 
@@ -170,11 +171,11 @@ corsi agent setup --backend jiuwenswarm-source --directory /absolute/private/jiu
 corsi agent check --backend jiuwenswarm-source --environment /absolute/private/jiuwenswarm-source
 ```
 
-Start from [examples/hello_world/jiuwenswarm.yaml](../../../../examples/hello_world/jiuwenswarm.yaml), set `target.backend` to `jiuwenswarm-source`, remove `target.environment`, set `target.system_prompt` to an empty string, and fill `target.runtime.source_environment`. Point `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` to its `artifacts` folder read-only at the same absolute path on both the Broker and Docker daemon.
+Start from [examples/hello_world/recipe.yaml](../../../../examples/hello_world/recipe.yaml) (see [Hello World runtime checks](../../../../examples/hello_world/README.md)), set `target.backend` to `jiuwenswarm-source`, remove `target.environment`, set `target.system_prompt` to an empty string, and fill `target.runtime.source_environment`. Point `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` to its `artifacts` folder read-only at the same absolute path on both the Broker and Docker daemon.
 
-The default source Target uses the full project layout. Use `target.runtime.source_layout` to choose restricted layouts such as `process-cli` or `harness-subtrees`, then narrow editable paths with `scope.modules`. Subtree recipes freeze files outside the layout plus required Process CLI files while permitting adding, modifying, and deleting Python files inside the declared scope. Artifact preparation counts against the task timeout, identical content and environment reuse artifacts, and missing or corrupt registered artifacts fail evaluation. [HotpotQA source recipe](../../../../examples/searchqa_harness/README.md#hotpotqa-源码子树演进) · [SWE-bench source recipes](../../../../examples/swebench/README.md)
+The default source Target uses the full project layout. Use `target.runtime.source_layout` to choose restricted layouts such as `process-cli` or `harness-subtrees`, then narrow editable paths with `scope.modules`. Subtree recipes freeze files outside the layout plus required Process CLI files while permitting adding, modifying, and deleting Python files inside the declared scope. Artifact preparation counts against the task timeout, identical content and environment reuse artifacts, and missing or corrupt registered artifacts fail evaluation. [SearchQA recipe](../../../../examples/searchqa/README.md) · [SWE-bench source recipes](../../../../examples/swebench/README.md)
 
-POSIX artifact locking and recovery, real Workers, and source A/B/A have been verified on Docker Linux amd64 / Python 3.12 using a local HTTP model stub. Tests live in `tests/unit_tests/agents/jiuwenswarm/test_source_target.py` and `tests/system_tests/agents/jiuwenswarm/test_jiuwenswarm_unified_harness.py`. When a fixed JiuwenSwarm environment is already prepared, append `--source-cache /opt/corsi-backends/jiuwenswarm --offline` to `agent setup` to reuse verified sources without reinstalling dependencies.
+POSIX artifact locking and recovery, real Workers, and source A/B/A have been verified on Docker Linux amd64 / Python 3.12 using a local HTTP model stub. Tests live in `tests/unit_tests/harness/jiuwenswarm/test_source_target.py` and `tests/system_tests/harness/jiuwenswarm/test_jiuwenswarm_unified_harness.py`. When a fixed JiuwenSwarm environment is already prepared, append `--source-cache /opt/corsi-backends/jiuwenswarm --offline` to `agent setup` to reuse verified sources without reinstalling dependencies.
 
 ## Offline and air-gapped environments
 

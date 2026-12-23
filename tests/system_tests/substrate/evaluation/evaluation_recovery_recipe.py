@@ -5,7 +5,7 @@ import json
 
 import yaml
 
-from tests.unit_tests.agents.smoke_recipe import prepare
+from tests.unit_tests.harness.smoke_recipe import prepare
 
 
 def recipe(tmp_path, *, failure_policy="score", retries=2, count=3):

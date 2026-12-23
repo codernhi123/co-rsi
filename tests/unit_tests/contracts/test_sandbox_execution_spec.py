@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from corsi.adapters.targets.local import LocalTarget
+from corsi.adapters.target.local import LocalTarget
 from corsi.contracts.benchmark import (
     Task,
     execution_spec,
@@ -17,8 +17,8 @@ from corsi.contracts.benchmark import (
     prepared_benchmark,
     validate_execution_input,
 )
-from corsi.substrate.evaluation.bundles import ArtifactManifest
-from corsi.substrate.evaluation.evaluator import Evaluator
+from corsi.kernel.evaluation.bundles import ArtifactManifest
+from corsi.kernel.evaluation.evaluator import Evaluator
 from corsi.substrate.metering.llm_meter import UsageMeter
 from corsi.substrate.storage.archive import Archive
 

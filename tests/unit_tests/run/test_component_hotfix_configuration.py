@@ -5,9 +5,9 @@ import json
 
 import pytest
 
+from corsi.application.hotfix import inspect, submit
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import normalize_recipe
-from corsi.run.hotfix import inspect, submit
 
 
 @pytest.fixture

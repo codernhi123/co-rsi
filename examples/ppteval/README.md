@@ -19,16 +19,16 @@ uv pip install --python .cache/ppteval-venv/bin/python -r examples/ppteval/requi
 ## 评估已有候选
 
 ```bash
-PYTHONPATH=src:. .venv/bin/python examples/ppteval/evaluate_files.py   --source .cache/ppteval-source   --python .cache/ppteval-venv/bin/python   --task 3-002 --candidate /absolute/path/candidate.pptx   --run-dir local_runs/ppt-eval-case-001
+PYTHONPATH=. .venv/bin/python examples/ppteval/evaluate_files.py   --source .cache/ppteval-source   --python .cache/ppteval-venv/bin/python   --task 3-002 --candidate /absolute/path/candidate.pptx   --run-dir local_runs/ppt-eval-case-001
 ```
 
 视觉／语义任务另传`--model openai/<模型名>`及`--model-env /absolute/path/model.env`，环境文件采用`OPENAI_BASE_URL`、`OPENAI_API_KEY`。默认不生成额外父节点解释，保留官方叶节点理由，避免无关模型调用；评分聚合仍使用官方default、non_critical_weight=0.3。模型和渲染器变化会形成新的评估条件。
 
-正式Recipe中通过`evaluation.benchmark`引用`module=adapters.benchmarks.ppteval.benchmark,name=PPTEvalBenchmark`，config包含source、python、task_ids、renderer_image、split及可选model。Target获取公开original_pptx引用及prompt，发布名为pptx的已归档候选。返回official_score和official_success，后者仅指官方分数恰为1。Gate另行配置，不把部分分直接当晋升许可。
+正式Recipe中通过`evaluation.benchmark`引用`module=corsi.adapters.benchmark.ppteval.benchmark,name=PPTEvalBenchmark`，config包含source、python、task_ids、renderer_image、split及可选model。Target获取公开original_pptx引用及prompt，发布名为pptx的已归档候选。返回official_score和official_success，后者仅指官方分数恰为1。Gate另行配置，不把部分分直接当晋升许可。
 
 ## 测试夹具和当前证据
 
-`make_fixtures.py`只生成小型集成夹具。使用它们时必须声明dataset_kind=fixture/file_overrides，命令行对应`--fixture-original`，报告不会标成official。当前测试使用官方3-002、3-003、3-006的rubric，但没有运行官方3.pptx。
+`tests/fixtures/ppteval/make_fixtures.py`只生成小型集成夹具。使用它们时必须声明dataset_kind=fixture/file_overrides，命令行对应`--fixture-original`，报告不会标成official。当前测试使用官方3-002、3-003、3-006的rubric，但没有运行官方3.pptx。
 
 6个规则评分：3-002未修改/正确/错误为0/1/0；3-003未修改/正确/位置错误为0/1/0.5。3个视觉案例因当前模型服务调用超时未完成，记录error及未知用量，不作错误产物计分。直接urllib图片请求40秒亦超时，网络／服务端原因未定位。完整记录在`local_runs/judge-ppteval-20261210/`。
 

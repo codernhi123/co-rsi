@@ -1,0 +1,223 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Read-only Recipe expansion, 8-item plan projection, and source provenance reporting."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path
+
+from corsi.application.recipe.loader import infer_strategy, load_config
+from corsi.application.recipe.scope import query_experiment_scope
+from corsi.orchestration.presets import preset_maturity
+from corsi.orchestration.scope_limit import load_scope_limit
+
+_MODEL_KEYS = (
+    "api_key_env",
+    "base_url_env",
+    "model_env",
+    "model_api",
+    "max_tokens",
+    "max_turns",
+    "timeout",
+    "reasoning_effort",
+)
+
+
+def _model_summary(section: dict | None) -> dict:
+    if not isinstance(section, dict):
+        return {}
+    return {key: deepcopy(section[key]) for key in _MODEL_KEYS if key in section}
+
+
+def _agent_plan_payload(loaded) -> dict:
+    resolved = loaded.resolved
+    config = deepcopy(loaded.config)
+    effective = query_experiment_scope(config, {})["selection"]
+    preset_meta = resolved.get("preset") or {}
+    orchestrator = config.get("orchestrator") or {}
+    strategy = preset_meta.get("strategy") or infer_strategy(orchestrator) or orchestrator.get("use", "default")
+    preset_name = preset_meta.get("preset")
+    maturity = (
+        preset_meta.get("maturity")
+        or (preset_maturity(strategy) if orchestrator.get("use") != "evaluation" else "GA")
+    )
+    target = config.get("target") or {}
+    runtime = target.get("runtime") or {}
+    roles = resolved.get("roles") or {}
+    target_role = roles.get("target") or {}
+    worker_role = roles.get("worker") or {}
+    benchmark = (config.get("evaluation") or {}).get("benchmark") or {}
+    images = [img for img in (target_role.get("image"), worker_role.get("image")) if img]
+    scope_limit = load_scope_limit(orchestrator.get("use"))
+
+    algorithm = {
+        "preset": preset_name,
+        "strategy": strategy,
+        "maturity": maturity,
+    }
+    scope = {
+        "editable": effective["scope"]["editable"],
+        "readonly": effective["scope"]["readonly"],
+        "no_access": effective["scope"]["no_access"],
+        "scope_limit": scope_limit,
+    }
+    evaluation = {
+        "benchmark": benchmark.get("use") or benchmark.get("name"),
+        "variant": benchmark.get("variant"),
+        "profile": preset_meta.get("benchmark_profile"),
+        "counts": (benchmark.get("config") or {}).get("counts"),
+        "repetitions": (config.get("evaluation") or {}).get("repetitions", 1),
+    }
+    environment = {
+        "harness": target.get("backend"),
+        "execution": target_role.get("execution", "container" if runtime.get("container_image") else "process"),
+        "images": list(dict.fromkeys(images)),
+        "external_environment": target.get("environment"),
+        "broker_required": bool(images),
+    }
+    model_and_budget = {
+        "target_model": _model_summary(runtime),
+        "worker_model": _model_summary(config.get("worker")),
+        "loop": deepcopy(config.get("loop") or {}),
+        "budget": deepcopy((config.get("loop") or {}).get("budget") or {}),
+    }
+    extra_roles = {}
+    if worker_role:
+        extra_roles["worker_backend"] = worker_role.get("backend")
+        if worker_role.get("image"):
+            extra_roles["worker_image"] = worker_role["image"]
+
+    return {
+        "status": "planned",
+        "kind": "agent",
+        "name": config.get("name", "unnamed"),
+        "model_calls": 0,
+        "algorithm": algorithm,
+        "orchestrator": {
+            "use": orchestrator.get("use"),
+            "config": deepcopy(orchestrator.get("config") or {}),
+            "operators": deepcopy(effective.get("operators") or orchestrator.get("operators") or {}),
+        },
+        "target": {
+            "kind": "agent",
+            "backend": target.get("backend"),
+            "resources": target.get("resources"),
+            "runtime": deepcopy(runtime),
+        },
+        "scope": scope,
+        "evaluation": evaluation,
+        "environment": environment,
+        "model_and_budget": model_and_budget,
+        "provenance": dict(sorted(loaded.provenance.items())),
+        "config": config,
+        "effective": effective,
+        "roles": roles,
+        "sources": resolved.get("sources", []),
+        "warnings": list(loaded.warnings),
+        **extra_roles,
+    }
+
+
+def _workspace_plan_payload(loaded) -> dict:
+    config = deepcopy(loaded.config)
+    orchestrator = config.get("orchestrator") or {}
+    use = orchestrator.get("use", "default")
+    scope_cfg = config.get("scope") or {}
+    benchmark = (config.get("evaluation") or {}).get("benchmark") or {}
+    scope_limit = load_scope_limit(use)
+    strategy = infer_strategy(orchestrator) or use
+
+    return {
+        "status": "planned",
+        "kind": "workspace",
+        "name": config.get("name", "unnamed"),
+        "model_calls": 0,
+        "algorithm": {
+            "preset": None,
+            "strategy": strategy,
+            "maturity": preset_maturity(strategy) if use != "default" else "GA",
+        },
+        "orchestrator": {
+            "use": use,
+            "config": deepcopy(orchestrator.get("config") or {}),
+            "operators": deepcopy(orchestrator.get("operators") or {}),
+        },
+        "target": {
+            "kind": "workspace",
+            **deepcopy(config.get("target") or {}),
+        },
+        "scope": {
+            "editable": list(scope_cfg.get("editable") or []),
+            "readonly": list(scope_cfg.get("readonly") or []),
+            "no_access": list(scope_cfg.get("no_access") or []),
+            "scope_limit": scope_limit,
+        },
+        "evaluation": {
+            "benchmark": benchmark.get("use") or benchmark.get("name"),
+            "variant": benchmark.get("variant"),
+            "profile": None,
+            "counts": (benchmark.get("config") or {}).get("counts"),
+            "repetitions": (config.get("evaluation") or {}).get("repetitions", 1),
+        },
+        "environment": {
+            "harness": None,
+            "execution": "workspace",
+            "images": [],
+            "external_environment": None,
+            "broker_required": False,
+        },
+        "model_and_budget": {
+            "target_model": {},
+            "worker_model": _model_summary(config.get("worker")),
+            "loop": deepcopy(config.get("loop") or {}),
+            "budget": deepcopy((config.get("loop") or {}).get("budget") or {}),
+        },
+        "provenance": dict(sorted(loaded.provenance.items())),
+        "config": config,
+        "warnings": list(loaded.warnings),
+    }
+
+
+def build_plan(config_path: str | Path, *, content: bytes | str | None = None) -> dict:
+    """Resolve any Agent or Workspace Recipe read-only into the 8-item plan view."""
+    loaded = load_config(config_path, content=content, components=False)
+    if loaded.kind == "agent":
+        return _agent_plan_payload(loaded)
+    return _workspace_plan_payload(loaded)
+
+
+def format_plan_text(plan: dict) -> str:
+    """Render the 8-section execution plan and field provenance cleanly for CLI output."""
+    algo = plan["algorithm"]
+    orch = plan["orchestrator"]
+    target = plan["target"]
+    scope = plan["scope"]
+    evaluation = plan["evaluation"]
+    env = plan["environment"]
+    budget = plan["model_and_budget"]
+
+    ops_summary = ", ".join(
+        f"{stage}={val.get('use') or val.get('name')}" if isinstance(val, dict) else f"{stage}={val}"
+        for stage, val in orch["operators"].items()
+    )
+    lines = [
+        f"Plan: {plan['name']} ({plan['kind']})",
+        f"1. Algorithm: {algo['strategy']} (preset={algo['preset'] or 'custom'}, maturity={algo['maturity']})",
+        f"2. Orchestrator: {orch['use']} | operators: {ops_summary or 'none'}",
+        f"3. Target: kind={target['kind']}, backend={target.get('backend') or 'workspace'}, "
+        f"resources={target.get('resources') or 'default'}",
+        f"4. Scope: editable={scope['editable']}, readonly={scope['readonly']}, limit={scope['scope_limit']}",
+        f"5. Evaluation: benchmark={evaluation['benchmark']}, variant={evaluation['variant']}, "
+        f"profile={evaluation['profile']}, counts={evaluation['counts']}",
+        f"6. Environment: execution={env['execution']}, images={env['images'] or ['local']}, "
+        f"broker_required={env['broker_required']}",
+        f"7. Model & Budget: target={budget['target_model'].get('model_env', '-')}, "
+        f"worker={budget['worker_model'].get('model_env', '-')}, "
+        f"max_attempts={budget['loop'].get('max_attempts')}, "
+        f"budget={budget['budget'] or 'unlimited'}",
+        "8. Field Provenance:",
+    ]
+    for path, source in plan["provenance"].items():
+        lines.append(f"   - {path}: {source}")
+    lines.append("Model calls: 0")
+    return "\n".join(lines)

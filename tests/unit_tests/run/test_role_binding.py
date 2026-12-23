@@ -3,19 +3,19 @@
 
 import yaml
 
-from corsi.adapters.workers.client import AgentClient
-from corsi.doctor import diagnose
+from corsi.adapters.worker.client import AgentClient
+from corsi.application.doctor import diagnose
+from corsi.application.experiment import load_experiment, plan_experiment
 from corsi.kernel.runtime import operator_class
-from corsi.run.experiment import load_experiment, plan_experiment
-from tests.support.paths import PROJECT
 
 
 def test_frozen_recipe_uses_same_worker_operation_selection_as_preview(tmp_path):
-    path = PROJECT / "examples/searchqa_harness/variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-ahe.yaml"
-    raw = yaml.safe_load(path.read_bytes())
+    from tests.unit_tests.run.experiment_configurations import configuration
+
+    raw = configuration(benchmark="searchqa", method="ahe", harness="jiuwenswarm")
     raw["worker"].update(edit_max_turns=9, edit_timeout=321, max_calls=30, llm_max_retries=1)
-    del raw["worker"]["timeout"]
-    del raw["target"]["runtime"]["timeout"]
+    raw["worker"].pop("timeout", None)
+    raw["target"]["runtime"].pop("timeout", None)
     authored = tmp_path / "ahe.yaml"
     authored.write_text(yaml.safe_dump(raw))
     resolved = load_experiment(authored)

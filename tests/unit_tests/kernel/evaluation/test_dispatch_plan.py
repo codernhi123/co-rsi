@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.evaluation.managed import plan_dispatch, plan_dispatch_steps
-from corsi.kernel.execution.supervisor import encode
 from corsi.kernel.runtime import Kernel
 
 
@@ -47,7 +47,7 @@ def test_recovery_reuses_frozen_plan_without_new_load_query():
 
     kernel = SimpleNamespace(
         benchmark=dict(
-            module="adapters.benchmarks.cannbench.benchmark",
+            module="corsi.adapters.benchmark.cannbench.benchmark",
             name="CannBench",
             config={"eval": {"device_selection": {"policy": "least_busy"}}},
         ),

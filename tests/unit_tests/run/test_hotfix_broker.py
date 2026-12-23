@@ -5,14 +5,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.run.broker_environment import hotfix_environment
+from corsi.application.broker_environment import hotfix_environment
 
 
 def test_revised_worker_rejects_pinned_local_broker_with_external_environment(tmp_path, monkeypatch):
-    from corsi.run.experiment import plan_experiment
+    from corsi.application.experiment import plan_experiment
     from corsi.substrate.storage._archive_storage import durable_publish, encode_json
+    from tests.support.paths import PROJECT
 
-    config = plan_experiment("builtin:searchqa/searchqa.yaml", tmp_path / "input")["recipe"]
+    config = plan_experiment(PROJECT / "examples/searchqa/recipe.yaml", tmp_path / "input")["recipe"]
     root = tmp_path / "hotfix/brokers"
     root.mkdir(parents=True)
     durable_publish(root / "optimize-2.json", encode_json(dict(identity="pinned-local")))

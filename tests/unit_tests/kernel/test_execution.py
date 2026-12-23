@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from corsi.kernel.execution.supervisor import ExecutionUncertain, ProcessExecutor
+from corsi.kernel.dispatch.worker import ExecutionUncertain, ProcessExecutor
 from tests.unit_tests.kernel.runtime_scenarios import spec
 
 
@@ -111,7 +111,7 @@ def test_wire_codec_escapes_tags_and_preserves_legacy_bytes():
     import base64
     import os
 
-    from corsi.kernel.execution.supervisor import decode, encode
+    from corsi.kernel.dispatch.worker import decode, encode
 
     value = {"$type": "Task", "$bytes": "literal", "$tuple": [1], "nested": {"$map": 4}}
     assert decode(encode(value)) == value
@@ -159,7 +159,7 @@ def test_invalid_new_proof_is_not_treated_as_legacy(current_execution_copy):
 def test_signal_permission_error_requires_complete_empty_observation(monkeypatch):
     from types import SimpleNamespace
 
-    import corsi.kernel.execution.supervisor as execution
+    import corsi.substrate.execution.supervisor as execution
 
     def denied(*args):
         raise PermissionError("Group is not signalable")
@@ -220,7 +220,7 @@ def test_large_shared_views_use_one_compressed_verified_buffer():
     import json
 
     from corsi.contracts.models import ScopeView
-    from corsi.kernel.execution.supervisor import decode, encode
+    from corsi.kernel.dispatch.worker import decode, encode
 
     knowledge = b"immutable SDK knowledge\n" * 100000
     source = (

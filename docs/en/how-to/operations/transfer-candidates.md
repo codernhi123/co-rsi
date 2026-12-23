@@ -76,7 +76,7 @@ Comparison enforces completeness, matching tasks/initial snapshot, matching prot
 
 ### Historical transfer recipes and data
 
-Historical recipes cover SearchQA → MRQA NQ, SearchQA → MRQA TriviaQA, and HotpotQA → MuSiQue. Fixed bundles provide 75, 75, and 30 Test tasks respectively, while sampled recipes draw from the published FlashRSI pools using each recipe's split settings. Resume legacy runs with the original Co-RSI release and frozen inputs that created them. [Historical recipes and routes](https://gitcode.com/Agent_RSI/CO-RSI/tree/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/experiments/transfer) · [Published pool versions, checksums, and split records](https://gitcode.com/Agent_RSI/CO-RSI/blob/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/src/corsi/adapters/benchmarks/context_qa/assets/sources.json) · [Comparison conditions and budgets](../../../../examples/searchqa_harness/README.md#对比条件与预算说明)
+Historical recipes cover SearchQA → MRQA NQ, SearchQA → MRQA TriviaQA, and HotpotQA → MuSiQue. Fixed bundles provide 75, 75, and 30 Test tasks respectively, while sampled recipes draw from the published FlashRSI pools using each recipe's split settings. Resume legacy runs with the original Co-RSI release and frozen inputs that created them. [Historical recipes and routes](https://gitcode.com/Agent_RSI/CO-RSI/tree/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/experiments/transfer) · [Published pool versions, checksums, and split records](https://gitcode.com/Agent_RSI/CO-RSI/blob/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/src/corsi/adapters/benchmarks/context_qa/assets/sources.json) · [Comparison conditions and budgets](../../../../examples/searchqa/README.md#对比条件与预算说明)
 
 ## Related Reference
 

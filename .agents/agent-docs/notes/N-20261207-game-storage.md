@@ -10,21 +10,21 @@ modules:
 - operator-library
 - run-entry
 files:
-- adapters/targets/games/game.py
-- adapters/targets/games/practice.py
-- adapters/targets/games/client.py
-- library/common/operators/optimize/private_artifact.py
-- adapters/targets/games/tetris.py
-- adapters/targets/games/tank.py
-- adapters/targets/games/kitchen.py
-- adapters/targets/games/werewolf.py
+- corsi/adapters/target/games/game.py
+- corsi/adapters/target/games/practice.py
+- corsi/adapters/target/games/client.py
+- corsi/orchestration/operator/optimize/private_artifact.py
+- corsi/adapters/target/games/tetris.py
+- corsi/adapters/target/games/tank.py
+- corsi/adapters/target/games/kitchen.py
+- corsi/adapters/target/games/werewolf.py
 - examples/werewolf_arena/src/optimize.py
 - examples/tank_arena/cli.py
-- adapters/benchmarks/games/tank/context/match.py
-- adapters/benchmarks/games/kitchen/context/match.py
-- adapters/benchmarks/games/werewolf/context/tools/match.py
-- adapters/benchmarks/games/werewolf/context/game/arena.py
-- adapters/benchmarks/games/tetris/context/tools/tetris_arena/arena.mjs
+- corsi/adapters/benchmark/games/tank/context/match.py
+- corsi/adapters/benchmark/games/kitchen/context/match.py
+- corsi/adapters/benchmark/games/werewolf/context/tools/match.py
+- corsi/adapters/benchmark/games/werewolf/context/game/arena.py
+- corsi/adapters/benchmark/games/tetris/context/tools/tetris_arena/arena.mjs
 - plugins/rsi-lab/tools/rsi_lab_game.py
 - plugins/rsi-lab/tools/rsi_lab_core.py
 - tests/system_tests/examples/games/test_game_storage.py
@@ -61,7 +61,7 @@ Linux root/UID/Landlock 练习服务与真实狼人杀三后端本轮未执行�
 
 ## 同步远程后的实施修订（2026-12-07）
 
-原本地实现提交为 4e6d196；发布整合以 upstream/develop 的 ce3840c 为基线，分支 codex/game-storage-sync。正式 Target 与 Benchmark 已分离，规则资源迁入 adapters/benchmarks/games，归档策略迁入 execute_snapshot/publish_replay。保留 CORSI_EXECUTION_SCOPES 环境、私有练习锁、请求单次消费、截止时间和清理不确定性传播；不恢复旧 GameTarget 或旧 examples 适配器路径。
+原本地实现提交为 4e6d196；发布整合以 upstream/develop 的 ce3840c 为基线，分支 codex/game-storage-sync。正式 Target 与 Benchmark 已分离，规则资源迁入 corsi/adapters/benchmark/games，归档策略迁入 execute_snapshot/publish_replay。保留 CORSI_EXECUTION_SCOPES 环境、私有练习锁、请求单次消费、截止时间和清理不确定性传播；不恢复旧 GameTarget 或旧 examples 适配器路径。
 
 前述旧基线测试结果仅作为历史记录。整合后的厨房正式 Target 拒绝练习片段，因此新验证改用完整 6300 拍对局；新 Benchmark 消费 payload 并返回 scores。最终验证结果随同一记录补充，不能将旧基线通过结果当作新基线证据。
 

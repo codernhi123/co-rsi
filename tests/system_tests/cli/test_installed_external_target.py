@@ -11,10 +11,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.kernel.execution.supervisor import decode
+from corsi.adapters.shared.experiment_broker import ExperimentBroker
+from corsi.kernel.dispatch.worker import decode
 from corsi.substrate.leasing import SqliteLedger
 from corsi.substrate.sandbox.docker_api import DockerAPI
-from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
 from corsi.substrate.sandbox.local_broker import LABEL
 from tests.support.container_resources import address, assert_removed
 from tests.support.liteagent_http import provider

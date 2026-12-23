@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.run.experiment import plan_experiment
+from corsi.application.experiment import plan_experiment
 from tests.unit_tests.run.experiment_configurations import configuration, write_config
 
 
@@ -21,7 +21,7 @@ from tests.unit_tests.run.experiment_configurations import configuration, write_
 def test_plan_and_doctor_read_the_selected_runtime_metadata(
     tmp_path, monkeypatch, target_backend, worker_backend, separate
 ):
-    from corsi.doctor import environment_checks
+    from corsi.application.doctor import environment_checks
 
     target_root = tmp_path / "target-env"
     worker_root = tmp_path / "worker-env" if separate else target_root
@@ -46,8 +46,8 @@ def test_plan_and_doctor_read_the_selected_runtime_metadata(
     def forbidden(*args, **kwargs):
         pytest.fail("A planning or Doctor path started the backend probe")
 
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.load_environment", load)
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.check_environment", forbidden)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.load_environment", load)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.check_environment", forbidden)
     target = dict(environment=str(target_root)) if target_backend == "jiuwenswarm" else {}
     path = write_config(
         tmp_path / "env.yaml",

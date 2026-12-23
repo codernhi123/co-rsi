@@ -6,7 +6,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from corsi.kernel.registry import OperatorRegistry, RegistryError, builtin_registry
+from corsi.orchestration.registry import OperatorRegistry, RegistryError, builtin_registry
 
 pytestmark = pytest.mark.unit
 
@@ -107,7 +107,7 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("select", "pareto_selector"),
         ]
     )
-    assert selected.module == "library.common.operators.select.greedy_best"
+    assert selected.module == "corsi.orchestration.operator.select.greedy_best"
     assert selected.implementation == "GreedyBest"
     assert selected in registry.list("select")
     assert len(registry.list("select")) == 10

@@ -7,9 +7,9 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from adapters.benchmarks.registry import BENCHMARKS
-from corsi.run.experiment import load_experiment
-from corsi.run.native_methods import audit_eligible, completed, skips_initial_test_audit
+from corsi.adapters.benchmark.registry import BENCHMARKS
+from corsi.application.experiment import load_experiment
+from corsi.application.native_methods import audit_eligible, completed, skips_initial_test_audit
 from tests.unit_tests.run.experiment_configurations import entry, write_single_config
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile
 
@@ -100,8 +100,8 @@ def test_incompatible_task_kind_is_rejected_before_preparation(tmp_path, monkeyp
 @pytest.mark.parametrize("selected", ["qa_text_v1"])
 def test_public_target_config_chain_selects_only_qa_empty_tool_policy(selected):
     from corsi.adapters.shared.backends import create_target
-    from corsi.adapters.shared.harness_options import native_options
-    from corsi.adapters.targets.harness.legacy import SnapshotHarness
+    from corsi.adapters.target.harness.legacy import SnapshotHarness
+    from corsi.harness.harness_options import native_options
 
     options = dict(backend="jiuwenswarm", source_dir="/fixed/swarm", python_executable="/fixed/python")
     if selected is not None:

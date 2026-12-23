@@ -7,15 +7,15 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from corsi.adapters.workers.client import AgentClient
-from corsi.agents.registry import HARNESSES
+from corsi.adapters.worker.client import AgentClient
+from corsi.application import experiment_run, harness
+from corsi.application.experiment import load_experiment
+from corsi.application.experiment_run import execute
+from corsi.application.resource_transfer import selected_resources
 from corsi.cli import main
-from corsi.reports.comparison import check_inputs
-from corsi.run import experiment_run, harness
-from corsi.run.experiment import load_experiment
-from corsi.run.experiment_run import execute
-from corsi.run.resource_transfer import selected_resources
-from corsi.substrate.reporting import read_report
+from corsi.harness.registry import HARNESSES
+from corsi.report.comparison import check_inputs
+from corsi.report.reporting import read_report
 from tests.support.liteagent_http import provider
 from tests.support.paths import PROJECT
 from tests.unit_tests.run.experiment_configurations import write_single_config
@@ -29,7 +29,7 @@ def offline_scene(monkeypatch):
     monkeypatch.setitem(
         HARNESSES,
         "liteagent",
-        replace(HARNESSES["liteagent"], target="tests.unit_tests.agents.liteagent.local_execution:LocalTarget"),
+        replace(HARNESSES["liteagent"], target="tests.unit_tests.harness.liteagent.local_execution:LocalTarget"),
     )
     install_synthetic_benchmark(monkeypatch)
 
@@ -91,7 +91,7 @@ def test_public_resource_evolution_selected_audit_cost_and_resume(tmp_path, monk
                 "42" if saw_skill and (kind == "skill" or saw_prompt) else "wrong"
             )
 
-    from corsi.run.experiment import _merge
+    from corsi.application.experiment import _merge
 
     config = tmp_path / "experiment.yaml"
     base = load_experiment(PROJECT / f"tests/fixtures/evolution/{kind}.yaml")["config"]
@@ -234,7 +234,7 @@ def test_resource_failure_is_visible_and_does_not_promote(tmp_path, monkeypatch,
         else:
             response["choices"][0]["message"]["content"] = "wrong"
 
-    from corsi.run.experiment import _merge
+    from corsi.application.experiment import _merge
 
     config = tmp_path / "bad.yaml"
     base = load_experiment(PROJECT / "tests/fixtures/evolution/skill.yaml")["config"]

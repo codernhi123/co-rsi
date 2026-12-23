@@ -70,7 +70,7 @@ def hybrid_liteagent_llm_server(*, answer_map: dict[str, str], host: str = "127.
 def hybrid_broker_options(stack, tmp_path, monkeypatch, image, llm_cfg):
     if not image:
         return {}
-    from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
+    from corsi.adapters.shared.experiment_broker import ExperimentBroker
     from tests.support.container_resources import address
     from tests.support.sandbox_broker import SECRET, service
     upstream = address(llm_cfg)

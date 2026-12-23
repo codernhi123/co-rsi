@@ -38,12 +38,13 @@ def main():
     os.environ.update(CORSI_MODEL_API_KEY=key, CORSI_MODEL_BASE_URL=base, PYTHONUTF8="1")
     runtime = args.root / "runtime"
     runtime.mkdir(parents=True, exist_ok=False)
-    for name in ("src", "library", "adapters", "config", "examples/tank_arena"):
+    for name in ("corsi", "examples/tank_arena"):
         shutil.copytree(args.platform / name, runtime / name,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    shutil.copyfile(args.platform / "examples/__init__.py", runtime / "examples/__init__.py")
+    if (args.platform / "examples/__init__.py").is_file():
+        shutil.copyfile(args.platform / "examples/__init__.py", runtime / "examples/__init__.py")
     shutil.copyfile(args.platform / "pyproject.toml", runtime / "pyproject.toml")
-    os.environ["PYTHONPATH"] = str(runtime) + ":" + str(runtime / "src")
+    os.environ["PYTHONPATH"] = str(runtime)
     recipe_path = runtime / "examples/tank_arena/recipe.yaml"
     recipe = yaml.safe_load(recipe_path.read_text())
     optimize = recipe["orchestrator"]["operators"]["optimize"]["config"]

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.adapters.benchmarks.binding import create_instance, resolve_type
+from corsi.adapters.benchmark.binding import create_instance, resolve_type
 from corsi.kernel.assembly import PreparationCall, _validate_prepared
 from corsi.kernel.recipe import load_recipe
 from tests.support.paths import PROJECT
@@ -21,7 +21,7 @@ def game_workspace(tmp_path, game_id, source):
     workspace = tmp_path / game_id
     shutil.copytree(ROOT / source / "agents", workspace / "agents")
     shutil.copytree(
-        ROOT / "adapters/benchmarks/games" / game_id / "context",
+        ROOT / "corsi/adapters/benchmark/games" / game_id / "context",
         workspace / "context",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
@@ -36,9 +36,9 @@ requires_node = pytest.mark.skipif(shutil.which("node") is None, reason="Game ex
 @requires_node
 @pytest.mark.parametrize("game_id", ["tank", "tetris", "kitchen"])
 def test_game_run_and_practice_use_same_public_contract(tmp_path, game_id):
-    from adapters.targets.games.kitchen import KitchenGame
-    from adapters.targets.games.tank import TankGame
-    from adapters.targets.games.tetris import TetrisGame
+    from corsi.adapters.target.games.kitchen import KitchenGame
+    from corsi.adapters.target.games.tank import TankGame
+    from corsi.adapters.target.games.tetris import TetrisGame
 
     game = {"tank": TankGame, "tetris": TetrisGame, "kitchen": KitchenGame}[game_id]()
     sources = {
@@ -76,8 +76,8 @@ def test_game_run_and_practice_use_same_public_contract(tmp_path, game_id):
 
 
 def test_werewolf_development_is_ineligible_for_formal_scoring(tmp_path):
-    from adapters.benchmarks.games.werewolf.benchmark import Benchmark, DevelopmentBenchmark
-    from adapters.targets.games.werewolf import WerewolfGame
+    from corsi.adapters.benchmark.games.werewolf.benchmark import Benchmark, DevelopmentBenchmark
+    from corsi.adapters.target.games.werewolf import WerewolfGame
     from corsi.contracts.benchmark import AdapterError
 
     workspace = game_workspace(tmp_path, "werewolf", "examples/werewolf_arena/seed")
@@ -121,8 +121,8 @@ def test_werewolf_development_is_ineligible_for_formal_scoring(tmp_path):
 
 @requires_node
 def test_game_target_executes_frozen_snapshot_scores_and_publishes(tmp_path):
-    from adapters.benchmarks.games.tank.benchmark import Benchmark
-    from adapters.targets.games.tank import Target
+    from corsi.adapters.benchmark.games.tank.benchmark import Benchmark
+    from corsi.adapters.target.games.tank import Target
     from corsi.kernel.assembly import _source_snapshot
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 
@@ -210,7 +210,7 @@ def test_game_context_rejects_source_shadowing_and_editable_material(tmp_path):
 
 
 def test_tetris_terminal_ranking_distinguishes_winner_survivors_and_ties():
-    from adapters.benchmarks.games.tetris.rules import standings
+    from corsi.adapters.benchmark.games.tetris.rules import standings
 
     assert standings(100, dict(winner=None, survivor=None, a=80, b=80, c=30), "winner") == {
         "winner": dict(rank=1, survival_ticks=100),
@@ -225,8 +225,8 @@ def test_tetris_terminal_ranking_distinguishes_winner_survivors_and_ties():
 
 @requires_node
 def test_tetris_formal_target_composes_execution_without_practice(tmp_path, monkeypatch):
-    from adapters.benchmarks.games.tetris.benchmark import Benchmark
-    from adapters.targets.games import Game, tetris
+    from corsi.adapters.benchmark.games.tetris.benchmark import Benchmark
+    from corsi.adapters.target.games import Game, tetris
     from corsi.contracts.benchmark import Task
     from corsi.kernel.assembly import _source_snapshot
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore

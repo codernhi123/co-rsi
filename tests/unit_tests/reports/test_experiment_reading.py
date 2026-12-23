@@ -8,8 +8,8 @@ import pytest
 
 from corsi.contracts.benchmark import f1, metric
 from corsi.contracts.models import FileState
-from corsi.reports import catalog as catalog
-from corsi.reports.reading import changes, overview, score
+from corsi.report import catalog as catalog
+from corsi.report.reading import changes, overview, score
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 from tests.unit_tests.reports.pair_archive import pair as pair_fixture
 from tests.unit_tests.reports.pair_conditions import commit_preparation, score_conditions
@@ -224,7 +224,7 @@ def test_catalog_does_not_follow_symlinks_or_walk_run_data(tmp_path):
 
 
 def test_manual_experiment_homepage_is_preserved(pair):
-    from corsi.reports.publication import summarize
+    from corsi.report.publication import summarize
 
     baseline, _ = pair
     (baseline / "README.md").write_text("my experiment notes")

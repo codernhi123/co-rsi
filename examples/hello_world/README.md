@@ -1,26 +1,23 @@
-# Hello World Harness 自检
+# Hello World 内置连通性自检
 
-五份固定运行时配置使用同一道题「请仅输出 Hello World」。Benchmark 持有私有答案，去除首尾空白后严格等于 `Hello World` 得 1 分，其他回答得 0 分。每次运行只评估一个内置 Test 任务，只需 Target 模型设置。`--offline` 可照常访问配置的模型服务。
+`hello_world` 使用单道内置评测题（「请仅输出 `Hello World`」）验证安装状态、本机 Docker 运行时与模型凭据连通性。去除首尾空白后严格等于 `Hello World` 得 1 分，其余回答得 0 分。
 
-## 选择运行时
+## 默认配置（LiteAgent）
 
-选择要自检的 Harness，并使用对应配方。
-
-| 后端 | 配方 | Broker 模型接口 |
-| --- | --- | --- |
-| `codex` | [codex.yaml](codex.yaml) | Responses |
-| `dsh` | [dsh.yaml](dsh.yaml) | Messages |
-| `pi` | [pi.yaml](pi.yaml) | Chat Completions |
-| `claude` | [claude.yaml](claude.yaml) | Messages |
-| `jiuwenswarm` | [jiuwenswarm.yaml](jiuwenswarm.yaml) | Chat Completions SSE |
-
-在命令目录的 `.env` 中填写对应接口的 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL_NAME`。Messages 服务地址填 API 根。启动本机 Docker 后，从仓库根目录执行以下命令，并将 `codex` 替换为所选后端。安装 wheel 后可在仓外执行相同命令，将 `uv run corsi` 换成 `corsi`。
+内置配方 [recipe.yaml](recipe.yaml) 默认采用框架核心内置的 **LiteAgent**（`target.backend: liteagent`），不要求单独准备第三方闭源 Harness：
 
 ```sh
-uv run corsi doctor --experiment builtin:hello_world/codex.yaml
-uv run corsi evaluate --config builtin:hello_world/codex.yaml --output runs/codex
+corsi example fetch hello_world --dest ./hello_world
+corsi doctor --config ./hello_world/recipe.yaml
+corsi plan --config ./hello_world/recipe.yaml
+corsi evaluate --config ./hello_world/recipe.yaml --output runs/hello-world
 ```
 
-在 `runs/codex/README.md` 查看 Test 结果。重复执行使用新目录，恢复使用 `corsi evaluate --resume --output runs/codex`。
+在当前目录 `.env` 配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 与 `MODEL_NAME`。恢复中断评估可执行 `corsi evaluate --resume --output runs/hello-world`。
 
-需要评测修改过的内核时，参见[内核源码实验](../../docs/zh/how-to/setup/install.md#内核源码实验)。
+## 切换 Agent Harness（GA / Experimental）
+
+无需复制多份模板；复制 `recipe.yaml` 后仅修改 `target.backend`（以及受管后端按需的 `target.environment`）即可切换 Harness：
+
+- **GA（JiuwenSwarm）**：设 `target.backend: jiuwenswarm`，按 `corsi agent setup --backend jiuwenswarm` 准备环境；
+- **Experimental（Codex / DSH / Pi / Claude Code）**：设 `target.backend` 为 `codex`、`dsh`、`pi` 或 `claude`，按需安装对应可选依赖与镜像。

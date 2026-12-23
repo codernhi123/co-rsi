@@ -28,7 +28,7 @@ Benchmark 校验源码、任务、条件和报告分数后接纳。有回执不�
 
 ## 运行
 
-Windows/Docker 用户可直接使用[统一运行镜像与挂载配置](../../containers/cannbench/README.md)，在一个 Linux 容器内运行完整平台 CLI 与独立 UID 的 Agent，无需嵌套 Docker。
+Windows/Docker 用户可直接使用[统一运行镜像与挂载配置](../../examples/cannbench/docker/README.md)，在一个 Linux 容器内运行完整平台 CLI 与独立 UID 的 Agent，无需嵌套 Docker。
 
 复用外部 UID Worker 时，平台在暂存目录发布 root 所有、权限 0444 的 `workspace-access.json`，记录本次实际可见文件的读写权限。Worker 在降权前核对清单与文件集合并固化权限；该清单不进入源码候选。旧配置和已有运行不自动切换 Worker，实现变化使用新运行目录。
 
@@ -148,7 +148,7 @@ NPU 机器自动验证。父本和候选均 20/20 正确，官方分数分别为
 候选未达收益门槛，平台拒绝并导出原父本。证据在 `local_runs/product-real-host-02/`。
 该真实验收没有运行整套 POSIX CLI；CLI 状态机与真实 Agent/NPU 采用分别验证的证据。
 
-随后已在统一运行镜像内完成真实完整 CLI：`exp-container-real-20261109-03` 经历选题、初始源码、真实 Agent 交付、平台自动 Gate 与最终导出。候选 20/20 正确，父本/候选分数 56.8079/56.9870，增益约 0.315% 低于默认 1.5%，因此拒绝并保留父本。部署和复现见 [统一镜像说明](../../containers/cannbench/README.md)，宿主证据为 `local_runs/container-e2e-03-result.json`。
+随后已在统一运行镜像内完成真实完整 CLI：`exp-container-real-20261109-03` 经历选题、初始源码、真实 Agent 交付、平台自动 Gate 与最终导出。候选 20/20 正确，父本/候选分数 56.8079/56.9870，增益约 0.315% 低于默认 1.5%，因此拒绝并保留父本。部署和复现见 [统一镜像说明](../../examples/cannbench/docker/README.md)，宿主证据为 `local_runs/container-e2e-03-result.json`。
 
 
 正式评估由 CANN Target 上传源码并执行测量，随结果返回 `score_receipt` 和原始报告。

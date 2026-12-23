@@ -9,7 +9,7 @@ modules:
 - run-records
 files:
 - plugins/rsi-lab/tools/rsi_lab_core.py
-- src/corsi/views/records.py
+- corsi/report/records.py
 - tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py
 sources:
 - id: B_20261126_1033_lazy-run-detail
@@ -38,7 +38,7 @@ flowchart LR
     D --> E[延迟及内存放大]
 ```
 
-因此修复同时处理传输、解析和缓存：摘要只同步依赖，记录投影跳过大输入，原始正文按正式引用分页取回。当前共享投影已位于 [records.py](../../../src/corsi/views/records.py)，插件读取器负责加载它，不应依旧按历史文件位置维护第二份实现。
+因此修复同时处理传输、解析和缓存：摘要只同步依赖，记录投影跳过大输入，原始正文按正式引用分页取回。当前共享投影已位于 [records.py](../../../corsi/report/records.py)，插件读取器负责加载它，不应依旧按历史文件位置维护第二份实现。
 
 ## 2. 取舍及必须保留的边界
 

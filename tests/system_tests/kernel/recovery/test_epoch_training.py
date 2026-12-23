@@ -5,11 +5,11 @@ from random import Random
 
 import pytest
 
-from corsi.checkpoint.branch import create
 from corsi.kernel.assembly import create_run, resume_run
+from corsi.kernel.checkpoint.branch import create
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 from corsi.kernel.recipe import normalize_recipe
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.recipe_components import Benchmark
 
 pytestmark = pytest.mark.replay_e2e
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.replay_e2e
 def test_public_runner_epoch_tail_and_branch_sampler_override(recipe_config, tmp_path):
     recipe_config["evaluation"]["benchmark"].update(module=__name__, name="EpochBenchmark")
     recipe_config["orchestrator"]["operators"]["rollout"] = dict(
-        module="library.common.operators.rollout.epoch_batch",
+        module="corsi.orchestration.operator.rollout.epoch_batch",
         name="EpochBatchSampler",
         config=dict(batch_size=2, num_epochs=2, seed=42),
     )

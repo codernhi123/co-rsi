@@ -11,13 +11,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.agents.registry import HARNESSES
-from corsi.run.experiment import load_experiment
-from corsi.run.experiment_run import execute
-from corsi.run.experiment_scope import query_experiment_scope
+from corsi.application.experiment import load_experiment
+from corsi.application.experiment_run import execute
+from corsi.application.recipe.scope import query_experiment_scope
+from corsi.harness.registry import HARNESSES
 from tests.support.liteagent_search import offline_scene as offline_scene
 from tests.support.prompt_method import write_prompt_method_config
-from tests.unit_tests.agents.smoke_recipe import prepare
+from tests.unit_tests.harness.smoke_recipe import prepare
 from tests.unit_tests.run.experiment_configurations import configuration, entry, write_single_config
 from tests.unit_tests.run.experiment_fixture_materialization import write_fixture
 
@@ -29,7 +29,7 @@ def test_prepare_and_resume_use_frozen_flat_config_without_original_yaml(tmp_pat
     monkeypatch.setitem(
         HARNESSES,
         "liteagent",
-        replace(HARNESSES["liteagent"], target="tests.unit_tests.agents.liteagent.local_execution:LocalMethodTarget"),
+        replace(HARNESSES["liteagent"], target="tests.unit_tests.harness.liteagent.local_execution:LocalMethodTarget"),
     )
     install_synthetic_dataset(monkeypatch, "searchqa")
     set_offline_models(monkeypatch)
@@ -123,7 +123,7 @@ def test_zero_attempt_gepa_prepare_freezes_evaluation_only(
     monkeypatch,
     offline_scene,
 ):
-    from corsi.run import harness
+    from corsi.application import harness
 
     def unexpected_worker(*args, **kwargs):
         pytest.fail("Evaluation-only Recipe tried to select a Worker")

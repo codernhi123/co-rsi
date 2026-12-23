@@ -9,7 +9,7 @@ import pytest
 
 
 def test_index_packaging_preserves_cards_and_rejects_changed_content(tmp_path):
-    script = Path(__file__).resolve().parents[4] / "containers/cannbench/pack_cannbot_index.py"
+    script = Path(__file__).resolve().parents[4] / "examples/cannbench/docker/pack_cannbot_index.py"
     spec = importlib.util.spec_from_file_location("pack_cannbot_index", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

@@ -95,13 +95,13 @@ uv run corsi evaluate --config examples/swebench/dsh-baseline.yaml \
 使用 `corsi report --refresh --output DIR` 更新源码 AHE 的阅读页。已提交的 Train 归因、轨迹对照和 Validation 排名会在阅读页中显示，也可以在 `reports/evolution.json` 的 `evidence` 字段读取。
 
 ```sh
-uv run python -m corsi.views.swebench_comparison \
+uv run python -m corsi.adapters.benchmark.swebench.reports.comparison \
   --baseline local_runs/swebench/baseline --autonomous local_runs/swebench/autonomous \
   --paired local_runs/swebench/paired --output local_runs/swebench/comparison.json
 ```
 
 比较报告核对任务和评分条件，并列出归档里实际观察到的 Target 镜像、模型名及本机 Broker 镜像。报告保留逐题分差，并标明模型名或镜像不匹配、证据缺失、Validation 不完整和同快照重评。报告的已知调用和 Token 包含主归档中的 Worker、Target 及计量到的重试。报告以已提交 Recipe 核对 DSH 参考子归档的身份和逐题证据，再将其用量计入双轨迹组。只有外部历史引用时，报告保留冻结身份，DSH 用量和双轨迹组总量为空。另起目录的失败尝试需按 run ID 汇入整个批次的用量，共用的参考归档按同一个 run ID 计一次。成本缺失时金额为空。Gate 的 Token 阈值用于当轮 Validation，报告另用相同阈值描述 Test 评分 Token 比例。
 
-`python -m corsi.reports.swebench_evolution_summary --help` 列出演进汇总输入，`python -m corsi.reports.swebench_pilot --help` 列出先导运行报告输入。
+`python -m corsi.adapters.benchmark.swebench.reports.evolution_summary --help` 列出演进汇总输入，`python -m corsi.adapters.benchmark.swebench.reports.pilot --help` 列出先导运行报告输入。
 
 中断后使用原输出目录运行 `corsi run --resume` 或 `corsi evaluate --resume`。恢复使用归档中的配方与运行身份。

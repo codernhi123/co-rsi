@@ -50,7 +50,7 @@ def test_attempt_tree_scopes_and_snapshot_aliases():
 
 @pytest.mark.parametrize("key", ["recipe:identity", "run"])
 def test_journal_reuses_identical_identity_and_rejects_conflicts(tmp_path, key):
-    current = dict(module="library.common.operators.rollout.epoch_batch", name="EpochBatchSampler")
+    current = dict(module="corsi.orchestration.operator.rollout.epoch_batch", name="EpochBatchSampler")
     if key == "recipe:identity":
 
         def identity(binding):

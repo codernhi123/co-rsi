@@ -2,7 +2,7 @@
 
 This reference covers public extension contracts for Harness backends, evaluation reports, Stage A/B artifact manifests, and Model RSI training/catalog ports. Internal loading and serialization helpers are excluded.
 
-## [src/corsi/agents/registry.py](../../../../src/corsi/agents/registry.py)
+## [corsi/harness/registry.py](../../../../corsi/harness/registry.py)
 
 ### Harness
 
@@ -15,7 +15,7 @@ class Harness:
     task: str
     resource_manifest: str
     worker: str | None = None
-    target: str = "corsi.adapters.targets.local:LocalTarget"
+    target: str = "corsi.adapters.target.local:LocalTarget"
     candidate_check: str | None = None
     scoped_resource_check: str | None = None
     environment_setup: str | None = None
@@ -72,7 +72,7 @@ Reads a backend's prepared runtime paths without starting its interpreter.
 def load_managed_environment(backend, directory)
 ```
 
-## [src/corsi/contracts/evaluation.py](../../../../src/corsi/contracts/evaluation.py)
+## [corsi/contracts/evaluation.py](../../../../corsi/contracts/evaluation.py)
 
 ### EvalReport
 
@@ -140,7 +140,7 @@ class EvaluationConditions(TypedDict):
     grading_timeout: float
 ```
 
-## [src/corsi/contracts/records.py](../../../../src/corsi/contracts/records.py)
+## [corsi/contracts/records.py](../../../../corsi/contracts/records.py)
 
 ### ExecutionArtifact
 
@@ -172,7 +172,7 @@ class ExecutionArtifactManifest(TypedDict):
     artifacts: list[ExecutionArtifact]
 ```
 
-## [src/corsi/contracts/model_rsi.py](../../../../src/corsi/contracts/model_rsi.py)
+## [corsi/contracts/model_rsi.py](../../../../corsi/contracts/model_rsi.py)
 
 ### TrainerPort
 

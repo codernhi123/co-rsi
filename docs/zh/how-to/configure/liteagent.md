@@ -85,7 +85,7 @@ execution_artifacts:
 max_artifact_bytes: 32 * 1024 * 1024
 ```
 
-每项默认保留开头 64 MiB，上限由部署环境 `CORSI_BROKER_MAX_ARTIFACT_BYTES` 约束。必需产物缺失或因 `size_limit` 截断会使评测证据不完整。归档确认或 24 小时到期后释放 Broker 副本。读取产物字节时，先从 `corsi.views.reading.execution_artifact_manifests` 取得记录 ID 与路径，再调用 `Archive.read_artifact_range(record_id, path, offset=..., limit=...)`（单次最多 1 MiB）。
+每项默认保留开头 64 MiB，上限由部署环境 `CORSI_BROKER_MAX_ARTIFACT_BYTES` 约束。必需产物缺失或因 `size_limit` 截断会使评测证据不完整。归档确认或 24 小时到期后释放 Broker 副本。读取产物字节时，先从 `corsi.report.reading.execution_artifact_manifests` 取得记录 ID 与路径，再调用 `Archive.read_artifact_range(record_id, path, offset=..., limit=...)`（单次最多 1 MiB）。
 
 ## 验证成功
 

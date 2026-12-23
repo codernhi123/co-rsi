@@ -8,12 +8,12 @@ import os
 import pytest
 import yaml
 
-from corsi.agents.liteagent import materialize_benchmark
-from corsi.agents.liteagent.runner import LiteAgentAdapter
-from corsi.run.experiment import load_experiment, prepare_experiment
-from corsi.run.experiment_run import execute
-from corsi.run.resource_transfer import selected_resources
-from corsi.substrate.reporting import read_report
+from corsi.application.experiment import load_experiment, prepare_experiment
+from corsi.application.experiment_run import execute
+from corsi.application.resource_transfer import selected_resources
+from corsi.harness.liteagent import materialize_benchmark
+from corsi.harness.liteagent.runner import LiteAgentAdapter
+from corsi.report.reporting import read_report
 from tests.support.container_resources import address, assert_clean
 from tests.support.liteagent_http import provider
 from tests.support.paths import PROJECT
@@ -156,7 +156,7 @@ def test_public_yaml_runner_selects_multiresource_candidate_and_transfers(tmp_pa
                 ),
             )
 
-    from corsi.run.experiment import _merge
+    from corsi.application.experiment import _merge
 
     config = tmp_path / "experiment.yaml"
     base = load_experiment(PROJECT / "tests/fixtures/evolution/resources.yaml")["config"]

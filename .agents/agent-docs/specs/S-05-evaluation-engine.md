@@ -7,12 +7,12 @@ id: S-05-evaluation-engine
 modules:
 - evaluation
 files:
-- src/corsi/substrate/evaluation/evaluator.py
-- src/corsi/substrate/evaluation/evaluation_records.py
-- src/corsi/contracts/evaluation.py
-- src/corsi/kernel/evaluation/managed.py
-- src/corsi/kernel/runtime.py
-- library/algorithms/ace/reflection_grading.py
+- corsi/kernel/evaluation/evaluator.py
+- corsi/kernel/evaluation/evaluation_records.py
+- corsi/contracts/evaluation.py
+- corsi/kernel/evaluation/managed.py
+- corsi/kernel/runtime.py
+- corsi/algorithm/ace/reflection_grading.py
 - tests/unit_tests/substrate/test_evaluation_resume.py
 - tests/unit_tests/kernel/test_durable_concurrency_recovery.py
 ---
@@ -73,7 +73,7 @@ Benchmark 定义指标名称、单位、优化方向、汇总规则及失败计�
 
 `TargetAdapter.execute(snapshot_id, task, timeout=...)` 返回输出、执行事实及可选用量；`Benchmark.grade(task, result, *, timeout)` 返回含单题分数及工件引用的 `TaskScore`。框架按准备结果的指标声明执行汇总。`Evaluator.evaluate(...)` 固定计划并调度，`operator_feedback(report)` 产生用途对应的反馈投影。适配器超时、错误分类与停止旧执行的责任随接口生效。
 
-定义入口：[evaluator.py](../../../src/corsi/substrate/evaluation/evaluator.py)、[evaluation_records.py](../../../src/corsi/substrate/evaluation/evaluation_records.py)、[evaluation.py](../../../src/corsi/contracts/evaluation.py)、[evaluation.py](../../../src/corsi/kernel/evaluation/managed.py)。
+定义入口：[evaluator.py](../../../corsi/kernel/evaluation/evaluator.py)、[evaluation_records.py](../../../corsi/kernel/evaluation/evaluation_records.py)、[evaluation.py](../../../corsi/contracts/evaluation.py)、[evaluation.py](../../../corsi/kernel/evaluation/managed.py)。
 
 ### 3.1 数据划分与反馈可见性
 
@@ -205,7 +205,7 @@ Rollout 算子退出并确认结束后释放其执行额度，后处理中的 Ta
 
 ## 8. ACE 派生题评分
 
-ACE 非零演进用算法内部的 `ACEReflectionBenchmark` 包装声明支持文本回答的无模型评分器。Recipe 以 `module/name` 绑定该包装，正式 Benchmark 注册表仅提供可独立选择的实现。原任务映射存为带摘要的私有引用，原始输入须完全一致。派生只允许 Train 使用固定反思前缀、反思文本和完整原题，保持其他字段不变。派生题的 `content_id` 接受原数据内容身份或前代派生题面哈希，输出继续绑定任务、内容和 repetition。仅在评分局部副本恢复原题身份。Validation/Test 禁止派生。篡改私有引用、改题、错配输出或越界为 fatal。Worker 无权读取私有映射。 [实现](../../../library/algorithms/ace/reflection_grading.py) · [评估设计](../designs/D-20261105-evaluation/design.md)
+ACE 非零演进用算法内部的 `ACEReflectionBenchmark` 包装声明支持文本回答的无模型评分器。Recipe 以 `module/name` 绑定该包装，正式 Benchmark 注册表仅提供可独立选择的实现。原任务映射存为带摘要的私有引用，原始输入须完全一致。派生只允许 Train 使用固定反思前缀、反思文本和完整原题，保持其他字段不变。派生题的 `content_id` 接受原数据内容身份或前代派生题面哈希，输出继续绑定任务、内容和 repetition。仅在评分局部副本恢复原题身份。Validation/Test 禁止派生。篡改私有引用、改题、错配输出或越界为 fatal。Worker 无权读取私有映射。 [实现](../../../corsi/algorithm/ace/reflection_grading.py) · [评估设计](../designs/D-20261105-evaluation/design.md)
 
 ## 通用共享 rollout 调度
 

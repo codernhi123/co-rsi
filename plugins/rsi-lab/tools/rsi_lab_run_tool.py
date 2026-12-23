@@ -1,8 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Compatibility entry; maintained implementation lives in apps/rsi_lab."""
+"""Compatibility entry; maintained implementation lives in corsi/lab."""
 from pathlib import Path
 
-_shared = Path(__file__).resolve().parents[3] / "apps/rsi_lab/tools" / Path(__file__).name
+_shared = Path(__file__).resolve().parents[3] / "corsi/lab/tools" / Path(__file__).name
 if not _shared.is_file():
     raise RuntimeError("Shared RSI Lab sources missing; install using deploy.py")
 # Update loader metadata while executing in this module namespace.

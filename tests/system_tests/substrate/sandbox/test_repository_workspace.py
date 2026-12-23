@@ -11,9 +11,9 @@ from urllib.parse import unquote
 
 import pytest
 
-from corsi.adapters.shared import broker_task
-from corsi.adapters.targets.harness.agent import AgentTarget
-from corsi.substrate.sandbox import git_workspace, task_workspace
+from corsi.adapters.shared import broker_task, task_workspace
+from corsi.adapters.target.harness.agent import AgentTarget
+from corsi.substrate.sandbox import git_workspace
 
 pytestmark = pytest.mark.replay_e2e
 
@@ -32,11 +32,11 @@ pytestmark = pytest.mark.replay_e2e
 def test_repository_target_keeps_the_broker_wire_contract(
     tmp_path, monkeypatch, result_kind, patch_line, export_fails, settled_event
 ):
-    from corsi.agents import registry
+    from corsi.adapters.shared.experiment_broker import ExperimentBroker
     from corsi.contracts.benchmark import AdapterError, Task
     from corsi.contracts.models import FileState
-    from corsi.substrate.evaluation.evaluator import _execution_result
-    from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
+    from corsi.harness import registry
+    from corsi.kernel.evaluation.evaluator import _execution_result
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
     from tests.support.sandbox_broker import SECRET, Engine, archive, service
 
@@ -161,8 +161,8 @@ def test_repository_target_keeps_the_broker_wire_contract(
     assert "jiuwenswarm_sse" in capabilities
     assert wire["execution"] == spec and wire["execution_input"] == execution_input
     assert task_workspace.WORKSPACE_CAPABILITY in capabilities
-    assert "from corsi.substrate.sandbox.task_workspace import main" in command
-    assert "adapters.targets.harness.jiuwenswarm" not in command
+    assert "from corsi.adapters.shared.task_workspace import main" in command
+    assert "corsi.adapters.target.harness.jiuwenswarm" not in command
     compile(command, "<repository Task command>", "exec")
     assert result["status"] == ("failed" if export_fails else "completed")
     if settled_event is not None:

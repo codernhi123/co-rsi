@@ -7,10 +7,10 @@ id: D-20261105-run-records
 modules:
 - run-records
 files:
-- src/corsi/substrate/storage/archive.py
-- src/corsi/substrate/storage/_archive_storage.py
-- src/corsi/substrate/storage/run_events.py
-- src/corsi/contracts/records.py
+- corsi/substrate/storage/archive.py
+- corsi/substrate/storage/_archive_storage.py
+- corsi/substrate/storage/run_events.py
+- corsi/contracts/records.py
 sources:
 - id: S_04_version-records
   author: zhangzhongteng
@@ -28,7 +28,7 @@ Archive 保存已提交版本、尝试、评估和事件；大产物单独落盘
 
 ```text
 ./
-└── src/corsi/
+└── corsi/
     ├── substrate/storage/
     │   ├── archive.py  # 正式记录与完整性入口
     │   ├── _archive_storage.py  # 持久化和原子发布
@@ -37,7 +37,7 @@ Archive 保存已提交版本、尝试、评估和事件；大产物单独落盘
         └── records.py  # 记录模型
 ```
 
-[archive.py](../../../../src/corsi/substrate/storage/archive.py) · [_archive_storage.py](../../../../src/corsi/substrate/storage/_archive_storage.py) · [run_events.py](../../../../src/corsi/substrate/storage/run_events.py) · [records.py](../../../../src/corsi/contracts/records.py)
+[archive.py](../../../../corsi/substrate/storage/archive.py) · [_archive_storage.py](../../../../corsi/substrate/storage/_archive_storage.py) · [run_events.py](../../../../corsi/substrate/storage/run_events.py) · [records.py](../../../../corsi/contracts/records.py)
 
 ## 机制与交接
 

@@ -36,7 +36,7 @@ Objects under `.corsi-store/` are immutable and shared by digest; each attempt r
 
 `ReadOnlyModelCatalog` and `ModelCatalog` record run-scoped model entries, while `PinRegistry` (`pins.json`) tracks active snapshot and weight references so garbage collection cannot delete objects needed by active evaluations or resumes.
 
-Source entry points: [BlobStore & ModelCatalog](../../../src/corsi/substrate/storage/blob_store.py) · [SnapshotStore](../../../src/corsi/substrate/storage/snapshot_store.py) · [CAS helpers](../../../src/corsi/substrate/storage/cas.py) · [PinRegistry](../../../src/corsi/substrate/storage/pin_store.py)
+Source entry points: [BlobStore & ModelCatalog](../../../corsi/substrate/storage/blob_store.py) · [SnapshotStore](../../../corsi/substrate/storage/snapshot_store.py) · [CAS helpers](../../../corsi/substrate/storage/cas.py) · [PinRegistry](../../../corsi/substrate/storage/pin_store.py)
 
 ---
 
@@ -54,7 +54,7 @@ Evolution Workers and candidate code are untrusted inputs. Co-RSI splits permiss
 
 > **Key boundary**: `ScopeGuard` decides which paths exist and are writable during materialization and snapshot diff sealing; `PolicyGuard` decides whether a runtime tool invocation or command may run. The `Filter` operator is purely a strategy-layer pre-check and cannot weaken either guard.
 
-Source entry points: [ScopeGuard](../../../src/corsi/substrate/storage/scope_guard.py) · [PolicyGuard](../../../src/corsi/substrate/storage/policy_guard.py) · [Workspace manager](../../../src/corsi/substrate/storage/workspace_manager.py)
+Source entry points: [ScopeGuard](../../../corsi/substrate/storage/scope_guard.py) · [PolicyGuard](../../../corsi/substrate/storage/policy_guard.py) · [Workspace manager](../../../corsi/substrate/storage/workspace_manager.py)
 
 ---
 
@@ -68,7 +68,7 @@ During model fine-tuning or trajectory replay, mixing samples that overlap with 
 - **Dual-granularity digests**: Builds exact-match hashes (`exact:`, minimum 8 tokens) and 13-gram shingle hashes (`ng:13:`, 24-hex SHA-256 truncated digests).
 - **Zero raw text persisted**: Only irreversible hashes are stored on disk, blocking contaminated training samples without exposing sealed `Val`/`Test` wording.
 
-Source entry points: [DecontaminationGuard](../../../src/corsi/substrate/storage/decontaminate.py)
+Source entry points: [DecontaminationGuard](../../../corsi/substrate/storage/decontaminate.py)
 
 ---
 

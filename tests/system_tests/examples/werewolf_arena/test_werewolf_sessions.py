@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from adapters.benchmarks.games.werewolf.context.game.conversation import Conversation
+from corsi.adapters.benchmark.games.werewolf.context.game.conversation import Conversation
 from tests.support.liteagent_http import provider
 
 pytestmark = pytest.mark.live_env
@@ -92,7 +92,7 @@ def test_eight_jiuwen_players_continue_without_reset(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(not Path("/.dockerenv").is_file(), reason="Isolated native tool fixture required")
 def test_codex_optimizer_edits_in_a_separate_native_run(tmp_path, monkeypatch):
-    from corsi.adapters.workers.native_edit import call_backend
+    from corsi.adapters.worker.native_edit import call_backend
     from tests.support.codex_provider import events
     from tests.support.codex_provider import provider as responses
 

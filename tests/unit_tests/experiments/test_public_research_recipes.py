@@ -6,16 +6,16 @@ import json
 import pytest
 import yaml
 
-from corsi.agents.jiuwenswarm import source
-from corsi.agents.jiuwenswarm.source import build
+from corsi.application.experiment import load_experiment, plan_experiment
+from corsi.application.recipe.loader import run_mode
+from corsi.harness.jiuwenswarm import source
+from corsi.harness.jiuwenswarm.source import build
 from corsi.kernel.recipe import load_recipe
-from corsi.run.config import run_mode
-from corsi.run.experiment import load_experiment, plan_experiment
 from tests.support.paths import PROJECT
 
 SINGLE_SKILL_EXAMPLES = ["alfworld/tsi.yaml", "polyglot/jiuwenswarm-skill.yaml", "spreadsheetbench/tsi.yaml"]
 SINGLE_SKILL_EXAMPLES.extend(
-    f"{name}_harness/liteagent{suffix}.yaml" for name in ("mbpp", "gpqa") for suffix in ("", "-full")
+    f"{name}/liteagent{suffix}.yaml" for name in ("mbpp", "gpqa") for suffix in ("", "-full")
 )
 ROOT = PROJECT / "examples/swebench"
 
@@ -141,10 +141,10 @@ def test_terminal_bench_recipe_template_roundtrips(tmp_path):
 
 @pytest.mark.parametrize("name", SINGLE_SKILL_EXAMPLES)
 def test_single_skill_recipes_scope_edits_to_declared_skill(name):
-    from corsi.agents.registry import harness
+    from corsi.application.evolution import compile_policy
+    from corsi.application.harness import collect_seed_overlay, effective_resource_profile, resource_declaration
     from corsi.contracts.models import ScopeSpec
-    from corsi.run.evolution import compile_policy
-    from corsi.run.harness import collect_seed_overlay, effective_resource_profile, resource_declaration
+    from corsi.harness.registry import harness
     from corsi.substrate.storage.scope_guard import ScopeGuard
 
     path = PROJECT / "examples" / name
@@ -154,7 +154,9 @@ def test_single_skill_recipes_scope_edits_to_declared_skill(name):
     assert len(declared) == 1
     selected = harness(target["backend"])
     resource_profile = effective_resource_profile(target, resolved.get("scope"))
-    staged_files = sorted(collect_seed_overlay(target["seed"], selected, profile=resource_profile)) if target.get("seed") else None
+    staged_files = (
+        sorted(collect_seed_overlay(target["seed"], selected, profile=resource_profile)) if target.get("seed") else None
+    )
     scope, _ = compile_policy(
         dict(resolved, target=target),
         selected.no_access,

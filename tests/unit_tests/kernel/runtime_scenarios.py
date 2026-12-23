@@ -17,7 +17,7 @@ from corsi.contracts.models import (
     Selection,
     Stage,
 )
-from corsi.kernel.execution.supervisor import RecoverableExecutionError
+from corsi.kernel.dispatch.worker import RecoverableExecutionError
 from corsi.kernel.runtime import Kernel
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot

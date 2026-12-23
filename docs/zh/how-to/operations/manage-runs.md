@@ -22,10 +22,10 @@ uv run corsi report --output ./runs/searchqa/evolution --compare ./runs/searchqa
 
 也可以把接续分支作为 `--output`。比较结果包含分支来源和检查点。SWE-bench 比较还核对评分轨迹记录的实际 Task 镜像，镜像不一致时会报告两边的镜像身份。
 
-需要把配对核对结果单独写入候选目录的 `reports/pair-audit.json` 时，可直接调用 [配对检查工具](../../../../src/corsi/reports/verify_experiment_pair.py)：
+需要把配对核对结果单独写入候选目录的 `reports/pair-audit.json` 时，可直接调用 [配对检查工具](../../../../corsi/application/verify_experiment_pair.py)：
 
 ```sh
-uv run python -m corsi.reports.verify_experiment_pair \
+uv run python -m corsi.application.verify_experiment_pair \
   --baseline local_runs/searchqa/baseline \
   --candidate local_runs/searchqa/ace --require-complete
 ```
@@ -62,6 +62,6 @@ uv run corsi run --config ./runs/searchqa-next.yaml --output ./runs/searchqa/nex
 
 - **限制每题步数**。在自己的 SearchQA LiteAgent 配置中设置 `target.runtime.max_turns`。例如设为 10，所有题各有 10 步。一次模型回答和它触发的工具调用共用一步，子 Agent 的模型回合也从这 10 步扣除。传输重试沿用当前逻辑步，实际请求另由网关计量。重试成功后按最终答案评分，缺失的模型用量会在报告中标出。
 - **调整模型请求额度**。实际请求次数包含重试。本机自动 Broker 优先使用 Experiment 的 `broker.max_calls`，其次使用宿主环境的 `CORSI_BROKER_MAX_CALLS`。两者都未设置时，Target 默认每题最多发送 11 次请求。此时可通过 `target.runtime.max_calls` 申请更多请求，例如设为 12。容器 Worker 使用 `worker.max_calls` 或该角色的有效轮数申请额度。设置本机上限后，Target 和 Worker 的超限请求在启动 Broker 前被拒绝，错误会列出请求值和允许值。连接外部 Broker 时，CLI 按服务公布的网关额度核对请求。
-- **选择 AHE 编辑器**。内置 AHE Experiment 选择 `AHELiteAgentMutator`。通过 `worker.edit_max_turns` 和 `worker.edit_timeout` 调整编辑预算，默认每次编辑 30 轮、1200 秒。诊断使用 Worker 的 `max_turns` 和 `timeout`，答题使用 Target 每题预算。命令编辑选用 `AHEAgenticMutator`，在 `orchestrator.operators.optimize.config` 下填写 `agent` 和 `timeout`。[AHE WorkSwarm 模板](../../../../library/algorithms/ahe/recipe.yaml)
+- **选择 AHE 编辑器**。内置 AHE Experiment 选择 `AHELiteAgentMutator`。通过 `worker.edit_max_turns` 和 `worker.edit_timeout` 调整编辑预算，默认每次编辑 30 轮、1200 秒。诊断使用 Worker 的 `max_turns` 和 `timeout`，答题使用 Target 每题预算。命令编辑选用 `AHEAgenticMutator`，在 `orchestrator.operators.optimize.config` 下填写 `agent` 和 `timeout`。[AHE WorkSwarm 模板](../../../../corsi/algorithm/ahe/recipe.yaml)
 - **复用已有环境**。已有 Broker 服务时，设置 `CORSI_BROKER_URL` 和 `CORSI_BROKER_SECRET_FILE`。 CLI 会在派发前读取服务公布的请求限额。缺少限额信息时，请先升级 Broker。自行提供任务镜像时，将已加载的完整镜像名填入 `CORSI_TRUSTED_TASK_IMAGES`，多个名称用逗号分隔。恢复由本机 Broker 创建的实验时，清除外部 Broker 的两个环境变量，CLI 会核对原 Engine 和 Broker。
 - **使用本地缓存**。`--offline` 使用已有题库及镜像，模型服务仍需可访问。

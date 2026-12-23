@@ -71,4 +71,4 @@ Worker 容器连接修订使用独立的本地 Broker 策略，需具备现有�
 
 需要自动监视停滞或异常并提交受限的小范围修订时，见 [Meta Agent](monitor-with-meta-agent.md)。
 
-Python 读者可用 `corsi.run.hotfix.configuration(RUN, revisions=inspect(RUN)["revisions"])` 在已读取的修订水位解析有效配置。`preview(RUN, PATCH, expected_revision=N)` 返回同一水位的 `before`、`after` 和规范化 `changes`，不发布请求或 Archive 记录；它可能创建控制锁。预览不预留修订，实际提交仍须使用 `submit(..., expected_revision=N)`，并接受终态和并发修订校验。
+Python 读者可用 `corsi.application.hotfix.configuration(RUN, revisions=inspect(RUN)["revisions"])` 在已读取的修订水位解析有效配置。`preview(RUN, PATCH, expected_revision=N)` 返回同一水位的 `before`、`after` 和规范化 `changes`，不发布请求或 Archive 记录；它可能创建控制锁。预览不预留修订，实际提交仍须使用 `submit(..., expected_revision=N)`，并接受终态和并发修订校验。

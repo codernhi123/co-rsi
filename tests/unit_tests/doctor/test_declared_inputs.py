@@ -4,7 +4,7 @@
 import pytest
 import yaml
 
-from corsi.doctor import diagnose, failed
+from corsi.application.doctor import diagnose, failed
 from corsi.kernel.recipe import RecipeError, load_recipe
 from corsi.substrate.configuration import fields
 from tests.support.recipe import make_config

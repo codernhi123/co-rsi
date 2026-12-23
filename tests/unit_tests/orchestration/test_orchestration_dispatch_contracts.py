@@ -10,7 +10,7 @@ from corsi.contracts.models import FileState, OperatorContext, TrainTask
 from corsi.kernel.assembly import create_run
 from corsi.kernel.evaluation.managed import construct
 from corsi.kernel.recipe import normalize_recipe
-from corsi.kernel.registry import builtin_registry
+from corsi.orchestration.registry import builtin_registry
 from corsi.orchestration.runtime import OrchestrationRuntime
 from corsi.substrate.storage.snapshot_store import build_snapshot
 from tests.support.advanced_pipeline import advanced_config

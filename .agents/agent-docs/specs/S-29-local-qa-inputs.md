@@ -7,12 +7,12 @@ author_email: zhangzhongteng1@huawei.com
 modules:
 - benchmark-integration
 files:
-- adapters/benchmarks/registry.py
-- adapters/benchmarks/hotpotqa/data.py
-- adapters/benchmarks/hotpotqa/benchmark.py
-- adapters/benchmarks/searchqa/benchmark.py
-- src/corsi/run/experiment.py
-- src/corsi/run/experiment_run.py
+- corsi/adapters/benchmark/registry.py
+- corsi/adapters/benchmark/hotpotqa/data.py
+- corsi/adapters/benchmark/hotpotqa/benchmark.py
+- corsi/adapters/benchmark/searchqa/benchmark.py
+- corsi/application/experiment.py
+- corsi/application/experiment_run.py
 ---
 
 # 用户问答数据准备规约
@@ -23,13 +23,13 @@ files:
 
 | 名称 | `scoring` | 实现入口 |
 | --- | --- | --- |
-| `searchqa` | `skillopt_hard_f1` 或 `text_em_f1` | [data.py](../../../adapters/benchmarks/searchqa/data.py)、[benchmark.py](../../../adapters/benchmarks/searchqa/benchmark.py) |
-| `hotpotqa` | `hotpot_answer_em_f1` | [data.py](../../../adapters/benchmarks/hotpotqa/data.py)、[benchmark.py](../../../adapters/benchmarks/hotpotqa/benchmark.py) |
-| `nq` | `text_em_f1` | [data.py](../../../adapters/benchmarks/nq/data.py)、[benchmark.py](../../../adapters/benchmarks/nq/benchmark.py) |
-| `triviaqa` | `text_em_f1` | [data.py](../../../adapters/benchmarks/triviaqa/data.py)、[benchmark.py](../../../adapters/benchmarks/triviaqa/benchmark.py) |
-| `musique` | `musique_answer_em_f1` | [data.py](../../../adapters/benchmarks/musique/data.py)、[benchmark.py](../../../adapters/benchmarks/musique/benchmark.py) |
+| `searchqa` | `skillopt_hard_f1` 或 `text_em_f1` | [data.py](../../../corsi/adapters/benchmark/searchqa/data.py)、[benchmark.py](../../../corsi/adapters/benchmark/searchqa/benchmark.py) |
+| `hotpotqa` | `hotpot_answer_em_f1` | [data.py](../../../corsi/adapters/benchmark/hotpotqa/data.py)、[benchmark.py](../../../corsi/adapters/benchmark/hotpotqa/benchmark.py) |
+| `nq` | `text_em_f1` | [data.py](../../../corsi/adapters/benchmark/nq/data.py)、[benchmark.py](../../../corsi/adapters/benchmark/nq/benchmark.py) |
+| `triviaqa` | `text_em_f1` | [data.py](../../../corsi/adapters/benchmark/triviaqa/data.py)、[benchmark.py](../../../corsi/adapters/benchmark/triviaqa/benchmark.py) |
+| `musique` | `musique_answer_em_f1` | [data.py](../../../corsi/adapters/benchmark/musique/data.py)、[benchmark.py](../../../corsi/adapters/benchmark/musique/benchmark.py) |
 
-SearchQA 用 `variant: skillopt-hard-f1` 或 `variant: text-em-f1` 选择对应评分协议。其余数据集的评分由 `use` 绑定。内部评分名称来自[注册项](../../../adapters/benchmarks/registry.py)匹配，不根据 Harness 或文件名猜测。SearchQA 的内置 `skillopt2000` 来源继续存在，与本地输入分开选择。其余四项在此注册入口要求本地文件。
+SearchQA 用 `variant: skillopt-hard-f1` 或 `variant: text-em-f1` 选择对应评分协议。其余数据集的评分由 `use` 绑定。内部评分名称来自[注册项](../../../corsi/adapters/benchmark/registry.py)匹配，不根据 Harness 或文件名猜测。SearchQA 的内置 `skillopt2000` 来源继续存在，与本地输入分开选择。其余四项在此注册入口要求本地文件。
 
 最小 Benchmark 配置片段如下；文件路径相对于配置来源解析。这不是可单独执行的完整 Experiment。
 
@@ -60,7 +60,7 @@ benchmark:
 | 普通演进，或非 OPRO 配置提供了 Train | Train、Val、Test |
 | 本地 OPRO 演进 | Train、Test；Val 可省略 |
 
-OPRO 例外见 [experiment.py](../../../src/corsi/run/experiment.py) 的 `local_train_search` 分支及 [OPRO 用例](../../../tests/system_tests/run/experiments/test_user_qa_inputs.py)。历史 F 中“Train 必须配 Val”的笼统说法不适用于当前 OPRO 路径。
+OPRO 例外见 [experiment.py](../../../corsi/application/experiment.py) 的 `local_train_search` 分支及 [OPRO 用例](../../../tests/system_tests/run/experiments/test_user_qa_inputs.py)。历史 F 中“Train 必须配 Val”的笼统说法不适用于当前 OPRO 路径。
 
 ## 3. 准备产物与内容身份
 
@@ -84,7 +84,7 @@ dataset/
 | `scoring`、`selection`、`dataset` | 判分协议、成员选择方式和数据集身份 |
 | runtime 身份 | 参考答案准备结果与来源产物摘要共同参与 |
 
-`verify_local_dataset` 核对格式、数据集与 scoring、成员、数量及文件摘要；身份或内容不一致时拒绝准备。代表实现见 [HotpotQA data.py](../../../adapters/benchmarks/hotpotqa/data.py)与 [benchmark.py](../../../adapters/benchmarks/hotpotqa/benchmark.py)。
+`verify_local_dataset` 核对格式、数据集与 scoring、成员、数量及文件摘要；身份或内容不一致时拒绝准备。代表实现见 [HotpotQA data.py](../../../corsi/adapters/benchmark/hotpotqa/data.py)与 [benchmark.py](../../../corsi/adapters/benchmark/hotpotqa/benchmark.py)。
 
 ## 4. 失败与恢复边界
 

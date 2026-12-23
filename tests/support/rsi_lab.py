@@ -90,7 +90,7 @@ def lab(tmp_path, monkeypatch):
     module_name = f"{api.CORE_MODULE_NAME}_{hashlib.sha256(os.fsencode(tmp_path)).hexdigest()}"
     monkeypatch.setattr(api, "CORE_MODULE_NAME", module_name)
     core = api.load_core()
-    for part in ("src/corsi", "examples", "library"):
+    for part in ("corsi", "examples"):
         (tmp_path / part).mkdir(parents=True)
     monkeypatch.setattr(core, "_container_index", lambda root: {})
     monkeypatch.setattr(core, "_docker_bin", lambda: None)
@@ -118,7 +118,7 @@ def external(tmp_path, monkeypatch):
     core._CONTAINER_CACHE.clear()
     core._OVERVIEW_CACHE.clear()
     root = tmp_path / "platform"
-    for part in ("src/corsi", "examples", "library"):
+    for part in ("corsi", "examples"):
         (root / part).mkdir(parents=True)
     source = tmp_path / "archive"
     (source / "runtime").mkdir(parents=True)

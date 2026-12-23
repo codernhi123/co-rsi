@@ -7,16 +7,16 @@ from dataclasses import asdict
 
 import pytest
 
+from corsi.adapters.shared.experiment_broker import ExperimentBroker
 from corsi.contracts.models import DiagnosisReport, FileState, OperatorContext, ScopeSpec
 from corsi.kernel.state.history import HistoryService
+from corsi.orchestration.operator.optimize.native_agent import NativeOptimize
 from corsi.orchestration.runtime import OrchestrationRuntime
 from corsi.substrate.sandbox.docker_api import DockerAPI
-from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
 from corsi.substrate.storage._archive_storage import artifact_digest, read_regular
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.scope_guard import ScopeGuard
 from corsi.substrate.storage.snapshot_store import build_snapshot
-from library.common.operators.optimize.native_agent import NativeOptimize
 from tests.support.container_resources import address, assert_removed
 from tests.support.liteagent_http import provider
 from tests.support.sandbox_broker import SECRET, service
@@ -91,7 +91,7 @@ def test_optimize_delegates_history_queries_to_broker_edit_worker(tmp_path, monk
         model=dict(
             provider="openai",
             model_name="local-test",
-            client=dict(module="corsi.adapters.workers.client", name="AgentClient", config=worker),
+            client=dict(module="corsi.adapters.worker.client", name="AgentClient", config=worker),
         ),
     )
     kernel.benchmark.update(module=__name__, name="PublicFeedbackBenchmark")

@@ -4,7 +4,7 @@
 import pytest
 import yaml
 
-from corsi.run.experiment import load_experiment
+from corsi.application.experiment import load_experiment
 from tests.unit_tests.run.experiment_configurations import compose_descriptor, entry, write_config
 
 
@@ -55,14 +55,14 @@ def test_native_method_discards_inherited_default_stages_but_checks_local_ones(t
 
 
 def test_jiuwen_and_current_liteagent_method_assembly_coexist(tmp_path, monkeypatch):
-    from corsi.run.experiment import plan_experiment
+    from corsi.application.experiment import plan_experiment
 
     metadata = dict(
         backend="jiuwenswarm",
         source_dir=str(tmp_path / "native/sources/jiuwenswarm"),
         python_executable=str(tmp_path / "native/venv/bin/python"),
     )
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.load_environment", lambda directory: metadata)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.load_environment", lambda directory: metadata)
     for method, benchmark, flow in (
         ("component", "hotpotqa", "default"),
         ("opro", "searchqa", "opro"),
@@ -82,7 +82,7 @@ def test_jiuwen_and_current_liteagent_method_assembly_coexist(tmp_path, monkeypa
         target, worker = jiuwen["target"]["adapter"], jiuwen["worker"]["client"]
         assert target["name"] == "LocalTarget" and target["config"]["backend"] == "jiuwenswarm"
         assert (worker["module"], worker["name"]) == (
-            "corsi.adapters.workers.client",
+            "corsi.adapters.worker.client",
             "AgentClient",
         )
         if method == "component":

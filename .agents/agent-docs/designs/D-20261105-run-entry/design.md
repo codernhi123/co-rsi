@@ -7,10 +7,10 @@ id: D-20261105-run-entry
 modules:
 - run-entry
 files:
-- src/corsi/cli.py
-- src/corsi/run/command.py
-- src/corsi/run/experiment_run.py
-- src/corsi/run/run_format.py
+- corsi/cli/main.py
+- corsi/application/command.py
+- corsi/application/experiment_run.py
+- corsi/kernel/state/run.py
 sources:
 - id: S_12_unified-cli
   author: zhangzhongteng
@@ -149,15 +149,16 @@ CLI、运行准备、格式识别和恢复入口。跨模块接口沿所属 Spec
 
 ```text
 ./
-└── src/corsi/
-    ├── cli.py  # 公开命令
-    └── run/
-        ├── command.py  # 入口调度
-        ├── experiment_run.py  # Experiment 执行
-        └── run_format.py  # 格式、锁和恢复交接
+└── corsi/
+    ├── cli/main.py  # 公开命令
+    ├── application/
+    │   ├── command.py  # 入口调度
+    │   └── experiment_run.py  # Experiment 执行
+    └── kernel/state/
+        └── run.py  # 格式、锁和恢复交接
 ```
 
-[cli.py](../../../../src/corsi/cli.py) · [command.py](../../../../src/corsi/run/command.py) · [experiment_run.py](../../../../src/corsi/run/experiment_run.py) · [run_format.py](../../../../src/corsi/run/run_format.py)
+[main.py](../../../../corsi/cli/main.py) · [command.py](../../../../corsi/application/command.py) · [experiment_run.py](../../../../corsi/application/experiment_run.py) · [run.py](../../../../corsi/kernel/state/run.py)
 
 ## 机制与交接
 

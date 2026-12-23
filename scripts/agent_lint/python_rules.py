@@ -2,7 +2,7 @@
 
 规则来源映射（G.* -> 检查引擎）：
 - Ruff (pyproject.toml):
-  G.FMT.02 -> E501, G.FMT.03 -> E302/E306, G.NAM.01(func/method) -> N802, G.NAM.04 -> A002,
+  G.FMT.02 -> E501, G.FMT.03 -> E302/E306, G.FMT.07 -> I, G.NAM.01(func/method) -> N802, G.NAM.04 -> A002,
   G.TES.01 -> S101, G.ERR.07 -> S110/S112, G.ERR.13 -> TRY203, G.CLS.11 -> SLF001, G.LOG.02 -> T201
 - Ruff (diff-scoped in this module):
   G.CLS.07 -> PLR6301
@@ -17,14 +17,18 @@
   G.VAR.01 -> W0127 (self-assigning-variable)
 - Custom AST (this module, Huawei-specific checks & Ruff blind-spot complements):
   G.OPR.04 -> forbid walrus :=
+  G.SER.03 -> forbid yaml.load() / from yaml import load
+  G.PSL.03 -> forbid sys.path.insert(0, ...) (diff-scoped)
   G.EXP.04 -> comprehension >2 clauses or multiline clause (diff-scoped)
   G.FMT.04 -> no space before slice colon
+  G.FMT.07 -> pre-Py3.11 stdlib import placed after tomllib (diff-scoped)
   G.ERR.09 -> single-tuple except subclass overlap
   G.ERR.13 -> bare reraise without broader fallback except
   G.FNM.03 -> function positional arg count > limit (diff-scoped)
   G.TYP.07 -> local plain dict key access without .get()/KeyError guard (diff-scoped)
   G.TYP.08 -> type() comparison with int/float/bool & type(a) is type(b) exemptions (diff-scoped)
   G.NAM.01 -> module-level literal constant UPPER_CASE & function snake_case (diff-scoped)
+  G.NAM.04 -> builtin-shadowing parameter name (diff-scoped; # noqa: A002 does not suppress)
   G.CLS.11 -> nested class non-self/cls private attribute access (diff-scoped)
   G.FIO.05 -> forbid '+' path/URL concatenation with separator (diff-scoped)
 """
@@ -47,8 +51,11 @@ from pathlib import Path
 RULE_SOURCES = {
     "G.FMT.02": "ruff:E501",
     "G.FMT.03": "ruff:E302,E306",
+    "G.FMT.07": "ruff:I + ast:py311_stdlib_import_order(diff)",
     "G.NAM.01": "ruff:N802 + ast:module_const,func_name(diff)",
-    "G.NAM.04": "ruff:A002",
+    "G.NAM.04": "ruff:A002 + ast:builtin_arg_name(diff)",
+    "G.SER.03": "ast:yaml_load",
+    "G.PSL.03": "ast:sys_path_insert_zero",
     "G.TES.01": "ruff:S101",
     "G.ERR.07": "ruff:S110,S112",
     "G.ERR.13": "ruff:TRY203 + ast:bare_reraise",
@@ -91,6 +98,9 @@ _BUILTIN_EXCEPTIONS = {
 }
 _TYPE_COMPARE_OPS = (ast.Is, ast.IsNot, ast.Eq, ast.NotEq, ast.In, ast.NotIn)
 _EXACT_NUMERIC_TYPES = frozenset({"int", "float"})
+_BUILTIN_ARG_NAMES = frozenset(n for n in vars(builtins) if not (n.startswith("__") and n.endswith("__")))
+_PY311_COMPAT_THIRD_PARTY = frozenset({"tomllib"})
+_PRE_PY311_STDLIB = frozenset(sys.stdlib_module_names) - _PY311_COMPAT_THIRD_PARTY
 _KEY_ERROR_GUARDS = frozenset({"KeyError", "LookupError", "Exception", "BaseException"})
 _MAX_FUNCTION_ARGS = 10
 _UPPER_CONST_RE = re.compile(r"^(_?[A-Z][A-Z0-9_]*|__[a-zA-Z0-9_]+__|_)$")
@@ -377,6 +387,142 @@ def _check_opr_04(tree: ast.AST, rel_str: str, source_lines: list[str]) -> list[
         if not isinstance(node, ast.NamedExpr) or _is_suppressed(source_lines, node.lineno, "G.OPR.04"):
             continue
         issues.append(f"{rel_str}:{node.lineno}: G.OPR.04 禁止使用海象运算符 :=，请改用常规赋值语句")
+    return issues
+
+
+def _is_yaml_load_call(node: ast.Call, yaml_aliases: set[str], load_aliases: set[str]) -> bool:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in load_aliases
+    if not isinstance(func, ast.Attribute) or func.attr != "load":
+        return False
+    return isinstance(func.value, ast.Name) and func.value.id in yaml_aliases
+
+
+def _check_ser_03(tree: ast.AST, rel_str: str, source_lines: list[str]) -> list[str]:
+    yaml_aliases: set[str] = set()
+    load_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "yaml":
+                    yaml_aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "yaml":
+            for alias in node.names:
+                if alias.name == "load":
+                    load_aliases.add(alias.asname or alias.name)
+    if not yaml_aliases and not load_aliases:
+        return []
+    issues: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if not _is_yaml_load_call(node, yaml_aliases, load_aliases):
+            continue
+        if _is_suppressed(source_lines, node.lineno, "G.SER.03"):
+            continue
+        issues.append(
+            f"{rel_str}:{node.lineno}: G.SER.03 禁止使用 yaml.load()，"
+            "请改用 yaml.safe_load() 或 SafeLoader.get_single_data()"
+        )
+    return issues
+
+
+def _is_sys_path_insert_zero(node: ast.Call) -> bool:
+    func = node.func
+    if not isinstance(func, ast.Attribute) or func.attr != "insert":
+        return False
+    target = func.value
+    if not isinstance(target, ast.Attribute) or target.attr != "path":
+        return False
+    if not isinstance(target.value, ast.Name) or target.value.id != "sys":
+        return False
+    if not node.args or not isinstance(node.args[0], ast.Constant):
+        return False
+    first_arg = node.args[0].value
+    return isinstance(first_arg, int) and not isinstance(first_arg, bool) and first_arg == 0
+
+
+def _check_psl_03(tree: ast.AST, rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
+    issues: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _line_intersects(node, lines):
+            continue
+        if not _is_sys_path_insert_zero(node) or _is_suppressed(source_lines, node.lineno, "G.PSL.03"):
+            continue
+        issues.append(
+            f"{rel_str}:{node.lineno}: G.PSL.03 修改 sys.path 时避免使用 insert(0, ...) "
+            "以防模块重名覆盖，请改用 sys.path.append() 或标准包导入"
+        )
+    return issues
+
+
+def _iter_function_args(args: ast.arguments) -> list[ast.arg]:
+    all_args = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+    if args.vararg is not None:
+        all_args.append(args.vararg)
+    if args.kwarg is not None:
+        all_args.append(args.kwarg)
+    return all_args
+
+
+def _check_nam_04_args(tree: ast.AST, rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
+    issues: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for arg in _iter_function_args(node.args):
+            if arg.arg not in _BUILTIN_ARG_NAMES:
+                continue
+            if lines is not None and arg.lineno not in lines:
+                continue
+            if _is_suppressed(source_lines, arg.lineno, "G.NAM.04"):
+                continue
+            issues.append(
+                f"{rel_str}:{arg.lineno}: G.NAM.04 参数名 '{arg.arg}' 重用了内置名"
+                "（# noqa: A002 无法屏蔽上游 CodeCheck，请改名如 fmt/obj/kind）"
+            )
+    return issues
+
+
+def _top_level_import_roots(stmt: ast.stmt) -> list[str]:
+    if isinstance(stmt, ast.Import):
+        return [alias.name.split(".", 1)[0] for alias in stmt.names]
+    if not isinstance(stmt, ast.ImportFrom) or stmt.level != 0:
+        return []
+    if not stmt.module or stmt.module == "__future__":
+        return []
+    return [stmt.module.split(".", 1)[0]]
+
+
+def _check_fmt_07_compat(
+    tree: ast.Module,
+    rel_str: str,
+    source_lines: list[str],
+    lines: set[int] | None,
+) -> list[str]:
+    issues: list[str] = []
+    seen_compat_mod: str | None = None
+    for stmt in tree.body:
+        roots = _top_level_import_roots(stmt)
+        if not roots:
+            continue
+        compat_root = next((root for root in roots if root in _PY311_COMPAT_THIRD_PARTY), None)
+        if compat_root is not None:
+            seen_compat_mod = compat_root
+            continue
+        if seen_compat_mod is None:
+            continue
+        stdlib_root = next((root for root in roots if root in _PRE_PY311_STDLIB), None)
+        if stdlib_root is None or not _line_intersects(stmt, lines):
+            continue
+        if _is_suppressed(source_lines, stmt.lineno, "G.FMT.07"):
+            continue
+        issues.append(
+            f"{rel_str}:{stmt.lineno}: G.FMT.07 标准库导入 '{stdlib_root}' 不应位于 '{seen_compat_mod}' 之后"
+            f"（上游 CodeCheck 将 {seen_compat_mod} 判为第三方库，请改用 'from {seen_compat_mod} import ...' "
+            "并置于其它标准库之后）"
+        )
     return issues
 
 
@@ -718,13 +864,17 @@ def check_file(root: Path, rel: Path, *, diff_only: bool = False, base: str = "H
     issues = _check_err_09(tree, rel_str, source_lines)
     issues.extend(_check_err_13(tree, rel_str, source_lines))
     issues.extend(_check_opr_04(tree, rel_str, source_lines))
+    issues.extend(_check_ser_03(tree, rel_str, source_lines))
+    issues.extend(_check_psl_03(tree, rel_str, source_lines, lines))
     issues.extend(_check_fmt_04(tree, rel_str, source_text, source_lines))
+    issues.extend(_check_fmt_07_compat(tree, rel_str, source_lines, lines))
     issues.extend(_check_fnm_03(tree, rel_str, source_lines, lines))
     issues.extend(_check_typ_07(tree, rel_str, source_lines, lines))
     issues.extend(_check_typ_08(tree, rel_str, source_lines, lines))
     issues.extend(_check_exp_04(tree, rel_str, source_lines, lines))
     issues.extend(_check_nam_01_const(tree, rel_str, source_lines, lines))
     issues.extend(_check_nam_01_func(tree, rel_str, source_lines, lines))
+    issues.extend(_check_nam_04_args(tree, rel_str, source_lines, lines))
     issues.extend(_check_cls_11_nested(tree, rel_str, source_lines, lines))
     issues.extend(_check_fio_05(tree, rel_str, source_lines, lines))
     return issues

@@ -10,10 +10,10 @@ from pathlib import Path
 
 import yaml
 
-from adapters.benchmarks.games.werewolf import benchmark as game_benchmark
+from corsi.adapters.benchmark.games.werewolf import benchmark as game_benchmark
 from corsi.substrate.process.supervision import ProcessRun
 
-from adapters.benchmarks.games.werewolf.context.game.game import LANES
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES
 
 from .seed import SEED
 
@@ -23,7 +23,7 @@ CONTEXT = Path(game_benchmark.__file__).parent / 'context'
 def project(directory):
     """Read only committed framework facts for the existing frontend."""
     from corsi.kernel.state.journal import Journal
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
     from corsi.substrate.storage.archive import Archive
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
     directory = Path(directory)
@@ -94,7 +94,7 @@ def recipe(
             command=sys.executable,
             args=[
                 "-m",
-                "corsi.adapters.workers.native_edit",
+                "corsi.adapters.worker.native_edit",
                 "--backend",
                 lane["backend"],
                 "--workspace",
@@ -127,14 +127,13 @@ def recipe(
         )
 
     return dict(
-        schema_version=1,
         name="werewolf-harness-group",
         target=dict(
             source=str(Path(source).resolve()),
             context=str(CONTEXT),
             include=["agents/**", "context/**"],
             adapter=dict(
-                module="adapters.targets.games.werewolf",
+                module="corsi.adapters.target.games.werewolf",
                 name="Target",
                 config=dict(
                     mode=mode,
@@ -153,9 +152,6 @@ def recipe(
                 rollout_workers=rollout_workers, persistent_sessions=False,
             ),
             operators=dict(
-                select=dict(use='greedy_best'),
-                rollout=dict(use='full_or_random_sampler'),
-                diagnose=dict(use='raw_passthrough'),
                 optimize=dict(
                     use='artifact_single_agent',
                     config=dict(

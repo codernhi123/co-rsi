@@ -26,14 +26,14 @@ The report separates dataset, split and reference sources. Native ALFWorld uses 
 ```bash
 export PYTHONPATH="$PWD/src:$PWD"
 lists_dir="$(mktemp -d)"
-python -m adapters.benchmarks.task_lists --config examples/spreadsheetbench/tsi.yaml \
+python -m corsi.adapters.benchmark.task_lists --config examples/spreadsheetbench/tsi.yaml \
   --cache "$CORSI_SHEET_CACHE" --preset skillopt --counts 20 10 30 --seed 42 --stratify --output "$lists_dir/sheet"
-python -m adapters.benchmarks.task_lists --config examples/spreadsheetbench/tsi.yaml \
+python -m corsi.adapters.benchmark.task_lists --config examples/spreadsheetbench/tsi.yaml \
   --cache "$CORSI_SHEET_CACHE" --ids "$lists_dir/sheet/members.csv" --seed 42 --output "$lists_dir/replay"
 cmp "$lists_dir/sheet/members.json" "$lists_dir/replay/members.json"
-python -m adapters.benchmarks.task_lists --config examples/alfworld/tsi.yaml \
+python -m corsi.adapters.benchmark.task_lists --config examples/alfworld/tsi.yaml \
   --preset native --fractions 0.01 0.05 0.1 --stratify --output "$lists_dir/alf"
-python -m adapters.benchmarks.task_lists --config examples/polyglot/jiuwenswarm-skill.yaml \
+python -m corsi.adapters.benchmark.task_lists --config examples/polyglot/jiuwenswarm-skill.yaml \
   --cache "$CORSI_POLYGLOT_CACHE" --preset dgm --categories python --counts 2 1 1 --output "$lists_dir/code"
 ```
 

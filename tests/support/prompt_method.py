@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import yaml
 
-from corsi.agents.registry import HARNESSES
+from corsi.harness.registry import HARNESSES
 from tests.unit_tests.run.experiment_configurations import configuration, write_single_config
 
 
@@ -51,7 +51,7 @@ def write_prompt_method_config(tmp_path, monkeypatch, method, benchmark):
     if method == "gepa":
         from importlib.resources import files
 
-        template = yaml.safe_load(files("library").joinpath("algorithms/gepa/recipe.yaml").read_text())
+        template = yaml.safe_load(files("corsi.algorithm").joinpath("gepa/recipe.yaml").read_text())
         template["orchestrator"]["config"].update(max_metric_calls=7, reflection_minibatch_size=2)
         document = yaml.safe_load(config.read_text())
         document["orchestrator"] = template["orchestrator"]
@@ -59,7 +59,7 @@ def write_prompt_method_config(tmp_path, monkeypatch, method, benchmark):
     elif method == "ace":
         from importlib.resources import files
 
-        template = yaml.safe_load(files("library").joinpath("algorithms/ace/recipe.yaml").read_bytes())
+        template = yaml.safe_load(files("corsi.algorithm").joinpath("ace/recipe.yaml").read_bytes())
         document = yaml.safe_load(config.read_text())
         template_orch = template["orchestrator"]
         template_orch["config"].update(document.get("orchestrator", {}).get("config", {}))

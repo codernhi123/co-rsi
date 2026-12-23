@@ -1,20 +1,16 @@
 # Runtime identities must match Linux checkouts.
-src/**/*.py text eol=lf
-library/**/*.py text eol=lf
+corsi/**/*.py text eol=lf
 examples/**/*.py text eol=lf
-experiments/**/*.py text eol=lf
 tests/**/*.py text eol=lf
-tools/**/*.py text eol=lf
+scripts/**/*.py text eol=lf
 plugins/**/*.py text eol=lf
-containers/**/*.py text eol=lf
-config/**/*.py text eol=lf
 # Fixed paper rubric and seed fingerprints.
-src/corsi/adapters/benchmarks/paper/judge/prompts/paper_scoring_rubric.md text eol=lf
-src/corsi/adapters/benchmarks/paper/judge/prompts/paper_scoring_experiment_rigor.md text eol=lf
+corsi/adapters/benchmark/paper/judge/prompts/paper_scoring_rubric.md text eol=lf
+corsi/adapters/benchmark/paper/judge/prompts/paper_scoring_experiment_rigor.md text eol=lf
 examples/paper_refinement/seed/sections/introduction.tex text eol=lf
 # Managed backend input fingerprints.
-src/corsi/agents/jiuwenswarm/sources.json text eol=lf
-src/corsi/agents/jiuwenswarm/requirements-linux-py312.lock text eol=lf
+corsi/harness/jiuwenswarm/sources.json text eol=lf
+corsi/harness/jiuwenswarm/requirements-linux-py312.lock text eol=lf
 
 # Enforce LF line endings for shell scripts, configs, and manifests.
 *.sh text eol=lf
@@ -23,7 +19,7 @@ src/corsi/agents/jiuwenswarm/requirements-linux-py312.lock text eol=lf
 *.toml text eol=lf
 
 # Preserve pinned Codex vendor bytes across Windows checkouts.
-src/corsi/agents/codex/seed/** -text
+corsi/harness/codex/seed/** -text
 
 # Keep Git ignore parsing consistent on Windows and Linux.
 .gitignore text eol=lf

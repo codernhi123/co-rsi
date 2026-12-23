@@ -9,13 +9,13 @@ from dataclasses import asdict
 import pytest
 
 from corsi.adapters.shared import broker_task as broker_target
-from corsi.adapters.targets.harness.agent import AgentTarget
-from corsi.agents.codex import materialize_benchmark as materialize_codex
-from corsi.agents.codex.runner import CodexAdapter
-from corsi.agents.liteagent import materialize_benchmark as materialize_liteagent
+from corsi.adapters.target.harness.agent import AgentTarget
 from corsi.contracts.benchmark import Task
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
-from corsi.substrate.evaluation.evaluator import Evaluator
+from corsi.harness.codex import materialize_benchmark as materialize_codex
+from corsi.harness.codex.runner import CodexAdapter
+from corsi.harness.liteagent import materialize_benchmark as materialize_liteagent
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
+from corsi.kernel.evaluation.evaluator import Evaluator
 from corsi.substrate.metering.llm_meter import UsageMeter, UsageRecorder
 from corsi.substrate.preparation import PreparationContext, ScoringContext
 from corsi.substrate.sandbox.gateways.chat import handler
@@ -370,8 +370,8 @@ def test_liteagent_timeout_retries_inside_logical_step(tmp_path, monkeypatch, ex
 def test_contradictory_terminal_preserves_independent_recovery(tmp_path, monkeypatch):
     pytest.importorskip("openai_codex")
     reason = "max_output_tokens"
-    from corsi.adapters.targets.harness.agent import classify_failure
-    from corsi.substrate.evaluation.evaluator import Recovery
+    from corsi.adapters.target.harness.agent import classify_failure
+    from corsi.kernel.evaluation.evaluator import Recovery
     from tests.support.codex_provider import provider as responses_provider
     from tests.support.codex_provider import wire_events
     from tests.support.evaluation import Benchmark

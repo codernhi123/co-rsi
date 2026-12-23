@@ -4,7 +4,7 @@
 import pytest
 
 from corsi.contracts.models import DiagnosisReport, OperatorContext, TrainTask
-from corsi.kernel.execution.supervisor import ExecutionFailed, decode
+from corsi.kernel.dispatch.worker import ExecutionFailed, decode
 from corsi.kernel.state.candidates import CandidateTree
 from corsi.orchestration.runtime import OrchestrationRuntime
 from tests.unit_tests.kernel.runtime_scenarios import Operators, make_kernel

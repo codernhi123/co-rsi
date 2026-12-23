@@ -7,11 +7,11 @@ id: S-01-operator-contracts
 modules:
 - orchestration
 files:
-- src/corsi/contracts/interfaces.py
-- src/corsi/contracts/models.py
-- src/corsi/contracts/validation.py
-- src/corsi/kernel/registry.py
-- library/common/orchestrators/__init__.py
+- corsi/contracts/interfaces.py
+- corsi/contracts/models.py
+- corsi/contracts/validation.py
+- corsi/orchestration/registry.py
+- corsi/orchestration/orchestrator/__init__.py
 - tests/unit_tests/kernel/test_registry.py
 ---
 
@@ -30,7 +30,7 @@ files:
 
 ## 2. 对象、能力与不变量
 
-业务类型由 [models.py](../../../src/corsi/contracts/models.py) 定义，接口与阶段能力由 [interfaces.py](../../../src/corsi/contracts/interfaces.py) 定义。可选版本与可读历史分别提供：前者限定 Select 的选择，后者可以包含失败尝试。
+业务类型由 [models.py](../../../corsi/contracts/models.py) 定义，接口与阶段能力由 [interfaces.py](../../../corsi/contracts/interfaces.py) 定义。可选版本与可读历史分别提供：前者限定 Select 的选择，后者可以包含失败尝试。
 
 `ctx` 携带调用标识、配置及阶段能力。它不默认提供全局工作区或完整评估器。文件视图与评估反馈分别由 Scope 和评估用途限定，能力提供方负责执行相应检查。
 
@@ -81,7 +81,7 @@ FilterContext.history 为 ChangeSummary，包含父本、Train 条件摘要、�
 
 调用前由内核建立阶段上下文，所提供的能力与本次输入范围绑定。候选能力提供路径列举、权限查询、字节读取、写入和删除；模型能力提供调用与流式结果；受限探测能力校验快照及任务范围。相关文件状态、用量归属及探测结果分别遵循 S-02、S-06 和 S-05。
 
-进程内与子进程调用均执行同一套结果检查：结构检查验证返回类型及必需字段，语义检查验证选择范围与本次调用关联。无效结果报告 InvalidOperatorOutput，由内核记录失败；不得自动替换父本、删除非法任务或默认放行。校验入口见 [validation.py](../../../src/corsi/contracts/validation.py)。
+进程内与子进程调用均执行同一套结果检查：结构检查验证返回类型及必需字段，语义检查验证选择范围与本次调用关联。无效结果报告 InvalidOperatorOutput，由内核记录失败；不得自动替换父本、删除非法任务或默认放行。校验入口见 [validation.py](../../../corsi/contracts/validation.py)。
 
 `OperatorContext.config` 保存标量策略与运行参数，`OperatorContext.inputs` 提供本次调用的具名结构化值。Diagnose、Optimize、Filter 及 Gate 可读取框架绑定的数据。使用 `ctx.record(name, value)` 交付具名 JSON 产物。ACE Diagnose 的 `ace-reflection` 包含反思、标记、证据及来源快照，Optimize 另外取得目标快照与操作。AHE Gate 的 `ahe-attribution` 保存预期与实测变化，`Decision.reason` 用于报告说明。来源校验与恢复见 [S-21](S-21-orchestration.md)。
 

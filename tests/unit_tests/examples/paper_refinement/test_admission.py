@@ -4,7 +4,7 @@
 import pytest
 
 from corsi.contracts.validation import OperatorConfigurationError
-from library.common.operators.gate.task_function import TaskFunctionGate
+from corsi.orchestration.operator.gate.task_function import TaskFunctionGate
 from tests.unit_tests.examples.paper_refinement.revision_cases import summary
 
 pytestmark = pytest.mark.unit

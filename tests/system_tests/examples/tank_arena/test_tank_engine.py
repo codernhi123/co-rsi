@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from adapters.benchmarks.games.tank.context import engine
+from corsi.adapters.benchmark.games.tank.context import engine
 from tests.support.paths import PROJECT
 
 pytestmark = pytest.mark.live_env
@@ -20,7 +20,7 @@ requires_node = pytest.mark.skipif(shutil.which("node") is None, reason="Game ex
 @pytest.mark.skipif(not shutil.which("node"), reason="Node >=22 required")
 def test_isolated_policy_hosts_timeout_imports_and_no_host_objects(monkeypatch):
     monkeypatch.setitem(sys.modules, "engine", engine)
-    source_path = PROJECT / "adapters/benchmarks/games/tank/context/match.py"
+    source_path = PROJECT / "corsi/adapters/benchmark/games/tank/context/match.py"
     Controller = runpy.run_path(str(source_path))["Controller"]
     for source in (
         "function act(o){while(true){}}",
@@ -53,8 +53,8 @@ def test_practice_native_and_python_share_frozen_role_and_budget(tmp_path, monke
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    from adapters.targets.games.client import practice
-    from corsi.adapters.workers.agentic.benchmark_tools import ToolSession
+    from corsi.adapters.target.games.client import practice
+    from corsi.adapters.worker.agentic.benchmark_tools import ToolSession
     from corsi.contracts.benchmark_tools import ToolContext
     from corsi.kernel.assembly import _source_snapshot
     from corsi.kernel.recipe import load_recipe
@@ -66,8 +66,8 @@ def test_practice_native_and_python_share_frozen_role_and_budget(tmp_path, monke
     files = {path: entry.content for path, entry in snapshot.files.items()}
     assert "context/task.json" in files
     assert any(path.endswith("learning.py") for path in files)
-    cls = importlib.import_module(f"adapters.targets.games.{game}").PracticeService
-    benchmark = importlib.import_module(f"adapters.benchmarks.games.{game}.benchmark").Benchmark
+    cls = importlib.import_module(f"corsi.adapters.target.games.{game}").PracticeService
+    benchmark = importlib.import_module(f"corsi.adapters.benchmark.games.{game}.benchmark").Benchmark
     role = cls.roles[0]
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     workspace.mkdir()

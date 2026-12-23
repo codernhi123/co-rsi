@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from corsi.run.sandbox_environment import managed_sandbox_session, resolve_sandbox_environment
+from corsi.application.sandbox_environment import managed_sandbox_session, resolve_sandbox_environment
 from corsi.substrate.sandbox import backends as backends_mod
 from corsi.substrate.sandbox import execute
 from corsi.substrate.sandbox.backends import (
@@ -576,7 +576,7 @@ def test_managed_sandbox_session_shares_vault_and_ledger_and_experiment_validate
 
     import yaml
 
-    from corsi.run.experiment import ExperimentError, load_experiment
+    from corsi.application.experiment import ExperimentError, load_experiment
     from tests.unit_tests.run.experiment_profiles import write_experiment_profile
 
     cfg = resolve_sandbox_environment({"backend": "docker", "network": "egress-gateway"})
@@ -635,8 +635,8 @@ def test_docker_default_level_dev_mounts_standalone_bind_and_experiment_run_wiri
 
     import yaml
 
-    import corsi.run.experiment_run as experiment_run
-    import corsi.run.run_format as run_format
+    import corsi.application.experiment_run as experiment_run
+    import corsi.kernel.state.run as run_format
     import corsi.substrate.sandbox as sandbox_mod
     from corsi.substrate.sandbox.backends import resolve_backend
     from corsi.substrate.sandbox.control import active_sandbox_session
@@ -742,15 +742,16 @@ def test_docker_default_level_dev_mounts_standalone_bind_and_experiment_run_wiri
         "effective_experiment_config",
         lambda cfg, _action: cfg,
     )
-    import corsi.run.native_methods as native_methods
+    import corsi.application.native_methods as native_methods
 
     monkeypatch.setattr(native_methods, "preflight", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(native_methods, "audit_eligible", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(native_methods, "completed", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(experiment_run, "_prepare", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("corsi.doctor.environment_checks", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr("corsi.run.swebench_reference.broker_readiness", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr("corsi.run.game_finish.selected_game", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr("corsi.application.doctor.environment_checks", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr("corsi.kernel.dispatch.preflight.environment_checks", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr("corsi.adapters.benchmark.swebench.reference.broker_readiness", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr("corsi.adapters.target.games.finish.selected_game", lambda *_args, **_kwargs: False)
 
     out_dir = tmp_path / "exp-run-dir"
     _view, rc = experiment_run.execute(out_dir, config=exp_path, offline=True)

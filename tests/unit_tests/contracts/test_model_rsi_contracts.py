@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import pytest
 
-from corsi.adapters.trainers import LLaMAFactoryTrainerAdapter, MockTrainerAdapter, UnsupportedTrainingKnobError
-from corsi.adapters.trainers.base import TrainerAdapter
+from corsi.adapters.trainer import LLaMAFactoryTrainerAdapter, UnsupportedTrainingKnobError
+from corsi.adapters.trainer.base import TrainerAdapter
 from corsi.contracts.model_rsi import (
     BUILTIN_FINETUNE_TYPES,
     BUILTIN_INFERENCE_PROTOCOLS,
@@ -21,6 +21,7 @@ from corsi.contracts.model_rsi import (
     TrainRecipeConfig,
     TrainResult,
 )
+from tests.support.mock_trainer import MockTrainerAdapter
 
 
 def test_builtin_constant_aliases_preserved() -> None:

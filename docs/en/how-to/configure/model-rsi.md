@@ -16,7 +16,7 @@ This guide explains how to configure lightweight `ModelRef` pointers and a share
 
 ### 1. Configure `workspace` Target and weight exclusions
 
-Exclude raw weight files in `target.exclude` so weight bytes never enter the snapshot object store. Built-in Targets include `JevBatchServingTarget` (`corsi.adapters.targets.jev_model`), `HybridJevAgentTarget` (`corsi.adapters.targets.harness`), and `LocalCausalChatTarget` (`corsi.adapters.targets.causal_lm`):
+Exclude raw weight files in `target.exclude` so weight bytes never enter the snapshot object store. Built-in Targets include `JevBatchServingTarget` (`corsi.adapters.target.jev_model`), `HybridJevAgentTarget` (`corsi.adapters.target.harness`), and `LocalCausalChatTarget` (`corsi.adapters.target.causal_lm`):
 
 ```yaml
 target:
@@ -27,7 +27,7 @@ target:
     - "**/*.bin"
     - "**/*.gguf"
   adapter:
-    module: corsi.adapters.targets.causal_lm
+    module: corsi.adapters.target.causal_lm
     name: LocalCausalChatTarget
     config:
       blob_store_dir: ./shared_blobs
@@ -53,7 +53,7 @@ uv run corsi run --config my-model-rsi.yaml --output runs/model-rsi --audit-fina
 
 ### 4. Optional: integrate an RSI Lab local model runner
 
-Implement the `LocalModelRunner` protocol (`catalog`, `configuration`, `start`, `read_projection`, `overview_config`, `phase`) in `apps/rsi_lab/tools/rsi_lab_local_model.py` to expose host/accelerator model runners inside RSI Lab.
+Implement the `LocalModelRunner` protocol (`catalog`, `configuration`, `start`, `read_projection`, `overview_config`, `phase`) in `corsi/lab/tools/rsi_lab_local_model.py` to expose host/accelerator model runners inside RSI Lab.
 
 ## Verify success
 

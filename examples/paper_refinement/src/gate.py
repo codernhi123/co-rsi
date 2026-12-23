@@ -4,8 +4,8 @@
 import json
 import math
 
-from adapters.benchmarks.paper.judge.decision import REQUIRED_SCORES, SKIPPED, l1_verdict
-from adapters.benchmarks.paper.judge.pairwise import OUTCOMES
+from corsi.adapters.benchmark.paper.judge.decision import REQUIRED_SCORES, SKIPPED, l1_verdict
+from corsi.adapters.benchmark.paper.judge.pairwise import OUTCOMES
 from corsi.contracts.models import Decision
 from corsi.contracts.validation import OperatorConfigurationError
 from corsi.substrate.configuration import fields

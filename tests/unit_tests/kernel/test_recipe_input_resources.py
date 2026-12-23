@@ -17,7 +17,7 @@ def recipe(tmp_path, name, config):
 
 
 def test_missing_declared_input_blocks_init_before_business_writes(tmp_path):
-    from corsi.doctor import PreflightError
+    from corsi.application.doctor import PreflightError
     from corsi.kernel.assembly import create_run
 
     path = recipe(tmp_path, "DeclaredTarget", dict(dataset_path="missing"))

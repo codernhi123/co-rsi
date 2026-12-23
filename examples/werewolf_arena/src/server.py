@@ -13,8 +13,8 @@ import threading
 import time
 from urllib.parse import parse_qs, urlparse
 from .arena import play
-from adapters.benchmarks.games.werewolf.context.game.game import Game, LANES
-from adapters.benchmarks.games.werewolf.context.game.harness import dumps, publish
+from corsi.adapters.benchmark.games.werewolf.context.game.game import Game, LANES
+from corsi.adapters.benchmark.games.werewolf.context.game.harness import dumps, publish
 
 STATIC = Path(__file__).resolve().parents[1] / 'web'
 

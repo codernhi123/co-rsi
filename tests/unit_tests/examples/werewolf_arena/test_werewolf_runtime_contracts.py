@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from adapters.benchmarks.games.werewolf.context.game.conversation import Conversation
+from corsi.adapters.benchmark.games.werewolf.context.game.conversation import Conversation
 from examples.werewolf_arena.src.managed import SEED, recipe
 
 
@@ -25,9 +25,9 @@ def test_harness_task_declares_two_workers_per_framework_and_only_own_product():
 
 
 def test_native_player_sends_delta_in_the_actual_model_request(tmp_path, monkeypatch):
-    from adapters.benchmarks.games.werewolf.context.game import players
-    from adapters.benchmarks.games.werewolf.context.game.game import LANES, Game
-    from adapters.benchmarks.games.werewolf.context.game.players import Player
+    from corsi.adapters.benchmark.games.werewolf.context.game import players
+    from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES, Game
+    from corsi.adapters.benchmark.games.werewolf.context.game.players import Player
     from examples.werewolf_arena.src.seed import baseline
     from tests.support.liteagent_http import provider
 
@@ -70,7 +70,7 @@ def test_native_player_sends_delta_in_the_actual_model_request(tmp_path, monkeyp
 
 
 def test_jiuwen_native_config_stays_fixed_while_turn_deadlines_change(tmp_path, monkeypatch):
-    from adapters.workers.jiuwenswarm.session import JiuwenSwarmSessionDriver
+    from corsi.adapters.worker.jiuwenswarm.session import JiuwenSwarmSessionDriver
 
     calls = []
 

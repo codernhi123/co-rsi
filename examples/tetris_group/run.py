@@ -17,12 +17,13 @@ def freeze(platform, root):
     runtime = root / "runtime"
     runtime.mkdir(parents=True)
     case = Path("examples/tetris_group")
-    for relative in ("src", "library", "adapters", "config", case):
+    for relative in ("corsi", case):
         shutil.copytree(
             platform / relative, runtime / relative,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
-    shutil.copyfile(platform / "examples/__init__.py", runtime / "examples/__init__.py")
+    if (platform / "examples/__init__.py").is_file():
+        shutil.copyfile(platform / "examples/__init__.py", runtime / "examples/__init__.py")
     shutil.copyfile(platform / "pyproject.toml", runtime / "pyproject.toml")
     return runtime, runtime / case / "recipe.yaml"
 
@@ -51,7 +52,7 @@ def main():
     optimize["agent"]["model"] = model
     optimize["history_directory"] = str(args.root / "tetris-history")
     recipe_path.write_text(yaml.safe_dump(recipe, sort_keys=False))
-    os.environ["PYTHONPATH"] = str(runtime / "src") + ":" + str(runtime)
+    os.environ["PYTHONPATH"] = str(runtime)
     args.export.mkdir(exist_ok=True, parents=True)
     plan = dict(
         model=model,

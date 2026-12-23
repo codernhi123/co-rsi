@@ -94,7 +94,7 @@ def test_components_accept_method_owned_ahe_gate(tmp_path, capsys):
 
 @pytest.mark.usefixtures("local_component_checks")
 def test_preparation_environment_failure_has_no_business_writes(tmp_path, monkeypatch):
-    from corsi.doctor import PreflightError
+    from corsi.application.doctor import PreflightError
     from corsi.kernel.assembly import create_run
     from corsi.kernel.recipe import normalize_recipe
 

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from adapters.benchmarks.games.werewolf.context.game.harness import load
+from corsi.adapters.benchmark.games.werewolf.context.game.harness import load
 
 SEED = Path(__file__).resolve().parents[1] / "seed"
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from corsi.substrate.evaluation.guardrail_check import (
+from corsi.substrate.storage.guardrail_check import (
     HarnessAssetClass,
     is_immutable,
     snapshot_directory_tree,

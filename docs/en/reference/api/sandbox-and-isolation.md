@@ -2,7 +2,7 @@
 
 This reference documents the public extension SPIs and runners for Co-RSI's V2 three-boundary clean sandbox: `SandboxBackend`, `AdmissionController`, declarative environment resolution, and the Stage A runner. Internal transport sanitizers and proxy helpers are excluded.
 
-## [src/corsi/substrate/sandbox/backends/protocol.py](../../../../src/corsi/substrate/sandbox/backends/protocol.py)
+## [corsi/substrate/sandbox/backends/protocol.py](../../../../corsi/substrate/sandbox/backends/protocol.py)
 
 ### SandboxBackend
 
@@ -128,7 +128,7 @@ class MountSpec:
     kind: Literal["bind", "volume"] = "bind"
 ```
 
-## [src/corsi/substrate/sandbox/control/admission.py](../../../../src/corsi/substrate/sandbox/control/admission.py)
+## [corsi/substrate/sandbox/control/admission.py](../../../../corsi/substrate/sandbox/control/admission.py)
 
 ### AdmissionController
 
@@ -210,7 +210,7 @@ class StaticNodeAdmission:
 register_admission("static_node", StaticNodeAdmission, overwrite=True)
 ```
 
-## [src/corsi/run/sandbox_environment.py](../../../../src/corsi/run/sandbox_environment.py)
+## [corsi/application/sandbox_environment.py](../../../../corsi/application/sandbox_environment.py)
 
 ### SandboxEnvironmentConfig
 
@@ -255,14 +255,14 @@ def managed_sandbox_session(config: SandboxEnvironmentConfig, *, ledger_path: st
 Minimal example:
 
 ```python
-from corsi.run.sandbox_environment import managed_sandbox_session, resolve_sandbox_environment
+from corsi.application.sandbox_environment import managed_sandbox_session, resolve_sandbox_environment
 
 cfg = resolve_sandbox_environment({"backend": "os_light", "network": "no-network"})
 with managed_sandbox_session(cfg, ledger_path="/tmp/sandbox-ledger.sqlite3") as session:
     backend = session.backend
 ```
 
-## [src/corsi/substrate/sandbox/target_runner.py](../../../../src/corsi/substrate/sandbox/target_runner.py)
+## [corsi/substrate/sandbox/target_runner.py](../../../../corsi/substrate/sandbox/target_runner.py)
 
 ### SandboxStageAOptions
 

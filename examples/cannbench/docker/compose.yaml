@@ -1,0 +1,57 @@
+services:
+  product:
+    image: corsi-cannbench-runtime:local
+    build:
+      context: ../..
+      dockerfile: examples/cannbench/docker/Dockerfile
+    init: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID, KILL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      CORSI_EXPERIENCE_ENABLED: ${CORSI_EXPERIENCE_ENABLED:-1}
+      CORSI_CANNBENCH_PASSWORD: ${CORSI_CANNBENCH_PASSWORD:?Set the verifier password in the terminal environment}
+    volumes:
+      - ../../corsi:/opt/corsi/corsi:ro
+      - ../../examples/cannbench/optimize_operator.py:/opt/corsi/examples/cannbench/optimize_operator.py:ro
+      - ../../examples/cannbench/task:/opt/corsi/examples/cannbench/task:ro
+      - ../../examples/cannbench/config:/opt/corsi/examples/cannbench/config:ro
+      - ../../examples/cannbench/src:/opt/corsi/examples/cannbench/src:ro
+      - ../../examples/cannbench/knowledge:/opt/corsi/examples/cannbench/knowledge:ro
+      - ${CANNBENCH_ROOT:?Set CANNBENCH_ROOT}/tasks:/opt/private-bench/tasks:ro
+      - ${CANN_RESOURCES_ROOT:?Build and set CANN_RESOURCES_ROOT}:/opt/cann-resources:ro
+      - ${MODEL_CONFIG_DIR:?Set MODEL_CONFIG_DIR}:/run/corsi-private/model-config:ro
+      - ${SSH_KNOWN_HOSTS:?Set SSH_KNOWN_HOSTS}:/root/.ssh/known_hosts:ro
+      - ${INITIAL_PROJECT:?Set INITIAL_PROJECT}:/inputs/initial.tar.gz:ro
+      - ${GRADING_CONFIG:?Set a local verifier grading config}:/inputs/grading.yaml:ro
+      - runs:/work
+    command:
+      - run
+      - --run-dir
+      - /work/runs/${RUN_NAME:-exp-product-01}
+      - --project
+      - /inputs/initial.tar.gz
+      - --dataset-root
+      - /opt/private-bench
+      - --operator
+      - ${OPERATOR:-level1/exp}
+      - --grading-config
+      - /inputs/grading.yaml
+      - --model
+      - ${AGENT_MODEL:-}
+      - --diagnosis-model
+      - ${DIAGNOSIS_MODEL:-${AGENT_MODEL:-}}
+      - --diagnosis-timeout
+      - ${DIAGNOSIS_TIMEOUT:-1800}
+      - --diagnosis-history-chars
+      - ${DIAGNOSIS_HISTORY_CHARS:-24000}
+      - --diagnosis-recent-rounds
+      - ${DIAGNOSIS_RECENT_ROUNDS:-3}
+      - --max-attempts
+      - ${MAX_ATTEMPTS:-1}
+      - --agent-timeout
+      - ${AGENT_TIMEOUT:-2400}
+      - --export-dir
+      - /work/runs/${RUN_NAME:-exp-product-01}-selected
+volumes:
+  runs:

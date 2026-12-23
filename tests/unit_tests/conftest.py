@@ -11,7 +11,7 @@ def configuration_checks(monkeypatch, local_component_checks):
     Only for pure normalization tests. Runtime/preflight acceptance and the
     independent registered-recipe oracle must use the real self-check.
     """
-    from corsi.kernel.execution import preflight
+    from corsi.kernel.dispatch import preflight
 
     def skip_host_probe(*, cancelled):
         if not (not cancelled()):

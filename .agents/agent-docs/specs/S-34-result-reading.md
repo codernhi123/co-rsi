@@ -7,10 +7,10 @@ author_email: zhangzhongteng1@huawei.com
 modules:
 - rsi-lab
 files:
-- apps/rsi_lab/tools/rsi_lab_core.py
-- apps/rsi_lab/tools/rsi_lab_api.py
-- apps/rsi_lab/tools/rsi_lab_records.py
-- src/corsi/views/records.py
+- corsi/lab/tools/rsi_lab_core.py
+- corsi/lab/tools/rsi_lab_api.py
+- corsi/lab/tools/rsi_lab_records.py
+- corsi/report/records.py
 - tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py
 - tests/unit_tests/plugins/rsi_lab/test_run_loading.py
 ---

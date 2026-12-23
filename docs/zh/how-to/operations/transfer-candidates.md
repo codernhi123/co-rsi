@@ -76,7 +76,7 @@ corsi report --output ./runs/transfer-eval --compare ./runs/transfer-baseline
 
 ### 历史迁移配方和数据
 
-历史配方覆盖 SearchQA → MRQA NQ、SearchQA → MRQA TriviaQA 和 HotpotQA → MuSiQue。固定包依次为三个目标提供 75、75、30 道 Test。抽样配方从 FlashRSI 发布题池按各配方的切分参数取样。恢复既有运行时使用创建该运行的 Co-RSI 版本与冻结输入。 [历史配方与路线表](https://gitcode.com/Agent_RSI/CO-RSI/tree/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/experiments/transfer) · [发布题池的版本、校验值与切分记录](https://gitcode.com/Agent_RSI/CO-RSI/blob/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/src/corsi/adapters/benchmarks/context_qa/assets/sources.json) · [对比条件与预算说明](../../../../examples/searchqa_harness/README.md#对比条件与预算说明)
+历史配方覆盖 SearchQA → MRQA NQ、SearchQA → MRQA TriviaQA 和 HotpotQA → MuSiQue。固定包依次为三个目标提供 75、75、30 道 Test。抽样配方从 FlashRSI 发布题池按各配方的切分参数取样。恢复既有运行时使用创建该运行的 Co-RSI 版本与冻结输入。 [历史配方与路线表](https://gitcode.com/Agent_RSI/CO-RSI/tree/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/experiments/transfer) · [发布题池的版本、校验值与切分记录](https://gitcode.com/Agent_RSI/CO-RSI/blob/9084a0fa153125acc68f0e8dcc5f3f30c872bed1/src/corsi/adapters/benchmarks/context_qa/assets/sources.json) · [对比条件与预算说明](../../../../examples/searchqa/README.md#对比条件与预算说明)
 
 ## 相关参考
 

@@ -1,8 +1,8 @@
 import hashlib
 import json
 
-from adapters.benchmarks.registry import BENCHMARKS
-from corsi.adapters.benchmarks.registration import Registration, registration
+from corsi.adapters.benchmark.registration import Registration, registration
+from corsi.adapters.benchmark.registry import BENCHMARKS
 
 SPLITS = ("train", "val", "test")
 

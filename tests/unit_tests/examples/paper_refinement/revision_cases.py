@@ -8,10 +8,10 @@ import pytest
 
 from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
 from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, SurfaceSpec, SurfaceView
+from corsi.orchestration.operator.diagnose.artifact import ArtifactDiagnoser
+from corsi.orchestration.operator.optimize.artifact import ArtifactPatch
 from corsi.substrate.storage.scope_guard import ScopeGuard
 from corsi.substrate.storage.snapshot_store import CandidateDirectory
-from library.common.operators.diagnose.artifact import ArtifactDiagnoser
-from library.common.operators.optimize.artifact import ArtifactPatch
 from tests.support.paths import PROJECT
 from tests.unit_tests.examples.paper_refinement.seed_files import case_files
 

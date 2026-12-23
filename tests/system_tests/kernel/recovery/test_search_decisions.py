@@ -16,9 +16,9 @@ import pytest
 
 from corsi.contracts.interfaces import DiagnoseContext
 from corsi.contracts.models import DiagnosisReport, OperatorContext, Selection, VersionSummary
-from corsi.kernel.execution.supervisor import decode
+from corsi.kernel.dispatch.worker import decode
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 from corsi.orchestration.runtime import BoundOperator, OrchestrationRuntime
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
 from corsi.substrate.metering.llm_meter import UsageRecorder
 from tests.unit_tests.kernel.runtime_scenarios import Target, make_kernel
 
@@ -330,7 +330,7 @@ def test_delivers_multiple_completed_keys_in_observed_order_and_replays(tmp_path
 if __name__ == "__main__":
     kernel, root = make_search_kernel(Path(sys.argv[1]), sys.argv[2])
     # After an owner SIGKILL the supervisor may still be publishing its proof.
-    from corsi.kernel.execution.supervisor import ExecutionUncertain
+    from corsi.kernel.dispatch.worker import ExecutionUncertain
 
     deadline = time.monotonic() + 10
     while True:

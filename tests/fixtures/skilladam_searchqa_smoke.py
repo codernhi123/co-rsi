@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import yaml
 
-from adapters.benchmarks.searchqa.data import PREFIX, SEPARATOR, build_local, write_local_dataset
+from corsi.adapters.benchmark.searchqa.data import PREFIX, SEPARATOR, build_local, write_local_dataset
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from tests.fixtures.hgm_searchqa_smoke import prepare as prepare_searchqa
 from tests.support.recipe_components import OfflineModel, Usage
@@ -60,7 +60,7 @@ def prepare(destination, *, rounds=1):
     config.get("target").update(include=[SKILL], adapter=dict(module=__spec__.name, name="Target"))
     config.get("scope").update(editable=[SKILL])
     config.get("worker").update(client=dict(module=__spec__.name, name="Worker"))
-    fragment = Path(__file__).resolve().parents[2] / "library/algorithms/skilladam/recipe.yaml"
+    fragment = Path(__file__).resolve().parents[2] / "corsi/algorithm/skilladam/recipe.yaml"
     method = yaml.safe_load(fragment.read_text(encoding="utf-8")).get("orchestrator")
     method["config"].update(batch_size=2, min_iterations=1, max_iterations=rounds, patch_attempts=2)
     config["loop"]["max_attempts"] = rounds

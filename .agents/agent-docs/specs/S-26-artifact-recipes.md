@@ -7,13 +7,13 @@ author_email: yongkang_guo@pku.edu.cn
 modules:
 - rsi-lab
 files:
-- apps/rsi_lab/tools/rsi_lab_core.py
-- apps/rsi_lab/tools/rsi_lab_api.py
-- apps/rsi_lab/frontend/app.js
-- apps/rsi_lab/tools/rsi_lab_records.py
-- apps/rsi_lab/tools/rsi_lab_snapshot_export.py
-- apps/rsi_lab/tools/rsi_lab_cannbench.py
-- apps/rsi_lab/tools/rsi_lab_cannbench_runtime.py
+- corsi/lab/tools/rsi_lab_core.py
+- corsi/lab/tools/rsi_lab_api.py
+- corsi/lab/static/app.js
+- corsi/lab/tools/rsi_lab_records.py
+- corsi/lab/tools/rsi_lab_snapshot_export.py
+- corsi/lab/tools/rsi_lab_cannbench.py
+- corsi/lab/tools/rsi_lab_cannbench_runtime.py
 - examples/paper_refinement/rsi-lab-artifact.yaml
 - examples/cannbench/rsi-lab-artifact.yaml
 updated: '2026-12-01'
@@ -36,7 +36,7 @@ RSI Lab 从官方案例清单发现 `examples/<id>/rsi-lab-artifact.yaml` 产物
 
 ### 论文候选预览
 
-产物实验详情的「论文产物」通过 `GET /api/artifact` 按运行名查询快照和相关评估、Filter 与 Gate 记录。指定 `snapshot` 后，`view=file` 读取所选文件及相对父稿的差异，`view=pdf` 读取该快照的构建状态。未找到缓存时返回 `built=false`，显式提供 `compile=1` 才请求在该运行绑定的产物运行环境中构建缺失的 PDF。页面显示构建错误或已有页图。PDF 缺失时下载返回 `PDF_MISSING`，渲染依赖缺失导致无页图时仍可下载已生成的 PDF。快照、差异及缓存身份见 [S-23](S-23-paper-refinement.md#5-候选差异与构建产物)。 [预览实现](../../../apps/rsi_lab/tools/rsi_lab_core.py)
+产物实验详情的「论文产物」通过 `GET /api/artifact` 按运行名查询快照和相关评估、Filter 与 Gate 记录。指定 `snapshot` 后，`view=file` 读取所选文件及相对父稿的差异，`view=pdf` 读取该快照的构建状态。未找到缓存时返回 `built=false`，显式提供 `compile=1` 才请求在该运行绑定的产物运行环境中构建缺失的 PDF。页面显示构建错误或已有页图。PDF 缺失时下载返回 `PDF_MISSING`，渲染依赖缺失导致无页图时仍可下载已生成的 PDF。快照、差异及缓存身份见 [S-23](S-23-paper-refinement.md#5-候选差异与构建产物)。 [预览实现](../../../corsi/lab/tools/rsi_lab_core.py)
 
 `GET /api/artifact?view=list` 按归档顺序读取可识别的快照、评分和阶段事件。读取时跳过无法解析为 JSON、顶层不是对象或缺少对象形式 `event` 的行。坏行前后的有效记录继续参与列表构造。
 
@@ -64,7 +64,7 @@ prepare_seed 在 context/ 放入统一任务知识与目标；实际 CLI 准备�
 
 ### 通用群体方法与任务表单
 
-config/artifact_methods/artifact_group.yaml 注册为 artifact 专用方法模板 artifact_group，独立于游戏；方法只提供群体编排与执行默认值。任务须提供 context/task.json 多角色目标/编辑范围及 Target/Benchmark 群体评价接口。单体任务未声明多角色时方法显示不兼容。config/official_cases.json 登记 examples/tetris_group/rsi-lab-artifact.yaml，默认提供原六方向俄罗斯方块任务；任务仍拥有知识、规则、指标和原生运行镜像。
+corsi/orchestration/artifact_methods/artifact_group.yaml 注册为 artifact 专用方法模板 artifact_group，独立于游戏；方法只提供群体编排与执行默认值。任务须提供 context/task.json 多角色目标/编辑范围及 Target/Benchmark 群体评价接口。单体任务未声明多角色时方法显示不兼容。config/official_cases.json 登记 examples/tetris_group/rsi-lab-artifact.yaml，默认提供原六方向俄罗斯方块任务；任务仍拥有知识、规则、指标和原生运行镜像。
 
 POST /api/experiment 的产物表单支持 method=artifact_group、orchestrator_config 和 operator_configs（按阶段的 JSON 参数补丁），以及并发字段 max_operator_calls/max_active_workers。参数逐层合并、拒绝明文凭据，预览/保存/启动共用同一路径；运行状态目录按 manifest.run_paths 固定到当前 /work 内。input_fingerprint=task_snapshot 在装配时按声明纳入的任务文件生成摘要。恢复继续使用原冻结输入。表单隐藏群体 Recipe 中未派发调用的 Select、Rollout、Diagnose 绑定。可选执行策略和参数来自运行时注册表及方法模板。 [群体绑定规则](S-11-recipe-assembly.md#39-显式绑定准备与冻结)
 

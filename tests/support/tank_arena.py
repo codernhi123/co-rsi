@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from corsi.adapters.workers.continuous_session.manager import TURN_IDENTITY, write_json
+from corsi.adapters.worker.continuous_session.manager import TURN_IDENTITY, write_json
 from corsi.substrate.configuration import fields
 from tests.fixtures.continuous_session_driver import OfflineSessionDriver
 

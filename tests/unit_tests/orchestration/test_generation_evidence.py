@@ -7,10 +7,10 @@ import pytest
 
 from corsi.contracts.models import DiagnosisReport, OperatorContext
 from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
-from corsi.kernel.execution.supervisor import encode
+from corsi.kernel.dispatch.worker import encode
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 from corsi.kernel.state.candidates import CandidateTree
 from corsi.orchestration.runtime import OrchestrationRuntime
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
 from corsi.substrate.storage.archive import EventValidationError
 from tests.unit_tests.kernel.runtime_scenarios import make_kernel
 

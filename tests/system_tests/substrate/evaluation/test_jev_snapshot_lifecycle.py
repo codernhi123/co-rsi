@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from corsi.adapters.targets.jev_model import JevBatchServingTarget
+from corsi.adapters.target.jev_model import JevBatchServingTarget
 from corsi.contracts.model_rsi import ModelRef
 from corsi.contracts.models import FileState
-from corsi.substrate.evaluation.evaluator import Evaluator, Task
+from corsi.kernel.evaluation.evaluator import Evaluator, Task
 from corsi.substrate.storage.blob_store import BlobStore
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 from tests.support.benchmark import evaluation_prepared

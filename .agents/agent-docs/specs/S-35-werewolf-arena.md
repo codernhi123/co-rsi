@@ -7,9 +7,9 @@ id: S-35-werewolf-arena
 modules:
 - werewolf-arena
 files:
-- adapters/benchmarks/games/werewolf/context/game/game.py
-- adapters/benchmarks/games/werewolf/context/game/harness.py
-- adapters/benchmarks/games/werewolf/context/game/players.py
+- corsi/adapters/benchmark/games/werewolf/context/game/game.py
+- corsi/adapters/benchmark/games/werewolf/context/game/harness.py
+- corsi/adapters/benchmark/games/werewolf/context/game/players.py
 - examples/werewolf_arena/src/arena.py
 - examples/werewolf_arena/src/optimize.py
 - examples/werewolf_arena/src/server.py
@@ -22,7 +22,7 @@ files:
 
 ## 范围
 
-默认场景为六人守卫局，复用 artifact_group、artifact_single_agent 和 group_lexicographic。游戏规则、身份和本地探测工具由 adapters/benchmarks/games/werewolf/context 提供。各方向的起始 Harness、目标与优化器设置位于 examples/werewolf_arena/seed。旧八人冻结运行使用原源码与原配方；不得将新规则套进原运行恢复。
+默认场景为六人守卫局，复用 artifact_group、artifact_single_agent 和 group_lexicographic。游戏规则、身份和本地探测工具由 corsi/adapters/benchmark/games/werewolf/context 提供。各方向的起始 Harness、目标与优化器设置位于 examples/werewolf_arena/seed。旧八人冻结运行使用原源码与原配方；不得将新规则套进原运行恢复。
 
 ## 不变量
 

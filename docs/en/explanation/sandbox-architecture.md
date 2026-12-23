@@ -45,7 +45,7 @@ Operating systems and deployment hosts differ in kernel-level isolation primitiv
 
 Use `os_light` (Linux `bubblewrap` + seccomp or macOS `sandbox-exec` SBPL) for fast local development and offline tests. Switch to `docker` (preferring gVisor `runsc` where available) or `remote_broker` for controlled egress, untrusted container images, and formal evaluations.
 
-Source entry points: [Control plane](../../../src/corsi/substrate/sandbox/control/) · [Execution backends](../../../src/corsi/substrate/sandbox/backends/) · [Trusted egress vault](../../../src/corsi/substrate/sandbox/egress/) · [Stage A runner](../../../src/corsi/substrate/sandbox/target_runner.py)
+Source entry points: [Control plane](../../../corsi/substrate/sandbox/control/) · [Execution backends](../../../corsi/substrate/sandbox/backends/) · [Trusted egress vault](../../../corsi/substrate/sandbox/egress/) · [Stage A runner](../../../corsi/substrate/sandbox/target_runner.py)
 
 ---
 

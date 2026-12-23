@@ -7,11 +7,11 @@ id: S-04-version-records
 modules:
 - run-records
 files:
-- src/corsi/substrate/storage/archive.py
-- src/corsi/substrate/storage/_archive_storage.py
-- src/corsi/contracts/records.py
-- src/corsi/substrate/storage/run_events.py
-- src/corsi/kernel/state/journal.py
+- corsi/substrate/storage/archive.py
+- corsi/substrate/storage/_archive_storage.py
+- corsi/contracts/records.py
+- corsi/substrate/storage/run_events.py
+- corsi/kernel/state/journal.py
 ---
 
 
@@ -61,7 +61,7 @@ archive.jsonl 是运行的事实权威，详细产物由带路径和摘要的引
 
 `Archive.append(event)` 持久化事件并返回带 sequence 的记录；`get(record_id)`、`query(...)`、`attempt(attempt_id)` 和 `evaluation(evaluation_id)` 查询事实。`write_artifact` / `write_json_artifact` 发布不可变产物；`accepted_versions()` 重建接受版本；`operator_history()` 返回允许的历史投影；`repair_tail()` 显式修复损坏尾部。
 
-定义入口：[archive.py](../../../src/corsi/substrate/storage/archive.py)、[_archive_storage.py](../../../src/corsi/substrate/storage/_archive_storage.py)、[records.py](../../../src/corsi/contracts/records.py)。
+定义入口：[archive.py](../../../corsi/substrate/storage/archive.py)、[_archive_storage.py](../../../corsi/substrate/storage/_archive_storage.py)、[records.py](../../../corsi/contracts/records.py)。
 
 ### 3.1 追加记录与详细产物
 

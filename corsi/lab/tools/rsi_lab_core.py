@@ -1,0 +1,7502 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Read-only adapters and run control for the CO-RSI evaluation platform.
+
+Run inspection reads committed records. Experiment scope and schema queries use
+the selected platform's Python so they share the compiler's behavior.
+"""
+
+from __future__ import annotations
+
+import ast
+import base64
+import difflib
+import hashlib
+import importlib.util
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+from typing import Any
+from urllib.parse import urlsplit
+
+STAGES: tuple[str, ...] = ("select", "rollout", "diagnose", "optimize", "filter", "gate")
+FULL_POOL_BENCHMARKS = ("aime", "searchqa")
+STAGE_LABELS: dict[str, str] = {
+    "select": "选择 Select",
+    "rollout": "采样 Rollout",
+    "diagnose": "诊断 Diagnose",
+    "optimize": "优化 Optimize",
+    "filter": "初筛 Filter",
+    "gate": "准入 Gate",
+}
+PIPELINE_STEPS: tuple[str, ...] = ("prepare", "init", "run")
+DEFAULT_IMAGE = "corsi-corsi:latest"
+
+HARNESS_IMAGES = {"jiuwenswarm": "corsi-jiuwenswarm-runtime:local"}
+# GEPA operators read per-task validation scores, which only exist in population mode.
+GEPA_OPERATORS = (
+    "gepa_pareto_selector",
+    "gepa_minibatch_sampler",
+    "gepa_reflection",
+    "gepa_instruction",
+    "gepa_minibatch_guard",
+)
+LAB_STATE_DIR = ".rsi_lab"
+WORKSPACE_CONFIGS = Path("local_runs") / LAB_STATE_DIR / "configs"
+OFFICIAL_CASES = Path("corsi/application/catalog/catalog.yaml")
+OFFICIAL_CASES_LEGACY = Path("corsi/application/catalog/official_cases.json")
+SAFE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+
+_PROCESSES: dict[str, Any] = {}
+_JOBS_LOCK = threading.Lock()
+_CONTROL_LOCK = threading.RLock()
+_SYNC_LOCK = threading.RLock()
+
+_RECORDS_SPEC = importlib.util.spec_from_file_location(
+    "rsi_lab_records", Path(__file__).with_name("rsi_lab_records.py")
+)
+records = importlib.util.module_from_spec(_RECORDS_SPEC)
+_RECORDS_SPEC.loader.exec_module(records)
+records = records.projection
+
+_MODELS_SPEC = importlib.util.spec_from_file_location("rsi_lab_models", Path(__file__).with_name("rsi_lab_models.py"))
+models = importlib.util.module_from_spec(_MODELS_SPEC)
+_MODELS_SPEC.loader.exec_module(models)
+
+
+class LabError(RuntimeError):
+    """A request problem that should be reported back as a failed result."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@contextmanager
+def control_job_update():
+    """Serialize control and job-state changes in the shared lock order."""
+    with _CONTROL_LOCK, _JOBS_LOCK:
+        yield
+
+
+def failure(code: str, message: str, **extra: Any) -> dict[str, Any]:
+    """Build the standard failed-result payload."""
+    payload: dict[str, Any] = {"success": False, "code": code, "error": message}
+    payload.update(extra)
+    return payload
+
+
+def claim_workspace(root: Path) -> None:
+    """Share process ownership between HTTP, Gateway and native chat tools."""
+    path = Path(__file__).with_name("rsi_lab_ownership.py")
+    name = "rsi_lab_ownership_" + hashlib.sha256(str(path.resolve()).encode() + path.read_bytes()).hexdigest()[:16]
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, path)
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        module = sys.modules.setdefault(name, loaded)
+    module.acquire(root)
+
+
+def iso_to_ts(value: Any) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def resolve_platform_root(raw: Any) -> Path:
+    """Validate a user-provided CO-RSI workspace or repository directory."""
+    text = str(raw or "").strip().strip('"')
+    if not text:
+        raise LabError("PLATFORM_ROOT_REQUIRED", "需要传入 platform_root（CO-RSI 项目根目录的绝对路径）")
+    root = Path(text).expanduser()
+    if not root.is_absolute():
+        raise LabError("PLATFORM_ROOT_NOT_ABSOLUTE", f"platform_root 必须是绝对路径：{text}")
+    if not root.is_dir():
+        raise LabError("PLATFORM_ROOT_MISSING", f"目录不存在：{root}")
+    has_checkout = (root / "examples").exists() and (root / "corsi").exists()
+    pkg_catalog = _package_catalog_dir()
+    has_packaged_catalog = pkg_catalog is not None and (pkg_catalog / "catalog.yaml").is_file()
+    if not (has_checkout or has_packaged_catalog):
+        missing = [name for name in ("examples", "corsi") if not (root / name).exists()]
+        raise LabError(
+            "PLATFORM_ROOT_INVALID",
+            f"不是 CO-RSI 平台目录，缺少：{', '.join(missing)}",
+        )
+    return root.resolve()
+
+
+def platform_skills(root: Path) -> Path:
+    """Find the project skills in a current or nested source checkout."""
+    skills = root / ".agents" / "skills"
+    if not skills.is_dir() and root.parts[-2:] == ("CO-RSI", "v1_mvp"):
+        return root.parent.parent / ".agents" / "skills"
+    return skills
+
+
+def platform_health(root: Path) -> dict[str, Any]:
+    """Report which execution prerequisites exist on this host."""
+    docker = _docker_bin()
+    images: list[str] = []
+    docker_error = None
+    if docker:
+        try:
+            done = subprocess.run(
+                [docker, "images", "--format", "{{.Repository}}:{{.Tag}}"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=25,
+                check=False,
+            )
+            if done.returncode == 0:
+                images = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+            else:
+                docker_error = (done.stderr or "").strip()[:400] or f"exit={done.returncode}"
+        except (OSError, subprocess.SubprocessError) as exc:
+            docker_error = str(exc)[:400]
+    env_file = resolve_env_file(root)
+    image = read_settings(root).get("image") or DEFAULT_IMAGE
+    corsi_images = [name for name in images if name.lower().startswith("corsi")]
+    warnings: list[str] = []
+    if not docker:
+        warnings.append("未找到 docker，无法启动新实验（仍可浏览已有运行记录）")
+    elif docker_error:
+        warnings.append(f"docker 查询失败：{docker_error}")
+    if docker and not docker_error and image not in images:
+        warnings.append(f"本机未找到配置的镜像 {image}，请在实验设置中选择可用镜像")
+    if env_file is None:
+        warnings.append("未找到模型凭证 .env（需要 OPENAI_API_KEY / OPENAI_BASE_URL / MODEL_NAME）")
+    return {
+        "docker_available": bool(docker),
+        "docker_path": docker,
+        "docker_error": docker_error,
+        "images": corsi_images[:20],
+        "image_count": len(corsi_images),
+        "env_file": str(env_file) if env_file else None,
+        "warnings": warnings,
+        "experiments": len(list(_selectable_configs(root))),
+        "local_runs": sum(1 for child in (root / "local_runs").iterdir() if child.is_dir())
+        if (root / "local_runs").is_dir()
+        else 0,
+    }
+
+
+def find_env_file(root: Path) -> Path | None:
+    """Locate the model credential file the container mounts as /run/model.env."""
+    candidates = (root / ".env",)
+    if root.parts[-2:] == ("CO-RSI", "v1_mvp"):
+        candidates += (root.parent.parent / ".env", root.parent / ".env")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _yaml_module() -> Any:
+    try:
+        import yaml
+
+        return yaml
+    except ImportError:
+        return None
+
+
+yaml_module = _yaml_module
+
+
+def _parse_scalar(text: str) -> Any:
+    value = text.strip()
+    if not value:
+        return None
+    if value[0] in "{[(":
+        return _parse_inline(value)
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    lowered = value.lower()
+    if lowered in ("true", "yes"):
+        return True
+    if lowered in ("false", "no"):
+        return False
+    if lowered in ("null", "~", "none"):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        pass
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    return value
+
+
+def _split_top(text: str) -> list[str]:
+    parts: list[str] = []
+    buffer: list[str] = []
+    depth = 0
+    quote = ""
+    for char in text:
+        if quote:
+            buffer.append(char)
+            if char == quote:
+                quote = ""
+            continue
+        if char in "\"'":
+            quote = char
+            buffer.append(char)
+            continue
+        if char in "{[(":
+            depth += 1
+        elif char in "}])":
+            depth -= 1
+        if char == "," and depth == 0:
+            parts.append("".join(buffer))
+            buffer = []
+            continue
+        buffer.append(char)
+    if buffer:
+        parts.append("".join(buffer))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _parse_inline(text: str) -> Any:
+    body = text.strip()
+    if body.startswith("{"):
+        inner = body[1:-1] if body.endswith("}") else body[1:]
+        result: dict[str, Any] = {}
+        for item in _split_top(inner):
+            if ":" not in item:
+                continue
+            key, _, rest = item.partition(":")
+            result[str(_parse_scalar(key))] = _parse_scalar(rest)
+        return result
+    if body.startswith("["):
+        inner = body[1:-1] if body.endswith("]") else body[1:]
+        return [_parse_scalar(item) for item in _split_top(inner)]
+    return _parse_scalar(text)
+
+
+def _parse_block(lines: list[str], start: int, indent: int) -> tuple[dict[str, Any], int]:
+    node: dict[str, Any] = {}
+    index = start
+    while index < len(lines):
+        raw = lines[index]
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            index += 1
+            continue
+        current = len(raw) - len(raw.lstrip(" "))
+        if current < indent:
+            break
+        if current > indent or ":" not in stripped:
+            index += 1
+            continue
+        key, _, rest = stripped.partition(":")
+        key = key.strip().strip("\"'")
+        rest = rest.strip()
+        if rest in (">", ">-", "|", "|-"):
+            block: list[str] = []
+            index += 1
+            while index < len(lines):
+                line = lines[index]
+                if not line.strip():
+                    block.append("")
+                    index += 1
+                    continue
+                if len(line) - len(line.lstrip(" ")) <= indent:
+                    break
+                block.append(line.strip())
+                index += 1
+            node[key] = " ".join(part for part in block if part)
+            continue
+        if rest == "":
+            lookahead = index + 1
+            child_indent = None
+            while lookahead < len(lines):
+                candidate = lines[lookahead]
+                if candidate.strip() and not candidate.strip().startswith("#"):
+                    depth = len(candidate) - len(candidate.lstrip(" "))
+                    child_indent = depth if depth > indent else None
+                    break
+                lookahead += 1
+            if child_indent is None:
+                node[key] = {}
+                index += 1
+                continue
+            child, index = _parse_block(lines, index + 1, child_indent)
+            node[key] = child
+            continue
+        node[key] = _parse_scalar(rest)
+        index += 1
+    return node, index
+
+
+def parse_simple_yaml(text: str) -> dict[str, Any]:
+    """Parse the flat mapping/inline-dict subset used by experiment YAML files."""
+    parsed, _ = _parse_block(text.splitlines(), 0, 0)
+    return parsed
+
+
+def load_mapping(path: Path) -> tuple[dict[str, Any], str]:
+    """Load one YAML mapping, preferring PyYAML and falling back to a local reader."""
+    text = path.read_text(encoding="utf-8")
+    module = _yaml_module()
+    if module is not None:
+        loaded = module.safe_load(text)
+        return (loaded if isinstance(loaded, dict) else {}), "yaml"
+    return parse_simple_yaml(text), "simple"
+
+
+def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in override.items():
+        current = merged.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            merged[key] = _merge(current, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _merge_operators(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Replace a stage binding as a whole when use/module/name changes, else merge config."""
+    merged = dict(base)
+    for stage, binding in override.items():
+        if not isinstance(binding, dict):
+            merged[stage] = binding
+            continue
+        current = merged.get(stage) if isinstance(merged.get(stage), dict) else {}
+        replaced = any(key in binding for key in ("use", "module", "name"))
+        if replaced:
+            merged[stage] = binding
+            continue
+        stage_config = dict(current)
+        if isinstance(binding.get("config"), dict) and isinstance(stage_config.get("config"), dict):
+            stage_config["config"] = _merge(stage_config["config"], binding["config"])
+        for key, value in binding.items():
+            if key == "config" and isinstance(value, dict) and isinstance(stage_config.get("config"), dict):
+                continue
+            stage_config[key] = value
+        merged[stage] = stage_config
+    return merged
+
+
+def _relative_to(base: Path, path: Path) -> str:
+    try:
+        return path.relative_to(base).as_posix()
+    except ValueError:
+        pkg = _package_corsi_dir()
+        if pkg is not None and path.is_relative_to(pkg):
+            return ("corsi" / path.relative_to(pkg)).as_posix()
+        return path.as_posix()
+
+
+def _rebase_experiment_paths(data: dict[str, Any], origin: Path, destination: Path) -> None:
+    agent = data.get("agent")
+    target = data.get("target")
+    agent_target = target if isinstance(target, dict) and target.get("kind") == "agent" else None
+    loop = data.get("loop")
+    budget = loop.get("budget") if isinstance(loop, dict) else None
+    worker = data.get("worker")
+    if worker is None and isinstance(agent, dict):
+        worker = agent.get("worker")
+    for mapping, keys in (
+        (data, ("recipe",)),
+        (agent, ("environment", "components_file")),
+        (agent_target, ("environment", "components_file")),
+        (worker, ("environment",)),
+        (budget, ("price_file",)),
+    ):
+        if not isinstance(mapping, dict):
+            continue
+        for key in keys:
+            value = mapping.get(key)
+            relative = isinstance(value, str) and value.strip() and not Path(value).is_absolute()
+            if relative and not (key == "environment" and value.startswith("/")):
+                path = (origin / value).resolve()
+                mapping[key] = os.path.relpath(path, destination).replace("\\", "/")
+
+
+def _selectable_configs(root: Path):
+    visited = set()
+    root_recipe = (root / "recipe.yaml").resolve()
+    if root_recipe.is_file():
+        visited.add(root_recipe)
+        yield root_recipe
+    pkg = _package_corsi_dir()
+    for relative in _official_cases(root)["configurations"].values():
+        path = root / relative
+        if not path.is_file() and pkg is not None and str(relative).startswith("corsi/"):
+            candidate = pkg / str(relative).removeprefix("corsi/")
+            if candidate.is_file():
+                path = candidate
+        if path.is_file():
+            resolved = path.resolve()
+            if resolved not in visited:
+                visited.add(resolved)
+                yield path
+    for directory, pattern in (
+        (root / "examples", "*/recipe.yaml"),
+        (root / "examples/swebench", "*.yaml"),
+        (root / WORKSPACE_CONFIGS, "generated/*.yaml"),
+        (root / WORKSPACE_CONFIGS, "imports/*.yaml"),
+        (root / WORKSPACE_CONFIGS, "datasets/*/baseline.yaml"),
+    ):
+        for path in sorted(directory.glob(pattern)):
+            resolved = path.resolve()
+            if resolved not in visited and not any(part.startswith("_") for part in path.relative_to(root).parts):
+                visited.add(resolved)
+                yield path
+
+
+def _package_corsi_dir() -> Path | None:
+    try:
+        import corsi as _pkg_corsi
+
+        return Path(_pkg_corsi.__file__).resolve().parent
+    except ImportError:
+        return None
+
+
+def _corsi_root(root: Path) -> Path:
+    local = root / "corsi"
+    if local.is_dir():
+        return local
+    pkg = _package_corsi_dir()
+    return pkg if pkg is not None else local
+
+
+def _package_catalog_dir() -> Path | None:
+    try:
+        import corsi.application.catalog as _pkg_catalog
+
+        return Path(_pkg_catalog.__file__).resolve().parent
+    except ImportError:
+        return None
+
+
+def _within_config_area(root: Path, path: Path) -> bool:
+    resolved = path.resolve()
+    if resolved == (root / "recipe.yaml").resolve():
+        return True
+    scopes = ("examples", WORKSPACE_CONFIGS, "corsi/harness")
+    if any(resolved.is_relative_to((root / scope).resolve()) for scope in scopes):
+        return True
+    pkg = _package_corsi_dir()
+    return pkg is not None and resolved.is_relative_to((pkg / "harness").resolve())
+
+
+def _official_cases(root: Path) -> dict:
+    catalog_yaml = root / OFFICIAL_CASES
+    if catalog_yaml.is_file():
+        import yaml
+
+        loaded = yaml.safe_load(catalog_yaml.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {"configurations": {}, "artifacts": {}}
+    legacy = root / OFFICIAL_CASES_LEGACY
+    if legacy.is_file():
+        return json.loads(legacy.read_text(encoding="utf-8"))
+    if not (root / "corsi").is_dir():
+        try:
+            from corsi.application.catalog.catalog import load_catalog
+
+            return load_catalog(root)
+        except (ImportError, FileNotFoundError):
+            pass
+    return {"configurations": {}, "artifacts": {}}
+
+
+official_cases = _official_cases
+
+
+def _paper_template(root: Path) -> Path:
+    """Use the catalog recipe, retaining the layout of pre-catalog workspaces."""
+    entry = _official_cases(root).get("examples", {}).get("paper_refinement", {})
+    path = Path(entry.get("recipe") or "examples/paper_refinement/recipe.yaml")
+    if path.is_absolute() or not (root / path).resolve().is_relative_to((root / "examples").resolve()):
+        raise LabError("PAPER_PATH", "论文模板必须位于案例目录内")
+    return path
+
+
+def _config_path(root: Path, identifier: str) -> Path:
+    path = (root / identifier).resolve()
+    if not path.is_file() and identifier.startswith("corsi/"):
+        pkg = _package_corsi_dir()
+        if pkg is not None:
+            candidate = (pkg / identifier.removeprefix("corsi/")).resolve()
+            if candidate.is_file():
+                path = candidate
+    path = path.resolve()
+    if not _within_config_area(root, path):
+        raise LabError("EXPERIMENT_OUTSIDE", f"配置不在平台的配置目录内：{identifier}")
+    if not path.is_file():
+        raise LabError("EXPERIMENT_MISSING", f"实验配置不存在：{path}")
+    return path
+
+
+def _is_flat_experiment(data):
+    if "extends" in data:
+        return False
+    evaluation = data.get("evaluation")
+    if not (isinstance(evaluation, dict) and isinstance(evaluation.get("benchmark"), dict)):
+        return False
+    target = data.get("target")
+    return isinstance(target, dict) and target.get("kind") == "agent"
+
+
+is_flat_experiment = _is_flat_experiment
+
+
+def resolve_experiment(
+    root: Path, rel_path: str, depth: int = 0, *, rebase_to: Path | None = None, composed=None
+) -> dict[str, Any]:
+    """Expand a configuration from the workspace or fetched examples."""
+    if depth >= 16:
+        raise LabError("EXPERIMENT_DEPTH", "实验配置 extends 层级超过 16")
+    root = root.resolve()
+    path = _config_path(root, rel_path)
+    if _has_scope_query(root):
+        source = str(path)
+        result = (composed or {}).get(source)
+        if result is None:
+            result = _composed_templates(root, [source])[source]
+        if "error" in result:
+            raise LabError("EXPERIMENT_SCHEMA", result["error"])
+        rel = _relative_to(root, path)
+        return dict(path=rel, config=result["config"], chain=[rel], parser="yaml")
+    data, parser = load_mapping(path)
+    parent = data.pop("extends", None)
+    _rebase_experiment_paths(data, path.parent, rebase_to or root)
+    config: dict[str, Any] = {}
+    chain: list[str] = []
+    if parent is not None:
+        if not isinstance(parent, str) or not parent.strip():
+            raise LabError("YAML_PARENT", "extends 须引用一个 YAML 配置")
+        parent_path = (path.parent / parent).resolve()
+        if not _within_config_area(root, parent_path):
+            raise LabError("EXPERIMENT_OUTSIDE", f"继承的配置不在平台的配置目录内：{parent}")
+        parent_id = _relative_to(root, parent_path)
+        resolved = resolve_experiment(root, parent_id, depth + 1, rebase_to=rebase_to)
+        config = resolved["config"]
+        chain = resolved["chain"]
+        if resolved["parser"] == "simple":
+            parser = "simple"
+    identifier = _relative_to(root, path)
+    effective = _resolved_config(config, data)
+    return {
+        "path": identifier,
+        "config": effective,
+        "chain": [*chain, identifier],
+        "parser": parser,
+    }
+
+
+def _resolved_config(parent: dict[str, Any], child: dict[str, Any]) -> dict[str, Any]:
+    merged = _merge(parent, child)
+    for role_key in ("target", "agent"):
+        child_role = child.get(role_key)
+        if isinstance(child_role, dict) and isinstance(merged.get(role_key), dict):
+            for primary, alternate in (
+                ("components", "components_file"),
+                ("components_file", "components"),
+            ):
+                if primary in child_role:
+                    merged[role_key][primary] = child_role[primary]
+                    if alternate not in child_role:
+                        merged[role_key].pop(alternate, None)
+    if isinstance(child.get("scope"), dict) and "modules" in child["scope"]:
+        merged.setdefault("scope", {})["modules"] = child["scope"]["modules"]
+    if isinstance(child.get("evolution"), dict) and "modules" in child["evolution"]:
+        merged.setdefault("evolution", {})["modules"] = child["evolution"]["modules"]
+    parent_policy = parent.get("evolution") or {}
+    child_policy = child.get("evolution") or {}
+    both_policies = isinstance(parent_policy, dict) and isinstance(child_policy, dict)
+    if both_policies and "strategy" in child_policy and child_policy["strategy"] != parent_policy.get("strategy"):
+        merged["evolution"] = dict(child_policy)
+    parent_operators = parent.get("operators")
+    child_operators = child.get("operators")
+    if isinstance(parent_operators, dict) and isinstance(child_operators, dict):
+        merged["operators"] = _merge_operators(parent_operators, child_operators)
+    parent_orchestrator = parent.get("orchestrator") or {}
+    child_orchestrator = child.get("orchestrator") or {}
+    both_flows = isinstance(parent_orchestrator, dict) and isinstance(child_orchestrator, dict)
+    if (
+        both_flows
+        and isinstance(parent_orchestrator.get("operators"), dict)
+        and isinstance(child_orchestrator.get("operators"), dict)
+    ):
+        merged["orchestrator"]["operators"] = _merge_operators(
+            parent_orchestrator["operators"], child_orchestrator["operators"]
+        )
+    return merged
+
+
+def _operator_bindings(config: dict[str, Any]) -> dict[str, Any]:
+    return config.get("operators") or (config.get("orchestrator") or {}).get("operators") or {}
+
+
+def _experiment_method(config: dict[str, Any]) -> str | None:
+    flow = config.get("orchestrator") or {}
+    if flow.get("use") == "artifact_group" or flow.get("module") == "corsi.orchestration.orchestrator.artifact_group":
+        return "artifact_group"
+    method = config.get("method") or (config.get("evolution") or {}).get("strategy")
+    if method is None:
+        use = flow.get("use")
+        method = {
+            "population": "gepa",
+            "ace": "ace",
+            "ahe": "ahe",
+            "opro": "opro",
+            "skillopt": "skillopt",
+            "dgm": "dgm",
+            "hyperagents": "hyperagents",
+            "meta_harness": "meta_harness",
+        }.get(use)
+        if method is None and use == "default":
+            ops = _operator_bindings(config)
+            diagnose = _describe_operator(ops.get("diagnose")) or ""
+            optimize = _describe_operator(ops.get("optimize")) or ""
+            markers = (
+                "component_rca",
+                "ComponentDiagnose",
+                "ComponentOptimize",
+                "TraceComparisonDiagnose",
+                "PairedComponentRCA",
+            )
+            is_comp_rca = any(marker in desc for desc in (diagnose, optimize) for marker in markers)
+            if is_comp_rca:
+                method = "component_rca"
+    if method == "component_rca":
+        return "component"
+    return method if isinstance(method, str) and method in METHOD_DESCRIPTIONS else None
+
+
+def _describe_operator(value: Any) -> str | None:
+    if not isinstance(value, dict):
+        return None
+    if isinstance(value.get("use"), str):
+        return value["use"]
+    module = value.get("module")
+    name = value.get("name")
+    if isinstance(module, str) and isinstance(name, str):
+        return f"{module}.{name}"
+    return None
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _method_defaults(root):
+    path = _corsi_root(root) / "lab/lab_method_defaults.yaml"
+    return load_mapping(path)[0] if path.is_file() else {}
+
+
+def _scope_request(root, config, policies, *, method="", expand=False, editable_paths=None):
+    target = config.get("target")
+    agent = config.get("agent") or (target if isinstance(target, dict) and target.get("kind") == "agent" else {})
+    if not isinstance(agent, dict):
+        raise LabError("SCOPE_DECLARATION", "实验 agent 必须是配置映射")
+    declaration = agent.get("components_file")
+    if isinstance(declaration, str) and not (root / declaration).resolve().is_relative_to(root.resolve()):
+        raise LabError("SCOPE_DECLARATION", "组件清单须位于 CO-RSI 项目内")
+    return dict(
+        template=config,
+        method_policies=policies,
+        base_dir=str(root),
+        method=method,
+        expand=expand,
+        editable_paths=editable_paths,
+    )
+
+
+def _has_scope_query(root):
+    return (_corsi_root(root) / "application/recipe/scope.py").is_file()
+
+
+def _scope_results(root, requests):
+    if not requests:
+        return []
+    try:
+        return framework_json(root, _SCOPE_QUERY, payload=requests)
+    except LabError as error:
+        return [dict(error=error.message) for _ in requests]
+
+
+def _query_scope(root, base, method, *, expand=True, editable_paths=None):
+    template = resolve_experiment(root, base, rebase_to=root)["config"]
+    policies = _method_defaults(root) if method else {}
+    if method and method not in policies:
+        raise LabError("METHOD_INVALID", "该平台没有所选方法模板")
+    request = _scope_request(
+        root,
+        template,
+        {method: policies[method]} if method else {},
+        method=method,
+        expand=expand,
+        editable_paths=editable_paths,
+    )
+    (result,) = _scope_results(root, [request])
+    if result.get("error"):
+        raise LabError("SCOPE_QUERY", result["error"])
+    return result["selection"]
+
+
+def experiment_scope(root, params):
+    if not _has_scope_query(root):
+        raise LabError("SCOPE_QUERY", "当前 CO-RSI 项目未提供实验范围查询")
+    selection = _query_scope(root, str(params.get("base") or ""), str(params.get("method") or ""))
+    return dict(success=True, selection=_public_selection(selection))
+
+
+def _public_selection(selection):
+    result = {key: value for key, value in selection.items() if key not in ("policy", "worker")}
+    if "operators" in result:
+        result["operators"] = {stage: _describe_operator(binding) for stage, binding in result["operators"].items()}
+    return result
+
+
+def list_experiments(root: Path) -> list[dict[str, Any]]:
+    """List every selectable experiment preset with its effective benchmark and budget."""
+    rows: list[dict[str, Any]] = []
+    jiuwen_methods = (_corsi_root(root) / "application/native_methods.py").is_file()
+    query_enabled = _has_scope_query(root)
+    policies = _method_defaults(root) if query_enabled else {}
+    requests, pending = [], []
+    paths = list(_selectable_configs(root))
+    paper_template = _paper_template(root)
+    compose_paths = []
+    if query_enabled:
+        for path in paths:
+            rel_parts = Path(_relative_to(root, path)).parts
+            if any(part.startswith("_") for part in rel_parts):
+                continue
+            try:
+                data, _ = load_mapping(path)
+            except LabError:
+                continue
+            if _is_flat_experiment(data):
+                compose_paths.append(path.resolve())
+    composed = _composed_templates(root, compose_paths)
+    for path in paths:
+        rel = _relative_to(root, path)
+        row: dict[str, Any] = {
+            "path": rel,
+            "origin": ("example" if path.is_relative_to(root / "examples") else "workspace"),
+            "name": path.stem,
+            "benchmark": None,
+            "scoring": None,
+            "counts": {},
+            "max_attempts": None,
+            "token_limit": None,
+            "total_timeout": None,
+            "backend": None,
+            "operators": {},
+            "error": None,
+        }
+        try:
+            resolved = resolve_experiment(root, rel, rebase_to=root, composed=composed)
+        except LabError as exc:
+            row["error"] = exc.message
+            rows.append(row)
+            continue
+        config = resolved["config"]
+        benchmark = (config.get("evaluation") or {}).get("benchmark")
+        if not isinstance(benchmark, dict) or not (benchmark.get("use") or benchmark.get("name")):
+            if path == root / paper_template:
+                loop = config["loop"]
+                scope = config["scope"]
+                rows.append(
+                    {
+                        **row,
+                        "benchmark": "paper_refinement",
+                        "paper_template": True,
+                        "name": config["name"],
+                        "optimization_objects": ["artifact"],
+                        "max_attempts": loop["max_attempts"],
+                        "scheduling": loop.get("scheduling", {}),
+                        "editable_scope": [{"path": path, "component": "paper"} for path in scope["editable"]],
+                        "operators": {
+                            stage: _describe_operator(binding) for stage, binding in _operator_bindings(config).items()
+                        },
+                    }
+                )
+            continue
+        loop = config.get("loop") if isinstance(config.get("loop"), dict) else {}
+        budget = loop.get("budget") if isinstance(loop.get("budget"), dict) else {}
+        raw_target = config.get("target")
+        agent = raw_target if isinstance(raw_target, dict) and raw_target.get("kind") == "agent" else {}
+        operators = _operator_bindings(config)
+        if query_enabled:
+            try:
+                requests.append(_scope_request(root, config, policies))
+                pending.append(row)
+            except LabError as error:
+                row["scope_error"] = error.message
+        has_scope_or_evo = bool(config.get("scope"))
+        exec_mode = (resolved.get("composition") or config).get("mode")
+        if exec_mode is None:
+            if loop.get("max_attempts") == 0 or (config.get("orchestrator") or {}).get("use") == "evaluation":
+                exec_mode = "baseline"
+            else:
+                exec_mode = "evolution"
+        row.update(
+            {
+                "name": config.get("name") or path.stem,
+                "composed": "composition" in resolved,
+                "official_variant": path.is_relative_to(_corsi_root(root) / "examples"),
+                "research_group": path.relative_to(root / "examples").parts[0]
+                if path.is_relative_to(root / "examples/swebench")
+                else None,
+                "benchmark": benchmark.get("use") or benchmark.get("name"),
+                "optimization_objects": ["harness"],
+                "scoring": benchmark.get("variant"),
+                "dataset_source": (benchmark.get("config") or {}).get("source"),
+                "counts": (benchmark.get("config") or {}).get("counts")
+                if isinstance((benchmark.get("config") or {}).get("counts"), dict)
+                else {},
+                "max_attempts": _int_or_none(loop.get("max_attempts")),
+                "scheduling": loop.get("scheduling", {}),
+                "token_limit": _int_or_none(budget.get("token_limit")),
+                "total_timeout": _int_or_none(loop.get("total_timeout")),
+                "backend": agent.get("backend"),
+                "worker_backend": models.worker_backend(config) if agent.get("backend") else "",
+                "runtime_image": HARNESS_IMAGES.get(agent.get("backend")),
+                "case_images": [
+                    item["container_image"] for item in (agent.get("runtime"), models.active_worker(config))
+                    if isinstance(item, dict) and item.get("container_image")
+                ],
+                "locked_operator_stages": ["diagnose", "optimize"]
+                if jiuwen_methods and agent.get("backend") == "jiuwenswarm" and has_scope_or_evo
+                else [],
+                "operators": {stage: _describe_operator(operators.get(stage)) for stage in STAGES},
+                "method": _experiment_method(config),
+                "execution_mode": exec_mode,
+                "extends": resolved["chain"][:-1],
+                "parser": resolved["parser"],
+            }
+        )
+        rows.append(row)
+    for row, result in zip(pending, _scope_results(root, requests), strict=True):
+        if result.get("error"):
+            row["scope_error"] = result["error"]
+        else:
+            row["method_availability"] = result["methods"]
+            row["scope"] = _public_selection(result["selection"])
+            if "operators" in row["scope"]:
+                row["operators"] = row["scope"]["operators"]
+                row["fixed_operator_stages"] = row["scope"]["fixed_operator_stages"]
+            row["frozen_only"] = row["scope"]["kind"] == "frozen"
+    return rows
+
+
+def _module_summary(path: Path) -> str:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, OSError, UnicodeDecodeError):
+        return ""
+    doc = ast.get_docstring(tree) or ""
+    first = doc.strip().splitlines()[0] if doc.strip() else ""
+    return first[:90]
+
+
+def _module_symbols(path: Path) -> tuple[list[str], list[str]]:
+    """Return (defined classes, exported symbols including re-exported classes)."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, OSError, UnicodeDecodeError):
+        return [], []
+    classes: list[str] = []
+    symbols: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            classes.append(node.name)
+            symbols.append(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                symbols.append(alias.asname or alias.name)
+    return classes, symbols
+
+
+def _registry_entries(root: Path) -> list[dict[str, str]]:
+    """Read declared operator names from the selected checkout's registry and manifests."""
+    corsi_dir = _corsi_root(root)
+    registry_path = corsi_dir / "orchestration" / "registry.py"
+    sources: list[Path] = [registry_path] if registry_path.is_file() else []
+    algorithm_dir = corsi_dir / "algorithm"
+    if algorithm_dir.is_dir():
+        sources.extend(sorted(algorithm_dir.glob("*/manifest.py")))
+    if not sources:
+        return []
+    entries: dict[tuple[str, str], dict[str, str]] = {}
+    tuple_pattern = re.compile(
+        r'\(\s*"(?P<stage>[a-z_]+)"\s*,\s*"(?P<name>[a-z0-9_]+)"\s*,\s*'
+        r'(?:"(?P<module>[A-Za-z0-9_.]+)"\s*,\s*)?'
+        r'"(?P<implementation>[A-Za-z0-9_.]+)"(?:\s*,\s*(?:True|False))?\s*,?\s*\)'
+    )
+    for source_path in sources:
+        text = source_path.read_text(encoding="utf-8")
+        for match in tuple_pattern.finditer(text):
+            entry = match.groupdict(default="")
+            entries.setdefault((entry["stage"], entry["name"]), entry)
+        for match in re.finditer(r'register\(\s*"([a-z_]+)"\s*,\s*"([a-z0-9_]+)"', text):
+            stage, name = match.groups()
+            entries.setdefault((stage, name), dict(stage=stage, name=name, module="", implementation=""))
+    return list(entries.values())
+
+
+def list_operators(root: Path) -> list[dict[str, Any]]:
+    """List each registered name once, with discoverable unregistered implementations."""
+    sources: dict[tuple[str, str], tuple[Path, list[str], list[str]]] = {}
+    definitions: dict[tuple[str, str], Path] = {}
+    exports: dict[tuple[str, str], Path] = {}
+    corsi_dir = _corsi_root(root)
+    for stage in STAGES:
+        paths = list((corsi_dir / "orchestration" / "operator" / stage).glob("*.py"))
+        paths.extend((corsi_dir / "algorithm").glob(f"*/operators/{stage}/*.py"))
+        for path in sorted(paths):
+            if path.name.startswith("_"):
+                continue
+            classes, symbols = _module_symbols(path)
+            sources[stage, path.stem] = (path, classes, symbols)
+            for symbol in classes:
+                definitions.setdefault((stage, symbol), path)
+            for symbol in symbols:
+                exports.setdefault((stage, symbol), path)
+
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    registered_files: set[Path] = set()
+    registered_symbols: set[tuple[str, str]] = set()
+    for entry in _registry_entries(root):
+        stage, name = entry["stage"], entry["name"]
+        if stage not in STAGES:
+            continue
+        implementation = entry["implementation"].rsplit(".", 1)[-1]
+        path = None
+        if entry["module"]:
+            module_parts = entry["module"].split(".")
+            base_parent = corsi_dir.parent if module_parts[0] == "corsi" else root
+            module_path = base_parent.joinpath(*module_parts).with_suffix(".py")
+            if module_path.is_file():
+                path = module_path
+        if path is None:
+            symbol = (stage, implementation)
+            path = definitions.get(symbol) or exports.get(symbol)
+        if path is None and (stage, name) in sources:
+            path, classes, _ = sources[stage, name]
+            if not implementation and classes:
+                implementation = classes[0]
+        if path is not None:
+            registered_files.add(path)
+        if implementation:
+            registered_symbols.add((stage, implementation))
+        rows[stage, name] = {
+            "stage": stage,
+            "name": name,
+            "file": path.name if path is not None else "",
+            "class": implementation,
+            "registered": True,
+            "summary": _module_summary(path) if path is not None else "",
+        }
+
+    for (stage, name), (path, classes, symbols) in sources.items():
+        if (stage, name) in rows or path in registered_files:
+            continue
+        if any((stage, symbol) in registered_symbols for symbol in symbols):
+            continue
+        rows[stage, name] = {
+            "stage": stage,
+            "name": name,
+            "file": path.name,
+            "class": classes[0] if classes else "",
+            "registered": False,
+            "summary": _module_summary(path),
+        }
+    order = {stage: index for index, stage in enumerate(STAGES)}
+    return sorted(rows.values(), key=lambda row: (order.get(row["stage"], len(order)), row["name"]))
+
+
+def list_scenarios(root: Path) -> list[dict[str, Any]]:
+    """List benchmark scenario directories present in the workspace."""
+    scenarios_dir = root / "examples"
+    rows: list[dict[str, Any]] = []
+    if not scenarios_dir.is_dir():
+        return rows
+    for directory in sorted(scenarios_dir.iterdir()):
+        if not directory.is_dir() or directory.name.startswith("_"):
+            continue
+        entries = sorted(item.name for item in directory.iterdir())
+        if not (directory / "recipe.yaml").is_file() and scenarios_dir != (root / "examples"):
+            continue
+        title = ""
+        readme = directory / "README.md"
+        if readme.is_file():
+            for line in readme.read_text(encoding="utf-8").splitlines():
+                if line.startswith("# "):
+                    title = line[2:].strip()
+                    break
+        rows.append(
+            {
+                "id": directory.name,
+                "title": title,
+                "has_recipe": (directory / "recipe.yaml").is_file(),
+                "entries": entries[:12],
+            }
+        )
+    return rows
+
+
+def list_recipes(root: Path) -> list[dict[str, Any]]:
+    """List bundled method recipes and the common examples."""
+    corsi_dir = _corsi_root(root)
+    paths = [
+        *(corsi_dir / "algorithm").glob("*/recipe.yaml"),
+        *(corsi_dir / "orchestration").glob("**/*.example.yaml"),
+    ]
+    return [
+        {
+            "name": path.parent.name + ".yaml" if path.name == "recipe.yaml" else path.name,
+            "path": _relative_to(root, path),
+            "bytes": path.stat().st_size,
+        }
+        for path in sorted(paths)
+    ]
+
+
+ARTIFACT_PREFIX = "artifact:"
+ARTIFACT_MANIFEST = "rsi-lab-artifact.yaml"
+ARTIFACT_IMAGE = "corsi-artifact-runtime:local"
+_LOCAL_MODEL_LOCK = threading.Lock()
+_LOCAL_MODEL_MODULE = None
+
+
+def _self_module():
+    return sys.modules.get(__name__) or SimpleNamespace(**globals())
+
+
+def _local_model_module():
+    global _LOCAL_MODEL_MODULE
+    if _LOCAL_MODEL_MODULE is not None:
+        return _LOCAL_MODEL_MODULE
+    with _LOCAL_MODEL_LOCK:
+        if _LOCAL_MODEL_MODULE is not None:
+            return _LOCAL_MODEL_MODULE
+        path = Path(__file__).with_name("rsi_lab_local_model.py")
+        module_name = "rsi_lab_local_model_" + hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
+        existing = sys.modules.get(module_name)
+        if existing is None:
+            spec = importlib.util.spec_from_file_location(module_name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            existing = sys.modules.setdefault(module_name, module)
+        _LOCAL_MODEL_MODULE = existing
+    return _LOCAL_MODEL_MODULE
+
+
+def model_template(root: Path, key: str) -> tuple[Path, Path, dict[str, Any]]:
+    return _local_model_module().model_template(_self_module(), root, key)
+
+
+def list_model_templates(root: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    return _local_model_module().list_model_templates(_self_module(), root)
+
+
+def create_model_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    return _local_model_module().create_model_experiment(_self_module(), root, payload)
+
+
+def start_model_run(root: Path, run_name: str, experiment: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return _local_model_module().start_model_run(_self_module(), root, run_name, experiment, payload)
+
+
+def _cannbench_runner():
+    spec = importlib.util.spec_from_file_location("rsi_lab_cannbench", Path(__file__).with_name("rsi_lab_cannbench.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ARTIFACT_PYTHON = "/opt/rsi-agents/bin/python3"
+
+
+def _artifact_runtime_roots(root: Path) -> tuple[list[Path], list[str]]:
+    config = Path(__file__).resolve().parents[1] / "config.yaml"
+    if not config.is_file():
+        config = Path(__file__).resolve().parents[3] / "plugins/rsi-lab/config.yaml"
+    settings = load_mapping(config)[0] if config.is_file() else {}
+    extra = settings.get("artifact_runtime_root")
+    try:
+        runtime = resolve_platform_root(extra) if extra else root
+    except LabError as exc:
+        return [root], [exc.message]
+    return list(dict.fromkeys((root, runtime))), []
+
+
+artifact_runtime_roots = _artifact_runtime_roots
+
+
+def _artifact_templates(root: Path) -> tuple[dict[str, tuple[Path, Path]], list[str]]:
+    templates = {}
+    roots, warnings = _artifact_runtime_roots(root)
+    for runtime in roots:
+        examples = runtime / "examples"
+        scenarios = (examples if examples.is_dir() else runtime / "scenarios").resolve()
+        has_catalog = (runtime / OFFICIAL_CASES).is_file() or (runtime / OFFICIAL_CASES_LEGACY).is_file()
+        paths = (
+            (runtime / relative for relative in (_official_cases(runtime).get("artifacts") or {}).values())
+            if has_catalog
+            else scenarios.glob(f"*/{ARTIFACT_MANIFEST}")
+        )
+        for path in sorted(paths):
+            if not path.is_file():
+                continue
+            if not SAFE_NAME_RE.fullmatch(path.parent.name) or not path.resolve().is_relative_to(scenarios):
+                continue
+            key = f"{ARTIFACT_PREFIX}{path.parent.name}"
+            templates.setdefault(key, (runtime, path))
+    return templates, warnings
+
+
+def _load_artifact_template(path: Path) -> tuple[Path, dict[str, Any]]:
+    manifest = _parse_experiment_yaml(path.read_text(encoding="utf-8"))
+    if manifest.get("runner") == "cannbench-product":
+        return path, manifest
+    recipe = (path.parent / manifest.get("recipe", "recipe.yaml")).resolve()
+    if (
+        not recipe.is_relative_to(path.parent.resolve())
+        or recipe.suffix not in (".yaml", ".yml")
+        or not recipe.is_file()
+    ):
+        raise LabError("ARTIFACT_RECIPE", f"产物模板的 Recipe 不可用：{path}")
+    return recipe, manifest
+
+
+def _artifact_template(root: Path, key: str) -> tuple[Path, Path, dict[str, Any]]:
+    templates, _ = _artifact_templates(root)
+    if key == "artifact:cannbench_operator" and key not in templates:
+        key = "artifact:cannbench"
+    template = templates.get(key)
+    if template is None:
+        raise LabError("ARTIFACT_TEMPLATE", f"未找到已注册的产物模板：{key}")
+    runtime, path = template
+    recipe, manifest = _load_artifact_template(path)
+    return runtime, recipe, manifest
+
+
+artifact_template = _artifact_template
+
+
+def _artifact_field(recipe: dict[str, Any], field: str) -> tuple[dict[str, Any], str]:
+    *parts, key = field.split(".")
+    section = recipe
+    for part in parts:
+        section = section.get(part)
+        if not isinstance(section, dict):
+            raise LabError("ARTIFACT_MANIFEST", f"Recipe 字段不存在：{field}")
+    if key not in section:
+        raise LabError("ARTIFACT_MANIFEST", f"Recipe 字段不存在：{field}")
+    return section, key
+
+
+def _artifact_path_rule(pattern: str) -> re.Pattern[str]:
+    """Use the same segment boundaries as the core Surface matcher."""
+    parts = pattern.split("/")
+    if any(part in ("", ".", "..") for part in parts) or re.search(r"[\\:?\[\]{}!()|+^$]", pattern):
+        raise LabError("ARTIFACT_SCOPE", f"无效的产物文件规则：{pattern}")
+    expression = []
+    for index, part in enumerate(parts):
+        last = index == len(parts) - 1
+        if part == "**":
+            expression.append(r"[^/]+(?:/[^/]+)*" if last else r"(?:[^/]+/)*")
+        else:
+            if "**" in part:
+                raise LabError("ARTIFACT_SCOPE", f"无效的产物文件规则：{pattern}")
+            expression.append(re.escape(part).replace(r"\*", "[^/]*"))
+            if not last:
+                expression.append("/")
+    return re.compile("".join(expression))
+
+
+def _artifact_editable_files(recipe: dict[str, Any], source: Path) -> list[str]:
+    target = recipe["target"]
+    surface = recipe.get("scope") or {}
+    include = [_artifact_path_rule(rule) for rule in target.get("include", ())]
+    exclude = [_artifact_path_rule(rule) for rule in target.get("exclude", ())]
+    read_only = [_artifact_path_rule(rule) for key in ("readonly", "no_access") for rule in surface.get(key, ())]
+    editable = surface.get("editable", ())
+    files = set()
+    for pattern in editable:
+        rule = _artifact_path_rule(pattern)
+        expansion = f"{pattern}/*" if pattern.split("/")[-1] == "**" else pattern
+        for path in source.glob(expansion):
+            if not path.is_file() or path.resolve() != path:
+                continue
+            parts = path.relative_to(source).parts
+            if "__pycache__" in parts[:-1] or parts[-1].endswith(".pyc"):
+                continue
+            name = "/".join(parts)
+            if re.search(r"[\\:*?\[\]{}!()|+^$]", name):
+                continue
+            if not rule.fullmatch(name) or not any(item.fullmatch(name) for item in include):
+                continue
+            if any(item.fullmatch(name) for item in read_only):
+                continue
+            if any(item.fullmatch("/".join(parts[:end])) for item in exclude for end in range(1, len(parts) + 1)):
+                continue
+            files.add(name)
+    return sorted(files)
+
+
+def _artifact_operator_options(root: Path, recipe: dict[str, Any]) -> dict[str, list[str]]:
+    """Use the registry of the checkout that will execute the Recipe."""
+    registered = _registry_entries(root)
+    group = recipe.get("orchestrator", {}).get("use") == "artifact_group"
+    group_only = {"artifact_single_patch", "artifact_single_agent", "group_lexicographic"}
+    choices = {stage: set() for stage in STAGES}
+    for entry in registered:
+        stage, name = entry["stage"], entry["name"]
+        if stage not in choices or (group and stage in ("select", "rollout", "diagnose")):
+            continue
+        if not recipe.get("population") and name in GEPA_OPERATORS:
+            continue
+        if group or name not in group_only:
+            choices[stage].add(name)
+    return {stage: sorted(names) for stage, names in choices.items()}
+
+
+def _apply_artifact_overrides(
+    recipe: dict[str, Any], source: Path, overrides: dict[str, Any], operator_root: Path | None
+) -> None:
+    choices = overrides.get("operators")
+    if choices is not None and not isinstance(choices, dict):
+        raise LabError("ARTIFACT_OPERATORS", "阶段算子须按阶段指定已注册的名称")
+    if choices:
+        if operator_root is None:
+            raise LabError("ARTIFACT_OPERATORS", "找不到阶段算子对应的平台注册表")
+        stages = recipe if "operators" in recipe else recipe.setdefault("orchestrator", {})
+        operators = stages.setdefault("operators", {})
+        allowed = _artifact_operator_options(operator_root, recipe)
+        for stage, choice in choices.items():
+            _validate_operator_stage(stage)
+            if not isinstance(choice, str):
+                raise LabError("ARTIFACT_OPERATORS", f"{stage} 算子须为已注册的名称")
+            if not choice or choice == "inherit" or choice == _describe_operator(operators.get(stage)):
+                continue
+            if choice not in allowed[stage]:
+                raise LabError("OPERATOR_UNKNOWN", f"该阶段没有这个可选算子：{stage}/{choice}")
+            operators[stage] = {"use": choice}
+        _validate_gepa(operators)
+
+    def merge(base, patch):
+        for key, value in patch.items():
+            if isinstance(value, dict) and isinstance(base.get(key), dict):
+                merge(base[key], value)
+            else:
+                base[key] = value
+
+    configs = overrides.get("operator_configs", {})
+    if not isinstance(configs, dict):
+        raise LabError("ARTIFACT_OPERATORS", "算子参数须为 JSON 对象")
+    bindings = _operator_bindings(recipe)
+    for stage, config in configs.items():
+        _validate_operator_stage(stage)
+        if not isinstance(config, dict) or not isinstance(bindings.get(stage), dict):
+            raise LabError("ARTIFACT_OPERATORS", "每个阶段的参数须为 JSON 对象")
+        merge(bindings[stage].setdefault("config", {}), config)
+    config = overrides.get("orchestrator_config", {})
+    if not isinstance(config, dict):
+        raise LabError("ARTIFACT_CONFIG", "编排参数须为 JSON 对象")
+    if config:
+        merge(recipe.setdefault("orchestrator", {}).setdefault("config", {}), config)
+    scheduling = overrides.get("scheduling")
+    if scheduling is not None:
+        validated_sched = _validate_scheduling(scheduling)
+        if validated_sched:
+            recipe.setdefault("loop", {}).update({"scheduling": validated_sched})
+    concurrency = overrides.get("concurrency", {})
+    if concurrency:
+        if any(type(value) is not int or value < 1 for value in concurrency.values()):
+            raise LabError("ARTIFACT_CONFIG", "并发数须为正整数")
+        target_sched = recipe.setdefault("loop", {}).setdefault("scheduling", {})
+        quotas = target_sched.setdefault("quotas", {})
+        if "max_operator_calls" in concurrency:
+            quotas.setdefault("search", {})["frontier"] = concurrency["max_operator_calls"]
+        if "max_active_workers" in concurrency:
+            quotas.setdefault("compute", {})["slots"] = concurrency["max_active_workers"]
+        _validate_scheduling(target_sched)
+    _reject_yaml_credentials(recipe)
+
+    picked = overrides.get("editable_paths")
+    if picked is not None:
+        if not isinstance(picked, list) or not picked or any(not isinstance(item, str) for item in picked):
+            raise LabError("SCOPE_REQUIRED", "请至少选择一个可编辑文件")
+        allowed_paths = set(_artifact_editable_files(recipe, source))
+        if any(item not in allowed_paths for item in picked):
+            raise LabError("SCOPE_NOT_ALLOWED", "可编辑范围包含产物模板未开放的文件")
+        surface = recipe["scope"]
+        surface["editable"] = list(dict.fromkeys(picked))
+        read_only = sorted(allowed_paths.difference(picked))
+        if read_only:
+            surface["readonly"] = list(dict.fromkeys([*surface.get("readonly", ()), *read_only]))
+
+
+def artifact_method(root: Path, method: str) -> dict[str, Any]:
+    if (
+        method not in ("artifact_single", "artifact_group")
+        or not (root / f"corsi/orchestration/artifact_methods/{method}.yaml").is_file()
+    ):
+        raise LabError("METHOD_INVALID", "该产物任务没有所选方法模板")
+    return load_mapping(root / f"corsi/orchestration/artifact_methods/{method}.yaml")[0]
+
+
+def _artifact_method_manifest(
+    root: Path, manifest: dict[str, Any], method: str, recipe: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    result = deepcopy(manifest)
+    for key, value in artifact_method(root, method).get("runtime", {}).items():
+        if recipe is not None and key in ("run_paths", "recipe_environment") and isinstance(value, dict):
+            active = {}
+            for field, setting in value.items():
+                try:
+                    _artifact_field(recipe, field)
+                except LabError:
+                    # Retained task Workers need only their own runtime fields.
+                    continue
+                active[field] = setting
+            value = active
+        result[key] = {**result.get(key, {}), **value} if isinstance(value, dict) else value
+    for key, value in manifest.get("method_runtime", {}).get(method, {}).items():
+        result[key] = deepcopy(value)
+    return result
+
+
+def _artifact_task_agents(source: Path, context: Path):
+    case_task = source / "context/task.json"
+    task = case_task if case_task.is_file() else context / "task.json"
+    return (_read_json(task) or {}).get("agents", [])
+
+
+def _artifact_recipe(
+    path: Path,
+    manifest: dict[str, Any],
+    overrides: dict[str, Any],
+    runtime: Path | None = None,
+    env: dict[str, str] | None = None,
+    *,
+    operator_root: Path | None = None,
+) -> dict[str, Any]:
+    recipe = _parse_experiment_yaml(path.read_text(encoding="utf-8"))
+    _reject_yaml_credentials(recipe)
+    target, source_key = _artifact_field(recipe, "target.source")
+    source = (path.parent / target[source_key]).resolve()
+    context = (path.parent / target.get("context", source / "context")).resolve()
+    owning_root = operator_root or runtime
+    if owning_root is not None and (not source.is_relative_to(owning_root) or not context.is_relative_to(owning_root)):
+        raise LabError("ARTIFACT_RESOURCE", "产物目标和上下文须位于运行时目录内")
+    if overrides.get("method"):
+        method = artifact_method(owning_root, overrides["method"])
+        agents = _artifact_task_agents(source, context)
+        if overrides["method"] == "artifact_group" and (not isinstance(agents, list) or len(agents) < 2):
+            raise LabError("METHOD_INCOMPATIBLE", "群体方法要求任务提供至少两个 Agent 的目标文件和编辑范围")
+        previous = _operator_bindings(recipe)
+        flow = deepcopy(method["orchestrator"])
+        same_method = recipe.get("orchestrator", {}).get("use") == flow.get("use")
+        if same_method:
+            flow["config"].update(deepcopy(recipe["orchestrator"].get("config", {})))
+        for stage, binding in previous.items():
+            keep_gate = stage == "gate" and overrides["method"] == "artifact_single"
+            if same_method or stage == "filter" or keep_gate:
+                flow["operators"][stage] = binding
+            elif isinstance(binding, dict) and _describe_operator(binding) == _describe_operator(
+                flow["operators"].get(stage)
+            ):
+                flow["operators"][stage] = binding
+        if overrides["method"] == "artifact_group":
+            flow["config"]["num_agents"] = len(agents)
+        flow["operators"].update(deepcopy(manifest.get("method_operators", {}).get(overrides["method"], {})))
+        recipe["orchestrator"] = flow
+        recipe.pop("operators", None)
+        if method.get("loop", {}).get("scheduling"):
+            recipe.setdefault("loop", {}).setdefault("scheduling", deepcopy(method["loop"]["scheduling"]))
+        manifest = _artifact_method_manifest(owning_root, manifest, overrides["method"], recipe)
+    roots = ("target.source", "target.context") if "context" in target else ("target.source",)
+    for field in dict.fromkeys((*roots, *manifest.get("relative_paths", []))):
+        section, key = _artifact_field(recipe, field)
+        resolved = (path.parent / section[key]).resolve()
+        if runtime is not None:
+            if not resolved.is_relative_to(runtime):
+                raise LabError("ARTIFACT_RESOURCE", f"资源须位于运行时目录内：{field}")
+            section[key] = (PurePosixPath("/rsi-platform") / resolved.relative_to(runtime).as_posix()).as_posix()
+        else:
+            section[key] = str(resolved)
+    for field, relative in (manifest.get("run_paths") or {}).items():
+        section, key = _artifact_field(recipe, field)
+        if not isinstance(relative, str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
+            raise LabError("ARTIFACT_MANIFEST", f"运行路径超出运行目录：{field}")
+        if runtime is not None:
+            relative = (PurePosixPath("/work") / Path(relative).as_posix().lstrip("/")).as_posix()
+        section[key] = relative
+    for field, variable in (manifest.get("recipe_environment") or {}).items():
+        section, key = _artifact_field(recipe, field)
+        if env is not None:
+            if not env.get(variable):
+                raise LabError("ARTIFACT_ENV", f"缺少运行配置：{variable}")
+            section[key] = env[variable]
+    loop = recipe.setdefault("loop", {})
+    if "max_attempts" in overrides:
+        loop["max_attempts"] = overrides["max_attempts"]
+    if "token_limit" in overrides:
+        loop.setdefault("budget", {})["token_limit"] = overrides["token_limit"]
+    _apply_artifact_overrides(recipe, source, overrides, owning_root)
+    if overrides.get("method") == "artifact_single":
+        for stage in ("diagnose", "optimize"):
+            agent = _operator_bindings(recipe).get(stage, {}).get("config", {}).get("agent", {})
+            if agent.get("backend") == "command" and agent.get("args", [])[:2] == [
+                "-m",
+                "corsi.adapters.worker.native_edit",
+            ]:
+                paths = [".diagnosis/REPORT.md"] if stage == "diagnose" else _artifact_editable_files(recipe, source)
+                agent["args"] += [part for path in paths for part in ("--editable", path)]
+    # Managed state directories belong to this run, including after JSON patches.
+    for field, relative in (manifest.get("run_paths") or {}).items():
+        section, key = _artifact_field(recipe, field)
+        if runtime is not None:
+            relative = (PurePosixPath("/work") / Path(relative).as_posix().lstrip("/")).as_posix()
+        section[key] = relative
+    # Bind native sessions to the task inputs selected by this configuration.
+    session = _operator_bindings(recipe).get("optimize", {}).get("config", {}).get("session")
+    if isinstance(session, dict) and session.get("input_fingerprint") == "task_snapshot":
+        digest = hashlib.sha256()
+        includes = [_artifact_path_rule(p) for p in recipe["target"].get("include", [])]
+        excludes = [_artifact_path_rule(p) for p in recipe["target"].get("exclude", [])]
+        for path in sorted(source.rglob("*")):
+            is_cache = "__pycache__" in path.parts or path.suffix == ".pyc"
+            if not path.is_file() or path.is_symlink() or is_cache:
+                continue
+            name = path.relative_to(source).as_posix()
+            if any(p.fullmatch(name) for p in includes) and not any(p.fullmatch(name) for p in excludes):
+                digest.update(name.encode() + b"\0" + path.read_bytes())
+        session["input_fingerprint"] = digest.hexdigest()
+    return recipe
+
+
+def list_artifact_templates(root: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    rows = []
+    try:
+        templates, warnings = _artifact_templates(root)
+    except (LabError, OSError, ValueError, TypeError) as exc:
+        return rows, [str(exc)]
+    for key, (runtime, path) in templates.items():
+        try:
+            source, manifest = _load_artifact_template(path)
+            if manifest.get("runner") == "cannbench-product":
+                rows.append(_cannbench_runner().catalog(sys.modules[__name__], runtime, key, manifest))
+                continue
+            recipe = _artifact_recipe(source, manifest, {})
+            surface = recipe.get("scope") or {}
+            loop = recipe.get("loop") or {}
+            operators = _operator_bindings(recipe)
+            target_source = Path(recipe["target"]["source"])
+            task_context = Path(recipe["target"].get("context", target_source / "context"))
+            agents = _artifact_task_agents(target_source, task_context)
+            editable_files = (
+                _artifact_editable_files(recipe, target_source) if target_source.is_relative_to(runtime) else []
+            )
+            label = manifest.get("title") or key.removeprefix(ARTIFACT_PREFIX)
+            rows.append(
+                {
+                    "path": key,
+                    "name": label,
+                    "benchmark": key.removeprefix(ARTIFACT_PREFIX),
+                    "scenario_label": label,
+                    "optimization_objects": [manifest.get("optimization_object", "artifact")],
+                    "configuration_kind": "file_recipe",
+                    "description": manifest.get("description") or "",
+                    "editable_scope": [{"path": item, "component": "artifact"} for item in surface.get("editable", [])],
+                    "editable_files": editable_files,
+                    "max_attempts": loop.get("max_attempts"),
+                    "token_limit": (loop.get("budget") or {}).get("token_limit"),
+                    "total_timeout": loop.get("total_timeout"),
+                    "scoring": (recipe.get("evaluation") or {}).get("primary_metric"),
+                    "operators": {stage: _describe_operator(operators.get(stage)) for stage in STAGES},
+                    "operator_choices": _artifact_operator_options(runtime, recipe),
+                    "operator_configs": {
+                        stage: binding.get("config", {})
+                        for stage, binding in operators.items()
+                        if isinstance(binding, dict)
+                    },
+                    "orchestrator_config": recipe.get("orchestrator", {}).get("config", {}),
+                    "scheduling": loop.get("scheduling", {}),
+                    "runtime_image": manifest.get("runtime_image"),
+                    "task_agents": agents,
+                    "method_operators": {
+                        method: {stage: _describe_operator(binding) for stage, binding in bindings.items()}
+                        for method, bindings in manifest.get("method_operators", {}).items()
+                    },
+                    "method_availability": {
+                        "artifact_single": {"available": True},
+                        "artifact_group": {
+                            "available": len(agents) >= 2,
+                            "reason": "需要任务提供多个目标文件、编辑范围及群体评价接口",
+                        },
+                    },
+                }
+            )
+        except (LabError, OSError, ValueError, TypeError, AttributeError) as exc:
+            warnings.append(f"{key}: {exc}")
+    return rows, warnings
+
+
+def _artifact_descriptor(root: Path, name: str) -> Path:
+    state = lab_state_dir(root).resolve()
+    directory = (state / "artifact-configs").resolve()
+    if directory.parent != state:
+        raise LabError("ARTIFACT_CONFIG", "产物配置目录超出实验室工作区")
+    return directory / f"{_safe_name(name, '实验名')}.json"
+
+
+def create_artifact_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    action = payload.get("action")
+    if action not in (None, "", "preview-yaml"):
+        raise LabError("ARTIFACT_CONFIG", "产物 Recipe 仅支持表单配置与 YAML 预览")
+    if payload.get("counts"):
+        raise LabError("ARTIFACT_CONFIG", "任务划分和方法模板由产物 Recipe 固定")
+    name = _safe_name(payload.get("name"), "实验名")
+    template = str(payload.get("base") or "")
+    runtime, path, manifest = _artifact_template(root, template)
+    if manifest.get("runner") == "cannbench-product":
+        values = _cannbench_runner().configuration(sys.modules[__name__], runtime, payload)
+        result = dict(
+            success=True,
+            path=f"{ARTIFACT_PREFIX}{name}",
+            chain=[template],
+            preview=action == "preview-yaml",
+            surface=values["scope"],
+        )
+        if result.get("preview"):
+            return dict(
+                result,
+                content=_yaml_module().safe_dump(values, allow_unicode=True, sort_keys=False),
+            )
+        descriptor = _artifact_descriptor(root, name)
+        with _JOBS_LOCK:
+            if descriptor.exists() and not payload.get("overwrite"):
+                raise LabError("EXPERIMENT_EXISTS", f"产物实验配置已存在：{name}")
+            _write_json(descriptor, dict(template=template, overrides=values))
+        return result
+    overrides = {}
+    for key in ("max_attempts", "token_limit"):
+        if key not in payload:
+            continue
+        value = payload[key]
+        if key == "token_limit" and value is None:
+            overrides[key] = value
+        elif type(value) is int and value >= 0:
+            overrides[key] = value
+        else:
+            raise LabError("ARTIFACT_CONFIG", f"{key} 须为非负整数")
+    for key in ("operators", "editable_paths", "operator_configs", "orchestrator_config", "method"):
+        if payload.get(key) is not None:
+            overrides[key] = payload[key]
+    if "scheduling" in payload and payload["scheduling"] is not None:
+        overrides["scheduling"] = _validate_scheduling(payload["scheduling"])
+    overrides["concurrency"] = {
+        key: payload[key] for key in ("max_operator_calls", "max_active_workers") if key in payload
+    }
+    recipe = _artifact_recipe(path, manifest, overrides, operator_root=runtime)
+    result = {
+        "success": True,
+        "path": f"{ARTIFACT_PREFIX}{name}",
+        "chain": [template],
+        "preview": action == "preview-yaml",
+        "surface": recipe.get("scope"),
+    }
+    if result.get("preview"):
+        return dict(result, content=_yaml_module().safe_dump(recipe, allow_unicode=True, sort_keys=False))
+    descriptor = _artifact_descriptor(root, name)
+    with _JOBS_LOCK:
+        if descriptor.exists() and not payload.get("overwrite"):
+            raise LabError("EXPERIMENT_EXISTS", f"产物实验配置已存在：{name}")
+        _write_json(descriptor, {"template": template, "overrides": overrides})
+    return result
+
+
+def _artifact_environment(
+    env_file: Path | None, manifest: dict[str, Any], *, overrides: dict[str, str] | None = None
+) -> tuple[dict[str, str], list[str]]:
+    env = os.environ.copy()
+    required = set(manifest.get("required_environment", []))
+    mappings = manifest.get("environment_fallbacks") or {}
+    fields = set((manifest.get("recipe_environment") or {}).values())
+    allowed = required | set(mappings) | set(mappings.values()) | fields
+    if env_file is not None:
+        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
+            match = re.fullmatch(r"(?:export\s+)?([a-zA-Z_][a-zA-Z_0-9]*)\s*=\s*(.*)", line.strip())
+            if match:
+                key, value = match.groups()
+                if key in allowed:
+                    value = value.strip()
+                    env[key] = value[1:-1] if value[:1] in ("'", '"') and value[-1:] == value[:1] else value
+    if overrides:
+        env.update((key, value) for key, value in overrides.items() if key in allowed)
+    for key, fallback in mappings.items():
+        if not env.get(key) and env.get(fallback):
+            env[key] = env[fallback]
+    return env, sorted(allowed)
+
+
+def _artifact_container(
+    run_root: Path,
+    runtime: Path,
+    image: str,
+    container: str | None = None,
+    *,
+    docker_images: list[str] | None = None,
+    keys: tuple[str, ...] = (),
+    python: str = ARTIFACT_PYTHON,
+) -> list[str]:
+    hostname = f"rsi-artifact-{hashlib.sha256(str(run_root).encode()).hexdigest()[:16]}"
+    argv = [
+        "docker",
+        "run",
+        "--rm",
+        "--init",
+        "--entrypoint",
+        python,
+        "--hostname",
+        hostname,
+        "--workdir",
+        "/rsi-platform",
+        "--env",
+        "PYTHONPATH=/rsi-platform",
+        "--env",
+        "PYTHONUTF8=1",
+        "--env",
+        "PYTHONUNBUFFERED=1",
+        "--mount",
+        docker_mount(runtime, "/rsi-platform", readonly=True),
+        "--mount",
+        docker_mount(run_root, "/work"),
+    ]
+    if container:
+        argv += ["--name", container]
+    if docker_images:
+        argv += [
+            "--mount",
+            "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock",
+            "--env",
+            f"CORSI_DOCKER_BIND_ROOT={_artifact_docker_bind_root(run_root)}",
+        ]
+    for key in keys:
+        argv += ["--env", key]
+    return [*argv, image]
+
+
+def _artifact_docker_bind_root(path: Path) -> str:
+    if os.name == "nt":
+        drive = path.drive
+        if not re.fullmatch(r"[a-zA-Z]:", drive):
+            raise LabError("ARTIFACT_DOCKER_PATH", "Docker 编译要求产物工作区位于本机盘符下")
+        return f"/run/desktop/mnt/host/{drive[0].lower()}/{path.as_posix()[3:]}"
+    return path.as_posix()
+
+
+def _artifact_pipeline(
+    root: Path, run_root: Path, experiment: str, env_file: Path | None, dry_run: bool
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, dict[str, str]]:
+    descriptor = _read_json(_artifact_descriptor(root, experiment.removeprefix(ARTIFACT_PREFIX)))
+    recipe_path = run_root / "input" / "recipe.yaml"
+    running_input = _read_json(run_root / "input" / "artifact.json")
+    if running_input:
+        if running_input.get("experiment") != experiment:
+            raise LabError("RUN_EXISTS", "运行名已绑定到另一份产物实验配置")
+        descriptor = running_input
+    if not isinstance(descriptor, dict):
+        raise LabError("ARTIFACT_CONFIG", f"产物实验配置不存在：{experiment}")
+    runtime, source, manifest = _artifact_template(root, descriptor["template"])
+    task_manifest = manifest
+    if descriptor["overrides"].get("method"):
+        manifest = _artifact_method_manifest(runtime, manifest, descriptor["overrides"]["method"])
+    env, keys = _artifact_environment(env_file, manifest)
+    image = manifest.get("runtime_image") or ARTIFACT_IMAGE
+    docker_images = manifest.get("docker_images") or []
+    run_dir = run_root / "run"
+    identity = (run_dir / RECIPE_IDENTITY).is_file()
+    prepared = f"runtime/{hashlib.sha256(b'recipe:prepared').hexdigest()}.json"
+    steps = ("run",) if identity and (run_dir / prepared).is_file() else ("init", "run")
+    commands = []
+    for step in steps:
+        container = f"rsi-artifact-{hashlib.sha256(str(run_root).encode()).hexdigest()[:16]}-{step}"
+        argv = _artifact_container(
+            run_root,
+            runtime,
+            image,
+            container,
+            docker_images=docker_images,
+            keys=tuple(keys),
+            python=manifest.get("runtime_python") or ARTIFACT_PYTHON,
+        )
+        command = "prepare" if step == "init" else "run"
+        argv += ["-m", "corsi", command, "--output", "/work/run", "--format", "json"]
+        if step == "init" and not identity:
+            argv += ["--recipe", "/work/input/recipe.yaml"]
+        if run_dir.is_dir() or step == "run":
+            argv.append("--resume")
+        commands.append(
+            {
+                "step": step,
+                "argv": argv,
+                "container": container,
+                "display": " ".join(_quote(item) for item in argv),
+                "log": str(run_root / "logs" / f"lab-{step}.log"),
+            }
+        )
+    if dry_run:
+        return commands, None, env
+    missing = [key for key in manifest.get("required_environment", []) if not env.get(key)]
+    if missing:
+        raise LabError("ARTIFACT_ENV", f"缺少运行配置：{', '.join(missing)}")
+    for required_image in [image, *docker_images]:
+        if not docker_text(["image", "inspect", required_image, "--format", "{{.Id}}"]):
+            raise LabError("ARTIFACT_DOCKER", f"无法访问 Docker 或缺少镜像：{required_image}")
+    saved = (
+        None
+        if recipe_path.is_file() and running_input
+        else {
+            "recipe": _artifact_recipe(source, task_manifest, descriptor["overrides"], runtime, env),
+            "descriptor": dict(descriptor, experiment=experiment, scenario_label=manifest.get("title")),
+        }
+    )
+    return commands, saved, env
+
+
+def start_artifact_run(root: Path, run_name: str, experiment: str, payload: dict[str, Any]) -> dict[str, Any]:
+    dry_run = bool(payload.get("dry_run", True))
+    if not dry_run and payload.get("confirm") is not True:
+        raise LabError("CONFIRM_REQUIRED", "启动真实运行需要 confirm=true")
+    run_root = local_runs_dir(root) / run_name
+    if run_root.resolve().parent != local_runs_dir(root).resolve():
+        raise LabError("ARTIFACT_RUN_PATH", "产物运行目录超出工作区")
+    configured = _read_json(_artifact_descriptor(root, experiment.removeprefix(ARTIFACT_PREFIX)))
+    frozen = _read_json(run_root / "input" / "artifact.json")
+    if isinstance(frozen, dict) and frozen.get("runner") == "cannbench-product":
+        if frozen.get("experiment") != experiment:
+            raise LabError("RUN_EXISTS", "运行名已绑定到另一份产物实验配置")
+        if not payload.get("resume") and configured:
+            if any(configured.get(key) != frozen.get(key) for key in ("template", "overrides")):
+                raise LabError("RUN_EXISTS", "运行配置已变化，请使用新的运行名")
+        configured = frozen
+    if isinstance(configured, dict):
+        runtime, _, manifest = _artifact_template(root, configured["template"])
+        if manifest.get("runner") == "cannbench-product":
+            return _cannbench_runner().start(
+                sys.modules[__name__],
+                root,
+                runtime,
+                run_root,
+                run_name,
+                experiment,
+                configured,
+                manifest,
+                payload,
+            )
+    env_file = models.artifact_environment(root, payload, manifest) if isinstance(configured, dict) else None
+    env_file = env_file or resolve_env_file(root, payload)
+    commands, saved, env = _artifact_pipeline(root, run_root, experiment, env_file, dry_run)
+    if dry_run:
+        return {
+            "success": True,
+            "dry_run": True,
+            "run_name": run_name,
+            "run_root": str(run_root),
+            "experiment": experiment,
+            "commands": commands,
+        }
+    with _JOBS_LOCK:
+        jobs = read_jobs(root)
+        previous = jobs["jobs"].get(run_name) or {}
+        if previous.get("status") in ("running", "stopping"):
+            raise LabError("RUN_BUSY", f"运行 {run_name} 仍在执行中")
+        if previous.get("status") == "completed":
+            raise LabError("RUN_EXISTS", "运行已完成，新实验请使用新的运行名")
+        if saved and (run_root / "run").exists():
+            raise LabError("RUN_EXISTS", "已有不同运行，请使用新的运行名")
+        if saved:
+            recipe_path = run_root / "input" / "recipe.yaml"
+            recipe_path.parent.mkdir(parents=True, exist_ok=True)
+            recipe_path.write_text(
+                _yaml_module().safe_dump(saved["recipe"], allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            _write_json(run_root / "input" / "artifact.json", saved["descriptor"])
+        job = {
+            "run_name": run_name,
+            "run_root": str(run_root),
+            "experiment": experiment,
+            "kind": "artifact",
+            "env_file": str(env_file) if env_file else None,
+            "status": "running",
+            "current_step": commands[0]["step"],
+            "started_at": now_iso(),
+            "steps": [item["step"] for item in commands],
+            "logs": {item["step"]: item["log"] for item in commands},
+            "containers": {item["step"]: item["container"] for item in commands},
+        }
+        jobs["jobs"][run_name] = job
+        save_jobs(root, jobs)
+    launch_pipeline(root, run_name, commands, env)
+    return {"success": True, "dry_run": False, "job": job, "commands": commands}
+
+
+def export_artifact(root: Path, raw_name: str) -> dict[str, Any]:
+    name = _safe_name(raw_name, "运行名")
+    run_root = local_runs_dir(root) / name
+    if run_root.resolve().parent != local_runs_dir(root).resolve():
+        raise LabError("ARTIFACT_RUN_PATH", "产物运行目录超出工作区")
+    descriptor = _read_json(run_root / "input" / "artifact.json")
+    if not isinstance(descriptor, dict):
+        raise LabError("ARTIFACT_RUN", "该运行没有已记录的产物配置")
+    if descriptor.get("runner") == "cannbench-product":
+        runtime, _, _ = _artifact_template(root, descriptor["template"])
+        return _cannbench_runner().export(sys.modules[__name__], runtime, run_root, name, descriptor)
+    result = _read_json(run_root / "result.json") or {}
+    selected = result.get("selected_version")
+    if not selected or not re.fullmatch(r"[a-f0-9]{64}", selected):
+        raise LabError("ARTIFACT_NOT_READY", "运行还没有选中版本可导出")
+    runtime, _, manifest = _artifact_template(root, descriptor["template"])
+    target = run_root / "exports" / f"{name}-{selected[:12]}.zip"
+    script = Path(__file__).with_name("rsi_lab_snapshot_export.py")
+    image = manifest.get("runtime_image") or ARTIFACT_IMAGE
+    argv = _artifact_container(run_root, runtime, image, python=manifest.get("runtime_python") or ARTIFACT_PYTHON)
+    argv[-1:-1] = ["--network", "none", "--mount", docker_mount(script, "/rsi-export.py", readonly=True)]
+    exported = subprocess.run(
+        [
+            *argv,
+            "/rsi-export.py",
+            "/work/run",
+            selected,
+            (PurePosixPath("/work") / target.relative_to(run_root).as_posix()).as_posix(),
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    if exported.returncode:
+        raise LabError("ARTIFACT_EXPORT", f"快照导出失败：{exported.stderr.strip()[-500:]}")
+    return {"success": True, "path": str(target), "selected_version": selected}
+
+
+CATALOG_TTL = 60.0
+_CATALOG_LOCK = threading.Lock()
+_CATALOG_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CATALOG_LOADING: dict[str, threading.Event] = {}
+_CATALOG_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def build_catalog(root: Path, *, force: bool = False) -> dict[str, Any]:
+    """Serve cached directory metadata; revalidate at most once per root in background.
+
+    Launch-time validation remains authoritative. Settings and credentials are
+    attached by the API after this cache, and must never be persisted here.
+    """
+    root = root.resolve()
+    key = str(root)
+    cache_file = lab_state_dir(root) / "catalog-cache.json"
+    with _CATALOG_LOCK:
+        cached = _CATALOG_CACHE.get(key)
+        if cached is None:
+            disk = _read_json(cache_file) or {}
+            if not isinstance(disk, dict):
+                disk = {}
+            matches_checkout = disk.get("version") == _CATALOG_VERSION and disk.get("root") == key
+            catalog = disk.get("catalog")
+            saved_at = disk.get("saved_at")
+            if matches_checkout and isinstance(catalog, dict) and type(saved_at) in (int, float):
+                age = max(0, time.time() - saved_at)
+                cached = (time.monotonic() - age, catalog)
+                _CATALOG_CACHE[key] = cached
+        event = _CATALOG_LOADING.get(key)
+        fresh = cached is not None and time.monotonic() - cached[0] < CATALOG_TTL
+        if cached is not None and not force:
+            response = deepcopy(cached[1])
+            response["catalog_cached"] = True
+            response["catalog_refreshing"] = not fresh or event is not None
+            if fresh or event is not None:
+                return response
+        else:
+            response = None
+        owner = event is None
+        if owner:
+            event = threading.Event()
+            _CATALOG_LOADING[key] = event
+
+    def refresh():
+        try:
+            value = _build_catalog(root)
+            # Publish memory only after a successful complete build; old cache
+            # survives failed refreshes and plugin restarts.
+            _write_json(cache_file, dict(version=_CATALOG_VERSION, root=key, saved_at=time.time(), catalog=value))
+            with _CATALOG_LOCK:
+                _CATALOG_CACHE[key] = (time.monotonic(), value)
+        finally:
+            with _CATALOG_LOCK:
+                _CATALOG_LOADING.pop(key, None)
+                event.set()
+
+    if response is not None:
+
+        def background():
+            try:
+                refresh()
+            except Exception:
+                # Keep the last successful directory; explicit refresh reports errors.
+                logging.getLogger(__name__).debug("Background catalog refresh failed", exc_info=True)
+
+        threading.Thread(target=background, name="rsi-catalog-refresh", daemon=True).start()
+        return response
+    if owner:
+        refresh()
+    else:
+        if not event.wait(90):
+            raise LabError("CATALOG_TIMEOUT", "模板目录刷新超时，请重试")
+    with _CATALOG_LOCK:
+        cached = _CATALOG_CACHE.get(key)
+        if cached is None:
+            raise LabError("CATALOG_UNAVAILABLE", "模板目录刷新失败，请重试")
+        return deepcopy(cached[1])
+
+
+def _build_catalog(root: Path) -> dict[str, Any]:
+    """Collect everything the lab UI needs to populate its selectors."""
+    # These readers are independent; Docker health must not serialize template reads.
+    readers = dict(
+        artifacts=list_artifact_templates,
+        models=list_model_templates,
+        scenarios=list_scenarios,
+        health=platform_health,
+        experiments=list_experiments,
+        operators=list_operators,
+        recipes=list_recipes,
+        methods=list_method_templates,
+        recent=list_recent_templates,
+    )
+    with ThreadPoolExecutor(max_workers=6, thread_name_prefix="rsi-catalog") as pool:
+        tasks = {key: pool.submit(reader, root) for key, reader in readers.items()}
+        loaded = {key: task.result() for key, task in tasks.items()}
+    artifacts, artifact_warnings = loaded["artifacts"]
+    model_entries, model_warnings = loaded.get("models") or ([], [])
+    scenarios = {row["id"]: row for row in loaded["scenarios"]}
+    for row in artifacts + model_entries:
+        scenario = scenarios.setdefault(row["benchmark"], {"id": row["benchmark"], "entries": []})
+        scenario.update(title=row["scenario_label"], has_recipe=True, optimization_objects=row["optimization_objects"])
+    return {
+        "success": True,
+        "platform_root": str(root),
+        "health": loaded["health"],
+        "experiments": loaded["experiments"] + artifacts + model_entries,
+        "artifact_warnings": artifact_warnings,
+        "model_warnings": model_warnings,
+        "operators": loaded["operators"],
+        "stages": [{"stage": stage, "label": STAGE_LABELS[stage]} for stage in STAGES],
+        "scenarios": list(scenarios.values()),
+        "recipes": loaded["recipes"],
+        "method_templates": loaded["methods"],
+        "recent_templates": loaded["recent"],
+        "yaml_editor": True,
+        "scope_control": _has_scope_query(root),
+        "scale_defaults": {"max_attempts": 3, "full_pool_benchmarks": list(FULL_POOL_BENCHMARKS)},
+    }
+
+
+def list_recent_templates(root: Path) -> list[str]:
+    jobs = read_jobs(root)["jobs"]
+    ordered = sorted(
+        (job for job in jobs.values() if isinstance(job, dict) and job.get("experiment")),
+        key=lambda job: str(job.get("started_at") or ""),
+        reverse=True,
+    )
+    return list(dict.fromkeys(str(job["experiment"]).replace("\\", "/") for job in ordered))
+
+
+METHOD_DESCRIPTIONS = {
+    "gepa": "适合问答、检索或代码生成等有逐题反馈的任务。通过反思与"
+    " Pareto 候选选择优化系统提示词，按评测调用预算停止。",
+    "opro": "适合能够重复打分的问答、推理或代码生成任务。利用候选提示词的历史成绩，批量搜索更好的系统提示词。",
+    "ace": "适合反复遇到类似失败模式的问答、推理或工具任务。把成功策略和失败教训积累到系统提示词中的经验手册。",
+    "ahe": "适合工具调用、代码等 Agent 任务。优化 Harness 的运行流程、工具、配置和提示词，需要场景开放这些资源供编辑。",
+}
+
+
+def list_method_templates(root: Path) -> list[dict[str, Any]]:
+    presets = {}
+    corsi_dir = _corsi_root(root)
+    for key in METHOD_DESCRIPTIONS:
+        path = corsi_dir / "algorithm" / key / "recipe.yaml"
+        if path.is_file():
+            preset, _parser = load_mapping(path)
+            presets[key] = preset
+    fixed_by_method = {}
+    if presets:
+        try:
+            fixed_by_method = framework_json(
+                root,
+                """
+import json, sys
+from corsi.orchestration.assembly import operator_slots
+print(json.dumps({key: operator_slots(use)[1] for key, use in json.load(sys.stdin).items()}))
+""",
+                payload={key: preset["orchestrator"]["use"] for key, preset in presets.items()},
+            )
+        except LabError:
+            pass
+    templates = []
+    for key, preset in presets.items():
+        bindings = {**_operator_bindings(preset), **fixed_by_method.get(key, {})}
+        templates.append(
+            dict(
+                id=key,
+                label=key.upper(),
+                description=METHOD_DESCRIPTIONS[key],
+                scope_limit=preset.get("scope_limit"),
+                operators={stage: _describe_operator(binding) for stage, binding in bindings.items()},
+                fixed_operator_stages=list(fixed_by_method.get(key, {})),
+            )
+        )
+    for method in ("artifact_single", "artifact_group"):
+        if not (root / f"corsi/orchestration/artifact_methods/{method}.yaml").is_file():
+            continue
+        preset = artifact_method(root, method)
+        bindings = _operator_bindings(preset)
+        operator_configs = {stage: binding.get("config", {}) for stage, binding in bindings.items()}
+        templates.append(
+            dict(
+                id=method,
+                label=preset["label"],
+                description=preset["description"],
+                optimization_objects=list(dict.fromkeys([*preset["optimization_objects"], "harness"])),
+                orchestrator_config=preset["orchestrator"]["config"],
+                operator_configs=operator_configs,
+                operator_choices=_artifact_operator_options(root, preset),
+                operators={stage: _describe_operator(binding) for stage, binding in bindings.items()},
+            )
+        )
+    templates.append(_cannbench_runner().parallel_method())
+    return templates
+
+
+def local_runs_dir(root: Path) -> Path:
+    """Return the platform's run workspace directory."""
+    return root / "local_runs"
+
+
+def lab_state_dir(root: Path) -> Path:
+    """Return the lab's own state directory inside the run workspace."""
+    return local_runs_dir(root) / LAB_STATE_DIR
+
+
+# ---------------------------------------------------------------------------
+# 容器型运行：run 目录落在 docker volume 里，宿主机看不到
+# ---------------------------------------------------------------------------
+
+CONTAINER_PREFIX = "corsi-"
+CONTAINER_WORK_PATH = "/work"
+CONTAINER_RUNS_PATH = "/work/runs"
+CONTAINER_SYNC_TTL = 5.0
+RECIPE_IDENTITY = f"runtime/{hashlib.sha256(b'recipe:identity').hexdigest()}.json"
+CONTAINER_COPY_ENTRIES = (
+    "archive.jsonl",
+    "runtime",
+    "logs",
+    "evaluations",
+    "usage",
+    "observability",
+    "run-format.json",
+)
+MIRROR_META_NAME = ".mirror.json"
+_CONTAINER_CACHE: dict[str, float] = {}
+_CONTAINER_LOCK = threading.Lock()
+
+
+def container_mirror_root(root: Path) -> Path:
+    """Return where container run directories are mirrored for reading."""
+    return lab_state_dir(root) / "containers"
+
+
+def now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _count_lines(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    total = 0
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                total += chunk.count(b"\n")
+    except OSError:
+        return 0
+    return total
+
+
+def _read_mirror_meta(mirror: Path) -> dict[str, Any]:
+    payload = _read_json(mirror / MIRROR_META_NAME)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_mirror_meta(mirror: Path, payload: dict[str, Any]) -> None:
+    archive = mirror / "run" / "archive.jsonl"
+    meta = dict(payload)
+    meta["archive_bytes"] = archive.stat().st_size if archive.is_file() else 0
+    meta["archive_lines"] = _count_lines(archive)
+    meta["refreshed_at"] = now_iso()
+    try:
+        _write_json(mirror / MIRROR_META_NAME, meta)
+    except OSError:
+        pass
+
+
+def _docker_bin() -> str | None:
+    docker = shutil.which("docker")
+    return str(Path(docker).absolute()) if docker else None
+
+
+def docker_text(args: list[str], timeout: int = 30) -> str | None:
+    """Run docker and return stdout, or ``None`` when the call fails."""
+    docker = _docker_bin()
+    if docker is None:
+        return None
+    try:
+        done = subprocess.run(
+            [docker, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return done.stdout
+
+
+# Legacy internal entry used by previously archived behavior tests.
+_docker_text = docker_text
+
+
+def _docker_bytes(args: list[str], timeout: int = 120) -> bytes | None:
+    """Run docker and return raw stdout bytes (used for tar streams)."""
+    docker = _docker_bin()
+    if docker is None:
+        return None
+    try:
+        done = subprocess.run([docker, *args], capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0 and not done.stdout:
+        return None
+    return done.stdout
+
+
+def _volume_reader_image() -> str | None:
+    """Pick an image that can read a volume with ``sh`` (only needs tar)."""
+    now = time.monotonic()
+    with _CONTAINER_LOCK:
+        cached = _READER_IMAGE_CACHE.get("reader")
+    if cached is not None and now - cached[0] < VOLUME_CACHE_TTL:
+        return cached[1]
+    chosen: str | None = None
+    for candidate in (
+        DEFAULT_IMAGE,
+        "corsi-cannbench-product:local",
+        "corsi-agentic-runtime:local",
+    ):
+        if docker_text(["image", "inspect", candidate, "--format", "{{.Id}}"], timeout=20):
+            chosen = candidate
+            break
+    if chosen is None:
+        listing = docker_text(["images", "--format", "{{.Repository}}:{{.Tag}}"], timeout=30) or ""
+        for line in listing.splitlines():
+            name = line.strip()
+            if name.startswith(CONTAINER_PREFIX) and ":<none>" not in name:
+                chosen = name
+                break
+    with _CONTAINER_LOCK:
+        _READER_IMAGE_CACHE["reader"] = (time.monotonic(), chosen)
+    return chosen
+
+
+_STOPPED_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_VOLUME_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+VOLUME_CACHE_TTL = 60.0
+_READER_IMAGE_CACHE: dict[str, tuple[float, str | None]] = {}
+RUNNING_CACHE_TTL = 2.0
+STOPPED_CACHE_TTL = 180.0
+
+
+def _inspect_containers(names: list[str]) -> list[dict[str, Any]]:
+    """Return raw ``docker inspect`` objects for ``names``, in batches."""
+    items: list[dict[str, Any]] = []
+    for offset in range(0, len(names), 40):
+        batch = names[offset:offset + 40]
+        payload = docker_text(["inspect", *batch], timeout=60)
+        if not payload:
+            continue
+        try:
+            parsed = json.loads(payload)
+        except ValueError:
+            continue
+        if isinstance(parsed, list):
+            items.extend(item for item in parsed if isinstance(item, dict))
+    return items
+
+
+def _describe_container(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Turn one ``docker inspect`` payload into the fields the lab needs."""
+    name = str(item.get("Name") or "").lstrip("/")
+    if not name:
+        return None
+    state = item.get("State") or {}
+    status = str(state.get("Status") or "")
+    config = item.get("Config") or {}
+    volume = ""
+    work_source = ""
+    for mount in item.get("Mounts") or []:
+        if not isinstance(mount, dict):
+            continue
+        if str(mount.get("Destination") or "") != CONTAINER_WORK_PATH:
+            continue
+        work_source = str(mount.get("Source") or "")
+        volume = str(mount.get("Name") or "") or work_source
+    if not work_source:
+        return None
+    command = config.get("Cmd") if isinstance(config.get("Cmd"), list) else []
+    tokens = [str(token) for token in command]
+    options: dict[str, str] = {}
+    for index, token in enumerate(tokens):
+        if token.startswith("--") and index + 1 < len(tokens):
+            options[token] = tokens[index + 1]
+    prefix_len = len(CONTAINER_PREFIX)
+    run_dir = options.get("--output") or options.get("--run-dir") or f"{CONTAINER_RUNS_PATH}/{name[prefix_len:]}"
+    return {
+        "container": name,
+        "image": str(config.get("Image") or ""),
+        "resume_entry": _framework_run_entry(item),
+        "state": status,
+        "running": status == "running",
+        "volume": volume,
+        "work_source": work_source,
+        "run_dir": run_dir,
+        "run_name": run_dir.rstrip("/").split("/")[-1] or name,
+        "operator": options.get("--operator", ""),
+        "method": options.get("--method", ""),
+        "model": options.get("--model", ""),
+        "max_attempts": _int_or_none(options.get("--max-attempts")),
+        "started_ts": iso_to_ts(state.get("StartedAt")) or iso_to_ts(item.get("Created")),
+        "finished_ts": iso_to_ts(state.get("FinishedAt")),
+    }
+
+
+_PS_CACHE: dict[str, tuple[float, str]] = {}
+PS_CACHE_TTL = 12.0
+
+
+def _ps_listing() -> str:
+    """Cached `docker ps -a` listing (name, state, created) shared by all callers."""
+    now = time.monotonic()
+    cached = _PS_CACHE.get("ps")
+    if cached and now - cached[0] < PS_CACHE_TTL:
+        return cached[1]
+    listing = docker_text(["ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.CreatedAt}}"]) or ""
+    _PS_CACHE["ps"] = (time.monotonic(), listing)
+    return listing
+
+
+def list_containers(recent_days: float = 1.0, include_stopped: bool = True) -> list[dict[str, Any]]:
+    """Describe local containers that keep their run workspace in ``/work``.
+
+    Only containers that mount a work directory are returned. Running ones are
+    probed on every call (cheap, always current); finished ones are cached for a
+    minute because inspecting every historical container costs seconds.
+    """
+    # One listing gives names, states and creation time: two separate `docker ps`
+    # calls cost ~4s on Docker Desktop, one call ~2s (and `docker ps` alone ~0.3s).
+    if include_stopped:
+        listing = _ps_listing()
+    else:
+        listing = docker_text(["ps", "--format", "{{.Names}}\t{{.State}}\t{{.CreatedAt}}"]) or ""
+    states: dict[str, str] = {}
+    created: dict[str, str] = {}
+    for line in listing.splitlines():
+        parts = line.split("\t")
+        name = (parts[0] or "").strip()
+        if not name.startswith(CONTAINER_PREFIX):
+            continue
+        states[name] = (parts[1] if len(parts) > 1 else "").strip()
+        created[name] = (parts[2] if len(parts) > 2 else "").strip()
+    running_names = [name for name, state in states.items() if state == "running"]
+    containers: list[dict[str, Any]] = []
+    for item in _inspect_containers(running_names):
+        described = _describe_container(item)
+        if described is not None:
+            containers.append(described)
+    if not include_stopped:
+        return containers
+    key = f"{recent_days}"
+    now = time.monotonic()
+    with _CONTAINER_LOCK:
+        cached = _STOPPED_CACHE.get(key)
+    if cached is not None and now - cached[0] < STOPPED_CACHE_TTL:
+        stopped = list(cached[1])
+    else:
+        running_set = set(running_names)
+        cutoff_date = ""
+        if recent_days:
+            cutoff_date = time.strftime("%Y-%m-%d", time.localtime(time.time() - recent_days * 86400))
+        stopped_names = [
+            name
+            for name, stamp in created.items()
+            if name not in running_set and (not cutoff_date or stamp[:10] >= cutoff_date)
+        ]
+        cutoff = time.time() - recent_days * 86400 if recent_days else 0.0
+        stopped = []
+        for item in _inspect_containers(stopped_names):
+            described = _describe_container(item)
+            if described is None:
+                continue
+            if cutoff and (described.get("started_ts") or 0) < cutoff:
+                continue
+            stopped.append(described)
+        with _CONTAINER_LOCK:
+            _STOPPED_CACHE[key] = (time.monotonic(), stopped)
+    known = {item["container"] for item in containers}
+    containers.extend(item for item in stopped if item["container"] not in known)
+    return containers
+
+
+def _extract_tar(payload: bytes, target: Path) -> int:
+    """Extract a tar stream into ``target`` while refusing unsafe members."""
+    import io
+    import tarfile
+
+    if not payload:
+        return 0
+    target.mkdir(parents=True, exist_ok=True)
+    written = 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
+            for member in archive.getmembers():
+                relative = Path(member.name)
+                if relative.is_absolute() or ".." in relative.parts:
+                    continue
+                destination = target / relative
+                if member.isdir():
+                    destination.mkdir(parents=True, exist_ok=True)
+                    continue
+                if not member.isfile():
+                    continue
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                stream = archive.extractfile(member)
+                if stream is None:
+                    continue
+                data = stream.read()
+                destination.write_bytes(data)
+                written += len(data)
+    except (tarfile.TarError, OSError, ValueError):
+        return written
+    return written
+
+
+def _copy_native_usage(container: dict[str, Any], target: Path) -> None:
+    """Copy only small, immutable usage artifacts, not complete worker workspaces."""
+    for event in records.events(target):
+        for reference in event.get("artifacts") or []:
+            relative = reference.get("path", "")
+            if not relative.endswith("/native-usage.json"):
+                continue
+            destination = target / relative
+            if Path(relative).is_absolute() or not destination.resolve().is_relative_to(target.resolve()):
+                continue
+            if destination.is_file() and hashlib.sha256(destination.read_bytes()).hexdigest() == reference.get(
+                "sha256"
+            ):
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                subprocess.run(
+                    [
+                        _docker_bin(),
+                        "cp",
+                        f"{container['container']}:{container['run_dir'].rstrip('/')}/{relative}",
+                        str(destination),
+                    ],
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass  # The reader reports missing usage without hiding formal results.
+
+
+def _summary_copy_program():
+    # A long-lived Gateway can retain the previous module after deployment.
+    # Resolve the function by name in current source, never by stale co_firstlineno.
+    source = Path(records.__file__).read_text(encoding="utf-8")
+    node = next(
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef) and node.name == "summary_runtime_key"
+    )
+    predicate = ast.get_source_segment(source, node)
+    return (
+        "import sys,json,tarfile\nfrom pathlib import Path\n"
+        + predicate
+        + "\n"
+        + r"""
+r = Path(sys.argv[1])
+selected = None
+names = {'archive.jsonl', 'run-format.json', 'logs/native-usage.json', 'logs/runtime.log'}
+for line in (r/'archive.jsonl').open():
+ try:
+  row=json.loads(line)['event']; key=(row.get('metadata') or {}).get('key','')
+  if row['kind']=='snapshot_recorded' and selected is None:
+   selected=(row.get('snapshot') or {}).get('snapshot_id')
+  if row['kind']=='version_promoted':
+   selected=(row.get('snapshot') or {}).get('snapshot_id') or selected
+  if row['kind']=='runtime_recorded' and (key=='run:finished' or key.endswith('-group:finished')
+      or (key.startswith('evolution-round:') and key.endswith(':commit'))):
+   for a in row.get('artifacts',[]):
+    p=r/a.get('path','')
+    if p.is_file() and p.resolve().is_relative_to(r.resolve()):
+     v=json.loads(p.read_bytes())
+     selected=(v.get('selected_version') or v.get('selected') or v.get('snapshot_id') or selected)
+  if (row['kind']=='usage_recorded' or row['kind']=='runtime_recorded' and summary_runtime_key(key)
+      or row['kind']=='checkpoint_imported'
+      and row.get('metadata',{}).get('method')=='tree_exploration'):
+   names.update(a['path'] for a in row.get('artifacts',[]) if a.get('path'))
+  names.update(a['path'] for a in row.get('artifacts',[])
+               if a.get('path','').endswith('/native-usage.json'))
+ except (ValueError,KeyError,TypeError): pass
+names.update(str(p.relative_to(r)) for p in (r/'observability').glob('*.jsonl'))
+if selected and all(c in '0123456789abcdef' for c in selected):
+ manifests=[]
+ for p in (r/'game-rollouts'/selected).glob('*/manifest.json'):
+  try:
+   v=json.loads(p.read_bytes())
+   if v.get('snapshot_id')==selected and v.get('complete') is True:
+    manifests.append((p,v))
+  except (OSError,ValueError): pass
+ if manifests:
+  latest,value=max(manifests,key=lambda pair:(pair[1].get('purpose')=='showcase',pair[0].stat().st_mtime_ns))
+  replay='replay.json.gz' if value.get('schema_version')==2 else 'replay.html'
+  names.update(str((latest.parent/n).relative_to(r)) for n in ('manifest.json',replay))
+with tarfile.open(fileobj=sys.stdout.buffer,mode='w|') as out:
+ for name in sorted(names):
+  p=r/name
+  if (not Path(name).is_absolute() and '..' not in Path(name).parts
+      and p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(r.resolve())):
+   out.add(p,arcname=name,recursive=False)
+"""
+    )
+
+
+_CHECKPOINT_COPY_PROGRAM = r"""
+import sys, tarfile
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+    for entry in sys.argv[2:]:
+        path = root / entry
+        if path.exists() and not path.is_symlink() and path.resolve().is_relative_to(root):
+            archive.add(path, arcname=entry)
+"""
+
+
+def _copy_container_run(container: dict[str, Any], target: Path, *, entries=None) -> dict[str, Any]:
+    """Mirror one container run directory into ``target`` (no host bind mount needed)."""
+    docker = _docker_bin()
+    if docker is None:
+        return {"success": False, "error": "docker-not-found"}
+    run_dir = str(container.get("run_dir") or "").rstrip("/")
+    if not run_dir:
+        return {"success": False, "error": "run-dir-unknown"}
+    full = entries is not None
+    program = _CHECKPOINT_COPY_PROGRAM if full else _summary_copy_program()
+    arguments = [run_dir, *(entries or ())]
+    command = None
+    volume = container.get("volume")
+    if container.get("running"):
+        command = [docker, "exec", str(container["container"]), "python", "-c", program, *arguments]
+    elif volume and (not full or not Path(volume).is_absolute()):
+        command = [
+            docker,
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--memory",
+            "256m",
+            "--cpus",
+            "1",
+            "--mount",
+            f"type=volume,source={volume},target={container.get('volume_target', '/work')},readonly",
+            "--entrypoint",
+            "python",
+            container.get("image") or _volume_reader_image(),
+            "-c",
+            program,
+            *arguments,
+        ]
+    if command is not None:
+        try:
+            done = subprocess.run(command, capture_output=True, timeout=180 if full else 45, check=False)
+        except (OSError, subprocess.SubprocessError) as error:
+            return {"success": False, "error": str(error)}
+        written = _extract_tar(done.stdout, target) if done.returncode == 0 else 0
+        if written and (target / "archive.jsonl").is_file():
+            if not full:
+                _copy_native_usage(container, target)
+            return {"success": True, "bytes": written, "mode": "checkpoint" if full else "summary"}
+        copy_kind = "Checkpoint" if full else "Summary"
+        return {"success": False, "error": f"{copy_kind} archive synchronization failed"}
+    entries = CONTAINER_COPY_ENTRIES if entries is None else entries
+    target.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    errors: list[str] = []
+    for entry in entries:
+        source = f"{str(container['container'])}:{run_dir}/{entry}"
+        destination = target / entry
+        if entry in ("archive.jsonl", "run-format.json"):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            arguments = [docker, "cp", source, str(destination)]
+        else:
+            destination.mkdir(parents=True, exist_ok=True)
+            arguments = [docker, "cp", f"{source}/.", str(destination)]
+        try:
+            done = subprocess.run(
+                arguments,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            errors.append(str(error))
+            continue
+        if done.returncode == 0:
+            copied += 1
+        else:
+            errors.append((done.stderr or "").strip()[:160])
+    if copied and (target / "archive.jsonl").is_file():
+        if not full:
+            _copy_native_usage(container, target)
+        return {"success": True, "bytes": 0, "mode": "cp", "entries": copied}
+    return {"success": False, "error": (errors[0] if errors else "docker-cp-failed")}
+
+
+_RUN_SYNC_LOCKS = {}
+_RUN_SYNC_GUARD = threading.Lock()
+
+
+def _run_sync_lock(key):
+    with _RUN_SYNC_GUARD:
+        return _RUN_SYNC_LOCKS.setdefault(key, threading.RLock())
+
+
+def _container_revision(container):
+    if not container.get("running"):
+        return None
+    program = (
+        "from pathlib import Path;import json,sys;r=Path(sys.argv[1]);"
+        "ps=[r/'archive.jsonl',r/'logs/native-usage.json',*sorted((r/'observability').glob('*.jsonl'))];"
+        "print(json.dumps([(str(p.relative_to(r)),p.stat().st"
+        "_size,p.stat().st_mtime_ns) for p in ps if p.is_file()]))"
+    )
+    return docker_text(["exec", container["container"], "python", "-c", program, container["run_dir"]], timeout=5)
+
+
+def sync_container_run(root: Path, container: dict[str, Any], force: bool = False) -> dict[str, Any]:
+    run_name = str(container.get("run_name") or "")
+    if not SAFE_NAME_RE.fullmatch(run_name):
+        return dict(success=False, error="Invalid container run name")
+    mirror = container_mirror_root(root) / run_name
+    key = str(mirror)
+    container = dict(container)
+    inspected = _inspect_containers([container["container"]]) if container.get("container") else []
+    item = inspected[0] if inspected else {}
+    state = item.get("State") or {}
+    if state:
+        container["running"] = bool(state.get("Running"))
+        container["image"] = item.get("Image") or container.get("image")
+        for mount in item.get("Mounts") or []:
+            if mount.get("Type") != "volume":
+                continue
+            prefix = mount["Destination"].rstrip("/") + "/"
+            if str(container.get("run_dir", "")).startswith(prefix):
+                container.update(volume=mount["Name"], volume_target=mount["Destination"])
+                break
+    stopped_identity = state.get("FinishedAt") if state and not state.get("Running") else None
+    revision = _container_revision(container) if container.get("run_dir") else None
+    with _run_sync_lock(key):
+        meta = _read_mirror_meta(mirror)
+        valid_summary = meta.get("summary_version") == 1 and not meta.get("sync_error")
+        if not force and valid_summary and (mirror / "run/archive.jsonl").is_file():
+            if revision and meta.get("remote_revision") == revision:
+                return dict(success=True, cached=True, **meta)
+            if stopped_identity and meta.get("stopped_identity") == stopped_identity:
+                return dict(success=True, cached=True, **meta)
+        last = _CONTAINER_CACHE.get(key)
+        if not force and last is not None and time.monotonic() - last < CONTAINER_SYNC_TTL:
+            return dict(success=not meta.get("sync_error"), cached=True, **meta)
+        mirror.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".sync-", dir=mirror) as temporary:
+            staging = Path(temporary) / "run"
+            outcome = _copy_container_run(container, staging)
+            if outcome.get("success") and (staging / "archive.jsonl").is_file():
+                checked = _read_archive(staging)
+                if checked.get("error") or checked["usage"].get("errors"):
+                    outcome = dict(
+                        success=False,
+                        error=checked.get("error") or "; ".join(checked["usage"]["errors"]),
+                    )
+                else:
+                    target, previous = mirror / "run", mirror / ".previous"
+                    if previous.exists():
+                        shutil.rmtree(previous)
+                    if target.exists():
+                        target.rename(previous)
+                    staging.rename(target)
+                    if previous.exists():
+                        shutil.rmtree(previous)
+                    _write_mirror_meta(
+                        mirror,
+                        dict(
+                            source="container",
+                            volume=container.get("volume"),
+                            run_name=run_name,
+                            mode=outcome.get("mode"),
+                            stopped_identity=stopped_identity,
+                            summary_version=1,
+                            remote_revision=revision,
+                            sync_error=None,
+                        ),
+                    )
+            else:
+                outcome = dict(success=False, error=outcome.get("error") or "Archive not synchronized")
+            if not outcome.get("success"):
+                _write_json(
+                    mirror / MIRROR_META_NAME,
+                    dict(meta, sync_error=outcome.get("error"), attempted_at=now_iso()),
+                )
+        _CONTAINER_CACHE[key] = time.monotonic()
+        return dict(outcome, mirror=str(mirror), cached=False)
+
+
+def _mirror_descriptor(name: str) -> dict[str, Any]:
+    return {
+        "container": f"{CONTAINER_PREFIX}{name}",
+        "run_name": name,
+        "running": False,
+        "state": "mirror",
+        "volume": f"{CONTAINER_PREFIX}{name}-runs",
+        "operator": None,
+        "method": None,
+        "max_attempts": None,
+        "started_ts": 0.0,
+        "mirror_only": True,
+    }
+
+
+def _mirror_descriptors(root: Path) -> list[dict[str, Any]]:
+    base = container_mirror_root(root)
+    if not base.is_dir():
+        return []
+    return [_mirror_descriptor(child.name) for child in sorted(base.iterdir()) if (child / "run").is_dir()]
+
+
+def list_run_volumes() -> list[dict[str, Any]]:
+    """Every ``corsi-<run>-runs`` volume: one container experiment each."""
+    now = time.monotonic()
+    with _CONTAINER_LOCK:
+        cached = _VOLUME_CACHE.get("volumes")
+    if cached is not None and now - cached[0] < VOLUME_CACHE_TTL:
+        return list(cached[1])
+    listing = docker_text(["volume", "ls", "-q"], timeout=30) or ""
+    names = [
+        line.strip()
+        for line in listing.splitlines()
+        if line.strip().startswith(CONTAINER_PREFIX) and line.strip().endswith("-runs")
+    ]
+    created: dict[str, str] = {}
+    if names:
+        payload = docker_text(["volume", "inspect", *names, "--format", "{{.Name}}|{{.CreatedAt}}"], timeout=90) or ""
+        for line in payload.splitlines():
+            name, _, stamp = line.partition("|")
+            if name.strip():
+                created[name.strip()] = stamp.strip()
+    items: list[dict[str, Any]] = []
+    for name in names:
+        run_name = name[len(CONTAINER_PREFIX):-len("-runs")]
+        if not run_name:
+            continue
+        items.append(
+            {
+                "volume": name,
+                "run_name": run_name,
+                "created_at": created.get(name),
+                "created_ts": iso_to_ts(created.get(name)) or 0.0,
+            }
+        )
+    with _CONTAINER_LOCK:
+        _VOLUME_CACHE["volumes"] = (time.monotonic(), items)
+    return list(items)
+
+
+def _volume_descriptors(root: Path, known_runs: set[str], known_containers: set[str]) -> list[dict[str, Any]]:
+    """Container runs we only know through their docker volume (container may be gone)."""
+    items: list[dict[str, Any]] = []
+    for item in list_run_volumes():
+        run_name = str(item["run_name"])
+        container = f"{CONTAINER_PREFIX}{run_name}"
+        if run_name in known_runs or container in known_containers:
+            continue
+        items.append(
+            {
+                "container": container,
+                "run_name": run_name,
+                "running": False,
+                "state": "volume",
+                "volume": item["volume"],
+                "operator": None,
+                "method": None,
+                "max_attempts": None,
+                "started_ts": item["created_ts"] or 0.0,
+                "mirror_only": True,
+                "needs_pull": True,
+            }
+        )
+    return items
+
+
+def _pull_volume_run(root: Path, container: dict[str, Any], force: bool = False) -> dict[str, Any]:
+    """Read one run out of its volume with a throwaway container (no live container needed)."""
+    run_name = str(container.get("run_name") or "")
+    volume = str(container.get("volume") or "")
+    if not run_name or not volume:
+        return {"success": False, "error": "volume-unknown"}
+    mirror = container_mirror_root(root) / run_name
+    run_dir = mirror / "run"
+    if not force and (run_dir / "archive.jsonl").is_file():
+        return {"success": True, "mirror": str(mirror), "cached": True}
+    image = _volume_reader_image()
+    if image is None or _docker_bin() is None:
+        return {"success": False, "error": "no-image-for-volume"}
+    entries = " ".join(CONTAINER_COPY_ENTRIES)
+
+    def tar_dir(source_dir: str) -> bytes | None:
+        return _docker_bytes(
+            [
+                "run",
+                "--rm",
+                "--entrypoint",
+                "sh",
+                "-v",
+                f"{volume}:/src",
+                image,
+                "-c",
+                f"cd {source_dir} 2>/dev/null && tar cf - {entries} 2>/dev/null",
+            ],
+            timeout=240,
+        )
+
+    payload = tar_dir(f"/src/runs/{run_name}")
+    if not payload:
+        payload = tar_dir("/src/run")
+    if not payload:
+        listing = (
+            docker_text(
+                [
+                    "run",
+                    "--rm",
+                    "--entrypoint",
+                    "sh",
+                    "-v",
+                    f"{volume}:/src",
+                    image,
+                    "-c",
+                    "ls -1 /src/runs 2>/dev/null",
+                ],
+                timeout=150,
+            )
+            or ""
+        )
+        names = [line.strip() for line in listing.splitlines() if line.strip()]
+        target = (
+            run_name
+            if run_name in names
+            else next((n for n in names if n.startswith(run_name) or run_name.startswith(n)), "")
+        )
+        if not target and names:
+            target = names[-1]
+        if target:
+            payload = tar_dir(f"/src/runs/{target}")
+    with _SYNC_LOCK:
+        mirror.mkdir(parents=True, exist_ok=True)
+        meta = _read_mirror_meta(mirror)
+        with tempfile.TemporaryDirectory(prefix=".volume-sync-", dir=mirror) as temporary:
+            staging = Path(temporary) / "run"
+            written = _extract_tar(payload or b"", staging)
+            if (staging / "archive.jsonl").is_file():
+                checked = _read_archive(staging)
+                error = checked.get("error") or "; ".join(checked["usage"].get("errors") or [])
+                if not error:
+                    previous = mirror / ".previous"
+                    if previous.exists():
+                        shutil.rmtree(previous)
+                    if run_dir.exists():
+                        run_dir.rename(previous)
+                    staging.rename(run_dir)
+                    if previous.exists():
+                        shutil.rmtree(previous)
+                    _write_mirror_meta(
+                        mirror,
+                        dict(source="volume", volume=volume, run_name=run_name, sync_error=None),
+                    )
+                    return dict(success=True, mirror=str(mirror), bytes=written, mode="volume")
+            else:
+                error = "volume-empty"
+            _write_json(mirror / MIRROR_META_NAME, dict(meta, sync_error=error, attempted_at=now_iso()))
+            return dict(success=False, error=error, volume=volume, run=run_name)
+
+
+def _container_index(root: Path) -> dict[str, dict[str, Any]]:
+    """Map run name and container name to a container descriptor."""
+    index: dict[str, dict[str, Any]] = {}
+    adopted = _adopted_containers(root)
+    for item in adopted:
+        index[str(item["run_name"])] = item
+    for item in list_containers():
+        if any(item["container"] == entry.get("container_name") for entry in adopted):
+            continue
+        if str(item["run_name"]) in index:
+            continue
+        index[str(item["run_name"])] = item
+        index[str(item["container"])] = item
+    for item in _mirror_descriptors(root):
+        index.setdefault(str(item["run_name"]), item)
+        index.setdefault(str(item["container"]), item)
+    known_runs = {str(item["run_name"]) for item in index.values()}
+    known_containers = {str(item["container"]) for item in index.values()}
+    for item in _volume_descriptors(root, known_runs, known_containers):
+        index.setdefault(str(item["run_name"]), item)
+        index.setdefault(str(item["container"]), item)
+    return index
+
+
+def resolve_run_root(root: Path, name: str, *, refresh: bool = False) -> tuple[Path, dict[str, Any] | None]:
+    """Use host artifacts directly and mirror Docker artifacts only when needed."""
+    job = read_jobs(root)["jobs"].get(name) or {}
+    if job.get("source") == "adopted":
+        container = _adopted_descriptor(name, job)
+        run_root = container_mirror_root(root) / name
+        sync_container_run(root, container, force=refresh)
+        return run_root, container
+    host_root = local_runs_dir(root) / name
+    if host_root.is_dir():
+        has_root_files = (
+            (host_root / "input" / "recipe.yaml").is_file()
+            or (host_root / "logs").is_dir()
+            or (host_root / "result.json").is_file()
+        )
+        if has_root_files or discover_run_dirs(host_root):
+            return host_root, None
+    mirror = container_mirror_root(root)
+    container = None
+    if SAFE_NAME_RE.fullmatch(name):
+        for candidate in (name, name.removeprefix(CONTAINER_PREFIX)):
+            run_root = mirror / candidate
+            if not (run_root / "run" / "archive.jsonl").is_file():
+                continue
+            cached = _mirror_descriptor(candidate)
+            inspected = _inspect_containers([cached["container"]])
+            container = _describe_container(inspected[0]) if inspected else None
+            if container is None or container["run_name"] != candidate:
+                volume = _read_mirror_meta(run_root).get("volume")
+                container = {**cached, "volume": volume or cached["volume"]}
+            break
+    if container is None:
+        container = _container_index(root).get(name)
+    if container is None:
+        return host_root, None
+    run_root = mirror / str(container["run_name"])
+    has_archive = (run_root / "run" / "archive.jsonl").is_file()
+    if container.get("mirror_only"):
+        if refresh or not has_archive:
+            outcome = _pull_volume_run(root, container, force=refresh)
+            if not outcome.get("success"):
+                meta = _read_mirror_meta(run_root)
+                _write_json(
+                    run_root / MIRROR_META_NAME,
+                    dict(meta, sync_error=outcome.get("error"), attempted_at=now_iso()),
+                )
+    elif refresh or container.get("running") or not has_archive:
+        outcome = sync_container_run(root, container, force=refresh)
+        if not outcome.get("success") and container.get("volume") and not has_archive:
+            _pull_volume_run(root, container)
+    return run_root, container
+
+
+def write_managed_json(path: Path, payload: Any) -> None:
+    """Atomically publish JSON state, creating parent directories as needed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}-",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+        # A concurrent Windows reader can briefly prevent replacing its open file.
+        for attempt in range(6):
+            try:
+                os.replace(temporary, path)
+                return
+            except PermissionError:
+                if os.name != "nt" or attempt == 5:
+                    raise
+                time.sleep(0.025 * 2**attempt)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def read_managed_json(path: Path) -> Any:
+    """Read JSON state or return None if unreadable."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+_write_json = write_managed_json
+_read_json = read_managed_json
+
+
+def _scan_runtime_log(run_dir: Path) -> dict[str, Any]:
+    log_path = run_dir / "logs" / "runtime.log"
+    if not log_path.is_file():
+        return {"status": "no_log", "updated_at": None, "entries": [], "error": None}
+    try:
+        size = log_path.stat().st_size
+        with log_path.open("rb") as handle:
+            handle.seek(max(0, size - 131072))
+            raw = handle.read()
+    except OSError as exc:
+        return {"status": "unreadable", "updated_at": None, "entries": [], "error": str(exc)}
+    entries: list[dict[str, Any]] = []
+    for line in raw.decode("utf-8", "replace").splitlines():
+        text = line.strip()
+        if not text.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            entries.append(parsed)
+    return {
+        "status": _status_from_events(entries),
+        "updated_at": entries[-1].get("time") if entries else None,
+        "entries": entries[-40:],
+        "error": None,
+    }
+
+
+def _status_from_events(entries: list[dict[str, Any]]) -> str:
+    names = [str(entry.get("event") or "") for entry in entries]
+    if "run_left" in names[-4:]:
+        recent = names[-8:]
+        return "failed" if "run_error" in recent else "completed"
+    if "run_error" in names[-2:]:
+        return "failed"
+    if "run_entered" in names:
+        return "running"
+    if "initialization_entered" in names:
+        return "initializing"
+    if entries:
+        return "preparing"
+    return "unknown"
+
+
+def discover_run_dirs(run_root: Path) -> list[tuple[str, Path]]:
+    managed = run_root / "experiment" / "run"
+    if managed.is_dir():
+        return [(run_root.name, managed)]
+    primary = run_root / "run"
+    if primary.is_dir():
+        return [(run_root.name, primary)]
+    if (run_root / "archive.jsonl").is_file():
+        return [(run_root.name, run_root)]
+    found: list[tuple[str, Path]] = []
+    for child in sorted(run_root.iterdir()):
+        if child.is_dir() and (child / "archive.jsonl").is_file():
+            found.append((f"{run_root.name}/{child.name}", child))
+    return found
+
+
+def _latest_mtime(directory: Path) -> float:
+    newest = 0.0
+    try:
+        for item in directory.iterdir():
+            try:
+                newest = max(newest, item.stat().st_mtime)
+            except OSError:
+                continue
+    except OSError:
+        return 0.0
+    return newest
+
+
+def _merge_container_rows(root: Path, rows: list[dict[str, Any]], include_stopped: bool = True) -> list[dict[str, Any]]:
+    """Add runs whose directory lives in a docker volume instead of ``local_runs``."""
+    adopted = _adopted_containers(root)
+    adopted_names = {item["run_name"] for item in adopted}
+    adopted_containers = {item.get("container_name") for item in adopted}
+    observed = list_containers(include_stopped=include_stopped)
+    for item in adopted:
+        live = next(
+            (entry for entry in observed if entry["container"] in (item.get("container_name"), item["container"])), None
+        )
+        if live is not None:
+            item.update(running=live.get("running"), state=live.get("state"))
+    containers = [
+        item
+        for item in observed
+        if item["run_name"] not in adopted_names and item["container"] not in adopted_containers
+    ]
+    containers.extend(adopted)
+    known = {str(item.get("container") or "") for item in containers}
+    for descriptor in _mirror_descriptors(root):
+        if descriptor["run_name"] in adopted_names:
+            continue
+        if descriptor["container"] not in known:
+            containers.append(descriptor)
+    known = {str(item.get("container") or "") for item in containers}
+    known_runs = {str(item.get("run_name") or "") for item in containers}
+    for descriptor in _volume_descriptors(root, known_runs, known):
+        containers.append(descriptor)
+    if not containers:
+        return rows
+    merged: list[dict[str, Any]] = []
+    for container in containers:
+        name = str(container.get("run_name") or "")
+        if not name:
+            continue
+        run_dir = container_mirror_root(root) / name / "run"
+        # Listing is a metadata read. Full Docker copies belong to detail refresh:
+        # adopted stopped runs can take minutes to copy and serialize all readers.
+        meta = _read_mirror_meta(container_mirror_root(root) / name)
+        sync: dict[str, Any] = {"success": not meta.get("sync_error"), "error": meta.get("sync_error")}
+        has_archive = (run_dir / "archive.jsonl").is_file()
+        tail = _scan_runtime_log(run_dir) if has_archive else {"status": "no_log", "updated_at": None}
+        status = str(tail.get("status") or "no_log")
+        if not container.get("running") and status in ("running", "no_log", "unknown", "preparing"):
+            status = "stopped"
+        if container.get("running") and status in ("no_log", "unknown", "preparing"):
+            status = "running"
+        updated = iso_to_ts(tail.get("updated_at"))
+        if updated is None:
+            updated = _latest_mtime(run_dir) if run_dir.is_dir() else 0.0
+        if not updated:
+            updated = container.get("started_ts") or 0.0
+        merged.append(
+            {
+                "name": name,
+                "run_root": str(container_mirror_root(root) / name),
+                "run_dir": str(run_dir) if has_archive else None,
+                "status": status,
+                "updated_at": tail.get("updated_at"),
+                "updated_ts": updated,
+                "has_archive": has_archive,
+                "has_result": False,
+                "kind": "container",
+                "_container_descriptor": container,
+                "container": container.get("container"),
+                "container_state": container.get("state"),
+                "live": bool(container.get("running")),
+                "volume": container.get("volume"),
+                "operator": container.get("operator") or None,
+                "method": container.get("method") or None,
+                "max_attempts": container.get("max_attempts"),
+                "host_root": str(local_runs_dir(root) / name),
+                "data_loaded": has_archive,
+                "sync_error": None if sync.get("success") else sync.get("error"),
+            }
+        )
+    if not merged:
+        return rows
+    names = {str(item["name"]) for item in merged}
+    return [row for row in rows if row.get("name") not in names] + merged
+
+
+def _archive_copy_execution(run_dir):
+    """Read display evidence bound to an imported, unchanged archive snapshot."""
+    if not run_dir:
+        return None
+    directory = Path(run_dir)
+    metadata_path = directory / ".rsi-lab-archive-copy.json"
+    if metadata_path.is_symlink():
+        return None
+    metadata = _read_json(metadata_path) or {}
+    if not isinstance(metadata, dict) or metadata.get("kind") != "archive-copy":
+        return None
+    if metadata.get("status") not in ("archived", "completed", "stopped", "failed", "interrupted"):
+        return None
+    try:
+        stat = (directory / "archive.jsonl").stat()
+    except OSError:
+        return None
+    if metadata.get("archive_signature") != [stat.st_size, stat.st_mtime_ns]:
+        return None
+    return dict(status=metadata["status"], source="archive_copy")
+
+
+def _run_execution(root, name, job, container, run_dir, *, inspection=None):
+    execution = execution_state(root, name, job, container, inspection=inspection)
+    if not job and not container and execution.get("source") == "unobserved":
+        return _archive_copy_execution(run_dir) or execution
+    return execution
+
+
+def discover_runs(
+    root: Path,
+    limit: int = 200,
+    include_stopped_containers: bool = True,
+    *,
+    overview_only: bool = False,
+) -> list[dict[str, Any]]:
+    """List run roots under ``local_runs`` cheaply, without parsing whole archives."""
+    runs_dir = local_runs_dir(root)
+    rows: list[dict[str, Any]] = []
+    for child in runs_dir.iterdir() if runs_dir.is_dir() else []:
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        pairs = discover_run_dirs(child)
+        if not pairs:
+            prepared = (child / "input" / "recipe.yaml").is_file()
+            if not (prepared or (child / "result.json").is_file() or (child / "logs").is_dir()):
+                continue
+            rows.append(
+                {
+                    "name": child.name,
+                    "run_root": str(child),
+                    "run_dir": None,
+                    "status": "preparing" if prepared else "no_log",
+                    "updated_at": None,
+                    "updated_ts": _latest_mtime(child),
+                    "has_archive": False,
+                    "has_result": (child / "result.json").is_file(),
+                }
+            )
+            continue
+        for name, run_dir in pairs:
+            tail = _scan_runtime_log(run_dir)
+            updated = iso_to_ts(tail.get("updated_at"))
+            if updated is None:
+                try:
+                    updated = (run_dir / "archive.jsonl").stat().st_mtime
+                except OSError:
+                    updated = _latest_mtime(child)
+            rows.append(
+                {
+                    "name": name,
+                    "run_root": str(
+                        child
+                        if run_dir == child / "experiment" / "run"
+                        else run_dir.parent
+                        if run_dir.name == "run"
+                        else run_dir
+                    ),
+                    "run_dir": str(run_dir),
+                    "status": tail["status"],
+                    "updated_at": tail.get("updated_at"),
+                    "updated_ts": updated,
+                    "has_archive": (run_dir / "archive.jsonl").is_file(),
+                    "has_result": (child / "result.json").is_file(),
+                }
+            )
+    rows = _apply_job_states(root, rows)
+    rows = _merge_container_rows(root, rows, include_stopped_containers)
+    jobs = read_jobs(root)["jobs"]
+    if overview_only:
+        # The board is a navigation summary. Docker's live listing is sufficient
+        # here; do not inspect old container identities or reopen every archive.
+        for row in rows:
+            row.pop("_container_descriptor", None)
+            job = jobs.get(row["name"]) or {}
+            saved = _read_json(_terminal_display_path(root, row["name"])) or {}
+            generation = job.get("started_at")
+            if generation is not None and saved.get("generation") != generation:
+                saved = {}
+            process = _PROCESSES.get(row["name"])
+            pipeline = _PIPELINES.get(row["name"])
+            copy = _archive_copy_execution(row.get("run_dir")) if not job and not row.get("container") else None
+            process_live = process is not None and process.poll() is None
+            pipeline_live = pipeline and pipeline.is_alive() and job.get("status") in ("running", "stopping")
+            if row.get("live") or process_live or pipeline_live:
+                status = "running"
+                copy = None
+            elif copy:
+                status = copy["status"]
+            elif saved.get("finalized") is True:
+                status = saved.get("status") or row.get("status")
+            elif job.get("status") in ("stopped", "failed", "interrupted"):
+                status = job["status"]
+            elif row.get("container"):
+                status = row.get("status") or "unknown"
+            else:
+                status = "unknown"
+                if not row.get("has_archive") and row.get("status") in ("no_log", "unreadable"):
+                    status = row["status"]
+            row.update(
+                status=status,
+                live=status == "running",
+                execution=copy or dict(status=status, source="overview"),
+                tokens=(saved.get("usage") or {}).get("display_tokens"),
+            )
+        rows.sort(key=lambda item: item.get("updated_ts") or 0, reverse=True)
+        return rows[:limit]
+    listed = [
+        (
+            row,
+            jobs.get(row["name"]),
+            dict(
+                container=row["container"],
+                running=row.get("live"),
+                state=row.get("container_state"),
+            )
+            if row.get("container")
+            else None,
+        )
+        for row in rows
+    ]
+    # Container-only rows already carry the status from the Docker listing.
+    execution_names = set()
+    for row, job, container in listed:
+        if (job or container) and not (container or {}).get("running"):
+            execution_names.update(_execution_names(row["name"], job or {}, container))
+    names = sorted(execution_names)
+    inspection = _inspect_listing(names)
+    executions = [
+        _run_execution(root, row["name"], job, container, row.get("run_dir"), inspection=inspection)
+        for row, job, container in listed
+    ]
+
+    def read_summary(item):
+        (row, job, _), execution = item
+        descriptor = row.pop("_container_descriptor", None)
+        if descriptor and execution["status"] == "exited" and job:
+            outcome = _sync_exited_archive(root, row["name"], job, descriptor)
+            if outcome is not None:
+                row["sync_error"] = outcome.get("error")
+                run_dir = Path(row["run_root"]) / "run"
+                if (run_dir / "archive.jsonl").is_file():
+                    row.update(run_dir=str(run_dir), has_archive=True, data_loaded=True)
+        if not row.get("run_dir"):
+            return {}
+        cache_errors = execution["status"] in ("exited", "stopped", "failed", "interrupted") or (
+            not row.get("live") and row.get("container_state") in ("mirror", "volume")
+        )
+        return _list_run_state(root, Path(row["run_dir"]), cache_errors=cache_errors)
+
+    with ThreadPoolExecutor(max_workers=6, thread_name_prefix="rsi-list") as pool:
+        summaries = list(pool.map(read_summary, zip(listed, executions, strict=True)))
+    for (row, job, _), execution, saved in zip(listed, executions, summaries, strict=True):
+        if (job or {}).get("runner") == "cannbench-product":
+            saved = _cannbench_runner().read_projection(sys.modules[__name__], Path(job["run_root"]))
+            row["has_archive"] = bool(saved.get("run_id"))
+            row["has_result"] = bool(saved.get("result"))
+        elif (job or {}).get("kind") == "model":
+            saved = _local_model_module().apply_list_projection(_self_module(), job, saved, row)
+        status, execution, usage = _run_display_state(
+            root, row["name"], job, saved, execution, sync_error=row.get("sync_error")
+        )
+        row.update(
+            status=status,
+            execution=execution,
+            live=status == "running",
+            tokens=usage.get("display_tokens"),
+            sync_error=execution.get("error") or row.get("sync_error") or saved.get("error"),
+            experiment_status="finished" if saved.get("result") is not None else "unfinished",
+        )
+    rows.sort(key=lambda item: item.get("updated_ts") or 0, reverse=True)
+    return rows[:limit]
+
+
+def _read_archive(run_dir: Path) -> dict[str, Any]:
+    return records.cached_summary(run_dir)
+
+
+AGENT_BACKENDS = ("liteagent", "codex", "workswarm")
+AGENT_BACKEND_LABELS = {
+    "liteagent": "沿用算子配置",
+    "codex": "codex（CLI，agentic_mutator）",
+    "workswarm": "workswarm（CLI，agentic_mutator）",
+}
+ENV_NAMES = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "MODEL_NAME")
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "image": DEFAULT_IMAGE,
+    "base_url": "",
+    "model": "",
+    "agent_backend": "liteagent",
+    "agent_model": "",
+    "env_names": {
+        "api_key": "OPENAI_API_KEY",
+        "base_url": "OPENAI_BASE_URL",
+        "model": "MODEL_NAME",
+    },
+}
+_SETTINGS_LOCK = threading.Lock()
+_IMAGE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_OVERVIEW_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+_COMPARE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+OVERVIEW_TTL = 8.0
+IMAGE_TTL = 30.0
+
+
+def settings_path(root: Path) -> Path:
+    return lab_state_dir(root) / "settings.json"
+
+
+def read_settings(root: Path) -> dict[str, Any]:
+    """Return lab settings merged over defaults (never raises)."""
+    payload = _read_json(settings_path(root))
+    settings = json.loads(json.dumps(DEFAULT_SETTINGS))
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            if key in ("image", "base_url", "model", "agent_backend", "agent_model") and isinstance(value, str):
+                settings[key] = value
+            elif key == "env_names" and isinstance(value, dict):
+                names = dict(settings["env_names"])
+                for slot in ("api_key", "base_url", "model"):
+                    candidate = value.get(slot)
+                    if isinstance(candidate, str) and candidate.strip():
+                        names[slot] = candidate.strip()
+                settings["env_names"] = names
+    connections = models.read(root)
+    if connections["revision"]:
+        default = models.selected(connections, "")
+        settings.update(base_url=default["base_url"], model=default["model"])
+    return settings
+
+
+def write_settings(root: Path, patch: dict[str, Any]) -> dict[str, Any]:
+    with _SETTINGS_LOCK:
+        settings = read_settings(root)
+        for key in ("image", "base_url", "model", "agent_backend", "agent_model"):
+            if isinstance(patch.get(key), str):
+                settings[key] = patch[key].strip()
+        if settings["agent_backend"] not in AGENT_BACKENDS:
+            raise LabError("AGENT_BACKEND_INVALID", f"不支持的 agent 后端：{settings['agent_backend']}")
+        _write_json(settings_path(root), settings)
+        return settings
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        cleaned_key = key.strip()
+        cleaned_val = value.strip().strip("'\"")
+        if cleaned_key and cleaned_val:
+            values[cleaned_key] = cleaned_val
+    return values
+
+
+def model_env_path(root: Path) -> Path:
+    connections = models.read(root)
+    if connections["revision"]:
+        return models.default_path(root, connections)
+    return lab_state_dir(root) / "model.env"
+
+
+def model_env_state(root: Path) -> dict[str, Any]:
+    """Describe the lab-managed model env file without revealing any value."""
+    path = model_env_path(root)
+    names: list[str] = []
+    has_key = False
+    if path.is_file():
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                names.append(key)
+                if key in ("OPENAI_API_KEY", "API_KEY") and value.strip():
+                    has_key = True
+        except OSError:
+            pass
+    repo_env = find_env_file(root)
+    return {
+        "path": str(path),
+        "exists": path.is_file(),
+        "names": names,
+        "has_key": has_key,
+        "repo_env": repo_env is not None,
+        "repo_env_path": str(repo_env) if repo_env else None,
+    }
+
+
+def save_model_env(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Write the three model credentials into the lab env file (values never echoed back)."""
+    if models.read(root)["revision"]:
+        raise ValueError("当前工作区已启用多连接，请在模型设置中修改")
+    settings = read_settings(root)
+    names = settings["env_names"]
+    path = model_env_path(root)
+    current: dict[str, str] = {}
+    if path.is_file():
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "=" in line and not line.strip().startswith("#"):
+                    key, value = line.split("=", 1)
+                    current[key.strip()] = value
+        except OSError:
+            current = {}
+    mapping = {
+        names["api_key"]: payload.get("api_key"),
+        names["base_url"]: payload.get("base_url"),
+        names["model"]: payload.get("model"),
+    }
+    for key, value in mapping.items():
+        if isinstance(value, str) and value.strip():
+            current[key] = value.strip()
+        elif isinstance(value, str) and not value.strip():
+            current.pop(key, None)
+    lines = [f"{key}={value}" for key, value in current.items() if value]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not lines and path.is_file():
+        path.unlink()
+        return {"success": True, **model_env_state(root)}
+    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return {"success": True, **model_env_state(root)}
+
+
+def resolve_env_file(root: Path, payload: dict[str, Any] | None = None) -> Path | None:
+    """Pick the env file for a run: explicit → lab-managed → repository ``.env``."""
+    payload = payload or {}
+    explicit = str(payload.get("env_file") or "").strip()
+    if explicit:
+        candidate = Path(explicit).expanduser().resolve()
+        if not candidate.is_file():
+            raise LabError("ENV_FILE_MISSING", f"模型凭证文件不存在：{candidate}")
+        return candidate
+    managed = model_env_path(root)
+    if managed.is_file() and managed.stat().st_size > 0:
+        return managed
+    return find_env_file(root)
+
+
+def _artifact_case_check(root, key, templates):
+    runtime, path = templates[key]
+    _, manifest = _load_artifact_template(path)
+    image = manifest.get("runtime_image") or ARTIFACT_IMAGE
+    env_file, overrides = models.preview_artifact_environment(root, manifest)
+    if not env_file and not overrides:
+        env_file = resolve_env_file(root)
+    env, _ = _artifact_environment(env_file, manifest, overrides=overrides)
+    missing = [name for name in manifest.get("required_environment", []) if not env.get(name)]
+    build = path.parent / "plugin-runtime.Dockerfile"
+    hint = None
+    base = root.resolve()
+    build = build.resolve()
+    if runtime.resolve() == base and build.is_file() and build.is_relative_to(base):
+        relative = build.relative_to(base).as_posix()
+        if re.fullmatch(r"examples/[a-z0-9._-]+/plugin-runtime[.]Dockerfile", relative) and re.fullmatch(
+            r"[a-z0-9][a-z0-9._:/-]*", image
+        ):
+            hint = f"docker build -f {relative} -t {image} ."
+    return [image, *(manifest.get("docker_images") or [])], missing, hint
+
+
+def case_preflight(root, rows, settings):
+    """Attach live checks to response copies only, never to the cached catalog."""
+    output = docker_text(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], timeout=5)
+    available = set(output.splitlines()) if output is not None else set()
+    templates = None
+    result = []
+    for row in rows:
+        key = row.get("path", "")
+        artifact = "artifact" in (row.get("optimization_objects") or [])
+        if row.get("error") or not (row.get("backend") or artifact):
+            result.append(row)
+            continue
+        check = {"docker": output is not None, "missing_images": [], "missing_environment": []}
+        try:
+            hint = None
+            if artifact and row.get("runner") != "cannbench-product":
+                if templates is None:
+                    templates, _ = _artifact_templates(root)
+                images, missing, hint = _artifact_case_check(root, key, templates)
+                check["missing_environment"] = missing
+            else:
+                images = [
+                    row.get("runtime_image") or settings.get("image") or DEFAULT_IMAGE,
+                    *(row.get("case_images") or []),
+                ]
+            if output is not None:
+                for image in dict.fromkeys(images):
+                    tag = image if ":" in image.rsplit("/", 1)[-1] else image + ":latest"
+                    if tag not in available:
+                        check["missing_images"].append(image)
+                if hint and images[0] in check["missing_images"]:
+                    check["build"] = hint
+        except (LabError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            check["unknown"] = True
+        result.append(dict(row, preflight=check))
+    return result
+
+
+def list_images(force: bool = False) -> list[dict[str, Any]]:
+    """List local docker images, newest first, with corsi images first."""
+    key = "images"
+    now = time.monotonic()
+    cached = _IMAGE_CACHE.get(key)
+    if cached and not force and now - cached[0] < IMAGE_TTL:
+        return list(cached[1])
+    output = docker_text(["images", "--format", "{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}"], timeout=30)
+    rows: list[dict[str, Any]] = []
+    for line in (output or "").splitlines():
+        parts = [item.strip() for item in line.split("\t")]
+        if not parts or not parts[0] or parts[0].endswith(":<none>"):
+            continue
+        name = parts[0]
+        rows.append(
+            {
+                "name": name,
+                "size": parts[1] if len(parts) > 1 else "",
+                "created": parts[2] if len(parts) > 2 else "",
+                "corsi": name.startswith("corsi-"),
+            }
+        )
+    rows.sort(key=lambda item: (not item["corsi"], item["name"]))
+    _IMAGE_CACHE[key] = (time.monotonic(), rows)
+    return rows
+
+
+def _read_archive_quick(run_dir: Path) -> dict[str, Any]:
+    return _read_archive(run_dir)
+
+
+def _list_run_state(root: Path, run_dir: Path | None, *, cache_errors=False) -> dict[str, Any]:
+    """Reuse a persisted management projection without replaying its usage files.
+
+    Archive commits and native usage supplements invalidate the projection. A
+    refreshed Docker mirror also invalidates it, including an explicit repair
+    whose archive bytes did not change. Confirmed stopped runs may cache their
+    error display too; they are not reinterpreted as successful results.
+    This cache is derived UI data, never a scoring or recovery authority.
+    """
+    if run_dir is None:
+        return _quick_run_state(None)
+    paths = [
+        run_dir / "archive.jsonl",
+        run_dir / "run-format.json",
+        run_dir / "logs/native-usage.json",
+        run_dir.parent / MIRROR_META_NAME,
+    ]
+    signature = []
+    for path in paths:
+        try:
+            value = path.stat()
+            signature.append([str(path), value.st_size, value.st_mtime_ns])
+        except FileNotFoundError:
+            signature.append([str(path), None, None])
+    key = hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()
+    path = lab_state_dir(root) / "run-summaries" / (key + ".json")
+    cached = _read_json(path) or {}
+    if (
+        cached.get("version") == _OVERVIEW_VERSION
+        and cached.get("signature") == signature
+        and isinstance(cached.get("summary"), dict)
+    ):
+        return cached["summary"]
+    summary = _quick_run_state(run_dir)
+    has_read_errors = summary.get("error") or (summary.get("usage") or {}).get("errors")
+    if summary.get("run_id") and (cache_errors or not has_read_errors):
+        try:
+            _write_json(path, dict(version=_OVERVIEW_VERSION, signature=signature, summary=summary))
+        except OSError:
+            pass  # An unwritable derived cache must not hide the actual result.
+    return summary
+
+
+def _quick_run_state(run_dir: Path | None) -> dict[str, Any]:
+    if run_dir is None:
+        return dict(status="no_log", attempts=0, evaluations=[], run_id=None)
+    return dict(records.overview(run_dir))
+
+
+def _score_of(metrics: Any, primary_metric: str | None = None) -> float | None:
+    if not isinstance(metrics, dict):
+        return None
+    for key in (primary_metric,) if primary_metric else metrics:
+        value = metrics.get(key)
+        if isinstance(value, (int, float)):
+            return float(value)
+    return None
+
+
+_OVERVIEW_CONFIG_CACHE = {}
+
+
+def _benchmark_declaration(report):
+    benchmark = report.get("benchmark") if isinstance(report, dict) else None
+    if not isinstance(benchmark, dict) or not isinstance(benchmark.get("metrics"), dict):
+        return {}
+    return {key: benchmark[key] for key in ("primary_metric", "metrics") if key in benchmark}
+
+
+def _published_report(host):
+    return _read_json(host / "experiment/reports/report.json") or _read_json(host / "report.json")
+
+
+def _overview_config(root, row, job, summaries):
+    host = Path(str(row.get("host_root") or row["run_root"]))
+    local_model = _local_model_module()
+    config_paths = (
+        "prepared.json",
+        "input/artifact.json",
+        f"input/{local_model.MODEL_INPUT_FILENAME}",
+        "input/recipe.yaml",
+        "input/resolved-experiment.yaml",
+        "experiment/input/recipe.yaml",
+        "experiment/input/resolved-experiment.yaml",
+        "experiment/reports/experiment.yaml",
+        "experiment/reports/report.json",
+        "report.json",
+    )
+    paths = [host / p for p in config_paths]
+    if row.get("run_dir"):
+        paths.append(Path(str(row["run_dir"])) / RECIPE_IDENTITY)
+    experiment = job.get("experiment")
+    if experiment and not str(experiment).startswith(ARTIFACT_PREFIX) and not local_model.is_model_ref(experiment):
+        paths.append(root / str(experiment))
+    signature = [(str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in paths if p.is_file()]
+    key = (str(root.resolve()), row["name"])
+    row_keys = ("name", "run_root", "run_dir", "host_root", "method", "max_attempts")
+    identity = json.dumps(
+        [
+            {k: row.get(k) for k in row_keys},
+            {k: job.get(k) for k in ("experiment", "image")},
+            summaries.get(row["name"]),
+            signature,
+        ],
+        sort_keys=True,
+        default=str,
+    )
+    cached = _OVERVIEW_CONFIG_CACHE.get(key)
+    if cached and cached[0] == identity and time.monotonic() - cached[1] < 60:
+        return deepcopy(cached[2])
+    value = _build_overview_config(root, row, job, summaries)
+    _OVERVIEW_CONFIG_CACHE[key] = (identity, time.monotonic(), deepcopy(value))
+    if len(_OVERVIEW_CONFIG_CACHE) > 128:
+        _OVERVIEW_CONFIG_CACHE.pop(next(iter(_OVERVIEW_CONFIG_CACHE)))
+    return value
+
+
+def _build_overview_config(
+    root: Path, row: dict[str, Any], job: dict[str, Any], summaries: dict[str, Any]
+) -> dict[str, Any]:
+    host = Path(str(row.get("host_root") or row["run_root"]))
+    resolved = _prepared_config(host)
+    prepared = _read_json(host / "prepared.json")
+    if not isinstance(prepared, dict):
+        prepared = {}
+    local_model = _local_model_module()
+    experiment = job.get("experiment")
+    artifact = _read_json(host / "input" / "artifact.json") or {}
+    model_meta = _read_json(host / "input" / local_model.MODEL_INPUT_FILENAME) or {}
+    template = artifact.get("template") or model_meta.get("template")
+    config = {}
+    try:
+        if resolved.is_file():
+            config = load_mapping(resolved)[0]
+        elif (host / "experiment" / "input" / "resolved-experiment.yaml").is_file():
+            config = load_mapping(host / "experiment" / "input" / "resolved-experiment.yaml")[0]
+        elif isinstance(template, str) and (host / "input" / "recipe.yaml").is_file():
+            config = load_mapping(host / "input" / "recipe.yaml")[0]
+        elif (
+            experiment
+            and not str(experiment).startswith(ARTIFACT_PREFIX)
+            and not local_model.is_model_ref(experiment)
+        ):
+            config = resolve_experiment(root, str(experiment))["config"]
+    except Exception:
+        # Fall back to the recorded launch metadata if the optional config cannot be read.
+        config = {}
+    identity = {}
+    if row.get("run_dir"):
+        identity = _read_json(Path(str(row["run_dir"])) / RECIPE_IDENTITY) or {}
+    recorded = identity.get("config") or summaries.get(row["name"]) or {}
+    benchmark = config.get("benchmark") or {}
+    adapter = (recorded.get("evaluation") or {}).get("benchmark") or {}
+    scenario = adapter.get("use") or adapter.get("name")
+    scenario_label = None
+    primary_metric = None
+    if isinstance(template, str) and template.startswith(ARTIFACT_PREFIX):
+        scenario = template.removeprefix(ARTIFACT_PREFIX)
+        evaluation = recorded.get("evaluation") or config.get("evaluation") or {}
+        primary_metric = evaluation.get("primary_metric")
+        scenario_label = artifact.get("scenario_label")
+        if not scenario_label:
+            try:
+                _, _, manifest = _artifact_template(root, template)
+                scenario_label = manifest.get("title")
+            except (LabError, OSError, ValueError, TypeError):
+                pass
+    elif local_model.is_model_ref(template):
+        scenario, scenario_label, config, recorded, primary_metric = local_model.enrich_overview(
+            _self_module(),
+            root,
+            host,
+            job,
+            model_meta,
+            config,
+            recorded,
+            primary_metric,
+        )
+    if artifact.get("runner") == "cannbench-product":
+        config = {"loop": artifact.get("overrides") or {}}
+        primary_metric = "score"
+        effective = {
+            **_cannbench_runner().OPERATORS,
+            **(artifact.get("overrides", {}).get("operators") or {}),
+        }
+        recorded = {"operators": {stage: {"use": name} for stage, name in effective.items()}}
+    declaration = _benchmark_declaration(_published_report(host))
+    primary_metric = declaration.get("primary_metric", primary_metric)
+    method = _experiment_method(recorded) or _experiment_method(config) or row.get("method")
+    # The experiment YAML describes inputs to the compiler. The prepared recipe
+    # contains the method-specific bindings resolved for this particular run.
+    recipe_operators = {}
+    recipe_options = {}
+    yaml = _yaml_module()
+    recipe_errors = (OSError, ValueError, TypeError, RecursionError, LabError)
+    if yaml is not None:
+        recipe_errors += (yaml.YAMLError,)
+    for folder in ("experiment/input", "input"):
+        recipe = host / folder / "recipe.yaml"
+        if recipe.is_file():
+            try:
+                compiled = load_mapping(recipe)[0]
+                orchestrator = compiled.get("orchestrator") or {}
+                if not isinstance(orchestrator, dict):
+                    raise ValueError("Archived recipe orchestrator must be a mapping")
+                recipe_operators = _operator_bindings(compiled)
+                recipe_options = orchestrator.get("config", {})
+            except recipe_errors:
+                pass  # Try the other archive layout when this recipe cannot be read.
+            else:
+                if recipe_operators:
+                    break
+    operators = _operator_bindings(recorded) or recipe_operators
+    fixed_stages = identity.get("fixed_operator_stages", [])
+    if not operators and not method:
+        operators = _operator_bindings(config)
+    stage_operators = {}
+    for stage in STAGES:
+        description = _describe_operator(operators.get(stage))
+        if description:
+            stage_operators[stage] = description
+    loop = config.get("loop") or recorded.get("loop") or {}
+    return {
+        "scenario": benchmark.get("use") or benchmark.get("name") or prepared.get("scenario") or scenario,
+        "scenario_label": scenario_label,
+        "primary_metric": primary_metric,
+        "metric_definitions": declaration.get("metrics", {}),
+        "scoring": benchmark.get("variant") or primary_metric,
+        "counts": (benchmark.get("config") or {}).get("counts"),
+        "mutator": stage_operators.get("optimize"),
+        "operators": stage_operators,
+        "fixed_operator_stages": fixed_stages,
+        "orchestrator_config": (recorded.get("orchestrator") or {}).get("config", recipe_options),
+        "method": method,
+        "image": job.get("image") or prepared.get("image"),
+        "max_attempts": loop.get("max_attempts", prepared.get("rounds", row.get("max_attempts"))),
+        "token_limit": (loop.get("budget") or {}).get("token_limit"),
+    }
+
+
+def _overview_trend(
+    evaluations: list[dict[str, Any]], primary_metric: str | None = None, definitions=None
+) -> dict[str, Any]:
+    single: dict[str, Any] = {}
+    for split in ("val", "train", "test"):
+        scores = [item["metrics"] for item in evaluations if item.get("split") == split]
+        keys = (primary_metric,) if primary_metric else dict.fromkeys(key for item in scores for key in item)
+        for metric in keys:
+            values = [item[metric] for item in scores if isinstance(item.get(metric), (int, float))]
+            if not values:
+                continue
+            candidate = dict(split=split, metric=metric, values=values[-40:])
+            if metric in (definitions or {}):
+                candidate["definition"] = definitions[metric]
+            if len(values) > 1:
+                return candidate
+            if not single:
+                single = candidate
+    return single
+
+
+_OVERVIEW_LOCK = threading.RLock()
+_OVERVIEW_LOADING = {}
+_OVERVIEW_GENERATION = {}
+_OVERVIEW_VERSION = hashlib.sha256(Path(__file__).read_bytes() + Path(records.__file__).read_bytes()).hexdigest()
+
+
+def _invalidate_overview(root):
+    root = root.resolve()
+    with _OVERVIEW_LOCK:
+        _OVERVIEW_GENERATION[str(root)] = _OVERVIEW_GENERATION.get(str(root), 0) + 1
+        for key in list(_OVERVIEW_CACHE):
+            if key[0] == str(root):
+                _OVERVIEW_CACHE.pop(key, None)
+        for path in lab_state_dir(root).glob("overview-cache-*.json"):
+            path.unlink(missing_ok=True)
+
+
+def overview(root: Path, limit: int = 8) -> dict[str, Any]:
+    """Return the last successful public overview while refreshing it once in background."""
+    root = root.resolve()
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise LabError("OVERVIEW_LIMIT", "概览数量必须为1到200")
+    key = (str(root), limit)
+    cache_file = lab_state_dir(root) / f"overview-cache-{limit}.json"
+    with _OVERVIEW_LOCK:
+        cached = _OVERVIEW_CACHE.get(key)
+        if cached is None:
+            disk = _read_json(cache_file) or {}
+            if isinstance(disk, dict):
+                matches_checkout = disk.get("version") == _OVERVIEW_VERSION and disk.get("root") == str(root)
+                payload = disk.get("payload")
+                saved_at = disk.get("saved_at")
+                if matches_checkout and isinstance(payload, dict) and type(saved_at) in (int, float):
+                    cached = (time.monotonic() - max(0, time.time() - saved_at), payload)
+                    _OVERVIEW_CACHE[key] = cached
+        refresh_result = _OVERVIEW_LOADING.get(key)
+        if cached:
+            result = deepcopy(cached[1])
+            stale = time.monotonic() - cached[0] >= OVERVIEW_TTL
+            result.update(overview_cached=True, overview_refreshing=stale or refresh_result is not None)
+            if not stale or refresh_result is not None:
+                return result
+        else:
+            result = None
+        owner = refresh_result is None
+        if owner:
+            refresh_result = Future()
+            _OVERVIEW_LOADING[key] = refresh_result
+        generation = _OVERVIEW_GENERATION.get(str(root), 0)
+
+    def refresh():
+        try:
+            value = _build_overview(root, limit)
+            sync_failed = value.pop("_sync_failed", False)
+            with _OVERVIEW_LOCK:
+                if generation != _OVERVIEW_GENERATION.get(str(root), 0):
+                    value = None
+                elif not sync_failed:
+                    _write_json(
+                        cache_file, dict(root=str(root), version=_OVERVIEW_VERSION, saved_at=time.time(), payload=value)
+                    )
+                    _OVERVIEW_CACHE[key] = (time.monotonic(), value)
+                refresh_result.set_result(value)
+        except Exception as exc:
+            refresh_result.set_exception(exc)
+        finally:
+            with _OVERVIEW_LOCK:
+                _OVERVIEW_LOADING.pop(key, None)
+
+    if result is not None:
+        threading.Thread(target=refresh, name="rsi-overview-refresh", daemon=True).start()
+        return result
+    if owner:
+        refresh()
+    try:
+        value = refresh_result.result(timeout=90)
+    except TimeoutError:
+        raise LabError("OVERVIEW_TIMEOUT", "概览刷新超时，请重试") from None
+    if value is None:
+        raise LabError("OVERVIEW_UNAVAILABLE", "概览已变化，请重新读取")
+    return deepcopy(value)
+
+
+def _build_overview(root: Path, limit: int = 8) -> dict[str, Any]:
+    """Rebuild from cached light archive readers; never copy container artifacts."""
+    runs = discover_runs(root, limit=400, include_stopped_containers=False, overview_only=True)
+    counts: dict[str, int] = {}
+    for row in runs:
+        counts[str(row.get("status") or "no_log")] = counts.get(str(row.get("status") or "no_log"), 0) + 1
+    board: list[dict[str, Any]] = []
+    jobs = read_jobs(root)["jobs"]
+    summaries = _read_json(lab_state_dir(root) / "recipe-summaries.json") or {}
+    visible = runs[:limit]
+    with ThreadPoolExecutor(max_workers=6, thread_name_prefix="rsi-overview") as pool:
+        configs = list(
+            pool.map(
+                lambda row: _overview_config(root, row, jobs.get(row["name"]) or {}, summaries),
+                visible,
+            )
+        )
+    for row, config in zip(visible, configs, strict=True):
+        run_dir = Path(str(row["run_dir"])) if row.get("run_dir") else None
+        state = _list_run_state(
+            root, run_dir, cache_errors=not row.get("live") and row.get("container_state") in ("mirror", "volume")
+        )
+        if row.get("tokens") is None:
+            usage = state.get("usage") or {}
+            row["tokens"] = (usage.get("summary") or {}).get("tokens")
+        job = jobs.get(row["name"]) or {}
+        if job.get("runner") == "cannbench-product":
+            projection = _cannbench_runner().read_projection(sys.modules[__name__], Path(job["run_root"]))
+            state.update(
+                evaluations=[item for item in projection.get("evaluations", []) if not item.get("is_probe")],
+                attempts=len(projection.get("attempt_order") or []),
+                rounds_started=(projection.get("round_progress") or {}).get("current_round"),
+                run_id=projection.get("run_id"),
+            )
+            selected = (
+                projection.get("selected_version")
+                or (projection.get("result") or {}).get("selected_version")
+                or projection.get("group_selected_version")
+            )
+            if selected:
+                eligible = records.retained_evaluations(state["evaluations"], selected)
+                if state.get("selected_version") != selected:
+                    state["retained_history"] = eligible
+                state.update(selected_version=selected, retained_evaluations=eligible)
+        status = row.get("status") or state["status"]
+        score_evaluations = state.get("retained_evaluations", state["evaluations"])
+        latest = score_evaluations[-1] if score_evaluations else None
+        val = next(
+            (
+                item
+                for item in reversed(score_evaluations)
+                if item.get("split") == "val" and item.get("complete") is True
+            ),
+            None,
+        )
+        test = next(
+            (
+                item
+                for item in reversed(score_evaluations)
+                if item.get("split") == "test" and item.get("complete") is True
+            ),
+            None,
+        )
+        primary_metric = config["primary_metric"]
+        scored = val if state.get("selected_version") else (val or latest) if primary_metric else latest
+        series = [
+            {
+                "attempt": item.get("attempt"),
+                "score": _score_of(item.get("metrics"), primary_metric),
+            }
+            for item in state.get("retained_history", score_evaluations)
+        ]
+        board.append(
+            {
+                "name": row["name"],
+                "status": status,
+                "kind": row.get("kind") or "host",
+                "live": bool(row.get("live")),
+                "has_archive": bool(row.get("has_archive")),
+                "attempts": state["attempts"],
+                "rounds_started": state.get("rounds_started"),
+                "evaluations": len(state["evaluations"]),
+                "tokens": row.get("tokens"),
+                "current_step": job.get("current_step"),
+                "image": job.get("image"),
+                "operator": row.get("operator"),
+                "error": row.get("sync_error") or job.get("error"),
+                "config": config,
+                "trend": _overview_trend(
+                    state.get("retained_history", score_evaluations),
+                    primary_metric,
+                    config.get("metric_definitions"),
+                ),
+                "selected_version": state.get("selected_version"),
+                "score_pending": bool(state.get("selected_version")) and val is None,
+                "latest": latest.get("metrics") if latest else None,
+                "val": val.get("metrics") if val else None,
+                "test": test.get("metrics") if test else None,
+                "score": _score_of(scored.get("metrics"), primary_metric) if scored else None,
+                "series": series[-40:],
+                "updated_at": state.get("updated_at")
+                or row.get("updated_at")
+                or job.get("finished_at")
+                or job.get("started_at"),
+                "run_id": state.get("run_id"),
+            }
+        )
+    ranked = [item for item in board if item.get("score") is not None]
+    ranked.sort(key=lambda item: item["score"], reverse=True)
+    payload = {
+        "success": True,
+        "counts": counts,
+        "total": len(runs),
+        "board": board,
+        "ranking": ranked[:5],
+        "limit": limit,
+        "generated_at": now_iso(),
+    }
+    if any(row.get("sync_error") for row in runs):
+        payload["_sync_failed"] = True
+    return payload
+
+
+def compare_runs(root: Path, names: list[str]) -> dict[str, Any]:
+    """Return comparable scores and known resource usage for selected runs."""
+    picked = list(dict.fromkeys(str(name).strip() for name in names if str(name).strip()))
+    if len(picked) < 2:
+        raise LabError("COMPARE_NEEDS_TWO", "对比至少需要两个运行")
+    if len(picked) > 10:
+        raise LabError("COMPARE_TOO_MANY", "最多可对比 10 个实验")
+    if any(not all(SAFE_NAME_RE.fullmatch(part) for part in name.split("/")) or name.count("/") > 1 for name in picked):
+        raise LabError("COMPARE_NAME_INVALID", "实验名称无效")
+    key = str(root) + "|" + "|".join(picked)
+    now = time.monotonic()
+    cached = _COMPARE_CACHE.get(key)
+    if cached and now - cached[0] < 12.0:
+        return cached[1]
+    rows: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    cacheable = True
+    for name in picked:
+        try:
+            detail = describe_run(root, name)
+        except LabError as error:
+            errors.append({"name": name, "error": str(error)})
+            continue
+        metrics = detail.get("metrics") or {}
+        evaluations = detail.get("evaluations") or []
+        config = (
+            detail["config"]
+            if "config" in detail
+            else _overview_config(
+                root,
+                detail,
+                detail.get("job") or {},
+                {},
+            )
+        )
+        usage = detail.get("usage") or {}
+        if detail.get("status_detail") or usage.get("errors") or (detail.get("sync") or {}).get("sync_error"):
+            cacheable = False
+        test = None
+        test_definitions = config.get("metric_definitions", {})
+        for item in reversed(evaluations):
+            if item.get("split") == "test" and item.get("complete") is True and item.get("coverage") in (1, None):
+                test = item["metrics"]
+                test_definitions = (item.get("conditions") or {}).get("metrics", test_definitions)
+                break
+        val_series = []
+        for item in evaluations:
+            if item.get("split") != "val" or item.get("complete") is False or not item.get("metrics"):
+                continue
+            evaluation_id = item.get("evaluation_id")
+            if not str(evaluation_id).endswith((":parent-val", ":parent-gate")):
+                val_series.append({"id": evaluation_id, "metrics": item["metrics"]})
+        rows.append(
+            {
+                "name": detail["name"],
+                "kind": detail.get("kind"),
+                "status": detail.get("status"),
+                "phase": detail.get("phase"),
+                "latest": metrics.get("latest"),
+                "val": metrics.get("val"),
+                "test": test,
+                "val_series": val_series,
+                "scenario": config["scenario"],
+                "scenario_label": config["scenario_label"],
+                "scoring": config["scoring"],
+                "metric_definitions": test_definitions,
+                "primary_metric": config["primary_metric"],
+                "method": config["method"],
+                "token_limit": config["token_limit"],
+                "usage_incomplete": not usage.get("complete", False),
+                "attempts": len(detail.get("attempts") or []),
+                "evaluations": len(detail.get("evaluations") or []),
+                "tokens": usage.get("display_tokens"),
+                "series": [
+                    {
+                        "attempt": item.get("attempt"),
+                        "score": _score_of(item.get("metrics"), config["primary_metric"]),
+                    }
+                    for item in (detail.get("evaluations") or [])
+                ][-40:],
+                "updated_at": detail.get("updated_at"),
+            }
+        )
+    payload = {"success": True, "runs": rows, "errors": errors}
+    if cacheable and not errors:
+        _COMPARE_CACHE[key] = (time.monotonic(), payload)
+    return payload
+
+
+def _short_reason(reason: Any, limit: int = 400) -> str:
+    if reason is None:
+        return ""
+    text = reason if isinstance(reason, str) else json.dumps(reason, ensure_ascii=False)
+    text = " ".join(text.split())
+    return text[:limit]
+
+
+def _usage_summary(run_dir: Path) -> dict[str, Any]:
+    return _read_archive(run_dir)["usage"]
+
+
+def _jobs_path(root: Path) -> Path:
+    return lab_state_dir(root) / "jobs.json"
+
+
+def read_jobs(root: Path) -> dict[str, Any]:
+    """Read the lab's job registry (one entry per run launched from the lab)."""
+    payload = _read_json(_jobs_path(root))
+    if isinstance(payload, dict) and isinstance(payload.get("jobs"), dict):
+        return payload
+    return {"jobs": {}}
+
+
+def save_jobs(root: Path, payload: dict[str, Any]) -> None:
+    _write_json(_jobs_path(root), payload)
+
+
+def _adopted_descriptor(name: str, job: dict[str, Any]) -> dict[str, Any]:
+    return dict(
+        container=job["container_id"],
+        container_name=job.get("container_name"),
+        run_name=name,
+        run_dir=job["container_run_dir"],
+        image=job.get("image"),
+        running=False,
+        state="adopted",
+        source="adopted",
+        volume=None,
+        resume_entry=job.get("resume_entry", False),
+        started_ts=iso_to_ts(job.get("started_at")),
+    )
+
+
+def _adopted_containers(root: Path) -> list[dict[str, Any]]:
+    return [
+        _adopted_descriptor(name, job)
+        for name, job in read_jobs(root)["jobs"].items()
+        if isinstance(job, dict) and job.get("source") == "adopted"
+    ]
+
+
+def adopt_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Bind an existing CO-RSI directory to its immutable Docker container ID."""
+    name = _safe_name(payload.get("name"), "运行名")
+    reference = str(payload.get("container") or "").strip()
+    if not reference or reference.startswith("-"):
+        raise LabError("CONTAINER_REQUIRED", "需要提供容器名或 ID")
+    directory = str(payload.get("run_dir") or "")
+    path = PurePosixPath(directory)
+    absolute_nonroot = directory.startswith("/") and not directory.startswith("//") and str(path) != "/"
+    forbidden_character = "\x00" in directory or "\\" in directory
+    if not absolute_nonroot or ".." in path.parts or forbidden_character:
+        raise LabError("RUN_DIR_INVALID", "run_dir 必须是容器内非根目录的 POSIX 绝对路径")
+    directory = str(path)
+    if not _docker_bin():
+        raise LabError("DOCKER_MISSING", "Docker 不可用，无法接管容器")
+    inspected = _inspect_controlled([reference])
+    if len(inspected) != 1:
+        raise LabError("CONTAINER_NOT_FOUND", "未找到指定容器")
+    item = inspected[0]
+    container_id = str(item.get("Id") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+        raise LabError("EXECUTION_UNCERTAIN", "Docker 未返回完整容器 ID")
+    with _CONTROL_LOCK:
+        jobs = read_jobs(root)["jobs"]
+        previous = jobs.get(name)
+        if previous and (
+            previous.get("source"),
+            previous.get("container_id"),
+            previous.get("container_run_dir"),
+        ) == ("adopted", container_id, directory):
+            return dict(
+                success=True,
+                name=name,
+                container_id=container_id,
+                execution=execution_state(root, name, previous),
+                adopted=False,
+            )
+        if previous or (local_runs_dir(root) / name).exists() or (container_mirror_root(root) / name).exists():
+            raise LabError("RUN_CONFLICT", "运行名已有记录或目录，请换名")
+        for existing_name, existing in jobs.items():
+            identities = _execution_names(existing_name, existing or {}, None)
+            if (
+                container_id in identities
+                or reference in identities
+                or str(item.get("Name") or "").lstrip("/") in identities
+            ):
+                # Managed pipelines own the whole container, even when paths differ.
+                raise LabError("RUN_CONFLICT", "该容器已绑定其他运行")
+        job = dict(
+            source="adopted",
+            run_name=name,
+            run_root=str(container_mirror_root(root) / name),
+            container_id=container_id,
+            container=container_id,
+            container_run_dir=directory,
+            container_name=str(item.get("Name") or "").lstrip("/"),
+            image=(item.get("Config") or {}).get("Image"),
+            resume_entry=_framework_run_entry(item),
+            status="running" if (item.get("State") or {}).get("Running") else "interrupted",
+            started_at=now_iso(),
+        )
+        descriptor = _adopted_descriptor(name, job)
+        descriptor["running"] = bool((item.get("State") or {}).get("Running"))
+        with tempfile.TemporaryDirectory(prefix="rsi-adopt-") as temporary:
+            staging = Path(temporary) / "run"
+            copied = _copy_container_run(descriptor, staging)
+            identity = _read_json(staging / RECIPE_IDENTITY) or {}
+            if (staging / "archive.jsonl").is_file():
+                archive = _read_archive(staging)
+                valid = archive.get("run_id") and archive.get("config_recorded") and not archive.get("error")
+            else:
+                valid = (
+                    isinstance(identity, dict) and identity.get("run_id") and isinstance(identity.get("config"), dict)
+                )
+            if not copied.get("success") or not valid:
+                raise LabError("RUN_IDENTITY_INVALID", "目录缺少可读取的 CO-RSI 归档或准备身份")
+            mirror = container_mirror_root(root) / name
+            with _JOBS_LOCK:
+                # Other job writers may have committed while Docker was being read.
+                current = read_jobs(root)
+                if name in current["jobs"]:
+                    raise LabError("RUN_CONFLICT", "运行名已被其他请求登记")
+                current["jobs"][name] = job
+                save_jobs(root, current)
+            # Publish the binding first. A crash before publishing its read-only
+            # mirror can then be recovered by the normal synchronizer.
+            try:
+                shutil.copytree(staging, mirror / "run")
+            except OSError as exc:
+                try:
+                    _write_json(
+                        mirror / MIRROR_META_NAME,
+                        dict(sync_error=str(exc), attempted_at=now_iso()),
+                    )
+                except OSError:
+                    pass  # The committed binding is sufficient to retry synchronization.
+        _invalidate_overview(root)
+        return dict(
+            success=True,
+            name=name,
+            container_id=container_id,
+            execution=execution_state(root, name, job),
+            adopted=True,
+        )
+
+
+def _log_files(run_root: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    candidates: list[tuple[str, Path]] = []
+    for label, relative in (
+        ("lab-prepare.log", "logs/lab-prepare.log"),
+        ("lab-init.log", "logs/lab-init.log"),
+        ("lab-run.log", "logs/lab-run.log"),
+    ):
+        candidates.append((label, run_root / relative))
+    for label, relative in (
+        ("runtime.log", "experiment/run/logs/runtime.log"),
+        ("runtime.log", "run/logs/runtime.log"),
+        ("runtime.log", "logs/runtime.log"),
+        ("run.log", "run.log"),
+    ):
+        candidates.append((label, run_root / relative))
+    seen: set[Path] = set()
+    for label, path in candidates:
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        rows.append({"name": label, "path": str(path), "size": size})
+    return rows
+
+
+def _resolve_log_path(run_root: Path, requested: str) -> Path:
+    for row in _log_files(run_root):
+        if row["name"] == requested:
+            return Path(row["path"])
+    raise LabError("LOG_NOT_FOUND", f"没有这个日志文件：{requested}")
+
+
+def tail_log(run_root: Path, name: str, offset: int = 0, max_bytes: int = 65536) -> dict[str, Any]:
+    """Read a bounded slice of one run log, following the given byte offset."""
+    path = _resolve_log_path(run_root, name)
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise LabError("LOG_UNREADABLE", str(exc)) from exc
+    start = max(0, min(offset, size))
+    if size - start > max_bytes:
+        start = size - max_bytes
+    with path.open("rb") as handle:
+        handle.seek(start)
+        chunk = handle.read()
+    return {
+        "success": True,
+        "name": name,
+        "path": str(path),
+        "size": size,
+        "offset": start,
+        "next_offset": size,
+        "content": chunk.decode("utf-8", "replace"),
+        "truncated": start > offset,
+    }
+
+
+def _prepared_config(run_root: Path) -> Path:
+    managed = run_root / "experiment" / "reports" / "experiment.yaml"
+    return managed if managed.is_file() else run_root / "input" / "resolved-experiment.yaml"
+
+
+def _phase(
+    run_root: Path,
+    run_dir: Path | None,
+    status: str,
+    archive: dict[str, Any],
+    job: dict[str, Any] | None,
+) -> dict[str, Any]:
+    experiment = _prepared_config(run_root)
+    if not experiment.is_file() and (run_root / "input" / "artifact.json").is_file():
+        experiment = run_root / "input" / "recipe.yaml"
+    limits = {"max_attempts": archive.get("max_attempts")}
+    if experiment.is_file():
+        try:
+            resolved = load_mapping(experiment)[0]
+        except OSError:
+            resolved = {}
+        loop = resolved.get("loop") if isinstance(resolved.get("loop"), dict) else {}
+        limits["max_attempts"] = _int_or_none(loop.get("max_attempts"))
+    attempts = len(archive.get("attempt_order") or [])
+    progress = archive.get("round_progress") or {}
+    parallel = progress.get("mode") == "parallel" or archive.get("optimization_flow") in (
+        "tree_exploration",
+        "artifact_group",
+    )
+    if progress:
+        attempts = progress.get("current_round", 0)
+    elif parallel:
+        rounds = set()
+        for ident in archive.get("attempt_order") or []:
+            match = re.match(r"attempt-(\d+)(?:-|$)", ident)
+            if match:
+                rounds.add(match.group(1))
+        attempts = len(rounds)
+    labels = {
+        "preparing": "准备输入",
+        "stopped": "已停止",
+        "stopping": "停止中",
+        "interrupted": "执行已中断",
+        "initializing": "初始化",
+        "running": "运行中",
+        "completed": "已结束",
+        "archived": "归档副本",
+        "failed": "运行失败",
+        "no_log": "尚未开始",
+        "unknown": "待确认",
+    }
+    label = labels.get(status, status)
+    if status == "running":
+        step = (job or {}).get("current_step")
+        if step == "prepare":
+            label = "运行中 · 准备输入"
+        elif step == "init":
+            label = "运行中 · 初始化"
+        elif attempts:
+            label = f"运行中 · 第 {attempts} 轮" + ("并行优化" if parallel else "优化")
+            unfinished = (row for row in reversed(archive.get("calls") or []) if not row.get("finished_at"))
+            active = next((row.get("stage") for row in unfinished), None)
+            if parallel and active:
+                label += " · " + STAGE_LABELS.get(active, active)
+    return {
+        "label": label,
+        "attempts_started": attempts,
+        "round_progress": progress,
+        "max_attempts": limits["max_attempts"],
+        "current_calls": [row["call_id"] for row in archive.get("calls") or [] if not row.get("finished_at")],
+        "concurrency": _effective_concurrency(archive),
+        "has_preparation": any(
+            (run_root / folder / "recipe.yaml").is_file() for folder in ("input", "experiment/input")
+        ),
+        "has_run_dir": bool(run_dir and (run_dir / "archive.jsonl").is_file()),
+    }
+
+
+def call_record(root, name, call_id, part="input", offset=0, max_bytes=65536):
+    """Read a bounded raw JSON page for one archive-bound call; no model execution."""
+    if part not in ("input", "result", "logs") or offset < 0 or not 1 <= max_bytes <= 65536:
+        raise LabError("CALL_RECORD_INVALID", "调用记录类型或分页参数不正确")
+    run_root, container = resolve_run_root(root, name)
+    pairs = discover_run_dirs(run_root)
+    if not pairs:
+        raise LabError("RUN_NOT_FOUND", "未找到正式归档")
+    run_dir = pairs[0][1]
+    reference = None
+    wanted = f"call:{call_id}:" + ("identity" if part == "input" else "terminal")
+    for event in records.events(run_dir):
+        if part == "logs":
+            if event.get("call_id") != call_id:
+                continue
+            for artifact in event.get("artifacts", []):
+                if artifact.get("path", "").endswith("/agentic-session.json"):
+                    reference = artifact
+                    break
+        elif (event.get("metadata") or {}).get("key") == wanted:
+            reference = next(iter(event.get("artifacts") or []), None)
+    if reference is None:
+        return dict(success=True, text="该调用的记录尚未产生", next_offset=0, has_more=False)
+    if not re.fullmatch(r"[0-9a-f]{64}", str(reference.get("sha256", ""))):
+        raise LabError("CALL_RECORD_INVALID", "记录哈希格式不正确")
+    relative = Path(reference["path"])
+    if (
+        relative.is_absolute()
+        or ".." in relative.parts
+        or not (run_dir / relative).resolve().is_relative_to(run_dir.resolve())
+    ):
+        raise LabError("CALL_RECORD_INVALID", "记录引用越界")
+    path = run_dir / relative
+    if not path.is_file() and container:
+        # Lazy immutable artifacts live outside the periodically replaced mirror.
+        path = run_root / "call-records" / reference["sha256"]
+        if not path.is_file():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".partial-" + str(threading.get_ident()))
+            try:
+                remote = f"{container['container']}:{container['run_dir'].rstrip('/')}/{relative.as_posix()}"
+                done = subprocess.run(
+                    [_docker_bin(), "cp", remote, str(temporary)],
+                    capture_output=True,
+                    timeout=45,
+                    check=False,
+                )
+                if done.returncode:
+                    raise LabError("CALL_RECORD_UNAVAILABLE", "暂时无法读取调用产物")
+                records.verify_file(temporary, reference["sha256"])
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    records.verify_file(path, reference["sha256"])
+    with path.open("rb") as stream:
+        stream.seek(offset)
+        raw = stream.read(max_bytes)
+        end = stream.tell()
+    return dict(
+        success=True,
+        text=raw.decode("utf-8", "replace"),
+        offset=offset,
+        next_offset=end,
+        has_more=end < path.stat().st_size,
+        size=path.stat().st_size,
+        part=part,
+    )
+
+
+_GAME_SPEC = importlib.util.spec_from_file_location("rsi_lab_game", Path(__file__).with_name("rsi_lab_game.py"))
+game_replays = importlib.util.module_from_spec(_GAME_SPEC)
+_GAME_SPEC.loader.exec_module(game_replays)
+
+
+def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]:
+    """Return the full read model the lab UI shows for one run."""
+    run_root, container = resolve_run_root(root, name, refresh=refresh)
+    if container is not None:
+        name = str(container["run_name"])
+    if not run_root.is_dir():
+        raise LabError("RUN_NOT_FOUND", f"运行目录不存在：{run_root}")
+    run_dir = run_root / "run"
+    if not (run_dir / "archive.jsonl").is_file():
+        nested = discover_run_dirs(run_root)
+        if nested:
+            label, run_dir = nested[0]
+            if not name.endswith(label.split("/")[-1]):
+                name = label
+        else:
+            run_dir = None
+    jobs = read_jobs(root).get("jobs", {})
+    job = jobs.get(name) or jobs.get(run_root.name)
+    is_cannbench = (job or {}).get("runner") == "cannbench-product"
+    local_model = _local_model_module()
+    if job and job.get("status") == "stopping" and name not in _STOPPING:
+        stop_run(root, name)
+    execution = _run_execution(root, name, job, container, run_dir)
+    terminal_sync = None
+    if container and execution["status"] == "exited":
+        terminal_sync = _sync_exited_archive(root, name, job, container)
+        mirrored = run_root / "run"
+        if (mirrored / "archive.jsonl").is_file():
+            run_dir = mirrored
+    if run_dir is None:
+        status = (
+            "preparing"
+            if any((run_root / folder / "recipe.yaml").is_file() for folder in ("input", "experiment/input"))
+            else "no_log"
+        )
+        archive = dict(
+            attempt_order=[],
+            attempts={},
+            evaluations=[],
+            versions=[],
+            promoted=[],
+            calls=[],
+            events=[],
+            result=None,
+            concurrency=None,
+        )
+    else:
+        _scan_runtime_log(run_dir)
+        archive = _read_archive(run_dir)
+        status = "unknown"
+    if is_cannbench:
+        archive.update(_cannbench_runner().read_projection(sys.modules[__name__], run_root))
+    else:
+        local_model.apply_describe_projection(_self_module(), run_root, job, archive)
+    needs_projection = is_cannbench and refresh and not archive.get("run_id")
+    if needs_projection and execution["status"] not in ("running", "stopping"):
+        try:
+            archive.update(_cannbench_runner().restore_projection(sys.modules[__name__], root, run_root))
+        except (LabError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+            archive["error"] = "暂时无法读取 CANNBench 归档卷"
+    result = archive.get("result")
+    status, execution, usage = _run_display_state(
+        root,
+        name,
+        job,
+        archive,
+        execution,
+        sync_error=(terminal_sync or {}).get("error")
+        or (_read_mirror_meta(run_root).get("sync_error") if container is not None else None),
+    )
+    for call in archive.get("calls") or []:
+        if not call.get("finished_at") and execution["status"] not in ("running", "stopping"):
+            call["status"] = "interrupted" if execution["status"] in ("stopped", "interrupted", "failed") else "unknown"
+        for worker in call.get("workers") or []:
+            if worker["status"] in ("running", "waiting", "unknown") and execution["status"] not in (
+                "running",
+                "stopping",
+            ):
+                worker["last_observed_status"] = worker["status"]
+                worker["status"] = (
+                    "interrupted" if execution["status"] in ("stopped", "interrupted", "failed") else "unknown"
+                )
+    for attempt in archive.get("attempts", {}).values():
+        if not attempt.get("finished_at") and execution["status"] not in ("running", "stopping"):
+            attempt["status"] = (
+                "interrupted" if execution["status"] in ("stopped", "interrupted", "failed") else "unknown"
+            )
+    sync = (
+        _read_mirror_meta(run_root)
+        if container is not None
+        else dict(refreshed_at=now_iso(), sync_error=archive.get("error"))
+    )
+    report_payload = _published_report(run_root)
+    if isinstance(report_payload, dict):
+        evaluation_conditions = {
+            item["evaluation_id"]: {
+                key: item["conditions"][key] for key in ("primary_metric", "metrics") if key in item["conditions"]
+            }
+            for item in report_payload.get("evaluations", [])
+            if isinstance(item.get("conditions"), dict)
+        }
+        for item in archive.get("evaluations", []):
+            if item["evaluation_id"] in evaluation_conditions:
+                item["conditions"] = evaluation_conditions[item["evaluation_id"]]
+    selected_version = archive.get("selected_version") or (result or {}).get("selected_version")
+    score_evaluations = archive.get("evaluations") or []
+    if selected_version:
+        score_evaluations = records.retained_evaluations(score_evaluations, selected_version)
+    metrics = {
+        "latest": score_evaluations[-1]["metrics"] if score_evaluations else None,
+        "test": next(
+            (
+                item["metrics"]
+                for item in reversed(score_evaluations)
+                if item.get("split") == "test" and item.get("complete") is True
+            ),
+            None,
+        ),
+        "val": next(
+            (
+                item["metrics"]
+                for item in reversed(score_evaluations)
+                if item.get("split") == "val" and item.get("complete") is True
+            ),
+            None,
+        ),
+    }
+    phase = _phase(run_root, run_dir, status, archive, job)
+    local_model.apply_describe_phase(_self_module(), run_root, run_dir, status, archive, job, phase)
+    if is_cannbench:
+        phase["max_attempts"] = ((_read_json(run_root / "input" / "artifact.json") or {}).get("overrides") or {}).get(
+            "max_attempts"
+        )
+        phase["has_run_dir"] = bool(archive.get("run_id"))
+        if status == "running":
+            active = next(
+                (
+                    row.get("stage")
+                    for row in reversed(archive.get("calls", []))
+                    if row.get("status") in ("running", "processing")
+                ),
+                None,
+            )
+            if active:
+                phase["label"] = "运行中 · " + STAGE_LABELS.get(active, active)
+            elif not archive.get("evaluations"):
+                phase["label"] = "运行中 · 准备输入与基线评测"
+    if container is not None and phase.get("max_attempts") is None and container.get("max_attempts"):
+        phase["max_attempts"] = container["max_attempts"]
+    config = _overview_config(root, {"name": name, "run_root": str(run_root), "run_dir": run_dir}, job or {}, {})
+    return {
+        "success": True,
+        "name": name,
+        "run_root": str(run_root),
+        "kind": "container" if container is not None else "host",
+        "container": container,
+        "host_root": str(local_runs_dir(root) / name),
+        "run_dir": str(run_dir) if run_dir else None,
+        "status": status,
+        "status_detail": execution.get("error") or "",
+        "stop_requested": (job or {}).get("status") == "stopping",
+        "execution": execution,
+        "experiment_status": "finished" if result is not None else "unfinished",
+        "sync": sync,
+        "calls": archive.get("calls") or [],
+        "resume_available": bool(
+            run_dir
+            and (job or {}).get("kind") not in ("artifact", "model")
+            and (
+                execution["status"] in ("stopped", "interrupted", "failed")
+                or container is None
+                and _is_checkpoint_branch(run_dir)
+                and status != "running"
+            )
+            and result is None
+            and (
+                (job and job.get("experiment"))
+                or (container and container.get("resume_entry"))
+                or container is None
+                and _is_checkpoint_branch(run_dir)
+            )
+        ),
+        "checkpoint_available": bool(run_dir and (run_dir / RECIPE_IDENTITY).is_file()),
+        "observation_status": archive.get("observation_status"),
+        "phase": phase,
+        "cannbench_resume": is_cannbench
+        and _cannbench_runner().can_resume(sys.modules[__name__], archive, job, execution["status"]),
+        "model_resume": local_model.can_resume_run(_self_module(), archive, job, execution["status"]),
+        "config": config,
+        "run_id": archive.get("run_id"),
+        "attempts": [archive["attempts"][key] for key in archive.get("attempt_order") or []],
+        "evaluations": archive.get("evaluations") or [],
+        "evaluation_progress": archive.get("evaluation_progress") or [],
+        "group_series": archive.get("group_series") or [],
+        "round_progress": archive.get("round_progress"),
+        "selected_version": selected_version,
+        "optimization_flow": archive.get("optimization_flow"),
+        "evolution_tree": archive.get("evolution_tree"),
+        "game_replay": game_replays.status(run_dir, archive),
+        "versions": archive.get("versions") or [],
+        "promoted": archive.get("promoted") or [],
+        "runtime_keys": archive.get("runtime_keys") or [],
+        "events": archive.get("events") or [],
+        "usage": usage,
+        "metrics": metrics,
+        "logs": _log_files(run_root),
+        "job": job,
+        "error": job.get("error") if isinstance(job, dict) else None,
+        "gepa": job.get("gepa") if isinstance(job, dict) else None,
+        "result": (
+            (_read_json(run_root / "result.json") or result)
+            if (job or {}).get("kind") in ("artifact", "model")
+            else result
+        ),
+        "report": report_payload if isinstance(report_payload, dict) else None,
+        "archive_error": archive.get("error"),
+        "updated_at": (archive.get("events") or [{}])[-1].get("at"),
+    }
+
+
+def _safe_name(raw: Any, label: str) -> str:
+    text = str(raw or "").strip().lower()
+    if not text:
+        raise LabError("NAME_REQUIRED", f"需要提供{label}")
+    if not SAFE_NAME_RE.match(text):
+        raise LabError(
+            "NAME_INVALID",
+            f"{label}只能包含小写字母、数字、点、下划线和连字符，且以字母或数字开头：{text}",
+        )
+    return text
+
+
+safe_name = _safe_name
+
+
+def _validate_operator_stage(name: str) -> str:
+    if name not in STAGES:
+        raise LabError("STAGE_INVALID", f"不支持的算子阶段：{name}")
+    return name
+
+
+def _has_gepa(operators: dict[str, Any]) -> bool:
+    return any(_describe_operator(binding) in GEPA_OPERATORS for binding in operators.values())
+
+
+def _validate_gepa(operators: dict[str, Any]) -> None:
+    if _has_gepa(operators) and _describe_operator(operators.get("optimize")) != "gepa_instruction":
+        raise LabError(
+            "GEPA_MUTATOR_REQUIRED",
+            "GEPA 需要 gepa_instruction 变异算子。请选择该算子，或继承已配置 GEPA 的模板。",
+        )
+
+
+def _yaml_config_lines(mapping: dict[str, Any], indent: int) -> list[str]:
+    lines = []
+    prefix = " " * indent
+    for key, value in mapping.items():
+        if isinstance(value, dict) and value:
+            lines.append(f"{prefix}{key}:")
+            lines.extend(_yaml_config_lines(value, indent + 2))
+        else:
+            lines.append(f"{prefix}{key}: {json.dumps(value, ensure_ascii=False)}")
+    return lines
+
+
+def _parse_experiment_yaml(content: Any, *, root=None) -> dict[str, Any]:
+    if not isinstance(content, str) or not content.strip() or len(content.encode("utf-8")) > 256 * 1024:
+        raise LabError("TEMPLATE_SIZE", "模板须为非空文件，大小不超过 256 KB")
+    if root is not None and _has_scope_query(root):
+        response = framework_json(root, _PARSE_EXPERIMENT, payload=content)
+        if "error" in response:
+            raise LabError("TEMPLATE_YAML", response["error"])
+        return response["document"]
+    yaml = _yaml_module()
+    if yaml is None:
+        raise LabError("TEMPLATE_YAML", "当前 Gateway 缺少 YAML 解析组件")
+
+    class TemplateLoader(yaml.SafeLoader):
+        pass
+
+    def unique_mapping(loader, node):
+        pairs = loader.construct_pairs(node)
+        result = {}
+        for key, value in pairs:
+            if not isinstance(key, str) or key in result:
+                raise LabError("TEMPLATE_YAML", "模板映射键须为唯一字符串")
+            result[key] = value
+        return result
+
+    TemplateLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, unique_mapping)
+    try:
+        loader = TemplateLoader(content)
+        try:
+            config = loader.get_single_data()
+        finally:
+            loader.dispose()
+        json.dumps(config, allow_nan=False)
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        line = f"第 {mark.line + 1} 行，第 {mark.column + 1} 列：" if mark else ""
+        raise LabError("TEMPLATE_YAML", line + "无法解析实验 YAML，请检查格式和字段值") from None
+    if not isinstance(config, dict):
+        raise LabError("TEMPLATE_YAML", "实验模板须为 YAML 映射")
+    return config
+
+
+parse_experiment_yaml = _parse_experiment_yaml
+
+
+def import_experiment_template(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    filename = str(payload.get("filename") or "")
+    content = payload.get("content")
+    if Path(filename).suffix.lower() not in (".yaml", ".yml") or not isinstance(content, str):
+        raise LabError("TEMPLATE_FILE", "请选择 YAML 格式的实验模板")
+    config = _parse_experiment_yaml(content, root=root)
+    _reject_yaml_credentials(config)
+    imports = _workspace_config_dir(root, "imports")
+    rendered = content
+    stem = re.sub(r"[^a-z0-9_-]+", "-", Path(filename).stem.lower()).strip("-_")[:45] or "template"
+    target = imports / f"{stem}-{hashlib.sha256(rendered.encode()).hexdigest()[:12]}.yaml"
+    imports.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", prefix="_import-", suffix=".yaml", dir=imports, delete=False
+    ) as stream:
+        draft = Path(stream.name)
+        stream.write(rendered)
+    try:
+        resolved = resolve_experiment(root, draft.relative_to(root).as_posix())["config"]
+        benchmark = (resolved.get("evaluation") or {}).get("benchmark") or resolved.get("benchmark")
+        name = (benchmark.get("use") or benchmark.get("name")) if isinstance(benchmark, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise LabError("TEMPLATE_SCHEMA", "模板须具有有效的 Benchmark 引用")
+        _check_yaml_schema(root, draft)
+        os.replace(draft, target)
+    finally:
+        draft.unlink(missing_ok=True)
+    return {"success": True, "template": target.relative_to(root).as_posix(), "benchmark": name}
+
+
+_PARSE_EXPERIMENT = """
+import json
+import sys
+from corsi.application.recipe.composition import read_document
+
+try:
+    value = read_document("preview.yaml", content=json.load(sys.stdin).encode("utf-8"))[1]
+except ValueError as error:
+    print(json.dumps({"error": str(error)}, ensure_ascii=True))
+else:
+    print(json.dumps({"document": value}, ensure_ascii=True))
+"""
+
+
+_COMPOSE_TEMPLATES = """
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from corsi.application.experiment import load_experiment
+
+def compose(path):
+    try:
+        return path, {"config": load_experiment(path)["config"]}
+    except (ValueError, OSError) as error:
+        return path, {"error": str(error)}
+with ThreadPoolExecutor(max_workers=4) as pool:
+    responses = dict(pool.map(compose, json.load(sys.stdin)))
+print(json.dumps(responses, ensure_ascii=True))
+"""
+
+
+def _composed_templates(root, paths):
+    if not paths:
+        return {}
+    try:
+        return framework_json(root, _COMPOSE_TEMPLATES, payload=[str(path) for path in paths])
+    except LabError as error:
+        return {str(path): {"error": error.message} for path in paths}
+
+
+_SCOPE_QUERY = """
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from corsi.application.recipe.scope import query_experiment_scope
+
+def query(request):
+    try:
+        return query_experiment_scope(**request)
+    except (ValueError, OSError, TypeError, KeyError) as error:
+        return {"error": str(error)}
+with ThreadPoolExecutor(max_workers=4) as pool:
+    responses = list(pool.map(query, json.load(sys.stdin)))
+print(json.dumps(responses, ensure_ascii=True))
+"""
+
+_FROZEN_EVALUATION = """
+import json
+import sys
+from corsi.application.recipe.scope import frozen_evaluation_reason
+
+print(json.dumps(frozen_evaluation_reason(json.load(sys.stdin))))
+"""
+
+_FORM_YAML_CHECK = """
+import json
+import sys
+from corsi.application.experiment import load_experiment
+from corsi.application.recipe.scope import query_experiment_scope
+
+try:
+    loaded = load_experiment(sys.argv[1], content=json.load(sys.stdin).encode("utf-8"))
+    value = loaded["config"]
+    selection = query_experiment_scope(value, {})["selection"]
+    scope = selection["scope"]
+except Exception as error:
+    print(json.dumps({"error": str(error)}, ensure_ascii=True))
+else:
+    effective = {key: selection[key] for key in ("operators", "fixed_operator_stages"\
+, "orchestrator_use", "orchestrator_config")}
+    payload = {"ok": True, "surface": scope, "effective": effective, "warnings": loaded.get("warnings", [])}
+    print(json.dumps(payload, ensure_ascii=True))
+"""
+
+
+def _framework_python(root):
+    environments = (root / ".venv", root / ".venvs" / "cannbench")
+    binary = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    return next((str(env / binary) for env in environments if (env / binary).is_file()), sys.executable)
+
+
+def framework_json(root: Path, script, *args, payload=None):
+    python = _framework_python(root)
+    env = dict(
+        os.environ,
+        PYTHONPATH=str(root),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    try:
+        result = subprocess.run(
+            [python, "-c", script, *map(str, args)],
+            cwd=root,
+            env=env,
+            input=json.dumps(payload, ensure_ascii=True) if payload is not None else None,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
+        )
+        if result.returncode:
+            raise ValueError("CO-RSI subprocess failed")
+        return json.loads(result.stdout.splitlines()[-1])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        raise LabError("YAML_VALIDATOR", "无法运行 CO-RSI 配置校验，请检查平台 Python 环境") from None
+
+
+def _check_yaml_schema(root: Path, path: Path, *, content=None, details=False) -> dict[str, Any]:
+    if content is None:
+        content = path.read_text(encoding="utf-8")
+    response = framework_json(root, _FORM_YAML_CHECK, path, payload=content)
+    if not response.get("ok"):
+        raise LabError("YAML_SCHEMA", str(response.get("error") or "实验配置不符合 CO-RSI 规则")[:400])
+    if details:
+        return dict(
+            surface=response.get("surface", {}),
+            effective=_public_selection(response.get("effective", {})),
+            warnings=response.get("warnings", []),
+        )
+    return response.get("surface") or {}
+
+
+def _workspace_config_dir(root: Path, name: str) -> Path:
+    workspace = root / WORKSPACE_CONFIGS
+    directory = workspace / name
+    if directory.resolve() != directory:
+        raise LabError("YAML_PATH", "工作目录不可通过链接指向其他目录")
+    return directory
+
+
+workspace_config_dir = _workspace_config_dir
+
+
+def _reject_yaml_credentials(value: Any) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if re.search(
+                r"(?:^|_)(?:api_key|access_token|password|secret|authorization)$",
+                key,
+                re.IGNORECASE,
+            ):
+                raise LabError("YAML_CREDENTIALS", "请在 API 与模型中配置凭证，实验 YAML 只引用环境变量")
+            _reject_yaml_credentials(item)
+    elif isinstance(value, list):
+        for item in value:
+            _reject_yaml_credentials(item)
+
+
+def _save_config_file(target, content, *, overwrite):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        newline="",
+        dir=target.parent,
+        prefix="_publish-",
+        suffix=".yaml",
+        delete=False,
+    ) as stream:
+        staged = Path(stream.name)
+        stream.write(content)
+    try:
+        if overwrite:
+            os.replace(staged, target)
+        else:
+            try:
+                os.link(staged, target)
+            except FileExistsError:
+                if target.is_symlink() or not target.is_file() or target.read_text(encoding="utf-8") != content:
+                    raise LabError(
+                        "EXPERIMENT_EXISTS", f"已有同名配置且内容不同，请使用新名称：{target.stem}"
+                    ) from None
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def save_experiment_yaml(root: Path, payload: dict[str, Any], *, surface=None) -> dict[str, Any]:
+    name = _safe_name(payload.get("name"), "实验名")
+    content = payload.get("content")
+    config = _parse_experiment_yaml(content, root=root)
+    _reject_yaml_credentials(config)
+    target_dir = _workspace_config_dir(root, "generated")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"{name}.yaml"
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        prefix="_yaml-",
+        suffix=".yaml",
+        dir=target_dir,
+        newline="",
+        delete=False,
+    ) as stream:
+        draft = Path(stream.name)
+        stream.write(content)
+    try:
+        resolved = resolve_experiment(root, draft.relative_to(root).as_posix())
+        if models.registry.get():
+            models.registry.get().validate_experiment(resolved["config"])
+        if surface is None:
+            surface = _check_yaml_schema(root, draft)
+        if payload.get("action") == "validate-yaml":
+            return {"success": True, "validated": True, "surface": surface}
+        _save_config_file(target, content, overwrite=bool(payload.get("overwrite")))
+        path = target.relative_to(root).as_posix()
+        return {
+            "success": True,
+            "path": path,
+            "absolute_path": str(target),
+            "content": content,
+            "chain": [*resolved["chain"][:-1], path],
+        }
+    finally:
+        draft.unlink(missing_ok=True)
+
+
+def _paper_config(root, destination, name, settings):
+    template = _paper_template(root)
+    recipe, _ = load_mapping(root / template)
+    recipe["name"] = name
+    paper = os.path.relpath(root / template.parent / "seed", destination).replace(os.sep, "/")
+    recipe["target"]["source"] = paper
+    recipe["evaluation"]["benchmark"]["config"]["paper"] = paper
+    model = settings.get("paper_model")
+    endpoint = settings.get("paper_endpoint")
+    try:
+        parsed = urlsplit(endpoint) if isinstance(endpoint, str) else None
+        valid = (
+            parsed
+            and parsed.scheme in ("http", "https")
+            and parsed.hostname
+            and not (parsed.username or parsed.password or parsed.query or parsed.fragment)
+        )
+    except ValueError:
+        valid = False
+    if not isinstance(model, str) or not model.strip() or not valid:
+        raise LabError("PAPER_MODEL", "请填写论文 Worker 模型和 HTTP(S) API 地址")
+    recipe["worker"]["model_name"] = model
+    recipe["worker"]["client"]["config"].update(model=model, api_base=endpoint)
+    loop = recipe["loop"]
+    for key in ("max_attempts", "token_limit", "max_operator_calls", "max_active_workers"):
+        value = settings.get(key)
+        if value is None:
+            continue
+        minimum = 1 if key in ("max_operator_calls", "max_active_workers") else 0
+        if type(value) is not int or value < minimum:
+            raise LabError("PAPER_LIMIT", f"{key} 超出允许范围")
+        if key == "max_attempts":
+            loop[key] = value
+        elif key == "token_limit":
+            loop.setdefault("budget", {})[key] = value
+        else:
+            quotas = loop.setdefault("scheduling", {}).setdefault("quotas", {})
+            if key == "max_operator_calls":
+                quotas.setdefault("search", {})["frontier"] = value
+            else:
+                quotas.setdefault("compute", {})["slots"] = value
+    return recipe
+
+
+def _paper_config_path(root, identifier):
+    path = _config_path(root, identifier)
+    if path.parent != _workspace_config_dir(root, "paper"):
+        raise LabError("PAPER_PATH", "请从官方论文模板生成配置")
+    recipe = _parse_experiment_yaml(path.read_text(encoding="utf-8"))
+    try:
+        worker = recipe["worker"]["client"]["config"]
+        loop = recipe["loop"]
+        settings = {
+            **loop.get("budget", {}),
+            "max_attempts": loop["max_attempts"],
+            "paper_model": worker["model"],
+            "paper_endpoint": worker["api_base"],
+        }
+        quotas = (loop.get("scheduling") or {}).get("quotas") or {}
+        if "frontier" in (quotas.get("search") or {}):
+            settings["max_operator_calls"] = quotas["search"]["frontier"]
+        if "slots" in (quotas.get("compute") or {}):
+            settings["max_active_workers"] = quotas["compute"]["slots"]
+    except (KeyError, TypeError) as exc:
+        raise LabError("PAPER_RECIPE", "论文配置缺少模板字段") from exc
+    if recipe != _paper_config(root, path.parent, path.stem, settings):
+        raise LabError("PAPER_RECIPE", "论文配置只能调整模型和运行规模，请从官方模板重新生成")
+    return path
+
+
+def _create_paper_experiment(root, payload):
+    name = _safe_name(payload.get("name"), "实验名")
+    template = _paper_template(root).as_posix()
+    if payload.get("base") != template:
+        raise LabError("PAPER_PATH", "请选择官方论文模板")
+    directory = _workspace_config_dir(root, "paper")
+    content = _yaml_module().safe_dump(
+        _paper_config(root, directory, name, payload), allow_unicode=True, sort_keys=False
+    )
+    if payload.get("action") == "preview-yaml":
+        return dict(success=True, content=content, preview=True)
+    target = directory / f"{name}.yaml"
+    _save_config_file(target, content, overwrite=False)
+    identifier = _relative_to(root, target)
+    return dict(
+        success=True,
+        path=identifier,
+        absolute_path=str(target),
+        content=content,
+        chain=[template, identifier],
+    )
+
+
+def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Save a new experiment YAML in the user's run workspace."""
+    action = payload.get("action")
+    if payload.get("optimization_object") == "artifact" or str(payload.get("base", "")).startswith(ARTIFACT_PREFIX):
+        if payload.get("base") == _paper_template(root).as_posix():
+            return _create_paper_experiment(root, payload)
+        return create_artifact_experiment(root, payload)
+    if payload.get("optimization_object") == "model" or _local_model_module().is_model_ref(payload.get("base")):
+        return create_model_experiment(root, payload)
+    if action in ("validate-yaml", "save-yaml"):
+        return save_experiment_yaml(root, payload)
+    base_rel = str(payload.get("base") or "").strip()
+    if not base_rel:
+        raise LabError(
+            "BASE_REQUIRED",
+            "需要选择模板实验配置（base），例如 examples/searchqa/recipe.yaml",
+        )
+    base_path = _config_path(root, base_rel)
+    name = _safe_name(payload.get("name"), "实验名")
+    operators = payload.get("operators") if isinstance(payload.get("operators"), dict) else {}
+    counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
+    available = {row["name"] for row in list_operators(root)}
+    for stage, operator in operators.items():
+        _validate_operator_stage(str(stage))
+        if not operator or operator == "inherit":
+            continue
+        if str(operator) not in available:
+            raise LabError("OPERATOR_UNKNOWN", f"未知算子：{stage}/{operator}")
+    target_dir = _workspace_config_dir(root, "generated")
+    unified_scope = _has_scope_query(root)
+    lines = [f"name: {name}"]
+    if not unified_scope:
+        extends = os.path.relpath(base_path, target_dir).replace("\\", "/")
+        lines.insert(0, f"extends: {extends}")
+    resolved_base = resolve_experiment(root, base_rel)
+    inherited = resolved_base["config"]
+    if payload.get("optimization_object", "harness") != "harness":
+        raise LabError("OBJECT_UNAVAILABLE", "当前场景暂无可用的 Artifact 任务模板")
+    requested_scope = payload.get("editable_paths")
+    if requested_scope is not None and payload.get("method") != "ahe":
+        raise LabError("SCOPE_NOT_SUPPORTED", "所选方法的编辑范围由模板固定")
+    explicit_attempts = payload.get("training_mode") == "attempts"
+    full = payload.get("counts_mode") == "full"
+    benchmark = (inherited.get("evaluation") or {}).get("benchmark") or {}
+    if full and (
+        benchmark.get("use") not in FULL_POOL_BENCHMARKS or (benchmark.get("config") or {}).get("source") == "local"
+    ):
+        raise LabError("FULL_POOL_UNSUPPORTED", "该数据集适配器尚未支持自动使用完整题池")
+    count_items = [
+        f"{split}: {'all' if full else _int_or_none(counts.get(split))}"
+        for split in ("train", "val", "test")
+        if full or _int_or_none(counts.get(split)) is not None
+    ]
+    if count_items:
+        lines.append("evaluation:")
+        lines.append("  benchmark:")
+        lines.append("    config:")
+        lines.append(f"      counts: {{{', '.join(count_items)}}}")
+    loop_lines: list[str] = []
+    concurrency = {}
+    for key in ("max_operator_calls", "max_active_workers"):
+        raw = payload.get(key)
+        if raw in (None, ""):
+            continue
+        if type(raw) is not int or raw < 1:
+            raise LabError("CONCURRENCY_INVALID", f"{key} 必须是正整数")
+        concurrency[key] = raw
+    if "scheduling" in payload and payload["scheduling"] is not None:
+        validated_sched = _validate_scheduling(payload["scheduling"])
+        if validated_sched:
+            import yaml as _yaml_mod
+
+            sched_text = _yaml_mod.safe_dump({"scheduling": validated_sched}, sort_keys=False).strip()
+            for sline in sched_text.splitlines():
+                loop_lines.append(f"  {sline}")
+    elif concurrency:
+        loop_lines.append("  scheduling:")
+        loop_lines.append("    quotas:")
+        if "max_operator_calls" in concurrency:
+            loop_lines.append(f"      search: {{frontier: {concurrency['max_operator_calls']}}}")
+        if "max_active_workers" in concurrency:
+            loop_lines.append(f"      compute: {{slots: {concurrency['max_active_workers']}}}")
+    method = str(payload.get("method") or "").strip()
+    max_attempts = _int_or_none(payload.get("max_attempts"))
+    if max_attempts is not None:
+        loop_lines.append(f"  max_attempts: {max_attempts}")
+    token_limit = _int_or_none(payload.get("token_limit"))
+    if token_limit is not None or "token_limit" in payload:
+        loop_lines.append(f"  budget: {{token_limit: {token_limit if token_limit is not None else 'null'}}}")
+    if loop_lines:
+        lines.append("loop:")
+        lines.extend(loop_lines)
+    agent_backend = str(payload.get("agent_backend") or "").strip()
+    agent_model = str(payload.get("agent_model") or "").strip()
+    if agent_backend not in ("", "inherit", *AGENT_BACKENDS):
+        raise LabError("AGENT_BACKEND_INVALID", f"不支持的 agent 后端：{agent_backend}")
+    cli_backend = agent_backend in ("codex", "workswarm")
+    inherited_operators = _operator_bindings(inherited)
+    native_layout = (_corsi_root(root) / "application" / "native_methods.py").is_file()
+    target = target_dir / f"{name}.yaml"
+    selection = None
+    if unified_scope and (method or max_attempts != 0):
+        selection = _query_scope(root, base_rel, method, expand=bool(method), editable_paths=requested_scope)
+        if not selection["available"]:
+            raise LabError(
+                "SCOPE_NOT_ALLOWED" if requested_scope is not None else "METHOD_INCOMPATIBLE",
+                selection["reason"],
+            )
+    if method:
+        if not unified_scope:
+            raise LabError("SCOPE_QUERY", "当前 CO-RSI 项目未提供实验范围查询")
+        if max_attempts is None:
+            max_attempts = selection["loop"]["max_attempts"]
+        if max_attempts < 1:
+            raise LabError("METHOD_ATTEMPTS", "方法模板需要至少 1 次尝试")
+        policy = selection["policy"]
+        algorithm = dict(selection["orchestrator_config"])
+        fixed = selection["fixed_operator_stages"]
+        configured = {stage: binding for stage, binding in selection["operators"].items() if stage not in fixed}
+        for stage, choice in operators.items():
+            if choice not in (None, "", "inherit"):
+                configured[stage] = {"use": choice}
+        flow = dict(use=selection["orchestrator_use"], config=algorithm, operators=configured)
+        lines.extend(_yaml_config_lines({"orchestrator": flow, "scope": policy}, 0))
+    if not method:
+        bindings = {
+            stage: {"use": operators[stage]} for stage in STAGES if operators.get(stage) not in (None, "", "inherit")
+        }
+        raw_inherited_target = inherited.get("target")
+        if isinstance(raw_inherited_target, dict) and raw_inherited_target.get("kind") == "agent":
+            inherited_target = raw_inherited_target
+        else:
+            inherited_target = inherited.get("agent") or {}
+        backend = inherited_target.get("backend")
+        has_native_strategy = backend == "jiuwenswarm" and bool(inherited.get("scope") or inherited.get("evolution"))
+        method_file = _corsi_root(root) / "application/native_methods.py"
+        if has_native_strategy and method_file.is_file() and bindings.keys() & {"diagnose", "optimize"}:
+            raise LabError("OPERATOR_LOCKED", "该 JiuwenSwarm 模板的诊断和优化由演进策略绑定")
+        inherited_rollout = _describe_operator(inherited_operators.get("rollout")) or ""
+        if explicit_attempts and inherited_rollout.endswith(".EpochBatchSampler"):
+            bindings.setdefault("rollout", {"use": "full_or_random_sampler"})
+        effective_operators = {**inherited_operators, **bindings}
+        if (inherited.get("orchestrator") or {}).get("use") != "population" and _has_gepa(effective_operators):
+            if benchmark.get("use") == "searchqa":
+                preset = _operator_bindings(load_mapping(_corsi_root(root) / "algorithm" / "gepa" / "recipe.yaml")[0])
+                for stage, binding in preset.items():
+                    selected = _describe_operator(bindings.get(stage))
+                    previous = _describe_operator(inherited_operators.get(stage))
+                    if selected == binding["use"]:
+                        bindings[stage] = inherited_operators[stage] if previous == selected else binding
+                    elif selected is None and previous != binding["use"]:
+                        if stage == "gate" and _has_gepa(inherited_operators):
+                            continue
+                        bindings[stage] = binding
+            _validate_gepa({**inherited_operators, **bindings})
+        inherited_mutator = inherited_operators.get("optimize") or {}
+        mutator = bindings.get("optimize", inherited_mutator)
+        if cli_backend and _describe_operator(mutator) == "agentic_mutator":
+            config = {}
+            if _describe_operator(inherited_mutator) == "agentic_mutator":
+                config = inherited_mutator.get("config") or {}
+            backend_config = {**(config.get("agent") or {}), "backend": agent_backend}
+            if agent_model:
+                backend_config["model"] = agent_model
+            bindings["optimize"] = {
+                "use": "agentic_mutator",
+                "config": {**config, "agent": backend_config},
+            }
+        if bindings:
+            if native_layout:
+                lines.extend(_yaml_config_lines({"orchestrator": {"operators": bindings}}, 0))
+            else:
+                lines.append("operators:")
+                lines.extend(_yaml_config_lines(bindings, 2))
+    content = "\n".join(lines) + "\n"
+    bind_models = payload.get("worker_backend") or models.read(root)["revision"]
+    if unified_scope or action == "preview-yaml" or bind_models:
+        parent = resolve_experiment(root, base_rel, rebase_to=target_dir)["config"]
+        overrides = _parse_experiment_yaml(content)
+        overrides.pop("extends", None)
+        expanded = _resolved_config(parent, overrides)
+        if method:
+            expanded["loop"]["max_attempts"] = max_attempts
+            expanded["orchestrator"] = overrides.get("orchestrator", {})
+            expanded.pop("recipe", None)
+            if "worker" in selection:
+                expanded_target = expanded.get("target")
+                if isinstance(expanded_target, dict) and expanded_target.get("kind") == "agent":
+                    expanded["worker"] = selection["worker"]
+                else:
+                    expanded.setdefault("agent", {})["worker"] = selection["worker"]
+        default_attempts = max_attempts is None and not method
+        parent_rollout = _describe_operator(_operator_bindings(parent).get("rollout")) or ""
+        uses_epoch = bool(parent.get("training") or parent_rollout.endswith(".EpochBatchSampler"))
+        if uses_epoch and count_items and default_attempts:
+            expanded["loop"]["max_attempts"] = None
+        if unified_scope and expanded["loop"]["max_attempts"] == 0:
+            expanded["orchestrator"] = dict(use="evaluation", config={}, operators={})
+            expanded.pop("scope", None)
+            expanded["loop"].pop("stage_overrides", None)
+            expanded["loop"].pop("candidate_train", None)
+        models.bind_experiment(root, expanded, payload)
+        if models.registry.get():
+            models.registry.get().validate_experiment(expanded)
+        _reject_yaml_credentials(expanded)
+        content = _yaml_module().safe_dump(expanded, allow_unicode=True, sort_keys=False)
+        checked = (
+            _check_yaml_schema(root, target, content=content, details=True)
+            if unified_scope
+            else dict(surface={}, effective={}, warnings=[])
+        )
+        surface = checked["surface"]
+        if selection is not None and surface != selection["scope"]:
+            raise LabError("SCOPE_CHANGED", "生成的配置与当前模板和方法的编辑范围不一致")
+        if action == "preview-yaml":
+            return {"success": True, "content": content, "preview": True, **checked}
+        return save_experiment_yaml(root, {**payload, "action": "save-yaml", "content": content}, surface=surface)
+    return save_experiment_yaml(root, {**payload, "action": "save-yaml", "content": content})
+
+
+def docker_mount(source: Path, target: str, readonly: bool = False) -> str:
+    text = f"type=bind,source={source},target={target}"
+    return text + ",readonly" if readonly else text
+
+
+_IMAGE_PYTHON_CACHE: dict[str, str] = {}
+_IMAGE_PYTHON_FALLBACK = "/opt/rsi-agents/bin/python"
+
+
+def _image_python(image: str) -> str:
+    """Return an interpreter inside ``image`` that can import ``corsi`` (cached)."""
+    cached = _IMAGE_PYTHON_CACHE.get(image)
+    if cached:
+        return cached
+    docker = _docker_bin()
+    if docker:
+        probe = (
+            "for p in /opt/rsi-agents/bin/python /opt/corsi-env/bin/python python3 python; do "
+            'if "$p" -c "import corsi" >/dev/null 2>&1; then printf "%s" "$p"; exit 0; fi; '
+            "done; exit 3"
+        )
+        try:
+            result = subprocess.run(
+                [
+                    docker,
+                    "run",
+                    "--rm",
+                    "--pull",
+                    "never",
+                    "--entrypoint",
+                    "sh",
+                    image,
+                    "-c",
+                    probe,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            found = (result.stdout or "").strip()
+            if result.returncode == 0 and found:
+                _IMAGE_PYTHON_CACHE[image] = found
+                return found
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return _IMAGE_PYTHON_FALLBACK
+
+
+def _uses_managed_experiments(root: Path, run_root: Path) -> bool:
+    if not (root / "corsi/application/experiment_run.py").is_file():
+        return False
+    if (run_root / "experiment" / "input" / "recipe.yaml").is_file():
+        return True
+    return not (run_root / "run").exists() and not (run_root / "input" / "recipe.yaml").is_file()
+
+
+def _is_standalone_workspace(root: Path) -> bool:
+    return not (root / "corsi").is_dir() and not (root / "compose.yaml").is_file()
+
+
+def _standalone_pipeline(
+    root: Path,
+    run_root: Path,
+    experiment_rel: str,
+    steps: tuple[str, ...],
+    *,
+    evaluate_only: bool = False,
+) -> list[dict[str, Any]]:
+    """Build host CLI commands for launching managed runs in an empty/standalone workspace."""
+    root = root.resolve()
+    run_root = run_root.resolve()
+    experiment_dir = run_root / "experiment"
+    cache_dir = (local_runs_dir(root) / LAB_STATE_DIR / "dataset-cache").resolve()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    config_arg = str(_config_path(root, experiment_rel))
+    commands: list[dict[str, Any]] = []
+    for step in steps:
+        if step == "init":
+            continue
+        if step == "prepare":
+            argv = [
+                sys.executable,
+                "-m",
+                "corsi",
+                "prepare",
+                "--config",
+                config_arg,
+                "--output",
+                str(experiment_dir),
+                "--dataset-cache",
+                str(cache_dir),
+                "--format",
+                "json",
+            ]
+        elif step == "run":
+            action = "evaluate" if evaluate_only else "run"
+            argv = [
+                sys.executable,
+                "-m",
+                "corsi",
+                action,
+                "--resume",
+                "--output",
+                str(experiment_dir),
+                "--dataset-cache",
+                str(cache_dir),
+                "--format",
+                "json",
+            ]
+            if action == "run":
+                argv.append("--audit-final")
+        else:
+            raise LabError("STEP_INVALID", f"不支持的流水线步骤：{step}")
+        commands.append(
+            {
+                "step": step,
+                "argv": argv,
+                "display": " ".join(_quote(item) for item in argv),
+                "log": str(run_root / "logs" / f"lab-{step}.log"),
+                "managed": True,
+                "host": True,
+            }
+        )
+    return commands
+
+
+def build_pipeline(
+    root: Path,
+    run_name: str,
+    experiment_rel: str,
+    image: str,
+    env_file: Path | None,
+    steps: tuple[str, ...] = PIPELINE_STEPS,
+    *,
+    broker_project: str | None = None,
+    evaluate_only: bool = False,
+    transfer_from: str | None = None,
+    checkpoint_branch: bool = False,
+) -> list[dict[str, Any]]:
+    """Build the docker commands for one experiment pipeline."""
+    root = root.resolve()
+    config_id = None
+    if "prepare" in steps:
+        path = _config_path(root, experiment_rel)
+        config_id = (PurePosixPath("/opt/corsi") / _relative_to(root, path)).as_posix()
+    run_root = (local_runs_dir(root) / run_name).resolve()
+    managed = not checkpoint_branch and _uses_managed_experiments(root, run_root)
+    work = docker_mount(run_root, "/work")
+    cache_dir = local_runs_dir(root) / LAB_STATE_DIR / "dataset-cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dataset_cache = docker_mount(cache_dir.resolve(), "/cache")
+    inputs = []
+    for name in (
+        "corsi",
+        "examples",
+        "pyproject.toml",
+        WORKSPACE_CONFIGS.as_posix(),
+    ):
+        if (root / name).exists():
+            inputs.extend(("--mount", docker_mount((root / name).resolve(), f"/opt/corsi/{name}", readonly=True)))
+    source_mount = []
+    if config_id and transfer_from:
+        source = PurePosixPath(transfer_from)
+        if os.name == "nt" and not Path(transfer_from).exists():
+            # Host config resolution gives legacy /work references a Windows
+            # drive. Restore the reserved container prefix, never an existing
+            # host source, before mapping it back to the Lab workspace.
+            portable = Path(transfer_from).as_posix()
+            if re.match(r"^[A-Za-z]:/work/", portable):
+                source = PurePosixPath(portable[2:])
+        if source.is_relative_to("/work") and source != PurePosixPath("/work"):
+            relative = source.relative_to("/work")
+            host_run = local_runs_dir(root) / relative
+        else:
+            host_run = Path(transfer_from)
+        if not (host_run / "archive.jsonl").is_file() and (host_run.parent / "experiment/run/archive.jsonl").is_file():
+            host_run = host_run.parent / "experiment/run"
+        source_has_metadata = source.name == "run" and source.parent != PurePosixPath("/work")
+        if (
+            host_run.is_dir()
+            and source_has_metadata
+            and host_run.resolve().is_relative_to(local_runs_dir(root).resolve())
+        ):
+            # Include the frozen experiment metadata beside run/ for source-method verification.
+            source_mount = [
+                "--mount",
+                docker_mount(host_run.parent.resolve(), str(source.parent), readonly=True),
+            ]
+    python = _image_python(image)
+    stage_source = (
+        "runtime=$(mktemp -d /tmp/rsi-lab.XXXXXX); "
+        'cp -R /opt/corsi/corsi "$runtime/"; '
+        "for p in examples pyproject.toml; do "
+        'if test -e "/opt/corsi/$p"; then ln -s "/opt/corsi/$p" "$runtime/"; fi; done; '
+        "if test -d /opt/corsi/local_runs/.rsi_lab/configs; then "
+        'mkdir -p "$runtime/local_runs/.rsi_lab"; '
+        'ln -s /opt/corsi/local_runs/.rsi_lab/configs "$runtime/local_runs/.rsi_lab/configs"; fi; '
+        'cd "$runtime"; '
+        'export PYTHONPATH="$runtime${PYTHONPATH:+:$PYTHONPATH}"; '
+        'exec "$@"'
+    )
+    entrypoint = ["--entrypoint", "sh", image, "-ec", stage_source, "rsi-lab"]
+    docker = _docker_bin() or "docker"
+    commands: list[dict[str, Any]] = []
+    for step in steps:
+        docker_run = [
+            docker,
+            "run",
+            "--rm",
+            "--init",
+            "--sig-proxy=false",
+            "--name",
+            f"rsi-step-{run_name}-{step}",
+            "--env",
+            "TMPDIR=/tmp",
+        ]
+        if broker_project:
+            docker_run += [
+                "--network",
+                f"{broker_project}_default",
+                "--env",
+                "CORSI_BROKER_URL=http://broker:8081",
+                "--env",
+                "CORSI_BROKER_SECRET_FILE=/run/corsi-broker/auth",
+                "--mount",
+                f"type=volume,source={broker_project}_broker-auth,target=/run/corsi-broker,readonly",
+            ]
+        if managed:
+            if step == "init":
+                continue  # Experiment Runner owns initialization.
+            argv = [
+                *docker_run,
+                *inputs,
+                *source_mount,
+                "--mount",
+                work,
+                "--mount",
+                dataset_cache,
+            ]
+            action = "evaluate" if step == "run" and evaluate_only else step
+            command = [
+                python,
+                "-m",
+                "corsi",
+                action,
+                "--output",
+                "/work/experiment",
+                "--dataset-cache",
+                "/cache",
+                "--format",
+                "json",
+            ]
+            if step == "prepare":
+                command += ["--config", config_id]
+            else:
+                command.append("--resume")
+                if action == "run":
+                    command.append("--audit-final")
+            if env_file is not None:
+                argv += ["--mount", docker_mount(env_file, "/run/model.env", readonly=True)]
+                command = [
+                    "uv",
+                    "run",
+                    "--no-project",
+                    "--env-file",
+                    "/run/model.env",
+                    "--python",
+                    python,
+                    "sh",
+                    "-ec",
+                    'export WORKER_MODEL_NAME="${WORKER_MODEL_NAME:-$MODEL_NAME}"; exec "$@"',
+                    "rsi-model",
+                    *command,
+                ]
+            argv += [*entrypoint, *command]
+        elif step == "prepare":
+            # Standalone Recipe runs already have their inputs in the user directory.
+            if not (run_root / "input" / "recipe.yaml").is_file():
+                raise LabError("RECIPE_MISSING", "缺少原 Recipe，请通过当前框架的官方模板创建实验")
+            continue
+        elif step == "init":
+            argv = [
+                *docker_run,
+                *inputs,
+                "--mount",
+                work,
+                *entrypoint,
+                python,
+                "-m",
+                "corsi",
+                "prepare",
+                "--recipe",
+                "/work/input/recipe.yaml",
+                "--output",
+                "/work/run",
+                "--format",
+                "json",
+            ]
+        elif step == "run":
+            argv = list(docker_run)
+            if env_file is not None:
+                argv += ["--mount", docker_mount(env_file, "/run/model.env", readonly=True)]
+            argv += [
+                *inputs,
+                "--mount",
+                work,
+                *entrypoint,
+                *(
+                    [
+                        "uv",
+                        "run",
+                        "--no-project",
+                        "--env-file",
+                        "/run/model.env",
+                        "--python",
+                        python,
+                    ]
+                    if env_file
+                    else [python]
+                ),
+                "-m",
+                "corsi",
+                "run",
+                "--resume",
+                "--output",
+                "/work" if checkpoint_branch else "/work/run",
+                "--audit-final",
+                "--format",
+                "json",
+            ]
+        else:
+            raise LabError("STEP_INVALID", f"不支持的流水线步骤：{step}")
+        commands.append(
+            {
+                "step": step,
+                "argv": argv,
+                "display": " ".join(_quote(item) for item in argv),
+                "log": str(run_root / "logs" / f"lab-{step}.log"),
+                "managed": managed,
+            }
+        )
+    return commands
+
+
+def _paper_pipeline(root, run_root, config, env_file, steps):
+    python = root / ".venv/bin/python"
+    if not python.is_file() or not shutil.which("uv"):
+        raise LabError("PAPER_ENV", "请在 CO-RSI 平台目录执行 uv sync --locked")
+    argv = [
+        "env",
+        f"PYTHONPATH={root}",
+        "uv",
+        "run",
+        "--no-project",
+        "--python",
+        str(python),
+    ]
+    if env_file:
+        argv += ["--env-file", str(env_file)]
+    # Use the configured Paper credentials, with Lab's shared OpenAI settings as defaults.
+    argv += [
+        "sh",
+        "-ec",
+        'export CORSI_MODEL_API_KEY="${CORSI_MODEL_API_KEY:-${OPENAI_API_KEY:-}}" '
+        'CORSI_JUDGE_API_KEY="${CORSI_JUDGE_API_KEY:-${OPENAI_API_KEY:-}}" '
+        'CORSI_JUDGE_MODEL="${CORSI_JUDGE_MODEL:-${MODEL_NAME:-}}" '
+        'CORSI_JUDGE_BASE_URL="${CORSI_JUDGE_BASE_URL:-${OPENAI_BASE_URL:-}}"; exec "$@"',
+        "paper-model",
+        str(python),
+        "-m",
+        "corsi",
+    ]
+    commands = []
+    init = bool({"prepare", "init"} & set(steps))
+    stages = [("init", "prepare", ["--recipe", str(config)])] if init else []
+    if "run" in steps:
+        stages.append(("run", "run", ["--resume", "--audit-final"]))
+    for step, action, options in stages:
+        command = [*argv, action, "--output", str(run_root / "run"), "--format", "json", *options]
+        commands.append(
+            dict(
+                step=step,
+                argv=command,
+                display=" ".join(map(_quote, command)),
+                managed=True,
+                host=True,
+                log=str(run_root / "logs" / f"lab-{step}.log"),
+            )
+        )
+    return commands
+
+
+def _quote(value: str) -> str:
+    return f'"{value}"' if " " in value else value
+
+
+def _broker_project(root: Path, env_file: Path | None) -> str:
+    project = "corsi-lab-" + hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:12]
+    if env_file and env_file.is_relative_to(models.directory(root)):
+        # --no-recreate must never attach a new binding to a previous Broker's credentials.
+        project += "-" + hashlib.sha256(os.fsencode(env_file)).hexdigest()[:12]
+    return project
+
+
+def _ensure_broker(root: Path, project: str, env_file: Path | None) -> None:
+    if env_file is None:
+        raise LabError("BROKER_CONFIG", "隔离任务需要通过 API 与模型设置提供凭证文件")
+    compose_file = root / "compose.yaml"
+    if not compose_file.is_file():
+        raise LabError(
+            "BROKER_CONFIG",
+            "未找到 compose.yaml；在非源码空白目录请使用 corsi run 自动托管本地 Broker，或显式配置外部 Broker",
+        )
+    docker = _docker_bin()
+    if docker is None:
+        raise LabError("BROKER_START", "无法启动隔离任务 Broker，未找到 Docker 可执行文件")
+    override = env_file.with_name("compose.yaml")
+    extra = []
+    if override.is_relative_to(models.directory(root)) and override.is_file():
+        extra = ["-f", str(override)]
+    try:
+        done = subprocess.run(
+            [
+                docker,
+                "compose",
+                "-p",
+                project,
+                "-f",
+                str(compose_file),
+                *extra,
+                "up",
+                "-d",
+                "--no-recreate",
+                "--wait",
+                "--wait-timeout",
+                "30",
+                "broker",
+            ],
+            cwd=root,
+            env=dict(os.environ, CORSI_MODEL_ENV_FILE=str(env_file)),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=45,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is None or done.returncode:
+        raise LabError(
+            "BROKER_START",
+            "无法启动隔离任务 Broker，请检查 Docker Compose 和 corsi-corsi:latest 镜像",
+        )
+
+
+def start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    with _CONTROL_LOCK:
+        name = str(payload.get("run_name") or payload.get("name") or "")
+        if (read_jobs(root)["jobs"].get(name) or {}).get("source") == "adopted":
+            raise LabError("RUN_CONFLICT", "运行名已用于接管容器，请换名或使用恢复入口")
+        return _start_run(root, payload)
+
+
+def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Launch prepare → init → run for one experiment, streaming logs into the run root."""
+    run_name = _safe_name(payload.get("run_name") or payload.get("name"), "运行名")
+    experiment_rel = str(payload.get("experiment") or "").strip()
+    if not experiment_rel:
+        raise LabError("EXPERIMENT_REQUIRED", "需要指定官方示例或工作目录中的实验配置")
+    if experiment_rel.startswith(ARTIFACT_PREFIX):
+        return start_artifact_run(root, run_name, experiment_rel, payload)
+    local_model = _local_model_module()
+    if local_model.is_model_ref(experiment_rel):
+        return start_model_run(root, run_name, experiment_rel, payload)
+    raw_steps = payload.get("steps") or list(PIPELINE_STEPS)
+    steps = tuple(str(step) for step in raw_steps if str(step) in PIPELINE_STEPS)
+    if not steps:
+        raise LabError("STEPS_INVALID", "steps 至少包含 prepare/init/run 之一")
+    run_root = local_runs_dir(root) / run_name
+    if (run_root / "input" / "artifact.json").is_file() or (
+        run_root / "input" / local_model.MODEL_INPUT_FILENAME
+    ).is_file():
+        raise LabError("RUN_EXISTS", "运行名已绑定到另一份实验配置，请选择新的运行名")
+    evaluate_only = False
+    harness_image = None
+    frozen = _prepared_config(run_root)
+    old_job = read_jobs(root)["jobs"].get(run_name) or {}
+    paper = (
+        Path(experiment_rel).parent == WORKSPACE_CONFIGS / "paper"
+        or (old_job.get("host") is True and old_job.get("execution") != "standalone")
+    )
+    standalone = (not paper) and (_is_standalone_workspace(root) or old_job.get("execution") == "standalone")
+    env_file = resolve_env_file(root, payload)
+    broker_project = None
+    if paper:
+        init = bool({"prepare", "init"} & set(steps))
+        config = _paper_config_path(root, experiment_rel) if init else None
+        if not init and (old_job.get("host") is not True or not (run_root / "run").is_dir()):
+            raise LabError("PAPER_RESUME", "原论文运行目录不存在")
+        if init and run_root.exists():
+            raise LabError("RUN_EXISTS", "论文运行目录已存在，请换名或恢复原运行")
+        resolved = {"path": experiment_rel}
+        image = "宿主 CLI + paper-tex:min"
+        commands = _paper_pipeline(root, run_root, config, env_file, steps)
+    else:
+        if "prepare" not in steps and frozen.is_file():
+            resolved = {"path": experiment_rel, "config": load_mapping(frozen)[0]}
+        else:
+            resolved = resolve_experiment(root, experiment_rel)
+        if not _experiment_method(resolved["config"]):
+            _validate_gepa(_operator_bindings(resolved["config"]))
+        cfg = resolved["config"]
+        if models.registry.get():
+            models.registry.get().validate_experiment(cfg)
+        if isinstance(cfg.get("target"), dict) and cfg["target"].get("kind") == "agent":
+            target_cfg = cfg["target"]
+            runtime_cfg = target_cfg.get("runtime") or {}
+            worker_cfg = cfg.get("worker") or {}
+            backend = target_cfg.get("backend")
+        else:
+            agent_config = cfg.get("agent") or {}
+            runtime_cfg = agent_config.get("target") or {}
+            worker_cfg = agent_config.get("worker") or {}
+            backend = agent_config.get("backend")
+        needs_broker = bool(runtime_cfg.get("container_image") or worker_cfg.get("container_image"))
+        if "prepare" in steps and not payload.get("env_file"):
+            env_file = models.run_environment(root, payload, cfg, needs_broker) or env_file
+        if needs_broker:
+            broker_project = _broker_project(root, env_file)
+        harness_image = HARNESS_IMAGES.get(backend)
+        previous = old_job if "prepare" not in steps else None
+        if previous:
+            evaluate_only = bool(previous.get("evaluate_only"))
+        elif (resolved.get("composition") or cfg).get("mode") in (
+            "baseline",
+        ) or (cfg.get("loop") or {}).get("max_attempts") == 0:
+            evaluate_only = True
+        elif (cfg.get("orchestrator") or {}).get("use") == "evaluation":
+            evaluate_only = True
+        elif _has_scope_query(root) and _uses_managed_experiments(root, run_root):
+            evaluate_only = bool(framework_json(root, _FROZEN_EVALUATION, payload=cfg))
+        image = (
+            str(payload.get("image") or "").strip()
+            or harness_image
+            or str(read_settings(root).get("image") or "").strip()
+            or DEFAULT_IMAGE
+        )
+        if "prepare" in steps and ((run_root / "run").is_dir() or (run_root / "experiment").exists()):
+            raise LabError("RUN_EXISTS", f"运行目录已存在：{run_root}，请换名或恢复原运行")
+        if standalone:
+            broker_project = None
+            harness_image = None
+            image = "宿主 CLI"
+            commands = _standalone_pipeline(
+                root,
+                run_root,
+                experiment_rel,
+                steps,
+                evaluate_only=evaluate_only,
+            )
+        else:
+            commands = build_pipeline(
+                root,
+                run_name,
+                experiment_rel,
+                image,
+                env_file,
+                steps,
+                broker_project=broker_project,
+                evaluate_only=evaluate_only,
+                transfer_from=None,
+            )
+    if not commands:
+        raise LabError("STEP_NOT_SUPPORTED", "新版 Experiment Runner 在 run 阶段完成初始化")
+    steps = tuple(command["step"] for command in commands)
+    if payload.get("dry_run", True):
+        return {
+            "success": True,
+            "dry_run": True,
+            "run_name": run_name,
+            "run_root": str(run_root),
+            "experiment": resolved["path"],
+            "image": image,
+            "env_file": str(env_file) if env_file else None,
+            "commands": commands,
+        }
+    if payload.get("confirm") is not True:
+        raise LabError("CONFIRM_REQUIRED", "真正运行会调用真实模型并产生费用，需要 confirm=true")
+    if not standalone:
+        if not _docker_bin():
+            raise LabError("DOCKER_MISSING", "未找到 docker，无法启动实验容器")
+        if harness_image and not docker_text(["image", "inspect", image, "--format", "{{.Id}}"]):
+            raise LabError("HARNESS_IMAGE_MISSING", f"未找到 {backend} 运行镜像 {image}，请构建或选择兼容镜像")
+    jobs = read_jobs(root)
+    active = jobs["jobs"].get(run_name)
+    if active and execution_state(root, run_name, active)["status"] in (
+        "running",
+        "stopping",
+        "unknown",
+    ):
+        raise LabError("RUN_BUSY", f"运行 {run_name} 仍在执行中")
+    if broker_project:
+        _ensure_broker(root, broker_project, env_file)
+    run_root.mkdir(parents=True, exist_ok=True)
+    job = {
+        "run_name": run_name,
+        "run_root": str(run_root),
+        "experiment": resolved["path"],
+        "image": image,
+        "env_file": str(env_file) if env_file else None,
+        "steps": list(steps),
+        "evaluate_only": evaluate_only,
+        "status": "running",
+        "host": paper or standalone,
+        "current_step": steps[0],
+        "started_at": now_iso(),
+        "finished_at": None,
+        "exit_code": None,
+        "error": None,
+        "logs": {item["step"]: item["log"] for item in commands},
+    }
+    if standalone:
+        job["execution"] = "standalone"
+    with _JOBS_LOCK:
+        jobs = read_jobs(root)
+        still = jobs["jobs"].get(run_name)
+        if still and execution_state(root, run_name, still)["status"] in (
+            "running",
+            "stopping",
+            "unknown",
+        ):
+            raise LabError("RUN_BUSY", f"运行 {run_name} 仍在执行中")
+        jobs["jobs"][run_name] = job
+        save_jobs(root, jobs)
+    if standalone:
+        pipeline_env = dict(os.environ)
+        if env_file is not None:
+            pipeline_env["CORSI_MODEL_ENV_FILE"] = str(env_file)
+            env_values = _read_env_file(env_file)
+            if not pipeline_env.get("WORKER_MODEL_NAME") and not env_values.get("WORKER_MODEL_NAME"):
+                model_name = pipeline_env.get("MODEL_NAME") or env_values.get("MODEL_NAME")
+                if model_name:
+                    pipeline_env["WORKER_MODEL_NAME"] = model_name
+        launch_pipeline(root, run_name, commands, env=pipeline_env)
+    else:
+        launch_pipeline(root, run_name, commands)
+    return {"success": True, "dry_run": False, "job": job, "commands": commands}
+
+
+# ------------------------------------------------------------- paper artifacts
+# Read model for the「论文产物」detail tab: recorded snapshots, tex diffs against the
+# parent snapshot, and the LaTeX builds cached by the paper filter operator.
+SNAPSHOT_ID_RE = re.compile(r"^[0-9a-f]{16,128}$")
+PAPER_PREVIEW_DIR = "paper-preview"
+PAPER_TEXT_LIMIT = 400_000
+PAPER_PDF_LIMIT = 30 * 1024 * 1024
+_PAPER_IMAGE_DIGESTS: dict[str, tuple[float, str]] = {}
+
+# Runs inside the artifact runtime container, like the filter operator itself.
+_PAPER_COMPILE_SCRIPT = """
+import json, sys
+from pathlib import Path
+from corsi.adapters.benchmark.paper import latex
+r = latex.build(Path(sys.argv[1]), image=sys.argv[2], timeout=float(sys.argv[3]),
+                cache_dir=Path(sys.argv[4]), main=sys.argv[5])
+print(json.dumps({"key": r.key, "ok": r.ok}))
+"""
+
+
+def _paper_run_path(run_root: Path, value: Any, default: str) -> Path:
+    """Map a recipe path (container ``/work/...``, relative or absolute host path) to the host."""
+    text = str(value or "").strip() or default
+    if text == "/work" or text.startswith("/work/"):
+        return run_root / text.removeprefix("/work").lstrip("/")
+    path = Path(text)
+    return path if path.is_absolute() else run_root / path
+
+
+def _paper_build_config(run_root: Path) -> dict[str, Any]:
+    """Compile settings of the run's paper filter; falls back to the operator defaults."""
+    config: dict[str, Any] = {}
+    recipe = run_root / "input" / "recipe.yaml"
+    if recipe.is_file():
+        try:
+            bindings = _operator_bindings(_yaml_module().safe_load(recipe.read_text(encoding="utf-8")) or {})
+            guard = bindings.get("filter") or {}
+            config = dict(guard.get("config") or {}) if isinstance(guard, dict) else {}
+            config = config.get("parameters", config)
+        except Exception:  # noqa: BLE001 - a broken recipe only loses the overrides
+            config = {}
+    return {
+        "image": str(config.get("image") or "paper-tex:min"),
+        "main": str(config.get("main") or "main.tex"),
+        "timeout": float(config.get("build_timeout") or 180),
+        "cache_dir": _paper_run_path(run_root, config.get("cache_dir"), "paper-cache"),
+    }
+
+
+def _paper_events(run_dir: Path) -> list[dict[str, Any]]:
+    events = []
+    archive = run_dir / "archive.jsonl"
+    if not archive.is_file():
+        return events
+    for line in archive.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = records.decode_event(line)
+            if event.get("kind") in ("snapshot_recorded", "evaluation_recorded", "stage_result"):
+                events.append(event)
+        except ValueError:
+            # A malformed row must not hide the other snapshots in the archive.
+            continue
+    return events
+
+
+def _load_snapshot(run_dir: Path, snapshot_id: str) -> dict[str, Any]:
+    if not SNAPSHOT_ID_RE.fullmatch(snapshot_id or ""):
+        raise LabError("SNAPSHOT_INVALID", f"快照 ID 不合法：{snapshot_id}")
+    from corsi.substrate.storage.snapshot_store import FileRules, SnapshotError, SnapshotStore
+
+    try:
+        snapshot = SnapshotStore(run_dir, FileRules(lambda _: True, "rsi-lab"), create=False).load(snapshot_id)
+    except (SnapshotError, OSError) as exc:
+        raise LabError("SNAPSHOT_NOT_FOUND", f"快照不存在：{snapshot_id[:12]}") from exc
+    return {
+        "id": snapshot.snapshot_id,
+        "parent_id": snapshot.parent_id,
+        "files": {path: state.content for path, state in snapshot.files.items()},
+    }
+
+
+def _as_text(blob: bytes | None) -> str | None:
+    if blob is None:
+        return None
+    try:
+        return blob.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _line_changes(old: bytes | None, new: bytes | None) -> tuple[int, int]:
+    old_text, new_text = _as_text(old), _as_text(new)
+    if old_text is None or new_text is None:
+        return (0 if new is None else 1, 0 if old is None else 1)
+    added = removed = 0
+    for line in difflib.unified_diff(old_text.splitlines(), new_text.splitlines(), n=0, lineterm=""):
+        if line.startswith("+") and not line.startswith("+++"):
+            added += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed += 1
+    return added, removed
+
+
+def _snapshot_changes(current: dict[str, bytes], parent: dict[str, bytes] | None) -> list[dict[str, Any]]:
+    if parent is None:
+        return []
+    changes = []
+    for file_path in sorted(set(current) | set(parent)):
+        old, new = parent.get(file_path), current.get(file_path)
+        if old == new:
+            continue
+        added, removed = _line_changes(old, new)
+        kind = "added" if old is None else "removed" if new is None else "modified"
+        changes.append({"path": file_path, "kind": kind, "added": added, "removed": removed})
+    return changes
+
+
+def _paper_image_digest(image: str) -> str:
+    cached = _PAPER_IMAGE_DIGESTS.get(image)
+    if cached and time.time() - cached[0] < 600:
+        return cached[1]
+    digest = (docker_text(["image", "inspect", "--format", "{{.Id}}", image]) or "").strip()
+    if not digest:
+        raise LabError("IMAGE_MISSING", f"docker 镜像 {image} 不可用，无法定位论文编译缓存")
+    _PAPER_IMAGE_DIGESTS[image] = (time.time(), digest)
+    return digest
+
+
+def _paper_build_source(files: dict[str, bytes]) -> dict[str, bytes]:
+    """The exact tree the filter hands to the compiler (``private/`` never leaves the snapshot)."""
+    return {path: blob for path, blob in files.items() if not path.startswith("private/")}
+
+
+def _paper_build_key(files: dict[str, bytes], config: dict[str, Any]) -> str:
+    """Same key as ``latex.build``: source tree hash, image digest and main file."""
+    tree = hashlib.sha256()
+    for file_path in sorted(_paper_build_source(files)):
+        tree.update(file_path.encode() + b"\0")
+        tree.update(hashlib.sha256(files[file_path]).digest())
+    seed = f"{tree.hexdigest()}|{_paper_image_digest(config['image'])}|{config['main']}"
+    return hashlib.sha256(seed.encode()).hexdigest()
+
+
+def _paper_filter_report(reason: Any) -> dict[str, Any]:
+    if not isinstance(reason, str):
+        return {}
+    try:
+        parsed = json.loads(reason)
+    except json.JSONDecodeError:
+        return {"text": reason}
+    return parsed if isinstance(parsed, dict) else {"text": reason}
+
+
+def _paper_list(run_dir: Path, run_root: Path, config: dict[str, Any]) -> dict[str, Any]:
+    snapshots: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    stages: dict[str, dict[str, Any]] = {}
+    for event in _paper_events(run_dir):
+        kind = event.get("kind")
+        if kind == "snapshot_recorded":
+            snapshot_id = str((event.get("snapshot") or {}).get("snapshot_id") or "")
+            if snapshot_id and snapshot_id not in snapshots:
+                record = str(event.get("record_id") or "")
+                attempt = event.get("attempt_id") or (record.split(":")[0] if ":" in record else None)
+                snapshots[snapshot_id] = {
+                    "id": snapshot_id,
+                    "record_id": record,
+                    "attempt_id": attempt,
+                    "root": record == "root-snapshot",
+                    "evaluations": [],
+                }
+                order.append(snapshot_id)
+        elif kind == "evaluation_recorded":
+            snapshot_id = str((event.get("snapshot") or {}).get("snapshot_id") or "")
+            if snapshot_id in snapshots:
+                snapshots[snapshot_id]["evaluations"].append(
+                    {
+                        "id": event.get("evaluation_id") or event.get("record_id"),
+                        "split": (event.get("conditions") or {}).get("split"),
+                        "purpose": event.get("purpose"),
+                        "metrics": event.get("metrics") or {},
+                    }
+                )
+        elif kind == "stage_result" and event.get("stage") in ("filter", "gate") and event.get("attempt_id"):
+            stages.setdefault(str(event["attempt_id"]), {})[event["stage"]] = {
+                "status": event.get("status"),
+                "reason": event.get("reason"),
+            }
+    cache = config["cache_dir"] / "build"
+    rows = []
+    loaded: dict[str, dict[str, Any]] = {}
+    for snapshot_id in order:
+        row = snapshots[snapshot_id]
+        try:
+            snapshot = loaded.setdefault(snapshot_id, _load_snapshot(run_dir, snapshot_id))
+        except LabError as error:
+            rows.append({**row, "error": str(error)})
+            continue
+        parent_id = snapshot.get("parent_id")
+        parent = None
+        if parent_id and parent_id != snapshot_id:
+            try:
+                parent = loaded.setdefault(parent_id, _load_snapshot(run_dir, parent_id))
+            except LabError:
+                parent = None
+        attempt_stages = stages.get(str(row.get("attempt_id"))) or {}
+        guard = attempt_stages.get("filter") or {}
+        report = _paper_filter_report(guard.get("reason"))
+        build_key = (report.get("build") or {}).get("key")
+        if not build_key:
+            try:
+                build_key = _paper_build_key(snapshot["files"], config)
+            except LabError:
+                build_key = None
+        result = _read_json(cache / build_key / "result.json") if build_key else None
+        rows.append(
+            {
+                **row,
+                "parent_id": parent_id if parent else None,
+                "file_count": len(snapshot["files"]),
+                "changes": _snapshot_changes(snapshot["files"], parent["files"] if parent else None),
+                "filter": {
+                    "status": guard.get("status"),
+                    "failures": report.get("failures") or [],
+                    "warnings": len(report.get("warnings") or []),
+                    "stage": report.get("stage"),
+                    "diff_ratio": report.get("diff_ratio"),
+                }
+                if guard
+                else None,
+                "gate": attempt_stages.get("gate"),
+                "build": {"key": build_key, "ok": result.get("ok"), "pages": result.get("pages")}
+                if isinstance(result, dict)
+                else {"key": build_key, "ok": None, "pages": None},
+            }
+        )
+    return {"success": True, "run_root": str(run_root), "main": config["main"], "snapshots": rows}
+
+
+def _paper_file(run_dir: Path, snapshot_id: str, file_path: str) -> dict[str, Any]:
+    snapshot = _load_snapshot(run_dir, snapshot_id)
+    if file_path not in snapshot["files"]:
+        raise LabError("FILE_NOT_FOUND", f"快照中没有文件：{file_path}")
+    parent = None
+    if snapshot.get("parent_id") and snapshot["parent_id"] != snapshot_id:
+        try:
+            parent = _load_snapshot(run_dir, str(snapshot["parent_id"]))
+        except LabError:
+            parent = None
+    blob = snapshot["files"][file_path]
+    text = _as_text(blob)
+    payload: dict[str, Any] = {
+        "success": True,
+        "snapshot": snapshot_id,
+        "file": file_path,
+        "size": len(blob),
+        "binary": text is None,
+        "truncated": False,
+        "content": None,
+        "diff": None,
+    }
+    if text is None:
+        return payload
+    payload["truncated"] = len(text) > PAPER_TEXT_LIMIT
+    payload["content"] = text[:PAPER_TEXT_LIMIT]
+    if parent is not None:
+        old = _as_text(parent["files"].get(file_path)) if file_path in parent["files"] else ""
+        if old is not None and old != text:
+            diff = "\n".join(
+                difflib.unified_diff(
+                    old.splitlines(),
+                    text.splitlines(),
+                    f"a/{file_path}",
+                    f"b/{file_path}",
+                    n=3,
+                    lineterm="",
+                )
+            )
+            payload["diff"] = diff[:PAPER_TEXT_LIMIT]
+    return payload
+
+
+def _paper_compile(root: Path, run_root: Path, files: dict[str, bytes], config: dict[str, Any]) -> str | None:
+    """Compile one snapshot in the run's artifact runtime container; returns the build key."""
+    descriptor = _read_json(run_root / "input" / "artifact.json")
+    if not isinstance(descriptor, dict) or not descriptor.get("template"):
+        raise LabError("PAPER_COMPILE", "该运行没有记录产物模板，无法在平台内编译")
+    runtime, _, manifest = _artifact_template(root, descriptor["template"])
+    host_root = run_root.resolve()
+    cache = config["cache_dir"].resolve()
+    if not cache.is_relative_to(host_root):
+        raise LabError("PAPER_COMPILE", "编译缓存不在运行目录内，无法在容器中编译")
+    preview = run_root / PAPER_PREVIEW_DIR
+    preview.mkdir(parents=True, exist_ok=True)
+    timeout = min(config["timeout"], 100)
+    with tempfile.TemporaryDirectory(prefix=".src-", dir=preview) as tmp:
+        source = Path(tmp).resolve()
+        for file_path, blob in _paper_build_source(files).items():
+            target = (source / file_path).resolve()
+            if source not in target.parents:
+                raise LabError("SNAPSHOT_INVALID", f"快照文件路径越界：{file_path}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(blob)
+
+        def inside(path: Path) -> str:
+            return (PurePosixPath("/work") / path.relative_to(host_root).as_posix()).as_posix()
+
+        argv = _artifact_container(
+            run_root,
+            runtime,
+            manifest.get("runtime_image") or ARTIFACT_IMAGE,
+            docker_images=manifest.get("docker_images") or [config["image"]],
+        )
+        argv[-1:-1] = ["--network", "none"]
+        argv += [
+            "-c",
+            _PAPER_COMPILE_SCRIPT,
+            inside(source),
+            config["image"],
+            str(timeout),
+            inside(cache),
+            config["main"],
+        ]
+        try:
+            done = subprocess.run(
+                argv,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout + 30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise LabError("PAPER_TIMEOUT", f"编译超时（{int(timeout)} 秒）") from exc
+    if done.returncode != 0:
+        raise LabError("PAPER_COMPILE", (done.stderr or done.stdout).strip()[-600:] or "编译失败")
+    lines = done.stdout.strip().splitlines()
+    return (json.loads(lines[-1]) if lines else {}).get("key")
+
+
+def _paper_build(root: Path, run_root: Path, snapshot_id: str, config: dict[str, Any], compile_missing: bool):
+    snapshot = _load_snapshot(run_root / "run", snapshot_id)
+    key = _paper_build_key(snapshot["files"], config)
+    entry = config["cache_dir"] / "build" / key
+    if not (entry / "result.json").is_file() and compile_missing:
+        key = _paper_compile(root, run_root, snapshot["files"], config) or key
+        entry = config["cache_dir"] / "build" / key
+    return key, entry
+
+
+def _paper_render(pdf: Path, out: Path) -> int:
+    """Rasterize the PDF once per build; 0 when pypdfium2 is unavailable (download still works)."""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return 0
+    document = pdfium.PdfDocument(str(pdf))
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        for index, page in enumerate(document):
+            page.render(scale=1.6).to_pil().save(out / f"{index + 1}.png", optimize=True)
+        return len(document)
+    finally:
+        document.close()
+
+
+def paper_artifacts(root: Path, name: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Read model for the「论文产物」tab: snapshots, tex diffs, compiled PDF pages."""
+    run_root, _container = resolve_run_root(root, name)
+    run_dir = run_root / "run"
+    if not (run_dir / "snapshots").is_dir():
+        raise LabError("RUN_NOT_FOUND", "该运行还没有快照（run/snapshots 不存在）")
+    config = _paper_build_config(run_root)
+    view = str(params.get("view") or "list").strip()
+    snapshot_id = str(params.get("snapshot") or "").strip()
+    if view == "list":
+        return _paper_list(run_dir, run_root, config)
+    if view == "file":
+        return _paper_file(run_dir, snapshot_id, str(params.get("file") or ""))
+    if view not in ("pdf", "page", "download"):
+        raise LabError("VIEW_UNKNOWN", f"未知视图：{view}")
+    compile_missing = view == "pdf" and str(params.get("compile") or "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    key, entry = _paper_build(root, run_root, snapshot_id, config, compile_missing)
+    result = _read_json(entry / "result.json")
+    pdf = entry / f"{Path(config['main']).stem}.pdf"
+    if view == "pdf":
+        if not isinstance(result, dict):
+            return {"success": True, "snapshot": snapshot_id, "key": key, "built": False}
+        preview = run_root / PAPER_PREVIEW_DIR / key
+        pages = len(list(preview.glob("*.png"))) if preview.is_dir() else 0
+        if pdf.is_file() and not pages:
+            pages = _paper_render(pdf, preview)
+        return {
+            "success": True,
+            "snapshot": snapshot_id,
+            "key": key,
+            "built": True,
+            "ok": bool(result.get("ok")),
+            "pages": pages,
+            "pdf_size": pdf.stat().st_size if pdf.is_file() else 0,
+            "errors": result.get("errors") or [],
+            "undefined_refs": result.get("undefined_refs") or [],
+            "undefined_citations": result.get("undefined_citations") or [],
+            "timed_out": bool(result.get("timed_out")),
+            "log_tail": str(result.get("log_tail") or "")[-4000:],
+            "chktex_warnings": result.get("chktex_warnings") or [],
+        }
+    if not pdf.is_file():
+        raise LabError("PDF_MISSING", "该快照还没有编译出 PDF")
+    if view == "download":
+        if pdf.stat().st_size > PAPER_PDF_LIMIT:
+            raise LabError("PDF_TOO_LARGE", "PDF 超过 30MB，无法通过宿主接口传输")
+        return {
+            "success": True,
+            "filename": f"{name}-{snapshot_id[:8]}.pdf",
+            "data": base64.b64encode(pdf.read_bytes()).decode(),
+        }
+    page = _int_or_none(params.get("page")) or 1
+    image = run_root / PAPER_PREVIEW_DIR / key / f"{page}.png"
+    if not image.is_file():
+        raise LabError("PAGE_MISSING", f"第 {page} 页预览不存在")
+    return {"success": True, "page": page, "data": base64.b64encode(image.read_bytes()).decode()}
+
+
+def _apply_job_states(root: Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Overlay lab job records so starts that never wrote run/ still show their error."""
+    jobs = read_jobs(root).get("jobs") or {}
+    by_name = {row["name"]: row for row in rows}
+    for name, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        row = by_name.get(name)
+        if row is None:
+            run_root = Path(str(job.get("run_root") or ""))
+            if not run_root.is_dir():
+                continue
+            row = {
+                "name": name,
+                "run_root": str(run_root),
+                "run_dir": None,
+                "status": "unknown",
+                "updated_at": None,
+                "updated_ts": iso_to_ts(job.get("finished_at")) or iso_to_ts(job.get("started_at")),
+                "has_archive": False,
+                "has_result": False,
+            }
+            rows.append(row)
+            by_name[name] = row
+        job_status = job.get("status")
+        row["job_status"] = job_status
+        if job.get("kind") == "artifact" and job_status:
+            row["status"] = job_status
+        row["job_step"] = job.get("current_step")
+        if job.get("error"):
+            row["error"] = job.get("error")
+        if job.get("gepa"):
+            row["gepa"] = job.get("gepa")
+        idle = ("no_log", "preparing", "unknown")
+        if job_status == "failed" and row.get("status") in idle:
+            row["status"] = "failed"
+        elif job_status == "running" and row.get("status") in idle:
+            row["status"] = "running"
+        elif job_status == "completed" and row.get("status") in idle:
+            row["status"] = "completed"
+    return rows
+
+
+def _job_update(root: Path, run_name: str, **changes: Any) -> None:
+    with _JOBS_LOCK:
+        jobs = read_jobs(root)
+        job = jobs["jobs"].get(run_name)
+        if not isinstance(job, dict):
+            return
+        if job.get("status") in ("stopping", "stopped") and changes.get("status") in (
+            "running",
+            "failed",
+            "interrupted",
+            "completed",
+        ):
+            changes.pop("status", None)
+            changes.pop("error", None)
+            changes.pop("current_step", None)
+            changes.pop("finished_at", None)
+        job.update(changes)
+        jobs["jobs"][run_name] = job
+        save_jobs(root, jobs)
+
+
+def _execute_pipeline(
+    root: Path, run_name: str, commands: list[dict[str, Any]], env: dict[str, str] | None = None
+) -> None:
+    try:
+        _pipeline_steps(root, run_name, commands, env)
+    except Exception as exc:
+        _job_update(root, run_name, status="failed", finished_at=now_iso(), error=str(exc))
+
+
+def _pipeline_steps(
+    root: Path, run_name: str, commands: list[dict[str, Any]], env: dict[str, str] | None = None
+) -> None:
+    final_code = 0
+    for command in commands:
+        step = command["step"]
+        log_path = Path(command["log"])
+        _job_update(root, run_name, current_step=step, status="running")
+        with _CONTROL_LOCK:
+            if (read_jobs(root)["jobs"].get(run_name) or {}).get("status") in (
+                "stopping",
+                "stopped",
+            ):
+                return
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            process = (
+                _start_step(run_name, command["argv"], log_path, env=env)
+                if env is not None
+                else _start_step(run_name, command["argv"], log_path)
+            )
+            if command.get("host") and process is not None:
+                _job_update(root, run_name, host_pid=process.pid)
+        code = _wait_step(run_name, process)
+        if env is not None and step == "run":
+            _extract_result(log_path, log_path.parent.parent / "result.json")
+        final_code = code
+        if code != 0:
+            _job_update(
+                root,
+                run_name,
+                status="failed",
+                exit_code=code,
+                finished_at=now_iso(),
+                error=f"{step} 步骤退出码 {code}：{_operation_diagnostic(log_path)}",
+            )
+            return
+    _job_update(
+        root,
+        run_name,
+        status="completed",
+        exit_code=final_code,
+        finished_at=now_iso(),
+        current_step=None,
+    )
+
+
+def _start_step(run_name: str, argv: list[str], log_path: Path, *, env=None):
+    with log_path.open("a", encoding="utf-8", errors="replace") as stream:
+        stream.write("$ " + " ".join(_quote(item) for item in argv) + "\n\n")
+        stream.flush()
+        try:
+            process = subprocess.Popen(
+                argv,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                env=env,
+                start_new_session=os.name != "nt",
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+        except OSError as exc:
+            stream.write(f"\n启动失败：{exc}\n")
+            return None
+        _PROCESSES[run_name] = process
+        return process
+
+
+def _wait_step(run_name, process):
+    if process is None:
+        return 127
+    try:
+        return process.wait()
+    finally:
+        if _PROCESSES.get(run_name) is process:
+            _PROCESSES.pop(run_name, None)
+
+
+def run_preparation_step(run_name: str, argv: list[str], log_path: Path) -> int:
+    """Run a preparation process with existing job tracking and append its log.
+
+    Return the exit code, or 127 if the process could not be started.
+    """
+    return _wait_step(run_name, _start_step(run_name, argv, log_path))
+
+
+def _operation_diagnostic(log_path: Path) -> str:
+    # An operation diagnostic is shown verbatim; it never decides business results.
+    try:
+        with log_path.open("rb") as stream:
+            stream.seek(max(0, log_path.stat().st_size - 2000))
+            lines = stream.read().decode("utf-8", "replace").splitlines()
+        return " ".join(lines[-3:])[-600:] or log_path.name
+    except OSError:
+        return log_path.name
+
+
+def _extract_result(log_path: Path, target: Path) -> None:
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    for line in reversed(lines):
+        text = line.strip()
+        if not text.startswith("{"):
+            continue
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            continue
+        _write_json(target, payload)
+        return
+
+
+def _validate_scheduling(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise LabError("SCHEDULING_INVALID", "scheduling 必须是 JSON 对象")
+    from corsi.substrate.configuration import ConfigurationError, scheduling_options
+
+    try:
+        return scheduling_options(value)
+    except (ConfigurationError, ValueError, TypeError) as exc:
+        raise LabError("SCHEDULING_INVALID", f"无效的 scheduling 配置：{exc}") from exc
+
+
+def _effective_concurrency(archive):
+    if not archive.get("config_recorded"):
+        return None
+    sched = archive.get("scheduling")
+    if isinstance(sched, dict) and (sched or not archive.get("concurrency")):
+        from corsi.kernel.scheduling import resolve_scheduling_config
+
+        resolved = resolve_scheduling_config(sched)
+        return dict(
+            max_operator_calls=resolved.search_frontier,
+            max_active_workers=resolved.compute_slots,
+        )
+    raw = archive.get("concurrency") or {}
+    return dict(
+        max_operator_calls=raw.get("max_operator_calls", raw.get("calls", 1)),
+        max_active_workers=raw.get("max_active_workers", raw.get("executions", 1)),
+    )
+
+
+def _inspect_controlled(names):
+    done = subprocess.run([_docker_bin(), "inspect", *names], capture_output=True, text=True, timeout=15, check=False)
+    if done.returncode and "no such" not in done.stderr.lower():
+        raise LabError("EXECUTION_UNCERTAIN", done.stderr.strip()[:200] or "Docker inspect failed")
+    items = json.loads(done.stdout or "[]")
+    if not isinstance(items, list):
+        raise LabError("EXECUTION_UNCERTAIN", "Invalid Docker inspect response")
+    return items
+
+
+def _execution_names(name, job, container):
+    return (
+        list(job["containers"].values())
+        if job.get("containers")
+        else [str(job["container_id"])]
+        if job.get("container_id")
+        else [str(job["container"])]
+        if job.get("container")
+        else [str(container["container"])]
+        if container
+        else [f"rsi-step-{name}-{step}" for step in PIPELINE_STEPS]
+        if job
+        else []
+    )
+
+
+def _container_states(items):
+    states = {}
+    for item in items:
+        name = str(item.get("Name") or "").lstrip("/")
+        for key in filter(None, (name, item.get("Id"))):
+            states[key] = item.get("State") or {}
+    return states
+
+
+def _inspect_listing(names):
+    if not _docker_bin():
+        return None
+
+    def inspect_batch(batch):
+        try:
+            return _container_states(_inspect_controlled(batch)), {}
+        except (OSError, ValueError, subprocess.SubprocessError, LabError) as exc:
+            return {}, dict.fromkeys(batch, str(exc))
+
+    batches = [names[start:start + 64] for start in range(0, len(names), 64)]
+    states, errors = {}, {}
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="rsi-inspect") as pool:
+        for found, failed in pool.map(inspect_batch, batches):
+            states.update(found)
+            errors.update(failed)
+    return states, errors
+
+
+def execution_state(root: Path, name: str, job=None, container=None, *, inspection=None):
+    """Observe execution independently of immutable experiment outcomes."""
+    job = job or {}
+    status = job.get("status")
+    process = _PROCESSES.get(name)
+    if process is not None and process.poll() is None:
+        return dict(status="running", source="process")
+    thread = _PIPELINES.get(name)
+    if thread and thread.is_alive() and status in ("running", "stopping"):
+        return dict(status="running", source="pipeline")
+    if job.get("host") and status in ("running", "stopping"):
+        if job.get("host_pid"):
+            try:
+                os.kill(job["host_pid"], 0)
+            except ProcessLookupError:
+                if status == "running":
+                    return dict(status="interrupted", source="process")
+            except PermissionError:
+                pass
+        return dict(status="unknown", source="process", error="无法确认原进程状态")
+    if container is not None and container.get("running"):
+        return dict(status="running", source="container")
+    names = _execution_names(name, job, container)
+    if job.get("host") and status in ("stopped", "failed", "interrupted", "completed"):
+        names = []
+    if names:
+        try:
+            if inspection is None:
+                if not _docker_bin():
+                    if status in ("stopped", "failed", "interrupted", "completed"):
+                        names = []
+                    else:
+                        return dict(status="unknown", source="container", error="Docker 不可用")
+                items = _inspect_controlled(names) if names else []
+                states = _container_states(items)
+                running = any((item.get("State") or {}).get("Running") for item in items)
+            else:
+                states, errors = inspection
+                running = any(states.get(item, {}).get("Running") for item in names)
+                inspect_error = next((errors[item] for item in names if item in errors), None)
+                if inspect_error and not running:
+                    raise LabError("EXECUTION_UNCERTAIN", inspect_error)
+            if running:
+                return dict(status="running", source="container")
+            unknown_completion = status == "completed" and type(job.get("exit_code")) is not int
+            needs_status = (
+                job.get("source") == "adopted"
+                or unknown_completion
+                or status not in ("stopped", "stopping", "completed", "failed", "interrupted")
+            )
+            if status != "stopped" and needs_status:
+                final = (job.get("containers") or {}).get("run") or (names[-1] if names else None)
+                state = states.get(final) or {}
+                if state.get("Status") in ("exited", "dead") and type(state.get("ExitCode")) is int:
+                    code = state["ExitCode"]
+                    failed = code != 0 or state["Status"] == "dead"
+                    return dict(
+                        status="failed" if failed else "exited",
+                        source="container",
+                        error=f"容器状态 {state['Status']}，退出码 {code}" if failed else None,
+                    )
+                if status == "running":
+                    return dict(status="interrupted", source="container")
+        except (OSError, ValueError, subprocess.SubprocessError, LabError) as exc:
+            return dict(status="unknown", source="container", error=str(exc))
+    if status == "completed":
+        code = job.get("exit_code")
+        if type(code) is not int:
+            return dict(status="unknown", source="job", error="缺少已确认的退出码")
+        return dict(
+            status="failed" if code else "exited",
+            source="job",
+            error=(job.get("error") or f"退出码 {code}") if code else None,
+        )
+    if status in ("stopped", "failed", "interrupted"):
+        return dict(status=status, source="job", error=job.get("error"))
+    return dict(status="unknown", source="unobserved", error=job.get("error"))
+
+
+_RUN_DISPLAY = {}
+_RUN_DISPLAY_LOCK = threading.Lock()
+
+
+def _terminal_display_path(root, name):
+    filename = hashlib.sha256(name.encode()).hexdigest() + ".json"
+    return lab_state_dir(root) / "terminal-display" / filename
+
+
+def _clear_run_display(root, name):
+    with _RUN_DISPLAY_LOCK:
+        _RUN_DISPLAY.pop((str(root), name), None)
+        try:
+            _terminal_display_path(root, name).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _sync_exited_archive(root, name, job, container):
+    """Read a fresh mirror before accepting terminal usage."""
+    generation = (job or {}).get("started_at")
+    with _RUN_DISPLAY_LOCK:
+        previous = _RUN_DISPLAY.get((str(root), name))
+        if previous and previous[3] and previous[1] == "completed":
+            if generation is None or previous[0] == generation:
+                return None
+    if container.get("mirror_only"):
+        return _pull_volume_run(root, container, force=True)
+    return sync_container_run(root, container, force=True)
+
+
+def _run_display_state(root, name, job, archive, execution, *, sync_error=None):
+    job = job or {}
+    key = (str(root), name)
+    generation = job.get("started_at") or archive.get("run_id")
+    usage = dict(archive.get("usage") or {})
+    tokens = usage.get("reported_tokens")
+    if tokens is None and (usage.get("known_tokens") or usage.get("known_token_records", usage.get("complete"))):
+        tokens = usage.get("known_tokens")
+    usage["display_tokens"] = tokens
+    if execution.get("source") == "archive_copy":
+        # Snapshot labels must expire with the archive signature, not become
+        # a frozen execution receipt reused after this directory changes.
+        return execution["status"], execution, usage
+    read_error = sync_error or archive.get("error") or "; ".join(usage.get("errors") or [])
+    status = execution["status"]
+    if status == "exited":
+        status = "completed" if archive.get("result") is not None and not read_error else "unknown"
+        if status == "unknown":
+            execution = dict(execution, error=read_error or "执行已退出，正式结果尚不可用")
+    if status == "interrupted":
+        status = "failed"
+
+    with _RUN_DISPLAY_LOCK:
+        path = _terminal_display_path(root, name)
+        previous = _RUN_DISPLAY.get(key)
+        if previous is None:
+            saved = _read_json(path) or {}
+            if isinstance(saved, dict) and isinstance(saved.get("usage"), dict):
+                previous = (
+                    saved.get("generation"),
+                    saved.get("status"),
+                    saved["usage"],
+                    saved.get("finalized") is True,
+                )
+        if previous and generation is not None and previous[0] != generation:
+            previous = None
+        if previous and (previous[1] != "completed" or previous[3]):
+            if execution["status"] == "unknown" or (status == "unknown" and read_error):
+                return previous[1], execution, dict(previous[2])
+        finalized = False
+        if status in ("completed", "stopped", "failed"):
+            if read_error:
+                execution = dict(execution, error=execution.get("error") or read_error)
+            if previous and previous[1] == status and previous[3]:
+                usage = dict(previous[2])
+                finalized = True
+            elif not read_error:
+                finalized = True
+                _OVERVIEW_CACHE.clear()
+                _COMPARE_CACHE.clear()
+                if generation is not None:
+                    try:
+                        _write_json(path, dict(generation=generation, status=status, usage=usage, finalized=True))
+                    except OSError:
+                        pass
+        elif status == "running" and previous and previous[3]:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if status != "unknown":
+            if len(_RUN_DISPLAY) >= 512 and key not in _RUN_DISPLAY:
+                _RUN_DISPLAY.pop(next(iter(_RUN_DISPLAY)))
+            _RUN_DISPLAY[key] = (generation, status, usage, finalized)
+    return status, execution, usage
+
+
+def _framework_run_entry(item):
+    config = item.get("Config") or {}
+    tokens = [str(token) for token in [*(config.get("Entrypoint") or []), *(config.get("Cmd") or [])]]
+    if not tokens:
+        return False
+    executable = Path(tokens[0]).name
+    if executable == "corsi":
+        command = tokens[1:]
+    elif executable.startswith("python") and tokens[1:3] == ["-m", "corsi"]:
+        command = tokens[3:]
+    elif executable == "uv" and tokens[1:2] == ["run"]:
+        index = next((i for i in range(2, len(tokens)) if Path(tokens[i]).name == "corsi"), None)
+        command = tokens[index + 1:] if index is not None else []
+    else:
+        return False
+    # Historical containers retain the command and framework version they were created with.
+    if command[:1] == ["run"]:
+        return "--resume" in command or "--run-dir" in command
+    return command[:2] == ["experiment", "run"] and "--resume" in command
+
+
+_CHECKPOINT_REQUEST = """
+import json, sys
+from corsi.kernel.checkpoint import branch, catalog
+action, directory = sys.argv[1:]
+request = json.load(sys.stdin)
+try:
+    if action == "list":
+        result = catalog.history(directory)
+    else:
+        result = getattr(branch, action)(directory, **request)
+    print(json.dumps({"result": result}))
+except (OSError, ValueError, RuntimeError) as exc:
+    print(json.dumps({"error": str(exc)}))
+"""
+
+
+def _checkpoint_query(root, action, directory, request):
+    if sys.platform != "win32":
+        return framework_json(root, _CHECKPOINT_REQUEST, action, directory, payload=request)
+    # The framework requires POSIX. Never expose the live workspace or model credentials.
+    docker = _docker_bin()
+    if not docker:
+        raise LabError("DOCKER_MISSING", "Windows 检查点需要 Docker Desktop，请先启动 Docker")
+    argv = [
+        docker,
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        "none",
+        "--pull",
+        "never",
+        "--mount",
+        docker_mount(directory.resolve(), "/source", readonly=True),
+    ]
+    with tempfile.TemporaryDirectory(dir=local_runs_dir(root), prefix=".checkpoint-") as temp:
+        if action == "create":
+            destination = Path(request["output"])
+            if destination.exists() or destination.is_symlink():
+                raise LabError("RUN_EXISTS", "运行名已存在，请换一个名称")
+            argv.extend(["--mount", docker_mount(Path(temp).resolve(), "/export")])
+            request = dict(request, output="/export/branch")
+        argv.extend(
+            [
+                "--entrypoint",
+                "/opt/corsi-env/bin/python",
+                DEFAULT_IMAGE,
+                "-I",
+                "-c",
+                _CHECKPOINT_REQUEST,
+                action,
+                "/source",
+            ]
+        )
+        try:
+            result = subprocess.run(
+                argv,
+                input=json.dumps(request),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                check=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            response = json.loads(result.stdout.splitlines()[-1])
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            raise LabError("CHECKPOINT", f"无法读取检查点，请检查 Docker 和本地镜像 {DEFAULT_IMAGE}") from None
+        if action == "create" and "result" in response:
+            # Windows rename is atomic and refuses an existing destination.
+            try:
+                (Path(temp) / "branch").rename(destination)
+            except OSError:
+                raise LabError("CHECKPOINT", "无法保存分支，请检查名称冲突和目录权限") from None
+        return response
+
+
+def checkpoint_request(root, payload):
+    name = _safe_name(payload.get("name"), "运行名")
+    action = payload.get("action")
+    if action not in ("list", "preview", "create"):
+        raise LabError("CHECKPOINT_ACTION", "请选择列出、预览或创建")
+    run_root, container = resolve_run_root(root, name)
+    pairs = discover_run_dirs(run_root) if run_root.is_dir() else []
+    if len(pairs) != 1:
+        raise LabError("RUN_NOT_FOUND", "需要唯一的正式运行归档")
+    directory = pairs[0][1]
+    request = {}
+    if action != "list":
+        selection = payload.get("selection")
+        if (
+            not isinstance(selection, dict)
+            or set(selection) - {"source_run_id", "node_id", "snapshot_id", "checkpoint_id"}
+            or not selection.get("source_run_id")
+        ):
+            raise LabError("CHECKPOINT_SELECTION", "需要归档中的来源运行 ID 和历史点")
+        overrides = payload.get("overrides")
+        _reject_yaml_credentials(overrides)
+        request = dict(selection=selection, overrides=overrides)
+    if action == "create":
+        destination = _safe_name(payload.get("branch_name"), "分支名")
+        workspace = local_runs_dir(root)
+        workspace.mkdir(exist_ok=True)
+        request["output"] = str(workspace / destination)
+    if container is not None and not (directory / "snapshots").is_dir():
+        if container.get("mirror_only"):
+            raise LabError("CHECKPOINT_ARCHIVE", "镜像缺少完整快照，需要可访问的正式运行目录")
+        with tempfile.TemporaryDirectory(prefix="checkpoint-source-") as temporary:
+            directory = Path(temporary)
+            copied = _copy_container_run(
+                container,
+                directory,
+                entries=(
+                    *CONTAINER_COPY_ENTRIES,
+                    "snapshots",
+                    ".corsi-store/objects",
+                    "checkpoints",
+                    "preparation",
+                    "executions",
+                    "experience",
+                ),
+            )
+            if not copied["success"]:
+                raise LabError("CHECKPOINT_ARCHIVE", copied["error"])
+            response = _checkpoint_query(root, action, directory, request)
+    else:
+        response = _checkpoint_query(root, action, directory, request)
+    if "error" in response:
+        raise LabError("CHECKPOINT", response["error"])
+    return dict(success=True, **response["result"])
+
+
+def _is_checkpoint_branch(directory):
+    token = hashlib.sha256(b"branch:import").hexdigest()
+    return (directory / "runtime" / f"{token}.json").is_file()
+
+
+def _resume_windows_branch(root, name, run_root, payload, job):
+    identity = _read_json(run_root / RECIPE_IDENTITY) or {}
+    cfg = identity.get("config") or {}
+    target = ((cfg.get("target") or {}).get("adapter") or {}).get("config") or {}
+    worker = ((cfg.get("worker") or {}).get("client") or {}).get("config") or {}
+    previous_env = (job or {}).get("env_file")
+    env_file = resolve_env_file(root, {"env_file": previous_env} if previous_env else payload)
+    project = None
+    if target.get("container_image") or worker.get("container_image"):
+        project = _broker_project(root, env_file)
+    image = (job or {}).get("image") or read_settings(root).get("image") or DEFAULT_IMAGE
+    commands = build_pipeline(root, name, "", image, env_file, ("run",), broker_project=project, checkpoint_branch=True)
+    if payload.get("dry_run", True):
+        return dict(success=True, dry_run=True, run_name=name, commands=commands)
+    if payload.get("confirm") is not True:
+        raise LabError("CONFIRM_REQUIRED", "运行分支可能调用模型，需要 confirm=true")
+    if project:
+        _ensure_broker(root, project, env_file)
+    with _JOBS_LOCK:
+        jobs = read_jobs(root)
+        jobs["jobs"][name] = dict(
+            run_name=name,
+            run_root=str(run_root),
+            host=False,
+            image=image,
+            env_file=str(env_file) if env_file else None,
+            status="running",
+            current_step="run",
+            started_at=now_iso(),
+            steps=["run"],
+            logs={"run": commands[0]["log"]},
+        )
+        save_jobs(root, jobs)
+    launch_pipeline(root, name, commands)
+    return dict(success=True, dry_run=False, run_name=name)
+
+
+def _resume_branch(root, name, run_root, payload, job):
+    if sys.platform == "win32":
+        return _resume_windows_branch(root, name, run_root, payload, job)
+    python = _framework_python(root)
+    argv = []
+    env_file = resolve_env_file(root, payload)
+    if env_file:
+        uv = shutil.which("uv")
+        if uv is None:
+            raise LabError("CHECKPOINT_ENV", "加载凭证文件需要 uv")
+        argv += [uv, "run", "--no-project", "--python", python, "--env-file", str(env_file)]
+    argv += [python, "-m", "corsi", "run", "--resume", "--output", str(run_root), "--format", "json"]
+    command = dict(step="run", argv=argv, host=True, managed=True, log=str(run_root / "logs" / "lab-run.log"))
+    if payload.get("dry_run", True):
+        return dict(success=True, dry_run=True, run_name=name, commands=[command])
+    if payload.get("confirm") is not True:
+        raise LabError("CONFIRM_REQUIRED", "运行分支可能调用模型，需要 confirm=true")
+    with _JOBS_LOCK:
+        jobs = read_jobs(root)
+        jobs["jobs"][name] = dict(
+            job or {},
+            run_name=name,
+            run_root=str(run_root),
+            host=True,
+            status="running",
+            current_step="run",
+            started_at=now_iso(),
+        )
+        save_jobs(root, jobs)
+    env = dict(os.environ, PYTHONPATH=str(root))
+    launch_pipeline(root, name, [command], env=env)
+    return dict(success=True, dry_run=False, run_name=name)
+
+
+def resume_run(root: Path, payload: dict[str, Any]):
+    """Submit the original run to the framework; never repair its business state."""
+    name = _safe_name(payload.get("name"), "运行名")
+    with _CONTROL_LOCK:
+        job = read_jobs(root)["jobs"].get(name)
+        run_root, container = resolve_run_root(root, name)
+        state = execution_state(root, name, job, container)
+        thread = _PIPELINES.get(name)
+        branch = container is None and _is_checkpoint_branch(run_root)
+        fresh_branch = branch and job is None and state["source"] == "unobserved"
+        busy = state["status"] in ("running", "stopping", "unknown") and not fresh_branch
+        if busy or (thread and thread.is_alive()):
+            raise LabError("RUN_BUSY", "执行尚未确认退出，不能恢复")
+        if branch:
+            return _resume_branch(root, name, run_root, payload, job)
+        if job and job.get("experiment") and container is None:
+            return start_run(
+                root,
+                dict(
+                    payload,
+                    run_name=name,
+                    experiment=job["experiment"],
+                    image=job.get("image"),
+                    steps=["run"],
+                    env_file=job.get("env_file"),
+                    resume=True,
+                ),
+            )
+        if container and not container.get("mirror_only"):
+            inspected = _inspect_containers([container["container"]])
+            if not inspected or not _framework_run_entry(inspected[0]):
+                raise LabError("RESUME_ENTRY_UNKNOWN", "容器没有可确认的框架 run 入口")
+            command = dict(
+                step="run",
+                argv=[_docker_bin(), "start", "--attach", container["container"]],
+                log=str(lab_state_dir(root) / "control-logs" / f"{name}-resume.log"),
+                managed=True,
+            )
+            if payload.get("dry_run", True):
+                return dict(success=True, dry_run=True, run_name=name, commands=[command])
+            if payload.get("confirm") is not True:
+                raise LabError("CONFIRM_REQUIRED", "恢复可能调用模型，需要 confirm=true")
+            with _JOBS_LOCK:
+                jobs = read_jobs(root)
+                jobs["jobs"][name] = dict(
+                    job or {},
+                    run_name=name,
+                    run_root=str(run_root),
+                    status="running",
+                    current_step="run",
+                    container=container["container"],
+                    started_at=now_iso(),
+                )
+                save_jobs(root, jobs)
+            launch_pipeline(root, name, [command])
+            return dict(success=True, dry_run=False, run_name=name)
+        raise LabError("RESUME_ENTRY_UNKNOWN", "缺少原启动配置或可重启容器，无法确定恢复入口")
+
+
+_PIPELINES: dict[str, threading.Thread] = {}
+_STOPPING: set[str] = set()
+
+
+def launch_pipeline(root, name, commands, env=None):
+    args = (root, name, commands, env) if env is not None else (root, name, commands)
+    thread = threading.Thread(target=_execute_pipeline, args=args, name=f"rsi-lab-{name}", daemon=True)
+    _PIPELINES[name] = thread
+    thread.start()
+
+
+def _stop_execution(root, name, names):
+    try:
+        # Kill the execution container, not just the docker client in this Gateway.
+        for container_name in names:
+            inspected = _inspect_controlled([container_name])
+            if inspected and (inspected[0].get("State") or {}).get("Running"):
+                done = docker_text(["stop", "--time", "20", container_name], timeout=45)
+                if done is None:
+                    raise LabError("STOP_FAILED", f"停止容器失败：{container_name}")
+        inspected = _inspect_controlled(names)
+        if any((item.get("State") or {}).get("Running") for item in inspected):
+            raise LabError("STOP_UNCONFIRMED", "执行容器仍在运行")
+        # A daemon failure must not look like confirmed container absence.
+        if docker_text(["info", "--format", "{{.ServerVersion}}"], timeout=15) is None:
+            raise LabError("STOP_UNCONFIRMED", "无法向 Docker 确认执行已退出")
+        process = _PROCESSES.get(name)
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+        # Recheck after the client exits as well: a stop may race Docker create/start.
+        for item in _inspect_controlled(names):
+            if (item.get("State") or {}).get("Running"):
+                if docker_text(["stop", "--time", "20", str(item["Id"])], timeout=45) is None:
+                    raise LabError("STOP_UNCONFIRMED", "并发启动的容器未确认停止")
+        if any((item.get("State") or {}).get("Running") for item in _inspect_controlled(names)):
+            raise LabError("STOP_UNCONFIRMED", "相关执行仍在运行")
+        with _CONTROL_LOCK:
+            _job_update(root, name, status="stopped", finished_at=now_iso(), current_step=None, error=None)
+    except Exception as exc:
+        # Keep stopping on uncertainty. The user can retry; never claim exit.
+        _job_update(root, name, status="stopping", error=str(exc))
+    finally:
+        with _CONTROL_LOCK:
+            _STOPPING.discard(name)
+
+
+def _stop_host_run(root, name):
+    try:
+        process = _PROCESSES.get(name)
+        if process and process.poll() is None:
+            if os.name == "nt":
+                process.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                os.killpg(process.pid, signal.SIGINT)
+            if process.wait(timeout=45) not in (0, 130, -signal.SIGINT):
+                raise LabError("STOP_UNCONFIRMED", "宿主进程未确认完成停止交接")
+        _job_update(root, name, status="stopped", finished_at=now_iso(), current_step=None, error=None)
+    except (LabError, OSError, subprocess.SubprocessError) as exc:
+        _job_update(root, name, status="stopping", error=str(exc))
+    finally:
+        with _CONTROL_LOCK:
+            _STOPPING.discard(name)
+
+
+def stop_run(root: Path, run_name: str) -> dict[str, Any]:
+    name = _safe_name(run_name, "运行名")
+    with _CONTROL_LOCK:
+        if name in _STOPPING:
+            return dict(success=True, stopped=False, status="stopping")
+        job = read_jobs(root)["jobs"].get(name)
+        container = _container_index(root).get(name) if not job else None
+        names = _execution_names(name, job or {}, container)
+        if not names:
+            raise LabError("JOB_NOT_FOUND", "没有可控制的运行")
+        host = bool(job and job.get("host"))
+        if host:
+            if execution_state(root, name, job)["status"] == "unknown":
+                raise LabError("STOP_UNCONFIRMED", "无法确认宿主进程身份")
+        elif not _docker_bin():
+            raise LabError("STOP_UNCONFIRMED", "Docker 不可用，无法确认停止")
+        with _JOBS_LOCK:
+            jobs = read_jobs(root)
+            current = jobs["jobs"].setdefault(name, dict(run_name=name, container=names[0]))
+            current.update(status="stopping", stop_requested_at=now_iso(), error=None)
+            save_jobs(root, jobs)
+        _STOPPING.add(name)
+        target, args = (_stop_host_run, (root, name)) if host else (_stop_execution, (root, name, names))
+        threading.Thread(target=target, args=args, daemon=True, name=f"rsi-stop-{name}").start()
+        return dict(success=True, stopped=False, status="stopping")
+
+
+def delete_run(
+    root: Path,
+    run_name: str,
+    *,
+    delete_volume: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Delete one experiment: job entry, mirror, host record, container and volume.
+
+    Deleting is irreversible, so running experiments are refused (stop them first) and
+    ``dry_run`` reports exactly what would be removed without touching anything.
+    """
+    name = _safe_name(run_name, "运行名")
+    active = read_jobs(root)["jobs"].get(name) or {}
+    if active.get("source") == "adopted":
+        return _delete_adopted_run(root, name, dry_run=dry_run)
+    if active.get("kind") in ("artifact", "model") and active.get("status") in ("running", "stopping"):
+        raise LabError("RUN_ACTIVE", f"实验仍在运行，请先停止再删除：{name}")
+    container = _container_index(root).get(name)
+    if container is not None:
+        name = str(container.get("run_name") or name)
+    host_root = local_runs_dir(root) / name
+    mirror_root = container_mirror_root(root) / name
+    container_name = str((container or {}).get("container") or f"{CONTAINER_PREFIX}{name}")
+    volume_name = str((container or {}).get("volume") or "")
+    if active.get("runner") == "cannbench-product":
+        container_name = active["containers"]["run"]
+        owned_volume = active["volume"]
+        if docker_text(["volume", "inspect", "--format", "{{.Name}}", owned_volume], timeout=10):
+            volume_name = owned_volume
+
+    inspected: list[dict[str, Any]] = []
+    if _docker_bin() is not None:
+        inspected = _inspect_containers([container_name])
+    exists = bool(inspected)
+    state = (inspected[0].get("State") or {}) if inspected else {}
+    if exists and str(state.get("Status") or "") == "running":
+        raise LabError("RUN_ACTIVE", f"实验仍在运行，请先停止再删除：{name}")
+    if exists and not volume_name:
+        described = _describe_container(inspected[0])
+        volume_name = str((described or {}).get("volume") or "")
+    if not volume_name:
+        candidate = f"{CONTAINER_PREFIX}{name}-runs"
+        if docker_text(["volume", "inspect", "--format", "{{.Name}}", candidate], timeout=20):
+            volume_name = candidate
+
+    jobs = read_jobs(root)
+    has_job = name in (jobs.get("jobs") or {})
+    plan: dict[str, Any] = {
+        "name": name,
+        "container": container_name if exists else None,
+        "volume": (volume_name or None) if delete_volume else None,
+        "volume_kept": volume_name if (volume_name and not delete_volume) else None,
+        "mirror": str(mirror_root) if mirror_root.is_dir() else None,
+        "host": str(host_root) if host_root.is_dir() else None,
+        "job": has_job or None,
+    }
+    if not any(plan.get(key) for key in ("container", "volume", "mirror", "host", "job")):
+        raise LabError("RUN_NOT_FOUND", f"没有可删除的实验记录：{name}")
+    if dry_run:
+        return {"success": True, "dry_run": True, "plan": plan}
+
+    removed: list[str] = []
+    warnings: list[str] = []
+    if has_job:
+        with _JOBS_LOCK:
+            jobs = read_jobs(root)
+            jobs["jobs"].pop(name, None)
+            save_jobs(root, jobs)
+        removed.append("job")
+    if exists:
+        if docker_text(["rm", "-f", container_name], timeout=120) is not None:
+            removed.append("container")
+        else:
+            warnings.append(f"删除容器失败：{container_name}")
+    if delete_volume and volume_name:
+        if docker_text(["volume", "rm", volume_name], timeout=120) is not None:
+            removed.append("volume")
+        else:
+            warnings.append(f"删除卷失败（可能仍被其他容器占用）：{volume_name}")
+    for label, target in (("mirror", mirror_root), ("host", host_root)):
+        if not target.is_dir():
+            continue
+        shutil.rmtree(target, ignore_errors=True)
+        if target.exists():
+            warnings.append(f"删除目录失败：{target}")
+        else:
+            removed.append(label)
+
+    with _CONTAINER_LOCK:
+        _CONTAINER_CACHE.pop(str(mirror_root), None)
+        _VOLUME_CACHE.pop("volumes", None)
+        _STOPPED_CACHE.clear()
+    _clear_run_display(root, name)
+    _invalidate_overview(root)
+    _COMPARE_CACHE.clear()
+    return {
+        "success": True,
+        "deleted": plan,
+        "removed": removed,
+        "warnings": warnings,
+        "name": name,
+    }
+
+
+def _delete_adopted_run(root: Path, name: str, *, dry_run: bool) -> dict[str, Any]:
+    """Remove only the bound container and Lab mirror, never external source data."""
+    with _CONTROL_LOCK:
+        job = read_jobs(root)["jobs"].get(name) or {}
+        if job.get("source") != "adopted":
+            raise LabError("RUN_CONFLICT", "接管记录已变化，请重新查询")
+        if not _docker_bin():
+            raise LabError("EXECUTION_UNCERTAIN", "Docker 不可用，无法确认删除条件")
+        items = _inspect_controlled([job["container_id"]])
+        if any((item.get("State") or {}).get("Running") for item in items):
+            raise LabError("RUN_ACTIVE", "实验仍在运行，请先停止")
+        mirror = container_mirror_root(root) / name
+        plan = dict(
+            name=name,
+            container=job["container_id"] if items else None,
+            mirror=str(mirror) if mirror.is_dir() else None,
+            host=None,
+            volume=None,
+            job=True,
+        )
+        if dry_run:
+            return dict(success=True, dry_run=True, plan=plan)
+        # Without -f, a concurrent external restart fails instead of killing it.
+        if items and docker_text(["rm", job["container_id"]], timeout=120) is None:
+            raise LabError("DELETE_FAILED", "容器删除失败，保留接管记录")
+        with _SYNC_LOCK:
+            if mirror.is_dir():
+                shutil.rmtree(mirror)
+        with _JOBS_LOCK:
+            jobs = read_jobs(root)
+            jobs["jobs"].pop(name, None)
+            save_jobs(root, jobs)
+        _CONTAINER_CACHE.pop(str(mirror), None)
+        _clear_run_display(root, name)
+        _invalidate_overview(root)
+        _COMPARE_CACHE.clear()
+        return dict(
+            success=True,
+            deleted=plan,
+            removed=[key for key in ("container", "mirror", "job") if plan.get(key)],
+            warnings=[],
+            name=name,
+        )

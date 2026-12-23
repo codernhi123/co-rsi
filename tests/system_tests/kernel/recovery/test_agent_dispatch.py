@@ -5,8 +5,8 @@ import os
 
 import pytest
 
-from library.common.operators.optimize.agentic_mutator import AgenticMutator
-from tests.unit_tests.adapters.workers.candidate_workspace import alive, config
+from corsi.orchestration.operator.optimize.agentic_mutator import AgenticMutator
+from tests.unit_tests.adapters.worker.candidate_workspace import alive, config
 
 pytestmark = pytest.mark.replay_e2e
 
@@ -62,7 +62,7 @@ def test_kernel_records_unknown_usage_and_resume_does_not_dispatch_again(tmp_pat
     kernel.model = None
     kernel.config["model"] = None
     cfg = AgenticMutator.normalize_config(config(script), base_dir=None)
-    kernel.operators["optimize"] = spec("library.common.operators.optimize.agentic_mutator", "AgenticMutator", **cfg)
+    kernel.operators["optimize"] = spec("corsi.orchestration.operator.optimize.agentic_mutator", "AgenticMutator", **cfg)
     result = kernel.run(root)
     assert result["attempts"][0]["terminal"]["event"]["status"] == "promoted"
     assert result["attempts"][1]["terminal"]["event"]["status"] == "no_change"
@@ -84,7 +84,7 @@ def test_outer_stage_timeout_also_kills_nested_agent_children(tmp_path, script, 
     kernel.config["model"] = None
     kernel.config["stage_timeout"] = 5
     cfg = AgenticMutator.normalize_config(config(script, mode="hang", timeout=60), base_dir=None)
-    kernel.operators["optimize"] = spec("library.common.operators.optimize.agentic_mutator", "AgenticMutator", **cfg)
+    kernel.operators["optimize"] = spec("corsi.orchestration.operator.optimize.agentic_mutator", "AgenticMutator", **cfg)
     result = kernel.run(root)
     terminal = result["attempts"][0]["terminal"]["event"]
     assert terminal["status"] == "failed" and "candidate" not in terminal

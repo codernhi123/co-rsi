@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "game_id": "tank",
+  "protocol": "corsi-game/1",
+  "entrypoint": "act(observation, actionSpace)",
+  "returns": {
+    "action": "game-specific action object"
+  },
+  "implementation": "corsi.adapters.target.games.tank:TankGame",
+  "players": [
+    {
+      "id": "hunter",
+      "policy": "agents/hunter/policy.js"
+    },
+    {
+      "id": "collector",
+      "policy": "agents/collector/policy.js"
+    },
+    {
+      "id": "guardian",
+      "policy": "agents/guardian/policy.js"
+    },
+    {
+      "id": "tactician",
+      "policy": "agents/tactician/policy.js"
+    }
+  ],
+  "observation_space": {
+    "type": "object",
+    "description": "Player-visible state only",
+    "fields": [
+      "tick",
+      "first",
+      "size",
+      "center",
+      "me",
+      "rivals",
+      "board",
+      "shells",
+      "pickups",
+      "bombs",
+      "events",
+      "map"
+    ],
+    "properties": {
+      "tick": {
+        "description": "Game-specific player-visible tick"
+      },
+      "first": {
+        "description": "Game-specific player-visible first"
+      },
+      "size": {
+        "description": "Game-specific player-visible size"
+      },
+      "center": {
+        "description": "Game-specific player-visible center"
+      },
+      "me": {
+        "description": "Game-specific player-visible me"
+      },
+      "rivals": {
+        "description": "Game-specific player-visible rivals"
+      },
+      "board": {
+        "description": "Game-specific player-visible board"
+      },
+      "shells": {
+        "description": "Game-specific player-visible shells"
+      },
+      "pickups": {
+        "description": "Game-specific player-visible pickups"
+      },
+      "bombs": {
+        "description": "Game-specific player-visible bombs"
+      },
+      "events": {
+        "description": "Game-specific player-visible events"
+      },
+      "map": {
+        "description": "Game-specific player-visible map"
+      }
+    }
+  },
+  "action_space": {
+    "type": "structured",
+    "action": {
+      "commands": "ordered command list",
+      "loadout": "optional first-turn loadout",
+      "speech": "optional text list"
+    },
+    "commands": [
+      "go",
+      "turn",
+      "aim",
+      "fire",
+      "wait",
+      "skill",
+      "bomb"
+    ],
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "commands": {
+              "type": "array",
+              "maxItems": 16
+            },
+            "loadout": {
+              "type": "string"
+            },
+            "speech": {
+              "type": "array",
+              "maxItems": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "practice": {
+    "command": "python context/probe.py --output <directory> [--policy <own-policy>]",
+    "default_ticks": 300,
+    "max_ticks": 1200,
+    "timeout_seconds": 120
+  }
+}

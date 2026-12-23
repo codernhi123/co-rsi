@@ -9,7 +9,7 @@ orchestrator:
     report_train: true
   operators:
     optimize:
-      module: library.common.operators.optimize.private_artifact
+      module: corsi.orchestration.operator.optimize.private_artifact
       name: PrivateArtifactAgent
       config:
         timeout: 1900
@@ -17,7 +17,7 @@ orchestrator:
         uid_base: 21000
         benchmark_tools: [practice]
         session_service:
-          module: adapters.targets.games.tetris
+          module: corsi.adapters.target.games.tetris
           name: PracticeService
           config:
             max_calls: 32
@@ -60,7 +60,7 @@ name: tetris-six-directions
 target:
   kind: workspace
   source: ./seed
-  context: ../../adapters/benchmarks/games/tetris/context
+  context: ../../corsi/adapters/benchmark/games/tetris/context
   include:
   - agents/**
   - context/tools/tetris_arena/**
@@ -73,7 +73,7 @@ target:
   - context/probe.py
   - context/GAME_API.md
   adapter:
-    module: adapters.targets.games.tetris
+    module: corsi.adapters.target.games.tetris
     name: Target
 scope:
   editable:

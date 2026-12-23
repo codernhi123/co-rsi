@@ -3,9 +3,9 @@
 
 import pytest
 
-from corsi.checkpoint import branch, catalog
 from corsi.kernel.assembly import create_run, resume_run
-from corsi.kernel.execution.supervisor import decode
+from corsi.kernel.checkpoint import branch, catalog
+from corsi.kernel.dispatch.worker import decode
 from corsi.kernel.recipe import normalize_recipe
 from corsi.orchestration.runtime import OrchestrationRuntime
 from tests.unit_tests.cli.commands import contents

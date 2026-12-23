@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.adapters.shared.broker_task import ExperimentClient
+from corsi.adapters.shared.experiment_broker import ExperimentBroker
 from corsi.substrate.sandbox.client import SandboxError
-from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
 from corsi.substrate.sandbox.payload import TRANSPORT
 from tests.support.paths import PROJECT
 from tests.support.sandbox_broker import SECRET, Engine, request, service
@@ -18,7 +18,7 @@ from tests.support.sandbox_broker import SECRET, Engine, request, service
 
 @pytest.mark.parametrize("result_kind", ["text", "git_patch"])
 def test_git_workspace_request_mounts_both_verified_artifacts(tmp_path, monkeypatch, result_kind):
-    from corsi.agents.jiuwenswarm import source
+    from corsi.harness.jiuwenswarm import source
     from corsi.substrate.sandbox import git_workspace
 
     def publish(environment, name):
@@ -115,7 +115,7 @@ def test_gateway_audit_uses_complete_latest_docker_log_record(tmp_path):
 
 
 def test_public_broker_policy_loads_runtime_references_without_model_calls(monkeypatch):
-    from corsi.substrate.sandbox.experiment_broker import configuration
+    from corsi.adapters.shared.experiment_broker import configuration
 
     for key, value in [
         ("OPENAI_API_KEY", "synthetic"),
@@ -123,7 +123,7 @@ def test_public_broker_policy_loads_runtime_references_without_model_calls(monke
         ("MODEL_NAME", "synthetic-model"),
     ]:
         monkeypatch.setenv(key, value)
-    images, gateways, options = configuration(PROJECT / "config/broker.yaml")
+    images, gateways, options = configuration(PROJECT / "corsi/substrate/sandbox/broker.yaml")
     assert images == [
         "corsi-corsi:latest",
         "corsi-jiuwenswarm:latest",
@@ -145,9 +145,9 @@ def test_public_broker_policy_loads_runtime_references_without_model_calls(monke
 def test_swebench_dsh_policy_uses_anthropic_environment(monkeypatch, tmp_path):
     import yaml
 
-    from corsi.run.broker_environment import local_request, model_call_cap, requirements
-    from corsi.run.experiment import plan_experiment
-    from corsi.run.swebench_reference import child_config
+    from corsi.adapters.benchmark.swebench.reference import child_config
+    from corsi.application.broker_environment import local_request, model_call_cap, requirements
+    from corsi.application.experiment import plan_experiment
 
     monkeypatch.setenv("OPENAI_API_KEY", "chat-key")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://provider.invalid")
@@ -170,7 +170,7 @@ def test_swebench_dsh_policy_uses_anthropic_environment(monkeypatch, tmp_path):
 
 
 def test_service_policy_rejects_invalid_limits_and_typos_before_reading_credentials(tmp_path):
-    from corsi.substrate.sandbox.experiment_broker import configuration
+    from corsi.adapters.shared.experiment_broker import configuration
 
     for change in (dict(max_calls=True), dict(max_call=3)):
         model = dict(
@@ -243,8 +243,8 @@ def scene(tmp_path):
 
 
 def test_authenticated_external_budget_preflight_preserves_backend_limits(tmp_path, monkeypatch):
-    from corsi.agents.registry import HARNESSES
-    from corsi.run.broker_environment import check_external_budgets
+    from corsi.application.broker_environment import check_external_budgets
+    from corsi.harness.registry import HARNESSES
     from corsi.substrate.sandbox.client import BrokerClient
 
     with pytest.raises(ValueError, match="Upgrade the external Broker.*before dispatch"):
@@ -274,7 +274,7 @@ def test_create_preserves_security_and_effective_task_budgets(tmp_path):
     gateway, task = bodies
     config = json.loads(next(x.split("=", 1)[1] for x in gateway["Env"] if x.startswith("CORSI_GATEWAY_CONFIG=")))
     assert config["upstream_stream"] and config["max_calls"] == 10 and config["llm"]["max_tokens"] == 128
-    from corsi.substrate.sandbox.experiment_broker import CHAT_ENTRYPOINT
+    from corsi.adapters.shared.experiment_broker import CHAT_ENTRYPOINT
 
     assert config["service_routes"] == [[18080, "documents.example.test", 443]]
     assert "tool-secret" not in json.dumps(gateway)

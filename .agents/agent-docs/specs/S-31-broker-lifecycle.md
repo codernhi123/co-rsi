@@ -7,13 +7,13 @@ author_email: zhangzhongteng1@huawei.com
 modules:
 - sandbox
 files:
-- src/corsi/kernel/evaluation/managed.py
-- src/corsi/substrate/sandbox/audit.py
-- src/corsi/substrate/sandbox/client.py
-- src/corsi/substrate/sandbox/broker.py
-- src/corsi/substrate/sandbox/experiment_broker.py
-- src/corsi/substrate/sandbox/git_workspace.py
-- src/corsi/kernel/execution/supervisor.py
+- corsi/kernel/evaluation/managed.py
+- corsi/substrate/sandbox/audit.py
+- corsi/substrate/sandbox/client.py
+- corsi/substrate/sandbox/broker.py
+- corsi/adapters/shared/experiment_broker.py
+- corsi/substrate/sandbox/git_workspace.py
+- corsi/substrate/execution/supervisor.py
 ---
 
 
@@ -46,7 +46,7 @@ files:
 
 原 Broker 对从未准入的作用域发布清理墓碑，记录无资源和镜像，并拒绝迟到的创建。该证据确认无模型调用。Target 连接被拒绝时，评估核实原执行结束、所有作用域已清理，且每个作用域提供未准入证据或完整且无违规的模型账单，才按原预算重新派发。已回收账单计入原执行，缺失审计的已准入作用域继续视为用量未知。
 
-[reconcile_scopes](../../../src/corsi/substrate/sandbox/client.py)仅在所属 Worker 已确认停止后调用。Broker 地址变化、清理未确认、审计读取或保存失败时保留阻断；已保存审计可复用，不为补账重发模型请求。
+[reconcile_scopes](../../../corsi/substrate/sandbox/client.py)仅在所属 Worker 已确认停止后调用。Broker 地址变化、清理未确认、审计读取或保存失败时保留阻断；已保存审计可复用，不为补账重发模型请求。
 
 ## 3. 错误与有限恢复
 
@@ -56,11 +56,11 @@ logs/delete 对暂时 HTTP 408、429、500、502、503、504 及指定连接异�
 
 ## 4. Experiment Broker 流结算
 
-Experiment 使用 `corsi-stream-settlement-v1` 能力，客户端在 Task 启动前核对能力。可信镜像和模型许可来自 `config/broker.yaml`；本次调用自己的轮数与输出上限仍参与校验。
+Experiment 使用 `corsi-stream-settlement-v1` 能力，客户端在 Task 启动前核对能力。可信镜像和模型许可来自 `corsi/substrate/sandbox/broker.yaml`；本次调用自己的轮数与输出上限仍参与校验。
 
 Task 结束后最多进行 30 秒的有界结算，回收已经派发请求的事实，不延长原回答 deadline、不新增请求、不接纳迟到答案。取消或结算到期保留 unsettled/target_exit 与清理义务。流式配置固定在载荷中，协议校验不完整时保留失败回执，不自动补发或填零。
 
-具体流传输见 [Experiment Broker](../../../src/corsi/substrate/sandbox/experiment_broker.py)与[客户端桥](../../../src/corsi/adapters/shared/broker_task.py)。本地服务凭据与 Engine 身份核对由 [local_broker.py](../../../src/corsi/substrate/sandbox/local_broker.py)维护；本规约不改变主动安装、下载或真实模型调用的授权范围。
+具体流传输见 [Experiment Broker](../../../corsi/adapters/shared/experiment_broker.py)与[客户端桥](../../../corsi/adapters/shared/broker_task.py)。本地服务凭据与 Engine 身份核对由 [local_broker.py](../../../corsi/substrate/sandbox/local_broker.py)维护；本规约不改变主动安装、下载或真实模型调用的授权范围。
 
 ### Git 工作区能力
 

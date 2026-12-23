@@ -10,7 +10,7 @@ from corsi.contracts.models import DiagnosisReport, OperatorContext
 from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import load_recipe
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.benchmark import prepare_benchmark
 from tests.support.recipe import make_config
 from tests.support.recipe_components import Benchmark
@@ -144,7 +144,7 @@ class Orchestrator:
 
 
 def test_actual_search_decisions_resume_and_read_in_report(tmp_path, monkeypatch):
-    from library.common.orchestrators import BUILTINS
+    from corsi.orchestration.orchestrator import BUILTINS
 
     monkeypatch.setitem(BUILTINS, "candidate-search-test", __name__)
     config = make_config(tmp_path)

@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.contracts.models import FileState
-from corsi.reports import comparison as comparison
-from corsi.reports import usage
+from corsi.report import comparison as comparison
+from corsi.report import usage
 from tests.unit_tests.reports.pair_conditions import (
     config,
     finished,
@@ -19,7 +19,7 @@ from tests.unit_tests.reports.pair_conditions import (
 
 def test_method_publication_uses_selected_test_report():
     reason = "epoch_limit"
-    from corsi.reports.publication import _final, _state
+    from corsi.report.publication import _final, _state
 
     report = dict(reason=reason, selected_version="selected", complete_read=True)
     cfg = dict(orchestrator=dict(use="population"))
@@ -90,7 +90,7 @@ def report_fixture(reports):
 @pytest.mark.unit
 @pytest.mark.parametrize("identity", ["same", "different_model"])
 def test_complete_pair_checks_recorded_actual_model_identity(tmp_path, monkeypatch, identity):
-    from corsi.reports import verify_experiment_pair as tool
+    from corsi.application import verify_experiment_pair as tool
 
     left, right = config(), config(attempts=1)
     baseline, candidate = (
@@ -132,7 +132,7 @@ def test_complete_pair_checks_recorded_actual_model_identity(tmp_path, monkeypat
 
 @pytest.mark.unit
 def test_frozen_pair_checks_source_actual_model_too(tmp_path, monkeypatch):
-    from corsi.reports import verify_experiment_pair as tool
+    from corsi.application import verify_experiment_pair as tool
 
     baseline, candidate, _, right, source_report, _ = transfer_fixture(tmp_path, monkeypatch)
     source_report["model"] = "other source model"

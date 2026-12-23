@@ -17,7 +17,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from corsi.adapters.targets.jev_model.piccolo_protocol import load_hf_decision_model
+from corsi.adapters.target.jev_model.piccolo_protocol import load_hf_decision_model
 from corsi.substrate.storage.blob_store import BlobStore
 
 

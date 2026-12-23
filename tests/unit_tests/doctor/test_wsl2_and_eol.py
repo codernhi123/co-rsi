@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from corsi import doctor
+from corsi.application import doctor
 
 pytestmark = pytest.mark.unit
 
@@ -100,14 +100,14 @@ def test_workspace_eol_check_detects_crlf_and_passes_lf(tmp_path):
     gitattributes = tmp_path / ".gitattributes"
     gitattributes.write_text("*.sh text eol=lf\n*.py text eol=lf\n", encoding="utf-8")
 
-    script = tmp_path / "containers" / "entrypoint.sh"
+    script = tmp_path / "examples" / "entrypoint.sh"
     script.parent.mkdir(parents=True)
     script.write_bytes(b"#!/bin/sh\r\necho hello\r\n")
 
     failed_result = doctor.workspace_eol_check(tmp_path)
     assert failed_result["id"] == "workspace.eol"
     assert failed_result["status"] == "fail"
-    assert "containers/entrypoint.sh" in failed_result["evidence"]["crlf_files"]
+    assert "examples/entrypoint.sh" in failed_result["evidence"]["crlf_files"]
 
     script.write_bytes(b"#!/bin/sh\necho hello\n")
     passed_result = doctor.workspace_eol_check(tmp_path)
@@ -137,7 +137,7 @@ def test_repo_gitattributes_enforces_lf_for_core_extensions():
     )
     for pattern in expected_patterns:
         assert pattern in attrs
-    assert "src/corsi/agents/codex/seed/** -text" in attrs
+    assert "corsi/harness/codex/seed/** -text" in attrs
 
     result = doctor.workspace_eol_check(repo_root)
     assert result["status"] == "pass"

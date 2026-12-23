@@ -7,8 +7,8 @@ import json
 import pytest
 import yaml
 
-from corsi.run import experiment_run
-from corsi.run.experiment import ExperimentError, load_experiment
+from corsi.application import experiment_run
+from corsi.application.experiment import ExperimentError, load_experiment
 from tests.unit_tests.run.experiment_configurations import write_config
 
 

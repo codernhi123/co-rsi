@@ -10,10 +10,10 @@ import json
 import pytest
 import yaml
 
+from corsi.application.experiment import prepare_experiment
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import load_recipe
-from corsi.run.experiment import prepare_experiment
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.liteagent_http import provider
 from tests.support.paths import PROJECT
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile

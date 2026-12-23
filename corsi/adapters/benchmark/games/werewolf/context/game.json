@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "game_id": "werewolf",
+  "protocol": "corsi-game/1",
+  "implementation": "corsi.adapters.target.games.werewolf:WerewolfGame",
+  "entrypoint": "native Harness decision(observation)",
+  "players": [
+    {
+      "id": "jiuwenswarm-evidence",
+      "policy": "agents/jiuwenswarm-evidence/harness.json"
+    },
+    {
+      "id": "jiuwenswarm-planning",
+      "policy": "agents/jiuwenswarm-planning/harness.json"
+    },
+    {
+      "id": "liteagent-evidence",
+      "policy": "agents/liteagent-evidence/harness.json"
+    },
+    {
+      "id": "liteagent-planning",
+      "policy": "agents/liteagent-planning/harness.json"
+    },
+    {
+      "id": "codex-evidence",
+      "policy": "agents/codex-evidence/harness.json"
+    },
+    {
+      "id": "codex-planning",
+      "policy": "agents/codex-planning/harness.json"
+    }
+  ],
+  "observation_space": {
+    "type": "object",
+    "description": "Seat-private native text observation and current phase"
+  },
+  "action_space": {
+    "type": "object",
+    "description": "Phase-dependent speech, target, vote and role actions"
+  },
+  "returns": {
+    "action": "Native Harness action"
+  },
+  "practice": {
+    "entrypoint": "context/tools/probe.py"
+  }
+}

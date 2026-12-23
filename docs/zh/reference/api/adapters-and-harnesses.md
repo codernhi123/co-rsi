@@ -2,7 +2,7 @@
 
 本页收录面向 Harness、Benchmark 与 Model RSI 扩展开发者的公开契约：`Harness` 描述符、评测报告结构以及模型训练/目录端口。内部加载与序列化辅助函数不收录在此页。
 
-## [src/corsi/agents/registry.py](../../../../src/corsi/agents/registry.py)
+## [corsi/harness/registry.py](../../../../corsi/harness/registry.py)
 
 ### Harness
 
@@ -15,7 +15,7 @@ class Harness:
     task: str
     resource_manifest: str
     worker: str | None = None
-    target: str = "corsi.adapters.targets.local:LocalTarget"
+    target: str = "corsi.adapters.target.local:LocalTarget"
     candidate_check: str | None = None
     scoped_resource_check: str | None = None
     environment_setup: str | None = None
@@ -84,7 +84,7 @@ def load_managed_environment(backend, directory)
 | `backend` | `str` | 必填 | Harness 名称 |
 | `directory` | `str \| Path` | 必填 | 受管环境根目录 |
 
-## [src/corsi/contracts/evaluation.py](../../../../src/corsi/contracts/evaluation.py)
+## [corsi/contracts/evaluation.py](../../../../corsi/contracts/evaluation.py)
 
 ### EvalReport
 
@@ -159,7 +159,7 @@ class EvaluationConditions(TypedDict):
     grading_timeout: float
 ```
 
-## [src/corsi/contracts/records.py](../../../../src/corsi/contracts/records.py)
+## [corsi/contracts/records.py](../../../../corsi/contracts/records.py)
 
 ### ExecutionArtifact
 
@@ -191,7 +191,7 @@ class ExecutionArtifactManifest(TypedDict):
     artifacts: list[ExecutionArtifact]
 ```
 
-## [src/corsi/contracts/model_rsi.py](../../../../src/corsi/contracts/model_rsi.py)
+## [corsi/contracts/model_rsi.py](../../../../corsi/contracts/model_rsi.py)
 
 ### TrainerPort
 

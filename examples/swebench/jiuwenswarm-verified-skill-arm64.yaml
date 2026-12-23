@@ -51,7 +51,7 @@ orchestrator:
   operators:
     diagnose:
       config: {}
-      module: library.common.operators.diagnose.component_rca
+      module: corsi.orchestration.operator.diagnose.component_rca
       name: ComponentDiagnose
     filter:
       use: resource_guard
@@ -61,18 +61,18 @@ orchestrator:
         minimum_retention: 1.0
         quality_metric: resolved
         require_strict_improvement: true
-      module: library.common.operators.gate.agent_gate
+      module: corsi.orchestration.operator.gate.agent_gate
       name: AgentGate
     optimize:
       config:
-        resource_validator: corsi.agents.jiuwenswarm:validate_agent
-      module: library.common.operators.optimize.component_rca
+        resource_validator: corsi.harness.jiuwenswarm:validate_agent
+      module: corsi.orchestration.operator.optimize.component_rca
       name: ComponentOptimize
     rollout:
       config:
         batch_size: 1
         num_epochs: 1
-      module: library.common.operators.rollout.epoch_batch
+      module: corsi.orchestration.operator.rollout.epoch_batch
       name: EpochBatchSampler
     select:
       use: greedy_best

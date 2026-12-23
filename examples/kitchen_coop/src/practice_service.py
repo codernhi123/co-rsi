@@ -1,11 +1,11 @@
 """Hosted practice for the Kitchen team and self-play recipes."""
 import dataclasses
 
-from adapters.benchmarks.games.kitchen.benchmark import Benchmark
-from adapters.benchmarks.games.kitchen.rules import ROLES, SHIFT_TICKS
-from adapters.targets.games.kitchen import KitchenGame, SelfPlayGame
-from adapters.targets.games.practice import GamePracticeService
-from library.common.operators.optimize.artifact import ArtifactAgent
+from corsi.adapters.benchmark.games.kitchen.benchmark import Benchmark
+from corsi.adapters.benchmark.games.kitchen.rules import ROLES, SHIFT_TICKS
+from corsi.adapters.target.games.kitchen import KitchenGame, SelfPlayGame
+from corsi.adapters.target.games.practice import GamePracticeService
+from corsi.orchestration.operator.optimize.artifact import ArtifactAgent
 
 HELDOUT = (*Benchmark.validation_seeds, *Benchmark.test_seeds)
 

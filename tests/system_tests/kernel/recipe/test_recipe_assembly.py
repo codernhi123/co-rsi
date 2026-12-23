@@ -8,7 +8,7 @@ import pytest
 
 from corsi.kernel import assembly
 from corsi.kernel.assembly import create_run, resume_run
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.recipe import journal, resolve
 
 pytestmark = pytest.mark.replay_e2e
@@ -63,7 +63,7 @@ def test_full_pipeline_resume_saved_inputs_and_closed_handle(recipe_config, tmp_
 @pytest.mark.usefixtures("local_component_checks")
 def test_captured_prices_and_fixed_deadline(recipe_config, tmp_path, monkeypatch):
     price = tmp_path / "prices.yaml"
-    price.write_bytes(Path("config/model_prices.example.yaml").read_bytes())
+    price.write_bytes(Path("corsi/substrate/model/model_prices.example.yaml").read_bytes())
     recipe_config["loop"]["budget"]["price_file"] = str(price)
     directory = tmp_path / "run"
     model = ("example", "fixed-model")

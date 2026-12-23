@@ -1,6 +1,6 @@
 # Model pricing specification
 
-This reference documents the lookup precedence, YAML schema, pricing modes, and validation rules used by Co-RSI for token cost estimation. For conceptual context, see [Evaluation and comparison](../explanation/evaluation-and-comparison.md). For a starter file, see [model_prices.example.yaml](../../../config/model_prices.example.yaml).
+This reference documents the lookup precedence, YAML schema, pricing modes, and validation rules used by Co-RSI for token cost estimation. For conceptual context, see [Evaluation and comparison](../explanation/evaluation-and-comparison.md). For a starter file, see [model_prices.example.yaml](../../../corsi/substrate/model/model_prices.example.yaml).
 
 ## Lookup precedence
 

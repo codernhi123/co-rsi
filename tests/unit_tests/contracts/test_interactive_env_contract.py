@@ -6,10 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from corsi.adapters.benchmarks.pinned_data import digest, encode
-from corsi.adapters.targets.local import LocalTarget
-from corsi.agents.liteagent.runner import LiteAgentAdapter
-from corsi.agents.liteagent.runtime.env_tools import attach_liteagent_tools
+from corsi.adapters.benchmark.pinned_data import digest, encode
+from corsi.adapters.target.local import LocalTarget
 from corsi.contracts.benchmark import AdapterError, Task, execution_spec, validate_execution_input
 from corsi.contracts.environment import (
     EnvironmentChannelError,
@@ -18,7 +16,9 @@ from corsi.contracts.environment import (
     ToolCallEndpoint,
     validate_tool_schemas,
 )
-from corsi.substrate.evaluation.evaluator import _execution_result
+from corsi.harness.liteagent.runner import LiteAgentAdapter
+from corsi.harness.liteagent.runtime.env_tools import attach_liteagent_tools
+from corsi.kernel.evaluation.evaluator import _execution_result
 from corsi.substrate.metering.external_usage import UsageStats
 from corsi.substrate.process.supervision import ExecutionUncertain
 from corsi.substrate.storage.archive import Archive
@@ -236,7 +236,7 @@ def test_local_target_rejects_interactive_env_in_container():
 
 
 def test_retired_interactive_harness_names_give_migration_error():
-    from corsi.agents.registry import harness
+    from corsi.harness.registry import harness
 
     for name in ("alfworld", "appworld"):
         with pytest.raises(ValueError, match="interactive_env"):
@@ -297,8 +297,8 @@ def test_liteagent_distinguishes_early_empty_stop_from_max_turns(tmp_path):
     from openjiuwen.core.foundation.llm.schema.message import AssistantMessage
     from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 
-    from corsi.agents.liteagent.resources.runtime.agent import LiteAgent, TurnBudget
-    from corsi.agents.liteagent.resources.runtime.workspace import WorkspaceBundle
+    from corsi.harness.liteagent.resources.runtime.agent import LiteAgent, TurnBudget
+    from corsi.harness.liteagent.resources.runtime.workspace import WorkspaceBundle
 
     def run_turns(max_turns):
         calls = 0

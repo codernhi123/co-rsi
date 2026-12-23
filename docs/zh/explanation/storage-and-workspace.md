@@ -36,7 +36,7 @@ Co-RSI 将高频变更的轻量代码/提示词快照与大体积二进制模型
 
 `ReadOnlyModelCatalog` 与 `ModelCatalog` 在此之上记录运行级模型条目与引用关系；`PinRegistry`（`pins.json`）登记活跃快照与权重引用，防止垃圾回收误删正在评测或恢复中的对象。
 
-主要源码入口：[BlobStore 与 ModelCatalog](../../../src/corsi/substrate/storage/blob_store.py) · [SnapshotStore](../../../src/corsi/substrate/storage/snapshot_store.py) · [CAS 工具](../../../src/corsi/substrate/storage/cas.py) · [PinRegistry](../../../src/corsi/substrate/storage/pin_store.py)
+主要源码入口：[BlobStore 与 ModelCatalog](../../../corsi/substrate/storage/blob_store.py) · [SnapshotStore](../../../corsi/substrate/storage/snapshot_store.py) · [CAS 工具](../../../corsi/substrate/storage/cas.py) · [PinRegistry](../../../corsi/substrate/storage/pin_store.py)
 
 ---
 
@@ -54,7 +54,7 @@ Co-RSI 将高频变更的轻量代码/提示词快照与大体积二进制模型
 
 > **关键职责分界**：`ScopeGuard` 回答“哪些路径对本轮可见、可改”，在工作区物化前与快照差异提交时硬性生效；`PolicyGuard` 回答“一次工具调用或 shell 命令是否允许执行”。`Filter` 算子只是策略层快筛，关闭 `Filter` 不会削弱上述两条底线。
 
-主要源码入口：[ScopeGuard](../../../src/corsi/substrate/storage/scope_guard.py) · [PolicyGuard](../../../src/corsi/substrate/storage/policy_guard.py) · [工作区管理器](../../../src/corsi/substrate/storage/workspace_manager.py)
+主要源码入口：[ScopeGuard](../../../corsi/substrate/storage/scope_guard.py) · [PolicyGuard](../../../corsi/substrate/storage/policy_guard.py) · [工作区管理器](../../../corsi/substrate/storage/workspace_manager.py)
 
 ---
 
@@ -68,7 +68,7 @@ Co-RSI 将高频变更的轻量代码/提示词快照与大体积二进制模型
 - **双粒度单向摘要**：生成精确匹配哈希（`exact:`，至少 8 个词元）与 13-gram 滑窗哈希（`ng:13:`，24 位十六进制 SHA-256 截断摘要）。
 - **零原文落盘**：索引文件仅持久化不可逆摘要，既能拦截与 `train`/`val`/`test` 重叠的污染样本，又不向任何优化进程暴露 `Val`/`Test` 原始文本。
 
-主要源码入口：[DecontaminationGuard](../../../src/corsi/substrate/storage/decontaminate.py)
+主要源码入口：[DecontaminationGuard](../../../corsi/substrate/storage/decontaminate.py)
 
 ---
 

@@ -4,11 +4,12 @@
 import pytest
 import yaml
 
-from corsi.agents.liteagent import materialize_benchmark
-from corsi.agents.liteagent.runner import validate_directory
-from corsi.agents.registry import harness
-from corsi.run.experiment import ExperimentError, load_experiment
-from corsi.run.harness import apply_seed_overlay, collect_seed_overlay, resource_declaration
+from corsi.adapters.benchmark.pinned_data import digest
+from corsi.application.experiment import ExperimentError, load_experiment
+from corsi.application.harness import apply_seed_overlay, collect_seed_overlay, resource_declaration
+from corsi.harness.liteagent import materialize_benchmark
+from corsi.harness.liteagent.runner import validate_directory
+from corsi.harness.registry import harness
 from tests.support.paths import PROJECT
 
 
@@ -116,7 +117,6 @@ def test_seed_overlay_detects_post_plan_tampering(tmp_path):
     skill = seed / "skills/helper/SKILL.md"
     skill.write_text(_skill_md("helper", "Version 1\n"), encoding="utf-8")
     selected = harness("liteagent")
-    from corsi.adapters.benchmarks.pinned_data import digest
 
     planned = collect_seed_overlay(seed, selected, profile="resources")
     checksums = {rel: digest(content) for rel, content in sorted(planned.items())}

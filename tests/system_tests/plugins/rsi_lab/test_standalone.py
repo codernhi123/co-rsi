@@ -16,10 +16,10 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 
-from apps.rsi_lab.agent_client import AgentClient
-from apps.rsi_lab.agent_service import Tasks
-from apps.rsi_lab.agent_service import make_server as make_agent
-from apps.rsi_lab.server import load_api, make_server
+from corsi.lab.agent_client import AgentClient
+from corsi.lab.agent_service import Tasks
+from corsi.lab.agent_service import make_server as make_agent
+from corsi.lab.server import load_api, make_server
 from tests.support.paths import PROJECT
 from tests.support.rsi_lab import PLUGIN, RecordBuilder, load
 
@@ -57,7 +57,7 @@ def request(url, body=None, headers=None):
 
 @pytest.fixture
 def root(tmp_path):
-    for part in ("src/corsi", "library", "examples"):
+    for part in ("corsi", "examples"):
         (tmp_path / part).mkdir(parents=True)
     return tmp_path
 
@@ -101,7 +101,7 @@ def test_http_reads_existing_plugin_records_without_conversion(root, monkeypatch
         status, detail = request(base + "/api/run?name=old-plugin")
         assert {row["call_id"] for row in detail["calls"]} == {"completed", "interrupted"}
         assert detail["execution"]["status"] == "stopped"
-        assert request(base + "/")[1] == (PROJECT / "apps/rsi_lab/frontend/index.html").read_bytes()
+        assert request(base + "/")[1] == (PROJECT / "corsi/lab/static/index.html").read_bytes()
         assert b"native fetch" in request(base + "/host-bridge.js")[1]
         for game in ("tank", "kitchen", "tetris", "werewolf"):
             assert request(base + f"/games/{game}.html")[0] == 200
@@ -173,7 +173,7 @@ def test_standalone_harness_enrollment_is_explicit_per_role_and_persistent(root,
 
 
 def test_swarm_setup_requires_confirmation_and_does_not_enroll(root, monkeypatch):
-    from apps.rsi_lab import swarm_environment
+    from corsi.lab import swarm_environment
 
     server = make_server(root, 0)
     installed = []
@@ -234,7 +234,7 @@ def test_harness_models_precedence_disconnect_and_frozen_worker(root, monkeypatc
 def test_workspace_owner_rejects_second_process(root):
     server = make_server(root, 0)
     try:
-        code = "from apps.rsi_lab.server import make_server; import sys; make_server(sys.argv[1], 0)"
+        code = "from corsi.lab.server import make_server; import sys; make_server(sys.argv[1], 0)"
         result = subprocess.run(
             [sys.executable, "-c", code, str(root)], cwd=PROJECT, capture_output=True, text=True, timeout=15
         )
@@ -331,7 +331,7 @@ def test_command_line_starts_both_services_and_agent_survives_web_exit(root, fak
     command = [
         sys.executable,
         "-m",
-        "apps.rsi_lab.server",
+        "corsi.lab.server",
         "--root",
         str(root),
         "--port",
@@ -415,19 +415,19 @@ def test_plugin_package_contains_shared_sources_and_installs_idempotently(tmp_pa
     assert deploy.install(destination)["status"] == "installed"
     assert deploy.install(destination, upgrade=True)["status"] == "unchanged"
     assert (destination / "frontend/dist/app.js").read_bytes() == (
-        PROJECT / "apps/rsi_lab/frontend/app.js"
+        PROJECT / "corsi/lab/static/app.js"
     ).read_bytes()
     assert (destination / "frontend/dist/host-bridge.js").read_bytes() == (
         PLUGIN / "frontend/dist/host-bridge.js"
     ).read_bytes()
     assert (destination / "tools/rsi_lab_core.py").read_bytes() == (
-        PROJECT / "apps/rsi_lab/tools/rsi_lab_core.py"
+        PROJECT / "corsi/lab/tools/rsi_lab_core.py"
     ).read_bytes()
     assert (destination / "tools/rsi_lab_game.py").read_bytes() == (
-        PROJECT / "apps/rsi_lab/tools/rsi_lab_game.py"
+        PROJECT / "corsi/lab/tools/rsi_lab_game.py"
     ).read_bytes()
     assert (destination / "frontend/dist/games/player.js").read_bytes() == (
-        PROJECT / "apps/rsi_lab/frontend/games/player.js"
+        PROJECT / "corsi/lab/static/games/player.js"
     ).read_bytes()
     packaged = load("packaged_lab", destination / "tools/rsi_lab_api.py")
     assert Path(packaged.load_core().__file__).parent == destination / "tools"
@@ -533,9 +533,9 @@ def test_http_experiment_preview_and_validation(root, monkeypatch):
         "title: Demo\nrelative_paths: [target.source]\nruntime_image: offline:local\n",
         encoding="utf-8",
     )
-    (root / "config").mkdir(parents=True)
-    (root / "config/official_cases.json").write_text(
-        json.dumps({"configurations": {}, "artifacts": {"demo": "examples/demo/rsi-lab-artifact.yaml"}}),
+    (root / "corsi/application/catalog").mkdir(parents=True, exist_ok=True)
+    (root / "corsi/application/catalog/catalog.yaml").write_text(
+        yaml.safe_dump({"configurations": {}, "artifacts": {"demo": "examples/demo/rsi-lab-artifact.yaml"}}),
         encoding="utf-8",
     )
     with serving(server) as base:

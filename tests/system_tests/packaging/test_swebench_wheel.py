@@ -20,15 +20,15 @@ from importlib.resources import files
 from pathlib import Path
 
 import corsi
-from adapters.benchmarks.swebench import workspace_source
-from corsi.adapters.benchmarks.binding import resolve_type
-from corsi.adapters.benchmarks.registration import registration
-from corsi.agents import registry
-from corsi.agents.jiuwenswarm import release_identity
+from corsi.adapters.benchmark.binding import resolve_type
+from corsi.adapters.benchmark.registration import registration
+from corsi.adapters.benchmark.swebench import workspace_source
+from corsi.adapters.shared.task_workspace import main as workspace_task_main
+from corsi.algorithm.ahe.operators.optimize.workspace_policy import workspace_limits
+from corsi.harness import registry
+from corsi.harness.jiuwenswarm import release_identity
 from corsi.substrate.sandbox.git_workspace import export_patch
-from corsi.substrate.sandbox.task_workspace import main as workspace_task_main
 from corsi.substrate.yaml_config import load_builtin_defaults
-from library.algorithms.ahe.operators.optimize.workspace_policy import workspace_limits
 
 assert 'site-packages' in Path(corsi.__file__).parts
 assert callable(export_patch)
@@ -44,7 +44,7 @@ provider = registration('swebench').dataset_provider()
 plan = provider.plan_dataset(dict(source='swebench_lite_v1'), {})
 assert plan['data']['benchmark'] == 'swebench'
 assert set(plan['data']['files']) == {'test.parquet'}
-agent = files('corsi.agents.jiuwenswarm')
+agent = files('corsi.harness.jiuwenswarm')
 for resource in ('source/layouts.yaml', 'source/exclusions.yaml',
                  'swebench/skills/repository_repair/SKILL.md'):
     assert agent.joinpath(resource).is_file(), resource

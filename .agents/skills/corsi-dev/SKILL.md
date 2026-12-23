@@ -5,7 +5,7 @@ description: 在 CO-RSI 实现已确认的功能、修复或重构，验证受�
 
 # corsi-dev
 
-从实际调用入口找到所属模块和直接消费者。按路径读取适用的 AGENTS.md，从[模块地图](../../agent-docs/README.md)定位 Design 和 Spec，核对职责、失败条件和副作用。修复故障时，若同一现象有多个可能原因，先用能区分这些原因的证据核实根因。修改 Harness 时另读[模块规范](../../../src/corsi/agents/AGENTS.md)。
+从实际调用入口找到所属模块和直接消费者。按路径读取适用的 AGENTS.md，从[模块地图](../../agent-docs/README.md)定位 Design 和 Spec，核对职责、失败条件和副作用。修复故障时，若同一现象有多个可能原因，先用能区分这些原因的证据核实根因。修改 Harness 时另读[模块规范](../../../corsi/harness/AGENTS.md)。
 
 - 实现中遇到尚待决定的职责、行为或兼容取舍，向 [corsi-design](../corsi-design/SKILL.md) 交代具体场景和选项。
 - 依据[全仓测试规范](../../../docs/testing.md)，按 [corsi-test](../corsi-test/SKILL.md) 检查现有断言能否捕获目标错误，补足缺口并运行受影响的用例。

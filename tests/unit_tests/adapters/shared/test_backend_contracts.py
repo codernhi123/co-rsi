@@ -8,15 +8,15 @@ from unittest.mock import patch
 import pytest
 
 from corsi.adapters.shared.backends import create_target, create_worker
-from corsi.adapters.shared.harness_options import native_llm, native_options, normalize_native
-from corsi.adapters.targets.harness.legacy import SnapshotHarness
-from corsi.agents.liteagent import LiteAgent
+from corsi.adapters.target.harness.legacy import SnapshotHarness
+from corsi.harness.harness_options import native_llm, native_options, normalize_native
+from corsi.harness.liteagent import LiteAgent
 from tests.unit_tests.adapters.jiuwenswarm_options import native
 
 
 class BackendSelectionTests(unittest.TestCase):
     def test_external_backend_is_selected_without_importing_its_framework(self):
-        from corsi.agents.jiuwenswarm.runner import JiuwenSwarmAdapter
+        from corsi.harness.jiuwenswarm.runner import JiuwenSwarmAdapter
 
         target = create_target({}, "jiuwenswarm", source_dir="external-source", python_executable="external-python")
         self.assertIsInstance(target, JiuwenSwarmAdapter)
@@ -32,7 +32,7 @@ class BackendValidationTests(unittest.TestCase):
         cases += [{"timeout": value} for value in (0, -1, False, float("inf"), float("nan"))]
         cases += [{"llm": {key: value}} for key in ("max_tokens", "llm_max_retries") for value in (0, -1, True, "5")]
         cases += [{"llm": {"model_api": value}} for value in ("invalid", None, [], True)]
-        with patch("corsi.agents.liteagent.runtime.process.ProcessRun") as process:
+        with patch("corsi.harness.liteagent.runtime.process.ProcessRun") as process:
             for config in cases:
                 with self.subTest(config=config), self.assertRaises(ValueError):
                     LiteAgent(config)

@@ -17,8 +17,7 @@ ENDPOINT = "/api/experiment-assistant"
 def lab(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     root = repo
-    (root / "src/corsi").mkdir(parents=True)
-    (root / "library").mkdir()
+    (root / "corsi").mkdir(parents=True)
     experiment = root / "examples/swebench/pilot.yaml"
     experiment.parent.mkdir(parents=True)
     experiment.write_text(
@@ -291,7 +290,7 @@ def test_feedback_reuses_the_native_task_and_invalidates_the_old_review(lab):
 
 
 def _connections(root):
-    from apps.rsi_lab.server import load_api
+    from corsi.lab.server import load_api
 
     def save(config):
         return load_api().dispatch("POST", "/api/settings", body={"model_config": config}, default_root=str(root))
@@ -308,8 +307,8 @@ def _connections(root):
 
 
 def test_role_binding_revises_and_freezes_only_the_selected_connections(lab):
-    from apps.rsi_lab import planner
-    from apps.rsi_lab.server import load_api
+    from corsi.lab import planner
+    from corsi.lab.server import load_api
 
     root, launches, request, agent_returns = lab
     base = "examples/swebench/pilot.yaml"
@@ -346,16 +345,17 @@ def test_role_binding_revises_and_freezes_only_the_selected_connections(lab):
 def test_split_worker_reaches_the_broker_without_planner_credentials(lab, monkeypatch):
     from dotenv import dotenv_values
 
-    from apps.rsi_lab.server import load_api
-    from corsi.substrate.sandbox.experiment_broker import configuration
+    from corsi.adapters.shared.experiment_broker import configuration
+    from corsi.lab.server import load_api
 
     root, _, _, _ = lab
     save, config = _connections(root)
     models = load_api().load_core().models
-    policy = root / "config/broker.yaml"
-    policy.parent.mkdir(exist_ok=True)
-    policy.write_bytes((PROJECT / "config/broker.yaml").read_bytes())
-    experiment = yaml.safe_load((PROJECT / "examples/searchqa_harness/searchqa.yaml").read_text(encoding="utf-8"))
+    policy = root / "corsi/substrate/sandbox/broker.yaml"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_bytes((PROJECT / "corsi/substrate/sandbox/broker.yaml").read_bytes())
+    experiment = yaml.safe_load((PROJECT / "examples/searchqa/recipe.yaml").read_text(encoding="utf-8"))
+    experiment["worker"] = {"backend": "liteagent"}
     models.bind_experiment(root, experiment, {})
     path = models.run_environment(root, {}, experiment, True)
     assert not path.exists()

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from corsi.kernel.execution.supervisor import ProcessExecutor
-from corsi.kernel.execution.worker_events import collect_worker_events
+from corsi.kernel.dispatch.worker import ProcessExecutor
+from corsi.kernel.dispatch.worker_events import collect_worker_events
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.run_events import RunEvents
 from corsi.substrate.telemetry.observation_stream import ObservationStream
@@ -72,7 +72,7 @@ def source(tmp_path, event):
 def test_transport_restart_after_destination_flush_before_position_save(tmp_path, monkeypatch):
     from datetime import UTC, datetime
 
-    import corsi.kernel.execution.worker_events as transport
+    import corsi.kernel.dispatch.worker_events as transport
 
     context = dict(run_id="run", call_id="call", execution_id="execution")
     event = dict(

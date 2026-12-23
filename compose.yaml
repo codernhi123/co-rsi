@@ -5,7 +5,7 @@ services:
     image: corsi-corsi:latest
     build:
       context: .
-      dockerfile: containers/agents/Dockerfile
+      dockerfile: corsi/substrate/container/runtime/Dockerfile
       target: framework
       platforms: [linux/amd64]
     platform: linux/amd64
@@ -23,19 +23,13 @@ services:
     command:
       - evaluate
       - --config
-      - builtin:searchqa/searchqa.yaml
+      - examples/searchqa/recipe.yaml
       - --output
       - /work/experiments/searchqa-baseline
     volumes:
       - type: bind
-        source: ./config
-        target: /project/config
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./src/corsi/agents
-        target: /project/src/corsi/agents
+        source: ./corsi/harness
+        target: /project/corsi/harness
         read_only: true
         bind:
           create_host_path: false
@@ -78,7 +72,7 @@ services:
     command:
       - evaluate
       - --config
-      - builtin:hello_world/codex.yaml
+      - examples/hello_world/recipe.yaml
       - --output
       - /work/hello_world/codex
       - --offline
@@ -92,7 +86,7 @@ services:
     command:
       - evaluate
       - --config
-      - builtin:hello_world/dsh.yaml
+      - examples/hello_world/recipe.yaml
       - --output
       - /work/hello_world/dsh
       - --offline
@@ -106,7 +100,7 @@ services:
     command:
       - evaluate
       - --config
-      - builtin:hello_world/pi.yaml
+      - examples/hello_world/recipe.yaml
       - --output
       - /work/hello_world/pi
       - --offline
@@ -120,7 +114,7 @@ services:
     command:
       - evaluate
       - --config
-      - builtin:hello_world/claude.yaml
+      - examples/hello_world/recipe.yaml
       - --output
       - /work/hello_world/claude
       - --offline
@@ -134,7 +128,7 @@ services:
     command:
       - evaluate
       - --config
-      - builtin:hello_world/jiuwenswarm.yaml
+      - examples/hello_world/recipe.yaml
       - --output
       - /work/hello_world/jiuwenswarm
       - --offline
@@ -142,7 +136,7 @@ services:
   broker:
     image: corsi-corsi:latest
     init: true
-    entrypoint: [uv, run, --no-project, --env-file, /run/secrets/model.env, --python, /opt/corsi-env/bin/python, -m, corsi.substrate.sandbox.experiment_broker]
+    entrypoint: [uv, run, --no-project, --env-file, /run/secrets/model.env, --python, /opt/corsi-env/bin/python, -m, corsi.adapters.shared.experiment_broker]
     environment:
       CORSI_BROKER_BIND: 0.0.0.0
       CORSI_BROKER_CONFIG: /opt/corsi-build/config/broker.yaml
@@ -152,7 +146,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - broker-state:/state
       - broker-auth:/run/corsi-broker
-      - ./config/broker.yaml:/opt/corsi-build/config/broker.yaml:ro
+      - ./corsi/substrate/sandbox/broker.yaml:/opt/corsi-build/config/broker.yaml:ro
     secrets:
       - source: model-env
         target: model.env

@@ -5,11 +5,11 @@ import json
 
 import pytest
 
+from corsi.application import hotfix
+from corsi.application.meta_agent.controller import Monitor
+from corsi.application.meta_agent.policy import check_patch
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import normalize_recipe
-from corsi.run import hotfix
-from corsi.run.meta_agent.controller import Monitor
-from corsi.run.meta_agent.policy import check_patch
 
 
 @pytest.fixture
@@ -169,7 +169,7 @@ def test_policy_rejects_large_or_unauthorized_changes(patch):
 
 
 def test_managed_diagnosis_uses_local_text_worker_and_retains_usage(setup, tmp_path, monkeypatch):
-    from corsi.run.meta_agent.diagnosis import diagnose
+    from corsi.application.meta_agent.diagnosis import diagnose
     from tests.support.liteagent_http import provider
 
     monitor, _, _, _ = setup
@@ -225,7 +225,7 @@ def test_policy_effective_delta_group_and_integer_step():
 
 
 def test_flat_model_proposal_is_canonicalized_without_aliases():
-    from corsi.run.meta_agent.policy import canonical_patch
+    from corsi.application.meta_agent.policy import canonical_patch
 
     policy = {"loop.max_retries": dict(group="retry", min=0, max=1, step=1)}
     patch = canonical_patch({"loop.max_retries": 1}, policy)
@@ -244,8 +244,8 @@ def test_flat_model_proposal_is_canonicalized_without_aliases():
 def test_real_archive_observation_and_cli_status(setup, tmp_path, capsys):
     import yaml
 
+    from corsi.application.meta_agent.observation import observe
     from corsi.cli import main
-    from corsi.run.meta_agent.observation import observe
 
     monitor, _, _, _ = setup
     value = observe(monitor.run, "score", 0)
@@ -295,7 +295,7 @@ def test_real_archive_observation_and_cli_status(setup, tmp_path, capsys):
 
 
 def test_final_test_and_raw_target_failures_are_not_tuning_feedback():
-    from corsi.run.meta_agent.observation import failure_events
+    from corsi.application.meta_agent.observation import failure_events
 
     events = [
         dict(event=dict(kind=kind, purpose=purpose, status="failed", record_id=str(i)))
@@ -326,7 +326,7 @@ def test_hotfix_preview_is_read_only_and_checks_revision(setup):
 
 
 def test_policy_supports_tier1_scheduling_stage_overrides_and_clock_budget():
-    from corsi.run.meta_agent.policy import effective_baseline
+    from corsi.application.meta_agent.policy import effective_baseline
 
     before = dict(loop=dict(stage_timeout=60, max_retries=0, scheduling={}))
     base_slots = effective_baseline(before, "loop.scheduling.quotas.compute.slots")
@@ -378,8 +378,8 @@ def test_policy_supports_tier1_scheduling_stage_overrides_and_clock_budget():
 
 
 def test_policy_tier2_plus_quotas_patch_preserves_tier2_frontier():
+    from corsi.application.meta_agent.policy import effective_baseline
     from corsi.kernel.scheduling import resolve_scheduling_config
-    from corsi.run.meta_agent.policy import effective_baseline
 
     before = dict(loop=dict(stage_timeout=60, max_retries=0, scheduling={"parallelism": 2}))
     patch = {"loop": {"scheduling": {"quotas": {"compute": {"slots": 3}}}}}

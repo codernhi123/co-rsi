@@ -7,36 +7,35 @@ id: S-11-recipe-assembly
 modules:
 - recipe-assembly
 files:
-- src/corsi/kernel/recipe.py
-- src/corsi/kernel/assembly.py
-- src/corsi/kernel/runtime.py
-- src/corsi/substrate/preparation.py
-- src/corsi/substrate/input_resources.py
+- corsi/kernel/recipe.py
+- corsi/kernel/assembly.py
+- corsi/kernel/runtime.py
+- corsi/substrate/preparation.py
+- corsi/substrate/input_resources.py
 - tests/unit_tests/kernel/test_recipe.py
 - tests/system_tests/kernel/recipe/test_recipe_assembly.py
 - tests/unit_tests/kernel/test_rrsi_initialization.py
 - tests/unit_tests/run/test_searchqa_binding.py
-- src/corsi/run/experiment.py
-- src/corsi/run/harness.py
-- src/corsi/run/evolution.py
-- src/corsi/run/jiuwenswarm_methods.py
-- src/corsi/run/experiment_scope.py
-- library/common/operators/rollout/epoch_batch.py
+- corsi/application/experiment.py
+- corsi/application/harness.py
+- corsi/application/evolution.py
+- corsi/application/recipe/scope.py
+- corsi/orchestration/operator/rollout/epoch_batch.py
 - tests/unit_tests/run/test_experiment_config.py
-- tests/unit_tests/library/common/operators/rollout/test_epoch_training.py
+- tests/unit_tests/orchestration/common/operators/rollout/test_epoch_training.py
 - tests/system_tests/kernel/recovery/test_epoch_training.py
-- src/corsi/run/experiment_composition.py
-- src/corsi/orchestration/recipe.py
-- src/corsi/orchestration/assembly.py
-- src/corsi/kernel/component_identity.py
+- corsi/application/recipe/composition.py
+- corsi/orchestration/recipe.py
+- corsi/orchestration/assembly.py
+- corsi/kernel/component_identity.py
 - tests/unit_tests/run/test_evolution_recipe_binding.py
 - tests/unit_tests/run/test_instruction_binding.py
-- src/corsi/substrate/configuration.py
+- corsi/substrate/configuration.py
 - tests/unit_tests/kernel/test_recipe_registry.py
 - tests/system_tests/kernel/recipe/test_custom_recipe_resume.py
-- src/corsi/run/config.py
-- src/corsi/run/native_methods.py
-- src/corsi/run/resource_transfer.py
+- corsi/application/recipe/loader.py
+- corsi/application/native_methods.py
+- corsi/application/resource_transfer.py
 ---
 
 
@@ -78,7 +77,7 @@ Recipe 保存用户选择与参数；生效配置是校验、补齐默认值和�
 - `target`：初始资产位置、受管文件及排除规则、TargetAdapter 的实现引用和参数。文件范围与访问授权分别处理。
 - `worker`：优化过程的模型后端、模型名称、服务地址、凭据引用、单次请求超时及输出上限。仅在所选算子需要模型时提供；数值计算 Target 不因此获得模型依赖。
 - `scope`：Editable、Readonly、NoAccess 路径规则。匹配、优先级与提示遵循 [S-03](S-03-surface-permissions.md)。
-- `orchestrator` 包含 `use`、`config` 和 `operators`。`use` 选择编排入口，`config` 提供该入口的参数，`operators` 绑定算子。入口名称由 [编排注册表](../../../library/common/orchestrators/__init__.py) 维护，绑定及校验条件见 [§3.9](#39-显式绑定准备与冻结)。
+- `orchestrator` 包含 `use`、`config` 和 `operators`。`use` 选择编排入口，`config` 提供该入口的参数，`operators` 绑定算子。入口名称由 [编排注册表](../../../corsi/orchestration/orchestrator/__init__.py) 维护，绑定及校验条件见 [§3.9](#39-显式绑定准备与冻结)。
 - `orchestrator.operators` 为所选编排器的可配置阶段指定算子，支持 `module/name/config` 和 `use/config` 两种引用形式。各方法的可配置阶段、固定实现及校验条件见 [§3.9](#39-显式绑定准备与冻结)。
 - `loop`：尝试次数、运行种子、阶段超时、非评估阶段恢复配置、整次运行时限及累计 Token 和费用限制。预算和固定截止时间分别遵循 [S-06](S-06-call-metering.md) 与 S-07。
 - `observability`：过程事件、日志等级与保留配置，当前契约见 [S-14](S-14-runtime-logging.md)。该配置与运行行为身份分开，恢复可显式选择新的观测参数。
@@ -210,7 +209,7 @@ CLI 与 RSI Lab 接受的正式 Experiment YAML 文件最大为 256 KiB（262,14
 
 Experiment 与直接 Recipe 支持本文件内的锚点、别名和 `<<` 映射合并。本层显式值覆盖合并值。同一映射的重复显式键、非字符串键、循环别名、非 JSON 值及非有限数均拒绝。合并后执行普通组件和阶段校验。
 
-以完整规范单文件 YAML 为入口。案例目录与 wheel 中的官方 YAML 由 `config/official_cases.json` 通过 `builtin:<case>/<config>.yaml` 定位。使用 Harness 的注册能力和资源默认值时，按注册契约装配。自定义组件路径内联在 `target.components`（或外部 `target.components_file`）。数据、Benchmark bundle、Harness 环境、预算价格表和运行源归档等资源相对路径以本文件为基准；凭据只保存环境变量名。
+以完整规范单文件 YAML 为入口。所有官方案例统一托管于仓库 `examples/`，并由 `corsi/application/catalog/catalog.yaml` 登记；wheel 安装用户可通过 `corsi example fetch <case>` 按需下载，或通过 `corsi init` 在空目录生成独立 `recipe.yaml`。使用 Harness 的注册能力和资源默认值时，按注册契约装配。自定义组件路径内联在 `target.components`（或外部 `target.components_file`）。数据、Benchmark bundle、Harness 环境、预算价格表和运行源归档等资源相对路径以本文件为基准；凭据只保存环境变量名。
 
 Agent Experiment 与 Workspace Recipe 统一不声明 `schema_version`，顶层仅允许 `name`、`target`、`worker`、`scope`、`orchestrator`、`loop`、`evaluation`、`transfer`、`broker`、`trace_reference`。运行限制写入 `loop`，编排参数写入 `orchestrator.config`，算子参数写入具体绑定的 `config`。
 
@@ -226,7 +225,7 @@ JiuwenSwarm 旧 text 基线只接受精确的 `prompt: [prompts/system.md]`，Re
 
 #### 3.7.3 组件授权与策略装配
 
-可选 `scope` 声明 `editable`、`readonly`、`no_access`、`modules`；演进策略由 `orchestrator`（`infer_strategy`：`use` 或 `default` 下的算子组合）自动推导。`editable` 和 `readonly` 的元素可为注册类别名（仅限闭集 `CATEGORIES`: `prompt`、`skill`、`tool`、`plugin`、`code`、`config`；`instruction` 已合并至 `prompt`）和/或相对文件路径/通配规则。两类声明必须互斥且 `editable` 非空；当 `readonly` 规则严格覆盖某条 `editable` 规则时，按资源清单/工作区文件展开 `readonly` 排除该 `editable` 集合，使细粒度可编辑控制不被宽泛只读覆盖。算法级最大允许范围由 `library/algorithms/*/recipe.yaml` 的顶层 `scope_limit`（仅 `editable`/`readonly` 两字段）声明为唯一上限；用户 YAML 不允许声明顶层 `scope_limit`，非冻结装配和策略校验拒绝超出算法 `scope_limit` 的越界配置（`frozen=True` 恢复绕过）。`ace` 强制单文件编辑并在加载与清单展开阶段对多文件立即报错，`gepa` 与 `opro` 支持多 `prompt` 文件；当 `editable` 覆盖 `prompt` 类别但未包含 Harness 的 `instruction_file` 时发出非阻断 WARN（如 `skillopt` 不包含 `prompt` 则不告警）。能力准入来自可信 Harness 及对应实际加载能力，不能由候选或 `model_api` 开关声明。liteagent 组件演进使用隔离的 `benchmark-evolution` profile；Jiuwen 旧 text 只允许精确 `prompt: [prompts/system.md]`，当前公开 resources 按 S_15 §13 从 YAML 编译 prompt/skill/资源选择范围，不固定两个文件。
+可选 `scope` 声明 `editable`、`readonly`、`no_access`、`modules`；演进策略由 `orchestrator`（`infer_strategy`：`use` 或 `default` 下的算子组合）自动推导。`editable` 和 `readonly` 的元素可为注册类别名（仅限闭集 `CATEGORIES`: `prompt`、`skill`、`tool`、`plugin`、`code`、`config`；`instruction` 已合并至 `prompt`）和/或相对文件路径/通配规则。两类声明必须互斥且 `editable` 非空；当 `readonly` 规则严格覆盖某条 `editable` 规则时，按资源清单/工作区文件展开 `readonly` 排除该 `editable` 集合，使细粒度可编辑控制不被宽泛只读覆盖。算法级最大允许范围由 `corsi/algorithm/*/recipe.yaml` 的顶层 `scope_limit`（仅 `editable`/`readonly` 两字段）声明为唯一上限；用户 YAML 不允许声明顶层 `scope_limit`，非冻结装配和策略校验拒绝超出算法 `scope_limit` 的越界配置（`frozen=True` 恢复绕过）。`ace` 强制单文件编辑并在加载与清单展开阶段对多文件立即报错，`gepa` 与 `opro` 支持多 `prompt` 文件；当 `editable` 覆盖 `prompt` 类别但未包含 Harness 的 `instruction_file` 时发出非阻断 WARN（如 `skillopt` 不包含 `prompt` 则不告警）。能力准入来自可信 Harness 及对应实际加载能力，不能由候选或 `model_api` 开关声明。liteagent 组件演进使用隔离的 `benchmark-evolution` profile；Jiuwen 旧 text 只允许精确 `prompt: [prompts/system.md]`，当前公开 resources 按 S_15 §13 从 YAML 编译 prompt/skill/资源选择范围，不固定两个文件。
 
 Experiment 的作用域与资源规则只在 `scope` 单次声明，演进超参（`edit_budget`、`max_evidence_chars`、`objective`）统一置于 `orchestrator.config` 或算子 `config`：`compile_policy` 自动为下层 `diagnose`/`optimize`/`filter` 派生缺失的 `policy`、`declarations`、`modules`、`optimization_object`（其中 `optimization_object.kind` 可省略并由算子默认 `object_kind` 补齐）及 `required_entries`，若显式覆盖与 `scope` 或 Harness `declarations` 冲突则拒绝；诊断算子（`LLMDiagnoser`、`MethodDiagnoser`）统一使用 `modules` 并兼容 `components` 别名。配置与装载阶段的非阻断告警统一以 `{"level": "warn", "path": ..., "reason": ...}` 结构化通过 `ResolvedRecipe.warnings`、`reports/warnings.json`（不计入 `experiment.json`/`sha256` 冻结身份）、CLI stderr、`corsi doctor` 与 RSI Lab 预览透传。
 
@@ -253,9 +252,9 @@ Jiuwen非零演进必须显式声明policy。旧text的Readonly为空且agent.ya
 
 #### 3.7.4 正式配置与兼容范围
 
-公开研究与示例按案例在 `examples/<目录>/*.yaml` 平铺（顶层 `experiments/` 目录已退役，禁止重新引入受管配方）。每份 YAML 通过 `corsi.run.config.load_config`（及兼容入口 `load_experiment` / `load_recipe`）统一加载，使用多态 `target.kind: agent | workspace` 直接声明目标（`agent` 模式使用 `target.runtime` 与可选顶层 `worker:`），用户侧可省略 `schema_version`；内部编译与冻结归档继续保持规范 `schema_version: 3` 与 Recipe IR `schema_version: 1` 不变。正式示例由 `config/official_cases.json` 登记，并由仓内静态语义检查门禁对全量可运行示例执行零错误零告警验证。Lab 的模板发现、方法默认值和旧标识解析归 [S-30](S-30-harness-base.md)。
+公开研究与示例按案例在 `examples/<目录>/*.yaml` 平铺（顶层 `experiments/` 目录已退役，禁止重新引入受管配方）。每份 YAML 通过 `corsi.application.config.load_config`（及兼容入口 `load_experiment` / `load_recipe`）统一加载，使用多态 `target.kind: agent | workspace` 直接声明目标（`agent` 模式使用 `target.runtime` 与可选顶层 `worker:`），用户侧可省略 `schema_version`；内部编译与冻结归档继续保持规范 `schema_version: 3` 与 Recipe IR `schema_version: 1` 不变。正式示例由 `corsi/application/catalog/catalog.yaml` 登记（19 个示例统一为 `distribution: fetch`），并由仓内静态语义检查门禁对全量可运行示例执行零错误零告警验证。Lab 的模板发现、方法默认值和旧标识解析归 [S-30](S-30-harness-base.md)。
 
-[SearchQA 正式配置](../../../examples/searchqa_harness/README.md)通过 `builtin:searchqa/searchqa.yaml` 选择。用 `evaluate` 评测初始 Harness，用 `run` 执行演进。新运行记录所选操作，恢复读取冻结的配置及运行环境。
+[SearchQA 正式配置](../../../examples/searchqa/README.md)通过 `examples/searchqa/recipe.yaml` 选择（或通过 `corsi example fetch searchqa` 拉取）。用 `evaluate` 评测初始 Harness，用 `run` 执行演进。新运行记录所选操作，恢复读取冻结的配置及运行环境。
 
 profile复用native初始资源字节；旧benchmark-initial仍强制零候选。compare-flashrsi及baseline-32k公开入口已删除，必要旧协议与V1父本保存在tests/fixtures/liteagent-isolated-baseline，不增加公开路径转发。公共Runner的评估阶段与计量分别遵循[S-07](S-07-kernel-runtime.md)和[S-06](S-06-call-metering.md)：根Validation、Train、父本重评Validation、候选Validation和选中版本Test的请求还受轮数与重试影响，预算为已观察软预算。
 
@@ -277,9 +276,9 @@ profile复用native初始资源字节；旧benchmark-initial仍强制零候选�
 
 ### 3.8 Train epoch 训练装配
 
-AIME、SearchQA 及四种官方上下文 QA 的 Experiment 中，三个 `evaluation.benchmark.config.counts` 可同时填 `all`，使用固定发布中符合角色和排除规则的完整题池。正式准备清单保存具体题数。全量配置用显式 `loop.max_attempts`。SearchQA 全量方法配方默认三轮，且不设累计 Token 上限。固定包保留既有成员。[SearchQA 方法变体](../../../examples/searchqa_harness/README.md#方法变体与配对基线)
+正式 benchmark 演进需按 epoch 遍历全部 Train 题时，直接在 `orchestrator.operators.rollout` 绑定 `corsi.orchestration.operator.rollout.epoch_batch:EpochBatchSampler` 并在其 `config` 中配置正整数 `num_epochs` 与 `batch_size`（不再使用独立顶层 `training` 块）。具体顺序、尾批与重建见 [S-08 §3.2.1](S-08-basic-operators.md#321-train-epoch-采样)。[SearchQA 案例](../../../examples/searchqa/README.md)
 
-正式 benchmark 演进需按 epoch 遍历全部 Train 题时，直接在 `orchestrator.operators.rollout` 绑定 `library.common.operators.rollout.epoch_batch:EpochBatchSampler` 并在其 `config` 中配置正整数 `num_epochs` 与 `batch_size`（不再使用独立顶层 `training` 块）。具体顺序、尾批与重建见 [S-08 §3.2.1](S-08-basic-operators.md#321-train-epoch-采样)。
+正式 benchmark 演进需按 epoch 遍历全部 Train 题时，直接在 `orchestrator.operators.rollout` 绑定 `corsi.orchestration.operator.rollout.epoch_batch:EpochBatchSampler` 并在其 `config` 中配置正整数 `num_epochs` 与 `batch_size`（不再使用独立顶层 `training` 块）。具体顺序、尾批与重建见 [S-08 §3.2.1](S-08-basic-operators.md#321-train-epoch-采样)。
 
 启用 `EpochBatchSampler` 时，期望总轮数为 `num_epochs * ceil(train_count / batch_size)`，校验 `loop.max_attempts` 等于该派生值或 `0`（省略时自动补齐）。基线和冻结迁移以 `loop.max_attempts=0` 禁用训练；显式非零上限与派生次数不一致时报错，不静默截断。
 

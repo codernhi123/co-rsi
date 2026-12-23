@@ -12,8 +12,8 @@ import pytest
 
 from corsi.contracts.benchmark import AdapterError, Task
 from corsi.kernel.assembly import PreparedRun
-from corsi.kernel.execution.supervisor import ExecutionUncertain, decode
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+from corsi.kernel.dispatch.worker import ExecutionUncertain, decode
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 from tests.unit_tests.kernel.runtime_scenarios import Target, make_kernel
 
 pytestmark = pytest.mark.replay_e2e
@@ -333,7 +333,7 @@ def test_recover_incomplete_test_audit_only_evaluates_missing_items(tmp_path, mo
 
 @pytest.mark.usefixtures("direct_evaluation")
 def test_recover_managed_train_preserves_rollout_and_resumes_after_binding(tmp_path, monkeypatch):
-    from corsi.views.reporting import _train_batches
+    from corsi.report.reporting import _train_batches
 
     kernel, root = make_kernel(tmp_path, mode="no_change", primary_metric="score")
     more_tasks = tuple(Task(t, t, "train", {"input": t}) for t in ("train-2", "train-3"))

@@ -6,10 +6,10 @@ author: guoyork
 author_email: yongkang_guo@pku.edu.cn
 modules: [orchestration, kernel-runtime, run-entry, host-runtime]
 files:
-- src/corsi/kernel/hotfix.py
-- src/corsi/run/hotfix.py
-- src/corsi/orchestration/runtime.py
-- src/corsi/run/broker_environment.py
+- corsi/kernel/hotfix.py
+- corsi/application/hotfix.py
+- corsi/orchestration/runtime.py
+- corsi/application/broker_environment.py
 - tests/system_tests/run/hotfix/test_component_hotfix.py
 - tests/unit_tests/run/test_hotfix_validation.py
 ---
@@ -58,4 +58,4 @@ Worker 修订沿用当前 connection 的离线策略。初始本地连接的环�
 
 GEPA 的 limit=None 由 RoundConfiguration.begin 明确视作无上限，不是 run 上限，调用点无需分流。新增真实 rounds/begin 路径断言确认即使 run 上限为 1，显式 None 仍可进入 0/1/2 轮，有限上限和默认 run 上限仍停止。
 
-最小验证命令选择 tests/unit_tests/run/test_hotfix_broker.py、tests/unit_tests/run/test_hotfix_round_limits.py 和 tests/unit_tests/library/common/operators/rollout/test_epoch_training.py，已有离线镜像与 pytest，19 passed。未运行本地全量回归或静态工具，不调用真实模型或真实 Broker。文档校验仍受上游 .gitignore 中 .agents 规则阻断；不为此修改无关规则。
+最小验证命令选择 tests/unit_tests/run/test_hotfix_broker.py、tests/unit_tests/run/test_hotfix_round_limits.py 和 tests/unit_tests/orchestration/common/operators/rollout/test_epoch_training.py，已有离线镜像与 pytest，19 passed。未运行本地全量回归或静态工具，不调用真实模型或真实 Broker。文档校验仍受上游 .gitignore 中 .agents 规则阻断；不为此修改无关规则。

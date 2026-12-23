@@ -6,7 +6,7 @@ import json
 import pytest
 import yaml
 
-from adapters.benchmarks.aime import data as data
+from corsi.adapters.benchmark.aime import data as data
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ def test_flashrsi_prompt_is_explicit_frozen_and_rebuilt(aime_source, tmp_path):
 
 
 def test_formal_profile_is_neutral_and_does_not_put_dataset_into_target(aime_source, tmp_path, monkeypatch):
-    from corsi.run.experiment import prepare_experiment
+    from corsi.application.experiment import prepare_experiment
     from tests.unit_tests.run.experiment_profiles import fixture_source_plan, write_experiment_profile
 
     config = write_experiment_profile(tmp_path / "aime.yaml", "aime")
@@ -66,7 +66,7 @@ def test_formal_profile_is_neutral_and_does_not_put_dataset_into_target(aime_sou
     def no_smoke(*args, **kwargs):
         raise AssertionError("Formal benchmark must not construct a smoke fixture")
 
-    monkeypatch.setattr("tests.unit_tests.agents.smoke_recipe.prepare", no_smoke)
+    monkeypatch.setattr("tests.unit_tests.harness.smoke_recipe.prepare", no_smoke)
     path = prepare_experiment(config, tmp_path / "prepared", offline=True, dataset_cache=aime_source.parent)
     recipe = yaml.safe_load(path.read_text())
     assert recipe["loop"]["max_attempts"] == 3

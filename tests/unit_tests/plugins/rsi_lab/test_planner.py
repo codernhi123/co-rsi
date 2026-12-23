@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from apps.rsi_lab import planner
-from apps.rsi_lab.agent_service import Tasks
+from corsi.lab import planner
+from corsi.lab.agent_service import Tasks
 
 
 def test_connection_never_combines_managed_endpoint_with_ambient_key(tmp_path, monkeypatch):

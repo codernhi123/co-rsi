@@ -16,7 +16,7 @@ Default policies shipped in the package live under `config/defaults/`. Deploymen
 ## 1. Add an algorithm: Operator and Orchestrator
 
 ```text
-library/
+corsi/orchestration/
 ├── common/
 │   ├── operators/{select,rollout,diagnose,optimize,filter,gate}/
 │   ├── orchestrators/                  # Reusable stage compositions
@@ -34,21 +34,21 @@ library/
     │   ├── filter/gepa_minibatch_guard.py
     │   └── gate/population_admission_gate.py
     └── recipe.yaml                     # scope_limit, default bindings, and loop defaults
-src/corsi/
+corsi/
 ├── contracts/interfaces.py             # Stage interfaces
 ├── kernel/registry.py                  # Operator short-name registry
 └── orchestration/                      # Recipe assembly and managed stage calls
-tests/unit_tests/library/
+tests/unit_tests/corsi/orchestration/
 ├── common/                             # Generic policy tests
 └── algorithms/gepa/                    # GEPA policy tests
-tests/system_tests/library/algorithms/gepa/ # GEPA evolution and recovery
+tests/system_tests/corsi/algorithm/gepa/ # GEPA evolution and recovery
 ```
 
 ### 1.1 Separate strategy from control flow
 
 An Operator defines how one stage transforms its inputs; an Orchestrator defines when each stage runs. Reuse existing orchestrators when only changing diagnosis or mutation; write a new orchestrator when you need population maintenance, custom branching, or distinct stopping rules. Algorithm-specific code lives under `algorithms/<name>/`; reusable strategies live under `common/`.
 
-Six operator roles form the extension surface—implement only what your algorithm customizes. GEPA overrides all six; other algorithms may bind generic operators or skip unused stages. Exact signatures live in [interfaces.py](../../../src/corsi/contracts/interfaces.py).
+Six operator roles form the extension surface—implement only what your algorithm customizes. GEPA overrides all six; other algorithms may bind generic operators or skip unused stages. Exact signatures live in [interfaces.py](../../../corsi/contracts/interfaces.py).
 
 | Stage | Responsibility | Primary method |
 | --- | --- | --- |
@@ -59,17 +59,17 @@ Six operator roles form the extension surface—implement only what your algorit
 | Filter | Screen candidate edits against guardrails | `check` |
 | Gate | Admit or reject scored candidates | `decide` |
 
-A standard GEPA iteration picks a parent from the population, rolls out on a training minibatch, reflects and mutates instructions, filters on the minibatch, and gates by validation score. The orchestrator handles perfect-score early exit, budget exhaustion, and final selection. Compare these steps against the [GEPA orchestrator](../../../library/algorithms/gepa/orchestrator.py).
+A standard GEPA iteration picks a parent from the population, rolls out on a training minibatch, reflects and mutates instructions, filters on the minibatch, and gates by validation score. The orchestrator handles perfect-score early exit, budget exhaustion, and final selection. Compare these steps against the [GEPA orchestrator](../../../corsi/algorithm/gepa/orchestrator.py).
 
 ### 1.2 Implement a stage operator
 
-In [GEPAParetoSelector](../../../library/algorithms/gepa/operators/select/gepa_pareto_selector.py), `versions` carries each candidate's aggregate score, per-task scores, and evaluation condition identity, and `Selection` returns the chosen parent. It rejects inputs missing per-task scores or mixing evaluation conditions, constructs the per-task frontier, and samples using the configured seed.
+In [GEPAParetoSelector](../../../corsi/algorithm/gepa/operators/select/gepa_pareto_selector.py), `versions` carries each candidate's aggregate score, per-task scores, and evaluation condition identity, and `Selection` returns the chosen parent. It rejects inputs missing per-task scores or mixing evaluation conditions, constructs the per-task frontier, and samples using the configured seed.
 
 To add a Select strategy, subclass `SelectOperator`, implement `select(versions, history, ctx)` returning `Selection`, validate options in `normalize_config`, and source randomness from an explicit seed.
 
 Other stages follow the same contract: Diagnose returns `DiagnosisReport`; Optimize mutates the provided `CandidateWorkspace` within Recipe Scope permissions. When two stages share a custom plan format, declare `provided_plan_formats` and `required_plan_format` so assembly validates compatibility.
 
-Below is a standalone Filter example for `library/common/operators/filter/prompt_length.py` enforcing a UTF-8 byte cap on the system prompt:
+Below is a standalone Filter example for `corsi/orchestration/operator/filter/prompt_length.py` enforcing a UTF-8 byte cap on the system prompt:
 
 ```python
 from corsi.contracts.interfaces import FilterOperator
@@ -101,7 +101,7 @@ Setting `retry_safe = True` declares that the operator reads only fixed inputs a
 
 ### 1.3 Organize control flow with managed calls
 
-[GEPA config.py](../../../library/algorithms/gepa/config.py) validates reflection batch size, budget, and selection options, and verifies task and scoring conditions in `prepare`. The orchestrator module exports `Orchestrator = PopulationOrchestrator` and `RETIRES_ORCHESTRATOR_SEED = True`, reads runtime seed from `ctx.runtime.run_seed` (`loop.run_seed`), and reads outer iteration caps from `loop.max_attempts`.
+[GEPA config.py](../../../corsi/algorithm/gepa/config.py) validates reflection batch size, budget, and selection options, and verifies task and scoring conditions in `prepare`. The orchestrator module exports `Orchestrator = PopulationOrchestrator` and `RETIRES_ORCHESTRATOR_SEED = True`, reads runtime seed from `ctx.runtime.run_seed` (`loop.run_seed`), and reads outer iteration caps from `loop.max_attempts`.
 
 The excerpt below shows GEPA's parent selection call dispatching a Recipe-bound operator through `runtime`:
 
@@ -145,9 +145,9 @@ Completion-ordered decision streams (`runtime.search`), candidate lineage and de
 
 ### 1.4 Register and assemble a Recipe
 
-Operator short names register in [builtin_registry](../../../src/corsi/kernel/registry.py) mapping to module and class; Recipes also accept explicit `module` and `name`. Orchestrator short names register in [BUILTINS](../../../library/common/orchestrators/__init__.py) (for example, `population` maps to `library.algorithms.gepa.orchestrator`). If an orchestrator persists custom `archive` state through `commit_round`, provide `checkpoint.py` in the same package and register it in [checkpoint binding](../../../src/corsi/checkpoint/binding.py).
+Operator short names register in [builtin_registry](../../../corsi/orchestration/registry.py) mapping to module and class; Recipes also accept explicit `module` and `name`. Orchestrator short names register in [BUILTINS](../../../corsi/orchestration/orchestrator/__init__.py) (for example, `population` maps to `corsi.algorithm.gepa.orchestrator`). If an orchestrator persists custom `archive` state through `commit_round`, provide `checkpoint.py` in the same package and register it in [checkpoint binding](../../../corsi/kernel/checkpoint/binding.py).
 
-[GEPA recipe.yaml](../../../library/algorithms/gepa/recipe.yaml) declares the algorithm's editable boundary and default bindings:
+[GEPA recipe.yaml](../../../corsi/algorithm/gepa/recipe.yaml) declares the algorithm's editable boundary and default bindings:
 
 ```yaml
 scope_limit:
@@ -167,13 +167,13 @@ loop:
   run_seed: 42
 ```
 
-Algorithm templates (`library/algorithms/<algo>/recipe.yaml`) must declare top-level `scope_limit` (`editable`/`readonly` set to `"any"` or subsets of `prompt`, `skill`, `tool`, `plugin`, `code`, `config`), `orchestrator`, and `loop` (omitting `orchestrator.config.seed`). Full user configs must declare `target.kind` (`agent` or `workspace`), `scope`, `evaluation`, and related sections, and must **not** declare top-level `scope_limit`.
+Algorithm templates (`corsi/algorithm/<algo>/recipe.yaml`) must declare top-level `scope_limit` (`editable`/`readonly` set to `"any"` or subsets of `prompt`, `skill`, `tool`, `plugin`, `code`, `config`), `orchestrator`, and `loop` (omitting `orchestrator.config.seed`). Full user configs must declare `target.kind` (`agent` or `workspace`), `scope`, `evaluation`, and related sections, and must **not** declare top-level `scope_limit`.
 
 Custom implementations can be bound directly in full configs by module and class:
 
 ```yaml
 filter:
-  module: library.common.operators.filter.prompt_length
+  module: corsi.orchestration.operator.filter.prompt_length
   name: PromptLengthLimit
   config: {max_bytes: 2048}
 ```
@@ -181,18 +181,18 @@ filter:
 To register short names programmatically via Python API:
 
 ```python
-from corsi.kernel.registry import builtin_registry
+from corsi.orchestration.registry import builtin_registry
 from corsi.kernel.recipe import load_recipe
 
 registry = builtin_registry()
 registry.register(
-    "filter", "prompt_length", module="library.common.operators.filter.prompt_length",
+    "filter", "prompt_length", module="corsi.orchestration.operator.filter.prompt_length",
     implementation="PromptLengthLimit",
 )
 recipe = load_recipe("recipe.yaml", registry=registry)
 ```
 
-The default ACE recipe stores its Playbook at the tail of `prompts/system.md`. To seed a Playbook, add a blank line after the instruction text, a standalone line containing `<!-- flashrsi:ace-playbook -->`, and Playbook entries below it. [Default ACE recipe](../../../library/algorithms/ace/recipe.yaml)
+The default ACE recipe stores its Playbook at the tail of `prompts/system.md`. To seed a Playbook, add a blank line after the instruction text, a standalone line containing `<!-- flashrsi:ace-playbook -->`, and Playbook entries below it. [Default ACE recipe](../../../corsi/algorithm/ace/recipe.yaml)
 
 For a standalone JSON Playbook, create `knowledge/playbook.json` initialized with `{"entries": []}`. Under the `default` orchestrator, bind `ace_reflection` and `ace_playbook` with `optimization_object: {kind: playbook, paths: [knowledge/playbook.json]}`, point `components.playbook` at the same path, and mark it editable in Scope.
 
@@ -200,14 +200,14 @@ For a standalone JSON Playbook, create `knowledge/playbook.json` initialized wit
 
 Operators conform to stage interfaces and validate configuration during assembly. Orchestrators invoke stages through the managed runtime with stable call keys and explicit branch terminal and stopping conditions.
 
-Optimize operators backed by a managed Agentic Worker can return a stable object or role identity from `session_scope(ctx)` and enable continuation via `config.session.enabled`. The operator shapes edit requests and interprets outputs; the Worker manages session leases, workspaces, and receipts. [Continuous session configuration](../../../library/README.md)
+Optimize operators backed by a managed Agentic Worker can return a stable object or role identity from `session_scope(ctx)` and enable continuation via `config.session.enabled`. The operator shapes edit requests and interprets outputs; the Worker manages session leases, workspaces, and receipts. [Continuous session configuration](../../../corsi/orchestration/README.md)
 
 ## 2. Add a Benchmark
 
 Adding a Benchmark defines what a Target sees for each task, how responses are scored, and how task scores aggregate. The framework handles assembly, execution, and archiving.
 
 ```text
-adapters/benchmarks/
+corsi/adapters/benchmark/
 └── <name>/
     ├── benchmark.py   # Config, task preparation, and single-task grading
     ├── data.py        # Optional: dataset loading and conversion
@@ -232,11 +232,11 @@ conditions:
       kind: git_patch
 ```
 
-Each task provides `base_commit` and a repository artifact receipt (`key`, `sha256`) in `Task.execution_input.workspace`. The prompt remains in `public_input` while reference answers and official tests stay private. For repository Q&A, declare `workspace.kind: git` and `result.kind: text`; omitting execution declarations uses the standard Harness working directory and collects text answers. [Benchmark contract](../../../src/corsi/contracts/benchmark.py)
+Each task provides `base_commit` and a repository artifact receipt (`key`, `sha256`) in `Task.execution_input.workspace`. The prompt remains in `public_input` while reference answers and official tests stay private. For repository Q&A, declare `workspace.kind: git` and `result.kind: text`; omitting execution declarations uses the standard Harness working directory and collects text answers. [Benchmark contract](../../../corsi/contracts/benchmark.py)
 
 ### 2.2 Implement the scoring protocol
 
-Implement the four [Benchmark contract](../../../src/corsi/contracts/benchmark.py) methods in `benchmark.py`:
+Implement the four [Benchmark contract](../../../corsi/contracts/benchmark.py) methods in `benchmark.py`:
 
 - `resolve_config(config, *, base_dir)` validates custom config and resolves relative paths.
 - `prepare(config, context) -> PreparedBenchmark` emits tasks, stores artifacts, and declares the primary metric, unit, aggregation, and execution-failure substitute score.
@@ -245,13 +245,13 @@ Implement the four [Benchmark contract](../../../src/corsi/contracts/benchmark.p
 
 External environments may score during execution and attach a top-level `score_receipt` bound to snapshot, task content, repetition, conditions, metric, and evidence references. The framework validates handoff structure only; the Benchmark must still verify conditions, protocol, and raw evidence before returning `TaskScore`. See [Target bridge example](../../../examples/target_bridge/README.md). CANN Target executes and measures; the Benchmark accepts verified receipts or invokes the same evaluator once without looping on failure.
 
-Text graders read `ExecutionResult.answer`. For Git patches, the framework publishes `result_artifacts.git_patch`; graders read verified bytes via `context.read_execution_artifact(result, "git_patch")`. [SWE-bench grader](../../../adapters/benchmarks/swebench/benchmark.py)
+Text graders read `ExecutionResult.answer`. For Git patches, the framework publishes `result_artifacts.git_patch`; graders read verified bytes via `context.read_execution_artifact(result, "git_patch")`. [SWE-bench grader](../../../corsi/adapters/benchmark/swebench/benchmark.py)
 
 Verify scoring rules against concrete cases: for reference `New York` and prediction `York`, SearchQA `skillopt-hard-f1` outputs Hard `0` and token F1 `2/3`—a legitimate graded zero.
 
 ### 2.3 Register names and evaluation modes
 
-Bind canonical names in the [Benchmark registry](../../../adapters/benchmarks/registry.py) so users select them via `use`. Distinguish multiple scoring or split modes with `variant` and document what each score represents:
+Bind canonical names in the [Benchmark registry](../../../corsi/adapters/benchmark/registry.py) so users select them via `use`. Distinguish multiple scoring or split modes with `variant` and document what each score represents:
 
 ```yaml
 evaluation:
@@ -267,7 +267,7 @@ Custom implementations can also be referenced directly via `module`, `name`, and
 
 ### 2.4 Optional: expose tools to stage Agents
 
-Declare tool names, parameters, output schema, and handlers in `tools.py`, then return supported tools from `stage_tools(config)`. Tools receive `invoke(arguments, *, context)` and return `ToolResult`, with framework-supplied workspace, deadline, and shared stage state. See [tool contract](../../../src/corsi/contracts/benchmark_tools.py).
+Declare tool names, parameters, output schema, and handlers in `tools.py`, then return supported tools from `stage_tools(config)`. Tools receive `invoke(arguments, *, context)` and return `ToolResult`, with framework-supplied workspace, deadline, and shared stage state. See [tool contract](../../../corsi/contracts/benchmark_tools.py).
 
 Recipes enable stage tools via `benchmark_tools` inside operator config, such as CANNBench's fixed-operator Optimize stage:
 
@@ -292,8 +292,8 @@ Container-based external Targets declaring `broker_requirements` are documented 
 ## 3. Add a Harness: JiuwenSwarm walkthrough
 
 ```text
-src/corsi/
-├── agents/
+corsi/
+├── harness/
 │   ├── registry.py                     # Name, roles, and entrypoints
 │   └── jiuwenswarm/
 │       ├── __init__.py                  # Config, initial resources, and validation
@@ -304,43 +304,42 @@ src/corsi/
 │       ├── seed/                       # Initial candidate assets
 │       └── runtime/                    # Backend runtime code
 └── adapters/
-    ├── targets/harness/
-    │   ├── agent.py                    # Shared AgentTarget
-    │   └── dispatch.py                 # Host and container dispatch
-    └── workers/                        # Shared execution, workspace, and session helpers
-adapters/
-├── targets/harness/jiuwenswarm.py       # JiuwenSwarm container task entrypoint
-└── workers/
-    └── jiuwenswarm/
-        ├── worker.py                    # Worker calls and edit receipts
-        ├── prompts.py                   # Worker prompt templates
-        └── session.py                   # Native continuous session driver
+    ├── target/
+    │   ├── harness/
+    │   │   ├── agent.py                # Shared AgentTarget
+    │   │   ├── dispatch.py             # Host and container dispatch
+    │   │   └── jiuwenswarm.py          # JiuwenSwarm container task entrypoint
+    └── worker/                         # Shared execution, workspace, and session helpers
+        └── jiuwenswarm/
+            ├── worker.py                # Worker calls and edit receipts
+            ├── prompts.py               # Worker prompt templates
+            └── session.py               # Native continuous session driver
 tests/
 ├── unit_tests/
 │   ├── agents/jiuwenswarm/              # Resource loading, env, and backend runs
 │   └── adapters/workers/jiuwenswarm/    # Editing, Broker, and receipt behavior
-└── system_tests/agents/jiuwenswarm/     # Assembly, real backend calls, and recovery
+└── system_tests/harness/jiuwenswarm/     # Assembly, real backend calls, and recovery
 ```
 
 ### 3.1 Define Target and Worker roles
 
-To run locally or bridge a custom runtime, subclass `corsi.adapters.targets.base.SnapshotTarget` and implement `run_candidate`. The base class prepares actual parent resources and remaining timeout; subclasses receive public tasks and handle execution, stop, and result reporting. See [Target bridge example](../../../examples/target_bridge/README.md). Native execution uses `corsi.adapters.targets.local.LocalTarget` (preserving the full `AgentTarget` flow); simple commands can use `corsi.adapters.targets.command.LocalCommandTarget` passing task JSON over stdin.
+To run locally or bridge a custom runtime, subclass `corsi.adapters.target.base.SnapshotTarget` and implement `run_candidate`. The base class prepares actual parent resources and remaining timeout; subclasses receive public tasks and handle execution, stop, and result reporting. See [Target bridge example](../../../examples/target_bridge/README.md). Native execution uses `corsi.adapters.target.local.LocalTarget` (preserving the full `AgentTarget` flow); simple commands can use `corsi.adapters.target.command.LocalCommandTarget` passing task JSON over stdin.
 
 Targets execute evaluated candidates; Workers handle diagnosis or edit tasks. A Harness may supply either role or both. JiuwenSwarm registers both a task runner and a Worker so solver and editor backends can be chosen independently.
 
-When adding a Harness, reuse `AgentTarget` and shared Worker execution helpers before adding backend-specific entrypoints. See [Harness module conventions](../../../src/corsi/agents/AGENTS.md).
+When adding a Harness, reuse `AgentTarget` and shared Worker execution helpers before adding backend-specific entrypoints. See [Harness module conventions](../../../corsi/harness/AGENTS.md).
 
 ### 3.2 From initial resources to candidate execution
 
 JiuwenSwarm's `materialize_benchmark` prepares initial directories, and `resources.yaml` declares evolvable categories such as `prompt` and `skill`. After preparation, the framework versions candidates and passes the actual evaluated snapshot directory to the runner.
 
-For example, when Optimize edits `prompts/system.md` from A to B, `JiuwenSwarmAdapter` reads B from the candidate directory passed to it—never back from seed A. [Resource setup](../../../src/corsi/agents/jiuwenswarm/__init__.py) · [Task runner](../../../src/corsi/agents/jiuwenswarm/runner.py)
+For example, when Optimize edits `prompts/system.md` from A to B, `JiuwenSwarmAdapter` reads B from the candidate directory passed to it—never back from seed A. [Resource setup](../../../corsi/harness/jiuwenswarm/__init__.py) · [Task runner](../../../corsi/harness/jiuwenswarm/runner.py)
 
 New runners accept candidate directory, question, working directory, and execution context, returning answer, trace, usage, and errors. JiuwenSwarm implements async execution in `arun_task` while the base class provides sync wrappers. Clean up launched resources on timeout or cancellation.
 
 ### 3.3 Register resources, environments, and entrypoints
 
-Register capabilities in the [Harness registry](../../../src/corsi/agents/registry.py) following `jiuwenswarm`:
+Register capabilities in the [Harness registry](../../../corsi/harness/registry.py) following `jiuwenswarm`:
 
 | Field | Role in JiuwenSwarm |
 | --- | --- |
@@ -349,7 +348,7 @@ Register capabilities in the [Harness registry](../../../src/corsi/agents/regist
 | `task` | Loads `runner:JiuwenSwarmAdapter` |
 | `candidate_check` | Validates whether a full candidate loads in the backend |
 | `scoped_resource_check` | Validates backend-specific constraints on Filter-visible resources |
-| `container_entry` | Points to `adapters.targets.harness.jiuwenswarm:main` |
+| `container_entry` | Points to `corsi.adapters.target.harness.jiuwenswarm:main` |
 | `workspace_entry` | Optional: executes candidates in a framework-prepared Git workspace |
 | `workspace_validate` | Optional: checks candidate assets before Git workspace dispatch |
 | `worker` | Selects `JiuwenSwarmBrokerWorker` |
@@ -357,15 +356,15 @@ Register capabilities in the [Harness registry](../../../src/corsi/agents/regist
 | `environment_load` | Reads metadata and paths during planning |
 | `environment_check` | Checks dependencies, sources, and executability |
 
-Backend checks cover format and loading only. Shared permission, syntax, and deduplication checks live in [ResourceGuard](../../../library/common/operators/filter/resource_guard.py) alongside independent substrate Scope enforcement. Setup installs environments explicitly; planning only reads prepared metadata.
+Backend checks cover format and loading only. Shared permission, syntax, and deduplication checks live in [ResourceGuard](../../../corsi/orchestration/operator/filter/resource_guard.py) alongside independent substrate Scope enforcement. Setup installs environments explicitly; planning only reads prepared metadata.
 
 Workspace entrypoints receive candidate assets and the prepared checkout, returning answer, trace, usage, error, and boolean `ready_for_result`. The framework extracts text or patches as declared by the Benchmark after verifying Broker cleanup and trusted gateway evidence. [Harness spec](../../../.agents/agent-docs/specs/S-15-agent-components.md)
 
 ### 3.4 Connect editing capabilities
 
-The [JiuwenSwarm Worker adapter](../../../adapters/workers/jiuwenswarm/worker.py) handles edit calls and receipts via container tasks. Under `adapters/workers/<backend>/`, `worker.py` handles standard calls and `session.py` declares `SESSION_DRIVER` (implement `SessionDriver` for native continuation, or set `None` so assembly fails cleanly when continuous sessions are requested). Shared session management lives in `src/corsi/adapters/workers/continuous_session/`.
+The [JiuwenSwarm Worker adapter](../../../corsi/adapters/worker/jiuwenswarm/worker.py) handles edit calls and receipts via container tasks. Under `corsi/adapters/worker/<backend>/`, `worker.py` handles standard calls and `session.py` declares `SESSION_DRIVER` (implement `SessionDriver` for native continuation, or set `None` so assembly fails cleanly when continuous sessions are requested). Shared session management lives in `corsi/adapters/worker/continuous_session/`.
 
-Reuse staging, managed execution, and receipt mechanisms when adding a Worker. Target and Worker can use different backends; see [JiuwenSwarm Target with LiteAgent Worker](../../../examples/searchqa_harness/variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-ahe.yaml).
+Reuse staging, managed execution, and receipt mechanisms when adding a Worker. Target and Worker can use different backends; see [JiuwenSwarm Target with LiteAgent Worker](../../../examples/searchqa/README.md#切换算法与-harness无需复制-yaml).
 
 ### 3.5 Interface and behavior requirements
 
@@ -374,14 +373,14 @@ Harnesses must load the actual selected candidate assets, return outputs, usage,
 ## 4. Sandbox SPI, Model RSI, and verification
 
 - **Custom sandbox and admission**: Implement `SandboxBackend` (`corsi.sandbox_backends`) or `AdmissionController` (`corsi.sandbox_admissions`); see [Configure sandbox](configure/sandbox.md) and [Sandbox and admission SPI](../reference/api/sandbox-and-isolation.md).
-- **Declarative grading and Harbor two-stage**: `configured` ([ConfiguredBenchmark](../../../adapters/benchmarks/configured/benchmark.py)) supports rule/LLM/VLM checks; `harbor` ([Harbor example](../../../examples/harbor/README.md)) uses Stage A sandbox execution plus Stage B offline verification.
+- **Declarative grading and Harbor two-stage**: `configured` ([ConfiguredBenchmark](../../../corsi/adapters/benchmark/configured/benchmark.py)) supports rule/LLM/VLM checks; `harbor` ([Harbor example](../../../examples/harbor/README.md)) uses Stage A sandbox execution plus Stage B offline verification.
 - **Model RSI**: Evolve weights via `ModelRef`, `BlobStore`, and `TrainerPort`; see [Configure and run Model RSI](configure/model-rsi.md) and [Adapters and harnesses API](../reference/api/adapters-and-harnesses.md).
 
 Verify extensions with targeted offline unit tests followed by `uv run corsi doctor --config <config.yaml> --components`, confirming exit code `0` with no binding, capability, or resource errors.
 
 ## 5. Advanced orchestration and external Target contracts
 
-This section targets developers building async decision streams, search verdict archives, `Optimize` history queries, or standalone container Broker bridges. Prerequisites include familiarity with [managed runtime](../../../src/corsi/orchestration/runtime.py) call-key stability and Brokers advertising capabilities such as `worker_history_v1` or `external_tasks_v1`.
+This section targets developers building async decision streams, search verdict archives, `Optimize` history queries, or standalone container Broker bridges. Prerequisites include familiarity with [managed runtime](../../../corsi/orchestration/runtime.py) call-key stability and Brokers advertising capabilities such as `worker_history_v1` or `external_tasks_v1`.
 
 ### 5.1 Recover completion-ordered search
 

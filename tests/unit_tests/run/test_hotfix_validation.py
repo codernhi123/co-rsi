@@ -5,8 +5,8 @@ import copy
 
 import pytest
 
+from corsi.application.hotfix import _validate
 from corsi.kernel.recipe import normalize_recipe
-from corsi.run.hotfix import _validate
 
 
 @pytest.mark.usefixtures("configuration_checks")

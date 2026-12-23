@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from adapters.benchmarks.games.tank.context.engine import Arena, parse_packet
-from tests.unit_tests.adapters.workers.continuous_session.session_inputs import (
+from corsi.adapters.benchmark.games.tank.context.engine import Arena, parse_packet
+from tests.unit_tests.adapters.worker.continuous_session.session_inputs import (
     fixture_import_path as fixture_import_path,
 )
 

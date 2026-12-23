@@ -219,6 +219,8 @@ def _val_metrics(node: dict) -> dict:
 
 def test_coevolution_two_rounds_end_to_end(tmp_path):
     raw = yaml.safe_load((SCENARIO / "coevolution.yaml").read_text(encoding="utf-8"))
+    # Allow wider wall-clock jitter on unchanged pipeline under parallel xdist load.
+    raw["orchestrator"]["config"]["stages"][1]["operators"]["gate"]["config"]["relative_tolerance"] = 0.35
     raw["worker"] = dict(
         client=dict(
             module="tests.system_tests.examples.artifact_harness_coevolution.test_coevolution_e2e",

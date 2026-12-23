@@ -117,8 +117,8 @@ def test_unpriced_cost_limit_is_durably_disabled(recipe_config, tmp_path):
 def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from corsi.adapters.targets.harness import agent
-    from corsi.adapters.targets.harness.legacy import SnapshotHarness
+    from corsi.adapters.target import agent
+    from corsi.adapters.target.harness.legacy import SnapshotHarness
     from corsi.contracts.benchmark import AdapterError, Task
     from corsi.substrate.metering.external_usage import UsageStats
     from corsi.substrate.storage.snapshot_store import (

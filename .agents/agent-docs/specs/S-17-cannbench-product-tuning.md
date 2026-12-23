@@ -7,23 +7,23 @@ id: S-17-cannbench-product-tuning
 modules:
 - cannbench
 files:
-- adapters/benchmarks/cannbench/benchmark.py
-- adapters/benchmarks/cannbench/tools.py
-- adapters/benchmarks/cannbench/feedback.py
-- adapters/targets/cannbench/product.py
-- src/corsi/kernel/state/history.py
-- library/common/operators/optimize/agentic_mutator.py
+- corsi/adapters/benchmark/cannbench/benchmark.py
+- corsi/adapters/benchmark/cannbench/tools.py
+- corsi/adapters/benchmark/cannbench/feedback.py
+- corsi/adapters/target/cannbench/product.py
+- corsi/kernel/state/history.py
+- corsi/orchestration/operator/optimize/agentic_mutator.py
 - examples/cannbench/knowledge/build_bundle.py
 - examples/cannbench/knowledge/knowledge_query.py
 - examples/cannbench/src/optimize_operator.py
-- containers/cannbench/compose.yaml
-- containers/cannbench/Dockerfile
+- examples/cannbench/docker/compose.yaml
+- examples/cannbench/docker/Dockerfile
 - examples/cannbench/src/checks.py
 - examples/cannbench/src/gate.py
-- library/common/operators/diagnose/artifact.py
-- library/common/operators/optimize/artifact.py
-- library/common/operators/filter/task_function.py
-- library/common/operators/gate/task_function.py
+- corsi/orchestration/operator/diagnose/artifact.py
+- corsi/orchestration/operator/optimize/artifact.py
+- corsi/orchestration/operator/filter/task_function.py
+- corsi/orchestration/operator/gate/task_function.py
 ---
 
 
@@ -33,7 +33,7 @@ files:
 
 ## CANNBot 角色与只读资源
 
-平台编排替代 CANNBot 主 Agent。镜像按 `containers/cannbench/cannbot.lock.json` 固定官方 cannbot、skills 和 knowledge 提交，原文、参考文件及许可证保留在 `/opt/cannbot`。构建时完成知识索引及校验，会话中不安装或更新资源。`stages/` 复制官方 perf 插件与其 Skill 依赖，保持相对引用可解析；index 打包不得改写知识卡内容。
+平台编排替代 CANNBot 主 Agent。镜像按 `examples/cannbench/docker/cannbot.lock.json` 固定官方 cannbot、skills 和 knowledge 提交，原文、参考文件及许可证保留在 `/opt/cannbot`。构建时完成知识索引及校验，会话中不安装或更新资源。`stages/` 复制官方 perf 插件与其 Skill 依赖，保持相对引用可解析；index 打包不得改写知识卡内容。
 
 装配将分析与实现的官方主 Skill 正文预载到对应 objective，并附加 `task/CANNBOT.md` 的权限、工具和交付映射。缺少已声明角色文件时失败；仓外离线装配没有资源目录时保留显式加载路径指令，不构成真实运行已加载证明。`prepare_seed` 冻结平台映射和可获取的 CANNBot manifest，其他技能与知识由 Agent 按官方引用读取。旧 `resource-root` 知识包继续只读提供，不上传验证机；验证侧只接收源码和平台测量脚本。
 

@@ -13,8 +13,8 @@ import pytest
 from corsi.kernel.assembly import create_run
 from corsi.kernel.recipe import normalize_recipe
 from corsi.kernel.state.journal import Journal
+from corsi.orchestration.operator.filter.resource_guard import ResourceGuard
 from corsi.substrate.storage.archive import Archive
-from library.common.operators.filter.resource_guard import ResourceGuard
 from tests.support.paths import PROJECT
 
 pytestmark = pytest.mark.replay_e2e
@@ -73,12 +73,13 @@ def test_resume_reuses_filter_across_source_changes(recipe_config, tmp_path):
     changed_files = []
     for changed in (
         filter_module,
-        "library.common.operators.filter.resource_guard",
-        "corsi.agents.jiuwenswarm",
+        "corsi.orchestration.operator.filter.resource_guard",
+        "corsi.harness.jiuwenswarm",
     ):
         package_name = changed.split(".")[0]
         package = Path(import_module(package_name).__file__).parent
-        shutil.copytree(package, overlay / package_name, ignore=shutil.ignore_patterns("__pycache__"))
+        if not (overlay / package_name).exists():
+            shutil.copytree(package, overlay / package_name, ignore=shutil.ignore_patterns("__pycache__"))
         original = Path(import_module(changed).__file__)
         modified = overlay / package_name / original.relative_to(package)
         modified.write_bytes(original.read_bytes() + b"\n_SOURCE_CHANGE_MARKER = __name__\n")
@@ -106,7 +107,7 @@ with resume_run(Path(directory)) as run:
             *changed_files,
         ],
         cwd=tmp_path,
-        env=dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (overlay, PROJECT / "src", PROJECT)))),
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (overlay, PROJECT)))),
         check=True,
     )
     archive = Archive(directory, run_id, snapshots={run_id: snapshots}, read_only=True)

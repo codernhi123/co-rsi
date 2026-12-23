@@ -32,10 +32,10 @@ DOC_FILES = {
     "CONTRIBUTING.md",
     "CLAUDE.md",
     "AGENTS.md",
-    "src/corsi/agents/AGENTS.md",
-    "src/corsi/agents/CLAUDE.md",
+    "corsi/harness/AGENTS.md",
+    "corsi/harness/CLAUDE.md",
 }
-CODE_ROOTS = ("src/corsi/", "library/", "adapters/", "examples/", "plugins/", "apps/")
+CODE_ROOTS = ("corsi/", "examples/", "plugins/")
 PYTEST = ("-m", "pytest", "-v", "-n", "2", "--dist=worksteal")
 RULE_FAILURE = 7
 HUB_FANOUT_LIMIT = 15
@@ -244,7 +244,7 @@ def check_collection(root, targets):
 
 
 def module(path):
-    parts = PurePosixPath(path.removeprefix("src/")).with_suffix("").parts
+    parts = PurePosixPath(path).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
@@ -294,7 +294,7 @@ def reverse_imports(root, paths, changed):
 def mirror(path):
     for root in CODE_ROOTS:
         if path.startswith(root):
-            relative = PurePosixPath(path.removeprefix(root) if root == "src/corsi/" else path)
+            relative = PurePosixPath(path.removeprefix(root) if root == "corsi/" else path)
             return UT + str(relative.with_name("test_" + relative.name))
     return None
 
@@ -346,13 +346,13 @@ def shared(path):
 
 
 def _subsystem(path):
-    stripped = path.removeprefix("src/corsi/")
+    stripped = path.removeprefix("corsi/")
     parts = PurePosixPath(stripped).parts
     if not parts:
         return ""
-    if path.startswith("src/corsi/"):
+    if path.startswith("corsi/"):
         return f"corsi/{parts[0]}"
-    if parts[0] in {"adapters", "library", "examples", "experiments", "plugins", "apps"} and len(parts) >= 2:
+    if parts[0] in {"examples", "plugins"} and len(parts) >= 2:
         return f"{parts[0]}/{parts[1]}"
     return parts[0]
 

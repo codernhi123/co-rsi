@@ -13,7 +13,7 @@
 
 Normal 配方在候选 Train 评测前运行 `JiuwenNativePromptFilter`。它复用 AHE 的作用域、语法、去重与变更清单校验，再比较 Python AST。仅允许修改 `SYSTEM_PROMPT`、`BASH_DESCRIPTION`、`READ_FILE_DESCRIPTION` 和 `READ_FILE_LIMIT_DESCRIPTION` 四个字符串常量。每项不得超过初始版本字符数的 130%，须保留格式化占位符、转换和格式说明。仅调整排版、恢复已有版本、引入 SWE-bench 标记、实例 ID 或训练仓库名称的候选会被拒绝。仓库名从 Train 的实例 ID 提取，关键词检查可能误判同名工具，也无法识别所有语义上的过拟合。
 
-拒绝记录为 `rejected_filter`，保留父本并跳过候选评测。诊断和生成候选已发生的开销仍计入预算。Code 配置只开放系统提示构建文件。切换到 Code 时需同步更新优化目标和 `required_entries`，并改用通用的 `library.algorithms.ahe.operators.filter.ahe_manifest_filter.AHEManifestFilter`。Normal 专用过滤器不适用 Code 的函数式提示构建逻辑。
+拒绝记录为 `rejected_filter`，保留父本并跳过候选评测。诊断和生成候选已发生的开销仍计入预算。Code 配置只开放系统提示构建文件。切换到 Code 时需同步更新优化目标和 `required_entries`，并改用通用的 `corsi.algorithm.ahe.operators.filter.ahe_manifest_filter.AHEManifestFilter`。Normal 专用过滤器不适用 Code 的函数式提示构建逻辑。
 
 示例使用一体机私有的 `source_environment`。在其他机器上请换成已准备好的同版本源码环境，确保存在所选文件，且 Broker 能挂载该环境的 `artifacts` 目录。测试标记和验证用的候选不属于正式基线。
 
@@ -34,7 +34,7 @@ workspace_mode: normal  # 可改为 code，省略此项时默认 code
 
 运行期仓库测试依赖由 Agent 镜像提供，官方判分镜像独立。更新适配器后需用对应源码重新构建运行镜像。
 
-[SWE-bench 官方数据指南](https://github.com/SWE-bench/SWE-bench/blob/main/docs/guides/datasets.md)将 Verified 定义为 500 道经人工核查的实例，数据集只有官方 `test` split。[官方 Hugging Face 数据集](https://huggingface.co/datasets/SWE-bench/SWE-bench_Verified)的接入版本固定在提交 `78f471bf655a3137b2e8a75af1501690ec009ec3`；`data/test-00000-of-00001.parquet` 的 SHA-256 为 `030cfd7f2a704c4c0226e7f104c725a3b41230b1d3517f9c915ad7ea5be3fa25`。文件来源及摘要登记在 `adapters/benchmarks/swebench/assets/verified_source.json`。
+[SWE-bench 官方数据指南](https://github.com/SWE-bench/SWE-bench/blob/main/docs/guides/datasets.md)将 Verified 定义为 500 道经人工核查的实例，数据集只有官方 `test` split。[官方 Hugging Face 数据集](https://huggingface.co/datasets/SWE-bench/SWE-bench_Verified)的接入版本固定在提交 `78f471bf655a3137b2e8a75af1501690ec009ec3`；`data/test-00000-of-00001.parquet` 的 SHA-256 为 `030cfd7f2a704c4c0226e7f104c725a3b41230b1d3517f9c915ad7ea5be3fa25`。文件来源及摘要登记在 `corsi/adapters/benchmark/swebench/assets/verified_source.json`。
 
 `benchmark.use: swebench` 搭配 `source: swebench_verified_v1`，沿用已有 Git 工作区准备、可信补丁交接及 SWE-bench 4.1.0 官方评分器。数据准备下载约 6.3 MB 的 Parquet 并校验摘要，选中题目仍需获取固定基础提交；评分需要 Linux、Docker 和 SWE-bench 4.1.0。运行前准备绝对路径的 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS` 存储目录及[常规环境](README.md#快速开始)。
 

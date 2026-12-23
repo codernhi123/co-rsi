@@ -13,10 +13,10 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.contracts.benchmark import AdapterError, Task
+from corsi.kernel.dispatch.worker import ProcessExecutor
+from corsi.kernel.evaluation.evaluator import Evaluator, Recovery
 from corsi.kernel.evaluation.managed import ManagedEvaluation
-from corsi.kernel.execution.supervisor import ProcessExecutor
 from corsi.kernel.scheduling import Coordinator
-from corsi.substrate.evaluation.evaluator import Evaluator, Recovery
 from corsi.substrate.process.slots import resource_slot
 from tests.support.benchmark import evaluation_prepared
 

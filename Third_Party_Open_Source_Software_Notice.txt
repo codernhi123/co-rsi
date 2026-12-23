@@ -14,7 +14,7 @@ Copyright Notice and License Texts
 Software: openJiuwen agent-core paper_scoring prompts
 Copyright notice: The two distributed prompt files carry no individual copyright line.
 License: Apache License, Version 2.0
-Files: src/corsi/adapters/benchmarks/paper/judge/prompts/
+Files: corsi/adapters/benchmark/paper/judge/prompts/
   paper_scoring_rubric.md
   paper_scoring_experiment_rigor.md
 Source: https://gitcode.com/openJiuwen/agent-core
@@ -710,13 +710,13 @@ The platform SDK wheel includes Claude Code CLI 2.1.332, distributed under separ
 
 JiuwenSwarm runtime image
 
-The backend installs the source revisions listed in src/corsi/agents/jiuwenswarm/sources.json.
+The backend installs the source revisions listed in corsi/harness/jiuwenswarm/sources.json.
 The installed distributions of JiuwenSwarm, agent-core, agent-protocol and agent-runtime
 retain their respective licensing and attribution information.
 
 Cooperative kitchen public reference data
 
-adapters/benchmarks/games/kitchen/context/maps and the public rule/schema reference files
+corsi/adapters/benchmark/games/kitchen/context/maps and the public rule/schema reference files
 are sourced from AGX kitchen documentation, as recorded in examples/kitchen_coop/README.md.
 Source: https://agx.cool/docs/kitchen.zh.md and https://agx.cool/docs/schema/maps/kitchen.html
 Copyright remains with the original authors. No explicit open-source license was identified
@@ -725,5 +725,5 @@ The local-kitchen-v2 engine and seed policies are independently implemented.
 
 Software: SkillOpt prompt templates
 Copyright (c) 2026 Microsoft Corporation
-License: MIT (full text in library/algorithms/skillopt/prompts/LICENSE)
+License: MIT (full text in corsi/algorithm/skillopt/prompts/LICENSE)
 Source: https://github.com/microsoft/SkillOpt/tree/79124b37e9a6371e13b753f8bcd7adb1e493ade1/skillopt/prompts

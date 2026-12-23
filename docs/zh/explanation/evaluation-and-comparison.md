@@ -23,7 +23,7 @@ Co-RSI 在两阶段评测层通过 `VerdictState` 显式拆分三态结果，并
 - **常规任务报告**：用 `score_source` 区分真实判分与预声明失败分；`complete`、`valid` / `coverage`、`failure_scored` 各自独立统计。标为 `zero_is_failure` 的指标默认用 0，耗时等指标须显式声明失败分。
 - **两阶段评测聚合（`aggregate_outcomes`）**：输出 `total`、`graded_count`、`no_verdict_count`、`guardrail_rejected_count`、`no_verdict_rate`、`judged_mean_score`（仅对 `GRADED` 求均值）以及 `conservative_mean_score`（分母含 `GUARDRAIL_REJECTED`，仍排除 `NO_VERDICT` 设施故障）。
 
-源码入口：[三态裁决与聚合](../../../src/corsi/substrate/evaluation/outcomes.py) · [护栏校验](../../../src/corsi/substrate/evaluation/guardrail_check.py) · [评测引擎](../../../src/corsi/substrate/evaluation/evaluator.py) · [报告契约](../../../src/corsi/contracts/evaluation.py)
+源码入口：[三态裁决与聚合](../../../corsi/kernel/evaluation/outcomes.py) · [护栏校验](../../../corsi/substrate/storage/guardrail_check.py) · [评测引擎](../../../corsi/kernel/evaluation/evaluator.py) · [报告契约](../../../corsi/contracts/evaluation.py)
 
 ---
 
@@ -43,7 +43,7 @@ Co-RSI 在两阶段评测层通过 `VerdictState` 显式拆分三态结果，并
 | 已采集产物层 | `ArtifactManifest` + 哈希校验产物目录 | 更换 `VerifierBundle`、重跑离线脚本 | 清单不完整、必填产物缺失或 SHA-256 不匹配 |
 | 补丁与环境层 | 源码补丁 + 当时的依赖与容器状态 | 运行时快照与依赖均已冻结且可复现 | 缺乏运行态现场（如远端临时数据库或外部动态状态） |
 
-源码入口：[两阶段拆包与清单](../../../src/corsi/substrate/evaluation/bundles.py) · [离线复评](../../../src/corsi/substrate/evaluation/regrade.py)
+源码入口：[两阶段拆包与清单](../../../corsi/kernel/evaluation/bundles.py) · [离线复评](../../../corsi/kernel/evaluation/regrade.py)
 
 ---
 
@@ -64,7 +64,7 @@ Co-RSI 在两阶段评测层通过 `VerdictState` 显式拆分三态结果，并
 
 > **三类易混结论的分界**：候选获得评分（仅证明已完成评测）≠ 候选被晋升（在 Validation 胜出）≠ 最终测试改善（必须由基线与最终选中版本在同条件下的两份完整 Test 报告共同证明）。
 
-源码入口：[Gate 输入校验](../../../src/corsi/contracts/validation.py) · [跨运行比较](../../../src/corsi/views/comparison.py)
+源码入口：[Gate 输入校验](../../../corsi/contracts/validation.py) · [跨运行比较](../../../corsi/report/comparison.py)
 
 ---
 
@@ -86,7 +86,7 @@ Co-RSI 在两阶段评测层通过 `VerdictState` 显式拆分三态结果，并
 
 报价文件查找顺序、档位规则与校验约束见[模型报价规范](../reference/model-pricing.md)。
 
-源码入口：[观测流](../../../src/corsi/substrate/telemetry/observation_stream.py) · [日志脱敏](../../../src/corsi/substrate/telemetry/log_redaction.py) · [计量与报价](../../../src/corsi/substrate/metering/pricing.py)
+源码入口：[观测流](../../../corsi/substrate/telemetry/observation_stream.py) · [日志脱敏](../../../corsi/substrate/telemetry/log_redaction.py) · [计量与报价](../../../corsi/substrate/metering/pricing.py)
 
 ---
 

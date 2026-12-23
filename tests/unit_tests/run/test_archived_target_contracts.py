@@ -8,20 +8,19 @@ from copy import deepcopy
 import pytest
 import yaml
 
-from corsi.adapters.shared.harness_options import normalize_native
+from corsi.application.experiment import load_experiment, plan_experiment, prepare_experiment
+from corsi.application.harness import target_configuration
+from corsi.application.recipe.loader import run_mode
+from corsi.application.resource_transfer import selected_resources, transfer_inputs
 from corsi.contracts.models import FileState
+from corsi.harness.harness_options import normalize_native
 from corsi.kernel.recipe import normalize_recipe
 from corsi.kernel.state.journal import Journal
-from corsi.run.config import run_mode
-from corsi.run.experiment import load_experiment, plan_experiment, prepare_experiment
-from corsi.run.harness import target_configuration
-from corsi.run.resource_transfer import selected_resources
-from corsi.run.run_format import publish
+from corsi.kernel.state.run import publish
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
-from corsi.views.comparison import transfer_inputs
 from tests.support.paths import PROJECT
-from tests.unit_tests.agents.jiuwenswarm.planning_fixtures import _native
+from tests.unit_tests.harness.jiuwenswarm.planning_fixtures import _native
 from tests.unit_tests.run.experiment_configurations import entry, write_config, write_single_config
 from tests.unit_tests.run.synthetic_benchmark_plan import install_synthetic_benchmark
 
@@ -72,7 +71,7 @@ def test_prepare_inputs_from_committed_selection(tmp_path, monkeypatch, local_co
                     use="population",
                     operators=dict(
                         optimize=dict(
-                            module="library.algorithms.gepa.operators.optimize.gepa_instruction_mutator",
+                            module="corsi.algorithm.gepa.operators.optimize.gepa_instruction_mutator",
                             name="GEPAInstructionMutator",
                         )
                     ),
@@ -172,7 +171,7 @@ def test_archived_target_must_match_complete_target_after_metadata_resolution(tm
             dict(
                 resources=requested,
                 target_adapter=dict(
-                    module="corsi.adapters.targets.harness.legacy",
+                    module="corsi.adapters.target.harness.legacy",
                     name="SnapshotHarness",
                     config=source,
                 ),
@@ -181,8 +180,8 @@ def test_archived_target_must_match_complete_target_after_metadata_resolution(tm
             {},
         )
 
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.load_environment", lambda _dir: metadata)
-    monkeypatch.setattr("corsi.run.resource_transfer.selected_resources", selected)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.load_environment", lambda _dir: metadata)
+    monkeypatch.setattr("corsi.application.resource_transfer.selected_resources", selected)
     path = tmp_path / "transfer.yaml"
     write_config(
         path,

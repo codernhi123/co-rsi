@@ -3,7 +3,6 @@
 import argparse
 import ast
 import hashlib
-import json
 import logging
 import re
 import runpy
@@ -23,18 +22,15 @@ SOURCES = (
     "CONTRIBUTING.md",
     "docs/testing.md",
     "tests/README.md",
-    "src/corsi/agents/AGENTS.md",
-    "src/corsi/agents/CLAUDE.md",
+    "corsi/harness/AGENTS.md",
+    "corsi/harness/CLAUDE.md",
     ".agents/skills",
     ".agents/agent-docs",
     "plugins/rsi-lab/skills",
 )
 SKILL_PREFIXES = (".agents/skills/", "plugins/rsi-lab/skills/")
 REF_PREFIXES = (
-    "src/corsi/",
-    "adapters/",
-    "library/",
-    "config/",
+    "corsi/",
     "examples/",
     "scripts/",
     "docs/",
@@ -45,7 +41,7 @@ SPEC_FILE_RE = re.compile(r"^S[-_]\d+[-_][A-Za-z0-9_-]+\.md$")
 MODULE_SYMBOL_RE = re.compile(r"^(corsi\.[a-zA-Z0-9_.]+):([A-Za-z_][A-Za-z0-9_]*)$")
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 PLAIN_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_./(\"-])((?:src/corsi|adapters|library|config|examples|scripts|docs|tests|\.agents/agent-docs)"
+    r"(?<![A-Za-z0-9_./(\"-])((?:corsi|examples|scripts|docs|tests|\.agents/agent-docs)"
     r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.(?:py|md|yaml|yml|json|sh))"
 )
 
@@ -194,7 +190,7 @@ def _instruction_files(root, paths=None):
         "CONTRIBUTING.md",
         "docs/testing.md",
         "tests/README.md",
-        "src/corsi/agents/AGENTS.md",
+        "corsi/harness/AGENTS.md",
         ".agents/skills",
         "plugins/rsi-lab/skills",
     )
@@ -207,10 +203,10 @@ def _instruction_files(root, paths=None):
 
 def _resolve_module_file(root, module_name):
     parts = module_name.split(".")
-    py_file = root / "src" / Path(*parts[:-1], parts[-1] + ".py")
+    py_file = root / Path(*parts[:-1], parts[-1] + ".py")
     if py_file.is_file():
         return py_file
-    pkg_init = root / "src" / Path(*parts, "__init__.py")
+    pkg_init = root / Path(*parts, "__init__.py")
     return pkg_init if pkg_init.is_file() else None
 
 
@@ -266,7 +262,7 @@ def instruction_diagnostics(root):
     import yaml
 
     issues = []
-    for rel in ("CLAUDE.md", "src/corsi/agents/CLAUDE.md"):
+    for rel in ("CLAUDE.md", "corsi/harness/CLAUDE.md"):
         importer = root / rel
         if importer.is_file() and importer.read_text(encoding="utf-8").strip() != "@AGENTS.md":
             issues.append(f"{rel} CLAUDE_IMPORT 入口文件须仅包含 @AGENTS.md")
@@ -293,46 +289,89 @@ def instruction_diagnostics(root):
 
 
 LAYER_FORBIDDEN = {
-    "contracts": ("corsi.substrate", "corsi.kernel", "corsi.orchestration", "corsi.run", "corsi.views"),
-    "substrate": ("corsi.kernel", "corsi.orchestration", "corsi.run", "corsi.views"),
-    "kernel": ("corsi.run", "corsi.views"),
-    "views": ("corsi.reports",),
+    "contracts": (
+        "corsi.substrate",
+        "corsi.kernel",
+        "corsi.algorithm",
+        "corsi.orchestration",
+        "corsi.harness",
+        "corsi.adapters",
+        "corsi.application",
+        "corsi.cli",
+        "corsi.lab",
+        "corsi.report",
+    ),
+    "substrate": (
+        "corsi.kernel",
+        "corsi.algorithm",
+        "corsi.orchestration",
+        "corsi.harness",
+        "corsi.adapters",
+        "corsi.application",
+        "corsi.cli",
+        "corsi.lab",
+        "corsi.report",
+    ),
+    "kernel": (
+        "corsi.algorithm",
+        "corsi.application",
+        "corsi.cli",
+        "corsi.lab",
+        "corsi.report",
+    ),
+    "algorithm": (
+        "corsi.application",
+        "corsi.cli",
+        "corsi.lab",
+        "corsi.report",
+    ),
+    "orchestration": (
+        "corsi.algorithm",
+        "corsi.application",
+        "corsi.cli",
+        "corsi.lab",
+        "corsi.report",
+    ),
+    "harness": (
+        "corsi.algorithm",
+        "corsi.orchestration",
+        "corsi.application",
+        "corsi.cli",
+        "corsi.lab",
+        "corsi.report",
+    ),
+    "adapters": (
+        "corsi.application",
+        "corsi.cli",
+        "corsi.lab",
+    ),
+    "application": (
+        "corsi.cli",
+        "corsi.lab",
+        "corsi.adapters.benchmark.swebench",
+        "corsi.adapters.target.games",
+    ),
+    "cli": ("corsi.lab",),
+    "lab": ("corsi.cli",),
+    "report": (
+        "corsi.algorithm",
+        "corsi.orchestration",
+        "corsi.harness",
+        "corsi.adapters",
+        "corsi.application",
+        "corsi.cli",
+        "corsi.lab",
+    ),
 }
-LAYER_ALLOWLIST = frozenset(
-    {
-        ("src/corsi/substrate/sandbox/process.py", "corsi.kernel.execution.supervisor"),
-        ("src/corsi/substrate/reporting.py", "corsi.views"),
-        ("src/corsi/kernel/assembly.py", "corsi.run.run_format"),
-        ("src/corsi/kernel/assembly.py", "corsi.run.broker_environment"),
-    }
-)
-ADAPTER_REVERSE_ALLOWLIST = frozenset(
-    {
-        ("src/corsi/substrate/sandbox/experiment_broker.py", "adapters.targets.harness.liteagent"),
-        ("src/corsi/adapters/targets/local.py", "adapters.targets.harness.liteagent"),
-        ("src/corsi/adapters/targets/games/__init__.py", "adapters.targets.games"),
-        ("src/corsi/adapters/shared/backends.py", "adapters.workers.jiuwenswarm.worker"),
-        ("src/corsi/adapters/benchmarks/registration.py", "adapters.benchmarks.registry"),
-        ("src/corsi/adapters/benchmarks/jevbench/harness_jev.py", "adapters.benchmarks.jevbench.benchmark"),
-        ("src/corsi/adapters/workers/client.py", "adapters.workers.jiuwenswarm.worker"),
-        ("src/corsi/adapters/workers/client.py", "adapters.workers.liteagent.worker"),
-        ("src/corsi/adapters/workers/isolated/cli.py", "adapters.workers.continuous_session.drivers.jiuwenswarm"),
-        ("src/corsi/run/harness.py", "adapters.workers.jiuwenswarm.worker"),
-        ("src/corsi/run/broker_environment.py", "adapters.targets.harness.liteagent"),
-        ("src/corsi/run/swebench_reference.py", "adapters.benchmarks.swebench.data"),
-        ("src/corsi/views/swebench_reference.py", "adapters.benchmarks.swebench.official"),
-        ("src/corsi/reports/swebench_evolution_summary.py", "adapters.benchmarks.swebench.official"),
-        ("src/corsi/reports/swebench_pilot.py", "adapters.benchmarks.swebench"),
-        ("src/corsi/reports/verify_experiment_pair.py", "adapters.benchmarks.searchqa.data"),
-    }
-)
+LAYER_ALLOWLIST: set[tuple[str, str]] = set()
+ALGORITHM_LITERAL_FORBIDDEN_LAYERS = ("kernel", "orchestration")
 _CROSS_LAYER_FORBIDDEN = ("examples", "tests")
 _RECIPE_FORBIDDEN_RE = re.compile(r"(?:^|[\s:/'\"])(?:examples|tests)(?:\.[A-Za-z_]|/)")
-_ALGO_MOD_REF_RE = re.compile(r"\blibrary\.algorithms\.[A-Za-z_][A-Za-z0-9_.]*")
+_ALGO_MOD_REF_RE = re.compile(r"\bcorsi\.algorithm\.[A-Za-z_][A-Za-z0-9_.]*")
 ALGORITHM_ORPHAN_ALLOWLIST = frozenset(
     {
-        # Retained for archived hybrid coevolution reproduction under docs/research/hybrid_coevolution/.
-        "library/algorithms/model_harness_rsi/operators/optimize/component_rca.py",
+        # Retained for archived hybrid coevolution reproduction under tests/acceptance/hybrid_coevolution/.
+        "corsi/algorithm/model_harness_rsi/operators/optimize/component_rca.py",
     }
 )
 
@@ -362,60 +401,46 @@ def _matches_prefix(target, prefixes):
 
 
 def layer_diagnostics(root):
+    corsi_root = root / "corsi"
+    if not corsi_root.is_dir():
+        return []
     issues = []
-    corsi_root = root / "src" / "corsi"
-    if corsi_root.is_dir():
-        for path in sorted(corsi_root.rglob("*.py")):
-            if "__pycache__" in path.parts or not path.is_file():
-                continue
-            rel = path.relative_to(root).as_posix()
-            try:
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-            except SyntaxError:
-                continue
-            rel_parts = path.relative_to(corsi_root).parts
-            layer = rel_parts[0] if len(rel_parts) > 1 else ""
-            forbidden = LAYER_FORBIDDEN.get(layer, ())
-            reported_layer = set()
-            reported_adapter_lines = set()
-            reported_cross = set()
-            for lineno, target in _imported_targets(tree):
-                if forbidden and _matches_prefix(target, forbidden) and not _is_allowlisted(rel, target):
-                    key = (lineno, target)
-                    if key not in reported_layer:
-                        reported_layer.add(key)
-                        issues.append(f"{rel}:{lineno} LAYER_BOUNDARY {layer} 层禁止反向引用 {target}")
-                if (target == "adapters" or target.startswith("adapters.")) and not _is_allowlisted(
-                    rel, target, ADAPTER_REVERSE_ALLOWLIST
+    for path in sorted(corsi_root.rglob("*.py")):
+        if "__pycache__" in path.parts or not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        except SyntaxError:
+            continue
+        rel_parts = path.relative_to(corsi_root).parts
+        layer = rel_parts[0] if len(rel_parts) > 1 else ""
+        forbidden = LAYER_FORBIDDEN.get(layer, ())
+        reported = set()
+        for lineno, target in _imported_targets(tree):
+            if forbidden and _matches_prefix(target, forbidden) and not _is_allowlisted(rel, target):
+                key = (lineno, target)
+                if key not in reported:
+                    reported.add(key)
+                    issues.append(f"{rel}:{lineno} LAYER_BOUNDARY {layer} 层禁止反向引用 {target}")
+            if _matches_prefix(target, _CROSS_LAYER_FORBIDDEN):
+                key = (lineno, target)
+                if key not in reported:
+                    reported.add(key)
+                    issues.append(f"{rel}:{lineno} LAYER_BOUNDARY corsi 层禁止反向引用 {target}")
+        if layer in ALGORITHM_LITERAL_FORBIDDEN_LAYERS:
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and node.value.startswith("corsi.algorithm.")
                 ):
-                    if lineno not in reported_adapter_lines:
-                        reported_adapter_lines.add(lineno)
-                        issues.append(
-                            f"{rel}:{lineno} LAYER_BOUNDARY src/corsi 禁止新增反向引用顶层 adapters：{target}"
-                        )
-                if _matches_prefix(target, _CROSS_LAYER_FORBIDDEN):
-                    key = (lineno, target)
-                    if key not in reported_cross:
-                        reported_cross.add(key)
-                        issues.append(f"{rel}:{lineno} LAYER_BOUNDARY src/corsi 层禁止反向引用 {target}")
-
-    library_dir = root / "library"
-    if library_dir.is_dir():
-        for path in sorted(library_dir.rglob("*.py")):
-            if "__pycache__" in path.parts or not path.is_file():
-                continue
-            rel = path.relative_to(root).as_posix()
-            try:
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-            except SyntaxError:
-                continue
-            reported = set()
-            for lineno, target in _imported_targets(tree):
-                if _matches_prefix(target, _CROSS_LAYER_FORBIDDEN):
-                    key = (lineno, target)
+                    key = (node.lineno, node.value)
                     if key not in reported:
                         reported.add(key)
-                        issues.append(f"{rel}:{lineno} LAYER_BOUNDARY library 层禁止反向引用 {target}")
+                        issues.append(
+                            f"{rel}:{node.lineno} LAYER_BOUNDARY {layer} 层禁止硬编码具体算法路径 {node.value}"
+                        )
     return issues
 
 
@@ -434,8 +459,9 @@ def example_diagnostics(root):
 
     parser = MarkdownIt("commonmark").enable("table")
     examples = root / "examples"
-    catalog = root / "config/official_cases.json"
-    tracked = git_paths(root, "ls-files", "--cached", "--", "examples")
+    catalog = root / "corsi/application/catalog/catalog.yaml"
+    tracked = git_paths(root, "ls-files", "--cached", "--others", "--exclude-standard", "--", "examples")
+    tracked -= git_paths(root, "ls-files", "--deleted", "--", "examples")
     if not tracked and not examples.exists() and not catalog.exists():
         return []
     issues = []
@@ -460,10 +486,31 @@ def example_diagnostics(root):
             if not valid:
                 issues.append(f"examples/README.md:{line} EXAMPLE_INDEX 无效链接：{href}")
 
+    class _UniqueYamlLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_unique_mapping(loader, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise ValueError(f"重复的登记名：{key}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    _UniqueYamlLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        _construct_unique_mapping,
+    )
+
     try:
-        entries = json.loads(catalog.read_text(), object_pairs_hook=unique_keys)
+        loader = _UniqueYamlLoader(catalog.read_text(encoding="utf-8"))
+        try:
+            entries = loader.get_single_data()
+        finally:
+            loader.dispose()
         if not isinstance(entries, dict):
-            raise ValueError("需要 JSON 对象")
+            raise ValueError("需要 YAML 映射")
         for section in ("configurations", "artifacts", "models"):
             if section == "models" and section not in entries:
                 continue
@@ -482,7 +529,7 @@ def example_diagnostics(root):
                         raise ValueError("需要 YAML 映射")
                     if section == "artifacts":
                         if "runner" in doc:
-                            runner_module = root / "apps/rsi_lab/tools/rsi_lab_cannbench.py"
+                            runner_module = root / "corsi/lab/tools/rsi_lab_cannbench.py"
                             runner = runpy.run_path(str(runner_module))["RUNNER"]
                             if doc["runner"] != runner:
                                 raise ValueError(f"未知 runner：{doc['runner']}")
@@ -492,9 +539,9 @@ def example_diagnostics(root):
                                     or recipe.suffix not in (".yaml", ".yml")):
                                 raise ValueError(f"无法定位模板配方：{recipe}")
                     elif section == "models":
-                        runner_module = root / "apps/rsi_lab/tools/rsi_lab_local_model.py"
+                        runner_module = root / "corsi/lab/tools/rsi_lab_local_model.py"
                         if not runner_module.is_file():
-                            raise ValueError("缺少 apps/rsi_lab/tools/rsi_lab_local_model.py")
+                            raise ValueError("缺少 corsi/lab/tools/rsi_lab_local_model.py")
                         namespace = runpy.run_path(str(runner_module))
                         parse_fn = namespace.get("parse_model_manifest")
                         builtin_runners = namespace.get("BUILTIN_RUNNERS")
@@ -508,19 +555,21 @@ def example_diagnostics(root):
                         if not runner_module.with_name(runner_file).is_file():
                             raise ValueError(f"model runner 模块缺失：{runner_file}")
                 except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
-                    issues.append(f"config/official_cases.json EXAMPLE_CONFIG {section}.{name} → {filename}：{exc}")
-    except (OSError, ValueError) as exc:
-        issues.append(f"config/official_cases.json EXAMPLE_CONFIG {exc}")
+                    issues.append(
+                        f"corsi/application/catalog/catalog.yaml EXAMPLE_CONFIG {section}.{name} → {filename}：{exc}"
+                    )
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        issues.append(f"corsi/application/catalog/catalog.yaml EXAMPLE_CONFIG {exc}")
     return issues
 
 
 def resource_manifest_diagnostics(root):
     import yaml
 
-    from corsi.agents.components import CATEGORIES
+    from corsi.harness.components import CATEGORIES
 
     issues = []
-    agents_dir = root / "src/corsi/agents"
+    agents_dir = root / "corsi/harness"
     for manifest in sorted(agents_dir.rglob("resources.yaml")):
         rel = manifest.relative_to(root).as_posix()
         try:
@@ -559,7 +608,7 @@ def algorithm_recipe_diagnostics(root):
     from corsi.orchestration.scope_limit import validate_scope_limit_declaration
 
     issues = []
-    algo_dir = root / "library/algorithms"
+    algo_dir = root / "corsi/algorithm"
     if not algo_dir.is_dir():
         return issues
     for recipe in sorted(algo_dir.glob("*/recipe.yaml")):
@@ -578,7 +627,7 @@ def algorithm_recipe_diagnostics(root):
 
 
 def _resolved_module_imports(tree, rel):
-    pkg_parts = rel.removeprefix("src/").removesuffix(".py").split("/")[:-1]
+    pkg_parts = rel.removesuffix(".py").split("/")[:-1]
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -626,10 +675,8 @@ def _collect_algo_refs_from_file(path, root_resolved):
 def _collect_algorithm_refs(root):
     refs_by_file = {}
     root_resolved = root.resolve()
-    for base_name in ("src/corsi", "library", "adapters", "config"):
-        base_dir = root / base_name
-        if not base_dir.is_dir():
-            continue
+    base_dir = root / "corsi"
+    if base_dir.is_dir():
         for path in base_dir.rglob("*"):
             if "__pycache__" in path.parts or not path.is_file() or path.is_symlink():
                 continue
@@ -650,11 +697,11 @@ def _collect_algorithm_refs(root):
 def _is_checked_algo_module(algo_dir, py_file):
     if "__pycache__" in py_file.parts or py_file.is_symlink() or py_file.name == "__init__.py":
         return False
-    return not (py_file.parent == algo_dir and py_file.name in {"orchestrator.py", "checkpoint.py"})
+    return not (py_file.parent == algo_dir and py_file.name in {"orchestrator.py", "checkpoint.py", "manifest.py"})
 
 
 def algorithm_orphan_diagnostics(root):
-    algo_root = root / "library/algorithms"
+    algo_root = root / "corsi/algorithm"
     if not algo_root.is_dir():
         return []
     refs_by_file = _collect_algorithm_refs(root)
@@ -679,11 +726,11 @@ def _runnable_example_configs(root):
     import yaml
 
     paths = set()
-    catalog = root / "config/official_cases.json"
+    catalog = root / "corsi/application/catalog/catalog.yaml"
     if catalog.is_file():
         try:
-            entries = json.loads(catalog.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            entries = yaml.safe_load(catalog.read_text(encoding="utf-8"))
+        except (OSError, ValueError, yaml.YAMLError):
             entries = {}
         for filename in (entries.get("configurations") or {}).values():
             if isinstance(filename, str):
@@ -705,7 +752,7 @@ def _runnable_example_configs(root):
     examples_root = root / "examples"
     if not examples_root.is_dir():
         return sorted(paths)
-    excluded_dirs = {"config", "seed"}
+    excluded_dirs = {"config", "seed", "docker"}
     for candidate in sorted(examples_root.rglob("*.y*ml")):
         if not candidate.is_file() or candidate.suffix.lower() not in (".yaml", ".yml"):
             continue
@@ -740,9 +787,9 @@ _REMOVED_TOP_LEVEL_KEYS = (
 def example_config_semantic_diagnostics(root):
     import yaml
 
-    from corsi.agents.jiuwenswarm import source as jws_source
-    from corsi.agents.jiuwenswarm.source import build
-    from corsi.run.config import load_config
+    from corsi.application.recipe.loader import load_config
+    from corsi.harness.jiuwenswarm import source as jws_source
+    from corsi.harness.jiuwenswarm.source import build
     from corsi.substrate.configuration import format_warning
 
     issues = []

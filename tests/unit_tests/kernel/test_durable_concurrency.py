@@ -118,8 +118,8 @@ def test_inflight_usage_start_is_not_settled_as_unknown(tmp_path):
     import hashlib
     from types import SimpleNamespace
 
-    from corsi.kernel.execution.supervisor import publish
-    from corsi.kernel.execution.worker_model import collect_usage
+    from corsi.kernel.dispatch.worker import publish
+    from corsi.kernel.dispatch.worker_model import collect_usage
 
     kernel, _ = make_kernel(tmp_path, token_limit=100)
     execution_id = "run:still-running:0"

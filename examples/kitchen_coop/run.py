@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from corsi.adapters.benchmarks.binding import resolve_reference, resolve_type
+from corsi.adapters.benchmark.binding import resolve_reference, resolve_type
 
 
 def main():

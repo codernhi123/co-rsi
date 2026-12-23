@@ -7,29 +7,29 @@ id: S-19-agentic-mutator
 modules:
 - operator-library
 files:
-- library/common/operators/optimize/agentic_mutator.py
-- library/common/operators/diagnose/agentic_diagnoser.py
-- src/corsi/adapters/workers/agentic/cli.py
-- src/corsi/adapters/workers/agentic/workspace.py
-- src/corsi/kernel/registry.py
-- src/corsi/kernel/execution/worker_model.py
-- src/corsi/adapters/workers/continuous_session/turn.py
-- src/corsi/adapters/workers/continuous_session/manager.py
-- src/corsi/adapters/workers/continuous_session/dispatch.py
-- src/corsi/adapters/workers/continuous_session/driver.py
-- src/corsi/adapters/workers/continuous_session/registry.py
-- adapters/workers/jiuwenswarm/session.py
+- corsi/orchestration/operator/optimize/agentic_mutator.py
+- corsi/orchestration/operator/diagnose/agentic_diagnoser.py
+- corsi/adapters/worker/agentic/cli.py
+- corsi/adapters/worker/agentic/workspace.py
+- corsi/orchestration/registry.py
+- corsi/kernel/dispatch/worker_model.py
+- corsi/adapters/worker/continuous_session/turn.py
+- corsi/adapters/worker/continuous_session/manager.py
+- corsi/adapters/worker/continuous_session/dispatch.py
+- corsi/adapters/worker/continuous_session/driver.py
+- corsi/adapters/worker/continuous_session/registry.py
+- corsi/adapters/worker/jiuwenswarm/session.py
 ---
 
 # 通用 Agentic Mutator 与专用算子分类
 
 模块机制与相邻边界见[Design](../designs/D-20261105-operator-library/design.md)。
 
-JiuwenSwarm Worker 提供 `adapters.workers.jiuwenswarm.session` 中的会话驱动。加载旧驱动模块路径时解析到当前驱动。恢复时校验绑定的实现摘要，身份不匹配时使用当前配置新开运行。
+JiuwenSwarm 会话驱动由 `corsi.adapters.worker.continuous_session.drivers.jiuwenswarm` 提供。旧会话配置保留原驱动引用和 bundle digest。恢复时仅对已核对的目录迁移版本接受原 digest，其他实现变化继续触发身份检查。
 
 ## 报告式 AgenticDiagnoser 模板
 
-AgenticDiagnoser 继承并复用 AgenticMutator 的暂存、CLI 协议、嵌套受管执行、时限、日志、未知用量与 Scope 差异校验。它将可见父本文件设为只读，仅开放临时 `.diagnosis/REPORT.md`，报告不进入正式候选；源文件或其他路径变化被拒绝。输入限定为同一父本的公开 Train 反馈与此前经验，输出为 DiagnosisReport。`parse_report` 可由子类校验和转换报告；模板导出位于 library.common.operators.diagnose.agentic_diagnoser，不增加默认注册项。
+AgenticDiagnoser 继承并复用 AgenticMutator 的暂存、CLI 协议、嵌套受管执行、时限、日志、未知用量与 Scope 差异校验。它将可见父本文件设为只读，仅开放临时 `.diagnosis/REPORT.md`，报告不进入正式候选；源文件或其他路径变化被拒绝。输入限定为同一父本的公开 Train 反馈与此前经验，输出为 DiagnosisReport。`parse_report` 可由子类校验和转换报告；模板导出位于 corsi.orchestration.operator.diagnose.agentic_diagnoser，不增加默认注册项。
 
 AgenticMutator 提供 `platform_instructions()`、`prepare_session(workspace,state,prompt_file,ctx)`、`diagnosis_prompt(diagnosis,ctx)` 与 `history_prompt(ctx,state)` 扩展点。默认保持原交付规则、完整诊断和历史渲染，会话准备为空；现有 `delivery_instructions` / `prepare_delivery` 扩展点继续有效。宿主子类可按角色投影上下文、配置 UID 和只读资源，但执行循环、进程清理和导入仍由模板统一负责。CANNBench 使用通用产物子类和任务文件，不再通过专用子类投影方案或限制历史。
 
@@ -37,7 +37,7 @@ CANNBench 默认使用 ArtifactAgentDiagnoser / ArtifactAgent，按冻结任务�
 
 ## 通用入口与默认配置
 
-默认注册名 optimize/agentic_mutator，对应 library.common.operators.optimize.agentic_mutator.AgenticMutator；retry_safe=false，不需要 worker.model。objective 默认保持现有行为与公共接口、依据任务/诊断/经验改进产物，用户可覆盖，但不能覆盖平台交付协议和 Scope。默认后端 workswarm，command/model/provider 留空时分别采用后端可执行名和后端自身模型配置。timeout=1200 秒，max_product_bytes=64 MiB，max_log_bytes=1 MiB（每文件），最多归档 64 个会话文件。配置见[使用外部 Agent 修改候选](../../../library/README.md#使用外部-agent-修改候选)。
+默认注册名 optimize/agentic_mutator，对应 corsi.orchestration.operator.optimize.agentic_mutator.AgenticMutator；retry_safe=false，不需要 worker.model。objective 默认保持现有行为与公共接口、依据任务/诊断/经验改进产物，用户可覆盖，但不能覆盖平台交付协议和 Scope。默认后端 workswarm，command/model/provider 留空时分别采用后端可执行名和后端自身模型配置。timeout=1200 秒，max_product_bytes=64 MiB，max_log_bytes=1 MiB（每文件），最多归档 64 个会话文件。配置见[使用外部 Agent 修改候选](../../../corsi/orchestration/README.md#使用外部-agent-修改候选)。
 
 agent 包含 backend、command、args、model、provider、env、stdin。backend 为 workswarm/codex/pi/command，env 仅接受变量名称，内置协议禁止直接在参数传递 --api-key/--password/--token/--authorization。可执行文件需预先安装，不自动安装或修改认证配置。额外配置由用户的 Agent profile 或 wrapper 承担。
 
@@ -143,13 +143,13 @@ run/preflight 时限、max_turns、max_tokens 与环境变量名列表。模型�
 `best_effort` 表示恢复 Jiuwen 原生历史并验证持久消息数，不保证模型收到完整且未经压缩的历史。
 当前 Driver 不具备完整消息观测及压缩控制能力，故 `full_required` 派发前拒绝。
 时限包含源码检查、原生查询、模型/API 等待、进程退出和清理；外层 Optimize/stage/total 时限仍有权提前终止。
-配置示例、各层时限开销及旧归档范围见[连续会话配置](../../../library/README.md#显式连续会话-optimize)。
+配置示例、各层时限开销及旧归档范围见[连续会话配置](../../../corsi/orchestration/README.md#显式连续会话-optimize)。
 
 
 原生超时且协议未提供可验证会话身份时，仅在每次 ProcessRun 都明确 process_exited/scope_assigned/scope_closed=true 且 cleanup_error=null 后，才将当前运行持有且设备号/inode 未变化的 native 目录原子移入同级 failed-turns/ 留存。失败回执声明 reset_session=true 与 safe_to_resume=true；SessionManager 复核停止证据后清除原生会话 ID，保留失败 attempt 并递增序号，使下一新 attempt 从当前父版本建立新原生会话。归档失败、目录替换或停止未确认仍 blocked。此路径不重放同一 attempt，不接纳失败候选，不删训练/历史证据，也不自动修补旧 blocked 状态。
 
 
-通用 Agent 诊断的临时工作区须预建空 `.diagnosis/REPORT.md` 并将其列为唯一可编辑输出，使只允许修改已有文件的 Worker 能完成交付。父产物及任务上下文保持只读；报告不进入父快照。父快照含保留目录仍拒绝，空报告仍是交付失败。[仅能编辑已有文件的 Worker 写入预建报告的回归](../../../tests/unit_tests/library/common/test_generic_artifact_operators.py)见 `test_diagnosis_report_is_writable_with_existing_file_only_tools`。
+通用 Agent 诊断的临时工作区须预建空 `.diagnosis/REPORT.md` 并将其列为唯一可编辑输出，使只允许修改已有文件的 Worker 能完成交付。父产物及任务上下文保持只读；报告不进入父快照。父快照含保留目录仍拒绝，空报告仍是交付失败。[仅能编辑已有文件的 Worker 写入预建报告的回归](../../../tests/unit_tests/orchestration/common/test_generic_artifact_operators.py)见 `test_diagnosis_report_is_writable_with_existing_file_only_tools`。
 
 
 ## 可信任务会话服务

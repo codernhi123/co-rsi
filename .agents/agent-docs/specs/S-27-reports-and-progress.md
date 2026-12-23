@@ -7,11 +7,11 @@ id: S-27-reports-and-progress
 modules:
 - run-views
 files:
-- src/corsi/views/reporting.py
-- src/corsi/views/publication.py
-- src/corsi/views/progress.py
-- src/corsi/views/comparison.py
-- src/corsi/run/terminal_progress.py
+- corsi/report/reporting.py
+- corsi/report/publication.py
+- corsi/report/progress.py
+- corsi/report/comparison.py
+- corsi/cli/progress.py
 ---
 
 # 运行报告、发布与进度契约
@@ -46,7 +46,7 @@ AHE 与其他算法共用候选树、尝试、评估和选中版本字段。刷�
 
 SWE-bench 源码 AHE 的 `trace_attribution` 按候选改动路径展示经过校验的 Train 轨迹引用、预期行为和已记录的 DSH 源码依据。报告使用同题同重复编号的父本与候选 Train 观测，分别标明符合预期、未见预期变化和证据不足。候选清单缺少轨迹引用时省略行为对照，已记录的 DSH 源码引用仍可单独展示。行为对照用于核对预测，双轨迹或 DSH 源码的独立贡献需要同条件对照实验。
 
-配对核验入口为 [verify_experiment_pair.py](../../../src/corsi/reports/verify_experiment_pair.py)，其输出不改变公共 CLI 的返回契约。
+配对核验入口为 [verify_experiment_pair.py](../../../corsi/application/verify_experiment_pair.py)，其输出不改变公共 CLI 的返回契约。
 
 自动对比按同批次、同benchmark分组，基线必须唯一，分别与同组各演进实验配对；复用experiment_comparison的配对输入检查，核验配置、成员、Task配置、初始资源及归档初始快照。要求正常终态、一次所选版本完整Test、可比执行模式（允许独立零演进基线对完整演进）和账本中唯一且一致的实际Task模型身份；否则只显示不可比原因，不计算差值。通过后显示主指标百分点差值，明确为单次观察，不声称稳定收益。迁移不自动算常规演进收益，保留显式source-run核验工具。批次刷新对每个实验只读取一次公开运行报告，阅读页和比较使用同一已提交前缀；不以派生JSON替代Archive，也不改变summarize/index的CLI返回字段。
 
@@ -64,6 +64,6 @@ Experiment 的 run/evaluate 在 `RunSession` 关闭且最终派生报告发布�
 
 `run`、`evaluate` 和恢复命令通过只读运行视图获取正式事件、观察事件和实际评测计划。终端在 stderr 显示阶段及评测进度，TTY 就地更新，管道逐行追加。一题的全部计划采样均产生有效评分后计入已评题数。有效零分属于有效评分。有效采样、失败与未处理另计，正式报告沿用同一口径。历史多采样报告缺少逐项身份时，显示可核实的有效采样及失败数。阶段与评测可附带已知轮次、版本、划分及正式提交的成绩和裁决理由。观察缺失时从连续的持久计划与明细重建进度，已提交的报告通过产物引用校验给出正式数量。只读查询不创建文件、不修复归档，也不触发任何模型调用。
 
-RSI Lab 使用共享结构化视图，并在现有详情中呈现已评题数、重复采样数和失败数。阶段卡片保留其算子调用计数。旧运行缺少评测证据时仍可显示原有字段。公开报告保留原命令、旧 `corsi.reports` 及 `corsi.substrate.reporting` 导入。显式 `report --refresh` 和 `report --index` 继续发布派生产物。
+RSI Lab 使用共享结构化视图，并在现有详情中呈现已评题数、重复采样数和失败数。阶段卡片保留其算子调用计数。旧运行缺少评测证据时仍可显示原有字段。公开报告保留原命令、旧 `corsi.report` 及 `corsi.substrate.reporting` 导入。显式 `report --refresh` 和 `report --index` 继续发布派生产物。
 
 默认串行 Train 进度沿已完成的逻辑 Rollout 计数。外部首轮引用、缓存复用和设施恢复通过各自的已提交关联核对。同一 Rollout 的失败报告与恢复报告只占一个计划批次，未完成的批次保留其状态。终端在运行结束行前同步等待读取已提交评估终态，并输出成绩、覆盖率和失败数。进度写入 stderr，CLI 的 JSON 输出保留在 stdout。

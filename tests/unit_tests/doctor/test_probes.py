@@ -7,8 +7,8 @@ import os
 import pytest
 import yaml
 
+from corsi.application.doctor import diagnose
 from corsi.cli import main
-from corsi.doctor import diagnose
 from corsi.kernel.recipe import load_recipe
 from tests.support.recipe import make_config
 
@@ -24,7 +24,7 @@ def test_model_probe_local_server_exactly_one_bounded_request(tmp_path, monkeypa
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
 
-    from corsi.doctor_probes import model_probe
+    from corsi.application.doctor_probes import model_probe
 
     requests = []
 
@@ -69,7 +69,7 @@ def test_model_probe_does_not_follow_redirects(monkeypatch):
     from threading import Thread
     from urllib.error import HTTPError
 
-    from corsi.doctor_probes import ModelProbe
+    from corsi.application.doctor_probes import ModelProbe
 
     requests = []
 
@@ -127,7 +127,7 @@ def test_missing_model_price_warns_and_allows_cost_policy_downgrade(tmp_path, ca
 
     policy = journal(tmp_path / "run", run.run_id).get("recipe:cost-policy")
     assert policy["cost_limit_ignored_reason"]
-    from corsi.substrate.reporting import read_report
+    from corsi.report.reporting import read_report
 
     usage = read_report(tmp_path / "run")["usage"]
     assert usage["configured_cost_limit"] == "1"
@@ -136,7 +136,7 @@ def test_missing_model_price_warns_and_allows_cost_policy_downgrade(tmp_path, ca
 
 
 def test_broker_liteagent_does_not_require_provider_secrets_on_scheduler(monkeypatch):
-    from corsi.doctor import environment_checks
+    from corsi.application.doctor import environment_checks
 
     monkeypatch.delenv("CORSI_TEST_BROKER_KEY", raising=False)
     monkeypatch.delenv("CORSI_TEST_BROKER_BASE", raising=False)
@@ -144,7 +144,7 @@ def test_broker_liteagent_does_not_require_provider_secrets_on_scheduler(monkeyp
     config = dict(
         target=dict(
             adapter=dict(
-                module="corsi.adapters.targets.harness.legacy",
+                module="corsi.adapters.target.harness.legacy",
                 name="SnapshotHarness",
                 config=dict(
                     backend="liteagent",
@@ -156,7 +156,7 @@ def test_broker_liteagent_does_not_require_provider_secrets_on_scheduler(monkeyp
             )
         )
     )
-    monkeypatch.setattr("corsi.doctor.shutil.which", lambda name: None)
+    monkeypatch.setattr("corsi.application.doctor.shutil.which", lambda name: None)
     checks = environment_checks(config)
     assert next(c for c in checks if c["id"] == "container.runtime")["status"] == "warn"
     credentials = next(c for c in checks if c["id"] == "model.credentials")
@@ -169,7 +169,7 @@ def test_broker_liteagent_does_not_require_provider_secrets_on_scheduler(monkeyp
 
 @pytest.mark.skipif(os.name != "posix", reason="fixture Docker command is a POSIX script")
 def test_deep_docker_probe_cancellation_confirms_cleanup(tmp_path, monkeypatch):
-    from corsi.doctor_probes import container_probe
+    from corsi.application.doctor_probes import container_probe
 
     marker = tmp_path / "container"
     docker = tmp_path / "docker"
@@ -195,7 +195,7 @@ def test_bad_data_does_not_run_scope_or_components(tmp_path, monkeypatch):
     data = make_config(tmp_path)
     data["orchestrator"]["operators"].pop("gate")
     path.write_text(yaml.safe_dump(data))
-    from corsi.kernel.execution import preflight
+    from corsi.kernel.dispatch import preflight
 
     monkeypatch.setattr(preflight, "scope_self_check", lambda **kw: pytest.fail("Invalid data launched scope"))
     result = diagnose(recipe=path, components=True)

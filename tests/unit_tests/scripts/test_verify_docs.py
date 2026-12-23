@@ -83,33 +83,33 @@ def test_detects_missing_catalog_entries(tmp_path: Path) -> None:
 
 
 def test_detects_missing_api_symbol_and_param_mismatch(tmp_path: Path) -> None:
-    src_file = tmp_path / "src" / "corsi" / "run" / "hotfix.py"
+    src_file = tmp_path / "corsi" / "application" / "hotfix.py"
     src_file.parent.mkdir(parents=True)
     src_file.write_text("# placeholder\n", encoding="utf-8")
     api_doc = tmp_path / "docs" / "zh" / "reference" / "api" / "sample.md"
     api_doc.parent.mkdir(parents=True)
     api_doc.write_text(
-        "# Sample\n\n## [src/corsi/run/hotfix.py](../../../../src/corsi/run/hotfix.py)\n\n"
+        "# Sample\n\n## [corsi/application/hotfix.py](../../../../corsi/application/hotfix.py)\n\n"
         "### NoSuchSymbol\n\n"
         "### inspect\n\n```python\ndef inspect(wrong_arg)\n```\n\n"
-        "最小示例：\n\n```python\nfrom corsi.run import hotfix\n```\n",
+        "最小示例：\n\n```python\nfrom corsi.application import hotfix\n```\n",
         encoding="utf-8",
     )
 
     errors = _check_api_refs(tmp_path)
-    assert any("symbol NoSuchSymbol missing from corsi.run.hotfix" in err for err in errors)
+    assert any("symbol NoSuchSymbol missing from corsi.application.hotfix" in err for err in errors)
     assert any("inspect params doc=['wrong_arg']" in err for err in errors)
 
 
 def test_api_refs_ignore_example_blocks(tmp_path: Path) -> None:
-    src_file = tmp_path / "src" / "corsi" / "run" / "hotfix.py"
+    src_file = tmp_path / "corsi" / "application" / "hotfix.py"
     src_file.parent.mkdir(parents=True)
     src_file.write_text("# placeholder\n", encoding="utf-8")
     api_doc = tmp_path / "docs" / "zh" / "reference" / "api" / "sample.md"
     api_doc.parent.mkdir(parents=True)
     api_doc.write_text(
-        "# Sample\n\n## [src/corsi/run/hotfix.py](../../../../src/corsi/run/hotfix.py)\n\n"
-        "### inspect\n\n最小示例：\n\n```python\nfrom corsi.run import hotfix\nhotfix.inspect('runs/x')\n```\n",
+        "# Sample\n\n## [corsi/application/hotfix.py](../../../../corsi/application/hotfix.py)\n\n"
+        "### inspect\n\n最小示例：\n\n```python\nfrom corsi.application import hotfix\nhotfix.inspect('runs/x')\n```\n",
         encoding="utf-8",
     )
 

@@ -10,9 +10,9 @@ import sys
 import time
 import os
 from .src.arena import evaluate, play, schedule, score
-from adapters.benchmarks.games.werewolf.context.game.game import LANES
+from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES
 from .src.seed import baseline
-from adapters.benchmarks.games.werewolf.context.game.harness import digest, dumps, publish, validate
+from corsi.adapters.benchmark.games.werewolf.context.game.harness import digest, dumps, publish, validate
 
 
 async def probe(workspace, games=1, agent_id=None):

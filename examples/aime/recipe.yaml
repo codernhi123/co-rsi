@@ -1,0 +1,10 @@
+name: aime-gepa
+target:
+  kind: agent
+  backend: liteagent
+orchestrator:
+  preset: gepa
+evaluation:
+  benchmark:
+    use: aime
+    profile: standard

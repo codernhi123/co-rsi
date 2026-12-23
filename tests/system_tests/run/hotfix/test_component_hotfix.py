@@ -5,9 +5,9 @@ import json
 
 import pytest
 
+from corsi.application.hotfix import submit
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import normalize_recipe
-from corsi.run.hotfix import submit
 
 pytestmark = pytest.mark.replay_e2e
 
@@ -69,7 +69,7 @@ def test_actual_component_memory_continues_unless_that_component_changes(recipe_
     recipe_config["worker"] = None
     recipe_config["loop"]["max_attempts"] = 1
     recipe_config["orchestrator"]["operators"]["rollout"] = dict(
-        module="library.common.operators.rollout.epoch_batch",
+        module="corsi.orchestration.operator.rollout.epoch_batch",
         name="EpochBatchSampler",
         config=dict(batch_size=1, num_epochs=1, seed=42),
     )
@@ -118,7 +118,7 @@ def test_actual_component_memory_continues_unless_that_component_changes(recipe_
         assert run._kernel.config["stage_timeout"] == 90
         assert run._kernel.coordinator.search_limit == 2
         assert run._kernel.coordinator.compute_limit == 2
-        from corsi.views.reporting import read_report
+        from corsi.report.reporting import read_report
 
         report = read_report(directory)
         assert [row["revisions"] for row in report["hotfix_rounds"]] == [[1], [1]]

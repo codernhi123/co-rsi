@@ -46,17 +46,17 @@ orchestrator:
       config:
         sample_size: 8
     gate:
-      module: library.common.operators.gate.agent_gate
+      module: corsi.orchestration.operator.gate.agent_gate
       name: AgentGate
       config:
         require_strict_improvement: true
         minimum_retention: 1.0
         maximum_token_ratio: 2.0
     diagnose:
-      module: library.common.operators.diagnose.component_rca
+      module: corsi.orchestration.operator.diagnose.component_rca
       name: ComponentDiagnose
     optimize:
-      module: library.common.operators.optimize.component_rca
+      module: corsi.orchestration.operator.optimize.component_rca
       name: ComponentOptimize
     filter:
       use: resource_guard

@@ -6,7 +6,7 @@ from corsi.contracts.models import Decision
 
 
 def check_artifact(parent, candidate, diff, rollout, ctx, *, validation=None):
-    from adapters.benchmarks.cannbench.tools import delivery_source_digest
+    from corsi.adapters.benchmark.cannbench.tools import delivery_source_digest
 
     receipts = ctx.inputs.get("benchmark_tool_receipts", ())
     results = [(r["name"], r["public"], r["sequence"]) for r in receipts if r["status"] == "ok"]

@@ -23,7 +23,7 @@
 ```bash
 export PYTHONPATH="$PWD/src:$PWD"
 export CORSI_SHEET_CACHE="$PWD/examples/spreadsheetbench/.audit.tmp/cache"
-# .venv/bin/python -c 'import os; from adapters.benchmarks.spreadsheetbench.data import sources; sources(os.environ["CORSI_SHEET_CACHE"])'
+# .venv/bin/python -c 'import os; from corsi.adapters.benchmark.spreadsheetbench.data import sources; sources(os.environ["CORSI_SHEET_CACHE"])'
 CORSI_SHEET_DOCKER=1 .venv/bin/python -m pytest -q tests/{unit_tests,system_tests}/adapters/benchmarks/spreadsheetbench
 ```
 

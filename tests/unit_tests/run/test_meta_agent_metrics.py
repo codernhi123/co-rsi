@@ -2,7 +2,7 @@
 
 import pytest
 
-from corsi.run.meta_agent import observation
+from corsi.application.meta_agent import observation
 
 
 @pytest.mark.parametrize("metric", ["agent.score"])

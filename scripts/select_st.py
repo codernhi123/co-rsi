@@ -65,10 +65,10 @@ _SHARED_ST_INFRA_PREFIXES = (
     "tests/fixtures/",
     "tests/plugins/",
     "tests/cassettes/",
-    "src/corsi/kernel/",
-    "src/corsi/substrate/",
-    "src/corsi/contracts/",
-    "src/corsi/orchestration/",
+    "corsi/kernel/",
+    "corsi/substrate/",
+    "corsi/contracts/",
+    "corsi/orchestration/",
 )
 _DEFAULT_SKIP_LIVE_REASON = (
     "local live_env skipped (run with --include-live if Docker/Node/Linux env is available)"

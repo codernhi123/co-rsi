@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from adapters.benchmarks.cannbench.benchmark import locate_tasks
+from corsi.adapters.benchmark.cannbench.benchmark import locate_tasks
 from corsi.adapters.shared.project_bundle import unpack
 
 from .gate import DEFAULT_MIN_RELATIVE_GAIN
@@ -46,7 +46,7 @@ def prepare_seed(
     project, destination, *, dataset_root, operator, knowledge_dir=None, optimization_flow="default"
 ):
     """Copy reproducible source, excluding stale binaries, and freeze public specs."""
-    from adapters.benchmarks.cannbench.benchmark import scan_operators
+    from corsi.adapters.benchmark.cannbench.benchmark import scan_operators
     known = {r["task_id"] for r in scan_operators(dataset_root)}
     if operator not in known:
         raise ValueError("Unknown operator")
@@ -183,7 +183,7 @@ def build_recipe(
             ),
         )
         operators["diagnose"]["config"]["benchmark_tools"] = []
-        operators["diagnose"]["config"]["session_service"] = dict(module="adapters.benchmarks.cannbench.analysis_probe", name="CANNAnalysisProbeSession", config={})
+        operators["diagnose"]["config"]["session_service"] = dict(module="corsi.adapters.benchmark.cannbench.analysis_probe", name="CANNAnalysisProbeSession", config={})
         operators["diagnose"]["config"]["benchmark_measurement"] = True
         operators["diagnose"]["use"] = "artifact_joint_agent_diagnoser"
         operators["diagnose"]["config"]["objective"] = (
@@ -191,7 +191,7 @@ def build_recipe(
             "then deliver one structured direction and verification plan for every branch slot."
         )
         operators["optimize"]["config"]["benchmark_tools"] = []
-        operators["optimize"]["config"]["session_service"] = dict(module="adapters.benchmarks.cannbench.operator_probe", name="CANNPublicValidationSession", config=dict(require_delivery_validation=True))
+        operators["optimize"]["config"]["session_service"] = dict(module="corsi.adapters.benchmark.cannbench.operator_probe", name="CANNPublicValidationSession", config=dict(require_delivery_validation=True))
         operators["filter"]["config"]["parameters"] = {}
         operators["gate"]["config"] = dict(
             function=dict(module="examples.cannbench.src.gate", name="admit_exploration")
@@ -223,7 +223,7 @@ def build_recipe(
             config=dict(
                 count=exploration_workers,
                 function=dict(
-                    module="library.common.operators.select.quality_exploration",
+                    module="corsi.orchestration.operator.select.quality_exploration",
                     name="select_parents",
                 ),
                 parameters=dict(
@@ -286,7 +286,7 @@ def build_recipe(
         options["benchmark_measurement"] = True
         options["delivery_policy"] = "strict" if parallel and stage == "diagnose" else "platform"
         options["session_service"] = dict(
-            module="adapters.benchmarks.cannbench.analysis_probe" if stage == "diagnose" else "adapters.benchmarks.cannbench.operator_probe",
+            module="corsi.adapters.benchmark.cannbench.analysis_probe" if stage == "diagnose" else "corsi.adapters.benchmark.cannbench.operator_probe",
             name=service, config=dict(require_delivery_validation=False, probe_timeout=600,
                                       probe_total_timeout=diagnosis_timeout if stage == "diagnose" else agent_timeout))
         options["objective"] = cannbot_stage_objective(stage, options["objective"])
@@ -305,7 +305,7 @@ def build_recipe(
             source=str(Path(seed_dir).resolve()),
             include=["project/**", "context/**", "delivery.json"],
             adapter=impl(
-                "adapters.targets.cannbench.product", "CannBenchProduct", operator=operator
+                "corsi.adapters.target.cannbench.product", "CannBenchProduct", operator=operator
             ),
         ),
         scope=dict(

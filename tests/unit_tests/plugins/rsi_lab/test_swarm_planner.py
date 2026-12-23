@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from apps.rsi_lab import swarm_planner
+from corsi.lab import swarm_planner
 
 requires_swarm = pytest.mark.skipif(not swarm_planner.available(), reason="Optional JiuwenSwarm SDK not installed")
 
@@ -147,7 +147,7 @@ def test_plan_isolates_session_disables_tools_and_streams_progress(tmp_path, mon
     monkeypatch.setenv("OPENAI_API_KEY", "ambient-secret-must-not-leak")
     monkeypatch.setenv("API_KEY", "ambient-api-key")
 
-    expected_json = json.dumps({"base": "examples/searchqa_harness/searchqa.yaml", "max_attempts": 1})
+    expected_json = json.dumps({"base": "examples/searchqa/recipe.yaml", "max_attempts": 1})
     stdout_lines = [
         json.dumps({"type": "event", "event_type": "run.started", "payload": {"event_type": "run.started"}}) + "\n",
         json.dumps(
@@ -304,13 +304,13 @@ def test_plan_handles_missing_terminal_result_and_timeout(tmp_path, monkeypatch)
 
 @requires_swarm
 def test_plan_falls_back_to_delta_stream_and_integrates_with_rsi_lab(tmp_path, monkeypatch):
-    from apps.rsi_lab import agent_service, planner
+    from corsi.lab import agent_service, planner
 
     runtimes = {row["id"]: row for row in agent_service.planners(None)["runtimes"]}
     assert runtimes["jiuwenswarm"]["available"] is True
 
     catalog = {
-        "templates": [{"path": "examples/searchqa_harness/searchqa.yaml", "benchmark": "searchqa"}],
+        "templates": [{"path": "examples/searchqa/recipe.yaml", "benchmark": "searchqa"}],
         "methods": [],
     }
     (tmp_path / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
@@ -324,7 +324,7 @@ def test_plan_falls_back_to_delta_stream_and_integrates_with_rsi_lab(tmp_path, m
             {
                 "type": "event",
                 "event_type": "chat.delta",
-                "payload": {"delta": 'searchqa_harness/searchqa.yaml","max_attempts":1}'},
+                "payload": {"delta": 'searchqa/recipe.yaml","max_attempts":1}'},
             }
         )
         + "\n",
@@ -341,7 +341,7 @@ def test_plan_falls_back_to_delta_stream_and_integrates_with_rsi_lab(tmp_path, m
         {"model": "demo-model", "base_url": "http://127.0.0.1:9999/v1", "api_key": "dummy-key"},
         progress_items.append,
     )
-    assert json.loads(answer) == {"base": "examples/searchqa_harness/searchqa.yaml", "max_attempts": 1}
+    assert json.loads(answer) == {"base": "examples/searchqa/recipe.yaml", "max_attempts": 1}
     assert any("corsi-experiment" in item for item in progress_items)
 
 
@@ -370,7 +370,7 @@ def test_swarm_plan_emits_redacted_streaming_events(tmp_path, monkeypatch):
             {
                 "type": "event",
                 "event_type": "chat.delta",
-                "payload": {"delta": '```json\n{"base":"examples/searchqa_harness/searchqa.yaml","max_attempts":1}\n```'},
+                "payload": {"delta": '```json\n{"base":"examples/searchqa/recipe.yaml","max_attempts":1}\n```'},
             }
         )
         + "\n",

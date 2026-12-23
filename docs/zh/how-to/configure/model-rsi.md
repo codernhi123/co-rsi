@@ -16,7 +16,7 @@
 
 ### 1. 配置 `workspace` Target 与权重排除规则
 
-在 `target.exclude` 中排除大体积权重文件，避免权重字节写入快照对象池。内置支持三类模型 Target：`JevBatchServingTarget`（`corsi.adapters.targets.jev_model`）、`HybridJevAgentTarget`（`corsi.adapters.targets.harness`）与 `LocalCausalChatTarget`（`corsi.adapters.targets.causal_lm`）：
+在 `target.exclude` 中排除大体积权重文件，避免权重字节写入快照对象池。内置支持三类模型 Target：`JevBatchServingTarget`（`corsi.adapters.target.jev_model`）、`HybridJevAgentTarget`（`corsi.adapters.target.harness`）与 `LocalCausalChatTarget`（`corsi.adapters.target.causal_lm`）：
 
 ```yaml
 target:
@@ -27,7 +27,7 @@ target:
     - "**/*.bin"
     - "**/*.gguf"
   adapter:
-    module: corsi.adapters.targets.causal_lm
+    module: corsi.adapters.target.causal_lm
     name: LocalCausalChatTarget
     config:
       blob_store_dir: ./shared_blobs
@@ -53,7 +53,7 @@ uv run corsi run --config my-model-rsi.yaml --output runs/model-rsi --audit-fina
 
 ### 4. 可选：接入 RSI Lab 本地模型运行器
 
-如需将宿主或加速器本地模型接入 RSI Lab 工作台，实现 `apps/rsi_lab/tools/rsi_lab_local_model.py` 定义的 `LocalModelRunner` 协议（`catalog`、`configuration`、`start`、`read_projection`、`overview_config`、`phase`）。
+如需将宿主或加速器本地模型接入 RSI Lab 工作台，实现 `corsi/lab/tools/rsi_lab_local_model.py` 定义的 `LocalModelRunner` 协议（`catalog`、`configuration`、`start`、`read_projection`、`overview_config`、`phase`）。
 
 ## 验证成功
 

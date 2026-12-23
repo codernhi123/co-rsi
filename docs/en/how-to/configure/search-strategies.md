@@ -17,11 +17,11 @@ This guide explains how to choose and configure `default`, `rrsi` (quality-cost 
 
 ### 1. Configure RRSI Quality-Cost Search
 
-Plan and launch the bundled SearchQA RRSI recipe (with `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `MODEL_NAME` set in `.env`):
+Plan and launch the bundled SearchQA recipe after setting `orchestrator.preset: rrsi` (with `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `MODEL_NAME` set in `.env`):
 
 ```sh
-uv run corsi agent plan --config examples/searchqa_harness/variants/liteagent-rrsi.yaml
-uv run corsi run --config examples/searchqa_harness/variants/liteagent-rrsi.yaml --output ./runs/searchqa-rrsi --audit-final
+uv run corsi plan --config examples/searchqa/recipe.yaml
+uv run corsi run --config examples/searchqa/recipe.yaml --output ./runs/searchqa-rrsi --audit-final
 ```
 
 Each round fixes one parent, diagnoses on Train, proposes multiple candidates, evaluates Validation quality and cost, and picks the best normalized qualified candidate (earliest index breaks ties). Inside the measurement noise band, lower cost can promote a slightly lower-scoring candidate as the next parent, so `selected_version` may score slightly below `best_version`.
@@ -96,7 +96,7 @@ orchestrator:
       config:
         count: 4
         function:
-          module: library.common.operators.select.quality_exploration
+          module: corsi.orchestration.operator.select.quality_exploration
           name: select_parents
         parameters:
           quality_weight: 0.4

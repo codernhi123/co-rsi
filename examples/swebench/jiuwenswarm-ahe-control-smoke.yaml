@@ -78,7 +78,7 @@ orchestrator:
     max_evidence_chars: 60000
   operators:
     diagnose:
-      module: library.domains.swebench.operators.diagnose.swebench_ahe
+      module: corsi.algorithm.ahe.swebench.operators.diagnose.swebench_ahe
       name: SwebenchPatchDebugger
       config:
         evidence:
@@ -86,7 +86,7 @@ orchestrator:
           patch_preview_chars: 240
           trace_preview_chars: 256
     filter:
-      module: library.domains.swebench.operators.filter.jiuwenswarm_source_prompt_guard
+      module: corsi.algorithm.ahe.swebench.operators.filter.jiuwenswarm_source_prompt_guard
       name: JiuwenSourcePromptGuard
       config:
         required_entries:
@@ -115,7 +115,7 @@ orchestrator:
           when the evidence supports it. Preserve the public Process CLI protocol, tool permissions, execution budgets
           and normal termination. Do not hardcode task identifiers, repositories or answers. Decline the edit if
           the evidence does not support a change within the editable scope.
-      module: library.algorithms.ahe.operators.optimize.ahe_liteagent_mutator
+      module: corsi.algorithm.ahe.operators.optimize.ahe_liteagent_mutator
       name: AHELiteAgentMutator
       workspace:
         max_operations: 8
@@ -123,7 +123,7 @@ orchestrator:
       config:
         batch_size: 2
         num_epochs: 2
-      module: library.common.operators.rollout.epoch_batch
+      module: corsi.orchestration.operator.rollout.epoch_batch
       name: EpochBatchSampler
   use: ahe
 loop:

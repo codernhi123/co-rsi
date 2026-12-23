@@ -7,20 +7,20 @@ author_email: yongkang_guo@pku.edu.cn
 modules:
 - rsi-lab
 files:
-- apps/rsi_lab/agent_service.py
-- apps/rsi_lab/harnesses.py
-- apps/rsi_lab/agent_client.py
-- apps/rsi_lab/planner.py
-- apps/rsi_lab/swarm_planner.py
+- corsi/lab/agent_service.py
+- corsi/lab/harnesses.py
+- corsi/lab/agent_client.py
+- corsi/lab/planner.py
+- corsi/lab/swarm_planner.py
 - plugins/rsi-lab/extension.py
 - plugins/rsi-lab/tools/rsi_lab_native.py
 - plugins/rsi-lab/tools/rsi_lab_native.cjs
-- apps/rsi_lab/tools/rsi_lab_experiment_assistant.py
-- apps/rsi_lab/tools/rsi_lab_models.py
-- apps/rsi_lab/frontend/model-settings.js
-- apps/rsi_lab/frontend/experiment-assistant.js
-- apps/rsi_lab/frontend/agent.js
-- apps/rsi_lab/frontend/agent-view.js
+- corsi/lab/tools/rsi_lab_experiment_assistant.py
+- corsi/lab/tools/rsi_lab_models.py
+- corsi/lab/static/model-settings.js
+- corsi/lab/static/experiment-assistant.js
+- corsi/lab/static/agent.js
+- corsi/lab/static/agent-view.js
 updated: '2026-12-17'
 ---
 
@@ -59,7 +59,7 @@ updated: '2026-12-17'
 ## 独立 Agent 服务
 
 
-独立版通过 `apps/rsi_lab/agent_client.py` 注入同一规划与数据集流程，调用本地持久化服务，不回退到宿主 Gateway。服务只监听回环地址，内部请求使用状态目录的 bearer token；浏览器只访问 Lab Web 服务。
+独立版通过 `corsi/lab/agent_client.py` 注入同一规划与数据集流程，调用本地持久化服务，不回退到宿主 Gateway。服务只监听回环地址，内部请求使用状态目录的 bearer token；浏览器只访问 Lab Web 服务。
 
 `/api/meta` 的 `capabilities.planners` 公布默认后端及可用性，不代表已通过模型认证。新规划通过 `planner_runtime`、`planner_model` 指定后端与可选模型名，修订不得换后端或覆盖值。默认 `liteagent` 使用 openJiuwen 模型工具循环，只注册 `read_skill`、`list_templates`、`inspect_template`、`check_plan`；可选 `jiuwenswarm` 与其共用 Lab 模型配置。二者可在回答末尾附带结构化 JSON 方案或直接输出 JSON，由宿主解析并写入版本文件，不授予启动或任意命令工具。独立版通过 `/task/stream` 与 `/api/experiment-assistant/stream`（SSE）实时推送脱敏后的步骤轨迹（`steps`）、思考摘要（`reasoning`）与自然语言正文（`text`），并在浏览器消息流内联折叠展示；浏览器不接收模型密钥或原始工具入参，非独立宿主自动回退轮询。
 

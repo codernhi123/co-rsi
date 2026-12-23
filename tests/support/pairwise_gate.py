@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 
 from corsi.contracts.models import Decision
+from corsi.orchestration.operator.gate.retention_cost_gate import RetentionCostGate
 from corsi.substrate.configuration import fields
-from library.common.operators.gate.retention_cost_gate import RetentionCostGate
 from tests.support.advanced_pipeline import advanced_config
 
 MODULE = __name__

@@ -120,18 +120,18 @@ def test_opro_uses_local_train_and_test_without_validation(tmp_path, monkeypatch
     from contextlib import nullcontext
     from dataclasses import replace
 
-    from corsi.agents.registry import HARNESSES
-    from corsi.run.native_methods import method_recipe
+    from corsi.application.native_methods import method_recipe
+    from corsi.harness.registry import HARNESSES
 
     monkeypatch.setitem(
         HARNESSES,
         "liteagent",
         replace(
             HARNESSES["liteagent"],
-            target="tests.unit_tests.agents.liteagent.local_execution:LocalMethodTarget",
+            target="tests.unit_tests.harness.liteagent.local_execution:LocalMethodTarget",
         ),
     )
-    monkeypatch.setattr("corsi.run.broker_environment.connection", lambda *_, **__: nullcontext())
+    monkeypatch.setattr("corsi.application.broker_environment.connection", lambda *_, **__: nullcontext())
     rows = {
         split: [
             dict(

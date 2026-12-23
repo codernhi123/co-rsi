@@ -4,22 +4,24 @@
 import pytest
 import yaml
 
-from corsi.adapters.workers.client import AgentClient
-from corsi.run.broker_environment import required_capabilities, requirements
-from corsi.run.experiment import load_experiment, plan_experiment
-from tests.support.paths import PROJECT
-from tests.unit_tests.agents.jiuwenswarm.planning_fixtures import _native
+from corsi.adapters.worker.client import AgentClient
+from corsi.application.broker_environment import required_capabilities, requirements
+from corsi.application.experiment import load_experiment, plan_experiment
+from tests.unit_tests.harness.jiuwenswarm.planning_fixtures import _native
 
 
 @pytest.mark.parametrize("execution", ["broker", "process"])
 def test_experiment_freezes_selected_worker_execution(tmp_path, monkeypatch, execution):
-    value = yaml.safe_load(
-        (
-            PROJECT / "examples/searchqa_harness/variants/jiuwenswarm-sampled"
-            / "jiuwenswarm-searchqa-component-prompt.yaml"
-        ).read_text()
+    from tests.unit_tests.run.experiment_configurations import configuration
+
+    value = configuration(
+        benchmark="searchqa",
+        method="component",
+        harness="jiuwenswarm",
+        overrides={"scope": {"editable": ["prompt"], "readonly": ["skill", "config"]}},
     )
     worker = value["worker"]
+    worker.setdefault("environment", "/opt/corsi-backends/jiuwenswarm")
     worker.pop("execution", None)
     worker["max_calls"] = 4
     if execution is not None:
@@ -54,14 +56,16 @@ def test_experiment_freezes_selected_worker_execution(tmp_path, monkeypatch, exe
 
 
 def test_experiment_defaults_to_container_without_worker_image(tmp_path):
-    value = yaml.safe_load(
-        (
-            PROJECT / "examples/searchqa_harness/variants/jiuwenswarm-sampled"
-            / "jiuwenswarm-searchqa-component-prompt.yaml"
-        ).read_text()
+    from tests.unit_tests.run.experiment_configurations import configuration
+
+    value = configuration(
+        benchmark="searchqa",
+        method="component",
+        harness="jiuwenswarm",
+        overrides={"scope": {"editable": ["prompt"], "readonly": ["skill", "config"]}},
     )
-    value["worker"].pop("execution")
-    value["worker"].pop("environment")
+    value["worker"].pop("execution", None)
+    value["worker"].pop("environment", None)
     path = tmp_path / "experiment.yaml"
     path.write_text(yaml.safe_dump(value))
     resolved = load_experiment(path)

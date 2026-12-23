@@ -6,9 +6,9 @@ from copy import deepcopy
 import pytest
 import yaml
 
-from corsi.run.config import ConfigLoadError, detect_config_kind, infer_strategy, load_config, run_mode
-from corsi.run.experiment import ExperimentError
-from corsi.run.experiment_composition import read_document, validate_action, verify_frozen
+from corsi.application.experiment import ExperimentError
+from corsi.application.recipe.composition import read_document, validate_action, verify_frozen
+from corsi.application.recipe.loader import ConfigLoadError, detect_config_kind, infer_strategy, load_config, run_mode
 from tests.support.paths import PROJECT
 from tests.unit_tests.run.experiment_configurations import configuration
 

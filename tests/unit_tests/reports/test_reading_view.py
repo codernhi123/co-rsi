@@ -10,8 +10,8 @@ import pytest
 
 from corsi.contracts.models import FileState
 from corsi.kernel.state.journal import Journal
-from corsi.reports import reading_view as view
-from corsi.substrate.reporting import read_report as public_report
+from corsi.report import reading_view as view
+from corsi.report.reporting import read_report as public_report
 from corsi.substrate.storage.archive import Archive, ArchiveError
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 from tests.support.paths import PROJECT
@@ -39,14 +39,14 @@ def recorded(tmp_path):
         )
     )
     (root / "preparation").mkdir()
-    prices = PROJECT / "config/model_prices.example.yaml"
+    prices = PROJECT / "corsi/substrate/model/model_prices.example.yaml"
     (root / "preparation/prices.yaml").write_bytes(prices.read_bytes())
     return root, ledger, journal
 
 
 def test_cli_reads_committed_declared_metric_and_unknown_usage_without_grader(recorded):
-    from corsi.run.run_format import publish
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
+    from corsi.kernel.state.run import publish
     from corsi.substrate.metering.llm_meter import CallContext, UsageMeter, UsageRecorder
 
     root, ledger, journal = recorded

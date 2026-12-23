@@ -7,9 +7,9 @@ id: S-22-run-record-migration
 modules:
 - run-entry
 files:
-- src/corsi/run/run_format.py
-- src/corsi/kernel/assembly.py
-- src/corsi/kernel/state/journal.py
+- corsi/kernel/state/run.py
+- corsi/kernel/assembly.py
+- corsi/kernel/state/journal.py
 ---
 
 

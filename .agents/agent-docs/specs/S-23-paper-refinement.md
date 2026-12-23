@@ -10,13 +10,13 @@ files:
 - examples/paper_refinement/recipe.yaml
 - examples/paper_refinement/src/checks.py
 - examples/paper_refinement/src/task.py
-- examples/paper_refinement/src/_paper_latex.py
+- corsi/adapters/benchmark/paper/latex.py
 - plugins/rsi-lab/tools/rsi_lab_core.py
 - examples/paper_refinement/src/gate.py
-- adapters/targets/paper.py
-- adapters/benchmarks/paper/benchmark.py
-- adapters/benchmarks/paper/pairwise_evaluator.py
-- adapters/benchmarks/paper/judge/decision.py
+- corsi/adapters/target/paper.py
+- corsi/adapters/benchmark/paper/benchmark.py
+- corsi/adapters/benchmark/paper/pairwise_evaluator.py
+- corsi/adapters/benchmark/paper/judge/decision.py
 - tests/system_tests/examples/paper_refinement/test_paper_recipe.py
 - tests/unit_tests/examples/paper_refinement/test_admission.py
 ---
@@ -44,7 +44,7 @@ Train 用章节级 General 反馈；Gate 用同条件的父稿和候选正式 L1
 
 缺少成对评估端口、成对回执不是映射，或 `outcome` 不在支持集合内时，Gate 报配置错误（`OperatorConfigurationError`）。L1 通过且成对端口返回受支持的 `outcome=invalid` 时，Gate 记录 `abstain:invalid`。
 
-`evaluation.benchmark.use: paper` 固定 rubric、角色及外部 Judge 计量模式。`evaluation.pairwise` 绑定 `PaperPairwiseEvaluator`，默认 `skip_when_l1_rejects=true`。`l1_min_delta` 应与任务 Gate 一致，默认 0。通过 L1 时，L2 对候选和本轮父稿去标识，以交换顺序的两次评判归一到同一对快照。裁判条件与文稿进入缓存身份，缓存和判分用量沿用 [S-05](S-05-evaluation-engine.md) 和 [S-06](S-06-call-metering.md)。 [双向比较](../../../adapters/benchmarks/paper/pairwise_evaluator.py)
+`evaluation.benchmark.use: paper` 固定 rubric、角色及外部 Judge 计量模式。`evaluation.pairwise` 绑定 `PaperPairwiseEvaluator`，默认 `skip_when_l1_rejects=true`。`l1_min_delta` 应与任务 Gate 一致，默认 0。通过 L1 时，L2 对候选和本轮父稿去标识，以交换顺序的两次评判归一到同一对快照。裁判条件与文稿进入缓存身份，缓存和判分用量沿用 [S-05](S-05-evaluation-engine.md) 和 [S-06](S-06-call-metering.md)。 [双向比较](../../../corsi/adapters/benchmark/paper/pairwise_evaluator.py)
 
 ## 3. 裁决表
 
@@ -67,13 +67,13 @@ Train 用章节级 General 反馈；Gate 用同条件的父稿和候选正式 L1
 
 已安装 wheel 包含正式配方、`seed/` 中的初稿及公开证据、任务函数和 LaTeX 构建代码。显式旧 Paper 算子引用在新建运行装配时转换为通用绑定。冻结旧绑定的运行可读取归档，继续执行需要原版本。
 
-交付从报告中的 `selected_version` 读取框架提交的选中快照。归档也保留未接受的候选、尝试终态和裁决理由。RSI Lab 通过 [产物模板](S-26-artifact-recipes.md) 启动并导出该版本。验证入口包括 [论文闭环](../../../tests/system_tests/examples/paper_refinement/test_paper_recipe.py)、[Gate 原因码](../../../tests/unit_tests/examples/paper_refinement/test_admission.py) 和 [双向比较及缓存](../../../tests/unit_tests/adapters/benchmarks/paper/judge/test_judge_pairwise.py)。
+交付从报告中的 `selected_version` 读取框架提交的选中快照。归档也保留未接受的候选、尝试终态和裁决理由。RSI Lab 通过 [产物模板](S-26-artifact-recipes.md) 启动并导出该版本。验证入口包括 [论文闭环](../../../tests/system_tests/examples/paper_refinement/test_paper_recipe.py)、[Gate 原因码](../../../tests/unit_tests/examples/paper_refinement/test_admission.py) 和 [双向比较及缓存](../../../tests/unit_tests/adapters/benchmark/paper/judge/test_judge_pairwise.py)。
 
 ## 5. 候选差异与构建产物
 
 候选源文件按 `snapshot_id` 从 `run/snapshots/` 读取。文件差异以该快照自身的 `parent_id` 为基线，与父快照同路径的文本比较。父快照可读而文件是新增时，以空文本为基线。根稿、父快照不可读或无法进行文本比较时，返回文件内容或相应状态，diff 为空。
 
-PDF 构建键与 L0 编译缓存共用口径，由编译源树摘要、编译镜像摘要及主 TeX 文件确定。编译源树排除 `private/`。预览以所选快照定位 `<cache_dir>/build/<key>/result.json` 和主文件对应的 PDF。没有构建结果时可请求编译，完成后返回构建状态与诊断。缓存 PDF 生成的页图存放在运行目录的 `paper-preview/<key>/`。这些派生文件独立于正式的版本接受记录。 [构建实现](../../../examples/paper_refinement/src/_paper_latex.py) · [产品预览接口](S-26-artifact-recipes.md#论文候选预览)
+PDF 构建键与 L0 编译缓存共用口径，由编译源树摘要、编译镜像摘要及主 TeX 文件确定。编译源树排除 `private/`。预览以所选快照定位 `<cache_dir>/build/<key>/result.json` 和主文件对应的 PDF。没有构建结果时可请求编译，完成后返回构建状态与诊断。缓存 PDF 生成的页图存放在运行目录的 `paper-preview/<key>/`。这些派生文件独立于正式的版本接受记录。 [构建实现](../../../corsi/adapters/benchmark/paper/latex.py) · [产品预览接口](S-26-artifact-recipes.md#论文候选预览)
 
 ## 公共裁判机制复用
 

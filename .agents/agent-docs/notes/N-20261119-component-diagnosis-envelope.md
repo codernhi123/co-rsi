@@ -38,7 +38,7 @@ sources:
 
 历史 Component 回放中，完整代码块解包后通过原 schema，两份错误组件引用仍被拒绝；这只证明适配和拒绝边界，不证明新提示能降低真实模型失败率。Optimize 后续只在专用桥启用严格解包，保留 Scope、预算及原子写入检查，不扩展为所有方法的宽松解析。
 
-核对顺序是原始停止原因与计量、正式正文、完整 schema、任务与路径身份、最终副作用。[Jiuwen 输出回归](../../../tests/unit_tests/agents/jiuwenswarm/test_jiuwenswarm_output.py)承接答案投影；旧失败调用不靠恢复替换答案。本次未重放历史模型调用。
+核对顺序是原始停止原因与计量、正式正文、完整 schema、任务与路径身份、最终副作用。[Jiuwen 输出回归](../../../tests/unit_tests/harness/jiuwenswarm/test_jiuwenswarm_output.py)承接答案投影；旧失败调用不靠恢复替换答案。本次未重放历史模型调用。
 
 ## 来源与署名
 

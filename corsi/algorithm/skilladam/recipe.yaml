@@ -1,0 +1,21 @@
+scope_limit:
+  editable: [skill]
+  readonly: any
+orchestrator:
+  use: skilladam
+  config:
+    variance_metric: correct
+    gate:
+      correct:
+        min_gain: 0.04
+        max_drop: 0.04
+      f1:
+        min_gain: 0.025
+        max_drop: 0.05
+  operators:
+    diagnose:
+      module: corsi.algorithm.skilladam.operators.diagnose.memory
+      name: IssueTracker
+    optimize:
+      module: corsi.algorithm.skilladam.operators.optimize.proposal
+      name: SkillProposal

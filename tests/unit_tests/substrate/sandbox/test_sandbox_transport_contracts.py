@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.adapters.shared.harness_options import native_options, normalize_native
-from corsi.adapters.targets.harness.legacy import SnapshotHarness
-from corsi.adapters.workers.client import AgentClient
+from corsi.adapters.target.harness.legacy import SnapshotHarness
+from corsi.adapters.worker.client import AgentClient
+from corsi.harness.harness_options import native_options, normalize_native
 
 
 @pytest.mark.parametrize("defect", ["stale", "overlap"])
@@ -57,7 +57,7 @@ def test_external_edit_bridge_rejects_invalid_results_before_writeback(tmp_path,
 
 
 def test_explicit_physical_cap_is_effective_for_existing_liteagent_gateway():
-    from corsi.agents.liteagent.runner import LiteAgentAdapter
+    from corsi.harness.liteagent.runner import LiteAgentAdapter
 
     worker = AgentClient.normalize_config(
         dict(model_api="chat_completions", upstream_stream=True, max_turns=1, max_calls=4),

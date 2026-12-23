@@ -6,7 +6,7 @@
   "returns": {
     "action": "kitchen action"
   },
-  "implementation": "adapters.targets.games.kitchen:KitchenGame",
+  "implementation": "corsi.adapters.target.games.kitchen:KitchenGame",
   "players": [
     {
       "id": "player_1",

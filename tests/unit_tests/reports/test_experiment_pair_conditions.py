@@ -7,9 +7,9 @@ import pytest
 import yaml
 
 from corsi.contracts.models import FileState
-from corsi.reports import catalog as catalog
-from corsi.reports import comparison as comparison
-from corsi.reports import publication
+from corsi.report import catalog as catalog
+from corsi.report import comparison as comparison
+from corsi.report import publication
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 from tests.unit_tests.reports.pair_conditions import (
     commit_preparation,
@@ -73,7 +73,7 @@ def test_two_output_budgets_find_their_own_baseline(tmp_path, monkeypatch):
 def test_recipe_branch_compare_requires_matching_scored_task_images(
     tmp_path, monkeypatch, has_runtime_evidence, image_match, reason
 ):
-    from corsi.views import swebench_comparison
+    from corsi.report import recipe_comparison
 
     baseline, candidate = tmp_path / "experiment", tmp_path / "retry"
     for receipt, image in (
@@ -107,7 +107,7 @@ def test_recipe_branch_compare_requires_matching_scored_task_images(
         )
         return dict(split="test", items=[item])
 
-    monkeypatch.setattr(swebench_comparison, "committed_evaluation", scored)
+    monkeypatch.setattr(recipe_comparison, "committed_evaluation", scored)
     result = catalog.compare(baseline, candidate, reports)
     assert result["candidate"]["branch"] == lineage
     if has_runtime_evidence:
@@ -131,7 +131,7 @@ def test_recipe_branch_compare_uses_the_committed_target_binding(tmp_path, monke
         recipe["target"]["source"] = str(root / "input/source")
         adapter = recipe["target"]["adapter"]
         if root == branch_root:
-            adapter.update(module="corsi.adapters.targets.local", name="LocalTarget")
+            adapter.update(module="corsi.adapters.target.local", name="LocalTarget")
         adapter["config"].update(
             backend="jiuwenswarm-source",
             max_calls=10,
@@ -187,10 +187,10 @@ def test_conditions_do_not_merge_distinct_execution_inputs(tmp_path, monkeypatch
 
 
 def test_frozen_transfer_groups_with_audited_source_initial_resources(tmp_path, monkeypatch):
-    from corsi.reports import verify_experiment_pair
+    from corsi.application import verify_experiment_pair
 
     baseline, candidate, left, right, source_report, provenance = transfer_fixture(tmp_path, monkeypatch)
-    from corsi.substrate import reporting
+    from corsi.report import reporting
 
     def read_transfer(path):
         report = reporting.read_report(path)
@@ -220,7 +220,7 @@ def test_frozen_transfer_without_fresh_complete_evidence_has_no_gain(tmp_path, m
         recorded = dict(proof, selected_version="stale")
         (candidate / "input/transfer-provenance.json").write_text(json.dumps(recorded))
     elif change == "source_unavailable":
-        from corsi.run import resource_transfer
+        from corsi.application import resource_transfer
 
         def unavailable(*_):
             raise ValueError("source unavailable")
@@ -268,7 +268,7 @@ def test_ace_train_artifact_does_not_prevent_pairing_under_same_scoring(tmp_path
 
 
 def test_saved_target_alias_pairs_without_rewriting_inputs(tmp_path):
-    name, module, allowed = "AgentTarget", "corsi.adapters.targets.harness.agent", True
+    name, module, allowed = "AgentTarget", "corsi.adapters.target.harness.agent", True
     baseline = prepared(tmp_path / "baseline", config())
     candidate = prepared(tmp_path / "candidate", config(attempts=1))
     path = candidate / "input/recipe.yaml"

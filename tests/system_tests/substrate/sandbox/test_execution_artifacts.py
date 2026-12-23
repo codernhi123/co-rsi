@@ -28,7 +28,7 @@ pytestmark = [
 SERVER = """
 import json, sys
 from http.server import ThreadingHTTPServer
-from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
+from corsi.adapters.shared.experiment_broker import ExperimentBroker
 from corsi.substrate.sandbox.service import handler
 
 directory, secret, gateway, image = json.load(sys.stdin)
@@ -175,7 +175,7 @@ def test_external_broker_recovers_long_execution_artifacts(tmp_path, monkeypatch
 def test_scoped_artifact_retention_limits(tmp_path, monkeypatch, required, requested):
     import base64
 
-    from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
+    from corsi.adapters.shared.experiment_broker import ExperimentBroker
     from corsi.substrate.sandbox.options import DEFAULT_ARTIFACT_BYTES
     from corsi.substrate.sandbox.payload import MAX_INLINE_BYTES, stdout_bytes
     from tests.support.sandbox_broker import service

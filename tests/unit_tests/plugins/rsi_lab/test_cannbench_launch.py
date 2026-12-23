@@ -27,8 +27,8 @@ def lab(tmp_path, monkeypatch):
         PROJECT / "examples/cannbench/config/operator_options.json",
         scenario / "config/operator_options.json",
     )
-    (root / "config").mkdir()
-    (root / "config/official_cases.json").write_text(
+    (root / "corsi/application/catalog").mkdir(parents=True, exist_ok=True)
+    (root / "corsi/application/catalog/official_cases.json").write_text(
         json.dumps(
             {
                 "artifacts": {
@@ -89,7 +89,7 @@ def test_catalog_and_preflight_keep_missing_scene_visible(lab):
 
 def test_launch_is_idempotent_and_detail_uses_public_projection(lab, monkeypatch):
     core, root = lab
-    profile = root / "containers/cannbench"
+    profile = root / "examples/cannbench/docker"
     profile.mkdir(parents=True)
     (profile / ".env.rsi-lab").write_text(
         "CANNBENCH_ROOT=bench\nCANN_RESOURCES_ROOT=res\nMODEL_CONFIG_DIR=model\n"
@@ -102,11 +102,9 @@ def test_launch_is_idempotent_and_detail_uses_public_projection(lab, monkeypatch
         "res",
         "model",
         "examples/cannbench/knowledge",
-        "src",
-        "library",
-        "adapters",
+        "corsi",
     ):
-        (root / folder).mkdir(parents=True)
+        (root / folder).mkdir(parents=True, exist_ok=True)
     scene_files = (
         "optimize_operator.py",
         "src/optimize_operator.py", "src/checks.py", "src/gate.py",

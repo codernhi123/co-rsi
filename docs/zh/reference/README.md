@@ -17,6 +17,7 @@
 - [模型报价规范](model-pricing.md)
 - [内置 Operator](operator-catalog.md)
 - [内置编排器与算法目录](orchestrator-catalog.md)
+- [三维支持矩阵](support-matrix.md)
 - [正式支持清单](supported-components.md)
 
 ## 核心公开符号索引

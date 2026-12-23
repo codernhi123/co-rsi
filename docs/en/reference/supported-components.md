@@ -2,7 +2,7 @@
 
 Choose an evolution strategy, task benchmark, and execution backend as needed, then start from the matching recipe or example. The sections below list the supported components, their purpose, runtime requirements, and entry points.
 
-RSI Lab supports both a [standalone browser interface](../../../apps/rsi_lab/README.md) and a [WorkSwarm plugin](../../../plugins/rsi-lab/README.md). Both share the UI pages and business APIs and use the same experiment record format; only one Lab service manages a workspace at a time. The standalone assistant uses a persistent session with the local Codex CLI, while the experiment execution backend is still selected by the recipe.
+RSI Lab supports both a [standalone browser interface](../../../corsi/lab/README.md) and a [WorkSwarm plugin](../../../plugins/rsi-lab/README.md). Both share the UI pages and business APIs and use the same experiment record format; only one Lab service manages a workspace at a time. The standalone assistant uses a persistent session with the local Codex CLI, while the experiment execution backend is still selected by the recipe.
 
 ## Available harnesses
 
@@ -10,14 +10,14 @@ A Target executes the evaluated candidate, while a Worker analyzes feedback or e
 
 | Harness | Target | Worker | Source Target | Runtime requirements and entry point |
 | --- | --- | --- | --- | --- |
-| LiteAgent | `liteagent` | `liteagent` | — | Python 3.11–3.13, OpenAI-compatible model endpoint; isolated execution requires Docker and Broker. [SearchQA example](../../../examples/searchqa_harness/README.md) |
+| LiteAgent | `liteagent` | `liteagent` | — | Python 3.11–3.13, OpenAI-compatible model endpoint; isolated execution requires Docker and Broker. [SearchQA example](../../../examples/searchqa/README.md) |
 | ALFWorld Agent | `alfworld` | — | — | LiteAgent resources with the `alfworld_step` tool, paired with the `alfworld` Benchmark. [ALFWorld example](../../../examples/alfworld/README.md) |
 | AppWorld Agent | `appworld` | — | — | LiteAgent interactive loop, Linux/WSL, dedicated AppWorld environment; supports outer Docker, using an isolated host process per task. [Setup and validation scope](../../../examples/appworld/README.md) |
 | JiuwenSwarm | `jiuwenswarm` | `jiuwenswarm` | `jiuwenswarm-source` | Backend requires Linux x86_64 and Python 3.12; prepare an isolated environment or container per execution mode. [Environment and source setup](../how-to/setup/install.md#jiuwenswarm-source-and-worker) |
 | Codex | `codex` | `codex` | `codex-source` | Broker, Linux Task image, and streaming Responses endpoint; source mode also requires a Rust build environment. [Source setup](../how-to/setup/install.md#codex-kernel-source-experiments) |
 | DeepSeek Harness RC | `dsh` | `dsh` | `dsh-source` | Broker, Messages endpoint, and matching runtime image; source mode also requires a Node build environment. [Configuration entry](../how-to/setup/install.md#dsh-kernel-source-experiments) |
 | Pi Coding Agent | `pi` | `pi` | `pi-source` | Broker, Chat Completions endpoint, and matching runtime image; source mode also requires a Node build environment. [Configuration entry](../how-to/setup/install.md#pi-kernel-source-experiments) |
-| Claude Code | `claude` | `claude` | — | Broker, Anthropic Messages endpoint, and matching runtime image. [Runtime selection](../../../examples/hello_world/README.md#选择运行时) |
+| Claude Code | `claude` | `claude` | — | Broker, Anthropic Messages endpoint, and matching runtime image. [Hello World self-check](../../../examples/hello_world/README.md) |
 
 ## Available benchmarks
 
@@ -26,18 +26,19 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | Benchmark | Tasks and scoring | Data or runtime requirements | Entry point |
 | --- | --- | --- | --- |
 | Hello World (`hello_world`) | Exact match after trimming leading and trailing whitespace | Built-in single Test task | [Backend self-check](../../../examples/hello_world/README.md) |
+| Local Command (`local_command`) | Scoped pure-Python workspace command validation and test scoring | Pure Python only, no container required | [Workspace Quickstart](../../../examples/workspace_quickstart/README.md) |
 | SpreadsheetBench Verified 400 (`spreadsheetbench`) | Exact match over the specified workbook regions | Local Docker with pinned Python and wheels | [Single Skill TSI](../../../examples/spreadsheetbench/README.md) · [Custom task lists](../../../examples/task-lists.md) |
 | Aider Polyglot (`polyglot`) | Six languages, one submission per exercise | Local Docker toolchain and JiuwenSwarm Broker | [Single Skill TSI](../../../examples/polyglot/README.md) · [Custom task lists](../../../examples/task-lists.md) |
 | ALFWorld (`alfworld`) | Goal completion by independent episode replay | Isolated TextWorld environment and pinned game archive | [Single Skill TSI](../../../examples/alfworld/README.md) · [Custom task lists](../../../examples/task-lists.md) |
 | AppWorld (`appworld`) | Multi-turn code interaction with apps; official task completion and assertion pass rates | `appworld==0.1.3.post1`, official data, and dedicated `appworld` Target; supports Linux and outer Docker, with execution state scored by a separate official scoring process | [AppWorld example](../../../examples/appworld/README.md) |
-| Configured (`configured`) | Declarative rule/model/multimodal artifact checks (`quality_lower_bound`, `coverage`, `judgment_ready`, `required_pass`) | Check manifest JSON; judge model config required for `llm`/`vlm`/`agent` checks | [Configured implementation](../../../adapters/benchmarks/configured/benchmark.py) |
+| Configured (`configured`) | Declarative rule/model/multimodal artifact checks (`quality_lower_bound`, `coverage`, `judgment_ready`, `required_pass`) | Check manifest JSON; judge model config required for `llm`/`vlm`/`agent` checks | [Configured implementation](../../../corsi/adapters/benchmark/configured/benchmark.py) |
 | Harbor (`harbor`) | Two-stage sandbox execution (`sandbox_image` + `sandbox_artifacts`) with offline Stage B verifier scoring | Harbor task package and Docker or a supported `SandboxBackend` | [Harbor example](../../../examples/harbor/README.md) |
-| SearchQA (`searchqa`) | `skillopt-hard-f1` or `text-em-f1` | `skillopt2000` or compatible JSONL | [SearchQA example](../../../examples/searchqa_harness/README.md) |
+| SearchQA (`searchqa`) | `skillopt-hard-f1` or `text-em-f1` | `skillopt2000` or compatible JSONL | [SearchQA example](../../../examples/searchqa/README.md) |
 | `jev` (HarnessJevBench and DataJevBench) | Choice accuracy, probability distance, API validity rate, and latency | JEV choice manifest and matching model | [JEV recipe](../../../examples/jev_model_rsi/README.md) |
-| AIME (`aime`) | Integer-answer scoring for math problems | Pinned AIME problem pool or matching cache | [AIME example](../../../examples/aime_harness/README.md) |
+| AIME (`aime`) | Integer-answer scoring for math problems | Pinned AIME problem pool or matching cache | [AIME example](../../../examples/aime/README.md) |
 | HotpotQA (`hotpotqa`) | Multi-hop QA, answer EM/F1 | HotpotQA JSONL | [Experiment configuration](experiment-config.md) |
-| MBPP (`mbpp`) | Python function synthesis with private tests | Original MBPP and a local Docker image | [MBPP](../../../examples/mbpp_harness/README.en.md) |
-| GPQA (`gpqa`) | Four-way science questions, Diamond held out | Pinned GPQA archive | [GPQA](../../../examples/gpqa_harness/README.en.md) |
+| MBPP (`mbpp`) | Python function synthesis with private tests | Original MBPP and a local Docker image | [MBPP](../../../examples/mbpp/README.en.md) |
+| GPQA (`gpqa`) | Four-way science questions, Diamond held out | Pinned GPQA archive | [GPQA](../../../examples/gpqa/README.en.md) |
 | SWE-bench (`swebench`) | Repository repair, official patch scoring | Pinned Lite instances, a pinned Verified dataset with local splits, or a local manifest with digests. Linux and Docker | [Recipes](../../../examples/swebench/README.md) · [Verified single-Skill TSI](../../../examples/swebench/VERIFIED.md) |
 | Terminal-Bench 2.0 (`terminal_bench_2`) | Terminal tasks with binary rewards from Harbor's verifier | Pinned task manifest, a trusted Harbor bridge, and Docker or a supported sandbox | [Single-Skill TSI](../../../examples/terminal_bench/README.md) |
 | τ³-bench (`tau_bench`) | Multi-turn conversation and tool use (Airline, Retail, Telecom, Banking Knowledge) with official `EvaluationType.ALL` reward scoring | Pinned Sierra v1.0.1 source and data, isolated Python 3.12 environment, and dedicated `TauTarget`; one isolated subprocess per trial with external metering | [τ³-bench base tasks](../../../examples/tau_bench/README.en.md) |
@@ -52,7 +53,7 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 
 ## Feature support summary
 
-The 28 built-in orchestrators and 22 algorithm directories are maintained exclusively in [Built-in orchestrators and algorithms](orchestrator-catalog.md). The 81 stage operator names live in [Operator catalog](operator-catalog.md). The table below summarizes cross-component capabilities.
+The 28 built-in orchestrators and 22 algorithm directories are maintained exclusively in [Built-in orchestrators and algorithms](orchestrator-catalog.md), the 83 stage operator names live in [Operator catalog](operator-catalog.md), and Harness/algorithm compatibility tiers are listed in the [Support matrix](support-matrix.md). The table below summarizes cross-component capabilities.
 
 | Capability | Support scope | Guide |
 | --- | --- | --- |
@@ -68,13 +69,13 @@ Examples provide task materials and run configurations; specific setup steps are
 | --- | --- | --- | --- |
 | JEV model evolution | Verify model training, weight lineage, and admission on CPU | Python, loopback network | [JEV example](../../../examples/jev_model_rsi/README.md) |
 | LiteAgent and JEV joint evolution | Verify three-stage Harness, model, and Harness handoff and admission | Docker, LiteAgent Task image, CPU, host loopback network | [Joint example](../../../examples/jev_model_rsi/README.md#liteagent-与-jev-联合演进) |
-| SearchQA Harness | Evaluate and evolve a Harness | LiteAgent or JiuwenSwarm, model endpoint, dataset, and Docker | [SearchQA](../../../examples/searchqa_harness/README.md) |
-| AIME Harness | Evaluate and evolve a math-solving Harness | LiteAgent or JiuwenSwarm, model endpoint, pinned AIME problem pool, and Docker | [AIME](../../../examples/aime_harness/README.md) |
+| SearchQA Harness | Evaluate and evolve a Harness | LiteAgent or JiuwenSwarm, model endpoint, dataset, and Docker | [SearchQA](../../../examples/searchqa/README.md) |
+| AIME Harness | Evaluate and evolve a math-solving Harness | LiteAgent or JiuwenSwarm, model endpoint, pinned AIME problem pool, and Docker | [AIME](../../../examples/aime/README.md) |
+| MBPP Harness | Python function synthesis with private tests | LiteAgent, model endpoint and Docker | [MBPP](../../../examples/mbpp/README.en.md) |
+| GPQA Harness | Four-way science questions, Diamond held out | LiteAgent, model endpoint and Docker | [GPQA](../../../examples/gpqa/README.en.md) |
 | Paper refinement | Revise and review a paper based on evidence | LaTeX draft, evidence directory, TeX container, editing model, and judge model | [Paper refinement](../../../examples/paper_refinement/README.md) |
-| MBPP Harness | Python function synthesis with private tests | LiteAgent, model endpoint and Docker | [MBPP](../../../examples/mbpp_harness/README.en.md) |
-| GPQA Harness | Four-way science questions, Diamond held out | LiteAgent, model endpoint and Docker | [GPQA](../../../examples/gpqa_harness/README.en.md) |
 | CANNBench operators | Evaluate or evolve Ascend C projects | Operator project, verification data, Ascend verification host, and supported build environment; SSH submission requires matching dependencies | [CANNBench](../../../examples/cannbench/README.md) |
-| Multi-agent Tetris optimization | Six-direction strategies, fixed holdout seeds, and best-version replay | Node, game runtime image, and optimizer model | [Unified game tasks](../../../examples/games/README.md) |
+| Multi-agent Tetris optimization | Six-direction strategies, fixed holdout seeds, and best-version replay | Node, game runtime image, and optimizer model | [Unified game tasks](../how-to/configure/games.md) |
 | Tank Arena | Four-direction strategies, private practice, and competitive ranking | Node, Linux UID/Landlock, game image, and optimizer model | [Tank Arena](../../../examples/tank_arena/README.md) |
 | Cooperative Kitchen | Four-role independent strategies or four-seat shared strategies, native private practice, and cooperative score | Node, Linux UID/Landlock, game image, and optimizer model | [Cooperative Kitchen](../../../examples/kitchen_coop/README.md) |
 | Werewolf group optimization | Optimize Harnesses for multiple players | Matching backend, model endpoint, and example runtime environment | [Werewolf](../../../examples/werewolf_arena/README.md) |

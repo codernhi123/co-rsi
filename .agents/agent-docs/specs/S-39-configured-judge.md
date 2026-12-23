@@ -6,26 +6,26 @@ author: sun_yuqi
 author_email: sunyuqi4@huawei.com
 modules: [benchmark-integration, paper-refinement]
 files:
-- adapters/benchmarks/common/judge/checks.py
-- adapters/benchmarks/common/judge/locations.py
-- adapters/benchmarks/common/judge/statistical.py
-- adapters/benchmarks/common/judge/planning.py
-- adapters/benchmarks/common/judge/retrieval.py
-- adapters/benchmarks/common/judge/tool_judge.py
-- adapters/benchmarks/common/judge/paper_profile.py
-- adapters/benchmarks/common/judge/collection.py
-- adapters/benchmarks/common/judge/comparison.py
-- adapters/benchmarks/common/judge/evidence.py
-- adapters/benchmarks/configured/benchmark.py
-- examples/configured_judge/gate.py
-- adapters/benchmarks/common/judge/identity.py
-- adapters/benchmarks/common/judge/office.py
-- adapters/benchmarks/common/judge/office_data.py
-- adapters/benchmarks/common/judge/recalculate.py
-- adapters/benchmarks/common/judge/render.py
-- adapters/benchmarks/common/judge/policy.py
-- adapters/benchmarks/configured/pairwise.py
-- adapters/benchmarks/hybrid/benchmark.py
+- corsi/adapters/benchmark/judge/checks.py
+- corsi/adapters/benchmark/judge/locations.py
+- corsi/adapters/benchmark/judge/statistical.py
+- corsi/adapters/benchmark/judge/planning.py
+- corsi/adapters/benchmark/judge/retrieval.py
+- corsi/adapters/benchmark/judge/tool_judge.py
+- corsi/adapters/benchmark/judge/paper_profile.py
+- corsi/adapters/benchmark/judge/collection.py
+- corsi/adapters/benchmark/judge/comparison.py
+- corsi/adapters/benchmark/judge/evidence.py
+- corsi/adapters/benchmark/configured/benchmark.py
+- examples/configured_judge/src/gate.py
+- corsi/adapters/benchmark/judge/identity.py
+- corsi/adapters/benchmark/judge/office.py
+- corsi/adapters/benchmark/judge/office_data.py
+- corsi/adapters/benchmark/judge/recalculate.py
+- corsi/adapters/benchmark/judge/render.py
+- corsi/adapters/benchmark/judge/policy.py
+- corsi/adapters/benchmark/configured/pairwise.py
+- corsi/adapters/benchmark/hybrid/benchmark.py
 ---
 
 # 配置型公共裁判规约
@@ -64,8 +64,8 @@ common.judge.comparison 提供双向结果归一化和独立文本比较。换�
 
 ## 4. 验证入口
 
-[行为测试](../../../tests/unit_tests/adapters/benchmarks/common/test_configured_judge.py)覆盖来源校验、冻结计划、未知/错误、严格模型解析、私有信息过滤、篡改输入、CSV/PPTX及换序比较。
-[完整Recipe](../../../tests/system_tests/adapters/benchmarks/test_configured_judge_recipe.py)覆盖真实受管准备、执行、评分、Gate、版本提交与恢复。
+[行为测试](../../../tests/unit_tests/adapters/benchmark/common/test_configured_judge.py)覆盖来源校验、冻结计划、未知/错误、严格模型解析、私有信息过滤、篡改输入、CSV/PPTX及换序比较。
+[完整Recipe](../../../tests/system_tests/adapters/benchmark/test_configured_judge_recipe.py)覆盖真实受管准备、执行、评分、Gate、版本提交与恢复。
 [使用示例](../../../examples/configured_judge/README.md)定义来源格式和调用方式。真实模型质量、完整办公渲染和跨领域专家一致率需独立验证，不由工程测试推导。
 
 

@@ -2,7 +2,7 @@
 
 <一句话客观说明本参考页覆盖的公开 API 范围与事实来源；注明不收录内部辅助函数。>
 
-## `<源码路径，例如 src/corsi/substrate/sandbox/control/admission.py（成稿时改为真实相对链接）>`
+## `<源码路径，例如 corsi/substrate/sandbox/control/admission.py（成稿时改为真实相对链接）>`
 
 ### `<PublicSymbolName>`
 

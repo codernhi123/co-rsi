@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from corsi.kernel.assembly import create_run
-from corsi.kernel.execution.supervisor import decode
+from corsi.kernel.dispatch.worker import decode
+from corsi.kernel.evaluation.evaluator import AdapterError, Task
 from corsi.kernel.recipe import normalize_recipe
-from corsi.substrate.evaluation.evaluator import AdapterError, Task
 from tests.support.recipe_components import Target
 
 

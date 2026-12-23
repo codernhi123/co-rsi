@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from corsi.kernel.recipe import normalize_recipe
-from corsi.kernel.registry import builtin_registry
+from corsi.orchestration.registry import builtin_registry
 from tests.unit_tests.examples.paper_refinement.revision_cases import SCENARIO
 
 pytestmark = pytest.mark.unit
@@ -22,5 +22,5 @@ def test_official_paper_recipe_resolves_generic_operators():
         "filter": "TaskFunctionFilter",
         "gate": "TaskFunctionGate",
     }
-    assert all(operator["module"].startswith("library.common.operators.") for operator in operators.values())
+    assert all(operator["module"].startswith("corsi.orchestration.operator.") for operator in operators.values())
     assert resolved.config["evaluation"]["pairwise"]["name"] == "PaperPairwiseEvaluator"

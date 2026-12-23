@@ -15,7 +15,7 @@ pytestmark = pytest.mark.unit
 
 
 def example():
-    return yaml.safe_load((PROJECT / "config/model_prices.example.yaml").read_text())
+    return yaml.safe_load((PROJECT / "corsi/substrate/model/model_prices.example.yaml").read_text())
 
 
 def catalog(tmp_path, data=None):

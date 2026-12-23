@@ -5,9 +5,9 @@ from dataclasses import replace
 
 import pytest
 
-from corsi.agents.registry import HARNESSES, harness
-from corsi.run.evolution import compile_policy
-from corsi.run.experiment import load_experiment
+from corsi.application.evolution import compile_policy
+from corsi.application.experiment import load_experiment
+from corsi.harness.registry import HARNESSES, harness
 from tests.unit_tests.run.experiment_configurations import write_config
 
 
@@ -49,7 +49,7 @@ def test_invalid_target_instruction_is_rejected(tmp_path, monkeypatch, instructi
 def test_missing_or_unused_target_instruction_fails_during_offline_preparation(
     tmp_path, monkeypatch, declared, message
 ):
-    from corsi.agents import liteagent
+    from corsi.harness import liteagent
 
     seed = liteagent.materialize(tmp_path / "seed")
     (seed / "prompts/alternate.md").write_text("Unused instruction", encoding="utf-8")
@@ -62,7 +62,7 @@ def test_missing_or_unused_target_instruction_fails_during_offline_preparation(
         dataset="sampled",
         overrides=dict(evolution=dict(modules=dict(instruction=[declared]))),
     )
-    from corsi.run.experiment_run import execute
+    from corsi.application.experiment_run import execute
     from tests.unit_tests.run.synthetic_benchmark_plan import (
         install_synthetic_benchmark,
         synthetic_source_plan,

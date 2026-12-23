@@ -57,7 +57,7 @@ def test_longest_prefix_specificity_and_exemptions() -> None:
 
     meta_plan = st.build_st_plan(
         PROJECT,
-        [st.ChangedEntry("M", "src/corsi/run/meta_agent/loop.py")],
+        [st.ChangedEntry("M", "corsi/application/meta_agent/loop.py")],
         rules,
         ci_smoke_files=set(),
     )
@@ -66,7 +66,7 @@ def test_longest_prefix_specificity_and_exemptions() -> None:
 
     lite_plan = st.build_st_plan(
         PROJECT,
-        [st.ChangedEntry("M", "src/corsi/agents/liteagent/runner.py")],
+        [st.ChangedEntry("M", "corsi/harness/liteagent/runner.py")],
         rules,
         ci_smoke_files=set(),
     )
@@ -74,7 +74,7 @@ def test_longest_prefix_specificity_and_exemptions() -> None:
 
     run_plan = st.build_st_plan(
         PROJECT,
-        [st.ChangedEntry("M", "src/corsi/run/experiment.py")],
+        [st.ChangedEntry("M", "corsi/application/experiment.py")],
         rules,
         ci_smoke_files=set(),
     )
@@ -82,7 +82,7 @@ def test_longest_prefix_specificity_and_exemptions() -> None:
 
     doctor_plan = st.build_st_plan(
         PROJECT,
-        [st.ChangedEntry("M", "src/corsi/doctor.py")],
+        [st.ChangedEntry("M", "corsi/application/doctor.py")],
         rules,
     )
     assert doctor_plan.ci_covered == ["tests/system_tests/cli/test_doctor.py"]
@@ -302,7 +302,7 @@ def test_run_local_executes_pytest_and_compatible_with_gitcode_comments(tmp_path
 def test_check_pr_remote_against_mock_gitcode_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen_auth: list[str] = []
     head_sha = "9" * 40
-    changed_file = "src/corsi/kernel/runtime.py"
+    changed_file = "corsi/kernel/runtime.py"
 
     rules = st.load_st_rules(PROJECT)
     plan = st.build_st_plan(PROJECT, [st.ChangedEntry("M", changed_file)], rules)
@@ -411,7 +411,6 @@ def test_check_pr_remote_against_mock_gitcode_api(tmp_path: Path, monkeypatch: p
         srv.server_close()
         thread.join(timeout=5)
 
-
 def test_check_pr_remote_prefers_pr_head_sha_over_local_merge_commit(tmp_path: Path) -> None:
     st_file = "tests/system_tests/pkg/test_replay.py"
     repo, git, base_sha = _init_temp_git_repo(
@@ -425,18 +424,18 @@ def test_check_pr_remote_prefers_pr_head_sha_over_local_merge_commit(tmp_path: P
                     "exempt_files": [],
                     "groups": {
                         "pkg": {
-                            "sources": ["src/pkg/"],
+                            "sources": ["corsi/pkg/"],
                             "replay_e2e": [st_file],
                             "live_env": [],
                         }
                     },
                 }
             ),
-            "src/pkg/mod.py": "VAL = 1\n",
+            "corsi/pkg/mod.py": "VAL = 1\n",
             st_file: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_ok(): pass\n",
         },
     )
-    (repo / "src/pkg/mod.py").write_text("VAL = 2\n", encoding="utf-8")
+    (repo / "corsi/pkg/mod.py").write_text("VAL = 2\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "ci temp merge commit"], cwd=repo, check=True)
     local_merge_sha = st.git_resolve(repo, "HEAD")
     pr_head_sha = "a" * 40
@@ -526,24 +525,24 @@ def test_collect_local_changes_uses_merge_base(tmp_path: Path) -> None:
     repo, git, base_sha = _init_temp_git_repo(
         tmp_path,
         {
-            "src/corsi/kernel/mod.py": "VAL = 1\n",
-            "src/corsi/run/other.py": "OTHER = 1\n",
+            "corsi/kernel/mod.py": "VAL = 1\n",
+            "corsi/application/other.py": "OTHER = 1\n",
         },
     )
     subprocess.run([git, "checkout", "-q", "-b", "feat"], cwd=repo, check=True)
-    (repo / "src/corsi/kernel/mod.py").write_text("VAL = 2\n", encoding="utf-8")
+    (repo / "corsi/kernel/mod.py").write_text("VAL = 2\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "feat change"], cwd=repo, check=True)
     feat_sha = st.git_resolve(repo, "HEAD")
 
     # Advance main with an unrelated file after feat branched off.
     subprocess.run([git, "checkout", "-q", base_sha], cwd=repo, check=True)
     subprocess.run([git, "checkout", "-q", "-b", "develop-ahead"], cwd=repo, check=True)
-    (repo / "src/corsi/run/other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    (repo / "corsi/application/other.py").write_text("OTHER = 2\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "upstream advance"], cwd=repo, check=True)
     develop_sha = st.git_resolve(repo, "HEAD")
 
     changes, label = st.collect_local_changes(repo, base=develop_sha, head=feat_sha)
-    assert [entry.path for entry in changes] == ["src/corsi/kernel/mod.py"]
+    assert [entry.path for entry in changes] == ["corsi/kernel/mod.py"]
     assert label == feat_sha
 
 
@@ -797,7 +796,7 @@ def test_exempt_patterns_validation_and_readme_exemptions() -> None:
         "exempt_patterns": ["**/README.md", "**/README.*.md"],
         "groups": {
             "g": {
-                "sources": ["src/"],
+                "sources": ["corsi/"],
                 "replay_e2e": ["tests/system_tests/cli/test_cli.py"],
                 "live_env": [],
             }
@@ -815,8 +814,8 @@ def test_exempt_patterns_validation_and_readme_exemptions() -> None:
     readme_entries = [
         st.ChangedEntry("M", "README.md"),
         st.ChangedEntry("M", "README.zh.md"),
-        st.ChangedEntry("M", "library/algorithms/darwinx/README.md"),
-        st.ChangedEntry("M", "library/algorithms/darwinx/README.zh.md"),
+        st.ChangedEntry("M", "corsi/algorithm/darwinx/README.md"),
+        st.ChangedEntry("M", "corsi/algorithm/darwinx/README.zh.md"),
     ]
     readme_plan = st.build_st_plan(PROJECT, readme_entries, repo_rules)
     assert readme_plan.exempt == sorted(entry.path for entry in readme_entries)
@@ -837,7 +836,7 @@ def test_execute_local_st_runs_replay_concurrently_preserves_order_and_serialize
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     plan = st.StPlan(
-        relevant_paths=["src/a.py"],
+        relevant_paths=["corsi/a.py"],
         replay_e2e=["tests/st_a.py", "tests/st_b.py"],
         replay_e2e_local=["tests/st_a.py", "tests/st_b.py"],
         ci_covered=[],
@@ -900,20 +899,20 @@ def test_content_cache_hit_invalidation_rebase_and_no_cache(
                     "exempt_prefixes": ["docs/"],
                     "exempt_files": [],
                     "groups": {
-                        "a": {"sources": ["src/a/"], "replay_e2e": [st_a], "live_env": []},
-                        "b": {"sources": ["src/b/"], "replay_e2e": [st_b], "live_env": []},
+                        "a": {"sources": ["corsi/a/"], "replay_e2e": [st_a], "live_env": []},
+                        "b": {"sources": ["corsi/b/"], "replay_e2e": [st_b], "live_env": []},
                     },
                 }
             ),
-            "src/a/mod.py": "A = 1\n",
-            "src/b/mod.py": "B = 1\n",
+            "corsi/a/mod.py": "A = 1\n",
+            "corsi/b/mod.py": "B = 1\n",
             "docs/note.md": "hello\n",
             st_a: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_a(): pass\n",
             st_b: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_b(): pass\n",
         },
     )
-    (repo / "src/a/mod.py").write_text("A = 2\n", encoding="utf-8")
-    (repo / "src/b/mod.py").write_text("B = 2\n", encoding="utf-8")
+    (repo / "corsi/a/mod.py").write_text("A = 2\n", encoding="utf-8")
+    (repo / "corsi/b/mod.py").write_text("B = 2\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "c1"], cwd=repo, check=True)
     c1 = st.git_resolve(repo, "HEAD")
 
@@ -937,8 +936,8 @@ def test_content_cache_hit_invalidation_rebase_and_no_cache(
     assert f"ST Commit: `{c1[:12]}`" in out_c1
     assert f"| `replay_e2e` | `{st_a}` | `1 passed` | - |" in out_c1
 
-    # Editing src/b/ only re-runs st_b; st_a hits cache.
-    (repo / "src/b/mod.py").write_text("B = 3\n", encoding="utf-8")
+    # Editing corsi/b/ only re-runs st_b; st_a hits cache.
+    (repo / "corsi/b/mod.py").write_text("B = 3\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "c2"], cwd=repo, check=True)
     c2 = st.git_resolve(repo, "HEAD")
     executed.clear()
@@ -997,19 +996,19 @@ def test_content_cache_retries_only_failed_and_skips_dirty_tree(
                     "exempt_prefixes": ["docs/"],
                     "exempt_files": [],
                     "groups": {
-                        "a": {"sources": ["src/a/"], "replay_e2e": [st_a], "live_env": []},
-                        "b": {"sources": ["src/b/"], "replay_e2e": [st_b], "live_env": []},
+                        "a": {"sources": ["corsi/a/"], "replay_e2e": [st_a], "live_env": []},
+                        "b": {"sources": ["corsi/b/"], "replay_e2e": [st_b], "live_env": []},
                     },
                 }
             ),
-            "src/a/mod.py": "A = 1\n",
-            "src/b/mod.py": "B = 1\n",
+            "corsi/a/mod.py": "A = 1\n",
+            "corsi/b/mod.py": "B = 1\n",
             st_a: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_a(): pass\n",
             st_b: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_b(): pass\n",
         },
     )
-    (repo / "src/a/mod.py").write_text("A = 2\n", encoding="utf-8")
-    (repo / "src/b/mod.py").write_text("B = 2\n", encoding="utf-8")
+    (repo / "corsi/a/mod.py").write_text("A = 2\n", encoding="utf-8")
+    (repo / "corsi/b/mod.py").write_text("B = 2\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "c1"], cwd=repo, check=True)
     c1 = st.git_resolve(repo, "HEAD")
 
@@ -1063,7 +1062,7 @@ def test_content_cache_retries_only_failed_and_skips_dirty_tree(
 
     # Dirty working-tree run must neither read cache nor corrupt saved cache entries.
     saved_cache_text = (repo / st.DEFAULT_ST_CACHE_REL).read_text(encoding="utf-8")
-    (repo / "src/b/mod.py").write_text("B = 999\n", encoding="utf-8")
+    (repo / "corsi/b/mod.py").write_text("B = 999\n", encoding="utf-8")
     state["fail_b"] = True
     state["executed"] = []
     assert st.main(["--run-local", "--base", base_sha]) == 1
@@ -1072,7 +1071,7 @@ def test_content_cache_retries_only_failed_and_skips_dirty_tree(
     capsys.readouterr()
 
     # Restoring clean tree restores 100% cache hit.
-    subprocess.run([git, "checkout", "--", "src/b/mod.py"], cwd=repo, check=True)
+    subprocess.run([git, "checkout", "--", "corsi/b/mod.py"], cwd=repo, check=True)
     state["executed"] = []
     assert st.main(["--run-local", "--base", base_sha]) == 0
     assert state["executed"] == []
@@ -1096,20 +1095,20 @@ def test_content_cache_live_env_reuse_and_invalidation(
                     "exempt_prefixes": ["docs/"],
                     "exempt_files": [],
                     "groups": {
-                        "a": {"sources": ["src/a/"], "replay_e2e": [st_a], "live_env": []},
-                        "live": {"sources": ["src/live/"], "replay_e2e": [st_live_replay], "live_env": [st_live]},
+                        "a": {"sources": ["corsi/a/"], "replay_e2e": [st_a], "live_env": []},
+                        "live": {"sources": ["corsi/live/"], "replay_e2e": [st_live_replay], "live_env": [st_live]},
                     },
                 }
             ),
-            "src/a/mod.py": "A = 1\n",
-            "src/live/mod.py": "L = 1\n",
+            "corsi/a/mod.py": "A = 1\n",
+            "corsi/live/mod.py": "L = 1\n",
             st_a: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_a(): pass\n",
             st_live_replay: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_lr(): pass\n",
             st_live: "import pytest\npytestmark = pytest.mark.live_env\ndef test_l(): pass\n",
         },
     )
-    (repo / "src/a/mod.py").write_text("A = 2\n", encoding="utf-8")
-    (repo / "src/live/mod.py").write_text("L = 2\n", encoding="utf-8")
+    (repo / "corsi/a/mod.py").write_text("A = 2\n", encoding="utf-8")
+    (repo / "corsi/live/mod.py").write_text("L = 2\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "c1"], cwd=repo, check=True)
     c1 = st.git_resolve(repo, "HEAD")
 
@@ -1131,7 +1130,7 @@ def test_content_cache_live_env_reuse_and_invalidation(
     capsys.readouterr()
 
     # Unaffected commit reuses cached live_env even without --include-live.
-    (repo / "src/a/mod.py").write_text("A = 3\n", encoding="utf-8")
+    (repo / "corsi/a/mod.py").write_text("A = 3\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "c2"], cwd=repo, check=True)
     c2 = st.git_resolve(repo, "HEAD")
     executed.clear()
@@ -1141,8 +1140,8 @@ def test_content_cache_live_env_reuse_and_invalidation(
     out_c2 = capsys.readouterr().out
     assert f"| `live_env` | `{st_live}` | `1 passed` | cached ({c1[:12]}) |" in out_c2
 
-    # Touching src/live/ invalidates live_env cache -> falls back to skipped without --include-live.
-    (repo / "src/live/mod.py").write_text("L = 3\n", encoding="utf-8")
+    # Touching corsi/live/ invalidates live_env cache -> falls back to skipped without --include-live.
+    (repo / "corsi/live/mod.py").write_text("L = 3\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "c3"], cwd=repo, check=True)
     c3 = st.git_resolve(repo, "HEAD")
     executed.clear()
@@ -1166,29 +1165,29 @@ def test_content_cache_invalidated_by_core_runtime_infra_and_unmapped(
             "pyproject.toml": '[tool.pytest.ini_options]\nmarkers = ["replay_e2e", "live_env"]\n',
             "tests/conftest.py": "# root conftest\n",
             "tests/support/helper.py": "HELPER = 1\n",
-            "src/corsi/kernel/core.py": "CORE = 1\n",
-            "src/corsi/substrate/sub.py": "SUB = 1\n",
+            "corsi/kernel/core.py": "CORE = 1\n",
+            "corsi/substrate/sub.py": "SUB = 1\n",
             "scripts/st_selection.json": json.dumps(
                 {
                     "version": 1,
                     "exempt_prefixes": ["docs/"],
                     "exempt_files": [],
                     "groups": {
-                        "a": {"sources": ["src/a/"], "replay_e2e": [st_a], "live_env": []},
+                        "a": {"sources": ["corsi/a/"], "replay_e2e": [st_a], "live_env": []},
                         "core": {
-                            "sources": ["src/corsi/kernel/", "src/corsi/substrate/"],
+                            "sources": ["corsi/kernel/", "corsi/substrate/"],
                             "replay_e2e": [st_core],
                             "live_env": [],
                         },
                     },
                 }
             ),
-            "src/a/mod.py": "A = 1\n",
+            "corsi/a/mod.py": "A = 1\n",
             st_a: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_a(): pass\n",
             st_core: "import pytest\npytestmark = pytest.mark.replay_e2e\ndef test_core(): pass\n",
         },
     )
-    (repo / "src/a/mod.py").write_text("A = 2\n", encoding="utf-8")
+    (repo / "corsi/a/mod.py").write_text("A = 2\n", encoding="utf-8")
     subprocess.run([git, "commit", "-q", "-am", "c1"], cwd=repo, check=True)
     c1 = st.git_resolve(repo, "HEAD")
 
@@ -1208,8 +1207,8 @@ def test_content_cache_invalidated_by_core_runtime_infra_and_unmapped(
     assert executed == [st_a]
 
     for shared_file, content in (
-        ("src/corsi/kernel/core.py", "CORE = 2\n"),
-        ("src/corsi/substrate/sub.py", "SUB = 2\n"),
+        ("corsi/kernel/core.py", "CORE = 2\n"),
+        ("corsi/substrate/sub.py", "SUB = 2\n"),
         ("tests/conftest.py", "# root conftest updated\n"),
         ("tests/support/helper.py", "HELPER = 2\n"),
         ("pyproject.toml", '[tool.pytest.ini_options]\nmarkers = ["replay_e2e"]\n'),
@@ -1309,3 +1308,4 @@ def test_gitcode_pages_handles_unpaginated_and_repeated_pages(monkeypatch: pytes
     monkeypatch.setattr(st, "_gitcode_get", fake_repeated)
     assert len(st._gitcode_pages("https://api.example/api/v5", "repos/a/b/pulls/1/files", "tok")) == 100  # noqa: SLF001
     assert len(calls) == 2
+

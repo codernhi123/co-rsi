@@ -8,7 +8,7 @@ Co-RSI binds run identity freezing, four-stage lifecycle scheduling, exclusive h
 
 An evolution run progresses through three solidification steps: **Experiment YAML → Recipe → run directory**. Author YAML captures intent, the Recipe resolves concrete Python classes and `scope_limit`, and the run directory records immutable execution facts. Re-resolving registry short names during resume could silently split one run across two algorithms.
 
-The kernel therefore writes effective component bindings, source digests, and the initial snapshot fingerprint into `recipe:identity`. Algorithm templates (`library/algorithms/<algo>/recipe.yaml`) declare top-level `scope_limit` for resource categories, while full user configs narrow concrete paths under `scope`.
+The kernel therefore writes effective component bindings, source digests, and the initial snapshot fingerprint into `recipe:identity`. Algorithm templates (`corsi/algorithm/<algo>/recipe.yaml`) declare top-level `scope_limit` for resource categories, while full user configs narrow concrete paths under `scope`.
 
 ### How Registry Short-Name Changes Affect Existing Runs
 
@@ -20,7 +20,7 @@ Suppose an original run resolved `use: greedy_best` to implementation A, and the
 | Resuming in the original directory | Checks saved reference, config, and inputs for A | Reports identity conflict if A or its digest changed |
 | Resuming with a new Recipe resolving to B | Compares effective implementation against `recipe:identity` | Refuses to continue the original run; use a new directory or branch from a checkpoint |
 
-Source entry points: [Experiment preparation](../../../src/corsi/run/experiment.py) · [Recipe loading](../../../src/corsi/kernel/recipe.py) · [Run assembly](../../../src/corsi/kernel/assembly.py)
+Source entry points: [Experiment preparation](../../../corsi/application/experiment.py) · [Recipe loading](../../../corsi/kernel/recipe.py) · [Run assembly](../../../corsi/kernel/assembly.py)
 
 ---
 
@@ -34,7 +34,7 @@ Queueing and blocking attribute cleanly to six structured `WaitReason` literals:
 
 When a request is `infeasible` (for example, asking for more exclusive devices than physically exist or an empty healthy pool), the scheduler raises `InfeasibleRequestError` immediately instead of stalling in `Queued` until timeout.
 
-Source entry points: [Lifecycle state machine](../../../src/corsi/substrate/scheduling/lifecycle.py)
+Source entry points: [Lifecycle state machine](../../../corsi/substrate/execution/lifecycle.py)
 
 ---
 
@@ -68,7 +68,7 @@ Entering `Running/Suspended` during 429 backoff or child waits pauses `working_l
 
 Cancellation propagates through thread-safe `CancelToken` hierarchies; `CancelToken.bounded_drain` caps drain callbacks strictly within `timeout_sec`.
 
-Source entry points: [Scheduling config mapping](../../../src/corsi/substrate/scheduling/config_mapping.py) · [Retry policy & cancel token](../../../src/corsi/substrate/scheduling/retry_policy.py)
+Source entry points: [Scheduling config mapping](../../../corsi/substrate/execution/config_mapping.py) · [Retry policy & cancel token](../../../corsi/substrate/execution/retry_policy.py)
 
 ---
 
@@ -89,7 +89,7 @@ High-frequency lease heartbeats and immutable experiment lineage have opposite w
 - **Wild-PID classification**: `classify_wild_pids` marks non-managed processes as `adopted_occupied` (same UID) or `foreign_occupied` (other UID). It **avoids rather than kills** foreign/unmanaged processes.
 - **Fail-closed quarantine**: If release verification cannot confirm process exit and idle baseline, the resource moves to `Quarantined` instead of returning to `available`.
 
-Source entry points: [SQLite WAL ledger](../../../src/corsi/substrate/leasing/sqlite_ledger.py) · [Lease manager](../../../src/corsi/substrate/leasing/lease_manager.py) · [ResourceProbe SPI](../../../src/corsi/substrate/leasing/probe_spi.py) · [Archive implementation](../../../src/corsi/substrate/storage/archive.py)
+Source entry points: [SQLite WAL ledger](../../../corsi/substrate/leasing/sqlite_ledger.py) · [Lease manager](../../../corsi/substrate/leasing/lease_manager.py) · [ResourceProbe SPI](../../../corsi/substrate/leasing/probe_spi.py) · [Archive implementation](../../../corsi/substrate/storage/archive.py)
 
 ---
 
@@ -104,7 +104,7 @@ Seeing a snapshot directory on disk or a Worker log stating "edit finished" does
 | Promoted in default flow | Same round's `attempt_finished` has status `promoted` (or `admitted`/`updated` in other orchestrators) | Snapshot persisted in object store |
 | Final delivered version | Top-level `selected_version` field in the report | Last attempted candidate ID |
 
-Source entry points: [Archive records](../../../src/corsi/contracts/records.py) · [Version state](../../../src/corsi/kernel/state/versions.py)
+Source entry points: [Archive records](../../../corsi/contracts/records.py) · [Version state](../../../corsi/kernel/state/versions.py)
 
 ---
 
@@ -124,7 +124,7 @@ When termination cannot be proven, Co-RSI halts rather than blindly re-dispatchi
 - **Remote SSH grading (e.g., CANNBench)**: On timeout or SSH exit `255`, the current implementation writes an `uncertain` receipt (recording `nonce` and `remote_reports`) and raises `AdapterError(fatal=True, retryable=False)` for manual inspection rather than automatically re-running.
 - **In-round resume vs cross-round branching**: Resume interrupted rounds in place with `corsi run --resume`; explore new strategies from history using `corsi checkpoint` into a separate branch directory without modifying the source run.
 
-Source entry points: [Managed runtime](../../../src/corsi/orchestration/runtime.py) · [Supervisor](../../../src/corsi/kernel/execution/supervisor.py) · [Process scope](../../../src/corsi/substrate/process/process_scope.py) · [Continuous session manager](../../../src/corsi/adapters/workers/continuous_session/manager.py) · [CANNBench client](../../../adapters/benchmarks/cannbench/client.py)
+Source entry points: [Managed runtime](../../../corsi/orchestration/runtime.py) · [Supervisor](../../../corsi/substrate/execution/supervisor.py) · [Process scope](../../../corsi/substrate/process/process_scope.py) · [Continuous session manager](../../../corsi/adapters/worker/continuous_session/manager.py) · [CANNBench client](../../../corsi/adapters/benchmark/cannbench/operator_probe_client.py)
 
 ---
 

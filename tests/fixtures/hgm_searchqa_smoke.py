@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from adapters.benchmarks.searchqa.data import build_local, write_local_dataset
+from corsi.adapters.benchmark.searchqa.data import build_local, write_local_dataset
 from tests.support.recipe import make_config
 
 
@@ -22,7 +22,7 @@ def prepare(destination):
     destination.mkdir()
     config = make_config(destination)
     project = Path(__file__).resolve().parents[2]
-    recipe = project / "library/algorithms/hgm/recipe.yaml"
+    recipe = project / "corsi/algorithm/hgm/recipe.yaml"
     fragment = yaml.safe_load(recipe.read_text(encoding="utf-8"))
     members = project / "tests/fixtures/experiment-composition/datasets/local/searchqa"
     splits = {split: members / f"{split}.jsonl" for split in ("train", "val", "test")}
@@ -35,7 +35,7 @@ def prepare(destination):
     config["evaluation"].update(
         primary_metric="correct",
         benchmark=dict(
-            module="adapters.benchmarks.searchqa.benchmark", name="SearchQAText",
+            module="corsi.adapters.benchmark.searchqa.benchmark", name="SearchQAText",
             config=dict(source="local", manifest="dataset/manifest.json"),
         ),
     )

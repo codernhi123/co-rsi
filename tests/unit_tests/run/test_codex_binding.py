@@ -1,13 +1,34 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Behavior evidence for registered Codex resources, subprocess and Responses wire."""
 
-from corsi.run.experiment import load_experiment, plan_experiment
+import yaml
+
+from corsi.application.experiment import load_experiment, plan_experiment
 
 
-def test_composed_entry_and_old_defaults():
+def _codex_hello_world(tmp_path):
+    path = tmp_path / "codex-hello-world.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "codex-hello-world",
+                "target": {"kind": "agent", "backend": "codex", "system_prompt": ""},
+                "orchestrator": {"use": "evaluation", "operators": {}},
+                "loop": {"max_attempts": 0, "run_seed": 42},
+                "evaluation": {"benchmark": {"use": "hello_world", "config": {"seed": 42, "counts": {"test": 1}}}},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_composed_entry_and_old_defaults(tmp_path):
+    baseline_path = _codex_hello_world(tmp_path)
     for mode, attempts in [("baseline", 0), ("evolution", 1)]:
         path = {
-            "baseline": "builtin:hello_world/codex.yaml",
+            "baseline": baseline_path,
             "evolution": "tests/fixtures/evolution/codex-searchqa.yaml",
         }[mode]
         config = load_experiment(path)["config"]
@@ -28,21 +49,22 @@ def test_composed_entry_and_old_defaults():
             assert recipe["worker"]["client"]["name"] == "AgentClient"
         else:
             assert recipe["worker"] is None
-    from corsi.agents.registry import harness
+    from corsi.harness.registry import harness
 
     assert harness("liteagent").wire_api == "chat_completions"
     assert harness("jiuwenswarm").wire_api == "chat_completions"
-    assert harness("codex").worker == "adapters.workers.codex:CodexWorker"
-    assert harness("codex").target == "corsi.adapters.targets.local:LocalTarget"
+    assert harness("codex").worker == "corsi.adapters.worker.agent:AgentWorker"
+    assert harness("codex").capabilities.supports_worker is True
+    assert harness("codex").target == "corsi.adapters.target.local:LocalTarget"
 
 
 def test_retired_python_core_recipe_and_changed_runtime_identity_fail(tmp_path):
     import pytest
     import yaml
 
-    from corsi.run.experiment import ExperimentError
+    from corsi.application.experiment import ExperimentError
 
-    path = "builtin:hello_world/codex.yaml"
+    path = _codex_hello_world(tmp_path)
     config = load_experiment(path)["config"]
     config["target"]["components"] = {"code": ["python_core/loop.py"]}
     legacy = tmp_path / "legacy.yaml"

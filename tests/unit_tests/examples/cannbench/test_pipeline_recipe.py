@@ -6,7 +6,7 @@ import os
 import pytest
 
 from examples.cannbench.src.optimize_operator import build_recipe, prepare_seed
-from tests.unit_tests.adapters.benchmarks.cannbench.product_inputs import inputs
+from tests.unit_tests.adapters.benchmark.cannbench.product_inputs import inputs
 from tests.unit_tests.examples.cannbench.knowledge_files import resources
 
 

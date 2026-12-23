@@ -7,7 +7,7 @@ id: N-20261127-cannbench-probe-summary-python-isolation
 modules:
 - cannbench
 files:
-- adapters/benchmarks/cannbench/measurements/profiling.py
+- corsi/adapters/benchmark/cannbench/measurements/profiling.py
 - tests/system_tests/examples/cannbench/test_cannbench_product.py
 status: frozen
 sources:

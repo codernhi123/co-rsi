@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from corsi.views.swebench_reference import _freeze_reference_events
-from library.domains.swebench.operators.diagnose.trace_comparison import trace_excerpt
-from library.domains.swebench.trace import tool_actions
+from corsi.adapters.benchmark.swebench.reports.reference import _freeze_reference_events
+from corsi.algorithm.ahe.swebench.operators.diagnose.trace_comparison import trace_excerpt
+from corsi.contracts.trace_evidence import tool_actions
 
 
 def _bash_call(call_id, command):

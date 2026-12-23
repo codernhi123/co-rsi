@@ -55,28 +55,28 @@ orchestrator:
     select:
       use: greedy_best
     rollout:
-      module: library.common.operators.rollout.epoch_batch
+      module: corsi.orchestration.operator.rollout.epoch_batch
       name: EpochBatchSampler
       config:
         num_epochs: 2
         batch_size: 10
         seed: 42
     diagnose:
-      module: library.common.operators.diagnose.component_rca
+      module: corsi.orchestration.operator.diagnose.component_rca
       name: ComponentDiagnose
       config: {}
     optimize:
-      module: library.common.operators.optimize.component_rca
+      module: corsi.orchestration.operator.optimize.component_rca
       name: ComponentOptimize
       config:
-        resource_validator: corsi.agents.jiuwenswarm:validate_agent
+        resource_validator: corsi.harness.jiuwenswarm:validate_agent
     filter:
       use: resource_guard
       config:
         required_entries:
           skills/strict_output/SKILL.md: true
     gate:
-      module: library.common.operators.gate.agent_gate
+      module: corsi.orchestration.operator.gate.agent_gate
       name: AgentGate
       config:
         quality_metric: pass_at_1

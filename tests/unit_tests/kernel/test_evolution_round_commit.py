@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.contracts.models import Decision, ParentSelection
-from corsi.kernel.execution.supervisor import encode
+from corsi.kernel.dispatch.worker import encode
 from corsi.orchestration.runtime import OrchestrationRuntime
 from tests.support.rollout_report import report
 

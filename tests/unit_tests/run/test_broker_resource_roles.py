@@ -5,12 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.run.broker_environment import check_external_budgets, gateway_policy, required_capabilities
-from corsi.substrate.evaluation.evaluator import _billing_receipt
+from corsi.kernel.dispatch.broker_env import check_external_budgets, gateway_policy, required_capabilities
+from corsi.kernel.evaluation.evaluator import _billing_receipt
+from corsi.report.usage import explain
 from corsi.substrate.metering.llm_meter import CallContext, UsageMeter
 from corsi.substrate.sandbox.audit import role_totals, role_usage
 from corsi.substrate.sandbox.options import deployment_resources, docker_resources, effective_resources
-from corsi.views.usage import explain
 
 
 def environment(monkeypatch):
@@ -126,7 +126,7 @@ def test_external_role_upstream_uses_deployment_bindings_and_sanitized_health(tm
 
     import yaml
 
-    from corsi.substrate.sandbox.experiment_broker import ExperimentBroker, configuration
+    from corsi.adapters.shared.experiment_broker import ExperimentBroker, configuration
     from corsi.substrate.sandbox.options import ROLE_UPSTREAM_CAPABILITY, role_options
 
     environment(monkeypatch)

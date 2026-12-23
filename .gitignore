@@ -58,7 +58,7 @@ CO-RSI/v1_mvp/examples/paper_refinement/.paper_cache/
 /examples/paper_refinement/.paper_cache/
 !/CLAUDE.md
 
-/containers/cannbench/credentials.env
+/examples/cannbench/docker/credentials.env
 
 # Local experiment evidence and exported artifacts.
 /logs/

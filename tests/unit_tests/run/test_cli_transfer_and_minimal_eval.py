@@ -8,17 +8,16 @@ import pytest
 import yaml
 
 from corsi import cli
+from corsi.application import experiment_run
+from corsi.application.experiment import ExperimentError, load_experiment, plan_experiment, prepare_experiment
+from corsi.application.recipe.loader import run_mode
+from corsi.application.resource_transfer import selected_resources, transfer_inputs
 from corsi.contracts.models import FileState
 from corsi.kernel.recipe import normalize_recipe
 from corsi.kernel.state.journal import Journal
-from corsi.run import experiment_run
-from corsi.run.config import run_mode
-from corsi.run.experiment import ExperimentError, load_experiment, plan_experiment, prepare_experiment
-from corsi.run.resource_transfer import selected_resources
-from corsi.run.run_format import publish
+from corsi.kernel.state.run import publish
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
-from corsi.views.comparison import transfer_inputs
 from tests.unit_tests.run.experiment_configurations import configuration, write_config
 from tests.unit_tests.run.synthetic_benchmark_plan import install_synthetic_benchmark
 

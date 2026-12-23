@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from corsi.substrate.evaluation.evaluator import ExecutionUncertain
+from corsi.kernel.evaluation.evaluator import ExecutionUncertain
 from corsi.substrate.process.process_scope import (
     ProcessProbe,
     admission,

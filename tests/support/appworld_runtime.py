@@ -9,9 +9,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 PROJECT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(PROJECT), str(PROJECT / "src")]
+sys.path[:0] = [str(PROJECT)]
 
-from adapters.benchmarks.appworld import session  # noqa: E402
+from corsi.adapters.benchmark.appworld import session  # noqa: E402
 
 ROOT = None
 

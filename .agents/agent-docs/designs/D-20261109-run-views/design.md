@@ -7,11 +7,11 @@ id: D-20261109-run-views
 modules:
 - run-views
 files:
-- src/corsi/views/records.py
-- src/corsi/views/publication.py
-- src/corsi/views/progress.py
-- src/corsi/views/comparison.py
-- src/corsi/run/terminal_progress.py
+- corsi/report/records.py
+- corsi/report/publication.py
+- corsi/report/progress.py
+- corsi/report/comparison.py
+- corsi/cli/progress.py
 sources:
 - id: D-20261109-1053-corsi-readable-experiments
   author: longyongliu
@@ -47,18 +47,18 @@ sources:
 
 ```text
 .
-├── src/corsi/views/records.py
-├── src/corsi/views/publication.py
-├── src/corsi/views/evolution_details.py
-├── src/corsi/views/evolution_evidence.py
-├── src/corsi/views/ahe_evidence.py
-├── src/corsi/views/swebench_reference.py
-├── src/corsi/views/swebench_evidence.py
-├── library/domains/swebench/trace.py
-├── src/corsi/views/reading.py
-├── src/corsi/views/progress.py
-├── src/corsi/views/comparison.py
-└── src/corsi/run/terminal_progress.py
+├── corsi/report/records.py
+├── corsi/report/publication.py
+├── corsi/report/evolution_details.py
+├── corsi/report/evolution_evidence.py
+├── corsi/report/ahe_evidence.py
+├── corsi/adapters/benchmark/swebench/reports/reference.py
+├── corsi/report/swebench_evidence.py
+├── corsi/contracts/trace_evidence.py
+├── corsi/report/reading.py
+├── corsi/report/progress.py
+├── corsi/report/comparison.py
+└── corsi/application/terminal_progress.py
 ```
 
 ## 工作区、正式归档与派生产物
@@ -70,11 +70,11 @@ sources:
 | 正式运行 | run/ 下保存 archive.jsonl、快照和调用产物；直接 Recipe 输出时以其运行根为准。报告和恢复共读同一组事实。 |
 | 派生阅读层 | 实验 README、changes.md、reports/report.json、评估与演进摘要、配对与批次报告。读取同一归档可再生成，发布注意保护人工维护页面。 |
 
-[Experiment 运行](../../../../src/corsi/run/experiment_run.py) · [发布](../../../../src/corsi/views/publication.py) · [产品工作区](../D-20261123-rsi-lab/design.md)
+[Experiment 运行](../../../../corsi/application/experiment_run.py) · [发布](../../../../corsi/report/publication.py) · [产品工作区](../D-20261123-rsi-lab/design.md)
 
 ## 一次发布怎样确定完成
 
-准备发布后首先可以读到输入和未完成状态。内核运行写尝试、候选和评估；结果汇总读取归档的终止原因、选中版本与 Test 覆盖，匹配选中快照后才提供最终指标。要求最终审计时，运行正常结束且审计完整、报告可读才返回成功。判断最终成绩时检查完整读取、适用的结束原因、评测快照匹配 selected_version，以及 complete 与覆盖条件；失败计分保留分母和实际覆盖。reports/summary.md 是兼容入口。运行阶段先发布最终阅读页，再发布 logs/last-command.json 的阶段 completed 并退出，作业退出与最终审计完成分别据各自事实展示。 [报告读取](../../../../src/corsi/substrate/reporting.py) · [结果发布](../../../../src/corsi/views/publication.py) · [CLI 契约](../../specs/S-12-unified-cli.md)
+准备发布后首先可以读到输入和未完成状态。内核运行写尝试、候选和评估；结果汇总读取归档的终止原因、选中版本与 Test 覆盖，匹配选中快照后才提供最终指标。要求最终审计时，运行正常结束且审计完整、报告可读才返回成功。判断最终成绩时检查完整读取、适用的结束原因、评测快照匹配 selected_version，以及 complete 与覆盖条件；失败计分保留分母和实际覆盖。reports/summary.md 是兼容入口。运行阶段先发布最终阅读页，再发布 logs/last-command.json 的阶段 completed 并退出，作业退出与最终审计完成分别据各自事实展示。 [报告读取](../../../../corsi/report/reporting.py) · [结果发布](../../../../corsi/report/publication.py) · [CLI 契约](../../specs/S-12-unified-cli.md)
 
 阅读页可从入选快照和父本重建文件变化；比较报告先核对分割成员、模型和评分条件，然后展示成功、失败和未知用量。SWE-bench 比较与参考读取共用阅读层的归档校验。参考读取和正式评分器从领域模块取得同一评分器版本。SWE-bench 比较从已评分执行的可信轨迹读取模型名与 Task 镜像，并读取本机 Broker 镜像回执。整套方法汇总用量前，报告以已提交的 Recipe 核对 DSH 子归档的运行、评估、快照和逐题评分证据。仅有外部历史引用时，展示冻结身份，DSH 归档用量及合计为空。缺少价格时金额为空。保留阶段日志和归档便于排查，人工页面与生成页按所有权隔离。验收时从一次完成和一次提前停止的归档重建页面，核对缺 Test、旧入口兼容、失败原因和选中快照。
 
@@ -90,7 +90,7 @@ AHE 与其他算法共用报告中的候选树、尝试、评估和选中版本�
 
 ## 进度读取
 
-CLI 与 RSI Lab 在各自消费进程内调用 `corsi.views`，共享结构化数据，分别渲染。过程事件丢失时，从已持久化的 plan、item 和 report 恢复可确认题量。全部有效采样完成评分后才计入已评题数；失败与有效采样分别统计。终端 TTY 原地更新，管道追加，JSON 单独输出到 stdout，详细诊断留在运行日志。读取和缓存不得改写运行事实。
+CLI 与 RSI Lab 在各自消费进程内调用 `corsi.report`，共享结构化数据，分别渲染。过程事件丢失时，从已持久化的 plan、item 和 report 恢复可确认题量。全部有效采样完成评分后才计入已评题数；失败与有效采样分别统计。终端 TTY 原地更新，管道追加，JSON 单独输出到 stdout，详细诊断留在运行日志。读取和缓存不得改写运行事实。
 
 ## 行为契约与经验
 

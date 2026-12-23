@@ -25,7 +25,7 @@ git clone --branch v1.0.1 --depth 1 https://github.com/sierra-research/tau2-benc
 test "$(git -C "$TAU_TEST_ROOT" rev-parse HEAD)" = fc0055dc4e0a316c3f83133267fbd6faaa770992 || exit 1
 python3.12 -m venv "$(dirname "$(dirname "$TAU_TEST_PYTHON")")"
 "$TAU_TEST_PYTHON" -m pip install -e "${TAU_TEST_ROOT}[knowledge]"
-python -m pytest -q tests/unit_tests/adapters/benchmarks/test_tau_bench.py
+python -m pytest -q tests/unit_tests/adapters/benchmark/test_tau_bench.py
 ```
 
 集成测试用真实 Python 解释器和 `-I` 启动，在禁网环境中替换 LiteLLM 返回值。它在一条 Airline Train 任务上检查用户、Agent、用户三次请求，确认三个技能与提示标记只进入 Agent 请求，并检查官方评分和模拟用量。两个环境变量缺一即跳过此项。脚本化得分只验证链路。

@@ -8,7 +8,7 @@ import pytest
 
 from corsi.contracts.interfaces import DiagnoseContext
 from corsi.contracts.validation import InvalidOperatorOutput
-from library.common.operators._shared.structured_prompt import invoke
+from corsi.orchestration.operator.shared.structured_prompt import invoke
 from tests.support.worker_receipts import ReceiptModel, complete_receipt
 
 pytestmark = pytest.mark.unit
@@ -86,8 +86,8 @@ def _closed_502():
 
 @pytest.mark.parametrize("has_upstream_error", [False, True])
 def test_worker_error_reports_only_confirmed_gateway_outcomes(has_upstream_error):
-    from corsi.adapters.workers.response import checked_response
-    from corsi.views.progress import http_failure
+    from corsi.adapters.worker.response import checked_response
+    from corsi.report.progress import http_failure
 
     receipt = _closed_502()
     if not has_upstream_error:

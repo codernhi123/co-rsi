@@ -10,29 +10,34 @@ from pathlib import Path
 import pytest
 import yaml
 
+from corsi.application import experiment_run as workflow
+from corsi.application.experiment import load_experiment
 from corsi.cli import main
-from corsi.run import experiment_run as workflow
-from corsi.run.experiment import load_experiment
 from tests.support.liteagent_http import provider
-from tests.unit_tests.agents.smoke_recipe import prepare
+from tests.unit_tests.harness.smoke_recipe import prepare
 from tests.unit_tests.run.experiment_cli import cli
 
 pytestmark = [pytest.mark.usefixtures("local_component_checks"), pytest.mark.replay_e2e]
 
 
-@pytest.fixture
-def synthetic_config(tmp_path, monkeypatch):
+def _build_synthetic_config(tmp_path, monkeypatch, *, evaluation_only: bool):
+    from tests.support.paths import PROJECT
+
     model_env = tmp_path / "model.env"
     model_env.touch()
     monkeypatch.setenv("CORSI_MODEL_ENV_FILE", str(model_env))
     config = tmp_path / "experiment.yaml"
-    template = load_experiment("builtin:searchqa/searchqa.yaml")["config"]
-    template.update(
-        name="readable-native-test",
-        orchestrator=dict(use="evaluation", config={}, operators={}),
-    )
-    template["loop"]["max_attempts"] = 0
-    template["evaluation"]["benchmark"]["config"]["counts"] = dict(train=2, val=2, test=1)
+    template = load_experiment(PROJECT / "examples/searchqa/recipe.yaml")["config"]
+    if evaluation_only:
+        template.update(
+            name="readable-native-test",
+            orchestrator=dict(use="evaluation", config={}, operators={}),
+        )
+        template["loop"]["max_attempts"] = 0
+    else:
+        template["name"] = "readable-native-test"
+        template["loop"]["max_attempts"] = 1
+        template["worker"]["model_env"] = "MODEL_NAME"
     config.write_text(yaml.safe_dump(template))
 
     # Replace only data preparation with the repository's existing synthetic
@@ -63,7 +68,7 @@ def synthetic_config(tmp_path, monkeypatch):
     monkeypatch.setattr(workflow, "prepare_validated_experiment", synthetic)
     # The synthetic preparation has no downloaded sources. Keep its resource
     # plan truthful while retaining real configuration/component/environment checks.
-    from corsi.run import experiment
+    from corsi.application import experiment
 
     original_plan = experiment.plan_experiment
 
@@ -91,14 +96,26 @@ def synthetic_config(tmp_path, monkeypatch):
     return config
 
 
+@pytest.fixture
+def synthetic_config(tmp_path, monkeypatch):
+    return _build_synthetic_config(tmp_path, monkeypatch, evaluation_only=True)
+
+
+@pytest.fixture
+def synthetic_evolution_config(tmp_path, monkeypatch):
+    return _build_synthetic_config(tmp_path, monkeypatch, evaluation_only=False)
+
+
 def tree(directory):
     return {p.relative_to(directory).as_posix(): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
 
 
-def test_generated_experiment_public_cli_run_audit_refresh_and_resume(tmp_path, synthetic_config, monkeypatch):
+def test_generated_experiment_public_cli_run_audit_refresh_and_resume(
+    tmp_path, synthetic_evolution_config, monkeypatch
+):
+    from corsi.application import broker_environment
     from corsi.kernel import recipe
-    from corsi.kernel.execution import preflight
-    from corsi.run import broker_environment
+    from corsi.kernel.dispatch import preflight
 
     original_check = preflight.scope_self_check
     checks = []
@@ -109,10 +126,11 @@ def test_generated_experiment_public_cli_run_audit_refresh_and_resume(tmp_path, 
 
     monkeypatch.setattr(preflight, "scope_self_check", counted_check)
     root = tmp_path / "new-experiment"
+    unaudited_done = False
 
     def visible_before_request(response):
         summary = (root / "README.md").read_text()
-        if len(requests) <= 2:
+        if not unaudited_done:
             assert "运行中" in summary
         else:
             assert "暂无完整最终成绩" in summary
@@ -125,7 +143,7 @@ def test_generated_experiment_public_cli_run_audit_refresh_and_resume(tmp_path, 
             ("MODEL_NAME", llm["model_name"]),
         ):
             monkeypatch.setenv(key, value)
-        prepared = cli("prepare", "--config", synthetic_config, "--output", root, "--offline")
+        prepared = cli("prepare", "--config", synthetic_evolution_config, "--output", root, "--offline")
         assert len(checks) == 1
         assert prepared["model_calls"] == 0 and not requests
         assert (root / "README.md").is_file() and (root / "input/recipe.yaml").is_file()
@@ -144,9 +162,11 @@ def test_generated_experiment_public_cli_run_audit_refresh_and_resume(tmp_path, 
         validation.write_bytes(saved_validation)
         assert len(checks) == 1  # Missing frozen input is rejected before the scope self-check.
         unaudited = cli("run", "--output", root, "--resume")
+        unaudited_done = True
+        unaudited_requests = len(requests)
         assert len(checks) == 2
         assert unaudited["reason"] == "attempt_limit" and not unaudited["final_complete"]
-        assert unaudited["metrics"] is None and len(requests) == 2
+        assert unaudited["metrics"] is None and unaudited_requests == 6
         assert "暂无完整最终成绩" in (root / "README.md").read_text()
         load_recipe = recipe.load_recipe
 
@@ -169,18 +189,19 @@ def test_generated_experiment_public_cli_run_audit_refresh_and_resume(tmp_path, 
             changed.setattr(recipe, "load_recipe", load_changed_implementation)
             changed.setattr(broker_environment, "connection", unexpected_connection)
             rejected = cli("run", "--resume", "--output", root, "--offline", code=2)
-            assert len(requests) == 2
+            assert len(requests) == unaudited_requests
             assert any("Run identity changed" in check["reason"] for check in rejected["checks"])
 
         result = cli("run", "--output", root, "--resume", "--audit-final")
         assert result["final_complete"] and result["metrics"]["correct"] == 1
-        assert len(requests) == 3
-        # Deterministic graders declare none; only their three boundaries are
-        # unmetered. Native model requests still provide complete token usage.
-        assert result["usage"]["incomplete_usage"] == result["usage"]["unmetered"] == 3
-        assert result["usage"]["known_calls"] == 3 and result["usage"]["known_tokens"] > 0
+        assert len(requests) == unaudited_requests + 1
+        # Deterministic graders declare none; only their five boundaries (2 val, 2 train, test)
+        # are unmetered. Native model requests still provide complete token usage.
+        assert result["usage"]["incomplete_usage"] == result["usage"]["unmetered"] == 5
+        assert result["usage"]["known_calls"] == len(requests) and result["usage"]["known_tokens"] > 0
         assert set(p.name for p in root.iterdir() if not p.name.startswith(".")) == {
             "README.md",
+            "changes.md",
             "input",
             "run",
             "reports",
@@ -191,11 +212,11 @@ def test_generated_experiment_public_cli_run_audit_refresh_and_resume(tmp_path, 
         before = tree(root / "run")
         refreshed = cli("report", "--refresh", "--output", root)
         assert refreshed["model_calls"] == 0 and refreshed["metrics"] == result["metrics"]
-        assert tree(root / "run") == before and len(requests) == 3
+        assert tree(root / "run") == before and len(requests) == unaudited_requests + 1
         # Startup now requires fresh environment checks; report-only use above
         # remains possible without credentials and does not optimize run facts.
         cli("run", "--output", root, "--resume", "--audit-final", code=1)
-        assert tree(root / "run") == before and len(requests) == 3
+        assert tree(root / "run") == before and len(requests) == unaudited_requests + 1
         for key, value in (
             ("OPENAI_API_KEY", llm["api_key"]),
             ("OPENAI_BASE_URL", llm["base_url"]),
@@ -203,9 +224,9 @@ def test_generated_experiment_public_cli_run_audit_refresh_and_resume(tmp_path, 
         ):
             monkeypatch.setenv(key, value)
         restored = cli("run", "--output", root, "--resume", "--audit-final")
-        assert restored["metrics"] == result["metrics"] and len(requests) == 3
-        cli("run", "--output", root, "--resume", "--config", synthetic_config, code=2)
-        assert len(requests) == 3
+        assert restored["metrics"] == result["metrics"] and len(requests) == unaudited_requests + 1
+        cli("run", "--output", root, "--resume", "--config", synthetic_evolution_config, code=2)
+        assert len(requests) == unaudited_requests + 1
         for folder in (root / "reports", root / "logs"):
             for path in folder.iterdir():
                 if path.is_file():

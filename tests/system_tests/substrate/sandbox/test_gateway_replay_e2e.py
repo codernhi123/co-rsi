@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from corsi.adapters.shared.backends import create_target
-from corsi.agents.liteagent import materialize_benchmark
+from corsi.harness.liteagent import materialize_benchmark
 from corsi.substrate.sandbox.gateways.chat import Gateway, handler
 from corsi.substrate.sandbox.gateways.messages import MessagesGateway
 from corsi.substrate.sandbox.gateways.messages import handler as messages_handler

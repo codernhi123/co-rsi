@@ -13,7 +13,7 @@ from corsi.kernel import assembly
 from corsi.kernel.assembly import RunConflict, create_run, resume_run
 from corsi.kernel.recipe import normalize_recipe
 from corsi.kernel.state.journal import Journal
-from tests.unit_tests.library.algorithms.rrsi.rrsi_recipe import recipe
+from tests.unit_tests.algorithm.rrsi.rrsi_recipe import recipe
 
 
 def move_source(tmp_path, monkeypatch, module_name):
@@ -34,7 +34,7 @@ def test_rrsi_initialization_freezes_bindings_across_source_changes(tmp_path, mo
     def change_after_prepare(self, key, value):
         saved = original_put(self, key, value)
         if key == "recipe:prepared":
-            move_source(tmp_path, preparation, "library.algorithms.rrsi.operators._rrsi")
+            move_source(tmp_path, preparation, "corsi.algorithm.rrsi.operators._rrsi")
         return saved
 
     identity_path = directory / assembly.recipe_identity_path()
@@ -51,7 +51,7 @@ def test_rrsi_initialization_freezes_bindings_across_source_changes(tmp_path, mo
             assert "orchestrator_implementation" not in saved
             assert all("source_sha256" not in binding for binding in saved["implementations"].values())
 
-    for module_name in ("library.algorithms.rrsi.operators._rrsi", "library.algorithms.rrsi.orchestrator"):
+    for module_name in ("corsi.algorithm.rrsi.operators._rrsi", "corsi.algorithm.rrsi.orchestrator"):
         with monkeypatch.context() as source_change:
             move_source(tmp_path, source_change, module_name)
             with resume_run(directory) as run:

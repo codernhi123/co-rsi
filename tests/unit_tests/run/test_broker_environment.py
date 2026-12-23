@@ -3,11 +3,11 @@ import os
 
 import pytest
 
+from corsi.application.broker_environment import requirements
+from corsi.application.doctor import environment_checks
+from corsi.application.experiment import plan_experiment
 from corsi.cli import _model_environment
-from corsi.doctor import environment_checks
 from corsi.kernel.recipe import ComponentCheck, ResolvedRecipe
-from corsi.run.broker_environment import requirements
-from corsi.run.experiment import plan_experiment
 
 
 class DeclaredBrokerTarget:
@@ -57,7 +57,20 @@ def test_external_target_requirements_are_checked_component_metadata(tmp_path):
 
 
 def test_container_jiuwen_plan_does_not_require_a_host_backend(tmp_path):
-    plan = plan_experiment("builtin:hello_world/jiuwenswarm.yaml", tmp_path / "input")
+    import yaml
+
+    from tests.support.paths import PROJECT
+
+    cfg = yaml.safe_load((PROJECT / "examples/hello_world/recipe.yaml").read_text(encoding="utf-8"))
+    cfg["target"]["backend"] = "jiuwenswarm"
+    cfg["target"]["runtime"] = {
+        "container_image": "corsi-jiuwenswarm:latest",
+        "model_only_network": True,
+        "trusted_model_gateway": True,
+    }
+    cfg_path = tmp_path / "jiuwenswarm.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    plan = plan_experiment(cfg_path, tmp_path / "input")
     config = plan["recipe"]
     [(options, backend)] = list(requirements(config))
     assert backend.container_entry
@@ -75,7 +88,7 @@ def test_container_jiuwen_plan_does_not_require_a_host_backend(tmp_path):
     ],
 )
 def test_experiment_binds_and_restores_artifact_stores(tmp_path, monkeypatch, workspace, ambient_workspace):
-    from corsi.run.broker_environment import experiment_environment, local_request
+    from corsi.application.broker_environment import experiment_environment, local_request
     from corsi.substrate.process.environment import child_environment
     from corsi.substrate.sandbox.git_workspace import workspace_store_environment
 
@@ -125,8 +138,8 @@ def test_concurrent_experiments_keep_their_frozen_workspace(tmp_path, monkeypatc
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    from adapters.benchmarks.swebench.workspace_source import dependency_workspace
-    from corsi.run.broker_environment import experiment_environment, local_request
+    from corsi.adapters.benchmark.swebench.workspace_source import dependency_workspace
+    from corsi.application.broker_environment import experiment_environment, local_request
     from corsi.substrate.sandbox.git_workspace import LEGACY_WORKSPACE_STORE, WORKSPACE_STORE
 
     for name in (WORKSPACE_STORE, LEGACY_WORKSPACE_STORE):
@@ -195,9 +208,12 @@ def test_local_dotenv_cannot_override_docker_control_plane(tmp_path, monkeypatch
     ],
 )
 def test_searchqa_broker_budget_is_checked_before_docker(tmp_path, monkeypatch, turns, calls, configured, error):
-    from corsi.run.broker_environment import gateway_policy
+    from corsi.application.broker_environment import gateway_policy
+    from tests.support.paths import PROJECT
 
-    config = plan_experiment("builtin:searchqa/searchqa.yaml", tmp_path / "input", operation="evaluate")["recipe"]
+    config = plan_experiment(PROJECT / "examples/searchqa/recipe.yaml", tmp_path / "input", operation="evaluate")[
+        "recipe"
+    ]
     selected = list(requirements(config))
     options, _ = selected[0]
     options["max_turns"] = turns
@@ -221,7 +237,7 @@ def test_searchqa_broker_budget_is_checked_before_docker(tmp_path, monkeypatch, 
 
 
 def test_target_budget_does_not_change_worker_budget_on_shared_binding(monkeypatch):
-    from corsi.run.broker_environment import gateway_policy
+    from corsi.application.broker_environment import gateway_policy
 
     for key, value in (
         ("OPENAI_API_KEY", "test"),
@@ -244,9 +260,12 @@ def test_target_budget_does_not_change_worker_budget_on_shared_binding(monkeypat
 
 
 def test_local_broker_receipt_rejects_explicit_override(tmp_path, monkeypatch):
-    from corsi.run.broker_environment import connection
+    from corsi.application.broker_environment import connection
+    from tests.support.paths import PROJECT
 
-    config = plan_experiment("builtin:searchqa/searchqa.yaml", tmp_path / "input", operation="evaluate")["recipe"]
+    config = plan_experiment(PROJECT / "examples/searchqa/recipe.yaml", tmp_path / "input", operation="evaluate")[
+        "recipe"
+    ]
     endpoint = "http://127.0.0.1:18081"
     receipt = tmp_path / "reports/local-broker.json"
     receipt.parent.mkdir()
@@ -259,20 +278,20 @@ def test_local_broker_receipt_rejects_explicit_override(tmp_path, monkeypatch):
     def accept_any_external_broker(*args):
         return True
 
-    monkeypatch.setattr("corsi.run.broker_environment.check_external_budgets", accept_any_external_broker)
+    monkeypatch.setattr("corsi.application.broker_environment.check_external_budgets", accept_any_external_broker)
     with pytest.raises(ValueError, match="recorded local Broker"):
         with connection(config, tmp_path, offline=True, cancelled=lambda: False):
             pytest.fail("Explicit endpoint bypassed the recorded local Broker identity")
 
 
 def test_continuous_session_broker_uses_frozen_model_and_driver_budget(monkeypatch):
-    from corsi.run.broker_environment import (
+    from corsi.application.broker_environment import (
         gateway_policy,
         local_request,
         required_capabilities,
     )
 
-    module = "library.common.operators.optimize.agentic_mutator"
+    module = "corsi.orchestration.operator.optimize.agentic_mutator"
     name = "AgenticMutator"
     recipe = dict(orchestrator=dict(operators=dict(optimize=dict(
         module=module, name=name,
@@ -308,10 +327,10 @@ def test_continuous_session_broker_uses_frozen_model_and_driver_budget(monkeypat
 
 
 def test_continuous_session_model_normalizes_to_existing_gateway_identity(tmp_path):
-    from library.common.operators.optimize.agentic_mutator import (
+    from corsi.orchestration.operator.optimize.agentic_mutator import (
         AgenticMutator,
     )
-    from tests.unit_tests.adapters.workers.continuous_session.session_inputs import config
+    from tests.unit_tests.adapters.worker.continuous_session.session_inputs import config
 
     raw = dict(config(tmp_path), sandbox=dict(profile="container", image="session:test"))
     omitted = AgenticMutator.normalize_config(raw, base_dir=tmp_path)
@@ -337,13 +356,13 @@ def test_doctor_reports_invalid_container_worker_as_structured_check(tmp_path):
         provider="fixture",
         model_name="fixture",
         client=dict(
-            module="corsi.adapters.workers.client",
+            module="corsi.adapters.worker.client",
             name="AgentClient",
             config=dict(container_image="worker:test", operations=["delete"]),
         ),
     )
     path.write_text(yaml.safe_dump(recipe))
-    from corsi.doctor import diagnose
+    from corsi.application.doctor import diagnose
 
     result = diagnose(recipe=path, offline=True)
     broker = next(item for item in result["checks"] if item["id"] == "broker.readiness")
@@ -354,7 +373,7 @@ def test_doctor_reports_invalid_container_worker_as_structured_check(tmp_path):
 def test_configured_artifact_limit_is_admitted_by_local_and_external_broker(monkeypatch):
     from types import SimpleNamespace
 
-    from corsi.run.broker_environment import check_external_budgets, local_request
+    from corsi.application.broker_environment import check_external_budgets, local_request
     from corsi.substrate.sandbox.payload import ARTIFACT_LIMIT_CAPABILITY, TRANSPORT
 
     monkeypatch.setenv("OPENAI_API_KEY", "test")
@@ -385,3 +404,58 @@ def test_configured_artifact_limit_is_admitted_by_local_and_external_broker(monk
     monkeypatch.setenv("CORSI_BROKER_MAX_ARTIFACT_BYTES", "512")
     with pytest.raises(ValueError, match="max_artifact_bytes=768 exceeds Broker limit 512"):
         local_request(selected)
+
+
+def test_broker_capabilities_follow_harness_registry(monkeypatch):
+    import base64
+    import json
+    import time
+
+    from corsi.adapters.shared import broker_task
+    from corsi.application.broker_environment import required_capabilities
+    from corsi.harness.registry import HARNESSES
+
+    assert "claude_messages" in required_capabilities([({"backend": "claude"}, HARNESSES["claude"])])
+    assert {"messages_sse", "claude_messages"} <= required_capabilities([({"backend": "claude"}, HARNESSES["claude"])])
+    liteagent_caps = required_capabilities([({"backend": "liteagent"}, HARNESSES["liteagent"])])
+    assert {"liteagent_task_gateway", "independent_liteagent_call_budget"} <= liteagent_caps
+    assert "jiuwenswarm_worker" in required_capabilities(
+        [({"backend": "jiuwenswarm", "worker": True}, HARNESSES["jiuwenswarm"])]
+    )
+
+    seen = []
+
+    def fake_execute(self, request, *, cancelled=None, artifact_archive=None):
+        seen.append(set(self.required_capabilities))
+        return {"ok": True}
+
+    monkeypatch.setattr(broker_task.BrokerClient, "execute", fake_execute)
+
+    def run_task(payload):
+        client = broker_task.ExperimentClient("http://broker.invalid", "s" * 32)
+        request = {
+            "deadline": time.time() + 10,
+            "files": {
+                broker_task.TASK_REQUEST_NAME: base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+            },
+        }
+        client.execute(request)
+        return seen[-1]
+
+    lite_worker = run_task({"worker_operation": "edit", "backend": "liteagent"})
+    assert {"native_worker_v1", "liteagent_workspace_worker", "liteagent_task_gateway"} <= lite_worker
+    assert "independent_liteagent_call_budget" not in lite_worker
+
+    lite_default = run_task({"worker_operation": "edit"})
+    assert "liteagent_task_gateway" in lite_default
+    assert "liteagent_workspace_worker" not in lite_default
+    assert "native_worker_v1" not in lite_default
+
+    lite_jev = run_task({"backend": "liteagent", "jev_service": {"url": "http://jev.invalid"}})
+    assert "liteagent_jev_service" in lite_jev
+
+    jiuwen_worker = run_task({"backend": "jiuwenswarm", "worker_operation": "edit"})
+    assert "jiuwenswarm_worker" in jiuwen_worker
+
+    claude = run_task({"backend": "claude"})
+    assert {"messages_sse", "claude_messages"} <= claude

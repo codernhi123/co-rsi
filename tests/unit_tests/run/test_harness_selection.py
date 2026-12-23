@@ -6,13 +6,12 @@ import sys
 import pytest
 import yaml
 
-from corsi.agents.components import backend_rules, component_for
-from corsi.agents.registry import harness
+from corsi.application.experiment import ExperimentError, load_experiment, plan_experiment
+from corsi.application.harness import _recipe
 from corsi.contracts.models import ScopeSpec
-from corsi.run.experiment import ExperimentError, load_experiment, plan_experiment
-from corsi.run.harness import _recipe
+from corsi.harness.components import backend_rules, component_for
+from corsi.harness.registry import harness
 from corsi.substrate.storage.scope_guard import ScopeGuard
-from tests.support.paths import PROJECT
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile
 
 
@@ -34,7 +33,7 @@ def test_experiment_uses_selected_manifest_and_independent_worker(tmp_path):
     )
     value["orchestrator"]["operators"].update(
         diagnose=dict(use="raw_passthrough"),
-        optimize=dict(module="library.common.operators.optimize.resource_evolution", name="BoundedPatchOptimize"),
+        optimize=dict(module="corsi.orchestration.operator.optimize.resource_evolution", name="BoundedPatchOptimize"),
     )
     path.write_text(yaml.safe_dump(value))
     config = load_experiment(path)["config"]
@@ -49,7 +48,7 @@ def test_experiment_uses_selected_manifest_and_independent_worker(tmp_path):
     selected = harness("jiuwenswarm")
     native = dict(source_dir=str(tmp_path), python_executable=sys.executable)
     recipe = _recipe("jiuwenswarm", selected, native, profile, {})
-    assert recipe["target"]["adapter"]["module"] == "corsi.adapters.targets.local"
+    assert recipe["target"]["adapter"]["module"] == "corsi.adapters.target.local"
     assert recipe["target"]["adapter"]["name"] == "LocalTarget"
     assert recipe["worker"]["client"]["config"]["backend"] == "liteagent"
     assert "source_dir" not in recipe["worker"]["client"]["config"]
@@ -85,7 +84,7 @@ def test_experiment_uses_selected_manifest_and_independent_worker(tmp_path):
     ],
 )
 def test_experiment_plan_checks_paths_within_registered_category(tmp_path, monkeypatch, category, resource, accepted):
-    from corsi.agents.jiuwenswarm import environment
+    from corsi.harness.jiuwenswarm import environment
 
     monkeypatch.setattr(
         environment,
@@ -97,13 +96,14 @@ def test_experiment_plan_checks_paths_within_registered_category(tmp_path, monke
         },
     )
     config = tmp_path / "experiment.yaml"
-    from corsi.run.experiment import _merge
+    from corsi.application.experiment import _merge
+    from tests.unit_tests.run.experiment_configurations import configuration
 
-    template = yaml.safe_load(
-        (
-            PROJECT
-            / "examples/searchqa_harness/variants/jiuwenswarm-sampled/jiuwenswarm-searchqa-component-prompt.yaml"
-        ).read_text()
+    template = configuration(
+        benchmark="searchqa",
+        method="component",
+        harness="jiuwenswarm",
+        overrides={"scope": {"editable": ["prompt"], "readonly": ["skill", "config"], "modules": {}}},
     )
     value = _merge(
         template,
@@ -112,6 +112,9 @@ def test_experiment_plan_checks_paths_within_registered_category(tmp_path, monke
                 resources="resources",
                 runtime=dict(prompt_profile="qa_skill_v1", allowed_tools=["read_file"]),
                 components={category: [resource]},
+            ),
+            orchestrator=dict(
+                operators=dict(filter=dict(use="resource_guard", config=dict(required_entries={resource: True})))
             ),
             scope=dict(editable=[category], readonly=[], modules={}),
         ),
@@ -127,10 +130,31 @@ def test_experiment_plan_checks_paths_within_registered_category(tmp_path, monke
     assert not destination.exists()
 
 
-def test_builtin_hello_world_uses_the_public_jiuwenswarm_contract():
-    from corsi.run.experiment_scope import query_experiment_scope
+def test_builtin_hello_world_uses_the_public_jiuwenswarm_contract(tmp_path):
+    from corsi.application.recipe.scope import query_experiment_scope
 
-    config = load_experiment("builtin:hello_world/jiuwenswarm.yaml")["config"]
+    cfg = tmp_path / "jiuwen-hello.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "name": "jiuwenswarm-hello-world",
+                "target": {
+                    "kind": "agent",
+                    "backend": "jiuwenswarm",
+                    "environment": "/opt/corsi-backends/jiuwenswarm",
+                    "system_prompt": "Follow the user's requested output format exactly.",
+                },
+                "orchestrator": {"use": "evaluation", "operators": {}},
+                "loop": {"max_attempts": 0, "run_seed": 42},
+                "evaluation": {
+                    "benchmark": {"use": "hello_world", "config": {"seed": 42, "counts": {"test": 1}}}
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    config = load_experiment(cfg)["config"]
     assert config["target"]["backend"] == "jiuwenswarm"
     assert config["target"]["system_prompt"].strip()
     assert config["evaluation"]["benchmark"]["config"]["counts"] == dict(train=0, val=0, test=1)

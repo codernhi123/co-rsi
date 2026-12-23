@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from corsi.agents.jiuwenswarm.runtime.prompt_guard import message_audit
+from corsi.harness.jiuwenswarm.runtime.prompt_guard import message_audit
 from corsi.substrate.sandbox.gateways import chat as model_gateway
 from tests.support.replay import Cassette, Interaction, replay_server
 

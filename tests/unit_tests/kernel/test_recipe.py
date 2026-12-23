@@ -182,7 +182,7 @@ def test_removed_pricing_profile_is_rejected(recipe_config, tmp_path):
 
 def test_runtime_preflight_failure_stops_before_component_checks(recipe_config, tmp_path, monkeypatch):
     from corsi.kernel import recipe
-    from corsi.kernel.execution import preflight
+    from corsi.kernel.dispatch import preflight
 
     def unavailable(**kwargs):
         raise recipe.ExecutionUncertain("scope termination unconfirmed")
@@ -255,15 +255,15 @@ def test_retired_batch_recipe_is_rejected(recipe_config, tmp_path):
 @pytest.mark.parametrize(
     "module, error",
     (
-        ("corsi.adapters.benchmarks.context_qa.nq", "ModuleNotFoundError"),
-        ("adapters.benchmarks.nq", "ValueError"),
+        ("corsi.adapters.benchmark.context_qa.nq", "ModuleNotFoundError"),
+        ("corsi.adapters.benchmark.nq", "ValueError"),
     ),
 )
 def test_retired_grader_is_rejected_when_wrapped(tmp_path, module, error):
     from corsi.kernel.recipe import ComponentCheck
 
     binding = dict(
-        module="library.algorithms.ace.reflection_grading",
+        module="corsi.algorithm.ace.reflection_grading",
         name="ACEReflectionBenchmark",
         config=dict(
             benchmark=dict(

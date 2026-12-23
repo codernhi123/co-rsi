@@ -13,7 +13,7 @@ from io import BytesIO
 
 import pytest
 
-from corsi.adapters.workers.streaming import worker_gateway
+from corsi.adapters.worker.streaming import worker_gateway
 from corsi.substrate.sandbox.gateways.chat import read_chat_stream
 from tests.support.gateway_provider import body, server
 from tests.support.liteagent_http import provider

@@ -17,7 +17,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import yaml
 
-
 ACCEPTANCE_PATH = pathlib.Path('tests/acceptance/meta_agent_searchqa')
 
 
@@ -37,10 +36,10 @@ def main():
     os.environ['PYTHONPATH'] = os.pathsep.join(source_paths)
     import importlib
     importlib.invalidate_caches()
-    from adapters.benchmarks.searchqa.data import write_dataset
-    from corsi.run import hotfix
-    from corsi.run.meta_agent.observation import observe
-    from corsi.views import records
+    from corsi.adapters.benchmark.searchqa.data import write_dataset
+    from corsi.application import hotfix
+    from corsi.application.meta_agent.observation import observe
+    from corsi.report import records
     root = pathlib.Path('/tmp/acceptance')
     reused = pathlib.Path('/saved').is_dir()
     if reused:

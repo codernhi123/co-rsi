@@ -2,7 +2,7 @@
 
 This reference documents the stable Python entry points for scripting and platform integration: experiment loading/planning/preparation, checkpoint branching, algorithm checkpoint base classes, `ModelRef` loading, in-run hotfix patches, and `ScopeGuard`. Internal formatting and hashing helpers are excluded.
 
-## [src/corsi/run/experiment.py](../../../../src/corsi/run/experiment.py)
+## [corsi/application/experiment.py](../../../../corsi/application/experiment.py)
 
 ### load_experiment
 
@@ -33,9 +33,9 @@ def plan_experiment(path, destination, *, frozen=None, operation=None, transfer=
 Minimal example:
 
 ```python
-from corsi.run.experiment import plan_experiment
+from corsi.application.experiment import plan_experiment
 
-plan = plan_experiment("examples/searchqa_harness/searchqa.yaml", "/tmp/preview-run")
+plan = plan_experiment("examples/searchqa/recipe.yaml", "/tmp/preview-run")
 ```
 
 ### prepare_experiment
@@ -62,7 +62,7 @@ Raised when loading, validating, or preparing an Experiment fails.
 class ExperimentError(ValueError): ...
 ```
 
-## [src/corsi/checkpoint/branch.py](../../../../src/corsi/checkpoint/branch.py)
+## [corsi/kernel/checkpoint/branch.py](../../../../corsi/kernel/checkpoint/branch.py)
 
 ### BranchPlan
 
@@ -102,13 +102,13 @@ def create(directory, output, *, selection, overrides=None, base_dir=None, cance
 Minimal example:
 
 ```python
-from corsi.checkpoint.branch import create, preview
+from corsi.kernel.checkpoint.branch import create, preview
 
 plan = preview("runs/source", selection="latest")
 create("runs/source", "runs/branch-v2", selection="latest")
 ```
 
-## [src/corsi/checkpoint/algorithm.py](../../../../src/corsi/checkpoint/algorithm.py)
+## [corsi/kernel/checkpoint/algorithm.py](../../../../corsi/kernel/checkpoint/algorithm.py)
 
 ### BaseCheckpoint
 
@@ -141,7 +141,7 @@ Default JSON state serializer for algorithms without a custom checkpoint module.
 class JsonCheckpoint(BaseCheckpoint): ...
 ```
 
-## [src/corsi/checkpoint/model_ref.py](../../../../src/corsi/checkpoint/model_ref.py)
+## [corsi/kernel/checkpoint/model_ref.py](../../../../corsi/kernel/checkpoint/model_ref.py)
 
 ### load_model_ref
 
@@ -151,7 +151,7 @@ Loads and validates a `ModelRef` pointer from a snapshot file mapping.
 def load_model_ref(files)
 ```
 
-## [src/corsi/run/hotfix.py](../../../../src/corsi/run/hotfix.py)
+## [corsi/application/hotfix.py](../../../../corsi/application/hotfix.py)
 
 ### inspect
 
@@ -195,7 +195,7 @@ diff = hotfix.preview("runs/my-experiment", {"loop": {"max_attempts": 10}}, expe
 hotfix.submit("runs/my-experiment", {"loop": {"max_attempts": 10}}, reason="extend budget", expected_revision=state["revision"])
 ```
 
-## [src/corsi/substrate/storage/scope_guard.py](../../../../src/corsi/substrate/storage/scope_guard.py)
+## [corsi/substrate/storage/scope_guard.py](../../../../corsi/substrate/storage/scope_guard.py)
 
 ### ScopeGuard
 
@@ -221,7 +221,7 @@ Raised when a `ScopeSpec` contains invalid or conflicting rules.
 class ScopeConfigurationError(ValueError): ...
 ```
 
-## [src/corsi/substrate/storage/snapshot_store.py](../../../../src/corsi/substrate/storage/snapshot_store.py)
+## [corsi/substrate/storage/snapshot_store.py](../../../../corsi/substrate/storage/snapshot_store.py)
 
 ### ScopeViolation
 

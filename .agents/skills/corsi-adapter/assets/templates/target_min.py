@@ -1,7 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Offline local Target; override run_candidate to bridge a team environment."""
 
-from corsi.adapters.targets.base import SnapshotTarget
+from corsi.adapters.target.base import SnapshotTarget
 
 
 class MinimalTarget(SnapshotTarget):

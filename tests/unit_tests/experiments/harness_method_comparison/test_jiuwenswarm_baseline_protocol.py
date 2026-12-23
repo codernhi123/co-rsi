@@ -6,11 +6,11 @@ import json
 import pytest
 import yaml
 
-from corsi.adapters.benchmarks.binding import resolve_reference
-from corsi.agents.components import rules
-from corsi.agents.registry import harness
-from corsi.run.experiment import load_experiment, plan_experiment
-from corsi.run.harness import prepare_profile
+from corsi.adapters.benchmark.binding import resolve_reference
+from corsi.application.experiment import load_experiment, plan_experiment
+from corsi.application.harness import prepare_profile
+from corsi.harness.components import rules
+from corsi.harness.registry import harness
 from tests.support.benchmark_sources import searchqa_source as searchqa_source_fixture
 from tests.unit_tests.run.experiment_configurations import entry, write_config, write_single_config
 
@@ -77,21 +77,21 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
         python_executable=str(tmp_path / "native/venv/bin/python"),
     )
     # This checks preparation contracts; native environment/process acceptance is separate.
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.load_environment", lambda directory: native)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.load_environment", lambda directory: native)
     checked = []
 
     def check(directory, **kwargs):
         checked.append(directory)
         return native
 
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.environment.check_environment", check)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.check_environment", check)
     monkeypatch.setattr(data, "sources", lambda *args, **kwargs: raw)
 
     def unexpected_call(*args, **kwargs):
         raise AssertionError("Dataset/resource preparation must not execute a model")
 
-    monkeypatch.setattr("corsi.agents.jiuwenswarm.runner.JiuwenSwarmAdapter.run_task", unexpected_call)
-    monkeypatch.setattr("adapters.workers.jiuwenswarm.JiuwenSwarmWorker.aask", unexpected_call)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.runner.JiuwenSwarmAdapter.run_task", unexpected_call)
+    monkeypatch.setattr("corsi.adapters.worker.jiuwenswarm.JiuwenSwarmWorker.aask", unexpected_call)
 
     destination = tmp_path / "prepared"
     plan = plan_experiment(config_path, destination)
@@ -121,7 +121,7 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
     assert recipe["target"]["adapter"]["name"] == "LocalTarget"
     assert recipe["worker"] is None
     binding = resolve_reference(recipe["evaluation"]["benchmark"])
-    assert binding["module"] == f"adapters.benchmarks.{name}.benchmark"
+    assert binding["module"] == f"corsi.adapters.benchmark.{name}.benchmark"
     assert binding["config"] == {"manifest": "dataset/manifest.json"}
     assert rules(yaml.safe_load((destination / "source/components.yaml").read_bytes())) == DECLARATIONS
     prompt_text = config["target"]["system_prompt"] + "\n"
@@ -137,20 +137,20 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
 
 
 def test_aime_baseline_prepares_original_fixed_data_without_models(aime_source, tmp_path, monkeypatch):
-    from adapters.benchmarks.aime import data as aime_data
+    from corsi.adapters.benchmark.aime import data as aime_data
 
     _prepare("aime", aime_source, aime_data, tmp_path, monkeypatch)
 
 
 def test_searchqa_baseline_prepares_original_context_without_models(searchqa_source, tmp_path, monkeypatch):
-    from adapters.benchmarks.searchqa import data as searchqa_data
+    from corsi.adapters.benchmark.searchqa import data as searchqa_data
 
     _prepare("searchqa", searchqa_source, searchqa_data, tmp_path, monkeypatch)
 
 
 @pytest.fixture(name="aime_source")
 def aime_source(tmp_path, monkeypatch):
-    from adapters.benchmarks.aime import data as data
+    from corsi.adapters.benchmark.aime import data as data
 
     raw = tmp_path / "raw"
     raw.mkdir()

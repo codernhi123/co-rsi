@@ -7,7 +7,7 @@ import json
 import pytest
 import yaml
 
-from corsi.kernel.registry import builtin_registry
+from corsi.orchestration.registry import builtin_registry
 from tests.support.paths import PROJECT
 
 
@@ -18,6 +18,18 @@ def artifact_api():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_paper_template_uses_catalog_and_preserves_legacy_layout(artifact_api, tmp_path):
+    core = artifact_api.load_core()
+    catalog = tmp_path / core.OFFICIAL_CASES
+    catalog.parent.mkdir(parents=True)
+    assert core._paper_template(tmp_path).as_posix() == "examples/paper_refinement/recipe.yaml"
+    catalog.write_text("examples:\n  paper_refinement:\n    recipe: examples/paper/alternative.yaml\n")
+    assert core._paper_template(tmp_path).as_posix() == "examples/paper/alternative.yaml"
+    catalog.write_text("examples:\n  paper_refinement:\n    recipe: examples/../outside.yaml\n")
+    with pytest.raises(core.LabError, match="案例目录"):
+        core._paper_template(tmp_path)
 
 
 def test_operator_catalog_lists_every_registered_operator_in_supported_stages(artifact_api):
@@ -65,7 +77,7 @@ def test_paper_artifacts_skip_malformed_archive_lines(artifact_api, tmp_path):
     from corsi.contracts.models import FileState
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 
-    for directory in ("examples", "src/corsi", "library"):
+    for directory in ("examples", "corsi"):
         (tmp_path / directory).mkdir(parents=True)
     run = tmp_path / "local_runs/paper/run"
     (run.parent / "logs").mkdir(parents=True)

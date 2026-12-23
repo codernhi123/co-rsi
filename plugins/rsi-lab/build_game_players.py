@@ -8,12 +8,12 @@ def build():
     plugin = Path(__file__).resolve().parent
     root = plugin.parents[1]
     templates = {
-        "werewolf": root / "adapters/benchmarks/games/werewolf/context/viewer.html",
-        "tank": root / "adapters/benchmarks/games/tank/context/viewer.html",
-        "kitchen": root / "adapters/benchmarks/games/kitchen/context/viewer.html",
-        "tetris": root / "adapters/targets/games/viewer.html",
+        "werewolf": root / "corsi/adapters/benchmark/games/werewolf/context/viewer.html",
+        "tank": root / "corsi/adapters/benchmark/games/tank/context/viewer.html",
+        "kitchen": root / "corsi/adapters/benchmark/games/kitchen/context/viewer.html",
+        "tetris": root / "corsi/adapters/target/games/viewer.html",
     }
-    output = root / "apps/rsi_lab/frontend/games"
+    output = root / "corsi/lab/static/games"
     output.mkdir(parents=True, exist_ok=True)
     for game, path in templates.items():
         html = path.read_text(encoding="utf-8")

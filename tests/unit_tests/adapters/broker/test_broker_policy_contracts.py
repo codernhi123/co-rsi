@@ -8,24 +8,24 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from corsi.agents.codex import materialize_benchmark as materialize_codex_benchmark
-from corsi.agents.codex.runner import CodexAdapter
-from corsi.agents.jiuwenswarm import materialize_benchmark as materialize_jiuwen_benchmark
+from corsi.harness.codex import materialize_benchmark as materialize_codex_benchmark
+from corsi.harness.codex.runner import CodexAdapter
+from corsi.harness.jiuwenswarm import materialize_benchmark as materialize_jiuwen_benchmark
 
 
 def test_jiuwen_broker_preflight_needs_model_reference_without_local_docker_or_provider_key(
     monkeypatch,
 ):
-    from corsi.doctor import environment_checks
+    from corsi.application.doctor import environment_checks
 
     monkeypatch.setenv("MODEL_NAME", "fixture-model")
     monkeypatch.delenv("JIUWEN_TEST_KEY_UNSET", raising=False)
     monkeypatch.delenv("JIUWEN_TEST_URL_UNSET", raising=False)
-    monkeypatch.setattr("corsi.doctor.shutil.which", lambda name: None)
+    monkeypatch.setattr("corsi.application.doctor.shutil.which", lambda name: None)
     config = dict(
         target=dict(
             adapter=dict(
-                module="corsi.adapters.targets.harness.legacy",
+                module="corsi.adapters.target.harness.legacy",
                 name="SnapshotHarness",
                 config=dict(
                     backend="jiuwenswarm",

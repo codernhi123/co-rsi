@@ -4,8 +4,8 @@
 import hashlib
 import json
 
-from adapters.benchmarks.registry import BENCHMARKS
-from corsi.adapters.benchmarks.registration import Registration
+from corsi.adapters.benchmark.registration import Registration
+from corsi.adapters.benchmark.registry import BENCHMARKS
 
 
 class SyntheticRegistration(Registration):
@@ -66,7 +66,7 @@ def install_synthetic_benchmark(monkeypatch):
 
 def synthetic_source_plan(monkeypatch):
     """Declare synthetic generated splits to the real preflight checks."""
-    from corsi.run import experiment
+    from corsi.application import experiment
 
     original = experiment.plan_experiment
 

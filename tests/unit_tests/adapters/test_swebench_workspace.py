@@ -14,25 +14,25 @@ from types import SimpleNamespace
 
 import pytest
 
-from adapters.benchmarks.swebench import workspace_source
-from adapters.targets.harness import dsh, jiuwenswarm
-from corsi.adapters.shared import broker_task
-from corsi.adapters.shared.harness_options import normalize_native
-from corsi.adapters.targets.harness.agent import (
+from corsi.adapters.benchmark.swebench import workspace_source
+from corsi.adapters.shared import broker_task, task_workspace
+from corsi.adapters.target.harness import dsh, jiuwenswarm
+from corsi.adapters.target.harness.agent import (
     AgentTarget,
     classify_failure,
 )
-from corsi.agents.dsh.failures import dsh_version_probe_timed_out
-from corsi.agents.jiuwenswarm import (
+from corsi.harness.dsh.failures import dsh_version_probe_timed_out
+from corsi.harness.harness_options import normalize_native
+from corsi.harness.jiuwenswarm import (
     SWEBENCH_RESOURCE_PROFILE,
     materialize_benchmark,
     validate_container_resources,
 )
-from corsi.agents.jiuwenswarm.runner import load_agent_resources
-from corsi.agents.jiuwenswarm.source import task as source_task
-from corsi.substrate.evaluation.evaluator import AdapterError
+from corsi.harness.jiuwenswarm.runner import load_agent_resources
+from corsi.harness.jiuwenswarm.source import task as source_task
+from corsi.kernel.evaluation.evaluator import AdapterError
 from corsi.substrate.metering.external_usage import collect_usage
-from corsi.substrate.sandbox import git_workspace, task_workspace
+from corsi.substrate.sandbox import git_workspace
 from corsi.substrate.sandbox.git_workspace import export_patch
 from tests.support.paths import git_executable
 
@@ -144,8 +144,8 @@ def test_jiuwen_repository_runner_keeps_runtime_files_outside_patch(
 
 
 def test_dsh_repository_entry_exports_after_native_turn(tmp_path, monkeypatch, capsys):
-    from adapters.targets.harness import dsh
-    from corsi.adapters.shared import task_entry
+    from corsi.adapters.target.harness import dsh
+    from corsi.substrate.sandbox import task_entry
 
     archive = dict(base_commit="a" * 40, artifact=dict(key="b" * 64, sha256="c" * 64))
     receipt = dict(output="patched", steps=[], usage={}, error=None)
@@ -206,7 +206,7 @@ def test_dsh_repository_entry_exports_after_native_turn(tmp_path, monkeypatch, c
 
 
 def test_registered_harness_processes_git_workspace_as_text(tmp_path, monkeypatch):
-    from corsi.agents import registry
+    from corsi.harness import registry
 
     descriptor = dict(base_commit="a" * 40, artifact=dict(key="b" * 64, sha256="c" * 64))
     source = tmp_path / "candidate"
@@ -263,7 +263,7 @@ def test_registered_harness_processes_git_workspace_as_text(tmp_path, monkeypatc
 
 
 def test_patch_export_timeout_preserves_native_receipt(tmp_path, monkeypatch, capsys):
-    from corsi.adapters.shared import task_entry
+    from corsi.substrate.sandbox import task_entry
 
     request = dict(question="Repair", files={}, deadline=time() + 10, timeout=10)
     steps = [{"type": "dsh_workspace_settled", "finish_reason": "max-tokens"}]
@@ -308,7 +308,7 @@ def test_repository_workspace_is_rejected_before_worker_dispatch(tmp_path):
 
 
 def test_repository_workspace_requires_a_broker_target(tmp_path):
-    from corsi.adapters.targets.harness.dispatch import dispatch_task
+    from corsi.adapters.target.harness.dispatch import dispatch_task
 
     adapter = SimpleNamespace(container_image=None)
     with pytest.raises(ValueError, match="requires a Broker Task image"):
@@ -497,7 +497,7 @@ def test_swebench_prompt_and_skill_changes_reach_instructions_without_changing_t
 
 
 def test_repository_workspace_guards_reject_worker_and_missing_image(tmp_path):
-    from corsi.adapters.targets.harness.dispatch import dispatch_task
+    from corsi.adapters.target.harness.dispatch import dispatch_task
 
     with pytest.raises(ValueError, match="supported Harness Target"):
         asyncio.run(
@@ -1069,7 +1069,7 @@ def test_swebench_target_fails_only_the_task_for_settled_model_call_budget(tmp_p
 def test_swebench_grades_only_verified_rate_limit_recovery(monkeypatch):
     from dataclasses import asdict
 
-    from adapters.benchmarks.swebench import benchmark
+    from corsi.adapters.benchmark.swebench import benchmark
     from corsi.substrate.metering.external_usage import collect_usage
 
     identity = dict(task_id="one", content_id="abc", repetition=0)

@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from corsi.adapters.targets.base import SnapshotTarget
+from corsi.adapters.target.base import SnapshotTarget
 from corsi.contracts.benchmark import AdapterError
 from corsi.substrate.configuration import fields, integer, number, text
 from corsi.substrate.json_io import load_json_strict

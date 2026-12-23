@@ -7,8 +7,8 @@ from pathlib import Path
 
 import yaml
 
-from corsi.agents.liteagent import RESOURCES as LITEAGENT_RESOURCES
-from corsi.agents.liteagent import materialize as materialize_liteagent
+from corsi.harness.liteagent import RESOURCES as LITEAGENT_RESOURCES
+from corsi.harness.liteagent import materialize as materialize_liteagent
 from corsi.contracts.model_rsi import ModelRef
 from corsi.substrate.storage.blob_store import BlobStore
 

@@ -7,8 +7,8 @@ author_email: longyongliu@huawei.com
 modules:
 - managed-execution
 files:
-- src/corsi/kernel/execution/supervisor.py
-- src/corsi/substrate/process/process_scope.py
+- corsi/substrate/execution/supervisor.py
+- corsi/substrate/process/process_scope.py
 - tests/unit_tests/kernel/test_cleanup_windows.py
 sources:
 - id: B_20261118_1646_execution-cleanup-windows
@@ -37,7 +37,7 @@ flowchart LR
     E[读取登记后再建立观测期限] --> F[仍要求两次完整空观测]
 ```
 
-修复给关闭接纳、直接子进程等待以及读取登记后的成员观测分别设置有限窗口。登记读取本身未因此变成可硬抢占 I/O，业务请求的 deadline 也没有延长。当前实现是 [supervisor.py 的 `_close_process_scope`](../../../src/corsi/kernel/execution/supervisor.py)。
+修复给关闭接纳、直接子进程等待以及读取登记后的成员观测分别设置有限窗口。登记读取本身未因此变成可硬抢占 I/O，业务请求的 deadline 也没有延长。当前实现是 [supervisor.py 的 `_close_process_scope`](../../../corsi/substrate/execution/supervisor.py)。
 
 ## 2. 为什么不能降低结束判据
 

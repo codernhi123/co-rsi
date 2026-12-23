@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[3]
 TIER_MARKERS = ("replay_e2e", "live_env")
 ALLOWLISTED_HTTP_HANDLER_FILES = frozenset(
     {
-        "tests/system_tests/adapters/targets/harness/test_liteagent_jev_context.py",
-        "tests/system_tests/agents/jiuwenswarm/jiuwenswarm_lifecycle.py",
+        "tests/system_tests/adapters/target/harness/test_liteagent_jev_context.py",
+        "tests/system_tests/harness/jiuwenswarm/jiuwenswarm_lifecycle.py",
         "tests/system_tests/substrate/sandbox/test_egress_proxy_replay_e2e.py",
     }
 )

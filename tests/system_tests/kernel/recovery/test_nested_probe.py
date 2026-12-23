@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.kernel import runtime
-from corsi.kernel.execution.supervisor import decode
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
+from corsi.kernel.dispatch.worker import decode
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
 from tests.unit_tests.kernel.runtime_scenarios import make_kernel
 
 pytestmark = pytest.mark.replay_e2e

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from containers.cannbench.patch_stream_eof import guard_stream_source
+from examples.cannbench.docker.patch_stream_eof import guard_stream_source
 
 httpx = pytest.importorskip("httpx", reason="Jiuwen OpenAI receiver requires its HTTP backend environment")
 
@@ -96,7 +96,7 @@ AGENT_SOURCE = """class ReActAgent:
 
 @pytest.mark.parametrize("failure", ["eof", "invalid", None])
 def test_failed_call_does_not_publish_text_or_disable_native_retry(failure):
-    from containers.cannbench.patch_stream_eof import guard_agent_source
+    from examples.cannbench.docker.patch_stream_eof import guard_agent_source
 
     written = []
 
@@ -138,7 +138,7 @@ def test_failed_call_does_not_publish_text_or_disable_native_retry(failure):
 
 
 def test_agent_delivery_patch_is_idempotent_and_rejects_unknown_layout():
-    from containers.cannbench.patch_stream_eof import guard_agent_source
+    from examples.cannbench.docker.patch_stream_eof import guard_agent_source
 
     patched = guard_agent_source(AGENT_SOURCE)
     assert guard_agent_source(patched) == patched
@@ -163,7 +163,7 @@ RETRY_SOURCE = """class ModelAnomalyDetectionRail:
 
 
 def test_success_restores_next_request_retry_budget_but_consecutive_failures_exhaust():
-    from containers.cannbench.patch_stream_eof import guard_retry_source
+    from examples.cannbench.docker.patch_stream_eof import guard_retry_source
 
     ns = {"AgentCallbackContext": object}
     exec(guard_retry_source(RETRY_SOURCE), ns)
@@ -176,7 +176,7 @@ def test_success_restores_next_request_retry_budget_but_consecutive_failures_exh
 
 
 def test_retry_patch_rejects_existing_success_hook_and_is_idempotent():
-    from containers.cannbench.patch_stream_eof import guard_retry_source
+    from examples.cannbench.docker.patch_stream_eof import guard_retry_source
 
     patched = guard_retry_source(RETRY_SOURCE)
     assert guard_retry_source(patched) == patched

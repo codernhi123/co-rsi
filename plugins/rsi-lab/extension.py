@@ -104,7 +104,7 @@ class RsiLabApplicationPlugin(ApplicationPluginExtension):
             if not text:
                 continue
             path = Path(text).expanduser()
-            if path.is_absolute() and (path / "src" / "corsi").is_dir():
+            if path.is_absolute() and (path / "corsi").is_dir():
                 return str(path)
         return self._default_root
 

@@ -674,12 +674,12 @@ wheels = [
 
 [[package]]
 name = "corsi"
-version = "0.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "filelock" },
     { name = "openai" },
     { name = "openjiuwen" },
+    { name = "packaging" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
 ]
@@ -714,14 +714,15 @@ requires-dist = [
     { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = "==0.2.189" },
     { name = "deepseek-harness-sdk", marker = "extra == 'dsh'", specifier = "==0.2.2rc2" },
     { name = "filelock", specifier = ">=3.30,<4" },
-    { name = "openai", specifier = "==3.45.0" },
+    { name = "openai", specifier = ">=3.45.0,<4" },
     { name = "openai-codex", marker = "extra == 'codex'", specifier = "==0.172.0" },
-    { name = "openjiuwen", specifier = "==0.1.20.post1" },
+    { name = "openjiuwen", specifier = ">=0.1.20.post1,<0.2" },
+    { name = "packaging", specifier = ">=24.2" },
     { name = "paramiko", marker = "extra == 'cannbench'", specifier = ">=3.5,<5" },
     { name = "python-dotenv", specifier = ">=1,<2" },
     { name = "pyyaml", specifier = ">=6,<7" },
 ]
-provides-extras = ["codex", "dsh", "claude", "cannbench"]
+provides-extras = ["cannbench", "claude", "codex", "dsh"]
 
 [package.metadata.requires-dev]
 codecheck = [{ name = "pylint", specifier = ">=3" }]

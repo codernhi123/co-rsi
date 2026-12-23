@@ -7,18 +7,23 @@ from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
-from corsi.agents.assets import asset
 from corsi.cli import main
+from corsi.harness.assets import asset
 from tests.unit_tests.run.experiment_configurations import write_config
 
 
 def test_model_free_check_reports_packaged_framework_version(monkeypatch, capsys):
-    from corsi.agents import environment
+    from packaging.requirements import Requirement
 
-    expected = environment.tomllib.loads(asset("framework-project").read_text())["project"]["dependencies"][0].split(
-        "=="
-    )[1]
-    monkeypatch.setattr(environment.importlib.metadata, "version", lambda _: expected)
+    from corsi.harness import environment
+
+    raw_deps = environment.tomllib.loads(asset("framework-project").read_text())["project"]["dependencies"]
+    expected = next(
+        str(Requirement(item).specifier)
+        for item in raw_deps
+        if Requirement(item).name.lower() == "openjiuwen"
+    )
+    monkeypatch.setattr(environment.importlib.metadata, "version", lambda _: "0.1.20.post1")
 
     code = main(["agent", "check", "--format", "json"])
 

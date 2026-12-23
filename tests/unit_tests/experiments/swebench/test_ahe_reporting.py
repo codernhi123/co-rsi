@@ -2,9 +2,9 @@
 
 import json
 
-from corsi.views import evolution_evidence, swebench_evidence
-from corsi.views.swebench_reading import _dsh_sources, _trace_checks
-from library.domains.swebench.trace import evaluation_observations
+from corsi.algorithm.ahe.swebench.trace import evaluation_observations
+from corsi.report import evolution_evidence, swebench_evidence
+from corsi.report.swebench_reading import _dsh_sources, _trace_checks
 
 
 def test_ahe_report_keeps_the_official_zero_with_or_without_the_patch_trace():

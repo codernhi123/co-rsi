@@ -6,7 +6,7 @@ target:
   - agent/solve.sh
   exclude: []
   adapter:
-    module: adapters.targets.sandbox_agent
+    module: corsi.adapters.target.sandbox_agent
     name: SandboxAgentTarget
     metering: none
     config:

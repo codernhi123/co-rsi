@@ -6,14 +6,14 @@ author: sun_yuqi
 author_email: sunyuqi4@huawei.com
 modules: [benchmark-integration, evaluation]
 files:
-- adapters/benchmarks/humanevalplus/benchmark.py
-- adapters/benchmarks/humanevalplus/official.py
-- adapters/benchmarks/humanevalplus/runner.py
-- adapters/benchmarks/humanevalplus/judge.py
-- examples/humanevalplus_judge/gate.py
-- examples/humanevalplus_judge/target.py
-- tests/unit_tests/adapters/benchmarks/humanevalplus/test_humanevalplus.py
-- tests/system_tests/adapters/benchmarks/test_humanevalplus_native.py
+- corsi/adapters/benchmark/humanevalplus/benchmark.py
+- corsi/adapters/benchmark/humanevalplus/official.py
+- corsi/adapters/benchmark/humanevalplus/runner.py
+- corsi/adapters/benchmark/humanevalplus/judge.py
+- examples/humanevalplus_judge/src/gate.py
+- examples/humanevalplus_judge/src/target.py
+- tests/unit_tests/adapters/benchmark/humanevalplus/test_humanevalplus.py
+- tests/system_tests/adapters/benchmark/test_humanevalplus_native.py
 ---
 
 # HumanEval+ 原生评估与代码裁判规约
@@ -42,6 +42,6 @@ EvalPlus 0.3.1 的 trusted_exec 计算官方参考输出，untrusted_check 按�
 
 ## 验证与范围
 
-[UT](../../../tests/unit_tests/adapters/benchmarks/humanevalplus/test_humanevalplus.py)验证两套测试、私有准备、身份不匹配、设施失败、冻结条件与 Gate；[ST](../../../tests/system_tests/adapters/benchmarks/test_humanevalplus_native.py)验证真实容器中的正式评分、已完成恢复、不重复归档、超时和私有文件访问失败。
+[UT](../../../tests/unit_tests/adapters/benchmark/humanevalplus/test_humanevalplus.py)验证两套测试、私有准备、身份不匹配、设施失败、冻结条件与 Gate；[ST](../../../tests/system_tests/adapters/benchmark/test_humanevalplus_native.py)验证真实容器中的正式评分、已完成恢复、不重复归档、超时和私有文件访问失败。
 
 [使用方式](../../../examples/humanevalplus_judge/README.md)说明配置和运行边界；[实施记录](../notes/N-20261208-general-judge.md)记录具体实验。当前是函数级代码场景和 Recipe 接入，不代表 SWE-bench 仓库级修复、Experiment 自动装配或任意代码语言已支持。

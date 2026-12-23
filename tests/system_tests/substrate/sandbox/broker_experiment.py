@@ -7,8 +7,8 @@ from contextlib import contextmanager
 
 import pytest
 
+from corsi.adapters.shared.experiment_broker import ExperimentBroker
 from corsi.substrate.sandbox.docker_api import DockerAPI, DockerError
-from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
 from tests.support.sandbox_broker import SECRET, service
 from tests.unit_tests.run.synthetic_benchmark_plan import synthetic_source_plan
 

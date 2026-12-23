@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from corsi.views import swebench_comparison
+from corsi.adapters.benchmark.swebench.reports import comparison as swebench_comparison
 
 
 @pytest.fixture

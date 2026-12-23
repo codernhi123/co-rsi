@@ -30,10 +30,10 @@ orchestrator:
       config:
         sample_size: 8
     diagnose:
-      module: library.common.operators.diagnose.native_agent
+      module: corsi.orchestration.operator.diagnose.native_agent
       name: NativeDiagnose
     optimize:
-      module: library.common.operators.optimize.native_agent
+      module: corsi.orchestration.operator.optimize.native_agent
       name: NativeOptimize
     filter:
       use: resource_guard
@@ -41,7 +41,7 @@ orchestrator:
         required_entries:
           prompts/system.md: true
     gate:
-      module: library.common.operators.gate.agent_gate
+      module: corsi.orchestration.operator.gate.agent_gate
       name: AgentGate
       config:
         require_strict_improvement: true

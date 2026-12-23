@@ -18,10 +18,10 @@ def _rebase_path(owner, key, directory):
 
 def portable_experiment(resolved, destination):
     """Materialize effective canonical bindings and rebase filesystem input paths."""
-    from corsi.agents.registry import harness
+    from corsi.application.evolution import compile_policy
+    from corsi.application.harness import resource_declaration
+    from corsi.harness.registry import harness
     from corsi.orchestration.assembly import load
-    from corsi.run.evolution import compile_policy
-    from corsi.run.harness import resource_declaration
 
     raw = resolved["config"] if isinstance(resolved, dict) and "config" in resolved else resolved
     config = deepcopy(raw)
@@ -57,7 +57,7 @@ def portable_experiment(resolved, destination):
 
 def write_fixture(source, destination):
     """Load either a descriptor YAML or canonical YAML and write a standalone canonical YAML."""
-    from corsi.run.experiment import load_experiment
+    from corsi.application.experiment import load_experiment
     from tests.unit_tests.run.experiment_configurations import compose_descriptor
 
     source_path = Path(source)

@@ -7,10 +7,10 @@ id: S-20-doctor
 modules:
 - doctor
 files:
-- src/corsi/doctor.py
-- src/corsi/doctor_probes.py
-- src/corsi/run/native_methods.py
-- src/corsi/kernel/execution/preflight.py
+- corsi/application/doctor.py
+- corsi/application/doctor_probes.py
+- corsi/application/native_methods.py
+- corsi/kernel/dispatch/preflight.py
 - tests/unit_tests/doctor/test_probes.py
 - tests/system_tests/cli/test_doctor.py
 - tests/unit_tests/kernel/test_recipe_input_resources.py
@@ -97,7 +97,7 @@ Experiment 内存准备计划明确列出将生成的资源，按完整字段位
 
 `--components` 增加组件契约检查，并沿用默认环境项和 Broker 只读就绪检查。容器 Target 的宿主环境检查只涉及数据、资源和 Broker。独立运行的 JiuwenSwarm Target 或 Worker 使用其自身托管环境，并检查宿主 Linux x86_64 条件。容器创建探测和模型请求分别由 `--deep` 和 `--probe-model` 显式触发。
 
-init/run/prepare 按 [S-11 §3.6](S-11-recipe-assembly.md) 执行强制 preflight，不复用历史 doctor 结果，不自动执行 deep 或 probe-model。组件检查属于可信第三方代码执行；临时进程范围管理不能提供文件或网络沙箱。非零尝试的 AHE 在启动时检查内置 LiteAgent 资源，或检查 `process` 命令编辑器在宿主是否可执行。使用 `container` 时，Broker 在所选镜像中启动编辑命令，命令缺失由容器执行结果报告。 [AHE 预检入口](../../../src/corsi/run/native_methods.py)
+init/run/prepare 按 [S-11 §3.6](S-11-recipe-assembly.md) 执行强制 preflight，不复用历史 doctor 结果，不自动执行 deep 或 probe-model。组件检查属于可信第三方代码执行；临时进程范围管理不能提供文件或网络沙箱。非零尝试的 AHE 在启动时检查内置 LiteAgent 资源，或检查 `process` 命令编辑器在宿主是否可执行。使用 `container` 时，Broker 在所选镜像中启动编辑命令，命令缺失由容器执行结果报告。 [AHE 预检入口](../../../corsi/application/native_methods.py)
 
 ## 5 失败与资源生命周期
 

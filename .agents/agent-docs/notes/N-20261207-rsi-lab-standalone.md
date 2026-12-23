@@ -7,26 +7,26 @@ author_email: yongkang_guo@pku.edu.cn
 modules: [rsi-lab]
 files:
 - tests/plugins/rsi_lab/rsi_lab_frontend.cjs
-- apps/rsi_lab/frontend/experiment-assistant.js
-- apps/rsi_lab/frontend/index.html
-- apps/rsi_lab/frontend/app.js
+- corsi/lab/static/experiment-assistant.js
+- corsi/lab/static/index.html
+- corsi/lab/static/app.js
 - plugins/rsi-lab/frontend/dist/host-bridge.js
 - README.md
 - README.zh.md
 - docs/zh/how-to/setup/run-in-browser.md
 - docs/en/how-to/setup/run-in-browser.md
-- apps/rsi_lab/README.md
+- corsi/lab/README.md
 - plugins/rsi-lab/README.md
-- apps/rsi_lab/server.py
-- apps/rsi_lab/agent_service.py
-- apps/rsi_lab/agent_client.py
-- apps/rsi_lab/http.py
+- corsi/lab/server.py
+- corsi/lab/agent_service.py
+- corsi/lab/agent_client.py
+- corsi/lab/http.py
 - scripts/select_ut.py
 - tests/unit_tests/scripts/test_select_ut.py
 - tests/README.md
 - tests/unit_tests/plugins/rsi_lab/test_agent_client.py
-- apps/rsi_lab/tools/rsi_lab_api.py
-- apps/rsi_lab/tools/rsi_lab_core.py
+- corsi/lab/tools/rsi_lab_api.py
+- corsi/lab/tools/rsi_lab_core.py
 - plugins/rsi-lab/deploy.py
 - tests/system_tests/plugins/rsi_lab/test_standalone.py
 designs: [D-20261123-rsi-lab]
@@ -40,7 +40,7 @@ designs: [D-20261123-rsi-lab]
 
 2026-12-07，基于 ef7ce2d，在 codex/rsi-lab-standalone 实现共享前端和业务、独立 HTTP、本地持久 Agent 服务及插件组装。设计依据为关联 D 的“独立入口与 WorkSwarm 适配”节和本次用户确认。
 
-共享实现迁到 apps/rsi_lab，保留插件 Python 旧入口转发，发布包把共享源码装配到原插件布局。WorkSwarm 的原生 Agent SDK、WebSocket 桥与 CLI 留在插件侧。插件不强制启动独立 Web 服务，两端发布产物使用同一页面与业务代码。
+共享实现迁到 corsi/lab，保留插件 Python 旧入口转发，发布包把共享源码装配到原插件布局。WorkSwarm 的原生 Agent SDK、WebSocket 桥与 CLI 留在插件侧。插件不强制启动独立 Web 服务，两端发布产物使用同一页面与业务代码。
 
 Agent 首版使用 Codex CLI 的 JSONL 与 resume 接口；SQLite 保存去重请求与会话 ID，CLI 维护会话历史，Lab 保留产物校验、版本确认及启动语义。Web 刷新或重启可重新附着实验规划请求；Agent 冷恢复对未知执行不重放。数据集接入流程仍由 Web 进程管理，尚不支持完整流水线冷恢复。宿主会话与独立会话不互相转换。
 
@@ -168,7 +168,7 @@ Node 前端 44 passed，新增默认桌面、显式本机端口、远程页面�
 
 ### 最新官方 develop 整合与合入门禁（2026-12-07）
 
-用户明确授权合入后，官方 develop 已前进至 6440a74（适配器迁移与测试精简）。保留全部上游 src/library/adapters 变更。唯一文本冲突位于 build_game_players.py：Tetris viewer 读取新 adapters/targets/games 位置，输出继续使用 apps/rsi_lab/frontend/games；实际构建资源无额外内容变化。用户已有依赖自动安装及 meta-agent 草稿保持未暂存。
+用户明确授权合入后，官方 develop 已前进至 6440a74（适配器迁移与测试精简）。保留全部上游 src/library/adapters 变更。唯一文本冲突位于 build_game_players.py：Tetris viewer 读取新 corsi/adapters/target/games 位置，输出继续使用 corsi/lab/static/games；实际构建资源无额外内容变化。用户已有依赖自动安装及 meta-agent 草稿保持未暂存。
 
 隔离索引快照回归插件 UT 149 passed（412.71 秒）、前端 45 passed。wheel 构建及仓外安装后 HTML/JavaScript/meta/runs/游戏资源 HTTP 验证通过。PR #23 已移除 WIP，保留 squash 与 #24 不关闭。
 

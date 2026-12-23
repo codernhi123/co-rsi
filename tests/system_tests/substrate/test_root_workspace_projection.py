@@ -11,7 +11,7 @@ pytestmark = pytest.mark.live_env
 
 @pytest.mark.skipif(os.name != "posix" or os.getuid() != 0, reason="Root UID isolated Worker")
 def test_agents_share_readonly_bytes_but_edit_separate_projects():
-    from corsi.adapters.workers.agentic.workspace import _SHARED, scan, staging
+    from corsi.adapters.worker.agentic.workspace import _SHARED, scan, staging
 
     before = {"context/knowledge/doc": b"shared test knowledge", "project/build.sh": b"original"}
     with staging(before, 1000, shared_readonly={"context/knowledge/doc"}) as (_, a, _):
@@ -49,7 +49,7 @@ def test_shared_context_is_readable_under_production_umask():
     import subprocess
     import sys
 
-    from corsi.adapters.workers.agentic.workspace import scan, staging
+    from corsi.adapters.worker.agentic.workspace import scan, staging
 
     before = {"context/knowledge/doc": b"public frozen knowledge"}
     import tempfile

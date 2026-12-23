@@ -56,7 +56,7 @@ orchestrator:
       config:
         sample_size: 8
     gate:
-      module: library.common.operators.gate.agent_gate
+      module: corsi.orchestration.operator.gate.agent_gate
       name: AgentGate
       config:
         require_strict_improvement: true
@@ -67,7 +67,7 @@ orchestrator:
     diagnose:
       use: raw_passthrough
     optimize:
-      module: library.common.operators.optimize.resource_evolution
+      module: corsi.orchestration.operator.optimize.resource_evolution
       name: BoundedPatchOptimize
 loop:
   max_attempts: 1

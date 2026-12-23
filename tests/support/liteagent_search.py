@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from corsi.agents.registry import HARNESSES
+from corsi.harness.registry import HARNESSES
 from tests.support.synthetic_dataset import install_synthetic_dataset, set_offline_models
 
 
@@ -16,7 +16,7 @@ def offline_scene(monkeypatch):
         "liteagent",
         replace(
             HARNESSES["liteagent"],
-            target="tests.unit_tests.agents.liteagent.local_execution:LocalMethodTarget",
+            target="tests.unit_tests.harness.liteagent.local_execution:LocalMethodTarget",
         ),
     )
     for name in ("searchqa", "hotpotqa"):
@@ -27,7 +27,7 @@ def offline_scene(monkeypatch):
 def materialize_alternate(destination, **options):
     import yaml
 
-    from corsi.agents.liteagent import materialize_benchmark
+    from corsi.harness.liteagent import materialize_benchmark
 
     root = materialize_benchmark(destination, **options)
     (root / "prompts/system.md").rename(root / "prompts/alternate.md")

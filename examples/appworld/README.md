@@ -14,7 +14,7 @@
 
 ```bash
 python3.11 -m venv /opt/appworld-venv
-/opt/appworld-venv/bin/pip install -r adapters/benchmarks/appworld/requirements.txt
+/opt/appworld-venv/bin/pip install -r corsi/adapters/benchmark/appworld/requirements.txt
 /opt/appworld-venv/bin/appworld install
 /opt/appworld-venv/bin/appworld download data --root /opt/appworld
 ```
@@ -34,7 +34,7 @@ uv run corsi report --output runs/appworld
 默认例子只评测一项 Test、一次重复，最多 50 个模型回合；`run` 会真实调用模型。
 `prepare --offline` 不调用模型，且不会联网下载数据。
 
-Docker 构建和 WorkSwarm 启动命令见 [容器指南](../../containers/appworld/README.md)。
+Docker 构建和 WorkSwarm 启动命令见 [容器指南](../../examples/appworld/docker/README.md)。
 
 ## 镜像、任务隔离与目录归属
 
@@ -56,19 +56,19 @@ Docker 构建和 WorkSwarm 启动命令见 [容器指南](../../containers/appwo
 和[官方执行隔离说明](https://github.com/StonyBrookNLP/appworld/blob/v0.1.3/README.md#lock-code-execution-safety)。
 
 ```text
-adapters/benchmarks/appworld/
+corsi/adapters/benchmark/appworld/
 ├── data.py          # Experiment 选题、清单、摘要与数据物化
 ├── benchmark.py     # resolve_config / prepare / create / grade
 ├── environment.py   # 实现通用 InteractiveEnvironment 双通道协议
 ├── scoring.py       # 独立官方评分进程的受管调用
 ├── session.py       # 固定 SDK 环境、状态导出与官方评分入口
 └── requirements.txt # 独立环境中的 AppWorld 版本
-containers/appworld/              # 可复现镜像构建入口
+examples/appworld/docker/              # 可复现镜像构建入口
 examples/appworld/                # 冻结评估与 GEPA 单轮演进配置
 tests/{unit_tests,system_tests}/adapters/benchmarks/appworld/
 ```
 
-Benchmark 登记在 `adapters/benchmarks/registry.py`；AppWorld 不再在 `src/corsi/agents/registry.py`
+Benchmark 登记在 `corsi/adapters/benchmark/registry.py`；AppWorld 不再在 `corsi/harness/registry.py`
 注册专用 Harness，而是通过通用 `interactive_env` 协议复用 `LocalTarget` 与 `LiteAgent`。共享框架接口保持通用，具体 AppWorld 行为由上述 Benchmark 适配模块维护。
 全量运行沿用相同镜像和逐题生命周期；复制示例后按官方题池大小设置 `counts`，并重新设置
 模型调用、总 Token 和运行时限。单轮示例中的 1/1/1 规模和额度只用于接入冒烟。
@@ -181,8 +181,8 @@ Worker 输出上限从 4096 提高至 16384，避免诊断响应被截断；演�
 修复前的运行保留在各自目录；数据、协议或实现变化后使用新目录，其他 Benchmark 的配置不变。
 
 ```bash
-uv run --no-sync pytest -q tests/unit_tests/adapters/benchmarks/appworld/
-uv run --no-sync pytest -q tests/system_tests/adapters/benchmarks/appworld/
+uv run --no-sync pytest -q tests/unit_tests/adapters/benchmark/appworld/
+uv run --no-sync pytest -q tests/system_tests/adapters/benchmark/appworld/
 ```
 
 上游接口依据：[固定发行版](https://pypi.org/project/appworld/0.1.3.post1/)、

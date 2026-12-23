@@ -6,8 +6,8 @@ import subprocess
 
 import pytest
 
-from corsi.agents.codex import release_identity
-from corsi.agents.codex.source import CORE_FILE, build
+from corsi.harness.codex import release_identity
+from corsi.harness.codex.source import CORE_FILE, build
 from tests.support.paths import git_executable
 
 

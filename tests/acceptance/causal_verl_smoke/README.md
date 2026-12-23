@@ -12,7 +12,7 @@ CORSI_VERL_WORKER_MODE=mock "$VERL_PYTHON" -m tests.acceptance.causal_verl_smoke
   --max-steps 2 --work-dir local_runs/causal_verl_mock
 ```
 
-可用同一环境运行 [pytest 系统用例](../../system_tests/adapters/trainers/test_causal_verl_smoke.py)。该用例检查前缀连续、两步训练回执、LoRA 格式及结果文件。
+可用同一环境运行 [pytest 系统用例](../../system_tests/adapters/trainer/test_causal_verl_smoke.py)。该用例检查前缀连续、两步训练回执、LoRA 格式及结果文件。
 
 ## 使用真实权重
 

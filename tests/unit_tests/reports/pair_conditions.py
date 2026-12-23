@@ -12,9 +12,9 @@ import yaml
 from corsi.contracts.benchmark import f1, metric
 from corsi.contracts.models import FileState
 from corsi.kernel.state.journal import Journal
-from corsi.reports import catalog as catalog
-from corsi.reports import comparison as comparison
-from corsi.reports.publication import LAYOUT
+from corsi.report import catalog as catalog
+from corsi.report import comparison as comparison
+from corsi.report.publication import LAYOUT
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 
@@ -158,7 +158,7 @@ def prepared(root, value, *, resources=None, change=None, elapsed=False, commit=
         target=dict(
             source="source",
             adapter=dict(
-                module="corsi.adapters.targets.harness.legacy",
+                module="corsi.adapters.target.harness.legacy",
                 name="SnapshotHarness",
                 config=dict(value["agent"]["target"], backend="liteagent"),
             ),
@@ -238,7 +238,7 @@ def transfer_fixture(tmp_path, monkeypatch):
         resources=selected_bytes,
         transfer={"from": str(source), "resources": resources},
     )
-    from corsi.adapters.shared.harness_options import normalize_native
+    from corsi.harness.harness_options import normalize_native
 
     adapter = yaml.safe_load((candidate / "input/recipe.yaml").read_text())["target"]["adapter"]
     adapter["config"] = normalize_native(adapter["config"], candidate / "input")
@@ -257,13 +257,16 @@ def transfer_fixture(tmp_path, monkeypatch):
         target_adapter=adapter,
     )
     (candidate / "input/transfer-provenance.json").write_text(json.dumps(proof))
-    from corsi.run import resource_transfer
+    from corsi.application import resource_transfer
+    from corsi.report import transfer as report_transfer
 
     monkeypatch.setattr(resource_transfer, "resolve_source_run", lambda path: Path(path).resolve())
     monkeypatch.setattr(resource_transfer, "selected_resources", lambda *_: (proof, selected, initial))
+    monkeypatch.setattr(report_transfer, "resolve_source_run", lambda path: Path(path).resolve())
+    monkeypatch.setattr(report_transfer, "selected_resources", lambda *_: (proof, selected, initial))
     monkeypatch.setattr(comparison, "snapshot", lambda *_: SimpleNamespace(files=selected))
     source_report = finished(0.5)
-    from corsi.substrate import reporting
+    from corsi.report import reporting
 
     read_report = reporting.read_report
     monkeypatch.setattr(

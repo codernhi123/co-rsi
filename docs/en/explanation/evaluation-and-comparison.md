@@ -23,7 +23,7 @@ Aggregations preserve fixed planned denominators alongside explicit means:
 - **Standard task reports**: `score_source` separates real grades from declared failure substitutes; `complete`, `valid` / `coverage`, and `failure_scored` remain distinct. Metrics marked `zero_is_failure` default to zero; latency-style metrics require an explicit failure score.
 - **Two-stage aggregation (`aggregate_outcomes`)**: emits `total`, `graded_count`, `no_verdict_count`, `guardrail_rejected_count`, `no_verdict_rate`, `judged_mean_score` (over `GRADED` only), and `conservative_mean_score` (denominator includes `GUARDRAIL_REJECTED`, still excluding `NO_VERDICT` faults).
 
-Source entry points: [Verdict states & aggregation](../../../src/corsi/substrate/evaluation/outcomes.py) · [Guardrail checks](../../../src/corsi/substrate/evaluation/guardrail_check.py) · [Evaluator](../../../src/corsi/substrate/evaluation/evaluator.py) · [Evaluation contracts](../../../src/corsi/contracts/evaluation.py)
+Source entry points: [Verdict states & aggregation](../../../corsi/kernel/evaluation/outcomes.py) · [Guardrail checks](../../../corsi/substrate/storage/guardrail_check.py) · [Evaluator](../../../corsi/kernel/evaluation/evaluator.py) · [Evaluation contracts](../../../corsi/contracts/evaluation.py)
 
 ---
 
@@ -43,7 +43,7 @@ Container and tool-use benchmarks physically split public execution assets (`Can
 | Collected artifact layer | `ArtifactManifest` + hash-verified files | Replacing `VerifierBundle` or re-running offline checks | Incomplete manifest, missing required file, or SHA-256 mismatch |
 | Patch & environment layer | Patch + frozen runtime/dependencies | Runtime snapshot and dependencies are fully frozen | Missing live runtime state (external DBs or uncaptured services) |
 
-Source entry points: [Bundles & manifests](../../../src/corsi/substrate/evaluation/bundles.py) · [Offline regrade](../../../src/corsi/substrate/evaluation/regrade.py)
+Source entry points: [Bundles & manifests](../../../corsi/kernel/evaluation/bundles.py) · [Offline regrade](../../../corsi/kernel/evaluation/regrade.py)
 
 ---
 
@@ -64,7 +64,7 @@ Where enabled, `score_on_execution_timeout` scores a single timed-out task using
 
 > **Three distinct conclusions**: receiving a score (evaluation finished) ≠ being promoted (winning on Validation) ≠ improving final Test (requires two complete, matched Test reports for baseline and `selected_version`).
 
-Source entry points: [Gate input validation](../../../src/corsi/contracts/validation.py) · [Cross-run comparison](../../../src/corsi/views/comparison.py)
+Source entry points: [Gate input validation](../../../corsi/contracts/validation.py) · [Cross-run comparison](../../../corsi/report/comparison.py)
 
 ---
 
@@ -86,7 +86,7 @@ Four metering invariants apply:
 
 See [model pricing specification](../reference/model-pricing.md) for lookup order, pricing tiers, and validation rules.
 
-Source entry points: [Observation stream](../../../src/corsi/substrate/telemetry/observation_stream.py) · [Log redaction](../../../src/corsi/substrate/telemetry/log_redaction.py) · [Pricing & metering](../../../src/corsi/substrate/metering/pricing.py)
+Source entry points: [Observation stream](../../../corsi/substrate/telemetry/observation_stream.py) · [Log redaction](../../../corsi/substrate/telemetry/log_redaction.py) · [Pricing & metering](../../../corsi/substrate/metering/pricing.py)
 
 ---
 

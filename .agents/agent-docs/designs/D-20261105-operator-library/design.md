@@ -7,15 +7,15 @@ id: D-20261105-operator-library
 modules:
 - operator-library
 files:
-- src/corsi/kernel/registry.py
-- library/common/operators/optimize/agentic_mutator.py
-- library/common/operators/rollout/epoch_batch.py
-- library/common/operators/filter/resource_guard.py
-- library/algorithms/opro/orchestrator.py
-- library/algorithms/skillopt/operators/diagnose/skillopt_reflection.py
-- library/algorithms/skillopt/operators/optimize/skillopt_update.py
-- library/algorithms/skillopt/operators/_shared.py
-- library/algorithms/skillopt/prompt_templates.py
+- corsi/orchestration/registry.py
+- corsi/orchestration/operator/optimize/agentic_mutator.py
+- corsi/orchestration/operator/rollout/epoch_batch.py
+- corsi/orchestration/operator/filter/resource_guard.py
+- corsi/algorithm/opro/orchestrator.py
+- corsi/algorithm/skillopt/operators/diagnose/skillopt_reflection.py
+- corsi/algorithm/skillopt/operators/optimize/skillopt_update.py
+- corsi/algorithm/skillopt/shared.py
+- corsi/algorithm/skillopt/prompt_templates.py
 sources:
 - id: S_08_basic-operators
   author: zhangzhongteng
@@ -93,8 +93,8 @@ sources:
 
 ```text
 ./
-├── src/corsi/kernel/
-│   └── registry.py  # 内置注册目录
+├── corsi/orchestration/
+│   └── registry.py  # 内置注册目录与算法 manifest 加载
 └── library/
     ├── common/operators/
     │   ├── optimize/
@@ -107,7 +107,7 @@ sources:
         └── orchestrator.py  # OPRO 编排
 ```
 
-[registry.py](../../../../src/corsi/kernel/registry.py) · [agentic_mutator.py](../../../../library/common/operators/optimize/agentic_mutator.py) · [epoch_batch.py](../../../../library/common/operators/rollout/epoch_batch.py) · [resource_guard.py](../../../../library/common/operators/filter/resource_guard.py) · [orchestrator.py](../../../../library/algorithms/opro/orchestrator.py)
+[registry.py](../../../../corsi/orchestration/registry.py) · [agentic_mutator.py](../../../../corsi/orchestration/operator/optimize/agentic_mutator.py) · [epoch_batch.py](../../../../corsi/orchestration/operator/rollout/epoch_batch.py) · [resource_guard.py](../../../../corsi/orchestration/operator/filter/resource_guard.py) · [orchestrator.py](../../../../corsi/algorithm/opro/orchestrator.py)
 
 ## 机制与交接
 
@@ -124,9 +124,9 @@ Filter --> 正式评估与Gate
 
 通用算子、AHE、SWE-bench 和 Model-Harness RSI 在所属阶段的 `prompt_templates.py` 维护固定提示词。预算、目标和组件范围等实验参数由配方配置。算子组装本次的评估证据、可编辑范围和轨迹位置。诊断算子依据 finding 类型和公开 Train 投影生成结构约束，通过显式后缀交给 Worker 入口。Worker 在原生包装结束后追加后缀，并记录实际投递的消息。提示中的字段与响应解析共用诊断声明的类型。
 
-AHE 工作区的列表、搜索、读取和回执尺寸由[默认配置](../../../../config/defaults/ahe_workspace.yaml)管理。配方可通过 `workspace_limits` 覆盖工作区限制，通过 `workspace_diagnosis_chars` 设置交接证据的字符预算。工作区的操作名称、请求形状和每轮操作数是 Worker 交付协议的一部分。
+AHE 工作区的列表、搜索、读取和回执尺寸由[默认配置](../../../../corsi/substrate/defaults/ahe_workspace.yaml)管理。配方可通过 `workspace_limits` 覆盖工作区限制，通过 `workspace_diagnosis_chars` 设置交接证据的字符预算。工作区的操作名称、请求形状和每轮操作数是 Worker 交付协议的一部分。
 
-SkillOpt 的反思与更新由 `library/algorithms/skillopt/operators/diagnose/skillopt_reflection.py` 与 `operators/optimize/skillopt_update.py` 维护，复用 Skill 文本补丁协议。原版完整提示词按 MIT 许可保存在 `prompt_templates.py`。快速阶段先分成功／失败再洗牌切组、分层合并并排序至当步预算内；元经验传入反思、合并和排序，生成下一份时提供旧元经验。epoch 步骤缓冲提供训练失败模式、拒绝补丁和 Validation 聚合分数，不提供 Validation 逐题事实。慢速阶段生成受保护指导及优化者元经验。独立编排传入方法配置；旧快速策略及专属算子已移除，共享文本补丁工具与 BoundedPatchOptimize 保留。[支持清单](../../../../docs/zh/reference/supported-components.md)
+SkillOpt 的反思与更新由 `corsi/algorithm/skillopt/operators/diagnose/skillopt_reflection.py` 与 `operators/optimize/skillopt_update.py` 维护，复用 Skill 文本补丁协议。原版完整提示词按 MIT 许可保存在 `prompt_templates.py`。快速阶段先分成功／失败再洗牌切组、分层合并并排序至当步预算内；元经验传入反思、合并和排序，生成下一份时提供旧元经验。epoch 步骤缓冲提供训练失败模式、拒绝补丁和 Validation 聚合分数，不提供 Validation 逐题事实。慢速阶段生成受保护指导及优化者元经验。独立编排传入方法配置；旧快速策略及专属算子已移除，共享文本补丁工具与 BoundedPatchOptimize 保留。[支持清单](../../../../docs/zh/reference/supported-components.md)
 
 连续会话由具体绑定的 `config.session.enabled` 启用。Agentic Optimize 提供 `session_scope(ctx)` 并使用当前父本及诊断组织请求。
 框架把 run、stage、绑定与修订身份交给 Worker。Worker 将这些身份和作用域映射到独立会话目录，在同一次受管调用中执行暂存、原生交接与回执核验。群体算子使用角色 ID 隔离历史，Select 仍独立选择父本。恢复先复用已提交的调用结果，未确认的会话由 Worker 按租约和回执判断。

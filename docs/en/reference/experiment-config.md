@@ -1,10 +1,10 @@
 # Experiment configuration
 
-[SearchQA example configuration](../../../examples/searchqa_harness/searchqa.yaml)
+[SearchQA example configuration](../../../examples/searchqa/recipe.yaml)
 
 User configurations load uniformly through `corsi prepare/run/evaluate/doctor --config <path>`, omit `schema_version`, and declare `target.kind` (`agent` or `workspace`); legacy `extends`, `schema_version: 1/2/3`, and top-level `agent:` are no longer supported.
 
-Canonical top-level keys (`TOP_LEVEL_KEYS` in `src/corsi/run/experiment.py`): `name`, `target`, `worker`, `scope`, `orchestrator`, `loop`, `evaluation`, `broker`, `sandbox`, `trace_reference`, and `audit_initial_version`.
+Canonical top-level keys (`TOP_LEVEL_KEYS` in `corsi/application/experiment.py`): `name`, `target`, `worker`, `scope`, `orchestrator`, `loop`, `evaluation`, `broker`, `sandbox`, `trace_reference`, and `audit_initial_version`.
 
 ## `target.kind: agent` vs `target.kind: workspace`
 
@@ -60,7 +60,7 @@ loop:
 
 ## `sandbox` declarative block
 
-Top-level `sandbox:` is validated by `src/corsi/run/sandbox_environment.py`:
+Top-level `sandbox:` is validated by `corsi/application/sandbox_environment.py`:
 
 | Key | Purpose and values |
 | --- | --- |

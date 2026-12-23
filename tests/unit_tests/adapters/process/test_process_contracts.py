@@ -8,12 +8,12 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
-from corsi.agents.liteagent import materialize
 from corsi.contracts.models import DiagnosisReport
 from corsi.contracts.validation import InvalidOperatorOutput
+from corsi.harness.liteagent import materialize
+from corsi.orchestration.operator.optimize.agentic_mutator import AgenticMutator
 from corsi.substrate.process.supervision import ProcessRun
-from library.common.operators.optimize.agentic_mutator import AgenticMutator
-from tests.unit_tests.adapters.workers.candidate_workspace import alive, candidate, config, context
+from tests.unit_tests.adapters.worker.candidate_workspace import alive, candidate, config, context
 
 _RUNTIME = """import asyncio,json
 from pathlib import Path

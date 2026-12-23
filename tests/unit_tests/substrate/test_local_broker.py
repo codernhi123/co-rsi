@@ -18,21 +18,19 @@ from tests.support.paths import git_executable
 def docker_source(tmp_path):
     required = {
         ".dockerignore",
+        "README.md",
         "LICENSE",
         "Third_Party_Open_Source_Software_Notice.txt",
-        "config/official_cases.json",
-        "containers/agents/Dockerfile",
-        "examples/hello_world/recipe.yaml",
-        "examples/paper_refinement/recipe.yaml",
-        "library/__init__.py",
-        "apps/rsi_lab/frontend/app.js",
-        "adapters/benchmarks/searchqa/assets/source.json",
-        "adapters/benchmarks/registry.py",
-        "apps/rsi_lab/__init__.py",
+        "corsi/application/catalog/catalog.yaml",
+        "corsi/substrate/container/runtime/Dockerfile",
+        "corsi/adapters/benchmark/searchqa/assets/source.json",
+        "corsi/adapters/benchmark/registry.py",
+        "corsi/lab/static/app.js",
+        "corsi/lab/__init__.py",
         "pyproject.toml",
-        "src/corsi/__init__.py",
-        "src/corsi/reports/verify_experiment_pair.py",
-        "src/corsi/reports/reference_scores.py",
+        "corsi/__init__.py",
+        "corsi/application/verify_experiment_pair.py",
+        "corsi/adapters/benchmark/reference_scores.py",
         "uv.lock",
     }
     for name in required:
@@ -55,24 +53,22 @@ def test_automatic_docker_build_receives_only_runtime_sources(
     if use_cache:
         (cache / "jiuwenswarm").mkdir(parents=True)
         monkeypatch.setenv("CORSI_JIUWENSWARM_SOURCE_CACHE", str(cache))
-    public_example = "examples/.env.example"
+    public_example = "corsi/.env.example"
     for name in (
         public_example,
-        "docs/zh/how-to/tree-exploration.md",
+        "docs/zh/how-to/configure/search-strategies.md",
         "experiments/experiment.yaml",
         "plugins/rsi-lab/frontend/dist/fonts/jetbrainsmono-OFL.txt",
         "tests/test_corsi.py",
         "tools/unrelated.py",
-        "examples/.env",
-        "examples/nested/.env.production",
-        "examples/recipe.local.yaml",
-        "examples/cannbench/grading.ssh.yaml",
-        "examples/paper_refinement/.paper_cache/paper.pdf",
-        "examples/.cache/data.json",
-        "apps/rsi_lab/.env",
-        "apps/rsi_lab/__pycache__/server.pyc",
-        "src/corsi/__pycache__/code.pyc",
-        "src/corsi/code.pyc",
+        "corsi/.env",
+        "corsi/nested/.env.production",
+        "corsi/recipe.local.yaml",
+        "corsi/grading.ssh.yaml",
+        "corsi/.paper_cache/paper.pdf",
+        "corsi/.cache/data.json",
+        "corsi/__pycache__/code.pyc",
+        "corsi/code.pyc",
     ):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +93,7 @@ def test_automatic_docker_build_receives_only_runtime_sources(
     def build(command, **_kwargs):
         context = command[-1]
         assert context != root
-        assert command[command.index("--file") + 1] == context / "containers/agents/Dockerfile"
+        assert command[command.index("--file") + 1] == context / "corsi/substrate/container/runtime/Dockerfile"
         if target == "jiuwenswarm" and use_cache:
             assert command[command.index("--build-context") + 1] == f"jiuwenswarm-source-cache={cache}"
         else:
@@ -117,11 +113,12 @@ def test_automatic_docker_build_receives_only_runtime_sources(
 @pytest.mark.parametrize(
     "name",
     [
+        "README.md",
         "LICENSE",
         "Third_Party_Open_Source_Software_Notice.txt",
-        "adapters/benchmarks/searchqa/assets/source.json",
-        "adapters/benchmarks/registry.py",
-        "apps/rsi_lab/frontend/app.js",
+        "corsi/adapters/benchmark/searchqa/assets/source.json",
+        "corsi/adapters/benchmark/registry.py",
+        "corsi/lab/static/app.js",
     ],
 )
 def test_docker_build_digest_includes_runtime_inputs_and_licenses(docker_source, name):
@@ -135,14 +132,14 @@ def test_docker_build_source_respects_checkout_ignore_rules(docker_source):
     root, required = docker_source
     git = git_executable()
     subprocess.run([git, "init", "--quiet", str(root)], check=True)
-    (root / ".git" / "info" / "exclude").write_text("apps/rsi_lab/local-report.txt\n", encoding="utf-8")
+    (root / ".git" / "info" / "exclude").write_text("corsi/lab/local-report.txt\n", encoding="utf-8")
     original = local_broker.source_digest(root)
-    (root / "apps/rsi_lab/local-report.txt").write_text("local output", encoding="utf-8")
+    (root / "corsi/lab/local-report.txt").write_text("local output", encoding="utf-8")
     assert local_broker.source_digest(root) == original
     assert {path.as_posix() for path in local_broker.source_inputs(root)} == required
 
 
-@pytest.mark.parametrize("missing", ["LICENSE", "uv.lock", "containers/agents/Dockerfile", "config"])
+@pytest.mark.parametrize("missing", ["LICENSE", "uv.lock", "corsi/substrate/container/runtime/Dockerfile", "corsi"])
 def test_broker_reports_missing_source_input_before_preparing_image(docker_source, monkeypatch, missing):
     root, _ = docker_source
     monkeypatch.setattr(local_broker, "SOURCE", root)
@@ -160,11 +157,19 @@ def test_broker_reports_missing_source_input_before_preparing_image(docker_sourc
 
 
 def test_broker_distinguishes_installed_wheel_from_source_checkout(tmp_path, monkeypatch):
-    installed = tmp_path / "site-packages/corsi/substrate/sandbox"
+    site_packages = tmp_path / "site-packages"
+    installed = site_packages / "corsi/substrate/sandbox"
     installed.mkdir(parents=True)
     (installed / "local_broker.py").touch()
-    monkeypatch.setattr(local_broker, "SOURCE", tmp_path)
+    monkeypatch.setattr(local_broker, "SOURCE", site_packages)
     assert local_broker.source_root() is None
+
+    checkout = tmp_path / "checkout"
+    (checkout / "corsi").mkdir(parents=True)
+    for name in ("pyproject.toml", "uv.lock", ".dockerignore"):
+        (checkout / name).write_text("", encoding="utf-8")
+    monkeypatch.setattr(local_broker, "SOURCE", checkout)
+    assert local_broker.source_root() == checkout
 
 
 def test_broker_socket_depends_on_daemon_not_host_transport(monkeypatch):

@@ -16,8 +16,8 @@ from pathlib import Path
 
 PACKAGE_ID = "rsi-lab"
 SOURCE = Path(__file__).resolve().parent
-SHARED_APP = SOURCE.parents[1] / "apps/rsi_lab"
-SHARED_RECORDS = SOURCE.parents[1] / "src/corsi/views/records.py"
+SHARED_APP = SOURCE.parents[1] / "corsi/lab"
+SHARED_RECORDS = SOURCE.parents[1] / "corsi/report/records.py"
 BUNDLED_RECORDS = "tools/_corsi_view_records.py"
 IGNORED = shutil.ignore_patterns(
     "__pycache__",
@@ -125,7 +125,7 @@ def install(
             shutil.copytree(source, package, ignore=IGNORED)
             shutil.copytree(SHARED_APP / "tools", package / "tools", dirs_exist_ok=True, ignore=IGNORED)
             shutil.copytree(SHARED_APP / "config", package / "config", dirs_exist_ok=True, ignore=IGNORED)
-            shutil.copytree(SHARED_APP / "frontend", package / "frontend/dist", dirs_exist_ok=True, ignore=IGNORED)
+            shutil.copytree(SHARED_APP / "static", package / "frontend/dist", dirs_exist_ok=True, ignore=IGNORED)
             (package / BUNDLED_RECORDS).write_bytes(SHARED_RECORDS.read_bytes())
             return install(destination, source=package, upgrade=upgrade, backup_dir=backup_dir)
     validate_source(source)

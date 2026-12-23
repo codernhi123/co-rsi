@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from corsi.kernel.execution.supervisor import ExecutionUncertain
+from corsi.kernel.dispatch.worker import ExecutionUncertain
 from corsi.substrate import sandbox as sandbox_pkg
 from corsi.substrate.sandbox import SandboxError, execute
 from corsi.substrate.sandbox.backends.protocol import (

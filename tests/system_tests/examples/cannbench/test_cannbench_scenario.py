@@ -14,11 +14,11 @@ import yaml
 
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.recipe import load_recipe
-from corsi.kernel.registry import builtin_registry
-from corsi.views.reporting import read_report
+from corsi.orchestration.registry import builtin_registry
+from corsi.report.reporting import read_report
 from tests.support.cannforge import write_fake_cannforge
 from tests.support.paths import PROJECT
-from tests.unit_tests.adapters.benchmarks.cannbench.product_inputs import make_dataset
+from tests.unit_tests.adapters.benchmark.cannbench.product_inputs import make_dataset
 
 pytestmark = [
     pytest.mark.skipif(
@@ -58,7 +58,7 @@ def prepare_recipe(tmp_path, scenario):
     registry = builtin_registry()
     for stage, binding in config["orchestrator"]["operators"].items():
         entry = registry.resolve(stage, binding["use"])
-        assert entry.module.startswith("library.common.operators.")
+        assert entry.module.startswith("corsi.orchestration.operator.")
     recipe = tmp_path / "recipe.yaml"
     recipe.write_text(yaml.safe_dump(config), encoding="utf-8")
     return load_recipe(recipe)

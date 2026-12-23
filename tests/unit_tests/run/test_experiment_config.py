@@ -4,7 +4,7 @@
 import pytest
 import yaml
 
-from corsi.run.experiment import ExperimentError, load_experiment
+from corsi.application.experiment import ExperimentError, load_experiment
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile
 
 pytestmark = pytest.mark.unit
@@ -84,7 +84,7 @@ def test_standalone_configuration_requires_all_six_operator_bindings(tmp_path):
     ],
 )
 def test_experiment_concurrency_reaches_compiled_recipe(tmp_path, scheduling):
-    from corsi.run.experiment import plan_experiment
+    from corsi.application.experiment import plan_experiment
     from tests.unit_tests.run.experiment_configurations import configuration, write_single_config
 
     config = tmp_path / "scheduling.yaml"

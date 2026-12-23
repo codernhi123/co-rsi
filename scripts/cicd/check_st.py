@@ -106,7 +106,7 @@ class StCheck:
             "OBS_SK",
             "PYTEST_ADDOPTS",
             extra={
-                "PYTHONPATH": f"{self.root / 'src'}:{self.root}",
+                "PYTHONPATH": str(self.root),
                 "CI": "true",
                 "CORSI_REPLAY_MODE": "replay",
             },

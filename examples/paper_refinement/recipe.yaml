@@ -10,7 +10,7 @@ target:
   - context/**
   exclude: []
   adapter:
-    module: adapters.targets.paper
+    module: corsi.adapters.target.paper
     name: PaperSnapshotTarget
     config:
       main: main.tex
@@ -103,7 +103,7 @@ evaluation:
       max_tokens: 32000
       max_concurrency: 2
   pairwise:
-    module: adapters.benchmarks.paper.pairwise_evaluator
+    module: corsi.adapters.benchmark.paper.pairwise_evaluator
     name: PaperPairwiseEvaluator
   primary_metric: l1_composite
   repetitions: 1

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from examples.jev_model_rsi.src.offline_searchqa import OfflineSearchQABenchmark
-from corsi.adapters.benchmarks.pinned_data import digest, encode
+from corsi.adapters.benchmark.pinned_data import digest, encode
 from corsi.contracts.benchmark import accuracy, observed_tokens
 from corsi.substrate.configuration import fields, text
 from corsi.substrate.json_io import load_json_strict
@@ -95,7 +95,8 @@ def _parse_call_list(raw_answer: str) -> list[str] | None:
         if start < 0 or end <= start:
             return None
         try:
-            parsed = json.loads(body[start : end + 1])
+            stop = end + 1
+            parsed = json.loads(body[start:stop])
         except (ValueError, TypeError):
             return None
 
@@ -137,111 +138,6 @@ def _parse_single_call(call_str: str) -> tuple[str | None, str, list[Any], dict[
     return cls_hint, fn_name, args, kwargs
 
 
-class _MockFileSystem:
-    """Offline mock simulator matching basic GorillaFileSystem APIs for unit tests."""
-
-    def __init__(self) -> None:
-        self.cwd = "/"
-        self.dirs: set[str] = {"/"}
-        self.files: dict[str, str] = {}
-
-    def _load_scenario(self, config: dict[str, Any], long_context: bool = False) -> None:
-        self.cwd = "/"
-        self.dirs = {"/"}
-        self.files = {}
-        root = config.get("root") if isinstance(config, dict) else None
-        if isinstance(root, dict):
-            self._populate("/", root)
-
-    def _populate(self, base: str, tree: dict[str, Any]) -> None:
-        for name, spec in tree.items():
-            path = (base.rstrip("/") + "/" + name) if base != "/" else ("/" + name)
-            if isinstance(spec, dict) and spec.get("type") == "directory":
-                self.dirs.add(path)
-                self._populate(path, spec.get("contents") or {})
-            elif isinstance(spec, dict) and spec.get("type") == "file":
-                self.files[path] = str(spec.get("content") or "")
-
-    def _resolve(self, target: str) -> str:
-        if target.startswith("/"):
-            raw = target
-        elif target == "..":
-            parts = [p for p in self.cwd.strip("/").split("/") if p]
-            return "/" + "/".join(parts[:-1]) if parts else "/"
-        else:
-            raw = (self.cwd.rstrip("/") + "/" + target) if self.cwd != "/" else ("/" + target)
-        parts: list[str] = []
-        for p in raw.split("/"):
-            if not p or p == ".":
-                continue
-            if p == "..":
-                if parts:
-                    parts.pop()
-            else:
-                parts.append(p)
-        return "/" + "/".join(parts)
-
-    def cd(self, folder: str) -> dict[str, str]:
-        dest = self._resolve(folder)
-        if dest not in self.dirs:
-            return {"error": f"Directory not found: {folder}"}
-        self.cwd = dest
-        return {"current_working_directory": self.cwd}
-
-    def ls(self, a: bool = False) -> dict[str, list[str]]:
-        prefix = self.cwd.rstrip("/") + "/" if self.cwd != "/" else "/"
-        items: list[str] = []
-        for d in sorted(self.dirs):
-            if d != self.cwd and d.startswith(prefix) and "/" not in d[len(prefix) :]:
-                items.append(d[len(prefix) :])
-        for f in sorted(self.files):
-            if f.startswith(prefix) and "/" not in f[len(prefix) :]:
-                name = f[len(prefix) :]
-                if a or not name.startswith("."):
-                    items.append(name)
-        return {"current_working_directory_content": sorted(items)}
-
-    def mkdir(self, dir_name: str) -> dict[str, str]:
-        dest = self._resolve(dir_name)
-        self.dirs.add(dest)
-        return {"created": dest}
-
-    def touch(self, file_name: str) -> dict[str, str]:
-        dest = self._resolve(file_name)
-        self.files.setdefault(dest, "")
-        return {"touched": dest}
-
-    def echo(self, content: str, file_name: str | None = None) -> dict[str, str]:
-        if file_name is None:
-            return {"terminal_output": content}
-        dest = self._resolve(file_name)
-        self.files[dest] = content
-        return {"written": dest}
-
-    def cat(self, file_name: str) -> dict[str, str]:
-        dest = self._resolve(file_name)
-        if dest not in self.files:
-            return {"error": f"File not found: {file_name}"}
-        return {"file_content": self.files[dest]}
-
-    def mv(self, source: str, destination: str) -> dict[str, str]:
-        src = self._resolve(source)
-        dst = self._resolve(destination)
-        if src not in self.files:
-            return {"error": f"Source not found: {source}"}
-        if dst in self.dirs:
-            dst = (dst.rstrip("/") + "/" + src.rsplit("/", 1)[-1]) if dst != "/" else ("/" + src.rsplit("/", 1)[-1])
-        self.files[dst] = self.files.pop(src)
-        return {"result": f"moved {src} to {dst}"}
-
-    def grep(self, file_name: str, pattern: str) -> dict[str, list[str]]:
-        dest = self._resolve(file_name)
-        if dest not in self.files:
-            return {"error": [f"File not found: {file_name}"]}
-        hits = [ln for ln in self.files[dest].splitlines() if pattern in ln]
-        return {"matching_lines": hits}
-
-
 def _normalize_state_value(obj: Any, *, seen: set[int] | None = None) -> Any:
     if seen is None:
         seen = set()
@@ -278,21 +174,12 @@ def _instantiate_env(
     env_dir: Path | None,
     involved_classes: list[str],
     initial_config: dict[str, Any],
-    mock: bool,
 ) -> dict[str, Any]:
     random.seed(42)
     instances: dict[str, Any] = {}
 
-    if mock:
-        for cls_name in involved_classes:
-            inst = _MockFileSystem()
-            cfg = initial_config.get(cls_name) or {}
-            inst._load_scenario(cfg, long_context=False)
-            instances[cls_name] = inst
-        return instances
-
     if env_dir is None:
-        raise ValueError("env_dir is required when mock=False")
+        raise ValueError("env_dir is required")
     env_str = str(env_dir.resolve())
     if env_str not in sys.path:
         sys.path.insert(0, env_str)
@@ -325,14 +212,12 @@ def execute_bfcl_sequence(
     involved_classes: list[str],
     initial_config: dict[str, Any],
     calls: list[str],
-    mock: bool = False,
 ) -> dict[str, Any]:
     """Execute a sequence of BFCL call strings on a fresh isolated state."""
     instances = _instantiate_env(
         env_dir=env_dir,
         involved_classes=involved_classes,
         initial_config=initial_config,
-        mock=mock,
     )
     executed_funcs: list[str] = []
     outputs: list[dict[str, Any]] = []
@@ -487,7 +372,6 @@ class BfclV3MultiTurnBenchmark(OfflineSearchQABenchmark):
         env_dir = Path(spec["env_dir"]) if spec.get("env_dir") else None
         involved = list(spec["involved_classes"])
         init_cfg = dict(spec.get("initial_config") or {})
-        mock = bool(spec.get("mock", False))
 
         gt_flat = [c for turn in spec["ground_truth"] for c in turn]
         gt_res = execute_bfcl_sequence(
@@ -495,14 +379,12 @@ class BfclV3MultiTurnBenchmark(OfflineSearchQABenchmark):
             involved_classes=involved,
             initial_config=init_cfg,
             calls=gt_flat,
-            mock=mock,
         )
         pred_res = execute_bfcl_sequence(
             env_dir=env_dir,
             involved_classes=involved,
             initial_config=init_cfg,
             calls=pred_calls,
-            mock=mock,
         )
 
         gt_pairs = _flatten_state_pairs(gt_res["state"])
@@ -603,7 +485,6 @@ def main() -> None:
             involved_classes=task["involved_classes"],
             initial_config=task["initial_config"],
             calls=trial_calls,
-            mock=bool(task.get("mock", False)),
         )
         out_item = res["outputs"][-1]
         delta_outputs.append(out_item)
@@ -685,7 +566,6 @@ def prepare_bfcl_v3_multi_turn(
     counts: dict[str, int],
     seed: int = 42,
     offline: bool = False,
-    mock: bool = False,
 ) -> Path:
     """Materialize BFCL-v3 stateful multi-turn environment + deterministic train/val/test JSONL."""
     out_dir = Path(out_dir).resolve()
@@ -698,93 +578,6 @@ def prepare_bfcl_v3_multi_turn(
     tasks_dir.mkdir(parents=True, exist_ok=True)
     _write_self_contained_runtime(env_dir)
     (env_dir / "bfcl_cli.py").write_text(_CLI_SCRIPT, encoding="utf-8")
-
-    if mock:
-        mock_docs = [
-            {
-                "name": "cd",
-                "parameters": {"properties": {"folder": {"type": "string"}}, "required": ["folder"]},
-            },
-            {
-                "name": "mkdir",
-                "parameters": {"properties": {"dir_name": {"type": "string"}}, "required": ["dir_name"]},
-            },
-            {
-                "name": "echo",
-                "parameters": {
-                    "properties": {"content": {"type": "string"}, "file_name": {"type": "string"}},
-                    "required": ["content"],
-                },
-            },
-            {
-                "name": "cat",
-                "parameters": {"properties": {"file_name": {"type": "string"}}, "required": ["file_name"]},
-            },
-            {
-                "name": "mv",
-                "parameters": {
-                    "properties": {"source": {"type": "string"}, "destination": {"type": "string"}},
-                    "required": ["source", "destination"],
-                },
-            },
-        ]
-        mock_specs = {
-            "train": (
-                "bfcl-mock-train-0",
-                ["Create folder 'notes', go inside it, and write 'hello' into 'a.txt'.", "Read 'a.txt' to verify."],
-                [["mkdir(dir_name='notes')", "cd(folder='notes')", "echo(content='hello', file_name='a.txt')"], ["cat(file_name='a.txt')"]],
-            ),
-            "val": (
-                "bfcl-mock-val-0",
-                ["Create folder 'logs' and write 'ok' into 'run.log'.", "Move 'run.log' into 'logs'."],
-                [["mkdir(dir_name='logs')", "echo(content='ok', file_name='run.log')"], ["mv(source='run.log', destination='logs')"]],
-            ),
-            "test": (
-                "bfcl-mock-test-0",
-                ["Create folder 'work' and enter it.", "Write 'done' into 'status.txt' and read it."],
-                [["mkdir(dir_name='work')", "cd(folder='work')"], ["echo(content='done', file_name='status.txt')", "cat(file_name='status.txt')"]],
-            ),
-        }
-        split_rows: dict[str, list[dict[str, Any]]] = {}
-        for split, (tid, turns, gt) in mock_specs.items():
-            task_meta = {
-                "task_id": tid,
-                "involved_classes": ["GorillaFileSystem"],
-                "initial_config": {"GorillaFileSystem": {"root": {}}},
-                "turns": turns,
-                "func_docs": mock_docs,
-                "mock": True,
-            }
-            (tasks_dir / f"{tid}.json").write_text(json.dumps(task_meta, indent=2), encoding="utf-8")
-            expected = {
-                "task_id": tid,
-                "involved_classes": ["GorillaFileSystem"],
-                "initial_config": {"GorillaFileSystem": {"root": {}}},
-                "ground_truth": gt,
-                "env_dir": str(env_dir),
-                "mock": True,
-            }
-            row = {
-                "task_id": tid,
-                "group": f"{tid}-g0",
-                "prompt": _format_task_prompt(tid, turns, mock_docs),
-                "expected": json.dumps(expected),
-                "grading": BfclV3MultiTurnBenchmark.scoring,
-            }
-            split_rows[split] = [row]
-            (out_dir / f"{split}.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
-
-        manifest = {
-            "schema_version": 1,
-            "dataset": BfclV3MultiTurnBenchmark.dataset,
-            "scoring": BfclV3MultiTurnBenchmark.scoring,
-            "env_dir": str(env_dir),
-            "mock": True,
-            "counts": {k: len(v) for k, v in split_rows.items()},
-            "files": {k: f"{k}.jsonl" for k in split_rows},
-        }
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        return manifest_path
 
     # Real BFCL-v3 download & cache
     bfcl_cache = Path(cache_root).resolve() / "bfcl_v3"
@@ -860,7 +653,6 @@ def prepare_bfcl_v3_multi_turn(
                 involved_classes=involved,
                 initial_config=init_cfg,
                 calls=flat_gt,
-                mock=False,
             )
             if not res["all_ok"] or not res["executed_funcs"]:
                 continue
@@ -908,8 +700,9 @@ def prepare_bfcl_v3_multi_turn(
     split_rows = {}
     for split in ("train", "val", "test"):
         n = int(counts[split])
-        subset = verified_items[cursor : cursor + n]
-        cursor += n
+        stop = cursor + n
+        subset = verified_items[cursor:stop]
+        cursor = stop
         out_rows: list[dict[str, Any]] = []
         for it in subset:
             tid = it["task_id"]
@@ -920,7 +713,6 @@ def prepare_bfcl_v3_multi_turn(
                 "initial_config": it["initial_config"],
                 "turns": it["turns"],
                 "func_docs": docs,
-                "mock": False,
             }
             (tasks_dir / f"{tid}.json").write_text(
                 json.dumps(task_meta, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -931,7 +723,6 @@ def prepare_bfcl_v3_multi_turn(
                 "initial_config": it["initial_config"],
                 "ground_truth": it["ground_truth"],
                 "env_dir": str(env_dir),
-                "mock": False,
             }
             out_rows.append(
                 {
@@ -953,7 +744,6 @@ def prepare_bfcl_v3_multi_turn(
         "dataset": BfclV3MultiTurnBenchmark.dataset,
         "scoring": BfclV3MultiTurnBenchmark.scoring,
         "env_dir": str(env_dir),
-        "mock": False,
         "verified_pool_size": len(verified_items),
         "counts": {k: len(v) for k, v in split_rows.items()},
         "files": {k: f"{k}.jsonl" for k in split_rows},

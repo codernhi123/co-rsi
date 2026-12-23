@@ -6,7 +6,7 @@ from hashlib import sha256
 
 import pytest
 
-from corsi.agents.dsh import reference_source as reference
+from corsi.harness.dsh import reference_source as reference
 from corsi.substrate.storage._archive_storage import encode_json
 
 

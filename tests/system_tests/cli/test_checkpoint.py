@@ -9,8 +9,8 @@ import yaml
 
 from corsi.substrate.configuration import fields
 from tests.support.recipe_components import Benchmark, Target
+from tests.unit_tests.algorithm.gepa.gepa_scoring import gepa_config as gepa_config
 from tests.unit_tests.cli.commands import checked, contents
-from tests.unit_tests.library.algorithms.gepa.gepa_scoring import gepa_config as gepa_config
 
 pytestmark = pytest.mark.replay_e2e
 
@@ -58,8 +58,8 @@ def test_multi_candidate_checkpoint_and_candidate_branch(recipe_config, tmp_path
     assert {key: branch[key] for key in preview} == preview
     assert branch["start_round"] == 2
 
-    from corsi.checkpoint.catalog import committed, open_source
-    from corsi.kernel.execution.supervisor import decode
+    from corsi.kernel.checkpoint.catalog import committed, open_source
+    from corsi.kernel.dispatch.worker import decode
 
     def selected_input(directory):
         archive, _, _ = open_source(directory)
@@ -123,10 +123,10 @@ def test_multi_candidate_checkpoint_and_candidate_branch(recipe_config, tmp_path
 def test_multi_candidate_uses_current_consumer_conditions_after_same_binding_upgrade(
     recipe_config, tmp_path, monkeypatch
 ):
-    from corsi.checkpoint import branch, catalog
     from corsi.kernel.assembly import create_run, resume_run
+    from corsi.kernel.checkpoint import branch, catalog
+    from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
     from corsi.kernel.recipe import normalize_recipe
-    from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
 
     monkeypatch.delenv("CORSI_TEST_GRADER_REVISION", raising=False)
     recipe_config["evaluation"]["benchmark"].update(module=__name__, name="VersionedBenchmark")
@@ -188,9 +188,9 @@ def test_multi_candidate_uses_current_consumer_conditions_after_same_binding_upg
 
 @pytest.mark.usefixtures("local_component_checks")
 def test_tree_checkpoint_preserves_frontier_lineage_and_next_round(recipe_config, tmp_path):
-    from corsi.checkpoint import branch, catalog
     from corsi.kernel.assembly import create_run, resume_run
-    from corsi.kernel.execution.supervisor import decode
+    from corsi.kernel.checkpoint import branch, catalog
+    from corsi.kernel.dispatch.worker import decode
     from corsi.kernel.recipe import normalize_recipe
 
     components = __name__
@@ -207,7 +207,7 @@ def test_tree_checkpoint_preserves_frontier_lineage_and_next_round(recipe_config
             config=dict(
                 count=2,
                 function=dict(
-                    module="library.common.operators.select.quality_exploration",
+                    module="corsi.orchestration.operator.select.quality_exploration",
                     name="select_parents",
                 ),
             ),
@@ -415,6 +415,6 @@ class AllowRepeatedSnapshots:
         return fields(config, {})
 
     def check(self, parent, candidate, diff, rollout, ctx):
-        from library.common.operators.filter.resource_guard import check_syntax
+        from corsi.orchestration.operator.filter.resource_guard import check_syntax
 
         return check_syntax(parent, candidate, diff, required_entries={"solver.py": True})

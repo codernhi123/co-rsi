@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.kernel.execution import supervisor as execution
+from corsi.substrate.execution import supervisor as execution
 from corsi.substrate.process import process_scope
 
 

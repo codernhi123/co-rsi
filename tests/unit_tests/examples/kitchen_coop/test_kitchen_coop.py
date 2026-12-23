@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
-CONTEXT = ROOT / "adapters/benchmarks/games/kitchen/context"
+CONTEXT = ROOT / "corsi/adapters/benchmark/games/kitchen/context"
 CASE = ROOT / "examples/kitchen_coop/seeds/team"
 spec = importlib.util.spec_from_file_location("kitchen_engine", CONTEXT / "engine.py")
 engine = importlib.util.module_from_spec(spec)
@@ -342,7 +342,7 @@ def test_grab_precedes_use_and_action_validation():
 
 
 def test_agents_share_neutral_objective_seed_and_method_reference():
-    from library.common.operators._artifact_task import roles
+    from corsi.orchestration.operator._artifact_task import roles
 
     files = {
         str(p.relative_to(CASE)).replace("\\", "/"): p.read_bytes()
@@ -361,8 +361,8 @@ def test_agents_share_neutral_objective_seed_and_method_reference():
 
 def test_official_target_rejects_missing_or_mismatched_lineup(tmp_path):
     self_play = False
-    from adapters.targets.games.kitchen import SelfPlayTarget, Target
-    from corsi.adapters.benchmarks.binding import resolve_type
+    from corsi.adapters.benchmark.binding import resolve_type
+    from corsi.adapters.target.games.kitchen import SelfPlayTarget, Target
     from corsi.contracts.benchmark import Task
     from corsi.kernel.assembly import _source_snapshot
     from corsi.kernel.recipe import load_recipe

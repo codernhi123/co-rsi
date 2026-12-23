@@ -1,8 +1,8 @@
 # RSI Lab WorkSwarm 适配器
 
-本目录为已有 WorkSwarm 环境提供可选的 RSI Lab 插件。默认使用方式见[独立网页版快速上手](../../README.zh.md#快速上手)；实验操作见[网页端指南](../../docs/zh/how-to/run-in-browser.md)。
+本目录为已有 WorkSwarm 环境提供可选的 RSI Lab 插件。默认使用方式见[独立网页版快速上手](../../README.zh.md#快速上手)；实验操作见[网页端指南](../../docs/zh/how-to/setup/run-in-browser.md)。
 
-页面与业务 API 统一在 [独立 RSI Lab 应用](../../apps/rsi_lab/README.md)维护。本目录提供 WorkSwarm 宿主适配及插件部署，`deploy.py` 从共享源码组装完整发布包；不要直接复制源码目录作为安装包。独立版也可连接原 `platform_root` 读取已有记录，切换服务前须停止旧 Gateway。
+页面与业务 API 统一在 [独立 RSI Lab 应用](../../corsi/lab/README.md)维护。本目录提供 WorkSwarm 宿主适配及插件部署，`deploy.py` 从共享源码组装完整发布包；不要直接复制源码目录作为安装包。独立版也可连接原 `platform_root` 读取已有记录，切换服务前须停止旧 Gateway。
 
 ## 安装和连接
 
@@ -14,13 +14,13 @@ uv run python plugins/rsi-lab/deploy.py
 
 更新时加 `--upgrade`，已有版本会自动备份并保留实例配置。安装或升级完成后，重新启动 WorkSwarm，点击侧栏 **CO-RSI**。连接时填 CO-RSI 项目根目录的绝对路径，也可提前设置 Gateway 的 `CO_RSI_ROOT` 或插件 `config.yaml` 的 `platform_root`。
 
-连接成功后，在 WorkSwarm 选择模板、启动运行和读取报告。 [网页与 WorkSwarm 使用指南](../../docs/zh/how-to/run-in-browser.md#可选通过-workswarm-插件接入)
+连接成功后，在 WorkSwarm 选择模板、启动运行和读取报告。 [网页与 WorkSwarm 使用指南](../../docs/zh/how-to/setup/run-in-browser.md#可选通过-workswarm-插件接入)
 
 ## 升级与维护
 
 本机默认桌面页面（`127.0.0.1:5173`）的沙箱通过相同主机的 Gateway `19000` 通信，避免桌面 Web 代理拒绝 `Origin: null`。非默认本机 Gateway 端口可在已安装插件的 `frontend/dist/index.html` 的 `<head>` 添加 `<meta name="rsi-lab-gateway-port" content="19004">`，再重新加载插件页。无需放宽宿主的 Origin 检查或 iframe 沙箱权限。
 
-升级后保留实例所用的 `platform_root` 和 `artifact_runtime_root`，重新启动 WorkSwarm 以加载新版 Gateway。插件通过宿主 WebSocket 访问 Gateway 内的 Python 服务。已组装插件的离线字体许可位于 `frontend/dist/fonts/`；维护源码和许可位于 `apps/rsi_lab/frontend/fonts/`。
+升级后保留实例所用的 `platform_root` 和 `artifact_runtime_root`，重新启动 WorkSwarm 以加载新版 Gateway。插件通过宿主 WebSocket 访问 Gateway 内的 Python 服务。已组装插件的离线字体许可位于 `frontend/dist/fonts/`；维护源码和许可位于 `corsi/lab/static/fonts/`。
 
 部署默认写入 `~/.jiuwenswarm/application_plugins/rsi-lab`，升级自动备份旧包并保留已安装实例的 `config.yaml`。复制新文件后须重新加载宿主后端；页面刷新不能替换 Gateway 内已经导入的 Python 代码。更新后用脚本客户端 list/detail 核对实际 Gateway，而不只检查磁盘文件。
 
@@ -37,8 +37,8 @@ Gateway 重启后会重新识别已有实验和确定的执行容器。保留 Br
 从 Co-RSI 根目录执行，`--root` 填平台在 Gateway 所在机器上的绝对路径。默认端口 19000，可用 `--port` 指定。新实验先预演，再按已确认的模型预算实际执行：
 
 ```sh
-node plugins/rsi-lab/tools/rsi_lab_cli.cjs --root /absolute/co-rsi start --name demo --experiment examples/searchqa_harness/searchqa.yaml
-node plugins/rsi-lab/tools/rsi_lab_cli.cjs --root /absolute/co-rsi start --name demo --experiment examples/searchqa_harness/searchqa.yaml --execute --confirm
+node plugins/rsi-lab/tools/rsi_lab_cli.cjs --root /absolute/co-rsi start --name demo --experiment examples/searchqa/recipe.yaml
+node plugins/rsi-lab/tools/rsi_lab_cli.cjs --root /absolute/co-rsi start --name demo --experiment examples/searchqa/recipe.yaml --execute --confirm
 ```
 
 可传 `--image IMAGE`、`--env-file PATH`、`--steps prepare,init,run`。实际启动返回表示 Gateway 已接收后台任务；脚本退出后流水线继续，终态通过查询获得。
@@ -62,13 +62,13 @@ node plugins/rsi-lab/tools/rsi_lab_cli.cjs --root /absolute/co-rsi stop --name i
 
 ## CANNBench 源码优化
 
-产物模板中的 CANNBench 使用通用产物算子，通过两个独立 WorkSwarm 会话诊断和实施。任务说明、知识入口和完整知识包冻结到只读文件，仅保留正式模式；检查和性能准入由任务函数执行；Agent 可提交受管普通用例和 A/B 探针，实现通过编译及最终源码公开用例正确性验证后才可交付。先按[运行镜像说明](../../containers/cannbench/README.md)构建当前版本的 `corsi-cannbench-runtime:local`。Lab 从 `containers/cannbench/.env.rsi-lab` 读取数据、源码、知识包、模型配置和评分入口的挂载路径，验证机密码从环境或本地 `containers/cannbench/credentials.env` 读取。公开评分与阶段进度显示在实验详情，选中源码可从实验页导出。
+产物模板中的 CANNBench 使用通用产物算子，通过两个独立 WorkSwarm 会话诊断和实施。任务说明、知识入口和完整知识包冻结到只读文件，仅保留正式模式；检查和性能准入由任务函数执行；Agent 可提交受管普通用例和 A/B 探针，实现通过编译及最终源码公开用例正确性验证后才可交付。先按[运行镜像说明](../../examples/cannbench/docker/README.md)构建当前版本的 `corsi-cannbench-runtime:local`。Lab 从 `examples/cannbench/docker/.env.rsi-lab` 读取数据、源码、知识包、模型配置和评分入口的挂载路径，验证机密码从环境或本地 `examples/cannbench/docker/credentials.env` 读取。公开评分与阶段进度显示在实验详情，选中源码可从实验页导出。
 
 ## 验证入口
 
-从仓库根目录 在已有 Python 环境中执行 `PYTHONPATH=src:. python -m pytest tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py tests/unit_tests/run/test_experiment_config.py`，以及 `node --test tests/plugins/rsi_lab/rsi_lab_frontend.cjs`。前者检查固定记录和控制状态，后者执行发布脚本的表单、调用展示和宿主桥接行为。
+从仓库根目录 在已有 Python 环境中执行 `python -m pytest tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py tests/unit_tests/run/test_experiment_config.py`，以及 `node --test tests/plugins/rsi_lab/rsi_lab_frontend.cjs`。前者检查固定记录和控制状态，后者执行发布脚本的表单、调用展示和宿主桥接行为。
 
-真实 Docker 验收使用 `CORSI_LAB_TEST_IMAGE=<已构建的框架镜像> PYTHONPATH=src:. python -m pytest tests/unit_tests/plugins/rsi_lab/test_rsi_lab_docker.py`。测试在临时目录安装确定性组件，通过 Lab 请求入口运行 A/B 并发、中断、恢复和冷 Gateway 读取，再独立执行 CLI report 核对结果及用量；不读取真实凭据或调用模型。宿主页面和真实适配器的实际验收记录见仓库的 RSI Lab feature 文档。
+真实 Docker 验收使用 `CORSI_LAB_TEST_IMAGE=<已构建的框架镜像> python -m pytest tests/unit_tests/plugins/rsi_lab/test_rsi_lab_docker.py`。测试在临时目录安装确定性组件，通过 Lab 请求入口运行 A/B 并发、中断、恢复和冷 Gateway 读取，再独立执行 CLI report 核对结果及用量；不读取真实凭据或调用模型。宿主页面和真实适配器的实际验收记录见仓库的 RSI Lab feature 文档。
 
 
 ## 可选运行镜像
@@ -76,14 +76,14 @@ node plugins/rsi-lab/tools/rsi_lab_cli.cjs --root /absolute/co-rsi stop --name i
 SearchQA 的 JiuwenSwarm 模板使用 `corsi-jiuwenswarm-runtime:local`。在 Co-RSI 仓库根目录构建镜像。
 
 ```sh
-docker build --platform linux/amd64 --target jiuwenswarm -f containers/agents/Dockerfile -t corsi-jiuwenswarm-runtime:local .
+docker build --platform linux/amd64 --target jiuwenswarm -f corsi/substrate/container/runtime/Dockerfile -t corsi-jiuwenswarm-runtime:local .
 ```
 
 ## 产物模板维护
 
 ### 注册新产物任务
 
-在 Co-RSI 的 `examples/<id>/` 下提供一个可运行的 Recipe，添加 `rsi-lab-artifact.yaml`，并将模板加入 `config/official_cases.json` 的 `artifacts`。Gateway 从 `platform_root` 发现模板，也可通过插件的 `artifact_runtime_root` 指向另一份 Co-RSI checkout。同名模板使用 `platform_root` 下的声明。
+在 Co-RSI 的 `examples/<id>/` 下提供一个可运行的 Recipe，添加 `rsi-lab-artifact.yaml`，并将模板加入 `corsi/examples/official_cases.json` 的 `artifacts`。Gateway 从 `platform_root` 发现模板，也可通过插件的 `artifact_runtime_root` 指向另一份 Co-RSI checkout。同名模板使用 `platform_root` 下的声明。
 
 | 声明字段 | 含义 |
 | --- | --- |
@@ -102,7 +102,7 @@ docker build --platform linux/amd64 --target jiuwenswarm -f containers/agents/Do
 
 ```bash
 docker build -t corsi-artifact-runtime:local -f plugins/rsi-lab/docker/artifact-runtime.Dockerfile .
-docker build -t paper-tex:min containers/paper
+docker build -t paper-tex:min examples/paper_refinement/docker
 ```
 
 论文可通过同一凭据文件的 `CORSI_JUDGE_MODEL`、`CORSI_JUDGE_BASE_URL`、`CORSI_JUDGE_API_KEY` 设置独立裁判。未填写时使用当前 Worker 配置。编译在单独的断网容器中执行。
@@ -120,4 +120,4 @@ docker build -t paper-tex:min containers/paper
 
 ## 游戏实验与回放
 
-内置俄罗斯方块、狼人杀、坦克竞技场和合作厨房模板。按[统一游戏任务](../../docs/zh/how-to/games.md)准备运行镜像；详情页“最佳版本对局”只读取已提交的回放，不因打开页面启动游戏。播放器来自插件静态资源，回放 HTML 只提取 JSON 数据，在独立沙箱 iframe 中展示。切换实验时废弃旧请求，关闭播放器端口。
+内置俄罗斯方块、狼人杀、坦克竞技场和合作厨房模板。按[统一游戏任务](../../docs/zh/how-to/configure/games.md)准备运行镜像；详情页“最佳版本对局”只读取已提交的回放，不因打开页面启动游戏。播放器来自插件静态资源，回放 HTML 只提取 JSON 数据，在独立沙箱 iframe 中展示。切换实验时废弃旧请求，关闭播放器端口。

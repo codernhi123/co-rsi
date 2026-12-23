@@ -18,21 +18,22 @@ uv run corsi-lab --no-agent
 
 ## CLI 操作与报告
 
-以下命令从源码目录运行（Windows 请在 WSL2 终端执行）；使用 wheel 时将 `uv run corsi` 替换为 `corsi`。支持 `--format json` 的命令将 JSON 写至 `stdout`，诊断进度写至 `stderr`。
+以下命令从源码目录运行（Windows 请在 WSL2 终端执行）；使用 `pip install corsi` 时将 `uv run corsi` 替换为 `corsi`。支持 `--format json` 的命令将 JSON 写至 `stdout`，诊断进度写至 `stderr`。
 
-### 预览要执行的配置
+### 初始化脚手架并预览要执行的配置
 
-两条命令共用 `builtin:searchqa/searchqa.yaml`：`evaluate` 评测初始快照，`run --audit-final` 在演进结束后用同一组 Test 评估选中版本。预检可在 Docker 停止时执行：
+首先在当前目录通过 `corsi init --dir demo` 生成包含离线 `SearchQA smoke` 样本的极简配方 `demo/recipe.yaml`；两条命令共用该配置：`evaluate` 评测初始快照，`run --audit-final` 在演进结束后用同一组 Test 评估选中版本。预检可在 Docker 停止时执行：
 
 ```sh
-uv run corsi agent plan --config builtin:searchqa/searchqa.yaml --format json
+uv run corsi init --dir demo
+uv run corsi plan --config demo/recipe.yaml --format json
 ```
 
-预期输出：退出码 `0`，stdout 返回展开后的 JSON 计划（含目标角色、镜像和预算），不下载数据也不调用模型。
+预期输出：退出码 `0`，stdout 返回展开后的 JSON 计划（含目标角色、镜像、Scope 与字段来源溯源），不下载数据也不调用模型。
 
 ## 准备案例和运行环境
 
-首次从源码运行 SearchQA 时，执行 `uv sync --locked`，并在执行命令的目录创建 `.env`：
+首次从源码运行 SearchQA 时，执行 `uv sync --locked`，并从 `demo/.env.example` 复制创建 `.env`（或直接运行 `corsi example fetch searchqa --dest ./demo` 获取完整案例目录）：
 
 ```dotenv
 OPENAI_BASE_URL=<容器可访问的模型服务地址>
@@ -44,7 +45,7 @@ WORKER_MODEL_NAME=<演进模型名>
 已有模型环境文件时可用 `CORSI_MODEL_ENV_FILE` 指定绝对路径。检查环境：
 
 ```sh
-uv run corsi doctor --config builtin:searchqa/searchqa.yaml
+uv run corsi doctor --config demo/recipe.yaml
 ```
 
 预期输出：退出码 `0` 且无阻断性环境错误。
@@ -54,7 +55,7 @@ uv run corsi doctor --config builtin:searchqa/searchqa.yaml
 启动 Docker，运行基线评测（仅需答题模型凭据）：
 
 ```sh
-uv run corsi evaluate --config builtin:searchqa/searchqa.yaml --output ./runs/searchqa-baseline
+uv run corsi evaluate --config demo/recipe.yaml --output ./runs/searchqa-baseline
 ```
 
 预期输出：命令正常结束（退出码 `0`），生成 `./runs/searchqa-baseline/README.md` 与 `reports/report.json`。
@@ -66,7 +67,7 @@ uv run corsi evaluate --config builtin:searchqa/searchqa.yaml --output ./runs/se
 ## 运行演进并读懂一次候选裁决
 
 ```sh
-uv run corsi run --config builtin:searchqa/searchqa.yaml --output ./runs/searchqa/evolution --audit-final
+uv run corsi run --config demo/recipe.yaml --output ./runs/searchqa/evolution --audit-final
 ```
 
 预期输出：退出码 `0`，生成 `runs/searchqa/evolution/README.md`、`changes.md` 与 `reports/report.json`；当 `final_complete: true` 时最终 Test 已完成。
@@ -88,6 +89,7 @@ uv run corsi report --output ./runs/searchqa/evolution --compare ./runs/searchqa
 ## 下一步
 
 - [第一次扩展 Co-RSI：实现自定义 Filter 算子](02-first-extension.md)
+- [Workspace 演进快速上手（纯 Python 工程）](03-workspace-quickstart.md)
 - [从检查点分叉与覆盖配置](../how-to/operations/branch-from-checkpoint.md)
 - [查看、恢复和比较已有运行](../how-to/operations/manage-runs.md)
 - [评估、版本比较与结果解释](../explanation/evaluation-and-comparison.md)

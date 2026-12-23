@@ -1,0 +1,399 @@
+schema_version: 1
+release_repository: https://gitcode.com/openJiuwen/co-rsi
+
+examples:
+  hello_world:
+    name: hello_world
+    title: Hello World
+    summary: Minimal environment, container bootstrap, and model connectivity check.
+    maturity: GA
+    distribution: fetch
+    dependencies: core
+    target_kind: agent
+    default_harness: liteagent
+    path: examples/hello_world
+    recipe: examples/hello_world/recipe.yaml
+    archive: corsi-example-hello_world-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+
+  searchqa:
+    name: searchqa
+    title: SearchQA Agent Evolution
+    summary: Default Agent self-evolution example with bundled offline smoke sample.
+    maturity: GA
+    distribution: fetch
+    dependencies: core
+    target_kind: agent
+    default_harness: liteagent
+    path: examples/searchqa
+    recipe: examples/searchqa/recipe.yaml
+    archive: corsi-example-searchqa-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+      - smoke_data.jsonl
+
+  aime:
+    name: aime
+    title: AIME Math Reasoning
+    summary: Mathematical reasoning evaluation and evolution example on pinned AIME pools.
+    maturity: GA
+    distribution: fetch
+    dependencies: core
+    target_kind: agent
+    default_harness: liteagent
+    path: examples/aime
+    recipe: examples/aime/recipe.yaml
+    archive: corsi-example-aime-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+
+  mbpp:
+    name: mbpp
+    title: MBPP Code Synthesis
+    summary: Python function synthesis benchmark with private container tests and single-Skill evolution.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    default_harness: liteagent
+    path: examples/mbpp
+    recipe: examples/mbpp/liteagent.yaml
+    archive: corsi-example-mbpp-{version}.tar.gz
+    required_files:
+      - README.md
+      - liteagent.yaml
+      - liteagent-full.yaml
+
+  gpqa:
+    name: gpqa
+    title: GPQA Science QA
+    summary: Four-way science multiple-choice benchmark with Diamond held out and single-Skill evolution.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    default_harness: liteagent
+    path: examples/gpqa
+    recipe: examples/gpqa/liteagent.yaml
+    archive: corsi-example-gpqa-{version}.tar.gz
+    required_files:
+      - README.md
+      - liteagent.yaml
+      - liteagent-full.yaml
+
+  appworld:
+    name: appworld
+    title: AppWorld
+    summary: Multi-turn API/app environment benchmark with dedicated appworld docker environment.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    default_harness: liteagent
+    path: examples/appworld
+    archive: corsi-example-appworld-{version}.tar.gz
+    required_files:
+      - README.md
+
+  alfworld:
+    name: alfworld
+    title: ALFWorld Text Simulator
+    summary: Household task benchmark in a text simulator with single-Skill offline replay.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    default_harness: liteagent
+    path: examples/alfworld
+    recipe: examples/alfworld/tsi.yaml
+    archive: corsi-example-alfworld-{version}.tar.gz
+    required_files:
+      - README.md
+      - tsi.yaml
+
+  polyglot:
+    name: polyglot
+    title: Aider Polyglot
+    summary: Six-language coding exercise benchmark evaluating a single strict_output Skill.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    default_harness: jiuwenswarm
+    path: examples/polyglot
+    recipe: examples/polyglot/jiuwenswarm-skill.yaml
+    archive: corsi-example-polyglot-{version}.tar.gz
+    required_files:
+      - README.md
+      - Dockerfile
+      - jiuwenswarm-skill.yaml
+
+  spreadsheetbench:
+    name: spreadsheetbench
+    title: SpreadsheetBench Verified 400
+    summary: Workbook cell-range evaluation over Verified 400 with a single Skill.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    default_harness: liteagent
+    path: examples/spreadsheetbench
+    recipe: examples/spreadsheetbench/tsi.yaml
+    archive: corsi-example-spreadsheetbench-{version}.tar.gz
+    required_files:
+      - README.md
+      - tsi.yaml
+
+  tau_bench:
+    name: tau_bench
+    title: Sierra tau3-bench
+    summary: Customer service domain benchmark preparing prompt and domain Skills for tau3 trials.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/tau_bench
+    archive: corsi-example-tau_bench-{version}.tar.gz
+    required_files:
+      - README.md
+      - base.template.yaml
+
+  cannbench:
+    name: cannbench
+    title: CANNBench Operator Optimization
+    summary: Ascend CANN operator workspace optimization requiring dedicated Ascend hardware.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/cannbench
+    recipe: examples/cannbench/rsi-lab-artifact.yaml
+    archive: corsi-example-cannbench-{version}.tar.gz
+    required_files:
+      - README.md
+
+  harbor:
+    name: harbor
+    title: Harbor Sandbox Benchmark
+    summary: Multi-backend sandboxed Harbor benchmark using SandboxAgentTarget and air-gapped Stage B grading.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/harbor
+    recipe: examples/harbor/recipe.yaml
+    archive: corsi-example-harbor-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+      - seed/agent/solve.sh
+
+  jev_model_rsi:
+    name: jev_model_rsi
+    title: JEV Model-Harness RSI
+    summary: Joint model weights and harness co-evolution example.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/jev_model_rsi
+    recipe: examples/jev_model_rsi/jev_4b_model_rsi.yaml
+    archive: corsi-example-jev_model_rsi-{version}.tar.gz
+    required_files:
+      - README.md
+      - jev_4b_model_rsi.yaml
+      - harness_model_hybrid.yaml
+
+  kitchen_coop:
+    name: kitchen_coop
+    title: Kitchen Coop Multi-Agent Game
+    summary: Cooperative artifact-group evolution game example.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/kitchen_coop
+    recipe: examples/kitchen_coop/recipe.yaml
+    archive: corsi-example-kitchen_coop-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+
+  paper_refinement:
+    name: paper_refinement
+    title: Paper Refinement
+    summary: Academic LaTeX manuscript refinement under frozen evidence constraints.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/paper_refinement
+    recipe: examples/paper_refinement/recipe.yaml
+    archive: corsi-example-paper_refinement-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+
+  swebench:
+    name: swebench
+    title: SWE-bench Repository Repair
+    summary: Software engineering repository repair evolution example.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    path: examples/swebench
+    archive: corsi-example-swebench-{version}.tar.gz
+    required_files:
+      - README.md
+
+  swarm_rsi:
+    name: swarm_rsi
+    title: Swarm RSI Three-Role SWE-bench
+    summary: Fixed single-session Planner/Editor/Reviewer team protocol over JiuwenSwarm on SWE-bench.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    default_harness: jiuwenswarm
+    path: examples/swarm_rsi
+    recipe: examples/swarm_rsi/jiuwenswarm-team-component-smoke.yaml
+    archive: corsi-example-swarm_rsi-{version}.tar.gz
+    required_files:
+      - README.md
+      - jiuwenswarm-team-baseline-smoke.yaml
+      - jiuwenswarm-team-component-smoke.yaml
+
+  deep_agent_java_rsi:
+    name: deep_agent_java_rsi
+    title: DeepAgent Java QA Evolution
+    summary: Cross-language Java DeepAgent QA evaluation and evolution example using SnapshotTarget.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/deep_agent_java_rsi
+    recipe: examples/deep_agent_java_rsi/corsi/recipe-evolve.yaml
+    archive: corsi-example-deep_agent_java_rsi-{version}.tar.gz
+    required_files:
+      - README.md
+      - pom.xml
+      - corsi/recipe-evolve.yaml
+
+  tank_arena:
+    name: tank_arena
+    title: Tank Arena Competitive Game
+    summary: Competitive policy evolution in a 2.5D tank arena.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/tank_arena
+    recipe: examples/tank_arena/recipe.yaml
+    archive: corsi-example-tank_arena-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+
+  terminal_bench:
+    name: terminal_bench
+    title: Terminal-Bench 2
+    summary: Terminal task benchmark via Harbor verifier integration.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    path: examples/terminal_bench
+    archive: corsi-example-terminal_bench-{version}.tar.gz
+    required_files:
+      - README.md
+
+  tetris_group:
+    name: tetris_group
+    title: Tetris Group Evolution
+    summary: Group artifact optimization on deterministic Tetris policy evaluation.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/tetris_group
+    recipe: examples/tetris_group/recipe.yaml
+    archive: corsi-example-tetris_group-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+
+  werewolf_arena:
+    name: werewolf_arena
+    title: Werewolf Arena Multi-Agent Game
+    summary: Social deduction role strategy evolution example.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/werewolf_arena
+    recipe: examples/werewolf_arena/recipe.yaml
+    archive: corsi-example-werewolf_arena-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+
+  workspace_quickstart:
+    name: workspace_quickstart
+    title: Workspace Quickstart (Pure Python)
+    summary: Minimal pure-Python workspace evolution example with LocalCommandTarget and LocalCommandBenchmark.
+    maturity: GA
+    distribution: fetch
+    dependencies: core
+    target_kind: workspace
+    path: examples/workspace_quickstart
+    recipe: examples/workspace_quickstart/recipe.yaml
+    archive: corsi-example-workspace_quickstart-{version}.tar.gz
+    required_files:
+      - README.md
+      - recipe.yaml
+      - task/objective.md
+      - seed/solution.py
+      - src/benchmark.py
+
+  artifact_harness_coevolution:
+    name: artifact_harness_coevolution
+    title: Artifact x Harness Coevolution
+    summary: Pure-stdlib reference example for alternating Artifact and Harness co-evolution with built-in guards.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: core
+    target_kind: workspace
+    path: examples/artifact_harness_coevolution
+    recipe: examples/artifact_harness_coevolution/coevolution.yaml
+    archive: corsi-example-artifact_harness_coevolution-{version}.tar.gz
+    required_files:
+      - README.md
+      - coevolution.yaml
+      - src/evaluator.py
+      - seed/src/pipeline.py
+      - seed/agent_harness/playbook.md
+
+configurations:
+  hello_world/recipe.yaml: examples/hello_world/recipe.yaml
+  searchqa/recipe.yaml: examples/searchqa/recipe.yaml
+  aime/recipe.yaml: examples/aime/recipe.yaml
+
+configuration_aliases:
+  hello_world/hello_world.yaml: hello_world/recipe.yaml
+  hello_world/liteagent.yaml: hello_world/recipe.yaml
+  searchqa/searchqa.yaml: searchqa/recipe.yaml
+  aime/aime.yaml: aime/recipe.yaml
+  aime/liteagent.yaml: aime/recipe.yaml
+
+artifacts:
+  paper_refinement: examples/paper_refinement/rsi-lab-artifact.yaml
+  cannbench: examples/cannbench/rsi-lab-artifact.yaml
+  tetris_group: examples/tetris_group/rsi-lab-artifact.yaml
+  werewolf_arena: examples/werewolf_arena/rsi-lab-artifact.yaml
+  tank_arena: examples/tank_arena/rsi-lab-artifact.yaml
+  kitchen_coop: examples/kitchen_coop/rsi-lab-artifact.yaml

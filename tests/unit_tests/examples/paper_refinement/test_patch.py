@@ -7,11 +7,11 @@ import pytest
 
 from corsi.contracts.models import SurfaceSpec
 from corsi.contracts.validation import InvalidOperatorOutput
+from corsi.orchestration.operator.optimize.artifact import ArtifactPatch, changed_lines
+from corsi.orchestration.operator.optimize.llm_patch_mutator import FileOperationError
 from corsi.substrate.storage.scope_guard import ScopeGuard
 from corsi.substrate.storage.snapshot_store import CandidateDirectory
 from examples.paper_refinement.src.task import acceptance_checks, section_kind
-from library.common.operators.optimize.artifact import ArtifactPatch, changed_lines
-from library.common.operators.optimize.llm_patch_mutator import FileOperationError
 from tests.unit_tests.examples.paper_refinement.revision_cases import CONCL, case_files, located, mutate, patch_config
 
 SURFACE = ScopeGuard(SurfaceSpec(("main.tex", "sections/*.tex"), ("evidence/**", "refs.bib"), ()))

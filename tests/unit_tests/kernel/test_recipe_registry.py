@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from corsi.kernel.recipe import RecipeError, load_recipe, normalize_recipe
-from corsi.kernel.registry import OperatorRegistry, builtin_registry
+from corsi.orchestration.registry import OperatorRegistry, builtin_registry
 
 
 def test_short_and_explicit_yaml_and_python_are_equivalent(recipe_config, tmp_path, request):
@@ -119,14 +119,14 @@ def test_registration_does_not_bypass_component_checks(
 
 @pytest.mark.usefixtures("configuration_checks")
 def test_continuous_session_fragment_is_explicit_and_not_retry_safe(recipe_config, tmp_path):
-    from tests.unit_tests.adapters.workers.continuous_session.session_inputs import recipe_with_continuous_session
+    from tests.unit_tests.adapters.worker.continuous_session.session_inputs import recipe_with_continuous_session
 
     value = recipe_with_continuous_session(recipe_config, tmp_path)
     path = tmp_path / "recipe.yaml"
     path.write_text(yaml.safe_dump(value))
     resolved = load_recipe(path)
     binding = resolved.config["orchestrator"]["operators"]["optimize"]
-    assert binding["module"] == "library.common.operators.optimize.agentic_mutator"
+    assert binding["module"] == "corsi.orchestration.operator.optimize.agentic_mutator"
     assert binding["name"] == "AgenticMutator"
     assert binding["config"]["session"]["backend"] == "jiuwenswarm"
     assert resolved.implementations["orchestrator.operators.optimize"]["retry_safe"] is False
@@ -136,7 +136,7 @@ def test_continuous_session_fragment_is_explicit_and_not_retry_safe(recipe_confi
 
     registry = builtin_registry()
     entry = registry.resolve("optimize", "agentic_mutator")
-    assert entry.module == "library.common.operators.optimize.agentic_mutator"
+    assert entry.module == "corsi.orchestration.operator.optimize.agentic_mutator"
     assert entry.implementation == "AgenticMutator"
     with pytest.raises(ValueError):
         registry.resolve("optimize", "continuous_session_mutator")

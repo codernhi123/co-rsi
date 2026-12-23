@@ -11,25 +11,25 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from adapters.benchmarks.swebench.benchmark import SWEBench
-from adapters.benchmarks.swebench.official import EVALUATOR_VERSION
-from corsi.agents.dsh import release_identity
+from corsi.adapters.benchmark.swebench import reference as preparation
+from corsi.adapters.benchmark.swebench.benchmark import SWEBench
+from corsi.adapters.benchmark.swebench.official import EVALUATOR_VERSION
+from corsi.adapters.benchmark.swebench.reference import broker_readiness, child_config, validate
+from corsi.adapters.benchmark.swebench.reports import reference as swebench_reference
+from corsi.adapters.benchmark.swebench.reports.evolution_summary import audit_evolution, compare, verify_resume
+from corsi.adapters.benchmark.swebench.reports.reference import read_evaluation, read_historical_parent, read_reference
+from corsi.adapters.benchmark.swebench.trace import scored_trace
 from corsi.contracts.models import FileState
+from corsi.harness.dsh import release_identity
+from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
+from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.kernel.state.journal import Journal
-from corsi.reports.swebench_evolution_summary import audit_evolution, compare, verify_resume
-from corsi.run import swebench_reference as preparation
-from corsi.run.run_format import FORMAT_FILE, RECORD_FORMAT
-from corsi.run.run_format import validate as validate_format
-from corsi.run.swebench_reference import broker_readiness, child_config, validate
-from corsi.substrate.evaluation.evaluation_records import EvaluationRecorder
-from corsi.substrate.evaluation.evaluator import operator_feedback
+from corsi.kernel.state.run import FORMAT_FILE, RECORD_FORMAT
+from corsi.kernel.state.run import validate as validate_format
 from corsi.substrate.sandbox.client import BrokerClient
 from corsi.substrate.sandbox.payload import TRANSPORT
 from corsi.substrate.storage.archive import Archive, ArchiveError
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
-from corsi.views import swebench_reference
-from corsi.views.swebench_reference import read_evaluation, read_historical_parent, read_reference
-from library.domains.swebench.trace import scored_trace
 from tests.support.paths import PROJECT
 
 
@@ -109,10 +109,10 @@ def _prepared_run(root, reference=None):
 def test_swebench_comparison_import_is_independent_of_reports_and_official_adapter():
     script = """
 import sys
-from corsi.views.swebench_comparison import compare
+from corsi.adapters.benchmark.swebench.reports.comparison import compare
 assert callable(compare)
-assert "corsi.reports" not in sys.modules
-assert "adapters.benchmarks.swebench.official" not in sys.modules
+assert "corsi.application" not in sys.modules
+assert "corsi.adapters.benchmark.swebench.official" not in sys.modules
 """
     subprocess.run([sys.executable, "-c", script], check=True)
 
@@ -445,7 +445,7 @@ def test_source_reference_requires_the_same_fixed_dsh_release(tmp_path):
 
 
 def test_reference_counts_complete_bash_trace_before_freezing_events(tmp_path):
-    from library.domains.swebench.operators.diagnose.trace_comparison import _prompt_trace
+    from corsi.algorithm.ahe.swebench.operators.diagnose.trace_comparison import _prompt_trace
 
     events = []
     for index in range(24):
@@ -627,8 +627,12 @@ def test_source_component_archive_binds_only_dsh(source_component_config, monkey
         return reference
 
     monkeypatch.setattr(preparation, "read_reference", fetch)
+    from corsi.application.experiment import load_experiment
+
     output = tmp_path / "output"
-    frozen = preparation.prepare_reference(output, config, dataset_cache=None, offline=True, cancelled=lambda: False)
+    frozen = preparation.prepare_reference(
+        output, config, dataset_cache=None, offline=True, cancelled=lambda: False, load_experiment=load_experiment
+    )
     assert frozen == reference
     assert not output.exists()
     plan = dict(profile=deepcopy(config), recipe=deepcopy(config), base_dir=output)

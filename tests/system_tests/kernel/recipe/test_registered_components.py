@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 import corsi
-from corsi.substrate.reporting import read_report
+from corsi.report.reporting import read_report
 from tests.support.liteagent_http import provider
 from tests.support.paths import PROJECT
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile
@@ -24,31 +24,25 @@ pytestmark = pytest.mark.replay_e2e
 def test_registered_harness_and_benchmark_execute_without_dispatch_changes(tmp_path):
     # A private source copy represents adding entries to the actual catalogs,
     # including the supervised children. No monkeypatch-only parent registration.
-    package = tmp_path / "src/corsi"
+    package = tmp_path / "corsi"
     shutil.copytree(Path(corsi.__file__).parent, package, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    for name in ("library", "adapters"):
-        shutil.copytree(
-            PROJECT / name,
-            tmp_path / name,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        )
-    benchmarks = tmp_path / "adapters/benchmarks"
-    shutil.copytree(PROJECT / "config", tmp_path / "config")
-    catalog = package / "agents/registry.py"
+    benchmarks = tmp_path / "corsi/adapters/benchmark"
+    shutil.copy2(PROJECT / "pyproject.toml", tmp_path / "pyproject.toml")
+    catalog = package / "harness/registry.py"
     with catalog.open("a") as stream:
         stream.write('\nHARNESSES["fixture_harness"] = HARNESSES["liteagent"]\n')
-    catalog = tmp_path / "adapters/benchmarks/registry.py"
+    catalog = tmp_path / "corsi/adapters/benchmark/registry.py"
     with catalog.open("a") as stream:
         stream.write(
             '\nBENCHMARKS["fixture_math"] = Registration('
-            '"adapters.benchmarks.aime.benchmark", "AIME", "text",'
-            ' dataset="adapters.benchmarks.fixture_math:DATASET")\n'
+            '"corsi.adapters.benchmark.aime.benchmark", "AIME", "text",'
+            ' dataset="corsi.adapters.benchmark.fixture_math:DATASET")\n'
         )
     (benchmarks / "fixture_math.py").write_text(
-        "from adapters.benchmarks.aime.data import definition, write_dataset\n"
+        "from corsi.adapters.benchmark.aime.data import definition, write_dataset\n"
         "def sources(cache, **options):\n    assert"
         ' options["offline"]\n    return cache/"fixture"\n'
-        "import sys\nfrom adapters.benchmarks.split_dataset import SplitDataset\n"
+        "import sys\nfrom corsi.adapters.benchmark.split_dataset import SplitDataset\n"
         "DATASET = SplitDataset(sys.modules[__name__])\n"
     )
     raw = tmp_path / "fixture"
@@ -80,7 +74,7 @@ def test_registered_harness_and_benchmark_execute_without_dispatch_changes(tmp_p
     with provider() as (llm, requests):
         env = dict(
             os.environ,
-            PYTHONPATH=str(tmp_path / "src") + os.pathsep + str(tmp_path),
+            PYTHONPATH=str(tmp_path),
             OPENAI_API_KEY=llm["api_key"],
             OPENAI_BASE_URL=llm["base_url"],
             MODEL_NAME=llm["model_name"],

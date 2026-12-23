@@ -1,12 +1,12 @@
 """Evaluate an existing candidate PPTX through the CO-RSI native adapter."""
 import argparse,json,os,hashlib
 from pathlib import Path
-from adapters.benchmarks.ppteval.benchmark import PPTEvalBenchmark
+from corsi.adapters.benchmark.ppteval.benchmark import PPTEvalBenchmark
 from corsi.substrate.preparation import PreparationContext,ScoringContext
 from corsi.contracts.benchmark import Task,AdapterError
 p=argparse.ArgumentParser();p.add_argument('--source',required=True);p.add_argument('--python',required=True);p.add_argument('--task',required=True);p.add_argument('--candidate',required=True);p.add_argument('--run-dir',required=True);p.add_argument('--image',default='corsi-office-judge:20261210-v3');p.add_argument('--model');p.add_argument('--model-env');p.add_argument('--fixture-original');p.add_argument('--timeout',type=float,default=180);a=p.parse_args()
 if a.model_env:
- from adapters.benchmarks.paper.judge.calibration.common import load_env_file
+ from corsi.adapters.benchmark.paper.judge.calibration.common import load_env_file
  load_env_file(a.model_env)
 root=Path(a.run_dir).resolve();root.mkdir(parents=True,exist_ok=False)
 model=dict(name=a.model,base_url_env='OPENAI_BASE_URL',api_key_env='OPENAI_API_KEY') if a.model else None

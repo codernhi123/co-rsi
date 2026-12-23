@@ -7,13 +7,13 @@ author_email: zhangzhongteng1@huawei.com
 modules:
 - benchmark-integration
 files:
-- src/corsi/contracts/benchmark.py
-- src/corsi/substrate/evaluation/evaluator.py
-- src/corsi/substrate/preparation.py
-- src/corsi/kernel/recipe.py
-- adapters/benchmarks/registry.py
-- src/corsi/adapters/benchmarks/registration.py
-- adapters/benchmarks/split_dataset.py
+- corsi/contracts/benchmark.py
+- corsi/kernel/evaluation/evaluator.py
+- corsi/substrate/preparation.py
+- corsi/kernel/recipe.py
+- corsi/adapters/benchmark/registry.py
+- corsi/adapters/benchmark/registration.py
+- corsi/adapters/benchmark/split_dataset.py
 ---
 
 
@@ -28,9 +28,9 @@ files:
 | Recipe 与 Experiment 注册 | 通过 `use` 及可选 `variant` 选择注册实现，`config` 交给该实现解释 | 未注册名称、缺少或无效 variant、配置冲突报错 |
 | Recipe 直接绑定 | `module`、`name`、`config` 定位组件，经组件检查后按规范化配置准备 | 组件不可加载或接口不满足检查时拒绝；不要求先登记 Experiment 名称 |
 
-`resolve_config(config, *, base_dir)` 解释组件配置。适配器声明的输入资源由框架纳入运行准备；数据集自有来源及评分版本随实现维护。协议入口见 [Benchmark](../../../src/corsi/contracts/benchmark.py)，组件检查见 [recipe.py](../../../src/corsi/kernel/recipe.py)。
+`resolve_config(config, *, base_dir)` 解释组件配置。适配器声明的输入资源由框架纳入运行准备；数据集自有来源及评分版本随实现维护。协议入口见 [Benchmark](../../../corsi/contracts/benchmark.py)，组件检查见 [recipe.py](../../../corsi/kernel/recipe.py)。
 
-正式实现及其数据、评分资源位于 `adapters/benchmarks/`。`adapters/benchmarks/registry.py` 声明正式名称、variant 与绑定。框架按引用校验并加载所选实现。已冻结的旧模块路径由创建该运行的 CO-RSI 版本解释。
+正式实现及其数据、评分资源位于 `corsi/adapters/benchmark/`。`corsi/adapters/benchmark/registry.py` 声明正式名称、variant 与绑定。框架按引用校验并加载所选实现。已冻结的旧模块路径由创建该运行的 CO-RSI 版本解释。
 
 ## 2. 准备与运行绑定
 
@@ -46,7 +46,7 @@ files:
 
 准备入口只准备运行级任务与资源，不创建 Kernel、不选择算子，也不扩大 Scope。每项的临时环境恢复与清理由评估和受管执行流程负责。
 
-具体类型见 [preparation.py](../../../src/corsi/substrate/preparation.py)。`create(prepared, context)` 从已保存的准备结果和冻结配置构造同类型的判分实例；实例不能以当前外部数据替换原任务与判分资源。准备提交、中断续接和输入冻结由 [Recipe 规约](S-11-recipe-assembly.md)规定。
+具体类型见 [preparation.py](../../../corsi/substrate/preparation.py)。`create(prepared, context)` 从已保存的准备结果和冻结配置构造同类型的判分实例；实例不能以当前外部数据替换原任务与判分资源。准备提交、中断续接和输入冻结由 [Recipe 规约](S-11-recipe-assembly.md)规定。
 
 | 条款 | 条件 | 保证 | 观察点 |
 | --- | --- | --- | --- |
@@ -64,7 +64,7 @@ files:
 | 条款/交接 | 测试入口 | 预期观察 |
 | --- | --- | --- |
 | 注册绑定 | [test_benchmark_binding.py](../../../tests/unit_tests/run/test_benchmark_binding.py) | 同一数据选择下 baseline 与 evolution 保持评分及 Target 条件 |
-| BI-1 与参考答案检查 | [test_private_grading.py](../../../tests/unit_tests/adapters/benchmarks/harness/test_private_grading.py) | 公开题面不含答案；篡改私有答案和重复内容被拒绝 |
+| BI-1 与参考答案检查 | [test_private_grading.py](../../../tests/unit_tests/adapters/benchmark/harness/test_private_grading.py) | 公开题面不含答案；篡改私有答案和重复内容被拒绝 |
 | BI-2 的框架承接 | [test_recipe_preparation.py](../../../tests/system_tests/kernel/test_recipe_preparation.py) | 准备提交中断后保留可复用的完整结果 |
 
 这里列出契约的检查入口，不累计历次运行成绩。

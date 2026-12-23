@@ -7,14 +7,14 @@ id: D-20261210-checkpoint
 modules:
 - checkpoint
 files:
-- src/corsi/checkpoint/publish.py
-- src/corsi/checkpoint/restore.py
-- src/corsi/checkpoint/catalog.py
-- src/corsi/checkpoint/branch.py
-- src/corsi/checkpoint/compatibility.py
-- src/corsi/checkpoint/training.py
-- src/corsi/checkpoint/session.py
-- src/corsi/checkpoint/model_ref.py
+- corsi/kernel/checkpoint/publish.py
+- corsi/kernel/checkpoint/restore.py
+- corsi/kernel/checkpoint/catalog.py
+- corsi/kernel/checkpoint/branch.py
+- corsi/kernel/checkpoint/compatibility.py
+- corsi/kernel/checkpoint/training.py
+- corsi/kernel/checkpoint/session.py
+- corsi/kernel/checkpoint/model_ref.py
 ---
 
 # 检查点设计
@@ -26,7 +26,7 @@ files:
 模块负责轮末清单、训练步日志、容器会话现场和快照内模型引用的读写。编排器通过 `commit_round` / `import_round` 提交方法状态，不写清单文件。算法在自己的 `checkpoint.py` 中导出状态、读取历史版本并规划导入。CLI 与 RSI Lab 共用 `list`、`preview`、`create`。Trainer 仍执行训练命令，Worker 仍持有轮次锁和 Broker 派发，BlobStore 仍保存权重字节。
 
 ```text
-src/corsi/checkpoint/
+corsi/kernel/checkpoint/
 ├── contracts.py        # 状态包、导入上下文和导入计划
 ├── manifest.py         # 公共清单的编码、读取和结构校验
 ├── publish.py          # 收集依赖，保存状态，提交轮末
@@ -43,13 +43,13 @@ src/corsi/checkpoint/
 
 | 组成部分 | 负责的行为 | 交接对象与内容 | 代码入口 |
 | --- | --- | --- | --- |
-| 轮末发布 | 写入状态文件和 `checkpoints/round-N.json`，再追加 `checkpoint_committed` | 编排器提交方法、轮次、状态和快照 | [publish](../../../../src/corsi/checkpoint/publish.py) |
-| 历史选择 | 按 `source_run_id` 加节点或轮末 ID 定位 | CLI、RSI Lab、热修复读取源运行 | [catalog.py](../../../../src/corsi/checkpoint/catalog.py) |
-| 分支导入 | 核对依赖摘要后发布新 `run_id` | 新运行的 Journal 读取 `branch:state` | [branch.py](../../../../src/corsi/checkpoint/branch.py) |
-| 算法状态 | 导出稳定字段、声明快照和评测、规划重评 | 框架按方法绑定调用 `dump`、`load`、`plan_import` | [publish](../../../../src/corsi/checkpoint/publish.py) |
-| 训练步日志 | 按作业指纹记录步号和恢复载荷 | Trainer 在同一次训练调用内续跑 | [CheckpointJournal](../../../../src/corsi/checkpoint/training.py) |
-| 会话现场 | 保存 `broker-checkpoints/` 与 `pending.json` | 容器会话在下一轮编辑前恢复对话 | [session.py](../../../../src/corsi/checkpoint/session.py) |
-| 模型引用 | 从候选快照读取 `ModelRef` | Target 和内核据此定位 BlobStore 权重 | [model_ref.py](../../../../src/corsi/checkpoint/model_ref.py) |
+| 轮末发布 | 写入状态文件和 `checkpoints/round-N.json`，再追加 `checkpoint_committed` | 编排器提交方法、轮次、状态和快照 | [publish](../../../../corsi/kernel/checkpoint/publish.py) |
+| 历史选择 | 按 `source_run_id` 加节点或轮末 ID 定位 | CLI、RSI Lab、热修复读取源运行 | [catalog.py](../../../../corsi/kernel/checkpoint/catalog.py) |
+| 分支导入 | 核对依赖摘要后发布新 `run_id` | 新运行的 Journal 读取 `branch:state` | [branch.py](../../../../corsi/kernel/checkpoint/branch.py) |
+| 算法状态 | 导出稳定字段、声明快照和评测、规划重评 | 框架按方法绑定调用 `dump`、`load`、`plan_import` | [publish](../../../../corsi/kernel/checkpoint/publish.py) |
+| 训练步日志 | 按作业指纹记录步号和恢复载荷 | Trainer 在同一次训练调用内续跑 | [CheckpointJournal](../../../../corsi/kernel/checkpoint/training.py) |
+| 会话现场 | 保存 `broker-checkpoints/` 与 `pending.json` | 容器会话在下一轮编辑前恢复对话 | [session.py](../../../../corsi/kernel/checkpoint/session.py) |
+| 模型引用 | 从候选快照读取 `ModelRef` | Target 和内核据此定位 BlobStore 权重 | [model_ref.py](../../../../corsi/kernel/checkpoint/model_ref.py) |
 
 ## 核心模型与事实归属
 

@@ -6,6 +6,7 @@
 
 - [Evaluate and evolve your first agent](en/tutorial/01-first-evolution.md)
 - [Extend Co-RSI: implement a custom Filter operator](en/tutorial/02-first-extension.md)
+- [Workspace quickstart: pure-Python repository evolution](en/tutorial/03-workspace-quickstart.md)
 
 ## How-to guides
 
@@ -26,6 +27,8 @@
 
 ### 3. Run operations, transfer, and monitoring (operations)
 
+- [Run experiments and evaluate baselines](en/how-to/operations/run-experiment.md)
+- [Evaluate candidates and run split audits](en/how-to/operations/evaluate-candidates.md)
 - [View, resume, and compare runs](en/how-to/operations/manage-runs.md)
 - [Transfer frozen candidates for cross-task evaluation](en/how-to/operations/transfer-candidates.md)
 - [Branch from checkpoints and override configs](en/how-to/operations/branch-from-checkpoint.md)
@@ -45,11 +48,13 @@
 - [Built-in orchestrators](en/reference/orchestrator-catalog.md)
 - [Run reports](en/reference/run-reports.md)
 - [Model pricing specification](en/reference/model-pricing.md)
+- [Support matrix (frameworks, algorithms, backends)](en/reference/support-matrix.md)
 - [Supported components](en/reference/supported-components.md)
 
 ## Explanation
 
 - [Co-RSI architecture](en/explanation/architecture.md)
+- [Minimal recipes, field provenance, and Target/Scope boundaries](en/explanation/recipe-and-targets.md)
 - [Storage, dual-line snapshots, and scoped workspaces](en/explanation/storage-and-workspace.md)
 - [Run identity, scheduling, leases, and recovery](en/explanation/execution-and-recovery.md)
 - [V2 three-boundary clean sandbox architecture](en/explanation/sandbox-architecture.md)
@@ -57,11 +62,12 @@
 
 ## Examples
 
-- [SearchQA](../examples/searchqa_harness/README.md)
-- [AIME](../examples/aime_harness/README.md)
+- [SearchQA](../examples/searchqa/README.md)
+- [AIME](../examples/aime/README.md)
 - [Hello World](../examples/hello_world/README.md)
+- [Workspace Quickstart](../examples/workspace_quickstart/README.md)
 - [Paper refinement](../examples/paper_refinement/README.md)
 - [Ascend C kernels](../examples/cannbench/README.md)
-- [Unified game tasks (Tank / Tetris / Kitchen / Werewolf)](../examples/games/README.md)
+- [Unified game tasks (Tank / Tetris / Kitchen / Werewolf)](en/how-to/configure/games.md)
 - [JEV model evolution](../examples/jev_model_rsi/README.md)
 - [All official examples](../examples/README.md)

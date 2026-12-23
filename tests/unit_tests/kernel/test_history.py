@@ -13,7 +13,7 @@ import pytest
 
 from corsi.contracts.interfaces import OptimizeContext
 from corsi.contracts.models import DiagnosisReport, FileState, OperatorContext, ScopeSpec
-from corsi.kernel.execution.supervisor import ProcessExecutor, decode, encode
+from corsi.kernel.dispatch.worker import ProcessExecutor, decode, encode
 from corsi.kernel.state.history import HistoryService, WorkerHistory
 from corsi.orchestration.runtime import OrchestrationRuntime
 from corsi.substrate.storage._archive_storage import artifact_digest
@@ -362,7 +362,7 @@ def test_bound_optimize_can_use_non_parent_train_feedback(tmp_path):
 
 def test_optimize_history_can_read_visible_train_snapshot(history):
     service, snapshot, restricted, events = history
-    from corsi.substrate.evaluation.evaluation_records import manual_evaluation_key
+    from corsi.kernel.evaluation.evaluation_records import manual_evaluation_key
 
     for event in events:
         if "snapshot" in event:

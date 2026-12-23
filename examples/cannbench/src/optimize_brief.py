@@ -112,7 +112,7 @@ def build_recipe(
             source=str(seed_dir),
             include=["brief.md"],
             adapter=implementation(
-                "adapters.targets.cannbench.cannforge",
+                "corsi.adapters.target.cannbench.cannforge",
                 "CannforgeAgent",
                 dataset_root=str(dataset_root),
                 rsi_root=str(Path(rsi_root).resolve()) if str(rsi_root).strip() else "",
@@ -212,7 +212,7 @@ def main(argv=None):
         )
         return 2
     from corsi.kernel.assembly import create_run, resume_run
-    from corsi.run.model_options import model_from_env
+    from corsi.substrate.model.config import model_from_env
 
     model = model_from_env(args.env_file) if args.max_attempts > 0 else None
     recipe = build_recipe(

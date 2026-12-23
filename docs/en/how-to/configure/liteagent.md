@@ -85,7 +85,7 @@ execution_artifacts:
 max_artifact_bytes: 32 * 1024 * 1024
 ```
 
-Each item retains the first 64 MiB by default, bounded by `CORSI_BROKER_MAX_ARTIFACT_BYTES`. Missing or truncated required artifacts mark evaluation evidence incomplete. Broker copies release after archive confirmation or 24 hours. Retrieve artifact bytes by looking up record ID and path via `corsi.views.reading.execution_artifact_manifests` and calling `Archive.read_artifact_range(record_id, path, offset=..., limit=...)` (up to 1 MiB per call).
+Each item retains the first 64 MiB by default, bounded by `CORSI_BROKER_MAX_ARTIFACT_BYTES`. Missing or truncated required artifacts mark evaluation evidence incomplete. Broker copies release after archive confirmation or 24 hours. Retrieve artifact bytes by looking up record ID and path via `corsi.report.reading.execution_artifact_manifests` and calling `Archive.read_artifact_range(record_id, path, offset=..., limit=...)` (up to 1 MiB per call).
 
 ## Verify success
 

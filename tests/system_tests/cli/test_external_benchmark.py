@@ -7,7 +7,7 @@ import sys
 import pytest
 import yaml
 
-from corsi.views.metrics import formatted_scores
+from corsi.report.metrics import formatted_scores
 from tests.support.paths import PROJECT
 
 pytestmark = pytest.mark.replay_e2e
@@ -28,7 +28,7 @@ def external_entry(tmp_path, recipe_config):
     recipe_config["loop"]["max_attempts"] = 0
 
     def entry(*args, load_component=True):
-        roots = [str(PROJECT / "src"), str(PROJECT)]
+        roots = [str(PROJECT)]
         cwd = tmp_path
         if load_component:
             roots.insert(0, str(tmp_path))

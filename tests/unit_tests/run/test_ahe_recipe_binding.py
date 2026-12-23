@@ -3,13 +3,13 @@
 
 import pytest
 
-from corsi.run.experiment import load_experiment
-from corsi.run.native_methods import preflight
+from corsi.application.experiment import load_experiment
+from corsi.application.native_methods import preflight
 from tests.unit_tests.run.experiment_configurations import write_config
 
 
 def test_explicit_ahe_recipe_preserves_workswarm_and_configured_command(tmp_path):
-    from corsi.run.native_methods import method_recipe
+    from corsi.application.native_methods import method_recipe
 
     recipe = method_recipe("ahe")
     config = tmp_path / "experiment.yaml"
@@ -80,10 +80,10 @@ def test_explicit_ahe_filter_adapts_after_selection(tmp_path, schema, recipe_fil
 
     import yaml
 
+    from corsi.application.experiment import plan_experiment
+    from corsi.application.native_methods import method_recipe
+    from corsi.application.recipe.scope import query_experiment_scope
     from corsi.kernel.recipe import RecipeError, normalize_recipe
-    from corsi.run.experiment import plan_experiment
-    from corsi.run.experiment_scope import query_experiment_scope
-    from corsi.run.native_methods import method_recipe
     from tests.unit_tests.run.experiment_configurations import entry
 
     recipe = method_recipe("ahe")

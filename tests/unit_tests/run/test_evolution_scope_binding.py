@@ -6,8 +6,8 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from corsi.agents.registry import HARNESSES, harness
-from corsi.run.experiment import ExperimentError, load_experiment
+from corsi.application.experiment import ExperimentError, load_experiment
+from corsi.harness.registry import HARNESSES, harness
 from tests.unit_tests.run.experiment_configurations import configuration, write_config, write_single_config
 
 
@@ -60,7 +60,7 @@ def test_legacy_text_baseline_cannot_expand_the_trusted_resource_declaration(tmp
 
 
 def test_scope_compiles_editable_readonly_and_protected_resources():
-    from corsi.run.evolution import compile_policy
+    from corsi.application.evolution import compile_policy
 
     declarations = {"prompt": ["prompts/system.md"], "skill": ["skills/**"], "config": ["agent.yaml"]}
     profile = dict(

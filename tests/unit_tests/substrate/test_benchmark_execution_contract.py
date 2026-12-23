@@ -10,8 +10,8 @@ import pytest
 
 from corsi.contracts.benchmark import Task, execution_spec, validate_execution_input
 from corsi.kernel.assembly import RunConflict, _validate_prepared
-from corsi.kernel.execution.supervisor import decode, encode
-from corsi.substrate.evaluation.evaluator import Evaluator, _execution_result
+from corsi.kernel.dispatch.worker import decode, encode
+from corsi.kernel.evaluation.evaluator import Evaluator, _execution_result
 from corsi.substrate.preparation import ScoringContext
 from tests.support.benchmark import evaluation_prepared
 from tests.support.evaluation import Benchmark, Target

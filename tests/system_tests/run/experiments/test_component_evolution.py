@@ -7,10 +7,10 @@ import os
 import pytest
 import yaml
 
-from corsi.run.experiment import load_experiment, prepare_experiment
-from corsi.run.experiment_run import execute
-from corsi.run.resource_transfer import selected_resources
-from corsi.substrate.reporting import read_report
+from corsi.application.experiment import load_experiment, prepare_experiment
+from corsi.application.experiment_run import execute
+from corsi.application.resource_transfer import selected_resources
+from corsi.report.reporting import read_report
 from tests.support.container_resources import assert_clean
 from tests.support.liteagent_http import provider
 from tests.system_tests.substrate.sandbox.broker_experiment import (

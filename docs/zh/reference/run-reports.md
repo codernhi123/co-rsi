@@ -1,6 +1,6 @@
 # 运行报告
 
-运行报告从正式归档与已提交评测重建，读取、刷新或比较无需启动模型或评分器。报告生成与比较实现位于 [src/corsi/reports/reading.py](../../../src/corsi/reports/reading.py) 与 [src/corsi/views/comparison.py](../../../src/corsi/views/comparison.py)；方法论与四项可比性条件见 [评估、版本比较与结果解释](../explanation/evaluation-and-comparison.md)。
+运行报告从正式归档与已提交评测重建，读取、刷新或比较无需启动模型或评分器。报告生成与比较实现位于 [corsi/report/reading.py](../../../corsi/report/reading.py) 与 [corsi/report/comparison.py](../../../corsi/report/comparison.py)；方法论与四项可比性条件见 [评估、版本比较与结果解释](../explanation/evaluation-and-comparison.md)。
 
 ## 生成的产物
 
@@ -37,4 +37,4 @@
 ## 诊断与产物清单
 
 - 运行时明细日志位于实验目录的 `logs/`（或直接 Recipe 的 `logs/runtime.log`）。
-- 沙箱与网关回收的私有执行产物清单可通过 `corsi.reports.reading.execution_artifact_manifests(archive, record_id)` 查询，并经 `Archive.read_artifact_range(...)` 按字节分段读取。
+- 沙箱与网关回收的私有执行产物清单可通过 `corsi.report.reading.execution_artifact_manifests(archive, record_id)` 查询，并经 `Archive.read_artifact_range(...)` 按字节分段读取。

@@ -7,29 +7,29 @@ id: S-21-orchestration
 modules:
 - orchestration
 files:
-- src/corsi/orchestration/configuration.py
-- src/corsi/orchestration/execution.py
-- src/corsi/orchestration/workspaces.py
-- library/common/orchestrators/default.py
-- library/common/orchestrators/composite.py
-- src/corsi/orchestration/runtime.py
-- src/corsi/orchestration/search.py
-- src/corsi/orchestration/operators.py
-- library/algorithms/gepa/orchestrator.py
-- library/algorithms/skillopt/orchestrator.py
-- library/algorithms/skillopt/config.py
-- library/common/orchestrators/multi_candidate.py
-- library/algorithms/opro/orchestrator.py
-- library/algorithms/ace/orchestrator.py
-- library/algorithms/ahe/orchestrator.py
-- library/algorithms/ahe/operators/optimize/ahe_liteagent_mutator.py
-- library/common/orchestrators/artifact_group.py
-- tests/system_tests/library/common/orchestrators/test_artifact_group.py
-- src/corsi/kernel/scheduling/coordinator.py
-- src/corsi/orchestration/recipe.py
-- src/corsi/run/native_methods.py
-- src/corsi/run/hotfix.py
-- src/corsi/kernel/hotfix.py
+- corsi/orchestration/configuration.py
+- corsi/orchestration/execution.py
+- corsi/orchestration/workspaces.py
+- corsi/orchestration/orchestrator/default.py
+- corsi/orchestration/orchestrator/composite.py
+- corsi/orchestration/runtime.py
+- corsi/orchestration/search.py
+- corsi/orchestration/operators.py
+- corsi/algorithm/gepa/orchestrator.py
+- corsi/algorithm/skillopt/orchestrator.py
+- corsi/algorithm/skillopt/config.py
+- corsi/orchestration/orchestrator/multi_candidate.py
+- corsi/algorithm/opro/orchestrator.py
+- corsi/algorithm/ace/orchestrator.py
+- corsi/algorithm/ahe/orchestrator.py
+- corsi/algorithm/ahe/operators/optimize/ahe_liteagent_mutator.py
+- corsi/orchestration/orchestrator/artifact_group.py
+- tests/system_tests/orchestration/common/orchestrators/test_artifact_group.py
+- corsi/kernel/scheduling/coordinator.py
+- corsi/orchestration/recipe.py
+- corsi/application/native_methods.py
+- corsi/application/hotfix.py
+- corsi/kernel/hotfix.py
 ---
 
 
@@ -47,11 +47,11 @@ RSI Lab 是这些正式记录的管理消费者，读取、展示与控制边界
 
 ### 1.1 框架与内置实现
 
-`src/corsi/orchestration/` 仅保存 context、runtime、operators、assembly 和公共 configuration。`assembly.load(use)` 加载 Library 声明的入口模块，`assemble(use, config)` 创建编排实例并绑定上下文。入口模块导出 `Orchestrator`、`normalize_config(config)` 及 `prepare(config, **requirements)`；prepare 返回规范配置、运行身份、评估额度和是否需要逐任务版本分数，框架保存这些通用要求。入口用 `configurable_operators` 声明调用的可配置阶段，用 `fixed_operators` 提供方法固定引用。默认声明六个阶段。编排入口可用 required_training_splits 声明搜索所需题集，缺省为 Train 和 Validation。编排入口可用 `validate_recipe` 校验算法配置。有效绑定的解析与冻结由 [S-11](S-11-recipe-assembly.md) 管理。
+`corsi/orchestration/` 仅保存 context、runtime、operators、assembly 和公共 configuration。`assembly.load(use)` 加载 Library 声明的入口模块，`assemble(use, config)` 创建编排实例并绑定上下文。入口模块导出 `Orchestrator`、`normalize_config(config)` 及 `prepare(config, **requirements)`；prepare 返回规范配置、运行身份、评估额度和是否需要逐任务版本分数，框架保存这些通用要求。入口用 `configurable_operators` 声明调用的可配置阶段，用 `fixed_operators` 提供方法固定引用。默认声明六个阶段。编排入口可用 required_training_splits 声明搜索所需题集，缺省为 Train 和 Validation。编排入口可用 `validate_recipe` 校验算法配置。有效绑定的解析与冻结由 [S-11](S-11-recipe-assembly.md) 管理。
 
-通用编排位于 `library/common/orchestrators/`。GEPA、ACE、AHE、RRSI 和 OPRO 在 `library/algorithms/` 各自维护编排、配置、算法策略和唯一默认 Recipe。Recipe 的 population 入口绑定 GEPA。领域专用策略随领域或场景维护。
+通用编排位于 `corsi/orchestration/orchestrator/`。GEPA、ACE、AHE、RRSI 和 OPRO 在 `corsi/algorithm/` 各自维护编排、配置、算法策略和唯一默认 Recipe。Recipe 的 population 入口绑定 GEPA。领域专用策略随领域或场景维护。
 
-ACE 经验编号、去重、计数与 ADD 校验由 ACE Optimize 实现；共用格式解析由 `library/algorithms/ace/operators/_shared/ace/playbook.py` 维护。AHE Optimize 提取回复、过滤新运行文件、解析并保存规范 manifest；字段无法解析时记录 ahe-declined 并返回原文件，无修改保持 no_change。AHEManifestFilter 先执行 ResourceGuard，再用实际 Diff 核对声明路径。JiuwenSwarm 源码 Filter 在身份提示探测前执行同一项核对。自定义 Filter 接受候选后，AHE 编排器也在候选 Train 派发前核对声明和已提交 Diff。缺失、额外、重复和非法路径记录 rejected_filter。存在实际变更时，空 changes 同样形成拒绝。AHE Gate 对照预测与实际成绩输出归因，继续保留所有完成评估的编辑；Gate 与 Debugger 复用框架 task_scores。父本已存在的运行文件修改及删除不能被交付过滤隐藏。执行、持久化与恢复继续由框架负责。算法适配原则见[三层协作（当前设计）](../designs/D-20261116-orchestration/design.md)。
+ACE 经验编号、去重、计数与 ADD 校验由 ACE Optimize 实现；共用格式解析由 `corsi/algorithm/ace/playbook.py` 维护。AHE Optimize 提取回复、过滤新运行文件、解析并保存规范 manifest；字段无法解析时记录 ahe-declined 并返回原文件，无修改保持 no_change。AHEManifestFilter 先执行 ResourceGuard，再用实际 Diff 核对声明路径。JiuwenSwarm 源码 Filter 在身份提示探测前执行同一项核对。自定义 Filter 接受候选后，AHE 编排器也在候选 Train 派发前核对声明和已提交 Diff。缺失、额外、重复和非法路径记录 rejected_filter。存在实际变更时，空 changes 同样形成拒绝。AHE Gate 对照预测与实际成绩输出归因，继续保留所有完成评估的编辑；Gate 与 Debugger 复用框架 task_scores。父本已存在的运行文件修改及删除不能被交付过滤隐藏。执行、持久化与恢复继续由框架负责。算法适配原则见[三层协作（当前设计）](../designs/D-20261116-orchestration/design.md)。
 
 内置 LiteAgent Optimize 在无实际改动时通过 `ahe-declined.attempt_reason` 区分清单未声明改动、编辑轮次用尽、清单无效和清单与交付不符。清单未声明改动时，终态附上有长度限制的编辑器说明。编排仅将 `attempt_reason` 用于本次 `no_change` 终态，下轮诊断使用原有 `problem` 反馈。旧归档和未提供 `attempt_reason` 的 Optimize 继续用 `problem` 作为终态原因。
 
@@ -123,7 +123,7 @@ finish_attempt 只接受无修改、拒绝或失败状态。retain_update 核对
 
 PopulationOrchestrator 在新轮开始前比较累计 Train/Val 计划评测项与生效的 `max_metric_calls`。阈值可省略，由任务规模、重复次数和迭代上限推导，并归档为 `effective_max_metric_calls`。阈值达到时以 `metric_budget` 停止，已开始轮次可以完成。完美父本批次结束该轮。已有 admitted 终态用于恢复候选池。最终选择按主指标方向比较，同分保留最早版本。
 
-标准 `library/algorithms/gepa/recipe.yaml` 与 SearchQA/HotpotQA 场景使用 `GEPAMinibatchGuard`。Select 成功后登记本轮父本，编排提供已保留种群作为 Filter 的参照版本。受管 Filter 先比较优化对象的最终值，通过后复用父本报告并评测同批候选。快筛通过后安排正式 Gate。
+标准 `corsi/algorithm/gepa/recipe.yaml` 与 SearchQA/HotpotQA 场景使用 `GEPAMinibatchGuard`。Select 成功后登记本轮父本，编排提供已保留种群作为 Filter 的参照版本。受管 Filter 先比较优化对象的最终值，通过后复用父本报告并评测同批候选。快筛通过后安排正式 Gate。
 
 新路径的调用键为 attempt-N:filter，内部评估使用 attempt-N:probe:<请求摘要>，评估及用量独立持久化并通过候选、attempt 和任务条件关联。内部探测受首次固定的 Filter 阶段截止时间约束，重试和恢复不刷新期限，已提交探测结果不重执行。快筛结果与报告的业务规则见 [S-08 §3.10](S-08-basic-operators.md#310-gepa-与-train-小批量快筛)。
 
@@ -229,7 +229,7 @@ Recipe 顶层可选 `execution`，不改变 `orchestrator.operators`。第一版
 
 ## 13 方法终态和最终选择
 
-完成判据以可完整读取的报告和 `selected_version` 为前提。`attempt_limit`、`evaluation_only` 适用标准入口；方法正常搜索终态由冻结的编排解释。GEPA 接受 `epoch_limit` 或 `metric_budget`，ACE 接受 `stream_finished`，AHE 接受 `max_steps` 或 `target_score`。预算保护停止和取消不视为正常完成。已有选中版本的 deadline 终态可在允许的入口触发最终审计，原停止原因仍保留。最终审计、可比报告和冻结迁移从正式选择事实出发，各自核对其条件。 [当前终态判定](../../../src/corsi/run/native_methods.py) · [CLI](S-12-unified-cli.md#310-experiment-执行模式与最终留出)
+完成判据以可完整读取的报告和 `selected_version` 为前提。`attempt_limit`、`evaluation_only` 适用标准入口；方法正常搜索终态由冻结的编排解释。GEPA 接受 `epoch_limit` 或 `metric_budget`，ACE 接受 `stream_finished`，AHE 接受 `max_steps` 或 `target_score`。预算保护停止和取消不视为正常完成。已有选中版本的 deadline 终态可在允许的入口触发最终审计，原停止原因仍保留。最终审计、可比报告和冻结迁移从正式选择事实出发，各自核对其条件。 [当前终态判定](../../../corsi/application/native_methods.py) · [CLI](S-12-unified-cli.md#310-experiment-执行模式与最终留出)
 
 ### 13.1 生成记录与正式评测依据
 
@@ -246,7 +246,7 @@ Recipe 顶层可选 `execution`，不改变 `orchestrator.operators`。第一版
 
 编排器用受管 `runtime.map` 安排角色 Optimize，输入同一个父阵容和各自的角色任务及历史。候选并发度受角色数、`optimization_workers` 及框架并发额度约束。每个返回的候选先校验角色文件范围，再交给 Filter。通过后，只替换本角色并沿用相同的父本对手、种子和座位计划做 Val。评价不完整或存在未评分任务时记录拒绝，跳过 Gate。其余候选交给 Gate 比较两个报告，框架提交每个角色的裁决与评估引用。 [角色输入和 Gate 契约](S-08-basic-operators.md#通用产物策略与任务知识)
 
-失败、无变化、Filter 拒绝或 Gate 未接受的角色保留父本。全部角色取得终态后，编排器请求组合接受的修改并发布本轮保留阵容。该组合是下一轮的唯一父本。正式报告按各角色取其正式对照结果，组合快照本身不产出一个额外的全局评价。恢复沿同一轮键读取冻结计划、已完成调用、评价和正式裁决。已有轮末记录时直接复用发布的阵容。`artifact_group` 仅声明 `optimize`、`filter`、`gate` 三个可配置阶段（非冻结旧配置含 `select`/`rollout`/`diagnose` 占位绑定时触发 WARN 并忽略，`frozen=True` 兼容恢复）。`loop.max_attempts` 规定最多执行的群体轮数（与其余所有方法统一为外层最大轮数口径，独立种子 `orchestrator.config.evaluation_seed` 控制对局座次顺序），独立时限与预算仍由框架检查。 [实现](../../../library/common/orchestrators/artifact_group.py) · [同计划评价、独立晋升与中断恢复](../../../tests/system_tests/library/common/orchestrators/test_artifact_group.py)
+失败、无变化、Filter 拒绝或 Gate 未接受的角色保留父本。全部角色取得终态后，编排器请求组合接受的修改并发布本轮保留阵容。该组合是下一轮的唯一父本。正式报告按各角色取其正式对照结果，组合快照本身不产出一个额外的全局评价。恢复沿同一轮键读取冻结计划、已完成调用、评价和正式裁决。已有轮末记录时直接复用发布的阵容。`artifact_group` 仅声明 `optimize`、`filter`、`gate` 三个可配置阶段（非冻结旧配置含 `select`/`rollout`/`diagnose` 占位绑定时触发 WARN 并忽略，`frozen=True` 兼容恢复）。`loop.max_attempts` 规定最多执行的群体轮数（与其余所有方法统一为外层最大轮数口径，独立种子 `orchestrator.config.evaluation_seed` 控制对局座次顺序），独立时限与预算仍由框架检查。 [实现](../../../corsi/orchestration/orchestrator/artifact_group.py) · [同计划评价、独立晋升与中断恢复](../../../tests/system_tests/orchestration/common/orchestrators/test_artifact_group.py)
 
 ### 11.2 调度与兼容
 
@@ -279,7 +279,7 @@ default、multi_candidate 和 population 保存有序候选池及尝试历史。
 
 最近一次修订日期：2026-12-03。
 
-`corsi hotfix --output RUN --patch PATCH.yaml` 和 `corsi.run.hotfix.submit` 验证并追加修订；省略补丁时查询记录。RUN 接受 Experiment 根目录或直接 Recipe 目录。补丁仅开放装配后 Recipe 的 orchestrator.operators、worker、workers.<role> 和 loop 资源字段。不能增删角色或替换算法固定阶段；参数递归合并，指定新实现时替换完整绑定。明文凭据、数据集、Target、Scope、评分协议与价格表变更被拒绝。expected_revision 防止并发覆盖；无效补丁不发布请求。
+`corsi hotfix --output RUN --patch PATCH.yaml` 和 `corsi.application.hotfix.submit` 验证并追加修订；省略补丁时查询记录。RUN 接受 Experiment 根目录或直接 Recipe 目录。补丁仅开放装配后 Recipe 的 orchestrator.operators、worker、workers.<role> 和 loop 资源字段。不能增删角色或替换算法固定阶段；参数递归合并，指定新实现时替换完整绑定。明文凭据、数据集、Target、Scope、评分协议与价格表变更被拒绝。expected_revision 防止并发覆盖；无效补丁不发布请求。
 
 运行进程在最外层业务轮次通过 runtime.rounds 固定水位，然后检查停止条件和派发。同轮分支共用配置；轮内恢复使用 Journal 中完整修订快照，不消费后来提交的请求。旧归档已有该轮 attempt_started 而无配置绑定时，先用原配置完成该轮。冻结 Recipe/run 身份保持不变；请求在独立 hotfix 目录发布，Archive 仍由运行进程单写。
 
@@ -300,9 +300,9 @@ loop 开放 max_attempts、stage_timeout、stage_overrides、max_retries、total
 
 元经验独立开关，供反思、合并、排序使用，生成下一份时提供旧元经验，不进入 Target。epoch 步骤缓冲记录接受/拒绝步骤、训练失败模式及被拒补丁的 Validation 前后分数，新 epoch 清空。SearchQA 可显式开启 Train 参考答案反馈；Validation 逐题事实和 Test 不进入优化者。
 
-`loop.max_attempts` 和方法 `max_steps` 限制快速训练批次；在上限处完成的 epoch 仍可执行慢阶段，未完成的 epoch 不执行。阶段和评估使用稳定键。轮末携带 current、best、对应 Validation 引用、前一 epoch 版本、元经验和步骤缓冲，恢复复用已完成调用。分支复制两种版本及所需报告，要求方法配置、Scope 和评分条件不变。旧 `skillopt_fast` 策略与专属类已移除，旧配置不再接受，也不自动映射到新方法。旧运行使用原版本环境恢复，新实验使用 `skillopt` 和独立输出目录。实现位于 `library/algorithms/skillopt/`，配置见[支持清单](../../../docs/zh/reference/supported-components.md)。
+`loop.max_attempts` 和方法 `max_steps` 限制快速训练批次；在上限处完成的 epoch 仍可执行慢阶段，未完成的 epoch 不执行。阶段和评估使用稳定键。轮末携带 current、best、对应 Validation 引用、前一 epoch 版本、元经验和步骤缓冲，恢复复用已完成调用。分支复制两种版本及所需报告，要求方法配置、Scope 和评分条件不变。旧 `skillopt_fast` 策略与专属类已移除，旧配置不再接受，也不自动映射到新方法。旧运行使用原版本环境恢复，新实验使用 `skillopt` 和独立输出目录。实现位于 `corsi/algorithm/skillopt/`，配置见[支持清单](../../../docs/zh/reference/supported-components.md)。
 
-SkillOpt 的配置、分组、调度、补丁与反馈边界由 `tests/unit_tests/library/algorithms/skillopt/test_skillopt.py` 验证；`tests/system_tests/library/algorithms/skillopt/test_skillopt_runtime.py` 从正式 Recipe 验证严格准入、步骤缓冲、当前/最佳版本分离、调用复用及来源离线后的分支继续。SearchQA 的 Train 参考答案开关与 Validation/Test 隔离由 `tests/unit_tests/adapters/benchmarks/searchqa/test_searchqa_scenario.py` 验证。
+SkillOpt 的配置、分组、调度、补丁与反馈边界由 `tests/unit_tests/algorithm/skillopt/test_skillopt.py` 验证；`tests/system_tests/algorithm/skillopt/test_skillopt_runtime.py` 从正式 Recipe 验证严格准入、步骤缓冲、当前/最佳版本分离、调用复用及来源离线后的分支继续。SearchQA 的 Train 参考答案开关与 Validation/Test 隔离由 `tests/unit_tests/adapters/benchmark/searchqa/test_searchqa_scenario.py` 验证。
 
 ## Composite 阶段编排
 

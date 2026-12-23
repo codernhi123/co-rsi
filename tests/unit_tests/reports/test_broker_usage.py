@@ -8,7 +8,7 @@ import pytest
 
 
 def test_model_usage_explanation_is_conservative_and_keeps_raw_facts():
-    from corsi.reports.usage import explain
+    from corsi.report.usage import explain
 
     grading = dict(
         metering="none",
@@ -36,7 +36,7 @@ def test_model_usage_explanation_is_conservative_and_keeps_raw_facts():
 
 @pytest.mark.parametrize("target_complete", [True, False])
 def test_swebench_explains_unmetered_grading_without_hiding_missing_model_data(target_complete):
-    from corsi.reports.usage import explain
+    from corsi.report.usage import explain
 
     missing = int(not target_complete)
     facts = [
@@ -75,7 +75,7 @@ def test_swebench_explains_unmetered_grading_without_hiding_missing_model_data(t
 def test_new_grading_record_cannot_hide_model_usage_missing_in_older_report(tmp_path):
     from types import SimpleNamespace
 
-    from corsi.reports.usage import committed_facts, explain
+    from corsi.report.usage import committed_facts, explain
 
     model = dict(
         metering="external",

@@ -6,8 +6,8 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from corsi.application.recipe.loader import load_config
 from corsi.kernel.recipe import normalize_recipe
-from corsi.run.config import load_config
 from examples.artifact_harness_coevolution.seed.src.pipeline import summarize_logs
 from examples.artifact_harness_coevolution.src.evaluator import (
     PipelineBenchmark,

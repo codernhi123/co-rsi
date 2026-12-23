@@ -16,12 +16,12 @@ from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, bui
 from tests.support.benchmark import evaluation_prepared
 from tests.unit_tests.kernel.runtime_scenarios import Benchmark as BaseBenchmark
 from tests.unit_tests.kernel.runtime_scenarios import Operators as BaseOperators
-from tests.unit_tests.library.common.experience.history_pipeline import make
+from tests.unit_tests.orchestration.common.experience.history_pipeline import make
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Kernel imports require POSIX")
 def test_external_usage_keeps_diagnose_and_optimize_stages(tmp_path, monkeypatch):
-    from corsi.kernel.execution import worker_model
+    from corsi.kernel.dispatch import worker_model
 
     for name, method in (("planning", "diagnose"), ("coding", "optimize"), ("legacy", None)):
         directory = tmp_path / name
@@ -121,7 +121,7 @@ def make_kernel(directory, *, use="population"):
     operators = {stage.value: spec("Operators", log=str(directory / "ops.log")) for stage in Stage}
     operators["optimize"]["config"]["optimization_object"] = dict(kind="instruction", paths=["main.py"])
     operators["rollout"] = dict(
-        module="library.algorithms.gepa.operators.rollout.gepa_minibatch_sampler",
+        module="corsi.algorithm.gepa.operators.rollout.gepa_minibatch_sampler",
         name="GEPAMinibatchSampler",
         config={},
         retry_safe=True,
@@ -161,7 +161,7 @@ def test_builtin_persistent_paths_are_isolated_without_changing_old_binding(tmp_
     from corsi.kernel.hotfix import state_binding
 
     original = dict(
-        module="library.common.operators.optimize.agentic_mutator",
+        module="corsi.orchestration.operator.optimize.agentic_mutator",
         name="AgenticMutator",
         config=dict(
             session=dict(enabled=True, directory="old-session", scope_id="original", model="model")

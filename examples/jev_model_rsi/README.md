@@ -6,9 +6,9 @@
 
 ### 准备题池和运行盲评
 
-需要可用的 Qwen3.5-4B 权重、CUDA GPU、PyTorch、Transformers、PEFT、Datasets，以及独立的 HarnessJevBench、DataJevBench 和 Piccolo 源码及其运行依赖。题池第一层从 When2Call、RAGTruth 和 UltraFeedback 构造锚点，后两层由脚本用固定种子生成决策任务，保留数据源版本、样本清单和 `pool_audit.json`（含对 Val 和官方 Test 的 13-gram 去污染结果）。 [题池构造](prepare_pool.py)
+需要可用的 Qwen3.5-4B 权重、CUDA GPU、PyTorch、Transformers、PEFT、Datasets，以及独立的 HarnessJevBench、DataJevBench 和 Piccolo 源码及其运行依赖。题池第一层从 When2Call、RAGTruth 和 UltraFeedback 构造锚点，后两层由脚本用固定种子生成决策任务，保留数据源版本、样本清单和 `pool_audit.json`（含对 Val 和官方 Test 的 13-gram 去污染结果）。[题池构造](prepare_pool.py)
 
-激活装好 CO-RSI 和上述依赖的 Python 环境，在仓库根目录准备题池、执行单 GPU 子集验收后运行官方盲评。盲评脚本从本次 BlobStore 解析选中模型，在两个官方评估器中使用同一个 [推理引擎附件](official_eval/official_eval_engine.py)。
+激活装好 CO-RSI 和上述依赖的 Python 环境，在仓库根目录准备题池、执行单 GPU 子集验收后运行官方盲评。盲评脚本从本次 BlobStore 解析选中模型，在两个官方评估器中使用同一个[推理引擎附件](official_eval/official_eval_engine.py)。
 
 ```sh
 study=./local_runs/jev-blind-study
@@ -27,7 +27,7 @@ python -m examples.jev_model_rsi.official_eval.run_official_blind_eval \
 
 ### 历史实测参考
 
-历史批次使用 3,228 条去污染题池记录，训练累计抽样 958 条并执行 240 步，训练消耗为 0.181 GPU 小时。 [历史实测汇总](https://gitcode.com/Agent_RSI/CO-RSI/blob/9286314358a0e5c60f788bbc72f62052c6d6e9a1/experiments/RESULTS_SUMMARY.md) · [历史复现脚本](https://gitcode.com/Agent_RSI/CO-RSI/tree/9286314358a0e5c60f788bbc72f62052c6d6e9a1/experiments/jev_model_rsi)
+历史批次使用 3,228 条去污染题池记录，训练累计抽样 958 条并执行 240 步，训练消耗为 0.181 GPU 小时。[历史实测汇总](https://gitcode.com/Agent_RSI/CO-RSI/blob/9286314358a0e5c60f788bbc72f62052c6d6e9a1/experiments/RESULTS_SUMMARY.md) · [历史复现脚本](https://gitcode.com/Agent_RSI/CO-RSI/tree/9286314358a0e5c60f788bbc72f62052c6d6e9a1/experiments/jev_model_rsi)
 
 | 权重 | DataJevBench 准确率 | DataJevBench ECE | HarnessJevBench Hard | HarnessJevBench Soft TV |
 | --- | ---: | ---: | ---: | ---: |
@@ -43,7 +43,7 @@ python -m examples.jev_model_rsi.official_eval.run_official_blind_eval \
 在已安装 CO-RSI 且可以访问 Docker 的宿主机上，使用当前 CO-RSI LiteAgent Task 镜像。若从源码构建，可在仓库根目录执行以下命令。
 
 ```sh
-docker build --target framework -f containers/agents/Dockerfile -t corsi-hybrid-liteagent:local .
+docker build --target framework -f corsi/substrate/container/runtime/Dockerfile -t corsi-hybrid-liteagent:local .
 ```
 
 准备可用的模型服务，并在环境中设置 `CORSI_EXAMPLE_API_KEY`、`CORSI_EXAMPLE_BASE_URL` 和 `CORSI_EXAMPLE_MODEL`。Broker 需允许所选 Task 镜像及模型，并启用 `liteagent_jev_service`。将 `CORSI_BROKER_JEV_HOST` 设为容器能访问的模型宿主地址，使用已有 Broker 时设置 `CORSI_BROKER_URL` 和 `CORSI_BROKER_SECRET_FILE`。[运行环境说明](../../docs/zh/how-to/operations/manage-runs.md)

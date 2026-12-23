@@ -14,7 +14,7 @@ class ContainerWorker:
 
 
 def assert_outer_timeout_cleanup(tmp_path, monkeypatch, *, broker_type, image):
-    from corsi.kernel.execution.supervisor import ProcessExecutor
+    from corsi.kernel.dispatch.worker import ProcessExecutor
     from tests.support.container_resources import assert_owned_removed
     from tests.support.sandbox_broker import service
 

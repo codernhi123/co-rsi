@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.run import hotfix
-from corsi.run.meta_agent.policy import PROMPT_PARAMETER, check_patch
-from library.common.operators.optimize.meta_prompt_repair import PATH, MetaPromptRepair
+from corsi.application import hotfix
+from corsi.application.meta_agent.policy import PROMPT_PARAMETER, check_patch
+from corsi.orchestration.operator.optimize.meta_prompt_repair import PATH, MetaPromptRepair
 
 
 def inputs():
@@ -47,7 +47,7 @@ def test_prompt_policy_rejects_additional_changes_and_large_replacements():
             use="default",
             operators=dict(
                 optimize=dict(
-                    module="library.common.operators.optimize.meta_prompt_repair",
+                    module="corsi.orchestration.operator.optimize.meta_prompt_repair",
                     name="MetaPromptRepair",
                     config=dict(repair=None),
                 )
@@ -68,7 +68,7 @@ def test_prompt_policy_rejects_additional_changes_and_large_replacements():
 
 
 def test_prompt_diagnosis_reads_train_public_feedback_only(tmp_path, monkeypatch):
-    from corsi.run.meta_agent import observation
+    from corsi.application.meta_agent import observation
 
     content, _ = inputs()
     (tmp_path / "evaluations").mkdir()
@@ -130,7 +130,7 @@ def test_prompt_diagnosis_reads_train_public_feedback_only(tmp_path, monkeypatch
         orchestrator=dict(
             use="default",
             operators=dict(
-                optimize=dict(module="library.common.operators.optimize.meta_prompt_repair", name="MetaPromptRepair")
+                optimize=dict(module="corsi.orchestration.operator.optimize.meta_prompt_repair", name="MetaPromptRepair")
             ),
         )
     )

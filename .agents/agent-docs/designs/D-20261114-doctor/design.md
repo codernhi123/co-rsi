@@ -7,10 +7,10 @@ id: D-20261114-doctor
 modules:
 - doctor
 files:
-- src/corsi/doctor.py
-- src/corsi/doctor_probes.py
-- src/corsi/kernel/execution/preflight.py
-- src/corsi/substrate/input_resources.py
+- corsi/application/doctor.py
+- corsi/application/doctor_probes.py
+- corsi/kernel/dispatch/preflight.py
+- corsi/substrate/input_resources.py
 sources:
 - id: S_20_doctor
   author: zhangzhongteng
@@ -47,23 +47,23 @@ Doctor 在创建业务资源或正式运行前，统一核对宿主平台（含�
 本模块维护宿主预检与诊断编排（`doctor.py`）、显式授权的容器/模型主动探测（`doctor_probes.py`）、受管进程范围自检（`preflight.py`）和组件 `input_resources` 声明校验（`input_resources.py`）。CLI 参数解析与退出码映射归 [S-12](../../specs/S-12-unified-cli.md)，Recipe/Experiment 校验核心归 [S-11](../../specs/S-11-recipe-assembly.md)，进程结束证明归 [S-10](../../specs/S-10-managed-execution.md)，费用与报价口径归 [S-06](../../specs/S-06-call-metering.md)。
 
 ```text
-src/corsi/
+corsi/
 ├── doctor.py                       # host_checks、wsl2/EOL 检查、环境检查与 diagnose 编排
 ├── doctor_probes.py                # --deep 容器创建删除探测与 --probe-model 最小模型探测
-├── kernel/execution/
+├── kernel/dispatch/
 │   └── preflight.py                # --active 最小短命进程范围自检 (scope_self_check)
 └── substrate/
     └── input_resources.py          # 校验组件 input_resources(config) 绝对路径与类型声明
 ```
 
-入口见 [doctor.py](../../../../src/corsi/doctor.py)、[doctor_probes.py](../../../../src/corsi/doctor_probes.py)、[preflight.py](../../../../src/corsi/kernel/execution/preflight.py) 与 [input_resources.py](../../../../src/corsi/substrate/input_resources.py)。
+入口见 [doctor.py](../../../../corsi/application/doctor.py)、[doctor_probes.py](../../../../corsi/application/doctor_probes.py)、[preflight.py](../../../../corsi/kernel/dispatch/preflight.py) 与 [input_resources.py](../../../../corsi/substrate/input_resources.py)。
 
 | 组成部分 | 负责的行为 | 交接对象与内容 | 代码入口 |
 | --- | --- | --- | --- |
-| 静态诊断与编排 | 执行 `host_checks`（`host.python`、`process.scope`、`wsl.filesystem`）、`workspace_eol_check`、`config.data`、`environment_checks` 与 `broker.readiness` | 向 CLI（`S-12`）与启动 preflight 输出脱敏 `checks` 列表 | [doctor.py](../../../../src/corsi/doctor.py) |
-| 显式主动探测 | 仅在 `--deep` / `--probe-model` 授权下创建并清理本地测试容器或发送单次 16-token 模型探针 | 将探测结果与失败残留证据交回 `diagnose()` | [doctor_probes.py](../../../../src/corsi/doctor_probes.py) |
-| 范围自检 | 启动 5 秒短命 `ScopeCheck.wait` 子进程，证明观测、终止与回收完整 | 为 `process.scope (mode=active)` 与 `--components` 前置门禁提供实证 | [preflight.py](../../../../src/corsi/kernel/execution/preflight.py) |
-| 输入资源声明校验 | 校验组件 `input_resources(config)` 返回的 `field`/`path`/`kind` 绝对路径规范，不按字段名猜测 | 将合法清单交由 `input_resource_checks` 按静态文件或延迟计划核对 | [input_resources.py](../../../../src/corsi/substrate/input_resources.py) |
+| 静态诊断与编排 | 执行 `host_checks`（`host.python`、`process.scope`、`wsl.filesystem`）、`workspace_eol_check`、`config.data`、`environment_checks` 与 `broker.readiness` | 向 CLI（`S-12`）与启动 preflight 输出脱敏 `checks` 列表 | [doctor.py](../../../../corsi/application/doctor.py) |
+| 显式主动探测 | 仅在 `--deep` / `--probe-model` 授权下创建并清理本地测试容器或发送单次 16-token 模型探针 | 将探测结果与失败残留证据交回 `diagnose()` | [doctor_probes.py](../../../../corsi/application/doctor_probes.py) |
+| 范围自检 | 启动 5 秒短命 `ScopeCheck.wait` 子进程，证明观测、终止与回收完整 | 为 `process.scope (mode=active)` 与 `--components` 前置门禁提供实证 | [preflight.py](../../../../corsi/kernel/dispatch/preflight.py) |
+| 输入资源声明校验 | 校验组件 `input_resources(config)` 返回的 `field`/`path`/`kind` 绝对路径规范，不按字段名猜测 | 将合法清单交由 `input_resource_checks` 按静态文件或延迟计划核对 | [input_resources.py](../../../../corsi/substrate/input_resources.py) |
 | 相邻模块 | `S-11` 负责配方规范化与组件契约校验；`S-12` 负责 `exit_code` 计算与 JSON/text 输出；`broker_environment` 负责本机/外部 Broker 就绪查询 | 消费冻结配置 `frozen=True` 与各组件检查证据 | [S-11](../../specs/S-11-recipe-assembly.md) · [S-12](../../specs/S-12-unified-cli.md) |
 
 ## 核心模型与事实归属
@@ -100,7 +100,7 @@ flowchart TD
 1. **宿主平台与 WSL2/行尾前置防线**：
    - **纯原生 Windows (`win32`) 拒绝支持**：`host_checks()` 检测到 `sys.platform == "win32"` 时，`host.python` 直接返回 `fail`（`Pure native Windows is unsupported; run CO-RSI inside WSL2 + Docker.`），并在 `remediation` 中引导用户安装 WSL2 (Ubuntu) + Docker Desktop WSL2 后端且将工作区迁入 Linux 原生文件系统（`~/`）。仅在 `linux` 或 `darwin` 上且 Python 版本满足 `>=3.11,<3.14` 时判定 `pass`。
    - **WSL2 `/mnt/<drive>` DrvFs 降速路径拦截 (`wsl.filesystem`)**：`is_wsl2()` 通过 `WSL_DISTRO_NAME` / `WSL_INTEROP` 环境变量或读取 `/proc/version` 中是否包含 `microsoft` 识别 WSL2；`wsl2_filesystem_check()` 将目标路径 `resolve()` 后匹配 `^/mnt/[A-Za-z](?:/|$)`，命中即返回 `fail` 并指引迁至 WSL2 原生 ext4 文件系统以恢复 POSIX 权限语义与 I/O 性能；非 WSL2 宿主则标为 `skip`（`required=False`）。
-   - **工作区行尾符校验 (`workspace.eol`)**：当当前工作目录存在 `.gitattributes` 时，`diagnose()` 调用 `workspace_eol_check()` 检查 `.gitattributes` 是否存在且包含 `eol=lf` 规则，并抽样扫描根目录下及 `containers`/`src`/`adapters` 子目录（跳过 `.git`/`__pycache__`/`.venv`/`node_modules` 及 `src/corsi/agents/codex/seed`，每目录上限 500 个）中的 `.sh` 与 `.py` 文件；若任一文件包含 CRLF（`b"\r\n"`），立即返回 `fail`（保留最多 20 个违规文件列表），指引使用 `git add --renormalize .` 或 `dos2unix` 修复。
+   - **工作区行尾符校验 (`workspace.eol`)**：当当前工作目录存在 `.gitattributes` 时，`diagnose()` 调用 `workspace_eol_check()` 检查 `.gitattributes` 是否存在且包含 `eol=lf` 规则，并抽样扫描根目录下及 `containers`/`src`/`adapters` 子目录（跳过 `.git`/`__pycache__`/`.venv`/`node_modules` 及 `corsi/harness/codex/seed`，每目录上限 500 个）中的 `.sh` 与 `.py` 文件；若任一文件包含 CRLF（`b"\r\n"`），立即返回 `fail`（保留最多 20 个违规文件列表），指引使用 `git add --renormalize .` 或 `dos2unix` 修复。
 2. **配置规范化与冻结重检**：Recipe 直接进入 `load_recipe(..., components=False)`；Experiment 先经 `plan_experiment` 生成内存 Recipe、数据缓存计划与 `generated_resources` 延迟清单，再进入 `normalize_recipe(..., components=False)`。当启用 `--components` 时，由于静态阶段已解析并固定方法归属绑定，第二次调用采用 `normalize_recipe(..., frozen=True)`，避免将 AHE 注入的固定 Gate 误判为用户越权覆盖。
 3. **非侵入环境与资源检查**：`environment_checks()` 仅针对激活引用的原生组件（`NATIVE_TYPES`）与 Broker 容器会话检查环境变量存在性、后端脚本/解释器可读可执行性（其中 Broker 容器模式的网关密钥和地址仅在调度端忽略，不因调度端无 Docker CLI 而失败）、`data.cache` SHA-256、价格表与 `run.directory` 父目录写权限；未声明 `input_resources` 的第三方组件标为 `skip` 而不是失败或放行。
 4. **显式主动探测**：`--active` 运行 5 秒短命 `ScopeCheck.wait`；`--deep` 必须配合 `--image` 对已有本地镜像执行 `docker image inspect` -> `docker create --pull=never --network=none` -> `docker rm -f`（绝不拉取镜像）；`--probe-model` 先向 `stderr` 警示可能产生费用，再向 OpenAI-compatible 服务的 `/chat/completions` 发送单次无重定向、最多 16 输出 token、无重试请求（30 秒超时）。

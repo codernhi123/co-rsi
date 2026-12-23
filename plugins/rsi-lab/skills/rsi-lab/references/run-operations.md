@@ -24,7 +24,7 @@
 
 创建配置与启动容器是两个动作。先核对配置和 dry run 命令，再执行授权范围内的运行。
 
-1. 调用 `rsi_lab_run action=create_experiment`，传 platform_root、name、base。base 使用目录返回的路径，如 `examples/searchqa_harness/searchqa.yaml`；operators 只覆盖所选阶段，counts 可指定 train/val/test，max_attempts 和 token_limit 按需要填写。返回配置位于 `local_runs/.rsi_lab/configs/generated/<name>.yaml`。
+1. 调用 `rsi_lab_run action=create_experiment`，传 platform_root、name、base。base 使用目录返回的路径，如 `examples/searchqa/recipe.yaml`；operators 只覆盖所选阶段，counts 可指定 train/val/test，max_attempts 和 token_limit 按需要填写。返回配置位于 `local_runs/.rsi_lab/configs/generated/<name>.yaml`。
 2. 调用 `action=start`，传 run_name、experiment 和 `dry_run=true`。experiment 使用生成或目录返回的配置标识；核对 commands 的实际步骤、镜像、目录和模型环境文件。dry run 不启动实验流水线，但可能探测镜像解释器及建立缓存目录。
 3. 用户授权已覆盖模型调用与预算后，以相同参数传 `dry_run=false, confirm=true`。缺少授权范围时先说明预计调用范围并询问。
 4. start 返回启动结果；使用 monitor detail 查看实验进度与终态。
@@ -70,4 +70,4 @@ Harness 数据缓存位于 `local_runs/.rsi_lab/dataset-cache`。是否下载由
 
 ## 核对实现
 
-操作与工具返回不一致时，定位 `apps/rsi_lab/tools/rsi_lab_run_tool.py`、`rsi_lab_monitor_tool.py` 的实际 schema，页面路由查 `rsi_lab_api.py`，命令与控制流程查 `rsi_lab_core.py`（插件包内对应 `plugins/rsi-lab/tools/`）。
+操作与工具返回不一致时，定位 `corsi/lab/tools/rsi_lab_run_tool.py`、`rsi_lab_monitor_tool.py` 的实际 schema，页面路由查 `rsi_lab_api.py`，命令与控制流程查 `rsi_lab_core.py`（插件包内对应 `plugins/rsi-lab/tools/`）。

@@ -55,7 +55,7 @@ def test_cann_target_uses_project_projection(tmp_path: Path, monkeypatch) -> Non
     import tarfile
     from types import SimpleNamespace
 
-    from adapters.targets.cannbench.product import CannBenchProduct
+    from corsi.adapters.target.cannbench.product import CannBenchProduct
 
     store = SnapshotStore(tmp_path, FileRules(lambda _: True, "test"))
     snapshot = store.save(

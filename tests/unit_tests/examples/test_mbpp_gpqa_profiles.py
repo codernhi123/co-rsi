@@ -2,13 +2,14 @@
 
 import pytest
 
-from corsi.run.experiment import plan_experiment
+from corsi.application.experiment import plan_experiment
+from tests.support.paths import PROJECT
 
 
 @pytest.mark.parametrize("name,sizes,attempts", [("mbpp", (371, 90, 500), 47), ("gpqa", (199, 50, 198), 25)])
 @pytest.mark.parametrize("full", [False, True])
 def test_skill_profiles(name, sizes, attempts, full, tmp_path):
-    cfg = f"builtin:{name}/liteagent{'-full' if full else ''}.yaml"
+    cfg = PROJECT / f"examples/{name}/liteagent{'-full' if full else ''}.yaml"
     plan = plan_experiment(cfg, tmp_path / "run", operation="run")
     baseline = plan_experiment(cfg, tmp_path / "baseline", operation="evaluate")
     recipe = plan["recipe"]

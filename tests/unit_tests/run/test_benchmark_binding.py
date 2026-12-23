@@ -9,10 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from corsi.adapters.benchmarks.binding import resolve_reference, resolve_type
-from corsi.run.config import infer_strategy
+from corsi.adapters.benchmark.binding import resolve_reference, resolve_type
+from corsi.application.recipe.loader import infer_strategy
 from tests.support.benchmarks.reference_answer import ReferenceAnswerBenchmark
-from tests.support.paths import PROJECT
 from tests.unit_tests.run.experiment_configurations import configuration
 
 
@@ -35,7 +34,7 @@ def test_pair_and_registered_default(name):
 
 @pytest.mark.parametrize(
     ("variant", "source", "module", "name"),
-    [("text-em-f1", "local", "adapters.benchmarks.searchqa.benchmark", "SearchQAText")],
+    [("text-em-f1", "local", "corsi.adapters.benchmark.searchqa.benchmark", "SearchQAText")],
 )
 def test_named_benchmark_resolves_protocol_and_metering(variant, source, module, name):
     named = dict(
@@ -88,7 +87,7 @@ class PlannedText(ReferenceAnswerBenchmark):
 
 
 def test_experiment_materializes_the_selected_provider_without_rebinding(tmp_path, monkeypatch):
-    from corsi.run.experiment import prepare_validated_experiment, validate_experiment
+    from corsi.application.experiment import prepare_validated_experiment, validate_experiment
 
     for key, value in {
         "OPENAI_API_KEY": "offline-fixture",
@@ -96,8 +95,13 @@ def test_experiment_materializes_the_selected_provider_without_rebinding(tmp_pat
         "MODEL_NAME": "offline",
     }.items():
         monkeypatch.setenv(key, value)
-    source = PROJECT / "examples/hello_world/pi.yaml"
-    config = yaml.safe_load(source.read_text())
+    config = {
+        "name": "pi-hello-world",
+        "target": {"kind": "agent", "backend": "pi", "system_prompt": "Follow instructions."},
+        "orchestrator": {"use": "evaluation", "operators": {}},
+        "loop": {"max_attempts": 0, "run_seed": 42},
+        "evaluation": {},
+    }
     config["evaluation"]["benchmark"] = dict(
         module=__name__,
         name="PlannedText",
@@ -137,8 +141,8 @@ def test_experiment_materializes_the_selected_provider_without_rebinding(tmp_pat
 
 
 def test_same_scoring_protocol_does_not_allow_another_datasets_manifest(tmp_path):
-    from adapters.benchmarks.nq import data
-    from adapters.benchmarks.triviaqa.benchmark import TriviaQA
+    from corsi.adapters.benchmark.nq import data
+    from corsi.adapters.benchmark.triviaqa.benchmark import TriviaQA
 
     source = tmp_path / "test.jsonl"
     row = dict(qid="first", question="An MRQA question?", context="Some context", answers=["42"])

@@ -9,12 +9,12 @@ import sys
 import pytest
 
 from corsi.adapters.shared import broker_task as broker_target
-from corsi.agents.jiuwenswarm import materialize_smoke
-from corsi.agents.jiuwenswarm import runner as native
+from corsi.adapters.shared.experiment_broker import ExperimentBroker
+from corsi.harness.jiuwenswarm import materialize_smoke
+from corsi.harness.jiuwenswarm import runner as native
 from corsi.substrate.sandbox.client import SandboxError
-from corsi.substrate.sandbox.experiment_broker import ExperimentBroker
 from tests.support.sandbox_broker import SECRET, Engine, request, service
-from tests.unit_tests.agents.jiuwenswarm.broker_payload import llm, task_payload
+from tests.unit_tests.harness.jiuwenswarm.broker_payload import llm, task_payload
 
 
 @pytest.fixture
@@ -93,7 +93,7 @@ def test_jiuwen_task_command_runs_first_available_entry(
     selected,
 ):
     paths = {
-        "current": "adapters/targets/harness/jiuwenswarm.py",
+        "current": "corsi/adapters/target/harness/jiuwenswarm.py",
         "archived": "corsi/adapters/targets/harness/jiuwenswarm.py",
         "runner": "corsi/agents/jiuwenswarm/runner.py",
     }
