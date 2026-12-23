@@ -93,6 +93,12 @@ class LocalTarget(Target):
 
     @classmethod
     def validate_execution_spec(cls, config, spec):
+        if config.get("interactive_sandbox"):
+            from corsi.harness.liteagent.runtime.interactive_sandbox import require_available
+
+            if spec.get("workspace", {}).get("kind") != "interactive_env":
+                raise ValueError("Isolated LiteAgent requires an interactive benchmark")
+            require_available()
         if "workspace" not in spec:
             return
         kind = spec["workspace"].get("kind")
@@ -705,7 +711,13 @@ class LocalTarget(Target):
                         raise
             answer, trace, usage, error = result
             complete = cancelled is None and usage_is_complete(usage)
-            kind = self._failure_kind(error, trace, workspace=None, usage_complete=complete)
+            kind = self._failure_kind(
+                error,
+                trace,
+                workspace=None,
+                usage_complete=complete,
+                interactive_env=env_mode,
+            )
             evidence = redact(
                 dict(
                     snapshot_id=snapshot_id,
@@ -811,11 +823,13 @@ class LocalTarget(Target):
             facts["answer"] = evidence["answer"]
         return facts
 
-    def _failure_kind(self, error, trace, *, workspace, usage_complete):
+    def _failure_kind(self, error, trace, *, workspace, usage_complete, interactive_env=False):
         del usage_complete
         if error and error.startswith("EnvironmentInfrastructureError:"):
             return "configuration"
-        if not error or workspace is None:
+        if not error:
+            return None
+        if workspace is None and not interactive_env:
             return classify_failure(error, trace, model_request_timeout=self.config.get("model_request_timeout"))
         return classify_failure(error, trace, scoreable_workspace=True)
 

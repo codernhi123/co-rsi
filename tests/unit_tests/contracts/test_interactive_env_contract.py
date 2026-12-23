@@ -356,3 +356,113 @@ def test_zero_call_candidate_traceback_is_execution_failure():
         )
         == "configuration"
     )
+
+
+def test_local_target_classifies_interactive_transport_failure_as_transient(tmp_path, monkeypatch):
+    _FakeEnv.behavior = "success"
+    _FakeEnv.events = []
+    _FakeEnv.last_token = None
+    for key, value in {
+        "OPENAI_API_KEY": "test-api-key",
+        "OPENAI_BASE_URL": "https://example.invalid/v1",
+        "MODEL_NAME": "m",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    snapshot = _make_snapshot(run_dir)
+    conditions = {
+        "workspace": {
+            "kind": "interactive_env",
+            "provider": f"{__name__}:_FakeEnv",
+            "config": {},
+        },
+        "result": {"kind": "env_artifacts", "artifact_name": "fake_state"},
+    }
+    target = LocalTarget.from_runtime(
+        dict(backend="liteagent", max_turns=3, timeout=30, max_tokens=128, failure_policy="score"),
+        dict(directory=run_dir, run_id="run", conditions=conditions),
+    )
+    task = Task("t1", digest(b"t1"), "train", {"prompt": "Solve"}, execution_input={"environment": {"seed": 1}})
+    usage = UsageStats(prompt_tokens=3, completion_tokens=2, total_tokens=5, llm_calls=1)
+    trace = [
+        {
+            "type": "model_usage",
+            "status_code": None,
+            "error": "Model transport/protocol failure",
+            "error_stage": "response_headers",
+            "error_kind": "http_protocol",
+            "network_error_type": "remote_disconnect",
+        }
+    ]
+
+    async def fake_arun(self, materialized_dir, task_prompt, working_dir, ctx=None):
+        return "", trace, usage, "llm_error: 502 - Model gateway failed"
+
+    monkeypatch.setattr(LiteAgentAdapter, "arun_task", fake_arun)
+
+    with pytest.raises(AdapterError) as exc_info:
+        target.execute(snapshot.snapshot_id, task, timeout=30)
+    assert exc_info.value.fatal is False
+    assert exc_info.value.retryable is True
+    assert exc_info.value.facts["output"]["failure_kind"] == "transient"
+
+
+def test_interactive_sandbox_execute_candidate_separates_candidate_and_bwrap_errors(tmp_path, monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from corsi.harness.liteagent.runtime import process as proc_mod
+
+    @asynccontextmanager
+    async def _fake_sandbox(_source, entry, request):
+        yield (["fake"], request)
+
+    class _FakeProcess:
+        def __init__(self, stderr):
+            self._stderr = stderr
+            self.process = SimpleNamespace(returncode=1)
+
+        async def execute(self, *_args, **_kwargs):
+            return b"", self._stderr
+
+    monkeypatch.setattr(proc_mod, "sandbox_command", _fake_sandbox)
+    cfg = {
+        "llm": {"model_name": "m", "model_api": "chat_completions"},
+        "interactive_sandbox": True,
+        "runtime_tools": {"url": "http://127.0.0.1:1/call", "token": "sim-secret-token", "tools": []},
+    }
+
+    monkeypatch.setattr(
+        proc_mod,
+        "ProcessRun",
+        lambda: _FakeProcess(b'File "/candidate/rails/bad.py", line 1\nNameError: name AgentRail is not defined\n'),
+    )
+    cand_res = asyncio.run(
+        proc_mod.execute_candidate(
+            tmp_path,
+            "prompt",
+            tmp_path,
+            cfg,
+            model_address="http://127.0.0.1:1/v1",
+            task_token="tok",
+        )
+    )
+    assert cand_res.status == "error"
+    assert cand_res.error_message.startswith("RuntimeError: LiteAgent process failed:")
+
+    monkeypatch.setattr(proc_mod, "ProcessRun", lambda: _FakeProcess(b"bwrap: namespace failed\n"))
+    infra_res = asyncio.run(
+        proc_mod.execute_candidate(
+            tmp_path,
+            "prompt",
+            tmp_path,
+            cfg,
+            model_address="http://127.0.0.1:1/v1",
+            task_token="tok",
+        )
+    )
+    assert infra_res.status == "error"
+    assert infra_res.error_message.startswith("EnvironmentInfrastructureError: isolated LiteAgent startup failed:")

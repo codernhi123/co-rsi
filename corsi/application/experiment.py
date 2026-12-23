@@ -456,6 +456,15 @@ def _validate_config(value, path, sources):
         target["components"] = declarations
     if task_kind == "interactive_env" and runtime.get("container_image"):
         raise ExperimentError("interactive_env currently requires host execution")
+    if target["backend"] == "liteagent" and resource_profile == "resources-full":
+        standalone_evaluation = orchestrator["use"] == "evaluation"
+        if task_kind != "interactive_env" or (strategy != "wallace" and not standalone_evaluation):
+            raise ExperimentError(
+                "LiteAgent resources-full requires an interactive benchmark and Wallace or evaluation"
+            )
+        if runtime.get("interactive_sandbox", True) is not True or runtime.get("enable_file_tools"):
+            raise ExperimentError("LiteAgent resources-full requires its interactive sandbox and disables file tools")
+        runtime["interactive_sandbox"] = True
     if target.get("seed") is not None:
         from corsi.application.harness import collect_seed_overlay
 

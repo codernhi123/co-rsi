@@ -162,7 +162,7 @@ def _resolve_scope(
                     )
         else:
             paths = _editable_paths()
-        if open_scope and any(not ahe_path_allowed(profile, path) for path in paths):
+        if open_scope and any(not ahe_path_allowed(profile, path, strategy=strategy) for path in paths):
             raise ValueError("Executable/config resources require trusted_model_gateway")
         readonly = _resolve_readonly_specificity(
             paths,
@@ -171,7 +171,24 @@ def _resolve_scope(
             resource_profile=resource_profile,
             staged_files=staged_files,
         )
+        if strategy == "wallace" and backend == "liteagent" and resource_profile == "resources":
+            # Wallace reads the manifest to identify the package and compile prompt edits.
+            readonly = list(dict.fromkeys([*readonly, "agent.yaml"]))
         fixed = list(dict.fromkeys([*user_no_access, "components.yaml"]))
+        if strategy == "wallace" and backend == "liteagent" and resource_profile == "resources-full":
+            fixed.extend(
+                (
+                    "runtime/**",
+                    "middleware/**",
+                    "sub_agents/**",
+                    "tools/files.py",
+                    "tools/shell.py",
+                    "tools/web.py",
+                    "rails/skills.py",
+                    "rails/subagents.py",
+                    "rails/jev_gate.py",
+                )
+            )
         if backend == "jiuwenswarm-source" and open_scope:
             from corsi.application.harness import source_layout_identity
             from corsi.harness.jiuwenswarm.source import (
@@ -553,8 +570,10 @@ def bindings(config, declarations=None):
     )
 
 
-def ahe_path_allowed(profile, path):
+def ahe_path_allowed(profile, path, *, strategy=None):
     runtime = _target_runtime(profile)
+    if strategy == "wallace" and _target_resources(profile) == "resources-full" and runtime.get("interactive_sandbox"):
+        return path == "agent.yaml" or path.startswith(("prompts/", "skills/", "tools/", "rails/"))
     return path.startswith(("prompts/", "skills/")) or bool(runtime.get("trusted_model_gateway"))
 
 

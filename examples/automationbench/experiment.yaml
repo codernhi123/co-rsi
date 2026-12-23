@@ -1,0 +1,33 @@
+name: automationbench-single-task
+target:
+  kind: agent
+  backend: liteagent
+  resources: resources
+  system_prompt: Complete the requested workflow through the AutomationBench simulator tools.
+  runtime:
+    model_api: chat_completions
+    max_tokens: 4096
+    max_turns: 50
+    max_calls: 50
+    timeout: 900
+    failure_policy: stop
+orchestrator:
+  use: evaluation
+  operators: {}
+loop:
+  max_attempts: 0
+  run_seed: 42
+  stage_timeout: 1200
+  max_retries: 0
+  budget: {}
+evaluation:
+  benchmark:
+    use: automationbench
+    config:
+      automationbench_python: ../../../automationbench-upstream/.venv/bin/python
+      members:
+        test:
+        - sales.create_note_on_contact
+  repetitions: 1
+  execution_timeout: 960
+  grading_timeout: 60

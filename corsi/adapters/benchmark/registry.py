@@ -3,6 +3,11 @@
 from corsi.adapters.benchmark.registration import Registration
 
 BENCHMARKS = {
+    "automationbench": Registration(
+        "corsi.adapters.benchmark.automationbench.benchmark",
+        "AutomationBench",
+        "interactive_env",
+    ),
     "alfworld": Registration(
         "corsi.adapters.benchmark.alfworld.benchmark",
         "ALFWorldBenchmark",

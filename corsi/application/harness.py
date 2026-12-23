@@ -431,7 +431,7 @@ def apply_seed_overlay(
 def resource_declaration(selected, explicit=None, *, profile="text", runtime=None):
     if profile not in selected.resource_profiles:
         raise ValueError(f"Unknown {selected.resource_key or 'harness'} resource profile: {profile!r}")
-    if selected.resource_key == "liteagent" and profile in ("text", "resources"):
+    if selected.resource_key == "liteagent" and profile in ("text", "resources", "resources-full"):
         from corsi.harness.liteagent import resource_components, validate_components
 
         return validate_components(

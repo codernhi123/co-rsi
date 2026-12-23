@@ -1067,6 +1067,16 @@
         "tests/unit_tests/algorithm/wallace/test_agent_proposer.py",
         "tests/unit_tests/algorithm/wallace/test_orchestrator_loop.py"
       ]
+    },
+    "automationbench-experiment-binding": {
+      "sources": [
+        "corsi/adapters/benchmark/registry.py",
+        "corsi/adapters/benchmark/automationbench/",
+        "examples/automationbench/experiment.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmark/test_automationbench.py"
+      ]
     }
   }
 }

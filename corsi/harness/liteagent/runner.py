@@ -89,6 +89,7 @@ class LiteAgentAdapter:
         trusted_model_gateway=False,
         upstream_stream=False,
         max_calls=None,
+        interactive_sandbox=False,
         broker_owned=False,
         web=None,
         on_event=None,
@@ -104,8 +105,9 @@ class LiteAgentAdapter:
         self.trusted_model_gateway = trusted_model_gateway
         self.upstream_stream = upstream_stream
         self.max_calls = max_calls
+        self.interactive_sandbox = interactive_sandbox
         self.broker_owned = broker_owned
-        self.web = deepcopy(web) if web else {}
+        self.web = deepcopy(web) if web and not interactive_sandbox else {}
         self.on_event = on_event
         if max_calls is not None and (type(max_calls) is not int or max_calls <= 0):
             raise ValueError("max_calls must be a positive integer")
@@ -120,6 +122,8 @@ class LiteAgentAdapter:
             raise ValueError("Task tool/network options must be boolean")
         if model_only_network and not container_image:
             raise ValueError("Model-only networking requires a task container")
+        if interactive_sandbox and any((container_image, broker_owned, enable_file_tools)):
+            raise ValueError("Isolated interactive LiteAgent is a host Target with file tools disabled")
 
     def run_task(self, materialized_dir, task_prompt, working_dir, ctx=None):
         return asyncio.run(self.arun_task(materialized_dir, task_prompt, working_dir, ctx))
@@ -150,6 +154,8 @@ class LiteAgentAdapter:
             if not isinstance(task_prompt, str) or not task_prompt.strip():
                 raise ValueError("Task prompt must be non-empty")
             validate_directory(candidate)
+            if self.interactive_sandbox and not (ctx or {}).get("runtime_tools"):
+                raise ValueError("Isolated interactive LiteAgent requires a simulator endpoint")
             timeout = self.timeout
             if ctx and ctx.get("deadline") is not None:
                 timeout = min(timeout, ctx["deadline"] - time())
@@ -173,6 +179,7 @@ class LiteAgentAdapter:
                     jev_token=(ctx or {}).get("jev_token"),
                     corpus_dir=(ctx or {}).get("corpus_dir"),
                     runtime_tools=(ctx or {}).get("runtime_tools"),
+                    **({"interactive_sandbox": True} if self.interactive_sandbox else {}),
                 ),
                 enable_file_tools=self.enable_file_tools,
                 broker_owned=self.broker_owned,
