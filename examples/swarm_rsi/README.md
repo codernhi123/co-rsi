@@ -10,23 +10,25 @@
 | --- | --- |
 | `baseline` | 冻结评测，不演进 |
 | `component` | 组件演进（改 prompt / skill 等） |
-| `team` | 定死三角色；**没有** `team` = 单智能体（用 `examples/swebench/` 官方配方） |
+| `session-team` | 同一会话内定死 Planner / Editor / Reviewer |
+| `predefined-team` | 原生 `team.work.normal`，固定 `predefined_members` |
+| `build-team` | 原生动态组队（`build_team`） |
 | `smoke` | 小题量冒烟（真实跑，题少：2/1/1） |
 
-单智能体对照**不复制**配方，使用官方文件：  
+没有上述团队词的配方是单智能体对照，使用官方文件：  
 [`../swebench/jiuwenswarm-baseline-smoke.yaml`](../swebench/jiuwenswarm-baseline-smoke.yaml)、  
 [`../swebench/jiuwenswarm-component-smoke.yaml`](../swebench/jiuwenswarm-component-smoke.yaml)
 
-本目录 `team-*` 的 Target / broker `max_turns`、`max_calls` 为 **36**（三角色多给步数）；单智能体官方 smoke 仍为 **24**。冒烟以跑通为主，不要求同预算消融。
+本目录 `session-team-*` 的 Target / broker `max_turns`、`max_calls` 为 **36**；`predefined-team-*` 冒烟先用 **72 / 900s**。单智能体官方 smoke 仍为 **24**。冒烟以跑通为主，不要求同预算消融。
 
 ## 现状边界
 
 | 层级 | 能力 |
 | --- | --- |
 | 产品 AgentTeams | 支持 `predefined_members` / `build_team` 动态组队 |
-| CO-RSI Jiuwen Target 适配器 | 仍是单 Agent（`agent.work.normal`，文件三工具） |
+| CO-RSI Jiuwen Target | `session-team` 仍走单 Agent `--run-json`；`predefined-team` 由候选根目录冻结的 `team.yaml` 启动原生 `team.work.normal` |
 
-阶段 **B1** 用同一会话内定死三角色流水线；**B2** → `predefined_members`；**B3** → `build_team`。
+阶段 **B1** 用同一会话内定死三角色流水线；**B2** 使用固定 `predefined_members`；**B3** 才进入 `build_team`。
 
 ## 固定角色
 
@@ -43,7 +45,7 @@ Planner → Editor → Reviewer
            结束并留下 git 工作区改动（框架收 git_patch）
 ```
 
-B1 的三角色指令写在配方的 `target.system_prompt` 里；准备阶段由框架写入 seed 工作区的 `prompts/system.md`。演进仍改官方 seed `skills/repository_repair/SKILL.md`。
+B1 的三角色指令写在配方的 `target.system_prompt` 里；准备阶段由框架写入 seed 工作区的 `prompts/system.md`。B2 把冻结花名册放在候选 `team.yaml`，演进只改共享 `prompts/system.md` 和 `skills/repository_repair/SKILL.md`。
 
 ## 角色消息格式
 
@@ -110,13 +112,15 @@ B1 单会话里角色切换时，把下列 JSON 写入可见上下文（字段�
 | --- | --- |
 | [../swebench/jiuwenswarm-baseline-smoke.yaml](../swebench/jiuwenswarm-baseline-smoke.yaml) | 单智能体冻结评测（官方） |
 | [../swebench/jiuwenswarm-component-smoke.yaml](../swebench/jiuwenswarm-component-smoke.yaml) | 单智能体组件演进（官方） |
-| [jiuwenswarm-team-baseline-smoke.yaml](jiuwenswarm-team-baseline-smoke.yaml) | 三角色冻结评测 |
-| [jiuwenswarm-team-component-smoke.yaml](jiuwenswarm-team-component-smoke.yaml) | 三角色组件演进（Worker=`broker`） |
+| [jiuwenswarm-session-team-baseline-smoke.yaml](jiuwenswarm-session-team-baseline-smoke.yaml) | 单会话三角色冻结评测 |
+| [jiuwenswarm-session-team-component-smoke.yaml](jiuwenswarm-session-team-component-smoke.yaml) | 单会话三角色组件演进（Worker=`broker`） |
+| [jiuwenswarm-predefined-team-baseline-smoke.yaml](jiuwenswarm-predefined-team-baseline-smoke.yaml) | 原生固定团队冻结评测 |
+| [jiuwenswarm-predefined-team-component-smoke.yaml](jiuwenswarm-predefined-team-component-smoke.yaml) | 原生固定团队组件演进（Worker=`broker`） |
 
 ### baseline vs component
 
 - **baseline**：只起 Target → patch → 官方评分。  
-- **component**：另需 **Worker** 改 prompt/skill；本目录 team-component 用 `execution: broker`（Docker），不必本机 `/opt/...` process 环境。
+- **component**：另需 **Worker** 改 prompt/skill；本目录 session-team component 用 `execution: broker`（Docker），不必本机 `/opt/...` process 环境。
 
 评分依赖 `swebench==4.1.0`、`pyarrow`，镜像 **linux/amd64**。
 
@@ -129,7 +133,8 @@ run_baseline () {
   mv "${out}.console.log" "$out/console.log"
 }
 run_baseline "examples/swebench/jiuwenswarm-baseline-smoke.yaml" local_runs/swarm_rsi/baseline-smoke
-run_baseline "examples/swarm_rsi/jiuwenswarm-team-baseline-smoke.yaml" local_runs/swarm_rsi/team-baseline-smoke
+run_baseline "examples/swarm_rsi/jiuwenswarm-session-team-baseline-smoke.yaml" local_runs/swarm_rsi/session-team-baseline-smoke
+run_baseline "examples/swarm_rsi/jiuwenswarm-predefined-team-baseline-smoke.yaml" local_runs/swarm_rsi/predefined-team-baseline-smoke
 ```
 
 ## 演进对象（component）
@@ -138,15 +143,17 @@ run_baseline "examples/swarm_rsi/jiuwenswarm-team-baseline-smoke.yaml" local_run
 | --- | --- | --- |
 | `prompts/system.md` | ✅ | seed 工作区文件；内容来自配方 `system_prompt` |
 | `skills/repository_repair/SKILL.md` | ✅ | 官方 seed |
+| `team.yaml` | ❌ | B2 冻结花名册，Worker 不可见 |
 
 ## 路线图
 
-1. **B1**：定死三角色；对照官方 baseline smoke。  
-2. **B2**：AgentTeams `predefined_members`。  
-3. **B3**：`build_team` 消融。
+1. **B1 / `session-team`**：同一会话内定死三角色；对照官方 baseline smoke。  
+2. **B2 / `predefined-team`**：原生 `team.work.normal` 与固定 `predefined_members`。  
+3. **B3 / `build-team`**：`build_team` 消融。
 
 ## 明确不做（本阶段）
 
-- 不在 runner 里解锁 Team / SwarmFlow  
-- 不按 instance id 写死补丁  
+- 不等待上游 one-shot Team 入口；B2 由 CO-RSI 自建 `runtime/run_team.py`
+- 不启用 SwarmFlow、动态 `build_team` 或 spawn
+- 不按 instance id 写死补丁
 - 不引入 shell / 仓内跑测

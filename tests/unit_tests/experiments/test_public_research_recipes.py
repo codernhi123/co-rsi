@@ -18,6 +18,7 @@ SINGLE_SKILL_EXAMPLES.extend(
     f"{name}/liteagent{suffix}.yaml" for name in ("mbpp", "gpqa") for suffix in ("", "-full")
 )
 ROOT = PROJECT / "examples/swebench"
+SWARM_RSI = PROJECT / "examples/swarm_rsi"
 
 
 def test_public_research_recipes_load_and_freeze_without_references(tmp_path, monkeypatch):
@@ -26,7 +27,7 @@ def test_public_research_recipes_load_and_freeze_without_references(tmp_path, mo
     assert not list(ROOT.glob("*/*.yaml"))
     frozen_path = tmp_path / "frozen.yaml"
     examples = [PROJECT / "examples" / name for name in SINGLE_SKILL_EXAMPLES]
-    for path in sorted(ROOT.glob("*.yaml")) + examples:
+    for path in sorted(ROOT.glob("*.yaml")) + sorted(SWARM_RSI.glob("*.yaml")) + examples:
         content = None
         if path.name == "jiuwenswarm-hotpotqa-subtrees-ahe.yaml":
             config = yaml.safe_load(path.read_text())

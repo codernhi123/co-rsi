@@ -191,6 +191,8 @@ LiteAgent Target 在隔离进程中加载选定快照的工具、Rail 和子 Age
 
 JiuwenSwarm 由可信 profile 选择原生运行条件。候选 YAML 可以在资源上限内选择系统指令和原生 Skill。准备阶段冻结所选文件和 profile，执行时核对原生 SDK 实际收到的提示，保证被评分的配置与冻结配置一致。
 
+SWE-bench 的 `swebench_resources` 仍走单 Agent `agent.work.normal` 与 Process CLI `--run-json`。`swebench_predefined_team` 在候选根目录放入冻结 `team.yaml`，要求 `team_mode: predefined`、`dispatch_mode: scheduled`、`bootstrap_mode: framework`，花名册固定为 Planner 领导、Editor 与 Reviewer。runner 把该花名册写入本次运行配置的 `modes.team`，并把各成员的 `enable_read_image_multimodal` 固定为关闭，避免团队路径在 auto 模式下发出读图探测；权限默认拒绝，只放行文件工具和冻结花名册所需的团队协作工具，并启动 `runtime/run_team.py`。该入口汇总用量时优先采用累计 `chat.usage_summary`，没有累计摘要时按每次 `chat.usage_metadata` 求和。该入口按请求里的 `max_turns` 统计 `chat.usage_metadata`，超过预算即以 `TURN_LIMIT_EXCEEDED` 结束，不把该上限交给上游 Leader 的 `max_iterations`。该入口把本题 git 工作区登记为 work 项目后创建 `team.work.normal` 会话并发送一轮查询，继续输出既有 JSONL。团队运行失败时把异常写入运行日志；协议保留交互拒绝、流未完成和步数超限的具体消息，未知异常只给出通用失败提示。默认 Process CLI 项目会丢掉聊天请求里的 `project_dir`，不登记则成员只能写团队工作区。演进只改共享提示词和修复 Skill；`team.yaml` 对 Worker 隐藏。任务策略仍声明 `workspace.mode: agent.work.normal`，团队路径由候选是否包含合法 `team.yaml` 决定。已有团队 `agent.yaml` 保持原工具声明；缺少该文件时按候选 Skill 目录补写后再绑定 Skill。`run_team.py` 在立即退出前再次核对模块来源，失败则以非零码结束。
+
 ### 3.2 源码构建与恢复
 
 上游优先使用官方稳定发行。没有稳定标签时使用官方 RC，升级时建立新的冻结基线。四类源码由显式 `corsi agent setup` 准备固定上游和仓外环境。新候选使用 `codex/`、`jiuwenswarm/`、`dsh/` 或 `pi/`，保留上游相对路径、源码增删和可执行位，排除私有状态、依赖及构建缓存。源码和外围资源随同一快照选取。历史 `project/` 路径在读取边界兼容，历史仅含源码的候选继续使用对应外围种子。已声明 Prompt 但缺少外围文件的候选直接失败。构建键关联来源、环境及有效源码身份，Broker 核对发布回执并只读挂载，Task 再核对产物。Pi、DSH 及 JiuwenSwarm 的独立发布身份用于发现挂载产物及回执同时丢失。可核验的已有产物按后端规则补录相应身份或回执。

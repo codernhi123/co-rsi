@@ -236,6 +236,30 @@ def _select_workspace_tools(source):
     declaration.write_text(yaml.safe_dump(selection), encoding="utf-8")
 
 
+def _prepare_workspace_declaration(source):
+    """Keep a frozen team declaration, and fill a missing agent.yaml before Skill binding."""
+    import yaml
+
+    from corsi.harness.jiuwenswarm import validate_agent
+
+    source = Path(source)
+    declaration = source / AGENT_DECLARATION
+    if (source / "team.yaml").is_file():
+        if declaration.is_file():
+            return
+        _, skills = native.load_agent_resources(source, WORKSPACE_TOOLS)
+        selection = dict(
+            mode="agent.work.normal",
+            tools=["read_file"] if skills else [],
+            skills=list(skills),
+        )
+        payload = yaml.safe_dump(selection).encode("utf-8")
+        validate_agent(payload)
+        declaration.write_bytes(payload)
+        return
+    _select_workspace_tools(source)
+
+
 def _bind_skill_instructions(source, skills):
     """Load selected guidance without granting file access outside the repository."""
     if not skills:
@@ -268,6 +292,10 @@ def validate_workspace_resources(root, *, prompt_profile=None):
     """Validate fixed Target resources before sending files to the workspace Task."""
     allowed_tools = () if prompt_profile == "qa_text_v1" else ("read_file",)
     native.load_agent_resources(root, allowed_tools)
+    if (Path(root) / "team.yaml").is_file():
+        from corsi.harness.jiuwenswarm.team_policy import load_team
+
+        load_team(root)
 
 
 def validate_source_workspace_resources(root, *, prompt_profile=None):
@@ -320,7 +348,7 @@ def _run_in_workspace(options, question, source, working, private, *, source_bui
     skill_event = None
     allowed_tools = None
     if options.get("prompt_profile") in (None, "native"):
-        _select_workspace_tools(source)
+        _prepare_workspace_declaration(source)
         allowed_tools = WORKSPACE_TOOLS
         _, skills = native.load_agent_resources(source, allowed_tools)
         if options.get("native_harness"):

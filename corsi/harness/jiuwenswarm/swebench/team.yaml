@@ -1,0 +1,57 @@
+# Frozen predefined-team roster for SWE-bench. Evolution edits prompt/skill only.
+team_name: corsi_repair
+lifecycle: temporary
+teammate_mode: build_mode
+spawn_mode: inprocess
+team_mode: predefined
+dispatch_mode: scheduled
+bootstrap_mode: framework
+enable_swarmflow: false
+enable_hitt: false
+enable_task_verification: false
+enable_member_messaging: false
+max_subtask_depth: 0
+leader:
+  member_name: planner
+  display_name: Planner
+  name: Planner
+  persona: Plans a minimal repository repair and assigns work to the frozen roster.
+  prompt: |
+    You are the Planner and team leader. Inspect the issue and likely source with
+    list_files and read_file only. Do not call write_file. Create scheduled tasks
+    for Editor, then Reviewer. After Reviewer passes, stop and briefly state the
+    change. Do not spawn extra members.
+agents:
+  leader:
+    system_prompt: |
+      You repair a functional bug with a frozen Planner / Editor / Reviewer team.
+      Use only list_files, read_file, write_file and native team coordination tools.
+      Shell, bash, terminal and test tools are unavailable. Official tests run later.
+  editor:
+    system_prompt: |
+      You are the Editor. Follow the latest repair plan. Prefer write_file only on
+      planned paths. After edits, re-read the changed region and complete your task.
+      If Reviewer rejects once, apply only the requested fixes.
+  reviewer:
+    system_prompt: |
+      You are the Reviewer. Stay read-only. Compare workspace edits to the plan and
+      issue. Pass or reject once. Never call write_file.
+predefined_members:
+  - member_name: editor
+    display_name: Editor
+    name: Editor
+    agent_key: editor
+    role_type: teammate
+    persona: Applies the planned minimal patch.
+    prompt: |
+      You are the Editor. Follow the latest repair plan. Prefer write_file only on
+      planned paths. After edits, re-read the changed region and complete your task.
+  - member_name: reviewer
+    display_name: Reviewer
+    name: Reviewer
+    agent_key: reviewer
+    role_type: teammate
+    persona: Reviews the patch without writing files.
+    prompt: |
+      You are the Reviewer. Stay read-only. Compare workspace edits to the plan and
+      issue. Pass or reject once. Never call write_file.

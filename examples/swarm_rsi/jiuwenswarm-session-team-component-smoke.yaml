@@ -1,6 +1,7 @@
-# Phase B1: fixed Planner → Editor → Reviewer in one Jiuwen session.
+# Phase B1 session-team component smoke: same fixed protocol; edit system prompt + repository_repair.
+# Worker uses Broker (Docker) so hosts need no /opt process environment.
 # Design notes: README.md (this directory)
-name: swebench-jiuwenswarm-team-baseline-smoke
+name: swebench-jiuwenswarm-session-team-component-smoke
 target:
   kind: agent
   backend: jiuwenswarm
@@ -53,12 +54,73 @@ target:
     timeout: 540
     trusted_model_gateway: true
     upstream_stream: true
+worker:
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_BASE_URL
+  container_image: corsi-jiuwenswarm:latest
+  execution: broker
+  max_calls: 10
+  max_retry_tokens: null
+  max_tokens: 32768
+  max_turns: 7
+  model_api: auto
+  model_env: WORKER_MODEL_NAME
+  model_only_network: true
+  reasoning_effort: high
+  timeout: 600
+  trusted_model_gateway: true
+  upstream_stream: true
+scope:
+  editable:
+  - prompt
+  - skill
+  modules:
+    instructions:
+    - prompts/system.md
+    repository_repair:
+    - skills/repository_repair/SKILL.md
 orchestrator:
-  operators: {}
-  use: evaluation
+  config:
+    edit_budget: 6
+    max_evidence_chars: 120000
+    objective: Improve the fixed Planner/Editor/Reviewer repair protocol and reusable
+      repository repair guidance from task evidence. Keep the three-role order, one
+      review reject at most, and supported workspace tools. Do not hardcode benchmark
+      tasks or patches. Do not introduce dynamic teaming in this phase.
+  operators:
+    diagnose:
+      config: {}
+      module: corsi.orchestration.operator.diagnose.component_rca
+      name: ComponentDiagnose
+    filter:
+      use: resource_guard
+    gate:
+      config:
+        maximum_token_ratio: 2.0
+        minimum_retention: 1.0
+        quality_metric: resolved
+        require_strict_improvement: true
+      module: corsi.orchestration.operator.gate.agent_gate
+      name: AgentGate
+    optimize:
+      config:
+        resource_validator: corsi.harness.jiuwenswarm:validate_agent
+      module: corsi.orchestration.operator.optimize.component_rca
+      name: ComponentOptimize
+    rollout:
+      config:
+        batch_size: 2
+        num_epochs: 1
+      module: corsi.orchestration.operator.rollout.epoch_batch
+      name: EpochBatchSampler
+    select:
+      use: greedy_best
+  use: default
 loop:
-  budget: {}
-  max_attempts: 0
+  budget:
+    cost_limit: null
+    token_limit: null
+  max_attempts: 1
   max_retries: 0
   run_seed: 42
   stage_timeout: 28800
@@ -92,5 +154,5 @@ evaluation:
 broker:
   max_calls: 36
   artifact_stores:
-    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
+    CORSI_GIT_WORKSPACE_ARTIFACTS:
       dataset_cache: workspaces

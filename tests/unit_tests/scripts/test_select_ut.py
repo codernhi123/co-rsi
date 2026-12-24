@@ -735,6 +735,17 @@ def test_swebench_subdir_yaml_selects_public_research_recipes_test():
     assert f"{new_recipe}: group swebench-experiment-inputs" in plan.reasons[expected_test]
 
 
+def test_swarm_rsi_yaml_selects_public_research_recipes_test():
+    recipe = "examples/swarm_rsi/jiuwenswarm-session-team-baseline-smoke.yaml"
+    expected_test = selection.UT + "experiments/test_public_research_recipes.py"
+    paths = selection.inventory(selection.ROOT)
+    rules = selection.load_rules(selection.ROOT, paths)
+    plan = selection.select(selection.ROOT, paths, [("M", recipe)], rules)
+    assert expected_test in plan.targets
+    assert f"{recipe}: group swarm-rsi-experiment-inputs" in plan.reasons[expected_test]
+    assert recipe not in plan.unmatched
+
+
 def test_readme_exempt_does_not_bypass_runtime_markdown():
     paths = selection.inventory(selection.ROOT)
     rules = selection.load_rules(selection.ROOT, paths)

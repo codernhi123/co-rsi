@@ -29,7 +29,7 @@ from corsi.substrate.process.supervision import ProcessRun
 from corsi.substrate.sandbox.workspace_paths import checked_directory
 from corsi.substrate.telemetry.log_redaction import redact
 
-from .runtime import ENTRY
+from .runtime import ENTRY, TEAM_ENTRY
 from .runtime.profile import AUDIT_ENV, MANIFEST_ENV, deploy_profile, validate_profile
 from .runtime.profile import prompt_profile_identity as prompt_profile_identity
 from .task_policy import AGENT_DECLARATION, WORKSPACE_MODE, WORKSPACE_TOOLS, skill_path, system_prompt_path
@@ -208,6 +208,10 @@ def validate_candidate(files, config):
             read("agent.yaml")
         defaults = () if profile == "qa_text_v1" else ("read_file",)
         _resource_selection(files, read, config.get("allowed_tools", defaults))
+        if "team.yaml" in files:
+            from corsi.harness.jiuwenswarm.team_policy import validate_team
+
+            validate_team(files["team.yaml"].content)
     except yaml.YAMLError as exc:
         raise ValueError("Invalid JiuwenSwarm resource YAML") from exc
 
@@ -581,6 +585,11 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
             source = execution["source_dir"].resolve(strict=True)
             await self.verify_runtime_sources(source, preflight_deadline)
             tools, skills = load_agent_resources(candidate, execution["allowed_tools"])
+            team_run = (candidate / "team.yaml").is_file()
+            if team_run:
+                from corsi.harness.jiuwenswarm.team_policy import load_team
+
+                load_team(candidate)
             if execution["prompt_profile"] == "qa_text_v1" and (tools or skills):
                 raise ValueError("The text prompt profile requires no selected tools or Skills")
             template = yaml.safe_load((source / "jiuwenswarm/resources/config.yaml").read_text(encoding="utf-8"))
@@ -635,7 +644,6 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
             data = run_root / "d"
             (data / "config").mkdir(parents=True)
             (run_root / "logs").mkdir()
-            (data / "config/config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
             for name in skills:
                 shutil.copytree(candidate / "skills" / name, data / "agent/workspace/skills" / name)
             request_id = uuid.uuid4().hex
@@ -644,6 +652,11 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
             selection_path = candidate / AGENT_DECLARATION
             selection = validate_agent(selection_path.read_bytes()) if selection_path.is_file() else {}
             instructions = (candidate / system_prompt_path(selection)).read_text(encoding="utf-8")
+            if team_run:
+                from corsi.harness.jiuwenswarm.team_policy import bind_team_runtime, load_team
+
+                bind_team_runtime(config, load_team(candidate), instructions)
+            (data / "config/config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
             profile_env = deploy_profile(
                 data,
                 profile=execution["prompt_profile"],
@@ -724,9 +737,22 @@ class JiuwenSwarmAdapter(HarnessTaskRunner):
             if (ctx or {}).get("compact_observations") is True:
                 env["CORSI_JIUWEN_COMPACT_OBSERVATIONS"] = "1"
             run = ProcessRun()
+            if team_run:
+                command = [execution["python_executable"], "-B", str(TEAM_ENTRY)]
+                payload = {
+                    "request_id": request_id,
+                    "input": task_prompt,
+                    "cwd": str(working),
+                    "project_dir": str(working),
+                    "timeout_seconds": request["timeout_seconds"],
+                    "max_turns": execution["max_turns"],
+                }
+            else:
+                command = [execution["python_executable"], "-B", str(ENTRY), *entry_args]
+                payload = request
             stdout, stderr = await run.execute(
-                [execution["python_executable"], "-B", str(ENTRY), *entry_args],
-                json.dumps(request).encode(),
+                command,
+                json.dumps(payload).encode(),
                 cwd=run_root,
                 env=env,
                 timeout=remaining(),

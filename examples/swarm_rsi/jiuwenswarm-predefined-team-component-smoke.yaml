@@ -1,57 +1,37 @@
-# Phase B1 component smoke: same fixed team protocol; edit system prompt + repository_repair.
+# Phase B2 predefined-team component smoke: evolve shared prompt + repository_repair.
 # Worker uses Broker (Docker) so hosts need no /opt process environment.
 # Design notes: README.md (this directory)
-name: swebench-jiuwenswarm-team-component-smoke
+name: swebench-jiuwenswarm-predefined-team-component-smoke
 target:
   kind: agent
   backend: jiuwenswarm
-  resources: swebench_resources
+  resources: swebench_predefined_team
   components:
     prompt:
     - prompts/system.md
     skill:
     - skills/repository_repair/SKILL.md
   system_prompt: |
-    You repair a functional bug in the repository workspace using a fixed three-role
-    protocol in one session: Planner, then Editor, then Reviewer. Do not recruit extra
-    roles and do not use dynamic teaming in this phase.
+    You repair a functional bug in the repository workspace with a frozen native
+    team: Planner leads, Editor writes, Reviewer stays read-only. Do not spawn
+    extra members and do not use dynamic teaming.
 
     Shared rules for every role:
-    - Use only list_files, read_file, and write_file. Shell, bash, terminal, and test
-      tools are unavailable. Official tests run separately after you finish.
+    - Use list_files, read_file and write_file as assigned by role. Shell, bash,
+      terminal, and test tools are unavailable. Official tests run separately
+      after the team finishes.
     - Read skills/repository_repair/SKILL.md when you need repair tactics.
     - Never hardcode a benchmark instance id or paste a full predetermined patch.
     - Keep changes minimal and preserve existing callers.
-
-    ## Planner
-    Inspect the issue and likely source with list_files and read_file only.
-    Emit one fenced JSON block named as repair_plan with fields:
-    schema=corsi.swebench.team.repair_plan.v1, role, summary, root_cause_hypothesis,
-    target_files, intended_change, acceptance_checks, out_of_scope, confidence.
-    Then hand off to Editor without writing files.
-
-    ## Editor
-    Follow the latest repair_plan. Prefer write_file only on planned paths.
-    After edits, re-read the changed region. Hand off to Reviewer with a short note of
-    files touched. If Reviewer rejects once, apply only the requested fixes and hand
-    off again.
-
-    ## Reviewer
-    Read-only. Compare the workspace edits to the plan and issue.
-    Emit one fenced JSON repair_review with verdict pass or reject.
-    At most one reject per task; after a revise cycle you must pass or stop with a
-    blocker. Never call write_file.
-
-    When Reviewer passes, stop requesting tools. Briefly state the change and checks.
   runtime:
     container_image: corsi-jiuwenswarm:latest
-    max_calls: 36
+    max_calls: 72
     max_tokens: 32768
-    max_turns: 36
+    max_turns: 72
     model_only_network: true
     prompt_profile: native
     reasoning_effort: high
-    timeout: 540
+    timeout: 900
     trusted_model_gateway: true
     upstream_stream: true
 worker:
@@ -83,10 +63,10 @@ orchestrator:
   config:
     edit_budget: 6
     max_evidence_chars: 120000
-    objective: Improve the fixed Planner/Editor/Reviewer repair protocol and reusable
-      repository repair guidance from task evidence. Keep the three-role order, one
-      review reject at most, and supported workspace tools. Do not hardcode benchmark
-      tasks or patches. Do not introduce dynamic teaming in this phase.
+    objective: Improve the shared repair prompt and reusable repository repair
+      guidance from task evidence. Keep the frozen Planner/Editor/Reviewer roster,
+      predefined team mode, and supported workspace tools. Do not hardcode
+      benchmark tasks or patches. Do not introduce dynamic teaming in this phase.
   operators:
     diagnose:
       config: {}
@@ -144,7 +124,7 @@ evaluation:
         test:
         - astropy__astropy-7746
   repetitions: 1
-  execution_timeout: 600
+  execution_timeout: 960
   grading_timeout: 1500
   total_timeout: 28800
   recovery:
@@ -152,7 +132,7 @@ evaluation:
     max_delay: 10
     max_retries: 2
 broker:
-  max_calls: 36
+  max_calls: 72
   artifact_stores:
-    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
+    CORSI_GIT_WORKSPACE_ARTIFACTS:
       dataset_cache: workspaces

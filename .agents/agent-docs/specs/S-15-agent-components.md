@@ -232,6 +232,8 @@ AgentClient 声明 usage_protocol=corsi.external-agent.v1，由 worker_model.bui
 
 宿主派发由 `corsi/adapters/target/harness/dispatch.py` 选择本机 runner 或 Broker。容器使用注册的适配器入口和 `corsi/adapters/shared/task_entry.py` 读取任务包、展开候选和准备工作目录。适配器消费框架请求及角色字段，将候选资源、工作目录、工具限制、模型配置、冻结发布身份、超时及可选源码产物交给 runner。DSH、Pi、Claude Worker 的候选文件作为工作区数据，只有 Target 加载候选插件、扩展或 Skill。runner 装配上游环境，直接调用 SDK/CLI 或启动 `runtime/run_agent.py`。Codex 以隔离 Python 调用其 SDK，JiuwenSwarm 的 Target 和连续会话 Driver 共用后端脚本，继续加载上游 `machine_entry.py`。固定版与源码版保留各自的资源和产物选择。
 
+JiuwenSwarm 的 `swebench_predefined_team` 候选必须携带冻结 `team.yaml`。校验要求 `team_mode: predefined`、按计划调度、框架引导，以及固定的 Planner / Editor / Reviewer 花名册；hybrid、spawn 或 SwarmFlow 直接拒绝。Target runner 在该候选上启动 `runtime/run_team.py`，不走 `--run-json`，并把团队成员的读图多模态固定为关闭。团队运行权限默认拒绝，只放行文件工具和冻结花名册所需的团队协作工具。团队入口须把本题 git 工作区绑定为会话项目，成员改动落在该 checkout；用量优先采用累计摘要，没有累计摘要时按每次模型调用求和；超时后进程必须写出终态 JSONL 并退出。团队入口按配方 `max_turns` 统计 `chat.usage_metadata`，超过预算时以 `TURN_LIMIT_EXCEEDED` 失败。该原生步数上限与 Broker `max_calls` 分开。Worker 与 B1 `session-team` 仍使用单 Agent 入口。团队运行的 JSONL 仍须满足既有单会话、单终态结果约定。工作区执行遇到缺少 `agent.yaml` 的团队候选时，须先按候选 Skill 目录补写该文件再绑定 Skill。团队运行失败时须把异常写入运行日志；协议只保留交互拒绝、流未完成和步数超限这类可信消息，未知异常回退为通用失败提示。`run_team.py` 在进程退出前须再次核对已加载模块来源，核对失败时以非零码退出。
+
 已冻结容器沿用原镜像及原发布身份。宿主派发可识别历史入口。JiuwenSwarm Task 和源码环境核对发行身份，重派旧运行时使用与归档身份匹配的控制端、Task 镜像和源码环境。
 
 容器 Native Worker 使用共享 Broker 与可信模型网关。每次调用通过注册的 Harness 入口派发一个执行容器。Broker 执行身份绑定父快照与输入文件摘要，宿主按运行、执行、任务核对回执。编辑通过 Broker 的 `workspace` 文件通道返回，由宿主检查 Scope 后交给 CandidateWorkspace。Docker 报告的任务完成时间超过 deadline、回执身份不符或清理未确认时拒绝交付。网关审计提供实际模型请求数和用量。自动 Broker 的 Worker 默认物理调用上限来自角色的 `max_calls` 或有效轮数，显式 `CORSI_BROKER_MAX_CALLS` 作为服务上限。AHE 编辑使用独立的有效轮数和超时。

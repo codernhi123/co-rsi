@@ -254,19 +254,21 @@ examples:
   swarm_rsi:
     name: swarm_rsi
     title: Swarm RSI Three-Role SWE-bench
-    summary: Fixed single-session Planner/Editor/Reviewer team protocol over JiuwenSwarm on SWE-bench.
+    summary: Compare single-agent, session-team, and frozen predefined-team JiuwenSwarm recipes on SWE-bench.
     maturity: Experimental
     distribution: fetch
     dependencies: optional
     target_kind: agent
     default_harness: jiuwenswarm
     path: examples/swarm_rsi
-    recipe: examples/swarm_rsi/jiuwenswarm-team-component-smoke.yaml
+    recipe: examples/swarm_rsi/jiuwenswarm-predefined-team-component-smoke.yaml
     archive: corsi-example-swarm_rsi-{version}.tar.gz
     required_files:
       - README.md
-      - jiuwenswarm-team-baseline-smoke.yaml
-      - jiuwenswarm-team-component-smoke.yaml
+      - jiuwenswarm-session-team-baseline-smoke.yaml
+      - jiuwenswarm-session-team-component-smoke.yaml
+      - jiuwenswarm-predefined-team-baseline-smoke.yaml
+      - jiuwenswarm-predefined-team-component-smoke.yaml
 
   deep_agent_java_rsi:
     name: deep_agent_java_rsi

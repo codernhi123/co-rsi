@@ -8,6 +8,8 @@ SEED = Path(__file__).with_name("seed")
 SMOKE = Path(__file__).with_name("smoke")
 SKILL_PROFILE = "resources"
 SWEBENCH_RESOURCE_PROFILE = "swebench_resources"
+SWEBENCH_PREDEFINED_TEAM_PROFILE = "swebench_predefined_team"
+SWEBENCH_PROFILES = (SWEBENCH_RESOURCE_PROFILE, SWEBENCH_PREDEFINED_TEAM_PROFILE)
 
 
 def validate_experiment_profile(profile, task_kind, target):
@@ -15,7 +17,7 @@ def validate_experiment_profile(profile, task_kind, target):
     if "workspace_transport" in target and profile != SWEBENCH_RESOURCE_PROFILE:
         raise ValueError("Jiuwen workspace_mode requires SWE-bench resources")
     prompt_profile = target.get("prompt_profile")
-    if profile == SWEBENCH_RESOURCE_PROFILE:
+    if profile in SWEBENCH_PROFILES:
         if (
             task_kind != "repository_patch"
             or prompt_profile not in (None, "native")
@@ -29,7 +31,7 @@ def validate_experiment_profile(profile, task_kind, target):
 def _seed_skills(profile):
     if profile == SKILL_PROFILE:
         return SMOKE / "skills"
-    if profile == SWEBENCH_RESOURCE_PROFILE:
+    if profile in SWEBENCH_PROFILES:
         return Path(__file__).with_name("swebench") / "skills"
     return None
 
@@ -59,6 +61,8 @@ def benchmark_files(profile):
     if skills is not None:
         paths.add("components.yaml")
         paths.update(f"skills/{path}" for path in resource_files(skills))
+    if profile == SWEBENCH_PREDEFINED_TEAM_PROFILE:
+        paths.add("team.yaml")
     return sorted(paths)
 
 
@@ -186,7 +190,7 @@ def resource_components(profile="text"):
         return {"prompt": ["prompts/system.md"]}
     if profile == SKILL_PROFILE:
         return {"prompt": ["prompts/**"], "skill": ["skills/**"], "config": ["agent.yaml"]}
-    if profile == SWEBENCH_RESOURCE_PROFILE:
+    if profile in SWEBENCH_PROFILES:
         return {"prompt": ["prompts/system.md"], "skill": ["skills/*/SKILL.md"]}
     raise ValueError("Unknown Jiuwen resource profile")
 
@@ -198,7 +202,7 @@ def validate_components(declarations, profile="text"):
     if profile == "text":
         if value != resource_components("text"):
             raise ValueError("Jiuwen text resources permit only the system instruction")
-    elif profile == SWEBENCH_RESOURCE_PROFILE:
+    elif profile in SWEBENCH_PROFILES:
         if (
             any(path != "prompts/system.md" for path in value.get("prompt", ()))
             or any(
@@ -272,6 +276,12 @@ def materialize_benchmark(destination, *, profile=None):
             encoding="utf-8",
         )
         (target / "components.yaml").write_text(yaml.safe_dump(declarations), encoding="utf-8")
+        if profile == SWEBENCH_PREDEFINED_TEAM_PROFILE:
+            from corsi.harness.jiuwenswarm.team_policy import TEAM_DECLARATION, validate_team
+
+            content = (Path(__file__).with_name("swebench") / TEAM_DECLARATION).read_bytes()
+            validate_team(content)
+            (target / TEAM_DECLARATION).write_bytes(content)
     else:
         (target / "agent.yaml").write_text("mode: agent.work.normal\ntools: []\nskills: []\n", encoding="utf-8")
     return target
@@ -310,3 +320,8 @@ def validate_container_resources(root, *, prompt_profile=None, allowed_tools=Non
     if allowed_tools is None:
         allowed_tools = ("read_file",) if prompt_profile == "qa_skill_v1" else ()
     load_agent_resources(root, allowed_tools)
+    team = Path(root) / "team.yaml"
+    if team.is_file():
+        from corsi.harness.jiuwenswarm.team_policy import load_team
+
+        load_team(root)

@@ -11,6 +11,10 @@ def validate_scoped_resources(files, changed, *, parent=None, editable=None):
         agent = validate_agent(files["agent.yaml"])
         if set(agent["tools"]) - {"read_file"} or agent["skills"] and "read_file" not in agent["tools"]:
             raise ValueError("Native Skill selection requires the supported read_file capability")
+    if "team.yaml" in files:
+        from corsi.harness.jiuwenswarm.team_policy import validate_team
+
+        validate_team(files["team.yaml"])
     for path, content in files.items():
         if not path.startswith("skills/") or not path.endswith("/SKILL.md"):
             continue

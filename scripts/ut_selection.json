@@ -618,6 +618,33 @@
         "tests/unit_tests/experiments/test_public_research_recipes.py"
       ]
     },
+    "swarm-rsi-experiment-inputs": {
+      "sources": [
+        "examples/swarm_rsi/"
+      ],
+      "tests": [
+        "tests/unit_tests/experiments/test_public_research_recipes.py"
+      ]
+    },
+    "jiuwenswarm-predefined-team": {
+      "sources": [
+        "corsi/adapters/target/harness/jiuwenswarm.py",
+        "corsi/harness/jiuwenswarm/__init__.py",
+        "corsi/harness/jiuwenswarm/runner.py",
+        "corsi/harness/jiuwenswarm/runtime/__init__.py",
+        "corsi/harness/jiuwenswarm/runtime/run_team.py",
+        "corsi/harness/jiuwenswarm/scoped_resources.py",
+        "corsi/harness/jiuwenswarm/swebench/team.yaml",
+        "corsi/harness/jiuwenswarm/team_policy.py",
+        "corsi/harness/registry.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/test_swebench_workspace.py",
+        "tests/unit_tests/harness/jiuwenswarm/test_jiuwenswarm_adapter.py",
+        "tests/unit_tests/harness/jiuwenswarm/test_predefined_team.py",
+        "tests/unit_tests/experiments/test_public_research_recipes.py"
+      ]
+    },
     "swebench-workspace-defaults": {
       "sources": [
         "corsi/substrate/defaults/swebench_workspace.yaml"
