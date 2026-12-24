@@ -38,6 +38,12 @@ class ExecutionRequest:
     driver_spec: Mapping[str, object] | None = None
 
 
+# Scheduling-only metadata attached to `ExecutionRequest.kwargs` (e.g. by `ManagedEvaluation.iterate`
+# for 4-D AIMD model quotas or exclusive device leases) that must be stripped before calling the
+# non-driver supervisor `kernel.executor.iterate(*args, **executor_kwargs)`.
+_SCHEDULER_METADATA_KWARGS = frozenset({"model_endpoint", "resource_request"})
+
+
 @dataclass
 class _Execution:
     request: ExecutionRequest
@@ -757,12 +763,14 @@ class Coordinator:
                     self._ledger_transition(work, ExecutionStage.ACQUIRING)
                 work.iterator = self._make_driver_iterator(work)
             else:
-                kwargs = dict(work.request.kwargs)
+                executor_kwargs = {
+                    key: val for key, val in work.request.kwargs.items() if key not in _SCHEDULER_METADATA_KWARGS
+                }
                 if work.assigned_resources:
-                    env = dict(kwargs.get("environment") or {})
+                    env = dict(executor_kwargs.get("environment") or {})
                     env["CORSI_ASSIGNED_DEVICES"] = ",".join(work.assigned_resources)
-                    kwargs["environment"] = env
-                work.iterator = self.kernel.executor.iterate(*work.request.args, **kwargs)
+                    executor_kwargs["environment"] = env
+                work.iterator = self.kernel.executor.iterate(*work.request.args, **executor_kwargs)
         except BaseException as exc:
             work.error, work.done = exc, True
             rate_limited, retry_after_sec = _extract_rate_limit_signal(exc)

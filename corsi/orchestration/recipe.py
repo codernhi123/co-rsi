@@ -46,6 +46,10 @@ def normalize_recipe(
                     "schema_version",
                     "schema_version is managed internally by run-format.json and must be omitted from user configs",
                 )
+            if "reward" in value and not frozen:
+                from .reward import expand_reward
+
+                expand_reward(value)
             target = value.get("target")
             if isinstance(target, dict) and "kind" in target:
                 kind = target.pop("kind")

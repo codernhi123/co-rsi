@@ -799,3 +799,84 @@ def test_coordinator_drain_keeps_cancel_token_open_for_follow_up_calls() -> None
     coord.close()
     assert coord.cancel_token.is_cancelled is True
     assert coord.cancel_token.reason == "coordinator_closed"
+
+
+def test_coordinator_non_driver_executor_strips_scheduler_metadata_kwargs(tmp_path: Path) -> None:
+    """ManagedEvaluation attaches `model_endpoint` (and callers may attach `resource_request`)
+    to `ExecutionRequest.kwargs`; non-driver `executor.iterate` must receive only supervisor kwargs."""
+    from types import SimpleNamespace
+
+    captured_calls: list[tuple[tuple, dict]] = []
+
+    class StrictSupervisorExecutor:
+        def iterate(
+            self,
+            execution_id,
+            spec,
+            method,
+            args,
+            *,
+            timeout,
+            deadline=None,
+            kwargs=None,
+            cancelled=None,
+            environment=None,
+        ):
+            captured_calls.append(
+                (
+                    (execution_id, spec, method, tuple(args)),
+                    {
+                        "timeout": timeout,
+                        "deadline": deadline,
+                        "kwargs": kwargs,
+                        "has_cancelled": callable(cancelled),
+                        "environment": environment,
+                    },
+                )
+            )
+            if False:
+                yield
+            return {"status": "completed", "output": "ok"}
+
+    single_card_free = """
+| 0 | Ascend950DT | OK | 500 60 0 / 0 |
+|   |             | NA | 0 0 / 0 100 / 86016 |
+"""
+    probe = AscendNpuProbe(runner=lambda: single_card_free, uid_lookup=lambda pid: 99999)
+    ledger = SqliteLedger(tmp_path / "nondriver-lease.sqlite3")
+    manager = SqliteResourceLeaseManager(ledger, probes={"ascend_npu": probe})
+    cfg = resolve_scheduling_config(
+        {
+            "quotas": {
+                "search": {"frontier": 2},
+                "model": {"target_limit": 1, "aimd_enabled": True},
+                "compute": {"slots": 2},
+                "exclusive": {"devices": ["0"]},
+            }
+        }
+    )
+    scope = build_run_quota_scope("run-nondriver", cfg, lease_manager=manager, probes={"ascend_npu": probe})
+    fake_kernel = SimpleNamespace(executor=StrictSupervisorExecutor(), stop_reason=lambda: None)
+    coord = Coordinator(fake_kernel, quota_scope=scope, ledger=ledger)
+
+    req = ExecutionRequest(
+        ("exec-nondriver-1", {"module": "m", "name": "T"}, "execute", ["snap-1", "task-1"]),
+        {
+            "timeout": 30.0,
+            "deadline": 130.0,
+            "kwargs": {"timeout": 30.0},
+            "model_endpoint": ("openai", "https://ep.example/v1", "target"),
+            "resource_request": ResourceRequest(domain="ascend_npu", count=1),
+        },
+    )
+    handle = coord.submit("nondriver", lambda: (yield req))
+    while not handle.done():
+        coord.tick()
+    assert handle.result() == {"status": "completed", "output": "ok"}
+    assert len(captured_calls) == 1
+    call_args, call_kw = captured_calls[0]
+    assert call_args[0] == "exec-nondriver-1"
+    assert call_kw["timeout"] == 30.0
+    assert call_kw["environment"] == {"CORSI_ASSIGNED_DEVICES": "0"}
+    assert coord.lifecycles["exec-nondriver-1"].stage == ExecutionStage.COMPLETED
+    coord.close()

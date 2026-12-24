@@ -37,6 +37,14 @@ BENCHMARKS = {
         "corsi.adapters.benchmark.configured.benchmark",
         "ConfiguredBenchmark",
     ),
+    "hybrid": Registration(
+        "corsi.adapters.benchmark.hybrid.benchmark",
+        "HybridBenchmark",
+    ),
+    "personamem": Registration(
+        "corsi.adapters.benchmark.personamem.benchmark",
+        "PersonaMemBenchmark",
+    ),
     "local_command": Registration(
         "corsi.adapters.benchmark.local_command.benchmark",
         "LocalCommandBenchmark",

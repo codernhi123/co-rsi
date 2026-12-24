@@ -19,6 +19,7 @@
 ### 2. Experiment and infrastructure configuration (configure)
 
 - [Configure declarative judges and hybrid evaluation](en/how-to/configure/judge.md)
+- [Configure Grader-Prior Self-Reward and three-mode hybrid scoring](en/how-to/configure/hybrid-reward.md)
 - [Configure LiteAgent resources, model roles, and artifact capture](en/how-to/configure/liteagent.md)
 - [Configure sandbox backends and egress isolation](en/how-to/configure/sandbox.md)
 - [Configure scheduling, dual-clock timeouts, and cost budgets](en/how-to/configure/scheduling-and-budget.md)

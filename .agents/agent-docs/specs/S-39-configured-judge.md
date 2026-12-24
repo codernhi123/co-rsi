@@ -7,6 +7,11 @@ author_email: sunyuqi4@huawei.com
 modules: [benchmark-integration, paper-refinement]
 files:
 - corsi/adapters/benchmark/judge/checks.py
+- corsi/adapters/benchmark/judge/probe_registry.py
+- corsi/adapters/benchmark/judge/probes.py
+- corsi/adapters/benchmark/judge/paradigm_cards.py
+- corsi/adapters/benchmark/judge/reward_batch.py
+- corsi/adapters/benchmark/judge/validation_cases.py
 - corsi/adapters/benchmark/judge/locations.py
 - corsi/adapters/benchmark/judge/statistical.py
 - corsi/adapters/benchmark/judge/planning.py
@@ -24,6 +29,7 @@ files:
 - corsi/adapters/benchmark/judge/recalculate.py
 - corsi/adapters/benchmark/judge/render.py
 - corsi/adapters/benchmark/judge/policy.py
+- corsi/adapters/benchmark/native.py
 - corsi/adapters/benchmark/configured/pairwise.py
 - corsi/adapters/benchmark/hybrid/benchmark.py
 ---
@@ -46,9 +52,9 @@ ConfiguredBenchmark.prepare 校验清单并将完整规则与参考资料写入�
 
 JSON中的非有限常量及指数溢出、CSV求和或缩放溢出作为对应证据的error；超出可比较数值范围的整数由数值检查记error，不抛出未处理的溢出异常。模型证据无法序列化时只令该检查error，不调用模型且不伪造用量，其他项目仍可执行。Gate要求父子报告显式携带非空条件映射，再比较条件是否一致；两个缺失条件不视为一致。
 
-规则和模型共用pass/fail/unknown/error结果。模型响应严格解析JSON、枚举、有限分数和证据ID，重复键拒绝。确定判断必须提供证据引用，unknown不能携带分数。直接 llm/vlm 检查最多一次模型调用；agent 检查允许在声明预算内多次调用，每次用量累加，详见第9节。调用失败保留error及用量，超时按未知用量记录。所配置模型HTTP客户端关闭内部重试，受管调用负责最终超时边界。
+规则和模型共用pass/fail/unknown/error结果。模型响应严格解析JSON、枚举、有限分数和证据ID，重复键拒绝。确定判断必须提供证据引用，unknown不能携带分数。直接 llm/vlm 检查最多一次模型调用；agent 检查允许在声明预算内多次调用，每次用量累加，详见第9节。调用失败保留error及用量，超时按未知用量记录。ConfiguredBenchmark所配置模型HTTP客户端固定设置 `transport_retries=0` 关闭内部重试，受管调用负责最终超时边界；`model` 配置支持可选 `temperature`（可设为 `null` 以省略请求体温度字段）与可选正整数 `max_tokens`（默认 `4096`）。
 
-quality_lower_bound 为固定权重分母下已确认质量的下界；unknown/error不贡献确认质量，但不改写成fail。coverage为确定判断项占全部声明检查的比例，judgment_ready要求全部检查确定完成，required_pass要求所有必需项通过。示例Gate要求父子条件一致、判断完整、候选必需项通过且质量严格改善；不以均分覆盖硬失败。
+quality_lower_bound 为固定权重分母下已确认质量的下界；unknown/error不贡献确认质量，但不改写成fail。coverage为确定判断项占全部声明检查的比例，judgment_ready要求全部检查确定完成，required_pass要求所有必需项通过（当计划中无 `required=true` 必需项时按空集合真值返回 `1.0`）。示例Gate要求父子条件一致、判断完整、候选必需项通过且质量严格改善；不以均分覆盖硬失败。
 
 PNG用于向VLM传递已有视觉证据，LLM检查遇到图片明确报错，不静默忽略。新增 pptx_page 证据通过预装且固定 ID 的镜像调用 LibreOffice/Poppler；禁止网络、根文件系统只读，设置资源和时限，结束后确认容器清理。全部页图归档，指定页进入视觉检查；记录源文件摘要、渲染镜像、总页数、选页和图片摘要／归档引用。渲染失败不能当成页图通过。全部页图渲染不等于全部页图已做视觉检查。
 
@@ -102,7 +108,7 @@ PPT 渲染、PDF 读取与表格重算复用 office_job，限制输入、输出�
 
 ## 8. 标准准备与长证据
 
-planning.draft/propose → confirm → ConfiguredBenchmark.prepare 串起标准准备。草稿包含 rows 摘要、来源及复核提示；confirm 必须提供非空复核者和实际审阅摘要。prepare 接受原有显式清单或 judge.confirmed-manifest.v1，拒绝未确认草稿和摘要改变的清单。复核者字段是调用方声明，不是身份认证或自动语义审批。模型只生成已有检查器配置，不生成可执行检查代码；确认仍需判断要求覆盖、歧义、阈值和反馈权限。标准包确认后不自动执行，由既有准备入口冻结。公共新模块纳入实现摘要。
+planning.draft/propose/propose_self_supervised → confirm → ConfiguredBenchmark.prepare 串起标准准备。草稿包含 rows 摘要、来源及复核提示；confirm 必须提供非空复核者和实际审阅摘要，正式模块不提供自动填充 resolutions 的免审确认入口（离线消融脚本的固定决议辅助仅置于 `tests/acceptance/`）。prepare 接受原有显式清单或 judge.confirmed-manifest.v1，拒绝未确认草稿和摘要改变的清单。复核者字段是调用方声明，不是身份认证或自动语义审批。模型只生成已有检查器配置，不生成可执行检查代码；确认仍需判断要求覆盖、歧义、阈值和反馈权限。标准包确认后不自动执行，由既有准备入口冻结。公共新模块纳入实现摘要。
 
 text_search（queries/context_lines/max_hits）按字面量扫描完整文本，返回原始行号、命中窗口、完整搜索范围、未读取区域及截断标志；text_lines（start/end）读取明确的1基行区间。完整搜索不等于完整阅读；没有字面命中不等于语义内容不存在。没有向量检索、OCR或摘要推断。llm/vlm 的 require_full_read=true 在上游采证覆盖不完整时保留unknown。缺省只判断声明的证据范围，不能外推全文件。
 
@@ -155,3 +161,50 @@ policy.admit新增可选statistics，必须完整声明method=paired_bootstrap�
 HybridBenchmark允许native声明gateway、external或确定性none/no_model。子ScoringContext继承evaluation_dispatch，证据路径继续分native/checks。组件回执可附metering，Evaluator按组件声明入账，默认沿用父评分模式，旧回执兼容。原生已有components时展开并给ID加native前缀；不额外记汇总账，缺回执保留unknown，失败保留已发生用量。
 
 gateway_usage.receipts接收可信且已经settle的网关审计，将逐请求provider/model/scope/usage转换为detail回执。单次最多30个请求，为未完成结算及附加检查预留组件数量；缺终止usage保留未知，不从候选文件读取自报费用。网关明细和同作用域外部汇总仍由既有UsageMeter覆盖规则防止重复计量。该辅助函数不会自建网关或改变调用者结算职责。测试用GatewayNative仅为集成夹具，不替换生产任务的原生适配器。
+
+## 16. 批量检查计划与多题准入
+
+批量输入由任务清单 `tasks` 与按任务 ID 索引的 `matches` 组成。每条任务声明 `task_id`、`split`，
+匹配结果提供 `row`（标准计划、证据、引用、划分）及 `cards`（卡片 ID 到版本字符串）。
+调用方负责提供真实版本。批量准备按任务汇总校验错误，拒绝漏题、重题、错配或将私有证据授权给反馈。
+五类确定性检查统一登记输入格式、参数与执行函数。任务配置不能指定可执行导入路径。
+
+```bash
+python -m corsi.adapters.benchmark.judge.planning batch --input matches.json --output batch.json
+python -m corsi.adapters.benchmark.judge.planning freeze-batch --input batch.json --digest "$BATCH_ID" --reviewer "$REVIEWER" --output confirmed.json
+```
+
+审阅人使用准备阶段保存的 `batch_id` 确认任务、检查项和版本，存在待处理项时通过 `--resolutions` 提交说明。
+保留原始批次以回查版本。标准清单沿用原有格式，provenance 保留卡片版本集合摘要。
+校验通过不代表检查语义正确。验证集比较按任务 ID 和重复序号对齐，拒绝重复记录、非法序号和已评分记录缺失决策指标。
+
+## 17. 检查项有效性验证
+
+在批量计划输入的顶层提供 `cases`，按任务 ID 和检查项 ID 索引。示例中的 `a` 是任务 ID，
+`valid` 是要求 CSV 包含 id 列的检查项，`csv` 是证据 ID。
+
+```json
+{
+  "cases": {
+    "a": {
+      "valid": {
+        "positive": [{"csv": "id,amount\nA,10\nB,20"}],
+        "negative": [{"csv": "other,amount\nA,10\nB,20"}],
+        "equivalent": [{"csv": "amount,id\n20,B\n10,A"}]
+      }
+    }
+  }
+}
+```
+
+样本由任务方提供，使用独立的开发样本，禁止把保留题答案用作样本。证据为 UTF-8 文本或含 base64 字段的对象。
+每项至少各一例，重复输入会被拒绝。按原计划抽取证据并执行每项判定，正例、等价样本应通过，反例应失败。
+出现误放、误杀、未知或执行错误时，批次可以审阅，不能冻结。报告记录样本摘要、判定和计量，不复制样本原文。
+对需要模型的检查，Python 入口可显式注入 client。默认命令行不请求模型，缺少依赖时无法通过验真。
+
+使用 `freeze-batch --require-validation` 强制验真；旧批次未提供 cases 时继续支持原有人工确认。
+例如只检查总和与列名时，调换两人的金额可能仍然通过。把这种反例放入金额归属检查的样本后，可以在冻结前发现误放。
+测试通过仅代表符合给定样本标签。
+
+确定性检查器在执行前后检查期限，超时结果不计分，外层评估进程负责中止阻塞调用。
+完整报告由内核在进入 Gate 前校验。准入比较核对可见任务、重复序号、版本和关键指标。任一方存在未评分项时保留父本。

@@ -1,3 +1,4 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import copy
 import hashlib
 import io
@@ -502,3 +503,90 @@ def test_prepared_grading_version_cannot_silently_change(tmp_path, monkeypatch):
     old["conditions"]["runtime_id"] = digest(old["conditions"]["grading"])
     with pytest.raises(ValueError, match="conditions changed"):
         ConfiguredBenchmark.create(old, benchmark.context)
+
+
+def test_openai_compat_judge_and_configured_benchmark_support_null_temperature(tmp_path, monkeypatch):
+    from corsi.adapters.benchmark.judge.client import OpenAICompatJudge
+
+    sent_bodies = []
+    judge = OpenAICompatJudge("gpt-6.3-astra", base_url="http://127.0.0.1:9999/v1", temperature=None)
+    monkeypatch.setattr(
+        judge,
+        "_post",
+        lambda payload, timeout: (
+            sent_bodies.append(json.loads(payload.decode("utf-8")))
+            or {
+                "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 4},
+            }
+        ),
+    )
+    txt, _ = judge.complete([{"role": "user", "content": "hi"}], timeout=5.0)
+    assert txt == '{"ok": true}'
+    assert "temperature" not in sent_bodies[-1]
+
+    manifest = tmp_path / "tasks.json"
+    manifest.write_text(json.dumps([row()]))
+    monkeypatch.setenv("TEST_JUDGE_URL", "http://127.0.0.1:9999/v1")
+    monkeypatch.setenv("TEST_JUDGE_KEY", "dummy")
+
+    cfg_legacy = ConfiguredBenchmark.resolve_config(
+        {
+            "manifest": str(manifest),
+            "model": {"name": "m", "base_url_env": "TEST_JUDGE_URL", "api_key_env": "TEST_JUDGE_KEY"},
+        },
+        base_dir=tmp_path,
+    )
+    assert "temperature" not in cfg_legacy["model"]
+
+    cfg_null = ConfiguredBenchmark.resolve_config(
+        {
+            "manifest": str(manifest),
+            "model": {
+                "name": "m",
+                "base_url_env": "TEST_JUDGE_URL",
+                "api_key_env": "TEST_JUDGE_KEY",
+                "temperature": None,
+            },
+        },
+        base_dir=tmp_path,
+    )
+    assert cfg_null["model"]["temperature"] is None
+    prep_null = ConfiguredBenchmark.prepare(cfg_null, PreparationContext(tmp_path / "pnull", "r", "p", None))
+    scoring = ScoringContext(prep_null, cfg_null, directory=tmp_path / "pnull", run_id="r", root_id="root")
+    bench_null = ConfiguredBenchmark.create(prep_null, scoring)
+    assert bench_null.client.temperature is None
+    assert bench_null.client.transport_retries == 0
+    assert bench_null.client.max_tokens == 4096
+
+    cfg_custom = ConfiguredBenchmark.resolve_config(
+        {
+            "manifest": str(manifest),
+            "model": {
+                "name": "m",
+                "base_url_env": "TEST_JUDGE_URL",
+                "api_key_env": "TEST_JUDGE_KEY",
+                "temperature": None,
+                "max_tokens": 16384,
+            },
+        },
+        base_dir=tmp_path,
+    )
+    prep_custom = ConfiguredBenchmark.prepare(cfg_custom, PreparationContext(tmp_path / "pcust", "r", "p", None))
+    scoring_custom = ScoringContext(prep_custom, cfg_custom, directory=tmp_path / "pcust", run_id="r", root_id="root")
+    bench_custom = ConfiguredBenchmark.create(prep_custom, scoring_custom)
+    assert bench_custom.client.transport_retries == 0
+    assert bench_custom.client.max_tokens == 16384
+    with pytest.raises(ValueError, match="max_tokens"):
+        ConfiguredBenchmark.resolve_config(
+            {
+                "manifest": str(manifest),
+                "model": {
+                    "name": "m",
+                    "base_url_env": "TEST_JUDGE_URL",
+                    "api_key_env": "TEST_JUDGE_KEY",
+                    "max_tokens": 0,
+                },
+            },
+            base_dir=tmp_path,
+        )

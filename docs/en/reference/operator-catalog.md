@@ -1,6 +1,6 @@
 # Built-in operators
 
-Stage operator names registered in `corsi.orchestration.registry.builtin_registry()` (83 total). See [Built-in orchestrators and algorithms](orchestrator-catalog.md) for orchestrators.
+Stage operator names registered in `corsi.orchestration.registry.builtin_registry()` (85 total). See [Built-in orchestrators and algorithms](orchestrator-catalog.md) for orchestrators.
 
 | Stage | Name | Implementation | Summary |
 | --- | --- | --- | --- |
@@ -18,6 +18,7 @@ Stage operator names registered in `corsi.orchestration.registry.builtin_registr
 | diagnose | `evo_harness_reflection` | [EvoHarnessReflector](../../../corsi/algorithm/evo_harness/operators/diagnose/evo_harness_reflection.py) | Reflect on completed Train executions and emit candidate topic propos... |
 | diagnose | `gepa_reflection` | [GEPAReflectionDiagnoser](../../../corsi/algorithm/gepa/operators/diagnose/gepa_reflection_diagnoser.py) | Structured diagnosis template; subclasses supply method instructions. |
 | diagnose | `harness2_improver` | [Harness2Improver](../../../corsi/algorithm/harness2/operators/diagnose/harness2_improver.py) | Managed DiagnoseOperator serving Harness² Propose, Compose, Blind Select, Reflect, and Consolidate. |
+| diagnose | `hybrid_coplay_diagnose` | [HybridCoPlayDiagnoser](../../../corsi/orchestration/operator/diagnose/hybrid_coplay_diagnose.py) | Train-only attribution across official, self, and hybrid modes with false-kill masking. |
 | diagnose | `hyperagents_meta_reflect` | [HyperAgentsMetaDiagnose](../../../corsi/algorithm/hyperagents/operators/diagnose/hyperagents_meta_reflect.py) | Self-referential Meta Agent reflection operator for HyperAgents (DGM-H). |
 | diagnose | `jev_slice_diagnoser` | [JevSliceDiagnoser](../../../corsi/algorithm/model_harness_rsi/operators/diagnose/jev_slice_diagnoser.py) | Blinded evidence analyzer synthesizing Piccolo KL/flip guards, Self-H... |
 | diagnose | `meta_harness_diagnose` | [MetaHarnessDiagnose](../../../corsi/algorithm/meta_harness/operators/diagnose/meta_harness_diagnose.py) | Analyze the Meta-Harness experience filesystem and produce a structur... |
@@ -40,6 +41,7 @@ Stage operator names registered in `corsi.orchestration.registry.builtin_registr
 | filter | `task_function_filter` | [TaskFunctionFilter](../../../corsi/orchestration/operator/filter/task_function.py) | Check whether a candidate may proceed to formal evaluation. |
 | gate | `ahe_attribution_gate` | [AHEAttributionGate](../../../corsi/algorithm/ahe/operators/gate/ahe_attribution_gate.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `group_lexicographic` | [GroupLexicographic](../../../corsi/orchestration/operator/gate/group_lexicographic.py) | Admit candidates using comparable formal evaluation results. |
+| gate | `hybrid_coplay_gate` | [HybridCoPlayGate](../../../corsi/orchestration/operator/gate/hybrid_coplay_gate.py) | Stateless multi-task Validation admission across official, self, and hybrid modes. |
 | gate | `model_rsi_retention_cost_gate` | [RetentionCostGate](../../../corsi/algorithm/model_harness_rsi/operators/gate/retention_cost_gate.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `noise_tolerant_gate` | [NoiseTolerantGate](../../../corsi/orchestration/operator/gate/noise_tolerant_gate.py) | Admit candidates within a bounded noise tolerance while blocking hard... |
 | gate | `population_admission_gate` | [PopulationAdmissionGate](../../../corsi/algorithm/gepa/operators/gate/population_admission_gate.py) | Admit candidates using comparable formal evaluation results. |

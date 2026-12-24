@@ -19,6 +19,7 @@
 ### 2. 实验与基础设施配置（configure）
 
 - [配置声明式裁判与混合评测](zh/how-to/configure/judge.md)
+- [配置判卷先验自奖励与三模式混合评分](zh/how-to/configure/hybrid-reward.md)
 - [配置 LiteAgent 候选资源、模型角色与产物回收](zh/how-to/configure/liteagent.md)
 - [配置沙箱后端与隔离网络](zh/how-to/configure/sandbox.md)
 - [配置调度并发、双时钟超时与预算报价](zh/how-to/configure/scheduling-and-budget.md)

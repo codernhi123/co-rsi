@@ -147,7 +147,7 @@ class OpenAICompatJudge:
         model: str,
         base_url=None,
         api_key_env: str = "OPENAI_API_KEY",
-        temperature: float = 0.0,
+        temperature: float | None = 0.0,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         json_mode: bool = True,
         transport_retries: int = 4,
@@ -175,7 +175,7 @@ class OpenAICompatJudge:
             "json_mode": self.json_mode,
         }
 
-    def with_temperature(self, temperature: float) -> "OpenAICompatJudge":
+    def with_temperature(self, temperature: float | None) -> "OpenAICompatJudge":
         clone = object.__new__(type(self))
         clone.__dict__.update(self.__dict__, temperature=temperature)
         return clone
@@ -193,9 +193,10 @@ class OpenAICompatJudge:
         body = {
             "model": self.model,
             "messages": messages,
-            "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         }
+        if self.temperature is not None:
+            body["temperature"] = self.temperature
         if self.json_mode:
             body["response_format"] = {"type": "json_object"}
         payload = json.dumps(body).encode("utf-8")

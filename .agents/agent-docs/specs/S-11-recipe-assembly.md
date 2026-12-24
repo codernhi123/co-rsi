@@ -26,6 +26,7 @@ files:
 - tests/system_tests/kernel/recovery/test_epoch_training.py
 - corsi/application/recipe/composition.py
 - corsi/orchestration/recipe.py
+- corsi/orchestration/reward.py
 - corsi/orchestration/assembly.py
 - corsi/kernel/component_identity.py
 - tests/unit_tests/run/test_evolution_recipe_binding.py
@@ -389,10 +390,6 @@ Experiment YAML 同样接受 `loop.scheduling`，通过同一 `scheduling_option
 
 源码 Target 的来源与构建身份在准备时冻结。JiuwenSwarm 基线文件清单独立保存并以摘要绑定，避免把完整源码清单嵌入单文件配置。准备与执行的身份、候选和恢复约束见 [Agent 组件规约](S-15-agent-components.md#jiuwenswarm-统一-broker-worker-与源码-target)。
 
-#### 3.1.2 Python 输入与运行入口
-
-`load_recipe(path, *, registry=None, validation_timeout=20)` 读取 YAML；`normalize_recipe(mapping, *, base_dir, registry=None, validation_timeout=20)` 接收 Python 映射。`registry` 缺省使用独立内置注册表，传入时仅使用指定实例；生效配置保存展开后的引用，装配及恢复无需原注册表。二者返回 `ResolvedRecipe`，保存独立的生效配置与已核对实现信息。两种入口均支持关键字参数 `validation_timeout`，默认 `20` 秒，约束每个所选组件的检查调用；此值属于配置检查操作，不进入演进预算或实验身份。它们解析资源位置并收集组件输入声明，不读取输入内容；声明资源的存在性、类型和权限由后续环境检查验证，内容完整性仍由资源消费者验证。
-
 ## 可选 tree_exploration 配方
 
 orchestrator.use=tree_exploration；配置 parents_per_round=4、optimization_workers=4、evaluation_workers=1，均为正整数。Select 必须声明 multiple_parents 并与父本数量一致，`loop.scheduling` 解析后的 Search/Compute 容量至少覆盖实际并行分支与 evaluation_workers。max_attempts 在此模式表示轮数。旧 default 及已冻结配方不改写。CANN 的 prepare_seed/build_recipe 与 CLI 显式选择同名模式，前端模板暂不切换。并行任务文件随已有 task 目录进入 wheel，开发指南作为 wheel 资源声明。
@@ -400,3 +397,26 @@ orchestrator.use=tree_exploration；配置 parents_per_round=4、optimization_wo
 ## 模型 Trainer 装配
 
 Recipe 可通过 `trainer` 绑定训练后端。装配时冻结其实现身份，并从 Val 和 Test 任务生成内容哈希索引。Diagnose 可读取模型目录，Optimize 可用 Trainer 提交数据和训练配方。框架在派发训练前过滤数据，并持久化训练回执。恢复时，同一逻辑训练调用复用已保存的回执并校验对应的权重内容。 [模型参数演进规约](S-37-model-rsi.md)
+
+## 可选的三组评分配置
+
+原生 Benchmark 通过 `evaluation.benchmark` 声明已注册 `use`（及可选 `variant`）或 `module/name/config`，提供取值为 0 或 1 的成功指标，1 表示成功。
+`reward.native_metric` 默认为 `reward`。SearchQA 等使用其他名称的场景可指定 `correct`。
+按任务另行配置公开状态产物导出；若 Target 在 `target.adapter.config` 中显式声明了 `run_official_eval` 开关，`self` 模式会自动将其置为 `false`（未声明该字段的标准 Target 由 `ConfiguredBenchmark` 在评分层直接跳过官方判卷）。下面是顶层配置片段。
+
+```yaml
+reward:
+  mode: hybrid
+  manifest: confirmed.json
+  model:
+    name: gpt-4.1-2025-04-14
+    base_url_env: OPENAI_API_BASE
+    api_key_env: OPENAI_API_KEY
+  lessons_log_path: false_kill_lessons.jsonl
+  max_official_regressions: 0
+```
+
+在默认编排的组件校验前展开配置，覆盖主指标、Diagnose、Gate 和 Target 的官方判卷开关。
+`official` 仅运行原生判卷，忽略检查清单。`self` 使用原生题面但关闭官方判卷，主指标为 `quality_lower_bound`。
+`hybrid` 保留原始任务标识，主指标为 `native.<native_metric>`，成功阈值为 1，可设置允许退化题次数上限 `max_official_regressions`、不可屏蔽机制检查 `mechanism_check_ids`、漏检提示开关 `include_coverage_gap`、双轨联合门控权重 `quality_weight`、过程质量退化上限 `max_quality_regression` 及可选误杀沉淀路径 `lessons_log_path`。
+后两组使用 manifest（路径相对 Recipe），当检查清单含模型检查项时通过可选 `model` 透传裁判模型绑定。恢复沿用冻结后的组件绑定。未声明 reward 的配置沿用原有入口。

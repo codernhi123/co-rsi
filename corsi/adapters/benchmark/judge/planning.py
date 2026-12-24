@@ -1,7 +1,22 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Reviewable standards workflow; emits manifests consumed by ConfiguredBenchmark."""
 
 from .checks import EvaluationPlan, digest, encode, propose_plan
 from .evidence import validate_source
+from .probe_registry import PROBES
+
+
+def index_tasks(tasks):
+    """Index prepared tasks without collapsing duplicate task identities."""
+    if not isinstance(tasks, list) or not tasks:
+        raise ValueError("Expected nonempty prepared tasks")
+    indexed = {}
+    for task in tasks:
+        key = task.get("task_id") if isinstance(task, dict) else None
+        if not isinstance(key, str) or not key.strip() or key in indexed:
+            raise ValueError("Invalid or duplicate prepared task identity")
+        indexed[key] = task
+    return indexed
 
 
 def validate_rows(rows):
@@ -19,27 +34,34 @@ def validate_rows(rows):
         if not isinstance(row["references"], dict):
             raise ValueError("References must be a mapping")
         for name, ref in row["references"].items():
-            if not isinstance(name, str) or not isinstance(ref, dict):
+            if not isinstance(name, str) or not isinstance(ref, dict) or set(ref) != {"text", "public"}:
                 raise ValueError("References need text and explicit visibility")
-            if set(ref) != {"text", "public"} or not isinstance(ref["text"], str):
+            if not isinstance(ref.get("text"), str) or not isinstance(ref.get("public"), bool):
                 raise ValueError("References need text and explicit visibility")
-            if not isinstance(ref["public"], bool):
-                raise ValueError("References need text and explicit visibility")
-        if not isinstance(row["evidence"], list) or not row["evidence"]:
+        evidence = row.get("evidence")
+        if not isinstance(evidence, list) or not evidence:
             raise ValueError("Evidence sources required")
-        ids = set()
-        for source in row["evidence"]:
+        formats = {}
+        for source in evidence:
             validate_source(source)
-            if source["id"] in ids:
+            source_id = source.get("id")
+            if source_id in formats:
                 raise ValueError("Duplicate evidence source")
-            ids.add(source["id"])
+            formats[source_id] = source.get("format")
             if source["source"] == "reference":
                 ref = row["references"].get(source["name"])
                 if ref is None or source["public"] and not ref["public"]:
                     raise ValueError("Reference missing or illegally exposed")
-        for check in plan.config["checks"]:
-            if not set(check["evidence"]) <= ids:
+        for check in plan.config.get("checks"):
+            refs = check.get("evidence")
+            if not set(refs) <= formats.keys():
                 raise ValueError("Check references undeclared evidence")
+            inputs = tuple(formats.get(key) for key in refs)
+            probe = PROBES.get(check.get("method"))
+            if probe and inputs not in probe.formats:
+                raise ValueError("Probe evidence formats do not match the registered method")
+            if not probe and "raw_bytes" in inputs:
+                raise ValueError("Binary input requires a declared probe")
     return rows
 
 
@@ -87,11 +109,10 @@ def confirm(value, *, reviewer, expected_digest, resolutions=None):
     if digest(rows) != expected_digest or value["digest"] != expected_digest:
         raise ValueError("Draft changed since review")
     findings = []
-    for row in rows:
-        r = coverage_review(row)
-        findings.extend(
-            f"{r['task_id']}:{i['id']}" for i in r["items"] if i["coverage"] != "full_literal" or i["ambiguities"]
-        )
+    for rev in (coverage_review(row) for row in rows):
+        for item in rev.get("items") or ():
+            if item.get("coverage") != "full_literal" or item.get("ambiguities"):
+                findings.append(f"{rev.get('task_id')}:{item.get('id')}")
     resolutions = {} if resolutions is None else resolutions
     if not isinstance(resolutions, dict) or any(
         not isinstance(resolutions.get(key), str) or not resolutions[key].strip() for key in findings
@@ -121,13 +142,11 @@ def unpack(value):
         raise ValueError("Only confirmed manifest bundles can execute; draft requires review")
     rows = validate_rows(value["rows"])
     review = value["review"]
+    allowed_rev_keys = {"reviewer", "draft_digest", "provenance", "resolutions"}
     if not isinstance(review, dict) or not {"reviewer", "draft_digest", "provenance"} <= set(review):
         raise ValueError("Missing standards review")
-    if set(review) - {"reviewer", "draft_digest", "provenance", "resolutions"} or not isinstance(
-        review["reviewer"], str
-    ):
-        raise ValueError("Missing standards review")
-    if not review["reviewer"].strip():
+    reviewer_val = review.get("reviewer")
+    if set(review) - allowed_rev_keys or not isinstance(reviewer_val, str) or not reviewer_val.strip():
         raise ValueError("Missing standards review")
     if digest(rows) != value["digest"] or review["draft_digest"] != value["digest"]:
         raise ValueError("Confirmed manifest changed")
@@ -143,16 +162,31 @@ def main():
     from .client import OpenAICompatJudge
 
     p = argparse.ArgumentParser(description="Draft/propose/confirm standards; never auto-activate model proposals")
-    p.add_argument("operation", choices=["draft", "propose", "confirm", "template"])
+    p.add_argument("operation", choices=["draft", "propose", "confirm", "template", "batch", "freeze-batch"])
     p.add_argument("--input", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--reviewer")
     p.add_argument("--digest")
     p.add_argument("--model")
     p.add_argument("--resolutions")
+    p.add_argument("--require-validation", action="store_true")
     a = p.parse_args()
     value = strict_json(Path(a.input).read_text())
-    if a.operation == "template":
+    if a.operation == "batch":
+        from .reward_batch import prepare_batch
+
+        result = prepare_batch(value.get("tasks"), value.get("matches"), cases=value.get("cases"))
+    elif a.operation == "freeze-batch":
+        from .reward_batch import freeze_batch
+
+        result = freeze_batch(
+            value,
+            reviewer=a.reviewer,
+            expected_id=a.digest,
+            require_validation=a.require_validation,
+            resolutions=strict_json(Path(a.resolutions).read_text()) if a.resolutions else None,
+        )
+    elif a.operation == "template":
         result = task_template(**value)
     elif a.operation == "draft":
         result = draft(value)
@@ -263,6 +297,109 @@ def task_template(
         references=references,
     )
     return draft([row], provenance="template:" + kind)
+
+
+_COLLATERAL_METHODS = {"workspace_collateral_guard"}
+
+
+def _enforce_public_feedback_permissions(checks, evidence_specs, *, allow_public_feedback):
+    public_ids = {spec.get("id") for spec in evidence_specs if spec.get("public") is True}
+    sanitized = []
+    for item in checks:
+        refs = set(item.get("evidence") or ())
+        can_expose = bool(allow_public_feedback) and bool(refs) and (refs <= public_ids)
+        sanitized.append(dict(item, feedback=bool(item.get("feedback", True)) and can_expose))
+    return sanitized
+
+
+def _filter_noop_trivial_checks(plan_cfg, evidence_specs, initial_reader):
+    from .checks import evaluate
+    from .evidence import collect
+
+    initial_ev = collect(evidence_specs, initial_reader)
+    plan_obj = EvaluationPlan.create(plan_cfg)
+    init_report = evaluate(plan_obj, initial_ev, client=None, timeout=15)
+    status_by_id = {r.get("criterion_id"): r.get("status") for r in (init_report.get("checks") or ())}
+    kept = []
+    dropped = []
+    for chk in plan_cfg.get("checks") or ():
+        cid = chk.get("id")
+        is_collateral = chk.get("method") in _COLLATERAL_METHODS
+        if not is_collateral and status_by_id.get(cid) == "pass":
+            dropped.append(cid)
+        else:
+            kept.append(chk)
+    return dict(plan_cfg, checks=kept), dropped
+
+
+def propose_self_supervised(
+    client,
+    *,
+    task_id,
+    requirements,
+    evidence,
+    references,
+    split,
+    file_paths=(),
+    false_kill_lessons_path=None,
+    allow_public_feedback=True,
+    initial_evidence_reader=None,
+    timeout=60,
+):
+    """Propose paradigm-guided self-supervised checks with public feedback gating and no-op filtering."""
+    from .paradigm_cards import render_paradigm_guidance_for_compiler
+
+    for source in evidence:
+        validate_source(source)
+    guidance = render_paradigm_guidance_for_compiler(
+        requirements,
+        file_paths,
+        false_kill_lessons_path=false_kill_lessons_path,
+    )
+    ev_ids = [s.get("id") for s in evidence]
+    result = propose_plan(
+        client,
+        task_id=task_id,
+        requirements=requirements,
+        evidence_ids=ev_ids,
+        timeout=timeout,
+        paradigm_guidance=guidance,
+        allow_public_feedback=allow_public_feedback,
+    )
+    if result.get("status") != "ok":
+        return dict(
+            status="error",
+            error=result.get("error"),
+            usage=result.get("usage"),
+            draft=None,
+            dropped_noop_checks=[],
+        )
+    proposal = dict(result.get("proposal") or {})
+    checked_items = _enforce_public_feedback_permissions(
+        proposal.get("checks") or (),
+        evidence,
+        allow_public_feedback=allow_public_feedback,
+    )
+    proposal = dict(proposal, checks=checked_items)
+    dropped = []
+    if initial_evidence_reader is not None:
+        proposal, dropped = _filter_noop_trivial_checks(proposal, evidence, initial_evidence_reader)
+    if not proposal.get("checks"):
+        return dict(
+            status="needs_rebuild",
+            error="All proposed checks passed vacuously on initial empty state",
+            usage=result.get("usage"),
+            draft=None,
+            dropped_noop_checks=dropped,
+        )
+    row = dict(plan=proposal, split=split, evidence=evidence, references=references)
+    return dict(
+        status="ok",
+        error=None,
+        usage=result.get("usage"),
+        draft=draft([row], provenance="paradigm_self_supervised", usage=result.get("usage")),
+        dropped_noop_checks=dropped,
+    )
 
 
 if __name__ == "__main__":

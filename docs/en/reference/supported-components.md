@@ -32,6 +32,7 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | ALFWorld (`alfworld`) | Goal completion by independent episode replay | Isolated TextWorld environment and pinned game archive | [Single Skill TSI](../../../examples/alfworld/README.md) · [Custom task lists](../../../examples/task-lists.md) |
 | AppWorld (`appworld`) | Multi-turn code interaction with apps; official task completion and assertion pass rates | `appworld==0.1.3.post1`, official data, and dedicated `appworld` Target; supports Linux and outer Docker, with execution state scored by a separate official scoring process | [AppWorld example](../../../examples/appworld/README.md) |
 | Configured (`configured`) | Declarative rule/model/multimodal artifact checks (`quality_lower_bound`, `coverage`, `judgment_ready`, `required_pass`) | Check manifest JSON; judge model config required for `llm`/`vlm`/`agent` checks | [Configured implementation](../../../corsi/adapters/benchmark/configured/benchmark.py) |
+| Hybrid (`hybrid`) | Composes native evaluation with frozen `configured` checks (`effective_hybrid_progress`, `official_plus_progress`, `mechanism_purity`) | Native Benchmark config plus frozen check manifest JSON | [Hybrid reward guide](../how-to/configure/hybrid-reward.md) |
 | Harbor (`harbor`) | Two-stage sandbox execution (`sandbox_image` + `sandbox_artifacts`) with offline Stage B verifier scoring | Harbor task package and Docker or a supported `SandboxBackend` | [Harbor example](../../../examples/harbor/README.md) |
 | SearchQA (`searchqa`) | `skillopt-hard-f1` or `text-em-f1` | `skillopt2000` or compatible JSONL | [SearchQA example](../../../examples/searchqa/README.md) |
 | `jev` (HarnessJevBench and DataJevBench) | Choice accuracy, probability distance, API validity rate, and latency | JEV choice manifest and matching model | [JEV recipe](../../../examples/jev_model_rsi/README.md) |
@@ -46,6 +47,7 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | Natural Questions (`nq`), TriviaQA (`triviaqa`) | Context QA, text EM/F1 | MRQA v2 format JSONL | [Experiment configuration](experiment-config.md) |
 | CANNBench (`cannbench`, mode `operator-split` or `fixed-operator`) | Official compilation, correctness, and performance measurement | Official CANNBench measurement environment. Stage-named tools support Codex and Pi under isolated UIDs | [CANNBench example](../../../examples/cannbench/README.md) |
 | Paper (`paper`) | Section-level and full-paper Judge | Frozen manuscript, evidence, and Judge configuration | [Paper refinement example](../../../examples/paper_refinement/README.md) |
+| PersonaMem-v2 (`personamem`) | 16-turn BM25 history retrieval and read-gated four-choice personalized memory evaluation (`reward`) | PersonaMem-v2 JSON dataset and `PersonaMemTarget` workspace (`policy.md`) | [PersonaMem implementation](../../../corsi/adapters/benchmark/personamem/benchmark.py) |
 | Cooperative Kitchen (`kitchen`) | Four-seat team score, completion rate, and fault count; choose `team` or `self-play` | Cooperative Kitchen strategy workspace | [Kitchen example](../../../examples/kitchen_coop/README.md) |
 | Tank Arena (`tank`) | Match rank, score, and strategy fault count | Tank battle workspace | [Tank example](../../../examples/tank_arena/README.md) |
 | Multi-agent Tetris (`tetris`) | Match rank and survival duration | Tetris battle workspace | [Tetris example](../../../examples/tetris_group/README.md) |
@@ -53,10 +55,11 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 
 ## Feature support summary
 
-The 28 built-in orchestrators and 22 algorithm directories are maintained exclusively in [Built-in orchestrators and algorithms](orchestrator-catalog.md), the 83 stage operator names live in [Operator catalog](operator-catalog.md), and Harness/algorithm compatibility tiers are listed in the [Support matrix](support-matrix.md). The table below summarizes cross-component capabilities.
+The 28 built-in orchestrators and 22 algorithm directories are maintained exclusively in [Built-in orchestrators and algorithms](orchestrator-catalog.md), the 85 stage operator names live in [Operator catalog](operator-catalog.md), and Harness/algorithm compatibility tiers are listed in the [Support matrix](support-matrix.md). The table below summarizes cross-component capabilities.
 
 | Capability | Support scope | Guide |
 | --- | --- | --- |
+| Grader-Prior Self-Reward and three-mode hybrid scoring (`reward`) | Expand a native binary Benchmark into `official`, `self` (`configured`), or `hybrid` evaluation with `hybrid_coplay_diagnose` and `hybrid_coplay_gate` | [Hybrid reward guide](../how-to/configure/hybrid-reward.md) |
 | Inter-round hotfix (`corsi hotfix`) | Adjust next-round operators, shared/role Workers, rounds, and resource limits for `default`, `multi_candidate`, `tree_exploration`, `artifact_group`, GEPA, ACE, AHE, RRSI, and OPRO | [Hotfix guide](../how-to/operations/hotfix-config.md) |
 | Local prompt repair (`meta_prompt_repair`) | Optional Optimize strategy consuming Meta Agent hotfix proposals protected by digests and unique-match checks | [Meta Agent guide](../how-to/operations/monitor-with-meta-agent.md) |
 | Model RSI | Supports `JevBatchServingTarget`, `HybridJevAgentTarget`, and `LocalCausalChatTarget`; Trainers load by module/class, with portable JEV on CPU | [Model RSI guide](../how-to/configure/model-rsi.md) |

@@ -92,3 +92,7 @@ loop:
 使用 `AHEJiuwenSwarmMutator` 的双轨迹实验可通过 `trace_reference.source: {checkout_env: CORSI_DSH_REFERENCE_CHECKOUT}`，为 JiuwenSwarm Worker 准备与 DSH Train 轨迹版本一致的源码。环境变量可指定包含固定发行提交的本地 Git 仓库绝对路径。在线准备可从上游获取该提交。准备阶段将归档摘要绑定到 Optimize，Worker 通过编辑器的只读文件操作访问参考。该选项可与在线 DSH Target 或 `archive_env` 配合使用。
 
 `jiuwenswarm-source` 与 `default` 编排组合时，可用 `TraceComparisonDiagnose` 和该编辑器执行逐轮 Validation Gate。将 `code` 放在 `scope.editable` 或 `scope.readonly` 中控制候选源码的写权限，`target.components.code` 限定路径。以 `archive_env` 导入 DSH 轨迹时，每轮仍运行当前 JiuwenSwarm 父本的 Train。[SWE-bench 双轨迹演进](../../../examples/swebench/README.md#逐轮验证的源码能力对照)
+
+## 自监督与三模式混合奖励预设（`reward`）
+
+直接工作区配方（`target.kind: workspace`）支持可选顶层 `reward:` 配置块（`mode: official | self | hybrid`，及可选 `manifest`、`model`、`mechanism_check_ids`、`lessons_log_path`、`max_official_regressions`、`include_coverage_gap`、`quality_weight`、`max_quality_regression`、`native_metric`）。组件校验前，`corsi.orchestration.reward.expand_reward` 会将内层原生二值 Benchmark 自动展开为仅官方（`official`）、纯自监督（`configured`）或混合（`hybrid`）评测，并绑定配套的 `hybrid_coplay_diagnose` 与 `hybrid_coplay_gate`。详见[配置判卷先验自奖励与三模式混合评分](../how-to/configure/hybrid-reward.md)。

@@ -19,18 +19,23 @@ from .office_data import docx_text, pptx_data, xlsx_cell
 MAX_BYTES = 20_000_000
 
 
+def _is_strict_int(val):
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
 def validate_source(spec):
     fields = {"id", "source", "name", "format", "selector", "public"}
     if not isinstance(spec, dict) or set(spec) != fields:
         raise ValueError("Evidence must declare id, source, name, format, selector and visibility")
     if any(not isinstance(spec[k], str) or not spec[k] for k in ("id", "source", "name", "format")):
         raise ValueError("Evidence identity and source must be nonempty strings")
-    if spec["source"] not in {"answer", "artifact", "reference"} or not (isinstance(spec["public"], bool)):
+    if spec.get("source") not in {"answer", "artifact", "reference"} or not isinstance(spec.get("public"), bool):
         raise ValueError("Invalid evidence source/visibility")
     selector = spec["selector"]
     if not isinstance(selector, dict):
         raise ValueError("Evidence selector must be an object")
     formats = {
+        "raw_bytes": set(),
         "docx_pages": set(),
         "pdf_page_ocr": {"page", "language", "min_confidence"},
         "png_ocr": {"language", "min_confidence"},
@@ -74,43 +79,41 @@ def validate_source(spec):
         from .retrieval import search
 
         search("", selector["queries"], context_lines=selector["context_lines"], max_hits=selector["max_hits"])
-    if spec["format"] == "text_lines" and (
-        any(not (isinstance(selector[k], int) and not isinstance(selector[k], bool)) for k in ("start", "end"))
-        or not 1 <= selector["start"] <= selector["end"]
+    if spec.get("format") == "text_lines" and (
+        any(not _is_strict_int(selector.get(k)) for k in ("start", "end"))
+        or not 1 <= selector.get("start", 0) <= selector.get("end", -1)
     ):
         raise ValueError("Explicit positive line interval required")
-    if spec["format"] == "json" and (
-        not isinstance(selector["path"], list)
-        or any(not (isinstance(k, (str, int)) and not isinstance(k, bool)) for k in selector["path"])
+    if spec.get("format") == "json" and (
+        not isinstance(selector.get("path"), list)
+        or any(not (isinstance(k, str) or _is_strict_int(k)) for k in (selector.get("path") or ()))
     ):
         raise ValueError("JSON path requires string keys or integer indexes")
-    if spec["format"] == "csv_sum":
-        if not isinstance(selector["column"], str) or not selector["column"]:
+    if spec.get("format") == "csv_sum":
+        if not isinstance(selector.get("column"), str) or not selector.get("column"):
             raise ValueError("CSV column is required")
-        if (
-            any(not (isinstance(selector[k], int) and not isinstance(selector[k], bool)) for k in ("start", "stop"))
-            or not 1 <= selector["start"] <= selector["stop"]
-        ):
+        if any(not _is_strict_int(selector.get(k)) for k in ("start", "stop")) or not 1 <= selector.get(
+            "start", 0
+        ) <= selector.get("stop", -1):
             raise ValueError("CSV rows must declare a nonempty inclusive 1-based data range")
-        scale = selector["scale"]
+        scale = selector.get("scale")
         if not finite(scale) or scale <= 0:
             raise ValueError("CSV unit scale must be finite and positive")
-    if spec["format"] in {"pptx_text", "pptx_number", "pptx_page"} and (
-        not (isinstance(selector["slide"], int) and not isinstance(selector["slide"], bool)) or selector["slide"] < 1
+    if spec.get("format") in {"pptx_text", "pptx_number", "pptx_page"} and (
+        not _is_strict_int(selector.get("slide")) or selector.get("slide", 0) < 1
     ):
         raise ValueError("PPTX slide must be a positive integer")
 
-    if spec["format"] in {"pptx_table", "pptx_chart"} and any(
-        not (isinstance(selector[k], int) and not isinstance(selector[k], bool)) or selector[k] < 1
-        for k in ("slide", "index")
+    if spec.get("format") in {"pptx_table", "pptx_chart"} and any(
+        not _is_strict_int(selector.get(k)) or selector.get(k, 0) < 1 for k in ("slide", "index")
     ):
         raise ValueError("Positive page and object index required")
-    if spec["format"] in {"xlsx_cell", "xlsx_number", "xlsx_recalculated_number"} and any(
-        not isinstance(selector[k], str) or not selector[k] for k in ("sheet", "cell")
+    if spec.get("format") in {"xlsx_cell", "xlsx_number", "xlsx_recalculated_number"} and any(
+        not isinstance(selector.get(k), str) or not selector.get(k) for k in ("sheet", "cell")
     ):
         raise ValueError("Explicit sheet and cell required")
-    if spec["format"] in {"pdf_page_text", "pdf_page_layout", "pdf_page_ocr"} and (
-        not (isinstance(selector["page"], int) and not isinstance(selector["page"], bool)) or selector["page"] < 1
+    if spec.get("format") in {"pdf_page_text", "pdf_page_layout", "pdf_page_ocr"} and (
+        not _is_strict_int(selector.get("page")) or selector.get("page", 0) < 1
     ):
         raise ValueError("Positive PDF page required")
     if spec["format"] in {"pdf_page_ocr", "png_ocr"}:
@@ -163,6 +166,8 @@ def pptx_text(data, slide):
 def extract(data, fmt, selector):
     if len(data) > MAX_BYTES:
         raise ValueError("Evidence exceeds extraction budget; no silent truncation")
+    if fmt == "raw_bytes":
+        return data, "bytes"
     if fmt == "docx_text":
         return docx_text(data), "text"
     if fmt in {"xlsx_cell", "xlsx_number"}:
@@ -195,9 +200,9 @@ def extract(data, fmt, selector):
         )
         matches = []
         for line in text.splitlines():
-            match = re.fullmatch(pattern, line)
-            if match:
-                matches.append(match.group(1))
+            matched = re.fullmatch(pattern, line)
+            if matched is not None:
+                matches.append(matched.group(1))
         if not matches:
             raise KeyError("Declared numeric field is absent")
         if len(matches) != 1:
@@ -221,8 +226,11 @@ def extract(data, fmt, selector):
     start, stop = selector["start"], selector["stop"]
     if stop > len(rows):
         raise KeyError("Declared CSV range is incomplete")
-    offset = start - 1
-    values = [float(r[selector["column"]]) for r in rows[offset:stop]]
+    start_idx = start - 1
+    col_name = selector.get("column")
+    if col_name not in (reader.fieldnames or ()):
+        raise KeyError("Missing CSV column")
+    values = [float(r.get(col_name)) for r in rows[start_idx:stop]]
     if not all(math.isfinite(v) for v in values):
         raise ValueError("Nonfinite CSV value")
     total = math.fsum(values) * selector["scale"]

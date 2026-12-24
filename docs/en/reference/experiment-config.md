@@ -86,3 +86,7 @@ Use `broker.artifact_stores` to mount trusted artifact directories read-only in 
 Frozen resource transfer is invoked via CLI `corsi prepare/evaluate --from-run <source-dir> --resources <cats>` with `loop.max_attempts: 0` and `orchestrator.use: evaluation`.
 
 Set `target.runtime.score_on_execution_timeout: true` for a JiuwenSwarm Target using a Broker Task and trusted model gateway. When timeout, exit, and cleanup are verified and evaluation retries are exhausted, the Benchmark failure score applies to that task and remaining tasks continue.
+
+## Self-supervised and hybrid reward preset (`reward`)
+
+Direct workspace recipes (`target.kind: workspace`) may declare an optional top-level `reward:` block (`mode: official | self | hybrid`, plus optional `manifest`, `model`, `mechanism_check_ids`, `lessons_log_path`, `max_official_regressions`, `include_coverage_gap`, `quality_weight`, `max_quality_regression`, and `native_metric`). Before component validation, `corsi.orchestration.reward.expand_reward` rewrites the inner native Benchmark into official-only, self-supervised (`configured`), or `hybrid` evaluation and binds `hybrid_coplay_diagnose` and `hybrid_coplay_gate`. See [Configure Grader-Prior Self-Reward and three-mode hybrid scoring](../how-to/configure/hybrid-reward.md).
