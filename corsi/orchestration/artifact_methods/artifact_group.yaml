@@ -20,21 +20,11 @@ orchestrator:
           input_fingerprint: task_snapshot
           history_policy: best_effort
           driver:
-            source_dir: /opt/corsi-backends/jiuwenswarm/sources/jiuwenswarm
-            core_source_dir: /opt/corsi-backends/jiuwenswarm/sources/agent-core
-            python_executable: /opt/corsi-backends/jiuwenswarm/venv/bin/python
             api_key_env: CORSI_MODEL_API_KEY
             base_url_env: CORSI_MODEL_BASE_URL
+            model_env: MODEL_NAME
             timeout: 1800
-            max_tokens: null
             max_turns: null
-            tools:
-            - read_file
-            - write_file
-            - list_files
-            - bash
-            allow_local_execution: true
-            shell_type: bash
     filter:
       use: resource_guard
     gate:

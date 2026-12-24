@@ -167,42 +167,29 @@ def child_config(config):
 
 
 def broker_readiness(config):
-    """Check the live reference Broker before allocating an Experiment directory."""
+    """Validate DSH reference Target configuration without invoking the retired legacy Broker."""
     declaration = config.get("trace_reference")
     if not declaration or "archive_env" in declaration:
         return []
 
     from corsi.harness.harness_options import normalize_native
-    from corsi.harness.registry import harness
-    from corsi.kernel.dispatch.broker_env import (
-        check_external_budgets,
-        external_client,
-        gateway_policy,
-        model_call_cap,
-    )
     from corsi.substrate.diagnostics import check
 
     names = tuple(declaration[key] for key in BROKER_REFERENCES if key in declaration)
+    if names:
+        return [
+            check(
+                "broker.dsh_reference",
+                "fail",
+                "Legacy Broker references are retired",
+                remediation="Remove broker_url_env/broker_secret_file_env and use local or ACP execution",
+            )
+        ]
     try:
-        options = normalize_native(dict(declaration["target"], backend="dsh"), Path.cwd())
-        selected = [(options, harness("dsh"))]
-        if not names:
-            with model_call_cap(config.get("broker", {}).get("max_calls")):
-                gateway_policy(selected)
-            return [check("broker.dsh_reference", "pass", "Local DSH gateway configuration is valid")]
-        client = external_client(names)
-        if client is None:
-            raise ValueError("Configure both " + " and ".join(names))
-        check_external_budgets(client, selected)
+        normalize_native(dict(declaration["target"], backend="dsh"), Path.cwd())
     except (OSError, ValueError, RuntimeError) as exc:
-        return [check("broker.dsh_reference", "fail", "DSH reference Broker is not ready", remediation=str(exc))]
-    return [
-        check(
-            "broker.dsh_reference",
-            "pass",
-            "DSH reference Broker authenticated; Messages capability and call budget valid",
-        )
-    ]
+        return [check("broker.dsh_reference", "fail", "DSH reference configuration is invalid", remediation=str(exc))]
+    return [check("broker.dsh_reference", "pass", "Local DSH reference configuration is valid")]
 
 
 async def _evaluate(command, *, environment, cwd, timeout, cancelled):
@@ -237,11 +224,12 @@ async def _evaluate(command, *, environment, cwd, timeout, cancelled):
 
 def prepare_reference(root, config, *, dataset_cache, offline, cancelled, load_experiment=None):
     """Run or resume the same child evaluation and bind a verified reference."""
-    from corsi.kernel.dispatch.broker_env import BROKER_ENV
     if load_experiment is None:
         raise ValueError("load_experiment callback is required")
 
     declaration = config["trace_reference"]
+    if any(key in declaration for key in BROKER_REFERENCES):
+        raise ValueError("Legacy Broker references are retired; remove broker_url_env/broker_secret_file_env")
     reference_options = {"max_frozen_events": declaration.get("max_frozen_events")}
     if "source" in declaration:
         from corsi.harness.dsh import release_identity
@@ -281,14 +269,6 @@ def prepare_reference(root, config, *, dataset_cache, offline, cancelled, load_e
     if dataset_cache is not None:
         command.extend(("--dataset-cache", str(Path(dataset_cache).resolve())))
     environment = child_environment()
-    for key, target in zip(BROKER_REFERENCES, BROKER_ENV, strict=True):
-        name = declaration.get(key)
-        if name is None:
-            environment.pop(target, None)
-        else:
-            if not os.environ.get(name):
-                raise ValueError("DSH reference requires environment variable " + name)
-            environment[target] = os.environ[name]
     asyncio.run(
         _evaluate(
             command,

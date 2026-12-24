@@ -428,8 +428,8 @@ def _parser():
     img_build.add_argument(
         "target",
         nargs="?",
-        default="framework",
-        help="Image target name or tag (default: framework).",
+        default="liteagent",
+        help="Image target name or tag (default: liteagent).",
     )
     img_build.add_argument("--platform", choices=("linux/amd64", "linux/arm64"), help="Target container platform.")
     img_build.add_argument("--offline", action="store_true", help="Fail instead of rebuilding when uncached.")
@@ -438,6 +438,45 @@ def _parser():
     img_prune = image_actions.add_parser("prune", help="Prune stale locally cached CO-RSI runtime images.")
     img_prune.add_argument("--dry-run", action="store_true", help="Preview removable images without deleting.")
     img_prune.add_argument("--format", choices=("text", "json"), default="text", help=format_help)
+
+    mcp_cmd = commands.add_parser(
+        "mcp",
+        help="Run the CO-RSI MCP server for external or built-in ACP agents.",
+    )
+    mcp_actions = mcp_cmd.add_subparsers(dest="mcp_action", required=True)
+    mcp_serve = mcp_actions.add_parser("serve", help="Start the CO-RSI MCP stdio server.")
+    mcp_serve.add_argument("--workspace-root", type=Path, help="Optional root for resolving relative paths.")
+    mcp_serve.add_argument(
+        "--smoke-max-attempts",
+        type=int,
+        default=1,
+        help="Maximum loop.max_attempts allowed without confirmation (default: 1).",
+    )
+
+    lite_acp = commands.add_parser(
+        "liteagent-acp",
+        help="Run the built-in lightweight LiteAgent as an ACP stdio server.",
+    )
+    lite_acp.add_argument("--model", help="Model name override (default: MODEL_NAME env var).")
+    lite_acp.add_argument("--base-url", help="OpenAI-compatible base URL override.")
+    lite_acp.add_argument("--api-key", help="API key override.")
+    lite_acp.add_argument("--system-prompt", help="System prompt override.")
+    lite_acp.add_argument("--max-turns", type=int, default=10, help="Maximum ReAct iterations per prompt.")
+    lite_acp.add_argument(
+        "--ask-permission-for-writes",
+        action="store_true",
+        help="Request ACP permission before non-read-only MCP tools.",
+    )
+
+    chat_cmd = commands.add_parser(
+        "chat",
+        help="Start an interactive ACP assistant session backed by LiteAgent or an external CLI.",
+    )
+    chat_cmd.add_argument("--recipe", type=Path, help="Optional unfrozen recipe.yaml to attach.")
+    chat_cmd.add_argument("--cwd", type=Path, default=Path("."), help="Workspace directory (default: current).")
+    chat_cmd.add_argument("--acp-command", nargs="+", help="External ACP server command argv.")
+    chat_cmd.add_argument("--once", help="Send a single prompt and exit after printing the reply.")
+    chat_cmd.add_argument("--no-mcp", action="store_true", help="Do not inject corsi-mcp into the session.")
     return parser
 
 
@@ -457,7 +496,7 @@ def _cancellation():
 
 @contextmanager
 def _model_environment(command):
-    if command not in {"doctor", "evaluate", "prepare", "run"}:
+    if command not in {"doctor", "evaluate", "prepare", "run", "chat", "liteagent-acp"}:
         yield
         return
     from dotenv import dotenv_values
@@ -770,8 +809,9 @@ def _execute(args, cancelled):
             cancelled=cancelled,
         ), 0
     if args.command == "image":
+        import platform as _platform
+
         from corsi.substrate.container import ensure_image, list_local_images, prune_unused_images
-        from corsi.substrate.sandbox import local_broker
 
         if args.image_action == "list":
             items = list_local_images()
@@ -779,11 +819,18 @@ def _execute(args, cancelled):
         if args.image_action == "build":
             platform_arg = args.platform
             if platform_arg is None:
-                _, platform_arg, _ = local_broker.engine()
+                arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(_platform.machine().lower(), _platform.machine())
+                platform_arg = f"linux/{arch}"
+            repo_root = Path(__file__).resolve().parents[2]
+            source_root = (
+                repo_root
+                if all((repo_root / name).is_file() for name in ("pyproject.toml", ".dockerignore"))
+                else None
+            )
             built = ensure_image(
                 args.target,
                 platform=platform_arg,
-                root=local_broker.source_root(),
+                root=source_root,
                 cancelled=cancelled,
                 offline=args.offline,
             )
@@ -952,6 +999,100 @@ def main(argv=None):
                 )
             )
         return int(exc.code)
+    if args.command == "mcp":
+        import importlib
+
+        mcp_args: list[str] = []
+        if args.workspace_root is not None:
+            mcp_args.extend(["--workspace-root", str(args.workspace_root)])
+        mcp_args.extend(["--smoke-max-attempts", str(args.smoke_max_attempts)])
+        try:
+            return int(importlib.import_module("corsi.mcp").main(mcp_args))
+        except KeyboardInterrupt:
+            return 130
+        except Exception as exc:
+            _write_line("corsi: " + _redact(str(exc)), stream=sys.stderr)
+            return 1
+    if args.command == "liteagent-acp":
+        from corsi.harness.liteagent.acp_server import main as liteagent_acp_main
+
+        acp_args: list[str] = ["--max-turns", str(args.max_turns)]
+        for flag, val in (
+            ("--model", args.model),
+            ("--base-url", args.base_url),
+            ("--api-key", args.api_key),
+            ("--system-prompt", args.system_prompt),
+        ):
+            if val is not None:
+                acp_args.extend([flag, val])
+        if args.ask_permission_for_writes:
+            acp_args.append("--ask-permission-for-writes")
+        with _model_environment(args.command):
+            try:
+                return int(liteagent_acp_main(acp_args))
+            except KeyboardInterrupt:
+                return 130
+            except Exception as exc:
+                _write_line("corsi: " + _redact(str(exc)), stream=sys.stderr)
+                return 1
+    if args.command == "chat":
+        import asyncio
+
+        from corsi.application.interactive_host import InteractiveHost, default_liteagent_spawn_spec
+        from corsi.contracts.acp import PermissionDecision, SpawnSpec
+
+        async def _run_chat() -> int:
+            async def _confirm(card) -> PermissionDecision:
+                _write_line(card.summary_text, stream=sys.stderr)
+                if args.once:
+                    return PermissionDecision(outcome="cancelled", reason="Non-interactive --once mode")
+                try:
+                    answer = (await asyncio.to_thread(input, "Approve execution? [y/N]: ")).strip().lower()
+                except EOFError:
+                    return PermissionDecision(outcome="cancelled", reason="Input closed (EOF)")
+                if answer in ("y", "yes"):
+                    return PermissionDecision(outcome="selected", option_id="allow_once")
+                return PermissionDecision(outcome="cancelled", reason="Rejected by user")
+
+            host = InteractiveHost(on_confirm=_confirm)
+            if args.recipe is not None:
+                host.attach_recipe(args.recipe)
+            spec = (
+                SpawnSpec(command=tuple(args.acp_command))
+                if args.acp_command
+                else default_liteagent_spawn_spec(ask_permission_for_writes=True)
+            )
+            await host.start(spec, cwd=args.cwd, inject_corsi_mcp=not args.no_mcp)
+            try:
+                if args.once:
+                    turn, _changed, _snap = await host.send_message(args.once)
+                    _write_line(turn.output_text)
+                    return 0
+                while True:
+                    try:
+                        line = (await asyncio.to_thread(input, "> ")).strip()
+                    except EOFError:
+                        break
+                    if not line:
+                        continue
+                    if line in ("exit", "quit"):
+                        break
+                    turn, changed, snap = await host.send_message(line)
+                    _write_line(turn.output_text)
+                    if changed and snap is not None:
+                        _write_line(f"[recipe updated: {snap.path.name} sha256={snap.sha256[:12]}]", stream=sys.stderr)
+                return 0
+            finally:
+                await host.close()
+
+        with _model_environment(args.command):
+            try:
+                return int(asyncio.run(_run_chat()))
+            except KeyboardInterrupt:
+                return 130
+            except Exception as exc:
+                _write_line("corsi: " + _redact(str(exc)), stream=sys.stderr)
+                return 1
     with _cancellation() as cancelled, _model_environment(args.command):
         try:
             with redirect_stdout(sys.stderr):

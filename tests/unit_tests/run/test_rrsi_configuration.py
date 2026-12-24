@@ -54,6 +54,7 @@ def test_rrsi_rejects_a_legacy_second_controller_before_component_dispatch(tmp_p
 def test_rrsi_rejects_continuous_mutator_without_proposal_evidence_before_dispatch(tmp_path, monkeypatch):
     monkeypatch.setenv("CORSI_MODEL_API_KEY", "offline-test-placeholder")
     monkeypatch.setenv("CORSI_MODEL_BASE_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("MODEL_NAME", "offline-model")
     value = recipe(tmp_path)
     from tests.unit_tests.adapters.worker.continuous_session.session_inputs import (
         recipe_with_continuous_session,

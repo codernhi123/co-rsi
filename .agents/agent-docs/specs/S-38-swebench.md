@@ -12,7 +12,7 @@ files:
 - corsi/adapters/benchmark/swebench/benchmark.py
 - corsi/contracts/benchmark.py
 - corsi/application/experiment_run.py
-- corsi/adapters/shared/broker_task.py
+- corsi/adapters/target/sandbox_agent.py
 ---
 
 # SWE-bench 评估与双轨迹规约

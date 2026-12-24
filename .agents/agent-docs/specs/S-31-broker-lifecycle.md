@@ -10,8 +10,8 @@ files:
 - corsi/kernel/evaluation/managed.py
 - corsi/substrate/sandbox/audit.py
 - corsi/substrate/sandbox/client.py
-- corsi/substrate/sandbox/broker.py
-- corsi/adapters/shared/experiment_broker.py
+- corsi/harness/transport/acp.py
+- corsi/harness/runtime/protocol.py
 - corsi/substrate/sandbox/git_workspace.py
 - corsi/substrate/execution/supervisor.py
 ---
@@ -60,7 +60,9 @@ Experiment 使用 `corsi-stream-settlement-v1` 能力，客户端在 Task 启动
 
 Task 结束后最多进行 30 秒的有界结算，回收已经派发请求的事实，不延长原回答 deadline、不新增请求、不接纳迟到答案。取消或结算到期保留 unsettled/target_exit 与清理义务。流式配置固定在载荷中，协议校验不完整时保留失败回执，不自动补发或填零。
 
-具体流传输见 [Experiment Broker](../../../corsi/adapters/shared/experiment_broker.py)与[客户端桥](../../../corsi/adapters/shared/broker_task.py)。本地服务凭据与 Engine 身份核对由 [local_broker.py](../../../corsi/substrate/sandbox/local_broker.py)维护；本规约不改变主动安装、下载或真实模型调用的授权范围。
+> 注：旧版 `experiment_broker.py`、`broker_task.py` 与 `local_broker.py` 已随统一 ACP 架构退役，本规约中旧 Broker 生命周期条款仅作历史归档对照。
+
+当前统一传输与运行时生命周期由 [ACP 传输](../../../corsi/harness/transport/acp.py)、[RuntimeProvider](../../../corsi/harness/runtime/protocol.py) 与 [沙箱 Agent Target](../../../corsi/adapters/target/sandbox_agent.py) 维护；本规约不改变主动安装、下载或真实模型调用的授权范围。
 
 ### Git 工作区能力
 
@@ -104,11 +106,12 @@ Target 类可通过 `broker_requirements(config)` 声明 `container_image`、`ga
 
 ## 5. 验证入口
 
+旧版 Broker 生命周期测试（`test_sandbox_broker.py`、`test_sandbox_audit_recovery.py`、`test_control_retry.py`、`test_experiment_broker.py`）已随 Legacy Broker 退役。当前统一 ACP 传输与运行时验证见：
+
 | 检查 | 入口 |
 | --- | --- |
-| 身份冲突、创建中断、提前删除与资源归属 | [test_sandbox_broker.py](../../../tests/unit_tests/substrate/test_sandbox_broker.py) |
-| 清理成功但审计缺失、恢复与未知用量 | [test_sandbox_audit_recovery.py](../../../tests/unit_tests/substrate/test_sandbox_audit_recovery.py) |
-| 幂等操作重试及禁止重发 | [test_control_retry.py](../../../tests/unit_tests/substrate/sandbox/test_control_retry.py) |
-| Experiment 实际传输与结算 | [test_experiment_broker.py](../../../tests/system_tests/substrate/sandbox/test_experiment_broker.py) |
+| 运行时生命周期与隔离 | [test_runtime_providers.py](../../../tests/unit_tests/harness/runtime/test_runtime_providers.py) |
+| ACP 命令传输与取消回收 | [test_command_transport.py](../../../tests/unit_tests/harness/transport/test_command_transport.py) |
+| 零 `corsi` 容器 MCP 中继 | [test_mcp_relay.py](../../../tests/unit_tests/substrate/sandbox/test_mcp_relay.py) |
 
-前面三项以协议和故障构造为主；真实 Docker 与模型传输验收须单独注明环境和实际执行范围。
+真实 Docker 与模型传输验收须单独注明环境和实际执行范围。

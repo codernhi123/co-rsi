@@ -1,13 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """agent-core release integration; no RSI state, workflows or Rails required."""
 
+import contextlib
 import time
 import uuid
 from contextvars import ContextVar
-
-from openjiuwen.core.foundation.llm.call_scope import get_current_llm_call_id
-from openjiuwen.core.runner import Runner
-from openjiuwen.core.runner.callback.events import LLMCallEvents
 
 from corsi.substrate.metering.llm_meter import MeterPersistenceError
 
@@ -45,9 +42,12 @@ async def _observe(*args, **kwargs):
     state = _active.get()
     if state is None:
         return
-    call_id = get_current_llm_call_id()
-    if call_id:
-        state["call_id"] = call_id
+    with contextlib.suppress(ImportError):
+        from openjiuwen.core.foundation.llm.call_scope import get_current_llm_call_id
+
+        call_id = get_current_llm_call_id()
+        if call_id:
+            state["call_id"] = call_id
     response = kwargs.get("result") or kwargs.get("response")
     if response is not None and state["usage_mode"] == "cumulative":
         _observe_response(state, response)
@@ -55,6 +55,12 @@ async def _observe(*args, **kwargs):
 
 def _install():
     if _STATE["installed"]:
+        return
+    try:
+        from openjiuwen.core.runner import Runner
+        from openjiuwen.core.runner.callback.events import LLMCallEvents
+    except ImportError:
+        _STATE["installed"] = True
         return
     for event in (
         LLMCallEvents.LLM_INVOKE_INPUT,

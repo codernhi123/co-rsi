@@ -347,7 +347,7 @@ Target 执行被评估的候选，Worker 接受诊断或修改任务并返回结
 
 JiuwenSwarm 的 `materialize_benchmark` 准备初始目录，`resources.yaml` 声明 `prompt`、`skill` 等资源类别。实验可以进一步缩小允许修改的路径。准备后的候选由框架管理版本，runner 每次读取实际被评估版本中的资源。
 
-以系统提示词为例：初始 `prompts/system.md` 内容为 A；Optimize 将候选中的内容改为 B；评估该候选时，`JiuwenSwarmAdapter` 从传入的候选目录读取 B，将它交给上游作为指令，再传入当前题目。若 runner 仍读取种子 A，算法产生的修改就不会影响执行。[资源准备](../../../corsi/harness/jiuwenswarm/__init__.py) · [任务 runner](../../../corsi/harness/jiuwenswarm/runner.py)
+以系统提示词为例：初始 `prompts/system.md` 内容为 A；Optimize 将候选中的内容改为 B；评估该候选时，`JiuwenSwarmAdapter` 从传入的候选目录读取 B，将它交给上游作为指令，再传入当前题目。若后端仍读取种子 A，算法产生的修改就不会影响执行。[资源准备](../../../corsi/harness/jiuwenswarm/__init__.py) · [ACP 传输](../../../corsi/harness/transport/acp.py)
 
 新 runner 应遵循公共任务调用约定，接收候选目录、问题、工作目录及执行上下文，返回答案、轨迹、用量和错误。JiuwenSwarm 在 `arun_task` 中实现异步执行，公共 runner 基类提供同步调用。用量按实际调用返回，超时和取消时完成所启动资源的清理。
 

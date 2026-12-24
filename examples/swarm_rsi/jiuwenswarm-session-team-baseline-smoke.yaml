@@ -43,7 +43,6 @@ target:
 
     When Reviewer passes, stop requesting tools. Briefly state the change and checks.
   runtime:
-    container_image: corsi-jiuwenswarm:latest
     max_calls: 36
     max_tokens: 32768
     max_turns: 36
@@ -91,6 +90,3 @@ evaluation:
     max_retries: 2
 broker:
   max_calls: 36
-  artifact_stores:
-    CORSI_GIT_WORKSPACE_ARTIFACTS:
-      dataset_cache: workspaces

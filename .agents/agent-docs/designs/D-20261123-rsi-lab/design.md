@@ -303,3 +303,7 @@ Lab 启动时保存运行名、配置引用和可控制的执行身份。外部�
 
 
 独立入口与宿主兼容迁移的历史证据见 [独立 RSI Lab 实施记录](../../notes/N-20261207-rsi-lab-standalone.md)。
+
+## 统一交互契约收敛（2026-12-24）
+
+独立版 `corsi-lab` 与 WorkSwarm 插件前端统一通过 `/api/interactive/*` 通信，按宿主区分 Agent 来源：独立版通过 `LabInteractiveController` + `InteractiveHost` 托管 LiteAgent ACP（凭据经子进程环境变量传递，不走 CLI argv）或外部 ACP 命令；WorkSwarm 插件在 Gateway 侧通过纯标准库 `rsi_lab_native_interactive.py` 复用 `NativeSessions` 与 `rsi_lab_native.cjs`（`interactive` 动作）连接原生 JiuwenSwarm，不嵌套启动 LiteAgent ACP，也不在 Gateway 进程 `import corsi`。`host-bridge.js` 透传 `body.http_status` 保留 409 CAS/繁忙与 400 状态。

@@ -17,7 +17,11 @@ def test_model_free_check_reports_packaged_framework_version(monkeypatch, capsys
 
     from corsi.harness import environment
 
-    raw_deps = environment.tomllib.loads(asset("framework-project").read_text())["project"]["dependencies"]
+    project = environment.tomllib.loads(asset("framework-project").read_text())["project"]
+    raw_deps = [
+        *project.get("dependencies", ()),
+        *project.get("optional-dependencies", {}).get("openjiuwen", ()),
+    ]
     expected = next(
         str(Requirement(item).specifier)
         for item in raw_deps

@@ -11,7 +11,13 @@ from corsi.harness.registry import harness, resolve
 
 def create_target(llm_config, backend=None, **options):
     backend = backend or DEFAULT_AGENT
-    return resolve(harness(backend).task)(llm_config, **options)
+    task_ref = harness(backend).task
+    if task_ref == "corsi.adapters.target.agent:AgentTarget":
+        raise ValueError(
+            f"Harness {backend!r} executes via unified ACPTransport (AgentTarget/SandboxAgentTarget), "
+            "not legacy create_target()"
+        )
+    return resolve(task_ref)(llm_config, **options)
 
 
 def create_worker(llm_config, backend=None, **options):

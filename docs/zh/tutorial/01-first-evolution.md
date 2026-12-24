@@ -11,10 +11,10 @@
 完成源码安装后，在仓库根目录启动：
 
 ```sh
-uv run corsi-lab --no-agent
+uv run corsi-lab
 ```
 
-打开 <http://127.0.0.1:8080>，在「新建实验」保存模型设置并选择 SearchQA、Harness、LiteAgent。首次执行前按[网页指南](../how-to/setup/run-in-browser.md#启动网页端并确认连接)准备 Docker 镜像。先用最大尝试 `0` 运行基线，再用相同模型与划分、最大尝试 `1` 运行演进，最后在「对比实验」比较两条记录。自然语言规划助手需本机 Codex CLI，手动表单不依赖助手。
+打开 <http://127.0.0.1:8080>，在「新建实验」保存模型设置并选择 SearchQA、Harness、LiteAgent（也可在 `#/agent` 通过统一 ACP 助手交互）。首次执行前按[网页指南](../how-to/setup/run-in-browser.md#启动网页端并确认连接)准备 Docker 镜像。先用最大尝试 `0` 运行基线，再用相同模型与划分、最大尝试 `1` 运行演进，最后在「对比实验」比较两条记录。手动表单可直接访问 `#/lab`，不强制启动助手会话。
 
 ## CLI 操作与报告
 

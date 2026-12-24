@@ -57,9 +57,15 @@ def test_harness_template_drives_the_preview_and_run(tmp_path, monkeypatch):
 
     saved = core.create_experiment(tmp_path, form)
     planned = core.start_run(tmp_path, {"run_name": "try-jiuwen", "experiment": saved["path"]})
-    assert planned["image"] == catalog[base]["runtime_image"]
+    assert planned["image"] == "宿主 CLI"
     prepare = next(command for command in planned["commands"] if command["step"] == "prepare")
-    assert f"/opt/corsi/{saved['path']}" in prepare["argv"]
+    assert any(saved["path"] in arg for arg in prepare["argv"])
+    container_planned = core.start_run(
+        tmp_path, {"run_name": "try-jiuwen-img", "experiment": saved["path"], "image": "corsi-liteagent:latest"}
+    )
+    assert container_planned["image"] == "corsi-liteagent:latest"
+    container_prepare = next(command for command in container_planned["commands"] if command["step"] == "prepare")
+    assert f"/opt/corsi/{saved['path']}" in container_prepare["argv"]
     method_form = dict(
         base=base,
         name="try-jiuwen-gepa",

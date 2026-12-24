@@ -168,26 +168,23 @@ orchestrator:
           input_fingerprint: "<固定任务、数据和 Scope 的 64 位十六进制 SHA-256>"
           history_policy: best_effort
           driver:
-            source_dir: /absolute/pinned/JiuwenSwarm
-            core_source_dir: /absolute/pinned/agent-core
-            python_executable: /absolute/jiuwen-venv/bin/python
             api_key_env: CORSI_MODEL_API_KEY
             base_url_env: CORSI_MODEL_BASE_URL
+            model_env: MODEL_NAME
             timeout: 900
-            preflight_timeout: 60
+            max_turns: 30
 ```
 
 框架按 run、stage、绑定及其修订、算子返回的作用域定位会话。每个会话目录中的 `session.json` 保存状态，
 归档中的 `session-continuity` 记录原生会话身份和续接证据。群体模板的绑定见 [artifact_group](../corsi/orchestration/artifact_methods/artifact_group.yaml)。
 同一会话每轮从当前选择的父本准备候选，历史对话继续提供推理上下文。
 启用时由会话 Driver 决定 Worker 命令。该绑定拒绝另配 `role_agents` 或使用 `workspace_uid`。
-容器模式通过 `sandbox.profile: container` 选择，需要支持 `native_session_v1` 的 Broker 和匹配的运行镜像。
-Jiuwen 会固定首次绑定的项目路径，因此 Driver 使用会话自有的 `native/workspace`，每轮完整重置为当前父本，
-并把本轮任务中的工作区路径映射到该目录。原生完成且停止经确认后，全部交付文件复制回本轮暂存区，
-继续由通用 Scope 检查越权修改；不会只复制 Editable 文件来隐藏其他差异。
+旧 Broker 容器连续会话（`sandbox.profile: container`）已退役，连续会话统一由宿主机 `AcpSessionDriver`
+通过 `ACPTransport(session_mode="continuous")` 与隔离 `home` 目录驱动。
+每轮交付继续由通用 Scope 检查越权修改，不会只复制 Editable 文件来隐藏其他差异。
 
-本轮只提供 `jiuwenswarm` Driver。使用项目已锁定的 JiuwenSwarm/Core 源码及其独立 Python 环境，
-`source_dir`、`core_source_dir`、`python_executable` 必须为绝对路径；不会自动安装依赖。
+内置 `AcpSessionDriver` 支持全部 ACP Worker Harness（`liteagent`、`codex`、`claude`、`dsh`、`pi`、`jiuwenswarm`）。
+对端若不支持 `loadSession` 或未能续接原 `session_id`，Driver 会立即 fail-closed 写入 `safe_to_resume: false` 回执并终止。
 密钥和服务地址只配置环境变量名，`model` 填实际服务模型名。为每个正式 run 分配唯一 `scope_id` 和独立 `directory`，
 宿主计算固定任务、数据与 Scope 的 SHA-256 填入 `input_fingerprint`。这些信息连同 Driver、模型、实现摘要绑定后，
 变更需新建 run/会话目录。候选父本可随 Select 改变，不属于这项固定输入摘要。

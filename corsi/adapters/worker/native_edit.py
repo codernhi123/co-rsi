@@ -14,7 +14,6 @@ import os
 import sys
 import tempfile
 import time
-from dataclasses import asdict
 from pathlib import Path
 
 from corsi.contracts.models import validate_relative_path
@@ -49,63 +48,11 @@ async def call_backend(backend, prompt, workspace, resources, editable, seconds,
         return result.output, dict(
             status=result.status, error=result.error_message, usage=result.usage, trace_events=result.trace_events
         )
-    if backend == "codex":
-        from corsi.harness.codex import SEED
-        from corsi.harness.codex.runner import CodexAdapter
-        from corsi.harness.liteagent import materialize
-
-        root = materialize(resources / "codex", SEED)
-        (root / "AGENTS.md").write_text(
-            "Edit only the explicitly authorized files in WORKSPACE. "
-            "This is an optimization role. Never access other agents session storage.\n"
+    if backend in ("codex", "jiuwenswarm"):
+        raise RuntimeError(
+            f"Legacy native {backend} runner is retired; use ACPWorker / transport='acp' instead."
         )
-        answer, steps, usage, error = await CodexAdapter(
-            dict(model, model_api="responses"), timeout=seconds, max_calls=1000, _isolated_task=True
-        ).arun_task(root, prompt, workspace)
-        if error and ("cleanup" in error.lower() or "terminal protocol" in error.lower()):
-            raise RuntimeError("Native Codex Worker cleanup/protocol unconfirmed")
-        return answer, dict(status="error" if error else "finished", error=error, usage=asdict(usage), steps=steps)
-    if backend != "jiuwenswarm":
-        raise ValueError("Unknown native Worker backend")
-    import yaml
-
-    from corsi.harness.jiuwenswarm.runner import JiuwenSwarmAdapter
-
-    root = resources / "jiuwen"
-    (root / "config").mkdir(parents=True)
-    (root / "prompts").mkdir()
-    (root / "agent.yaml").write_text(
-        yaml.safe_dump(dict(mode="agent.work.normal", tools=["read_file", "write_file", "list_files"], skills=[]))
-    )
-    (root / "prompts/system.md").write_text(
-        "Follow the supplied task and platform file permissions. Deliver complete files."
-    )
-    (root / "config/config.yaml").write_text(
-        yaml.safe_dump(
-            dict(
-                permissions=dict(file_guard=dict(enabled=False)),
-                progressive_tool_enabled=False,
-                progressive_tool_optimize=False,
-            )
-        )
-    )
-    backend_root = Path(os.environ.get("CORSI_JIUWEN_BACKEND", "/opt/corsi-backends/jiuwenswarm"))
-    adapter = JiuwenSwarmAdapter(
-        model,
-        source_dir=backend_root / "sources/jiuwenswarm",
-        python_executable=backend_root / "venv/bin/python",
-        max_turns=1000,
-        timeout=seconds,
-        run_timeout=seconds,
-        preflight_timeout=min(60, seconds),
-        allowed_tools=("read_file", "write_file", "list_files"),
-        runs_root=resources / "runs",
-    )
-    answer, steps, usage, error = await adapter.arun_task(root, prompt, workspace)
-    lifecycle = [step["lifecycle"] for step in steps if step.get("type") == "process_lifecycle"]
-    if (error and "cleanup" in error.lower()) or any(not r.get("scope_closed") for r in lifecycle):
-        raise RuntimeError("Native Worker cleanup unconfirmed")
-    return answer, dict(status="error" if error else "finished", error=error, steps=steps, usage=asdict(usage))
+    raise ValueError("Unknown native Worker backend")
 
 
 async def edit(args):

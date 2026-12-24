@@ -18,14 +18,14 @@ files:
 - corsi/adapters/worker/continuous_session/dispatch.py
 - corsi/adapters/worker/continuous_session/driver.py
 - corsi/adapters/worker/continuous_session/registry.py
-- corsi/adapters/worker/jiuwenswarm/session.py
+- corsi/adapters/worker/continuous_session/acp_driver.py
 ---
 
 # 通用 Agentic Mutator 与专用算子分类
 
 模块机制与相邻边界见[Design](../designs/D-20261105-operator-library/design.md)。
 
-JiuwenSwarm 会话驱动由 `corsi.adapters.worker.continuous_session.drivers.jiuwenswarm` 提供。旧会话配置保留原驱动引用和 bundle digest。恢复时仅对已核对的目录迁移版本接受原 digest，其他实现变化继续触发身份检查。
+连续会话驱动统一由 `corsi.adapters.worker.continuous_session.acp_driver.AcpSessionDriver` 提供，通过 `ACPTransport(session_mode="continuous")` 与对应 `RuntimeProvider` 管理原生会话续接与隔离 `home`。旧的 JiuwenSwarm Process CLI 驱动与 Broker 容器会话已退役。
 
 ## 报告式 AgenticDiagnoser 模板
 

@@ -21,12 +21,7 @@ class Harness:
     environment_setup: str | None = None
     environment_load: str | None = None
     environment_check: str | None = None
-    container_entry: str | None = None
-    container_worker_entry: str | None = None
-    workspace_entry: str | None = None
-    workspace_validate: str | None = None
     wire_api: str = "chat_completions"
-    broker_worker: bool = False
 ```
 
 | Name | Type | Default / Required | Description |
@@ -38,9 +33,7 @@ class Harness:
 | `target` | `str` | `LocalTarget` | Managed Target class executing candidates |
 | `candidate_check` / `scoped_resource_check` | `str \| None` | `None` | Full candidate validation and Filter-scoped resource check |
 | `environment_setup` / `environment_load` / `environment_check` | `str \| None` | `None` | Managed environment setup, metadata load, and readiness checks |
-| `container_entry` / `container_worker_entry` | `str \| None` | `None` | Container Target and Worker entry points |
-| `workspace_entry` / `workspace_validate` | `str \| None` | `None` | Git-workspace execution entry and pre-dispatch validator |
-| `wire_api` / `broker_worker` | `str` / `bool` | `chat_completions` / `False` | Wire protocol and whether Worker runs via Broker |
+| `wire_api` | `str` | `chat_completions` | Wire protocol (all harnesses run over unified ACP; legacy Broker/container entry fields are retired) |
 
 ### harness
 

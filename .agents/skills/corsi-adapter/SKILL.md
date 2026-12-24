@@ -22,7 +22,7 @@ description: 为 CO-RSI 接入或修改 Target、Benchmark、Worker 适配器；
 ## 用量、异常与最小验证顺序
 
 1. **计量与失败语义**：显式声明 `metering`（`external` / `gateway` / `none`，未声明默认 `none`），按真实协议归一化（cache/reasoning 口径须核实，缺失保持未知不得补零）；`requires_usage=False` 不关闭已知用量记录。`retry_safe=True` 仅在已证明可安全重复时声明；遇到 `ExecutionUncertain` 原样传播并保留现场，不得降格为可重试或直接 `rmtree`。
-2. **离线与模板检查**：复制 [assets/templates](assets/templates) 后先跑模板契约测试与离线 `doctor --recipe CONFIG --components --format json`；文本 Harness 共用 `corsi.adapters.target.harness.agent:AgentTarget`，在 `corsi/harness/<backend>/` 维护 `resources.yaml`、`seed/` 与 `runner.py`（仅具备 ask/edit 能力时登记 Worker）。
+2. **离线与模板检查**：复制 [assets/templates](assets/templates) 后先跑模板契约测试与离线 `doctor --recipe CONFIG --components --format json`；6 大 Harness 统一经 `corsi/harness/transport/acp.py` 与 `corsi.adapters.target.agent`（及沙箱侧 `corsi.adapters.target.sandbox_agent`）调度，在 `corsi/harness/<backend>/` 维护 `resources.yaml` 与 `seed/`（仅具备 ask/edit 能力时登记 Worker）。
 3. **真实冒烟与五段验收**：`run` 即使 `max_attempts=0` 也会先评估 Validation baseline；单题冒烟优先显式 `evaluate --output DIR --snapshot SNAPSHOT_ID --split train --evaluation-id EVAL_ID` 与 `report --output DIR`。输出上限推荐起点见 [corsi-experiment](../corsi-experiment/SKILL.md)。
 
 每种协议保留至少一份脱敏真实响应样例并断言归一化用量；交付时分别给出 **离线契约测试**、**真实调用**、**评分**、**用量** 与 **清理** 证据，未复测项明确标为未验证。按 [全仓测试规范](../../../docs/testing.md) 与 [Harness 专项验证](../../../tests/README.md#harness-专项验证) 选择用例。

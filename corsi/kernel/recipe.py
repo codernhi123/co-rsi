@@ -49,7 +49,6 @@ def bind_target_scoped_filter(target, operators, *, registry=None):
     adapter = target["adapter"]
     if (adapter["module"], adapter["name"]) in {
         ("corsi.adapters.target.agent", "AgentTarget"),
-        ("corsi.adapters.target.harness.agent", "AgentTarget"),
         ("corsi.adapters.target.local", "LocalTarget"),
     }:
         bind_scoped_filter(operators, adapter["config"].get("backend", "liteagent"), registry=registry)

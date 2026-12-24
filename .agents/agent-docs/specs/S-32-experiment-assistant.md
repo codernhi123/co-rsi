@@ -7,25 +7,19 @@ author_email: yongkang_guo@pku.edu.cn
 modules:
 - rsi-lab
 files:
-- corsi/lab/agent_service.py
 - corsi/lab/harnesses.py
-- corsi/lab/agent_client.py
-- corsi/lab/planner.py
-- corsi/lab/swarm_planner.py
 - plugins/rsi-lab/extension.py
 - plugins/rsi-lab/tools/rsi_lab_native.py
 - plugins/rsi-lab/tools/rsi_lab_native.cjs
-- corsi/lab/tools/rsi_lab_experiment_assistant.py
-- corsi/lab/tools/rsi_lab_models.py
-- corsi/lab/static/model-settings.js
-- corsi/lab/static/experiment-assistant.js
 - corsi/lab/static/agent.js
-- corsi/lab/static/agent-view.js
-updated: '2026-12-17'
+updated: '2026-12-24'
 ---
 
 
 # RSI Lab 自然语言实验助手契约
+
+> [!NOTE]
+> **2026-12-24 架构收敛更新**：独立版 `corsi-lab` 与 WorkSwarm 插件已统一为同一套 `/api/interactive/{status,start,turn,switch,recipe,records,close}` 契约。独立版由单进程 `LabInteractiveController`（复用 `InteractiveHost`）托管内置 LiteAgent ACP 或外部 ACP 子进程，不再依赖独立 `agent_service` / `corsi-lab-agent` 或 `--no-agent`；WorkSwarm 插件通过 `plugins/rsi-lab/tools/rsi_lab_native_interactive.py` 绑定宿主原生 JiuwenSwarm 会话（零 `import corsi`，不支持切换外部 ACP 命令），`host-bridge.js` 透传 `body.http_status` 以保留 `409`/`400` 语义。已移除旧 `rsi_lab_experiment_assistant.py` 与 `agent-view.{js,css}`。
 
 独立网页启用助手时，空路由进入 Agent 首页；`#/agent/<任务 ID>` 仅在已连接的工作区读取任务。独立版 `--no-agent` 和插件默认进入工作台。`#/`、`#/lab`、历史详情与比较链接继续生效。
 

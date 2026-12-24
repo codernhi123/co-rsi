@@ -71,6 +71,6 @@
 ### 第 2 层：真实 Benchmark 对照验证
 
 - [ ] **Benchmark 适配**：已确认仓库存在匹配 Benchmark；若缺失，已先按 `corsi-adapter` 完成 Benchmark 接入与验收。
-- [ ] **前置环境与深度连通性探测**：已只读核对 `.venv`、模型凭据、Docker 镜像与 Broker 私有目录，并在用户授权后通过 `corsi doctor --experiment <yaml> --components --deep --image corsi-corsi:latest --probe-model --model-ref target.adapter.config`。
+- [ ] **前置环境与深度连通性探测**：已只读核对 `.venv`、模型凭据（及可选容器隔离配方所需的 Docker/`corsi-liteagent:latest`），并在用户授权后通过 `corsi doctor --experiment <yaml> --components --deep --probe-model --model-ref target.adapter.config`。
 - [ ] **小规模端到端冒烟**：小规模切分（如 Train 4 / Val 2 / 1 轮）跑通 `prepare` → `run` → `report`，无设施故障，产出完整 `README.md` 与 `changes.md`，并已核对 Target 执行记录确认新演化候选资源被实际加载/调用。
 - [ ] **公平对照与效果核查**：仅需 `Baseline` 与新算法做公平对照（无需额外跑其他已接入算法的横向对照），使用相同任务、切分、模型与预算，分别列账 Target 推理与 Worker 开发消耗；Test 分数提升且 `changes.md` 改动合理（若无提升，已按“协议还原度 → 候选生效核对 → 实验设定与饱和度”完成排查并记录结论）。

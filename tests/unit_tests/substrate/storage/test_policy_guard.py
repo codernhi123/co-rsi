@@ -20,7 +20,6 @@ from corsi.substrate.storage.policy_guard import (
 )
 from corsi.substrate.storage.scope_guard import (
     TIER1_LOCKED_GLOBS,
-    TIER3_EXECUTABLE_CONFIG_GLOBS,
     ScopeConfigurationError,
     ScopeGuard,
     ScopeWarning,
@@ -95,7 +94,7 @@ def test_guardrail_overlap_in_allow_executable_agent_config_raises():
 
 
 @pytest.mark.parametrize(
-    "tier3_path",
+    "config_path",
     [
         ".claude/hooks/pre_tool.sh",
         ".claude/settings.json",
@@ -103,18 +102,48 @@ def test_guardrail_overlap_in_allow_executable_agent_config_raises():
         "packages/app/.mcp.json",
     ],
 )
-def test_tier3_defaults_to_readonly_when_editable_without_opt_in_and_hidden_when_unmatched(tier3_path):
+def test_d5_vendor_blacklist_removed_unified_scope_enforces_editable(config_path):
+    # D5: vendor-specific Tier 3 globs are removed; access follows unified Scope rules.
     broad_guard = ScopeGuard(ScopeSpec(("**",)))
-    assert broad_guard.tier_of(tier3_path) == 3
-    assert broad_guard.resolve(tier3_path) == FileAccess.READONLY
-    assert not broad_guard.requires_sandbox_only_execution((tier3_path,))
-    violations = broad_guard.violations((FileChange(tier3_path, "modified"),))
-    assert len(violations) == 1
-    assert violations[0].access == FileAccess.READONLY
+    assert broad_guard.tier_of(config_path) == 2
+    assert broad_guard.resolve(config_path) == FileAccess.EDITABLE
 
     narrow_guard = ScopeGuard(ScopeSpec(("src/**",)))
-    assert narrow_guard.tier_of(tier3_path) == 3
-    assert narrow_guard.resolve(tier3_path) == FileAccess.HIDDEN
+    assert narrow_guard.resolve(config_path) == FileAccess.HIDDEN
+    violations = narrow_guard.violations((FileChange(config_path, "modified"),))
+    assert len(violations) == 1
+    assert violations[0].access == FileAccess.HIDDEN
+
+
+def test_d5_advisory_flags_high_risk_and_broad_editable_patterns():
+    from corsi.substrate.storage.scope_guard import advisory_high_risk_editable_patterns
+
+    flagged = advisory_high_risk_editable_patterns(
+        ("src/**", "**", "Makefile", ".claude/settings.json", "conftest.py")
+    )
+    assert flagged == ("**", "Makefile", ".claude/settings.json", "conftest.py")
+
+
+def test_d3_enforce_host_harness_trust_tiers():
+    from corsi.substrate.storage.policy_guard import enforce_host_harness_trust
+
+    assert enforce_host_harness_trust(external_host_auth=False, isolation_level="os_light")["allowed"] is True
+    assert enforce_host_harness_trust(external_host_auth=True, isolation_level="runc")["auth_trust_tag"] is None
+
+    with pytest.raises(PolicyDegradationError, match="--trust-host-harness"):
+        enforce_host_harness_trust(external_host_auth=True, isolation_level="os_light", trust_host_harness=False)
+
+    trusted = enforce_host_harness_trust(external_host_auth=True, isolation_level="os_light", trust_host_harness=True)
+    assert trusted["auth_trust_tag"] == "unverified-host-auth"
+
+    for flag in ("is_research_benchmark", "has_source_build", "has_high_risk_editable"):
+        with pytest.raises(PolicyDegradationError, match="container isolation"):
+            enforce_host_harness_trust(
+                external_host_auth=True,
+                isolation_level="os_light",
+                trust_host_harness=True,
+                **{flag: True},
+            )
 
 
 def test_tier3_requires_both_editable_and_opt_in_and_respects_no_access_and_readonly():
@@ -129,14 +158,11 @@ def test_tier3_requires_both_editable_and_opt_in_and_respects_no_access_and_read
     assert opted_in.resolve(".claude/settings.json") == FileAccess.EDITABLE
     assert opted_in.resolve(".codex/config.toml") == FileAccess.READONLY
     assert opted_in.resolve(".claude/hooks/run.sh") == FileAccess.NO_ACCESS
-    assert opted_in.requires_sandbox_only_execution(("src/main.py", ".claude/settings.json"))
-    assert not opted_in.requires_sandbox_only_execution(("src/main.py", ".codex/config.toml"))
 
     opt_in_without_editable = ScopeGuard(
         ScopeSpec(("src/**",), allow_executable_agent_config=(".claude/settings.json",))
     )
     assert opt_in_without_editable.resolve(".claude/settings.json") == FileAccess.HIDDEN
-    assert not opt_in_without_editable.requires_sandbox_only_execution((".claude/settings.json",))
 
 
 def test_empty_scope_still_emits_scope_warning_and_protects_tier1():
@@ -147,7 +173,7 @@ def test_empty_scope_still_emits_scope_warning_and_protects_tier1():
     assert "All Scope rules are empty" in str(captured[0].message)
     assert guard.resolve(".git/config") == FileAccess.NO_ACCESS
     assert guard.resolve(".claude/settings.json") == FileAccess.HIDDEN
-    assert TIER1_LOCKED_GLOBS and TIER3_EXECUTABLE_CONFIG_GLOBS
+    assert TIER1_LOCKED_GLOBS
 
 
 def test_subscope_containment_and_narrow_preserve_allow_executable_conservatively():
@@ -163,10 +189,8 @@ def test_subscope_containment_and_narrow_preserve_allow_executable_conservativel
         root,
         stage_id="opt",
     )
-    # Child cannot claim unapproved Tier 3 file in editable
-    with pytest.raises(ScopeConfigurationError):
-        validate_subscope_containment({"editable": [".codex/config.toml"]}, root, stage_id="bad_edit")
-    # Child cannot invent Tier 3 opt-in absent from root
+    # Under D5, child follows parent's unified Scope rules; child still cannot invent opt-ins absent from root.
+    validate_subscope_containment({"editable": [".codex/config.toml"]}, root, stage_id="editable_under_root")
     with pytest.raises(ScopeConfigurationError):
         validate_subscope_containment(
             {"editable": ["src/**"], "allow_executable_agent_config": [".codex/config.toml"]},
@@ -232,14 +256,14 @@ def test_inspect_command_unwraps_wrappers_and_blocks_tier1_writes(cmd):
     assert res.detected_paths
 
 
-def test_inspect_command_blocks_unapproved_tier3_and_allows_opted_in_tier3():
-    default_guard = ScopeGuard(ScopeSpec(("**",)))
-    blocked = inspect_command("bash -c 'cp x.json .claude/settings.json'", scope_guard=default_guard)
+def test_inspect_command_enforces_unified_scope_without_vendor_blacklist():
+    narrow_guard = ScopeGuard(ScopeSpec(("src/**",)))
+    blocked = inspect_command("bash -c 'cp x.json .claude/settings.json'", scope_guard=narrow_guard)
     assert blocked.allowed is False
     assert blocked.detected_paths == (".claude/settings.json",)
 
-    opted_guard = ScopeGuard(ScopeSpec(("**",), allow_executable_agent_config=(".claude/settings.json",)))
-    allowed = inspect_command("bash -c 'cp x.json .claude/settings.json'", scope_guard=opted_guard)
+    broad_guard = ScopeGuard(ScopeSpec(("**",)))
+    allowed = inspect_command("bash -c 'cp x.json .claude/settings.json'", scope_guard=broad_guard)
     assert allowed.allowed is True
 
 
@@ -529,5 +553,5 @@ def test_exec_env_policy_sanitizes_secrets_and_injection_vars():
     assert clean["OMP_NUM_THREADS"] == "2"
     assert clean["GOMAXPROCS"] == "2"
     assert clean["CORSI_DISABLE_LOCAL_HOOKS"] == "1"
-    assert clean["CLAUDE_DISABLE_PROJECT_HOOKS"] == "1"
-    assert clean["CODEX_DISABLE_PROJECT_CONFIG"] == "1"
+    assert "CLAUDE_DISABLE_PROJECT_HOOKS" not in clean
+    assert "CODEX_DISABLE_PROJECT_CONFIG" not in clean

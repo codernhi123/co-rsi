@@ -281,6 +281,27 @@ def test_create_container_security_config_runc_vs_runsc() -> None:
     assert host2["Mounts"] == [{"Type": "volume", "Target": "/tmp/workspace"}]
     assert h1 != h2
 
+    from corsi.substrate.sandbox.backends.docker_backend import _inject_egress_spec_env
+
+    egress_env: dict[str, str] = {}
+    _inject_egress_spec_env(
+        egress_env,
+        SandboxSpec(
+            run_id="r",
+            execution_id="e",
+            role="target",
+            isolation_level="runc",
+            network_mode="egress-gateway",
+            cpu_quota_cores=1,
+            memory_limit_bytes=64 * 1024 * 1024,
+            pids_limit=32,
+            egress_endpoint="http://127.0.0.1:18080/",
+            egress_token="lease-tok",
+        ),
+    )
+    assert egress_env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:18080"
+    assert egress_env["ANTHROPIC_API_KEY"] == "lease-tok"
+
     # trusted_mounts (SB-P4) and copy_in validation
     mounted_backend = DockerSandboxBackend(
         engine=engine,
@@ -595,3 +616,81 @@ def test_docker_backend_probe_capacity_and_contract_suite() -> None:
     failing = DockerSandboxBackend(engine=_MockDockerEngine(fail_on_info=True))
     with pytest.raises(SandboxUnavailableError, match="capacity probe failed"):
         asyncio.run(failing.probe_capacity())
+
+
+@pytest.mark.unit
+def test_docker_backend_create_clears_image_entrypoint() -> None:
+    engine = _MockDockerEngine()
+    backend = DockerSandboxBackend(engine=engine, image="corsi-runtime-framework:verify", default_level="runc")
+    hid = asyncio.run(backend.create(_make_spec()))
+    try:
+        created_cfg = [body for method, path, body in engine.calls if method == "POST" and "/containers/create" in path]
+        assert len(created_cfg) == 1
+        assert created_cfg[0]["Entrypoint"] == []
+        assert created_cfg[0]["Cmd"] == ["sleep", "infinity"]
+    finally:
+        asyncio.run(backend.destroy(hid))
+
+
+@pytest.mark.unit
+def test_docker_backend_tool_mount_validation_and_readonly_bind_mount(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValueError, match="absolute directory"):
+        DockerSandboxBackend(engine=_MockDockerEngine(), tool_mount="relative/path")
+    with pytest.raises(ValueError, match="existing directory"):
+        DockerSandboxBackend(engine=_MockDockerEngine(), tool_mount=tmp_path / "missing")
+    file_path = tmp_path / "tool.bin"
+    file_path.write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError, match="existing directory"):
+        DockerSandboxBackend(engine=_MockDockerEngine(), tool_mount=file_path)
+
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    with pytest.raises(ValueError, match="Duplicate mount"):
+        DockerSandboxBackend(
+            engine=_MockDockerEngine(),
+            tool_mount=tools_dir,
+            trusted_mounts=[{"Type": "bind", "Source": str(tools_dir), "Target": "/opt/corsi-harness"}],
+        )
+
+    engine = _MockDockerEngine()
+    backend = DockerSandboxBackend(engine=engine, default_level="runc", tool_mount=tools_dir)
+    hid = asyncio.run(backend.create(_make_spec()))
+    try:
+        created_cfg = [body for method, path, body in engine.calls if method == "POST" and "/containers/create" in path]
+        assert len(created_cfg) == 1
+        mounts = created_cfg[0]["HostConfig"]["Mounts"]
+        assert {
+            "Type": "bind",
+            "Source": str(tools_dir.resolve()),
+            "Target": "/opt/corsi-harness",
+            "ReadOnly": True,
+        } in mounts
+
+        asyncio.run(backend.exec(hid, ["my-agent", "--acp"], command_id="cmd-tm", timeout_sec=5.0))
+        exec_cfg = list(engine.execs.values())[-1]["Cfg"]
+        assert exec_cfg["Cmd"][:2] == ["/bin/sh", "-c"]
+        assert "/opt/corsi-harness/bin:/opt/corsi-harness${PATH:+:$PATH}" in exec_cfg["Cmd"][2]
+        assert exec_cfg["Cmd"][3:] == ["--", "my-agent", "--acp"]
+
+        captured_spawn: dict[str, Any] = {}
+
+        class _FakeStream:
+            async def close(self) -> None:
+                return None
+
+        async def _fake_spawn(spec: Any, **_kwargs: Any) -> _FakeStream:
+            captured_spawn["command"] = spec.command
+            return _FakeStream()
+
+        import corsi.substrate.sandbox.backends.docker_backend as docker_backend_mod
+
+        monkeypatch.setattr(docker_backend_mod.SubprocessStdioStream, "spawn", _fake_spawn)
+        stream = asyncio.run(backend.open_stdio(hid, ["my-agent", "--acp"]))
+        asyncio.run(stream.close())
+        shell_cmd = captured_spawn["command"][-1]
+        assert "export PATH='/opt/corsi-harness/bin:/opt/corsi-harness'\"${PATH:+:$PATH}\"" in shell_cmd
+    finally:
+        asyncio.run(backend.destroy(hid))

@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from filelock import lock_descriptor
 
 from corsi import __version__ as _CORSI_VERSION
-from corsi.substrate.container.registry import DOCKERFILE, get_image_spec, list_images, resolve_target
+from corsi.substrate.container.registry import DOCKERFILE, list_images, resolve_target
 from corsi.substrate.container.resolver import (
     collect_build_args,
     image_ref,
@@ -43,7 +43,7 @@ def _default_docker(*args: str, optional: bool = False) -> str | None:
         raise ContainerBuildError(
             "Docker CLI is required to build or inspect local runtime images.",
             stage="docker_unavailable",
-            target="framework",
+            target="liteagent",
             platform="",
             recovery_command="Install Docker Desktop / Docker Engine and verify `docker info` works.",
         ) from exc
@@ -51,7 +51,7 @@ def _default_docker(*args: str, optional: bool = False) -> str | None:
         raise ContainerBuildError(
             f"Docker {args[0]} failed. Check the local Docker Engine and permissions.",
             stage="docker_unavailable",
-            target="framework",
+            target="liteagent",
             platform="",
             recovery_command="Ensure the Docker daemon is running (`docker info`) and retry.",
         )
@@ -109,25 +109,10 @@ def classify_build_failure(
             "buildx_unavailable",
             "Install or enable Docker Buildx (`docker buildx version`), then run: " + base_cmd,
         )
-    if "apt-get" in lowered or "debian.sources" in lowered or "unable to fetch some archives" in lowered:
-        return (
-            "apt_install",
-            f"Retry with a reachable Debian mirror: APT_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian {base_cmd}",
-        )
     if "uv sync" in lowered or "uv pip" in lowered or "pypi" in lowered:
         return (
             "uv_sync",
             f"Retry with a PyPI mirror or proxy: UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple {base_cmd}",
-        )
-    if "npm ci" in lowered or "install.mjs" in lowered:
-        return (
-            "npm_install",
-            f"Retry with an npm registry mirror: NPM_CONFIG_REGISTRY=https://registry.npmmirror.com {base_cmd}",
-        )
-    if "agent setup" in lowered or "jiuwenswarm" in lowered:
-        return (
-            "backend_setup",
-            f"Verify CORSI_JIUWENSWARM_SOURCE_CACHE or network access, then run `{base_cmd}`.",
         )
     if "exec format error" in lowered or "architecture" in lowered or "platform" in lowered:
         return (
@@ -137,7 +122,7 @@ def classify_build_failure(
     if any(marker in lowered for marker in ("timed out", "connection", "tls", "resolve host")):
         return (
             "network_or_mirror",
-            f"Set HTTPS_PROXY / UV_DEFAULT_INDEX / APT_MIRROR and retry: `{base_cmd}`.",
+            f"Set HTTPS_PROXY / UV_DEFAULT_INDEX and retry: `{base_cmd}`.",
         )
     return "build_failed", f"Inspect the error above and retry with `{base_cmd}`."
 
@@ -179,29 +164,6 @@ def ensure_image(
     docker_call = docker_fn or _default_docker
     inspect_call = inspect_fn or (lambda name: _default_inspect(name, docker_fn=docker_call))
     runner = run_fn or run_supervised
-
-    # Prefer an explicitly preloaded native ARM64 runtime for JiuwenSwarm before falling back to amd64.
-    if target_name == "jiuwenswarm" and platform == "linux/arm64" and root is not None:
-        native_ref = image_ref(target_name, digest=effective_digest, platform="linux/arm64")
-        native = inspect_call(native_ref)
-        if native is not None:
-            if not _matches_cached_image(
-                native,
-                platform="linux/arm64",
-                release_version=effective_version,
-                digest=effective_digest,
-            ):
-                raise RuntimeError(
-                    f"Preloaded image {native_ref} does not match expected platform/version/source"
-                )
-            return {
-                "image_id": native["Id"],
-                "ref": native_ref,
-                "target": target_name,
-                "platform": "linux/arm64",
-                "digest": effective_digest,
-                "cached": True,
-            }
 
     effective_platform = resolve_platform(target_name, platform)
     ref = image_ref(target_name, digest=effective_digest, platform=effective_platform)
@@ -253,25 +215,10 @@ def ensure_image(
                 "cached": True,
             }
 
-        spec = get_image_spec(target_name)
         build_args = collect_build_args(source_env)
         build_arg_flags: list[str] = []
         for arg_key, arg_val in sorted(build_args.items()):
             build_arg_flags.extend(["--build-arg", f"{arg_key}={arg_val}"])
-
-        build_contexts: list[str] = []
-        source_cache = (source_env.get("CORSI_JIUWENSWARM_SOURCE_CACHE") or "").strip()
-        if spec.requires_source_cache and source_cache:
-            cache_path = Path(source_cache).expanduser().resolve()
-            if not (cache_path / "jiuwenswarm").is_dir():
-                raise ContainerBuildError(
-                    f"JiuwenSwarm source cache is missing its jiuwenswarm repository: {cache_path}",
-                    stage="backend_setup",
-                    target=target_name,
-                    platform=effective_platform,
-                    recovery_command=f"Check CORSI_JIUWENSWARM_SOURCE_CACHE ({cache_path}) and retry.",
-                )
-            build_contexts = ["--build-context", f"jiuwenswarm-source-cache={cache_path}"]
 
         with TemporaryDirectory(prefix="corsi-build-") as directory:
             context = Path(directory)
@@ -302,7 +249,6 @@ def ensure_image(
                 "--tag",
                 ref,
                 *build_arg_flags,
-                *build_contexts,
                 context,
             ]
             try:

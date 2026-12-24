@@ -145,30 +145,8 @@ def exercise(root, source, core, *, image=None):
             CORSI_FAKE_KEY="local-test-only",
             CORSI_FAKE_BASE=server.base_url,
         )
-        mutator_type, sandbox, python = AgenticMutator, {}, sys.executable
-        if image:
-            from corsi.adapters.shared.experiment_broker import ExperimentBroker
-            from tests.support.container_resources import address
-            from tests.support.sandbox_broker import SECRET, service
-
-            llm = address(
-                dict(
-                    api_key="local-test-only",
-                    base_url=os.environ["CORSI_FAKE_BASE"],
-                    model_name="local-fake-model",
-                )
-            )
-            broker = ExperimentBroker(
-                root / "broker", SECRET, {"local-fake-model": dict(llm=llm, max_calls=40, timeout=120)}, [image]
-            )
-            auth = root / "broker-auth"
-            auth.write_text(SECRET)
-            os.environ.update(
-                CORSI_BROKER_URL=stack.enter_context(service(broker)),
-                CORSI_BROKER_SECRET_FILE=str(auth),
-            )
-            sandbox = {"sandbox": dict(profile="container", image=image)}
-            python = "/opt/corsi-backends/jiuwenswarm/venv/bin/python"
+        mutator_type, sandbox = AgenticMutator, {}
+        assert not image, "Broker mode was retired"
         seed = root / "seed"
         seed.mkdir()
         (seed / "main.py").write_text("def solve():\n    return 1\n")
@@ -190,13 +168,10 @@ def exercise(root, source, core, *, image=None):
                 model="local-fake-model",
                 input_fingerprint="a" * 64,
                 driver=dict(
-                    source_dir=str(source),
-                    core_source_dir=str(core),
-                    python_executable=python,
                     api_key_env="CORSI_FAKE_KEY",
                     base_url_env="CORSI_FAKE_BASE",
+                    model_env="MODEL_NAME",
                     timeout=120,
-                    preflight_timeout=60,
                 ),
             ),
         )
@@ -237,13 +212,6 @@ def exercise(root, source, core, *, image=None):
         assert f"NATIVE_TURN_1_{nonce}" in second_messages
         assert f"NATIVE_ASSISTANT_TURN_1_{nonce}" in second_messages
         assert counts == {1: 3, 2: 3}, counts
-        if image:
-            from tests.system_tests.harness.jiuwenswarm.jiuwenswarm_broker import assert_removed
-
-            for path in (root / "broker").glob("*.json"):
-                record = json.loads(path.read_bytes())
-                assert record["cleanup_confirmed"]
-                assert_removed(record["resources"])
         assert all(c["model"] == "local-fake-model" for c in calls)
         assert all(
             row["process_exited"] and row["scope_closed"] and not row["cleanup_error"]
@@ -275,16 +243,6 @@ def test_pinned_jiuwenswarm_process_preserves_history_and_parent(tmp_path):
     if os.environ.get("CORSI_NATIVE_SESSION_SMOKE") != "1":
         pytest.skip("requires pinned Jiuwen/Core and an offline runtime with dependencies")
     exercise(tmp_path, Path(os.environ["CORSI_NATIVE_SWARM"]), Path(os.environ["CORSI_NATIVE_CORE"]))
-
-
-def test_pinned_jiuwenswarm_broker_preserves_two_turn_history(tmp_path):
-    import pytest
-
-    image = os.environ.get("CORSI_JIUWEN_CONTAINER_WORKER_IMAGE")
-    if not image:
-        pytest.skip("Requires a pinned JiuwenSwarm Broker image")
-    root = Path("/opt/corsi-backends/jiuwenswarm/sources")
-    exercise(tmp_path, root / "jiuwenswarm", root / "agent-core", image=image)
 
 
 if __name__ == "__main__":

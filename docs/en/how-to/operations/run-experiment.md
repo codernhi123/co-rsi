@@ -32,15 +32,16 @@ MODEL_NAME=<target-model>
 WORKER_MODEL_NAME=<worker-model>
 ```
 
-### 2. Inspect the resolved plan and optionally warm images
+### 2. Inspect the resolved plan (optional LiteAgent container image)
 
 ```sh
 corsi plan --config demo/recipe.yaml
 corsi image list
-corsi image build --target framework
+# Optional, only needed when enabling containerized LiteAgent isolation:
+corsi image build --target liteagent
 ```
 
-Without pre-building, `corsi run` builds and caches content-addressed images on demand and launches a credential-isolated Local Broker. Export `CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, and `CORSI_APT_MIRROR` before building when behind mirrors or proxies.
+Default runs use zero-image unified ACP without building any container image. Export `CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, and `CORSI_APT_MIRROR` before building `liteagent` when behind mirrors or proxies.
 
 ### 3. Launch evolution and inspect reports
 

@@ -5,13 +5,18 @@ import asyncio
 from dataclasses import replace
 from uuid import uuid4
 
-from openjiuwen.core.single_agent.rail.base import AgentRail
-from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+try:
+    from runtime.rail_base import AgentCard, AgentRail
+except ImportError:
+    from corsi.harness.liteagent.resources.runtime.rail_base import AgentCard, AgentRail
 
 
 class Rail(AgentRail):
     def __init__(self, root, config):
-        from runtime.workspace import parse_role, resource_path
+        try:
+            from runtime.workspace import parse_role, resource_path
+        except ImportError:
+            from corsi.harness.liteagent.resources.runtime.workspace import parse_role, resource_path
 
         self.roles = {
             name: parse_role(resource_path(root, f"sub_agents/{name}.md").read_text(encoding="utf-8"), name)

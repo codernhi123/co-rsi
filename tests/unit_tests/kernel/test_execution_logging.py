@@ -2,6 +2,7 @@
 """SDK output and pipe draining exercised with actual supervised processes."""
 
 import hashlib
+import logging
 import os
 import sys
 
@@ -21,12 +22,12 @@ def test_sdk_and_raw_output_are_redacted_and_recoverable(tmp_path, monkeypatch):
     directory = execution_dir(tmp_path)
     sdk = (directory / "sdk.log").read_text()
     worker = (directory / "worker.log").read_text()
+    assert "SDK marker" not in worker
     assert "SDK marker" in sdk and "SDK exception marker" in sdk
     assert "ValueError: [REDACTED]" in sdk
-    assert "SDK marker" not in worker
+    assert "undeclared-test-credential" not in sdk
     assert "split [REDACTED]" in worker and "stderr marker [REDACTED]" in worker
     assert "fake-private-token-xyz" not in sdk + worker
-    assert "undeclared-test-credential" not in sdk
     assert result["execution"]["returncode"] == 0
     assert result["execution"]["ended_at"] >= result["execution"]["started_at"]
     original = (directory / "worker.log").read_bytes()
@@ -81,10 +82,17 @@ def test_multiline_private_value_is_redacted_before_line_splitting(tmp_path, mon
 class LogProducer:
     @staticmethod
     def output(count=1, fail=False):
-        from openjiuwen.core.common.logging.manager import LogManager
+        try:
+            from openjiuwen.core.common.logging.manager import LogManager
+        except ImportError:
+            LogManager = None
 
-        logger = LogManager.get_logger("corsi-test-dynamic")
         secret = os.environ.get("TEST_API_KEY", "dummy")
+        if LogManager is not None:
+            logger = LogManager.get_logger("corsi-test-dynamic")
+        else:
+            logger = logging.getLogger("corsi-test-dynamic")
+            logger.setLevel(logging.INFO)
         logger.info("SDK marker %s", secret)
         logger.info('{"nested": {"api_key": "undeclared-test-credential"}}')
         try:

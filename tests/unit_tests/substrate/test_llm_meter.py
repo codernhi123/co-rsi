@@ -167,6 +167,7 @@ def test_durable_rebuild_keeps_original_price(tmp_path):
 
 
 def test_agent_core_model_call_scope_and_default_usage_fields():
+    pytest.importorskip("openjiuwen")
     from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
     from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, UsageMetadata
 
@@ -201,6 +202,7 @@ def test_agent_core_model_call_scope_and_default_usage_fields():
 
 
 def test_stream_cumulative_usage_and_interruption():
+    pytest.importorskip("openjiuwen")
     from openjiuwen.core.foundation.llm.call_scope import LlmCallScope
     from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, UsageMetadata
     from openjiuwen.core.runner import Runner
@@ -238,6 +240,7 @@ def test_stream_cumulative_usage_and_interruption():
 
 
 def test_parallel_model_contexts_and_failed_persistence_keep_result():
+    pytest.importorskip("openjiuwen")
     from openjiuwen.core.foundation.llm.call_scope import LlmCallScope
     from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, UsageMetadata
     from openjiuwen.core.runner import Runner
@@ -301,6 +304,7 @@ def test_external_target_budget_stops_before_next_stage():
 def test_release_anthropic_usage_mapping():
     from types import SimpleNamespace
 
+    pytest.importorskip("openjiuwen")
     from openjiuwen.core.foundation.llm.model_clients.anthropic_model_client import (
         AnthropicModelClient,
     )
@@ -359,6 +363,7 @@ def test_all_inflight_usage_survives_persistence_failure():
 
 
 def test_delta_stream_usage():
+    pytest.importorskip("openjiuwen")
     from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, UsageMetadata
 
     from corsi.substrate.metering.agent_core_meter import MeteredModel
@@ -385,6 +390,7 @@ def test_delta_stream_usage():
 
 
 def test_real_model_stream_scope_is_stable():
+    pytest.importorskip("openjiuwen")
     from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
     from openjiuwen.core.foundation.llm.call_scope import get_current_llm_call_id
     from openjiuwen.core.foundation.llm.schema.message import UsageMetadata
@@ -422,6 +428,7 @@ def test_real_model_stream_scope_is_stable():
 
 
 def test_bound_context_and_failed_call_usage():
+    pytest.importorskip("openjiuwen")
     from openjiuwen.core.foundation.llm.schema.message import UsageMetadata
 
     from corsi.substrate.metering.agent_core_meter import BoundModel, MeteredModel

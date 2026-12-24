@@ -35,6 +35,7 @@ _ISOLATION_LEVELS = ("os_light", "runc", "runsc", "microvm")
 _HANDOFF_MODES = ("auto", "snapshot", "bundle")
 _NETWORK_MODES = ("no-network", "egress-gateway")
 _WIRE_APIS = ("chat", "responses", "messages")
+_TRANSPORTS = ("command", "acp")
 
 
 def _validate_string_list(value: Any, name: str, *, allow_empty: bool) -> list[str]:
@@ -81,6 +82,21 @@ def _validate_posix_working_dir(value: Any, name: str) -> str | None:
     return posix.as_posix()
 
 
+def _validate_optional_host_dir(value: Any, name: str) -> str | None:
+    if value is None:
+        return None
+    raw = text(value, name)
+    if "\x00" in raw:
+        raise ValueError(f"{name} must be a NUL-free path, got {value!r}")
+    path = Path(raw)
+    if not path.is_absolute():
+        raise ValueError(f"{name} must be an absolute directory path, got {value!r}")
+    resolved = path.resolve()
+    if not resolved.exists() or not resolved.is_dir():
+        raise ValueError(f"{name} must be an existing directory, got {value!r}")
+    return str(resolved)
+
+
 class SandboxAgentTarget:
     """Operator-owned Target executing agent_argv inside declared sandbox_image workspaces."""
 
@@ -125,6 +141,10 @@ class SandboxAgentTarget:
                 required_files=[],
                 admission=None,
                 admission_options={},
+                transport="command",
+                acp_backend=None,
+                candidate_binary=None,
+                tool_mount=None,
             ),
             required=("agent_argv",),
         )
@@ -181,6 +201,15 @@ class SandboxAgentTarget:
         if not isinstance(raw_adm_opts, Mapping):
             raise ValueError("admission_options must be a mapping")
         options["admission_options"] = dict(raw_adm_opts)
+        if options.get("transport") not in _TRANSPORTS:
+            raise ValueError(f"transport must be one of {_TRANSPORTS}")
+        if options.get("acp_backend") is not None:
+            options["acp_backend"] = text(options.get("acp_backend"), "acp_backend")
+        if options.get("candidate_binary") is not None:
+            options["candidate_binary"] = text(options.get("candidate_binary"), "candidate_binary")
+        options["tool_mount"] = _validate_optional_host_dir(options.get("tool_mount"), "tool_mount")
+        if options["tool_mount"] is not None and options["sandbox_backend"] != "docker":
+            raise ValueError("tool_mount is only supported with sandbox_backend='docker'")
         return options
 
     @classmethod
@@ -292,6 +321,9 @@ class SandboxAgentTarget:
     ) -> tuple[SandboxBackend, LedgerStore, LeaseProvider | None, AdmissionController | None]:
         backend_name = str(self.config.get("sandbox_backend") or "docker")
         backend_opts = dict(self.config.get("sandbox_options") or {})
+        tool_mount = self.config.get("tool_mount")
+        if tool_mount is not None and backend_name == "docker" and "tool_mount" not in backend_opts:
+            backend_opts["tool_mount"] = tool_mount
         admission_name = self.config.get("admission")
         admission_opts = dict(self.config.get("admission_options") or {})
         needs_vault = self.config.get("candidate_network_mode") == "egress-gateway"
@@ -322,6 +354,143 @@ class SandboxAgentTarget:
             else None
         )
         return backend, ledger, vault, resolved_admission
+
+    def _make_acp_executor(
+        self,
+        task: Any,
+        execution_id: str,
+        base_url: str | None,
+        api_key: str | None,
+        model: str | None,
+    ):
+        import sys
+
+        from corsi.adapters.shared.mcp_services import BenchmarkMCPAdapter
+        from corsi.contracts.acp import McpServerSpec, SpawnSpec
+        from corsi.contracts.environment import EnvironmentHandle
+        from corsi.harness.transport import ACPTransport, build_acp_spawn_spec
+        from corsi.substrate.acp import AllowAllPermissionHandler
+        from corsi.substrate.sandbox.backends.protocol import ExecResult
+        from corsi.substrate.sandbox.payload import pack_relative_tar
+
+        backend_name = str(self.config.get("acp_backend") or "acp")
+        raw_bin = self.config.get("candidate_binary")
+        model_env: dict[str, str] = {}
+        is_egress = self.config.get("candidate_network_mode", "no-network") == "egress-gateway"
+        # In egress-gateway mode, never inject host upstream URL/API key into the
+        # container; DockerSandboxBackend.create() already sets vault lease env.
+        if not is_egress:
+            if base_url:
+                model_env["OPENAI_BASE_URL"] = base_url
+            if api_key:
+                model_env["OPENAI_API_KEY"] = api_key
+        if model:
+            model_env["OPENAI_MODEL"] = model
+        home_dir = self.directory / "acp-homes" / execution_id
+        candidate_bin_path = Path(raw_bin) if raw_bin else None
+        is_docker_backend = str(self.config.get("sandbox_backend") or "").startswith("docker")
+        spawn_spec = build_acp_spawn_spec(
+            backend_name,
+            home_dir=home_dir,
+            model_env=model_env or None,
+            candidate_binary=None if is_docker_backend else candidate_bin_path,
+            adapter_command=tuple(self.config["agent_argv"]),
+        )
+        if is_docker_backend and candidate_bin_path is not None:
+            spawn_spec = SpawnSpec(
+                command=spawn_spec.command,
+                env={**spawn_spec.env, "CORSI_CANDIDATE_BINARY": str(candidate_bin_path)},
+                cwd=spawn_spec.cwd,
+            )
+        mcp_specs: list[McpServerSpec] = []
+        env_handle = getattr(task, "environment_handle", None)
+        if isinstance(env_handle, EnvironmentHandle):
+            bench_mcp = BenchmarkMCPAdapter(env_handle)
+            mcp_specs.append(
+                McpServerSpec(
+                    name=bench_mcp.server_name,
+                    transport="sandbox_pipe",
+                    command=("python3",) if is_docker_backend else (sys.executable,),
+                    host_handler=bench_mcp.handle_jsonrpc,
+                )
+            )
+        transport = ACPTransport(session_mode="stateless")
+
+        async def _execute(backend: SandboxBackend, handle_id: str, options: SandboxStageAOptions) -> ExecResult:
+            from corsi.contracts.acp import TransportInterruptedError
+
+            started_exec = time.monotonic()
+            effective_spec = spawn_spec
+            relay_cwd = Path(options.working_dir)
+            if backend.capabilities().backend_type.startswith("docker"):
+                # Place HOME and FIFO relay under /tmp so collect_paths=["."] never captures them.
+                home_slug = f"corsi-home-{uuid.uuid4().hex[:10]}"
+                container_home = f"/tmp/{home_slug}"
+                relay_cwd = Path(f"/tmp/corsi-relay-{uuid.uuid4().hex[:10]}")
+                staged_files: dict[str, bytes] = {}
+                for file_path in sorted(home_dir.rglob("*")):
+                    if file_path.is_symlink() or not file_path.is_file():
+                        continue
+                    rel = file_path.relative_to(home_dir).as_posix()
+                    staged_files[f"{home_slug}/{rel}"] = file_path.read_bytes()
+                if staged_files:
+                    await backend.copy_in(handle_id, pack_relative_tar(staged_files), "/tmp")
+                egress_stripped = {
+                    "OPENAI_API_KEY",
+                    "OPENAI_BASE_URL",
+                    "ANTHROPIC_API_KEY",
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "ANTHROPIC_BASE_URL",
+                }
+                rewritten_env: dict[str, str] = {}
+                for k, v in spawn_spec.env.items():
+                    if is_egress and k in egress_stripped:
+                        continue
+                    rewritten_env[k] = v
+                rewritten_env["HOME"] = container_home
+                if "CLAUDE_CONFIG_DIR" in rewritten_env:
+                    rewritten_env["CLAUDE_CONFIG_DIR"] = f"{container_home}/.claude"
+                effective_spec = SpawnSpec(
+                    command=spawn_spec.command,
+                    env=rewritten_env,
+                    cwd=Path(options.working_dir),
+                )
+            session = await transport.open_session(
+                effective_spec,
+                cwd=relay_cwd,
+                sandbox=(backend, handle_id),
+                mcp_servers=mcp_specs,
+                permission_handler=AllowAllPermissionHandler(),
+            )
+            try:
+                turn = await session.prompt(options.instruction, timeout_sec=options.timeout_sec)
+            except TransportInterruptedError as exc:
+                duration_ms = int((time.monotonic() - started_exec) * 1000)
+                return ExecResult(
+                    command_id=f"{options.execution_id}:stage_a_acp",
+                    exit_code=124 if exc.timed_out else 1,
+                    stdout="",
+                    stderr=str(exc),
+                    duration_ms=duration_ms,
+                    peak_memory_bytes=None,
+                    timed_out=exc.timed_out,
+                )
+            finally:
+                await session.close()
+            duration_ms = int((time.monotonic() - started_exec) * 1000)
+            timed_out = turn.stop_reason == "cancelled"
+            exit_code = 0 if turn.stop_reason in ("end_turn", "max_turns") else (124 if timed_out else 1)
+            return ExecResult(
+                command_id=f"{options.execution_id}:stage_a_acp",
+                exit_code=exit_code,
+                stdout=turn.output_text,
+                stderr="",
+                duration_ms=duration_ms,
+                peak_memory_bytes=None,
+                timed_out=timed_out,
+            )
+
+        return _execute
 
     @staticmethod
     def _publish_target_artifact(archive: Archive, filename: str, content: bytes) -> dict[str, str]:
@@ -388,6 +557,10 @@ class SandboxAgentTarget:
             provider=self.usage_provider,
         )
 
+        executor = None
+        if self.config.get("transport") == "acp":
+            executor = self._make_acp_executor(task, execution_id, base_url, api_key, model)
+
         try:
             with ExitStack() as stack:
                 backend, ledger, vault, admission = self._acquire_runtime(stack, isolation_level)
@@ -398,6 +571,7 @@ class SandboxAgentTarget:
                         vault=vault,
                         ledger=ledger,
                         admission=admission,
+                        executor=executor,
                     )
                 )
         except SandboxUnavailableError as exc:

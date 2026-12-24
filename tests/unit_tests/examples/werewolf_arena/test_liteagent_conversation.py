@@ -25,8 +25,7 @@ def test_native_conversations_keep_history_and_isolate_owners(tmp_path):
         assert resumed["session_owner"] != other["session_owner"]
         assert runtime_fingerprint().keys() >= {
             "liteagent_conversation.py",
-            "codex_conversation.py",
-            "codex_text_gateway.py",
+            "acp_conversation.py",
         }
         assert first.session_id != second.session_id
         assert any(m.get("content") == "PRIVATE-FIRST-OWNER" for m in requests[1]["messages"])

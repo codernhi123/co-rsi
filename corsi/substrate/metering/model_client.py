@@ -3,6 +3,90 @@
 
 import math
 import os
+from types import SimpleNamespace
+
+
+class _UsageMetadata:
+    """Minimal usage_metadata container compatible with agent_core_meter."""
+
+    def __init__(self, *, input_tokens: int | None, output_tokens: int | None) -> None:
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+
+    def model_dump(self, *, exclude_unset: bool = False) -> dict[str, int]:
+        del exclude_unset
+        out: dict[str, int] = {}
+        if self.input_tokens is not None:
+            out["input_tokens"] = self.input_tokens
+        if self.output_tokens is not None:
+            out["output_tokens"] = self.output_tokens
+        return out
+
+
+class _OpenAICompatFallbackModel:
+    """Zero-openjiuwen AsyncOpenAI fallback used when the optional openjiuwen extra is absent."""
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        api_base: str,
+        api_key: str,
+        timeout: float,
+        max_tokens: int,
+        temperature: float | None,
+    ) -> None:
+        self._model_name = model
+        self._api_base = api_base
+        self._api_key = api_key
+        self._timeout = timeout
+        self._max_tokens = max_tokens
+        self._temperature = temperature
+        self._client = None
+
+    async def invoke(self, *, messages, **kwargs):
+        req: dict = {
+            "model": self._model_name,
+            "messages": messages,
+            "max_tokens": self._max_tokens,
+            **kwargs,
+        }
+        if self._temperature is not None:
+            req.setdefault("temperature", self._temperature)
+        if self._client is not None:
+            resp = await self._client.chat.completions.create(**req)
+        else:
+            from openai import AsyncOpenAI
+
+            client = AsyncOpenAI(
+                api_key=self._api_key,
+                base_url=self._api_base,
+                timeout=self._timeout,
+                max_retries=0,
+            )
+            try:
+                resp = await client.chat.completions.create(**req)
+            finally:
+                await client.close()
+        choices = getattr(resp, "choices", None) or ()
+        content = getattr(choices[0].message, "content", "") if choices else ""
+        usage = getattr(resp, "usage", None)
+        inp = getattr(usage, "prompt_tokens", None) if usage is not None else None
+        out = getattr(usage, "completion_tokens", None) if usage is not None else None
+        usage_meta = (
+            _UsageMetadata(
+                input_tokens=inp if type(inp) is int else None,
+                output_tokens=out if type(out) is int else None,
+            )
+            if usage is not None
+            else None
+        )
+        return SimpleNamespace(
+            content=content or "",
+            usage=usage,
+            usage_metadata=usage_meta,
+            response_model=getattr(resp, "model", None) or self._model_name,
+        )
 
 
 def _extract_retry_after(cause):
@@ -73,7 +157,18 @@ class AgentCoreClient:
         max_tokens=4096,
         temperature=None,
     ):
-        from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
+        try:
+            from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
+        except ImportError:
+            self.model = _OpenAICompatFallbackModel(
+                model=model,
+                api_base=api_base,
+                api_key=os.environ[api_key_env],
+                timeout=timeout,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+            return
 
         self.model = Model(
             ModelClientConfig(
@@ -89,19 +184,28 @@ class AgentCoreClient:
         )
 
     async def invoke(self, *, messages, **kwargs):
-        from openjiuwen.core.foundation.llm import AssistantMessage, SystemMessage, UserMessage
-
-        classes = {"system": SystemMessage, "user": UserMessage, "assistant": AssistantMessage}
+        allowed_roles = ("system", "user", "assistant")
         try:
-            typed_messages = []
+            normalized = []
             for message in messages:
                 role = message.get("role")
-                message_class = classes.get(role)
-                if message_class is None:
+                if role not in allowed_roles:
                     raise KeyError(role)
                 if "content" not in message:
                     raise KeyError("content")
-                typed_messages.append(message_class(content=message.get("content")))
+                normalized.append({"role": role, "content": message.get("content")})
+            if isinstance(self.model, _OpenAICompatFallbackModel):
+                return await self.model.invoke(messages=normalized, **kwargs)
+            from openjiuwen.core.foundation.llm import AssistantMessage, SystemMessage, UserMessage
+
+            classes = {"system": SystemMessage, "user": UserMessage, "assistant": AssistantMessage}
+            typed_messages = []
+            for item in normalized:
+                role = item.get("role")
+                msg_cls = classes.get(role)
+                if msg_cls is None:
+                    raise KeyError(role)
+                typed_messages.append(msg_cls(content=item.get("content")))
             return await self.model.invoke(messages=typed_messages, **kwargs)
         except Exception as exc:
             from corsi.contracts.benchmark import AdapterError
@@ -110,8 +214,11 @@ class AgentCoreClient:
             while cause is not None and id(cause) not in seen:
                 seen.add(id(cause))
                 status = getattr(cause, "status_code", None)
-                transient = isinstance(cause, (TimeoutError, ConnectionError)) or (
-                    type(status) is int and (status in (408, 429) or 500 <= status < 600)
+                type_name = type(cause).__name__
+                transient = (
+                    isinstance(cause, (TimeoutError, ConnectionError, OSError))
+                    or type_name in ("APITimeoutError", "APIConnectionError", "RemoteProtocolError")
+                    or (type(status) is int and (status in (408, 429) or 500 <= status < 600))
                 )
                 if transient:
                     facts = {}

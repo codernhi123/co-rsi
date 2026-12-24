@@ -24,7 +24,10 @@ def test_published_linux_container_paths_remain_absolute_after_migration(tmp_pat
             assert target["runtime"]["source_environment"].startswith(("/opt/corsi-backends/", "/opt/corsi/"))
         else:
             assert target["backend"] == "jiuwenswarm"
-            assert target["runtime"]["container_image"] in {"corsi-jiuwenswarm:latest", "corsi-jiuwenswarm:arm64"}
+            assert "container_image" not in target["runtime"] or target["runtime"]["container_image"] in {
+                "corsi-jiuwenswarm:latest",
+                "corsi-jiuwenswarm:arm64",
+            }
     authored = yaml.safe_load(sample_path.read_text(encoding="utf-8"))
     assert "schema_version" not in authored
     assert authored["target"]["kind"] == "agent"

@@ -15,7 +15,7 @@
 | 数据准备与评分 | [corsi/adapters/benchmark/](unit_tests/adapters/benchmark) |
 | 候选执行 | [corsi/adapters/target/](unit_tests/adapters/target) |
 | Worker 派发、回收与工作区写回 | [corsi/adapters/worker/](unit_tests/adapters/worker) |
-| Broker、进程监督和共享选项 | [adapters/broker/](unit_tests/adapters/broker)、[adapters/process/](unit_tests/adapters/process) 和 [corsi/adapters/shared/](unit_tests/adapters/shared) |
+| 统一 ACP 传输、运行时、进程监督和共享选项 | [harness/transport/](unit_tests/harness/transport)、[harness/runtime/](unit_tests/harness/runtime)、[adapters/process/](unit_tests/adapters/process) 和 [corsi/adapters/shared/](unit_tests/adapters/shared) |
 | Harness 的种子、runner、profile 和资源 | [harness/](unit_tests/harness)，具体用例见 [Harness 专项验证](#harness-专项验证) |
 | 算子与编排器策略 | [orchestration/common/](unit_tests/orchestration/common) 按阶段和通用编排查找，[corsi/algorithm/](unit_tests/algorithm) 按算法查找 |
 | 运行准备、预检与归档读取 | [run/](unit_tests/run)、[doctor/](unit_tests/doctor) 和 [reports/](unit_tests/reports) |
@@ -28,7 +28,7 @@
 | --- | --- |
 | 算法闭环、候选提交、准入和预算终止 | [各算法](system_tests/algorithm)及[通用编排](system_tests/orchestration/common/orchestrators) |
 | JEV 训练、候选准入与中断恢复 | [离线模型闭环 ST](system_tests/algorithm/model_harness_rsi/test_model_rsi_closed_loop.py) 使用本地生成的小模型权重；单 GPU 4B 子集验证见[4B 子集验收](acceptance/jev_4b_smoke/README.md)。 |
-| LiteAgent 接入候选 JEV 及联合案例运行 | [Target ST](system_tests/adapters/target/harness/test_hybrid_jev_agent_target.py) 核对并发候选各自使用的模型；[案例 ST](system_tests/examples/jev_model_rsi/test_hybrid_example.py) 验证三轮联合演进；[装配 ST](system_tests/acceptance/test_hybrid_workspace_assembly.py) 核对多组消融配方装配；G0–G4 消融见[联合消融验收](acceptance/hybrid_coevolution/README.md)。两者使用主语言模型替身，Broker 参数需要 LiteAgent Task 镜像。 |
+| LiteAgent 接入候选 JEV 及联合案例运行 | G0–G4 消融见[联合消融验收](acceptance/hybrid_coevolution/README.md)（旧 `HybridJevAgentTarget` 装配 ST 已随 legacy Broker 退役）。 |
 | Paper 配方单轮端到端执行 | [Paper ST](system_tests/examples/paper_refinement) |
 | CANNBench brief 的产物交接、正式报告校验与恢复 | [CANNBench brief ST](system_tests/examples/cannbench/test_cannbench_scenario.py) 使用受管进程及本地命令替身，无需 Node.js 或 NPU。 |
 | 六方向 Tetris | [启动脚本 UT](unit_tests/examples/tetris_group/test_run.py) 核对配方冻结、CLI 参数与导出状态。[群体运行 ST](system_tests/examples/tetris/test_group_round.py) 核对训练导出、练习、正式评估和最终策略的身份。ST 使用带 Node.js 和 CPU PyTorch 的 Linux 容器，由 root 启动受管 Worker，模型调用使用替身。 |
@@ -51,7 +51,7 @@
 | 改动 | 入口 | 可观测断言 |
 | --- | --- | --- |
 | 注册、资源清单、种子 | [run/test_harness_selection.py](unit_tests/run/test_harness_selection.py)、[harness/](unit_tests/harness) | 正式注册名能准备种子和冻结声明，固定版与源码版选择各自的类别，跨类别路径在准备时被拒绝，支持的 Target 和 Worker 矩阵与声明相符。 |
-| 框架派发、任务包、结果、清理 | [corsi/adapters/target/harness/](unit_tests/adapters/target/harness)、[adapters/broker/](unit_tests/adapters/broker)、[adapters/process/](unit_tests/adapters/process) | 用一个替身覆盖共享路径。核对入口交给后端的题目、候选文件、截止时间及返回的答案和用量。取消后核对进程、容器和网络的回收结果。 |
+| 框架派发、任务包、结果、清理 | [harness/transport/](unit_tests/harness/transport)、[harness/runtime/](unit_tests/harness/runtime)、[adapters/process/](unit_tests/adapters/process)、[ACP 演进装配](unit_tests/adapters/test_acp_evolution_wiring.py) | 用一个替身覆盖统一 ACP 传输路径。核对入口交给后端的题目、候选文件、截止时间及返回的答案和用量。取消后核对进程、容器和网络的回收结果。 |
 | 后端启动与资源装配 | [harness/](unit_tests/harness)、[沙箱 ST](system_tests/substrate/sandbox) | 用公开注册入口执行默认种子，再执行修改后快照。固定题目和模型替身，用不同标记确认实际加载的快照。分别观察 system prompt、Skill 正文或工具结果、插件注册和实际调用、配置开关的效果。 |
 | 源码构建与发布 | [harness/test_node_source_publication.py](unit_tests/harness/test_node_source_publication.py)、[harness/codex/test_source_target.py](unit_tests/harness/codex/test_source_target.py)、[harness/jiuwenswarm/test_source_target.py](unit_tests/harness/jiuwenswarm/test_source_target.py) | 同一输入复用产物，源码变化改变产物身份，损坏或缺失回执失败。原生执行从同一候选读取源码和外围资源，用独立标记核对实际请求。共享 Node 发布机制在公共用例验证，各后端验证自己的编译产物、加载和运行。 |
 | Codex Rust 构建容器 | [Rust builder ST](system_tests/harness/codex/test_rust_builder.py) | 设置 `CORSI_CODEX_RUST_TEST_IMAGE` 为本地 Rust builder 镜像并提供 Docker 访问。验证冷构建、增量缓存和取消后容器回收。 |
@@ -61,8 +61,8 @@
 | Scope 资源校验 | [Filter 派发](unit_tests/orchestration/common/operators/filter/test_resource_filter_dispatch.py)、[Codex 装配](unit_tests/run/test_codex_filter_binding.py)、[LiteAgent 引用](unit_tests/harness/liteagent/test_scoped_prompt_references.py) | 直接 Recipe 与实验装配都按所选 Target 派发专属规则。Scope 可见文件与启动完整性各自验证。 |
 | 狼人杀会话 | [游戏会话用例](unit_tests/examples/werewolf_arena/test_liteagent_conversation.py) | 从游戏会话进入，核对玩家历史接续、跨玩家隔离、回执落盘、关闭和取消后的派发行为。 |
 | 子进程启动 | [Codex runner](unit_tests/harness/codex)、[JiuwenSwarm Target](unit_tests/harness/jiuwenswarm)、[连续会话 Worker](unit_tests/adapters/worker/continuous_session/test_continuous_session_jiuwenswarm.py) | 从实际调用方启动脚本。Codex 核对隔离参数、标准输入输出、退出状态和所选二进制。JiuwenSwarm 核对部署路径、运行与查询操作。 |
-| 容器入口与角色交接 | [角色交接](unit_tests/adapters/target/harness/test_runner_role_handoff.py)、[Broker](unit_tests/adapters/broker) | 执行 Broker 生成的命令，核对 Target、Worker ask/edit 的工作区、工具权限、拒绝回执及源码产物。历史镜像验证入口回退。 |
-| 冻结身份与恢复 | [JiuwenSwarm 源码 Target](unit_tests/harness/jiuwenswarm/test_source_target.py)、[镜像身份](unit_tests/harness/jiuwenswarm/test_task_profile_identity.py) | 旧记录按原路径和摘要恢复同一产物键，新准备登记 `runtime/run_agent.py`。镜像身份不匹配时在调用模型前失败。 |
+| 容器入口与角色交接 | [沙箱 Agent Target](unit_tests/adapters/target/test_sandbox_agent.py)、[ACP 演进装配](unit_tests/adapters/test_acp_evolution_wiring.py) | 核对 Target、Worker ask/edit 的工作区、工具权限、拒绝回执及源码产物，以及 `mcp_relay` 零 `corsi` 容器执行隔离。 |
+| 冻结身份与恢复 | [JiuwenSwarm 源码 Target](unit_tests/harness/jiuwenswarm/test_source_target.py) | 旧记录按原路径和摘要恢复同一产物键，新准备登记 `runtime/run_agent.py`。镜像身份不匹配时在调用模型前失败。 |
 
 ## 按变更选测
 
@@ -126,6 +126,19 @@ uv run python scripts/select_st.py --verify-body pr_body.md --base "$PR_BASE_SHA
 uv run python scripts/select_st.py --check-pr --repo openJiuwen/co-rsi --pr "$PR_NUMBER"
 uv run python scripts/select_st.py --check-rules
 ```
+
+### 统一 ACP 精简架构检查（`scripts/agent_lint/check.py`）
+
+执行 `python scripts/agent_lint/check.py`（或 `--arch-only`）时自动运行以下 6 项防回归检查：
+
+| 检查码 | 函数 | 约束 |
+| --- | --- | --- |
+| `ACP_NO_VENDOR_SDK_IMPORT` | `vendor_sdk_import_diagnostics` | 禁止导入或声明已退役的厂商 SDK（`openai_codex`、`claude_agent_sdk`、`deepseek_harness_sdk`、`codex_cli_bin`） |
+| `CONTAINER_NO_FRAMEWORK_BASE` | `container_no_framework_base_diagnostics` | 禁止运行时 `Dockerfile` 使用 `FROM framework`，并防止运行时目录混入 wheel `force-include` |
+| `ZERO_CORSI_IN_CONTAINER` | `zero_corsi_in_container_diagnostics` | 禁止 `bridges/` 与 `STANDALONE_FIFO_RELAY_SCRIPT` 导入 `corsi`，保证容器侧零框架依赖 |
+| `ACP_UNIFIED_HARNESS_CONTRACT` | `acp_unified_harness_contract_diagnostics` | 强制 `HARNESSES` 仅使用 `acp`/`command` 传输、禁用退役 Broker kwargs，并要求 `build_acp_spawn_spec` 无条件绑定 `env['HOME']` |
+| `RETIRED_BROKER_PATHS` | `retired_directory_diagnostics` | 禁止已退役的旧 Broker / `adapters/target/harness/` / `transport/sdk.py` 等路径回归 |
+| `ZERO_IMAGE_DEFAULT_RECIPE` | `zero_image_default_recipe_diagnostics` | 禁止 Recipe 解析器与示例 YAML 引用已退役胖镜像别名（`corsi-codex`、`corsi-claude`、`corsi-dsh`、`corsi-pi`、`corsi-jiuwenswarm`、`corsi-corsi`） |
 
 ## 常用验证命令
 

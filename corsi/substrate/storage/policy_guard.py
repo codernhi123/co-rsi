@@ -39,9 +39,38 @@ _INJECTION_ENV_VARS: frozenset[str] = frozenset(
 
 _LOCAL_HOOK_SUPPRESSION_ENV: dict[str, str] = {
     "CORSI_DISABLE_LOCAL_HOOKS": "1",
-    "CLAUDE_DISABLE_PROJECT_HOOKS": "1",
-    "CODEX_DISABLE_PROJECT_CONFIG": "1",
 }
+
+
+def enforce_host_harness_trust(
+    *,
+    external_host_auth: bool,
+    isolation_level: IsolationLevel,
+    trust_host_harness: bool = False,
+    is_research_benchmark: bool = False,
+    has_source_build: bool = False,
+    has_high_risk_editable: bool = False,
+) -> dict[str, str | bool | None]:
+    """Enforce D3 trust tiers for locally authenticated external black-box Harnesses."""
+    if not external_host_auth:
+        return {"allowed": True, "auth_trust_tag": None}
+    if isolation_level not in ISOLATION_RANK:
+        raise PolicyDegradationError(
+            f"Unknown isolation_level {isolation_level!r} for external host-authenticated Harness"
+        )
+    if ISOLATION_RANK[isolation_level] < ISOLATION_RANK["runc"]:
+        if is_research_benchmark or has_source_build or has_high_risk_editable:
+            raise PolicyDegradationError(
+                "External host-authenticated Harnesses require container isolation (runc/runsc/microvm) "
+                "for research benchmarks, source builds, or high-risk editable paths"
+            )
+        if not trust_host_harness:
+            raise PolicyDegradationError(
+                "External host-authenticated Harness execution on host requires explicit trust confirmation "
+                "(--trust-host-harness)"
+            )
+        return {"allowed": True, "auth_trust_tag": "unverified-host-auth"}
+    return {"allowed": True, "auth_trust_tag": None}
 
 _WRAPPER_SPECS: dict[str, tuple[frozenset[str], frozenset[str], int]] = {
     "sudo": (frozenset({"-u", "-g", "-C", "-D", "-R", "-T", "-h", "-p", "-r", "-t"}), frozenset(), 1),
@@ -520,7 +549,7 @@ class PolicyGuard:
         norm = _normalize_workspace_path(raw_path)
         if norm == "/dev/null":
             return False
-        candidate = norm if norm is not None else raw_path
+        candidate = norm if norm is not None else posixpath.normpath(raw_path)
         if any(regex.fullmatch(candidate) is not None for regex in self._denied_res):
             return True
         if self.scope_guard is not None:

@@ -104,12 +104,12 @@ def test_harness_and_image_subcommands_return_structured_catalog_and_operations(
 
     monkeypatch.setattr(
         "corsi.substrate.container.list_local_images",
-        lambda: [{"target": "framework", "maturity": "GA", "aliases": ["corsi-corsi:latest"], "installed": []}],
+        lambda: [{"target": "liteagent", "maturity": "Optional", "aliases": ["corsi-liteagent:latest"], "installed": []}],
     )
     assert cli_main(["image", "list", "--format", "json"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert listed["count"] == 1
-    assert listed["images"][0]["target"] == "framework"
+    assert listed["images"][0]["target"] == "liteagent"
 
     monkeypatch.setattr(
         "corsi.substrate.container.ensure_image",
@@ -122,10 +122,10 @@ def test_harness_and_image_subcommands_return_structured_catalog_and_operations(
             "cached": True,
         },
     )
-    assert cli_main(["image", "build", "framework", "--platform", "linux/amd64", "--format", "json"]) == 0
+    assert cli_main(["image", "build", "liteagent", "--platform", "linux/amd64", "--format", "json"]) == 0
     built = json.loads(capsys.readouterr().out)
     assert built["cached"] is True
-    assert built["target"] == "framework"
+    assert built["target"] == "liteagent"
 
     monkeypatch.setattr(
         "corsi.substrate.container.prune_unused_images",

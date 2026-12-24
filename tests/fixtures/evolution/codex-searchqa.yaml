@@ -42,10 +42,6 @@ worker:
   allow_web_search: false
   model_api: responses
   reasoning_effort: high
-  container_image: corsi-codex:0.172.0
-  model_only_network: true
-  trusted_model_gateway: true
-  upstream_stream: true
   backend: codex
 scope:
   editable:

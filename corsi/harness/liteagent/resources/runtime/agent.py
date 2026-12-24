@@ -10,22 +10,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
-from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig, ToolMessage
-from openjiuwen.core.foundation.llm.schema.message import BaseMessage
-from openjiuwen.core.foundation.tool import ToolInfo
-from openjiuwen.core.session.stream.base import BaseStreamMode, OutputSchema
-from openjiuwen.core.single_agent.base import BaseAgent
-from openjiuwen.core.single_agent.rail.base import (
+from . import workspace
+from .rail_base import (
     AgentCallbackContext,
+    AgentCard,
+    AssistantResponse,
+    BaseAgent,
+    BaseMessage,
+    BaseStreamMode,
     ModelCallInputs,
+    OutputSchema,
+    ToolCall,
     ToolCallInputs,
+    ToolInfo,
+    ToolMessage,
 )
-from openjiuwen.core.single_agent.rail.base import (
+from .rail_base import (
     AgentCallbackEvent as Event,
 )
-from openjiuwen.core.single_agent.schema.agent_card import AgentCard
-
-from . import workspace
 from .trace import Trace
 
 
@@ -206,7 +208,9 @@ class LiteAgent(BaseAgent):
                 if finish is not None:
                     return _rail_result(finish.result)
                 messages[:] = [
-                    message.model_dump(exclude_none=True) if isinstance(message, BaseMessage) else message
+                    message.model_dump(exclude_none=True)
+                    if isinstance(message, BaseMessage) or hasattr(message, "model_dump")
+                    else message
                     for message in inputs.messages
                 ]
                 inputs.messages = messages
@@ -293,26 +297,72 @@ class LiteAgent(BaseAgent):
         return "", "max_turns_reached"
 
 
+def _normalize_openai_base_url(raw_url: str) -> str:
+    cleaned = raw_url.rstrip("/")
+    suffix = "/chat/completions"
+    if cleaned.endswith(suffix):
+        return cleaned[: -len(suffix)]
+    return cleaned
+
+
+def _parse_chat_completion(response) -> AssistantResponse:
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        raise ValueError("Model response returned no choices")
+    choice = choices[0]
+    finish_reason = getattr(choice, "finish_reason", None)
+    msg = choice.message
+    content = getattr(msg, "content", None) or ""
+    raw_calls = getattr(msg, "tool_calls", None) or []
+    if not isinstance(finish_reason, str) or not finish_reason:
+        raise ValueError("Model response is missing finish_reason")
+    if finish_reason == "stop" and raw_calls:
+        raise ValueError("Model finish_reason 'stop' contradicts returned tool_calls")
+    parsed_calls = [
+        ToolCall(
+            id=str(getattr(tc, "id", "") or ""),
+            name=str(getattr(tc.function, "name", "") or ""),
+            arguments=str(getattr(tc.function, "arguments", "") or "{}"),
+        )
+        for tc in raw_calls
+    ]
+    reasoning = getattr(msg, "reasoning_content", None)
+    if reasoning is None:
+        extra = getattr(msg, "model_extra", None)
+        if isinstance(extra, Mapping):
+            reasoning = extra.get("reasoning_content")
+    return AssistantResponse(content=content, tool_calls=parsed_calls, reasoning_content=reasoning)
+
+
 def model_call(config):
-    client_config = ModelClientConfig(
-        client_provider="OpenAI",
-        api_base=config["base_url"],
-        api_key=config["api_key"],
-        api_mode="chat_completions",
-        max_retries=0,
-        use_shared_llm_http_client=False,
-    )
-    model_name = config["model_name"]
-    model = Model(client_config, ModelRequestConfig(model=model_name))
+    from openai import AsyncOpenAI
+
+    base_url = _normalize_openai_base_url(str(config["base_url"]))
+    api_key = str(config["api_key"])
+    model_name = str(config["model_name"])
+    max_retries = max(1, int(config.get("llm_max_retries", 1)))
 
     async def invoke(messages, *, tools=None):
-        for attempt in range(config["llm_max_retries"]):
-            try:
-                return await model.invoke(messages=messages, tools=tools)
-            except Exception:
-                if attempt + 1 == config["llm_max_retries"]:
-                    raise
-                await asyncio.sleep(min(2**attempt, 5))
+        client = AsyncOpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            max_retries=0,
+        )
+        try:
+            kwargs = {"model": model_name, "messages": messages}
+            if tools:
+                kwargs["tools"] = tools
+            for attempt in range(max_retries):
+                try:
+                    response = await client.chat.completions.create(**kwargs)
+                except Exception:
+                    if attempt + 1 == max_retries:
+                        raise
+                    await asyncio.sleep(min(2**attempt, 5))
+                else:
+                    return _parse_chat_completion(response)
+        finally:
+            await client.close()
 
     return invoke
 

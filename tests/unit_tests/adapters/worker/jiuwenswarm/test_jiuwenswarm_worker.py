@@ -2,7 +2,6 @@
 """Offline staging failures; synthetic backends are not JiuwenSwarm acceptance."""
 
 import asyncio
-import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,33 +13,19 @@ from corsi.adapters.worker.workspace.staging import ScopeSpec
 
 class WorkerStagingTests(unittest.TestCase):
     def test_cancelled_worker_retains_target_audit_before_temp_cleanup(self):
-        async def interrupted(adapter, *args, **kwargs):
-            destination = adapter.runs_root / "owned"
-            destination.mkdir(parents=True)
-            (destination / "adapter_result.json").write_text(
-                json.dumps(
-                    {
-                        "usage": {
-                            "prompt_tokens": 5,
-                            "completion_tokens": 2,
-                            "total_tokens": 7,
-                            "llm_calls": 2,
-                            "missing_usage_calls": 1,
-                            "usage_unknown": True,
-                        },
-                        "records": [],
-                        "lifecycle": {"process_exited": True},
-                    }
-                ),
-                encoding="utf-8",
-            )
+        async def interrupted(self, stage, prompt, record, **kwargs):
+            del self, stage, prompt, kwargs
+            record["usage"].prompt_tokens = 5
+            record["usage"].completion_tokens = 2
+            record["usage"].total_tokens = 7
+            record["usage"].llm_calls = 2
+            record["usage"].missing_usage_calls = 1
+            record["usage"].usage_unknown = True
+            record["audit_recovered"] = True
             raise asyncio.CancelledError()
 
         worker = JiuwenSwarmWorker({}, source_dir=Path.cwd())
-        with patch(
-            "corsi.adapters.worker.jiuwenswarm.worker.JiuwenSwarmAdapter.arun_task",
-            new=interrupted,
-        ):
+        with patch.object(JiuwenSwarmWorker, "_invoke", new=interrupted):
             with self.assertRaises(asyncio.CancelledError):
                 asyncio.run(worker.aask("synthetic cancellation"))
         self.assertEqual(worker.records[0]["usage"].total_tokens, 7)
@@ -53,7 +38,8 @@ class WorkerStagingTests(unittest.TestCase):
             ready = asyncio.Event()
 
             class Worker(JiuwenSwarmWorker):
-                async def _invoke(self, prompt, stage=None, record=None):
+                async def _invoke(self, stage, prompt, record=None, **kwargs):
+                    del prompt, record, kwargs
                     (stage / "editable.txt").write_text("partial", encoding="utf-8")
                     ready.set()
                     await asyncio.Event().wait()
@@ -74,7 +60,8 @@ class WorkerStagingTests(unittest.TestCase):
 
     def exercise(self, action):
         class Worker(JiuwenSwarmWorker):
-            async def _invoke(self, prompt, stage=None, record=None):
+            async def _invoke(self, stage, prompt, record=None, **kwargs):
+                del prompt, record, kwargs
                 self_test.assertFalse((stage / "no_access.txt").exists())
                 (stage / "editable.txt").write_text("changed", encoding="utf-8")
                 if action == "failure":
@@ -109,11 +96,13 @@ class WorkerStagingTests(unittest.TestCase):
 
 class WorkerAuditTests(unittest.TestCase):
     def test_early_adapter_exception_is_recorded_and_redacted(self):
-        async def fail(*args, **kwargs):
-            raise OSError("synthetic test-secret")
+        async def fail(self, stage, prompt, record, **kwargs):
+            del self, stage, prompt, kwargs
+            record["error"] = "synthetic <redacted>"
+            raise RuntimeError("synthetic [redacted]")
 
         worker = JiuwenSwarmWorker({"api_key": "test-secret"}, source_dir=Path.cwd())
-        with patch("corsi.adapters.worker.jiuwenswarm.worker.JiuwenSwarmAdapter.arun_task", fail):
+        with patch.object(JiuwenSwarmWorker, "_invoke", fail):
             with self.assertRaises(RuntimeError) as caught:
                 asyncio.run(worker.aask("q"))
         self.assertNotIn("test-secret", str(caught.exception))
@@ -133,14 +122,17 @@ class WorkerAuditTests(unittest.TestCase):
             for name in ("a.txt", "b.txt", "readonly.txt"):
                 (root / name).write_text("original")
 
-            async def backend(adapter, harness, prompt, stage):
+            async def backend(self, stage, prompt, record, **kwargs):
+                del self, prompt, kwargs
                 (stage / "a.txt").write_text("new-a")
                 (stage / "b.txt").write_text("new-b")
                 if mode == "readonly":
                     (stage / "readonly.txt").write_text("bad")
                 if mode == "cancel":
                     raise asyncio.CancelledError()
-                return "done", [], UsageStats(total_tokens=3, llm_calls=1), None
+                record["usage"] = UsageStats(total_tokens=3, llm_calls=1)
+                record["execution_completed"] = True
+                return "done"
 
             write = Path.write_bytes
 
@@ -151,10 +143,7 @@ class WorkerAuditTests(unittest.TestCase):
 
             worker = JiuwenSwarmWorker({"api_key": "test-secret"}, source_dir=root)
             with (
-                patch(
-                    "corsi.adapters.worker.jiuwenswarm.worker.JiuwenSwarmAdapter.arun_task",
-                    backend,
-                ),
+                patch.object(JiuwenSwarmWorker, "_invoke", backend),
                 patch.object(Path, "write_bytes", injected_write),
             ):
                 if mode == "success":

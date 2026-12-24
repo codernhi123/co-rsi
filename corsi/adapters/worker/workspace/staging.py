@@ -141,11 +141,27 @@ async def edit_scoped(checkout_dir, instruction, scope, record, invoke, secrets)
                 for name in changed:
                     record.setdefault("write_attempted_paths", []).append(name)
                     path = root / name
-                    if name not in after:
-                        path.unlink()
-                    else:
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        path.write_bytes(after[name])
+                    try:
+                        if name not in after:
+                            path.unlink()
+                        else:
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_bytes(after[name])
+                    except BaseException:
+                        try:
+                            if name not in after:
+                                changed_on_disk = not path.exists()
+                            else:
+                                changed_on_disk = (path.read_bytes() if path.exists() else None) != before.get(name)
+                            if changed_on_disk:
+                                record.setdefault("partial_write_paths", []).append(name)
+                                record["partial_writeback"] = True
+                        except (OSError, ValueError) as audit_error:
+                            record["writeback_uncertain"] = True
+                            record["writeback_audit_error_type"] = type(audit_error).__name__
+                        if record["written_paths"]:
+                            record["partial_writeback"] = True
+                        raise
                     record["written_paths"].append(name)
                 record.update(
                     committed=True,

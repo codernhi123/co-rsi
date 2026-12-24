@@ -28,7 +28,7 @@ LEGACY_CAPABILITIES = ("swebench_workspace", "swebench_source_workspace")
 
 
 def validate_workspace_harness(selected, *, worker=False):
-    if worker or not selected.workspace_entry:
+    if worker or "repository_patch" not in getattr(selected, "task_kinds", ()):
         raise ValueError("Git workspace requires a supported Harness Target")
 
 
@@ -46,7 +46,7 @@ def workspace_request(options):
 
 
 def _prepare(options):
-    from corsi.harness.registry import harness, resolve
+    from corsi.harness.registry import harness
 
     workspace, result_kind = workspace_request(options)
     if workspace is None:
@@ -54,7 +54,9 @@ def _prepare(options):
     selected = harness(options["backend"])
     validate_workspace_harness(selected, worker="worker_operation" in options or options.get("worker") is True)
     del options["execution"], options["execution_input"]
-    return workspace, result_kind, resolve(selected.workspace_entry)
+    raise ValueError(
+        "Legacy Broker workspace execution has been retired; use ACP/SandboxAgentTarget"
+    )
 
 
 def _execute(options, question, source, working, private, checked):

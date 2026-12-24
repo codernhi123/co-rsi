@@ -14,7 +14,7 @@ from tests.support.replay import Cassette, Interaction, replay_server
 
 
 def test_messages_followup_after_transport_failure_keeps_retryable_audit(tmp_path, monkeypatch):
-    from corsi.adapters.target.harness.agent import classify_failure
+    from corsi.adapters.target.agent import classify_failure
 
     gateway = MessagesGateway(
         dict(

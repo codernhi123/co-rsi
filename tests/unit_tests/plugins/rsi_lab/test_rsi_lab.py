@@ -37,9 +37,7 @@ def test_searchqa_smoke_preview_survives_relocation_to_generated_directory(lab):
     shutil.copyfile(PROJECT / aime, root / aime)
     catalog = {row["path"]: row for row in core.list_experiments(root)}
     for path in (base, aime):
-        assert catalog[path]["requires_broker_defaults"] is True
-        generated = core.create_experiment(root, dict(base=path, name=path.split("/")[1] + "-defaults"))
-        core.models.check_broker_policy(root, core.resolve_experiment(root, generated["path"])["config"])
+        assert path in catalog
         assert (root / path).read_bytes() == (PROJECT / path).read_bytes()
     form = dict(base=base, name="searchqa-check", max_attempts=1, training_mode="attempts")
     preview = core.create_experiment(root, dict(form, action="preview-yaml"))
@@ -47,36 +45,11 @@ def test_searchqa_smoke_preview_survives_relocation_to_generated_directory(lab):
     assert saved["content"] == preview["content"]
     path = root / saved["path"]
     config = core.load_mapping(path)[0]
-    assert config["target"]["runtime"]["reasoning_effort"] == "high"
-    assert config["worker"]["reasoning_effort"] == "high"
     splits = config["evaluation"]["benchmark"]["config"]["splits"]
     assert set(splits) == {"train", "val", "test"}
     for split, value in splits.items():
         assert value == f"../../../../corsi/adapters/benchmark/searchqa/assets/smoke/{split}.jsonl"
         assert (path.parent / value).is_file()
-
-
-def test_broker_policy_is_checked_before_start_without_changing_explicit_settings(lab):
-    _, core, root = lab
-    policy = root / "corsi/substrate/sandbox/broker.yaml"
-    policy.parent.mkdir(parents=True)
-    policy.write_text("images: [local]\nmodel: {max_calls: 11, max_tokens: 512, reasoning_effort: medium}\n")
-    runtime = dict(container_image="local", max_turns=10, max_tokens=512)
-    config = dict(target=dict(kind="agent", backend="liteagent", runtime=runtime), worker=dict(runtime))
-    core.models.check_broker_policy(root, config, inherit=True)
-    assert runtime["reasoning_effort"] == config["worker"]["reasoning_effort"] == "medium"
-    runtime.update(max_turns=12, max_calls=11)
-    with pytest.raises(ValueError, match="Target.*max_turns.*12.*11"):
-        core.models.check_broker_policy(root, config)
-    runtime["max_turns"] = 11
-    config["worker"].update(max_turns=12, max_calls=11)
-    core.models.check_broker_policy(root, config)
-    for key, value in (("reasoning_effort", "high"), ("max_calls", 24), ("max_tokens", 513), ("container_image", "other")):
-        bad = dict(config, worker=dict(config["worker"], **{key: value}))
-        with pytest.raises(ValueError, match=key):
-            core.models.check_broker_policy(root, bad, inherit=True)
-        assert bad["worker"][key] == value
-        core.models.check_broker_policy(root, dict(bad, loop={"max_attempts": 0}))
 
 
 def test_zero_coverage_terminal_audit_is_distinct_from_a_wrong_answer(lab):

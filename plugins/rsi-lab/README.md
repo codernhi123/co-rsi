@@ -73,10 +73,10 @@ node plugins/rsi-lab/tools/rsi_lab_cli.cjs --root /absolute/co-rsi stop --name i
 
 ## 可选运行镜像
 
-SearchQA 的 JiuwenSwarm 模板使用 `corsi-jiuwenswarm-runtime:local`。在 Co-RSI 仓库根目录构建镜像。
+默认采用零镜像宿主 ACP 执行路径，无需预先构建各 Harness 运行镜像。仅在需要隔离容器内运行内置 `liteagent` 时，在 Co-RSI 仓库根目录构建可选瘦身镜像：
 
 ```sh
-docker build --platform linux/amd64 --target jiuwenswarm -f corsi/substrate/container/runtime/Dockerfile -t corsi-jiuwenswarm-runtime:local .
+docker build --platform linux/amd64 --target liteagent -f corsi/substrate/container/runtime/Dockerfile -t corsi-liteagent:latest .
 ```
 
 ## 产物模板维护

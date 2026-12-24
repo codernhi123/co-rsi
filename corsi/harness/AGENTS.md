@@ -1,6 +1,6 @@
 # CO-RSI Harness 适配
 
-本规范适用于 `corsi/harness/` 下的 Harness 实现、资源声明与注册边界。[公共 Target](../adapters/target/harness/agent.py) · [注册表](registry.py) · [范围校验](components.py)
+本规范适用于 `corsi/harness/` 下的 Harness 实现、资源声明与注册边界。[统一 Target](../adapters/target/agent.py) · [ACP 传输](transport/acp.py) · [运行时](runtime) · [注册表](registry.py) · [范围校验](components.py)
 
 ## 候选与资源边界
 

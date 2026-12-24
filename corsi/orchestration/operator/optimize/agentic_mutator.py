@@ -19,7 +19,6 @@ from corsi.adapters.worker.agentic.workspace import (
     strip_untracked_runtime_paths,
 )
 from corsi.adapters.worker.continuous_session import turn as session_worker
-from corsi.adapters.worker.continuous_session.container import validate_container_session
 from corsi.contracts.interfaces import OptimizeOperator
 from corsi.contracts.models import validate_relative_path
 from corsi.contracts.validation import InvalidOperatorOutput
@@ -262,14 +261,15 @@ class AgenticMutator(OptimizeOperator):
             result["session"] = session
             if obj is not None:
                 result["optimization_object"] = normalize_instruction_object(obj)
-            if cls.configured_retry_safe(result):
-                validate_container_session(result)
+            if result["sandbox"]["profile"] == "container":
+                raise ValueError(
+                    "Legacy Broker container continuous sessions are retired; use host ACP continuous sessions"
+                )
         return result
 
     @classmethod
     def configured_retry_safe(cls, config):
-        if session_worker.session_options(config):
-            return config["sandbox"]["profile"] == "container"
+        del config
         return cls.retry_safe
 
     def __init__(self, **config):
@@ -577,10 +577,7 @@ class AgenticMutator(OptimizeOperator):
                     service=service,
                     tool_endpoint=endpoint,
                     prepare_session=prepare,
-                    execute_container=(
-                        turn.container.execute if turn is not None and turn.container is not None
-                        else self.execute_container
-                    ),
+                    execute_container=self.execute_container,
                 )
                 self.record_delivery(candidate, before, workspace, state, log, result, ctx)
             after = delivery(self.config, workspace, log, result, allow_incomplete=journal is not None)

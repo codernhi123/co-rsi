@@ -6,12 +6,13 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from openjiuwen.core.session import with_session
-from openjiuwen.core.session.stream.base import BaseStreamMode, OutputSchema
-from openjiuwen.core.single_agent.base import BaseAgent
-from openjiuwen.core.single_agent.schema.agent_card import AgentCard
-
 from corsi.harness.liteagent import RESOURCES, materialize, require_chat_completions
+from corsi.harness.liteagent.resources.runtime.rail_base import (
+    AgentCard,
+    BaseAgent,
+    BaseStreamMode,
+    OutputSchema,
+)
 from corsi.harness.liteagent.runtime.process import execute_candidate
 from corsi.harness.request_options import validate_execution_options
 from corsi.substrate.sandbox.gateways.local import run_chat_task
@@ -113,7 +114,6 @@ class LiteAgent(BaseAgent):
     async def edit(self, working_dir, prompt):
         return await self._answer(prompt, working_dir)
 
-    @with_session()
     async def invoke(self, inputs, session=None):
         if isinstance(inputs, Mapping):
             question, session_id = inputs.get("user_input"), inputs.get("session_id")

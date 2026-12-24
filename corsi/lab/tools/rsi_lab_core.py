@@ -43,9 +43,9 @@ STAGE_LABELS: dict[str, str] = {
     "gate": "准入 Gate",
 }
 PIPELINE_STEPS: tuple[str, ...] = ("prepare", "init", "run")
-DEFAULT_IMAGE = "corsi-corsi:latest"
+DEFAULT_IMAGE = ""
 
-HARNESS_IMAGES = {"jiuwenswarm": "corsi-jiuwenswarm-runtime:local"}
+HARNESS_IMAGES: dict[str, str] = {}
 # GEPA operators read per-task validation scores, which only exist in population mode.
 GEPA_OPERATORS = (
     "gepa_pareto_selector",
@@ -183,8 +183,9 @@ def platform_health(root: Path) -> dict[str, Any]:
         warnings.append("未找到 docker，无法启动新实验（仍可浏览已有运行记录）")
     elif docker_error:
         warnings.append(f"docker 查询失败：{docker_error}")
-    if docker and not docker_error and image not in images:
-        warnings.append(f"本机未找到配置的镜像 {image}，请在实验设置中选择可用镜像")
+    if image and docker and not docker_error:
+        if image not in images:
+            warnings.append(f"本机未找到配置的镜像 {image}，请在实验设置中选择可用镜像")
     if env_file is None:
         warnings.append("未找到模型凭证 .env（需要 OPENAI_API_KEY / OPENAI_BASE_URL / MODEL_NAME）")
     return {
@@ -908,13 +909,6 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
         budget = loop.get("budget") if isinstance(loop.get("budget"), dict) else {}
         raw_target = config.get("target")
         agent = raw_target if isinstance(raw_target, dict) and raw_target.get("kind") == "agent" else {}
-        if query_enabled and agent and not _is_standalone_workspace(root):
-            try:
-                effective = deepcopy(config)
-                models.check_broker_policy(root, effective, inherit=True)
-                row["requires_broker_defaults"] = effective != config
-            except ValueError as error:
-                row["broker_error"] = str(error)
         operators = _operator_bindings(config)
         if query_enabled:
             try:
@@ -2308,7 +2302,7 @@ def _volume_reader_image() -> str | None:
         return cached[1]
     chosen: str | None = None
     for candidate in (
-        DEFAULT_IMAGE,
+        *(item for item in (DEFAULT_IMAGE,) if item),
         "corsi-cannbench-product:local",
         "corsi-agentic-runtime:local",
     ):
@@ -3682,8 +3676,6 @@ def case_preflight(root, rows, settings):
             result.append(row)
             continue
         check = {"docker": output is not None, "missing_images": [], "missing_environment": []}
-        if row.get("broker_error"):
-            check["broker_error"] = row["broker_error"]
         try:
             hint = None
             if artifact and row.get("runner") != "cannbench-product":
@@ -3692,10 +3684,11 @@ def case_preflight(root, rows, settings):
                 images, missing, hint = _artifact_case_check(root, key, templates)
                 check["missing_environment"] = missing
             else:
-                images = [
-                    row.get("runtime_image") or settings.get("image") or DEFAULT_IMAGE,
-                    *(row.get("case_images") or []),
-                ]
+                primary_image = row.get("runtime_image") or settings.get("image") or DEFAULT_IMAGE
+                images = []
+                for img in (primary_image, *(row.get("case_images") or [])):
+                    if img:
+                        images.append(img)
             if output is not None:
                 for image in dict.fromkeys(images):
                     tag = image if ":" in image.rsplit("/", 1)[-1] else image + ":latest"
@@ -5449,8 +5442,6 @@ def save_experiment_yaml(root: Path, payload: dict[str, Any], *, surface=None) -
         stream.write(content)
     try:
         resolved = resolve_experiment(root, draft.relative_to(root).as_posix())
-        if _has_scope_query(root) and not _is_standalone_workspace(root):
-            models.check_broker_policy(root, resolved["config"])
         if models.registry.get():
             models.registry.get().validate_experiment(resolved["config"])
         if surface is None:
@@ -5769,7 +5760,6 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             _portable_experiment_inputs(root, expanded, target_dir)
             if not _is_standalone_workspace(root):
                 _check_docker_splits(root, expanded, target_dir)
-                models.check_broker_policy(root, expanded, inherit=True)
         if models.registry.get():
             models.registry.get().validate_experiment(expanded)
         _reject_yaml_credentials(expanded)
@@ -5927,12 +5917,14 @@ def build_pipeline(
     env_file: Path | None,
     steps: tuple[str, ...] = PIPELINE_STEPS,
     *,
-    broker_project: str | None = None,
     evaluate_only: bool = False,
     transfer_from: str | None = None,
     checkpoint_branch: bool = False,
 ) -> list[dict[str, Any]]:
     """Build the docker commands for one experiment pipeline."""
+    image = str(image or "").strip()
+    if not image:
+        raise LabError("IMAGE_REQUIRED", "容器模式运行需要显式指定镜像（image），或使用零镜像宿主 ACP 路径")
     root = root.resolve()
     config_id = None
     if "prepare" in steps:
@@ -6006,17 +5998,6 @@ def build_pipeline(
             "--env",
             "TMPDIR=/tmp",
         ]
-        if broker_project:
-            docker_run += [
-                "--network",
-                f"{broker_project}_default",
-                "--env",
-                "CORSI_BROKER_URL=http://broker:8081",
-                "--env",
-                "CORSI_BROKER_SECRET_FILE=/run/corsi-broker/auth",
-                "--mount",
-                f"type=volume,source={broker_project}_broker-auth,target=/run/corsi-broker,readonly",
-            ]
         if managed:
             if step == "init":
                 continue  # Experiment Runner owns initialization.
@@ -6186,65 +6167,6 @@ def _quote(value: str) -> str:
     return f'"{value}"' if " " in value else value
 
 
-def _broker_project(root: Path, env_file: Path | None) -> str:
-    project = "corsi-lab-" + hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:12]
-    if env_file and env_file.is_relative_to(models.directory(root)):
-        # --no-recreate must never attach a new binding to a previous Broker's credentials.
-        project += "-" + hashlib.sha256(os.fsencode(env_file)).hexdigest()[:12]
-    return project
-
-
-def _ensure_broker(root: Path, project: str, env_file: Path | None) -> None:
-    if env_file is None:
-        raise LabError("BROKER_CONFIG", "隔离任务需要通过 API 与模型设置提供凭证文件")
-    compose_file = root / "compose.yaml"
-    if not compose_file.is_file():
-        raise LabError(
-            "BROKER_CONFIG",
-            "未找到 compose.yaml；在非源码空白目录请使用 corsi run 自动托管本地 Broker，或显式配置外部 Broker",
-        )
-    docker = _docker_bin()
-    if docker is None:
-        raise LabError("BROKER_START", "无法启动隔离任务 Broker，未找到 Docker 可执行文件")
-    override = env_file.with_name("compose.yaml")
-    extra = []
-    if override.is_relative_to(models.directory(root)) and override.is_file():
-        extra = ["-f", str(override)]
-    try:
-        done = subprocess.run(
-            [
-                docker,
-                "compose",
-                "-p",
-                project,
-                "-f",
-                str(compose_file),
-                *extra,
-                "up",
-                "-d",
-                "--no-recreate",
-                "--wait",
-                "--wait-timeout",
-                "30",
-                "broker",
-            ],
-            cwd=root,
-            env=dict(os.environ, CORSI_MODEL_ENV_FILE=str(env_file)),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=45,
-            check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.SubprocessError):
-        done = None
-    if done is None or done.returncode:
-        raise LabError(
-            "BROKER_START",
-            "无法启动隔离任务 Broker，请检查 Docker Compose 和 corsi-corsi:latest 镜像",
-        )
-
-
 def start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     with _CONTROL_LOCK:
         name = str(payload.get("run_name") or payload.get("name") or "")
@@ -6288,7 +6210,6 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     )
     standalone = (not paper) and (_is_standalone_workspace(root) or old_job.get("execution") == "standalone")
     env_file = resolve_env_file(root, payload)
-    broker_project = None
     if paper:
         init = bool({"prepare", "init"} & set(steps))
         config = _paper_config_path(root, experiment_rel) if init else None
@@ -6320,12 +6241,8 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             worker_cfg = agent_config.get("worker") or {}
             backend = agent_config.get("backend")
         needs_broker = bool(runtime_cfg.get("container_image") or worker_cfg.get("container_image"))
-        if needs_broker and not standalone:
-            models.check_broker_policy(root, cfg)
         if "prepare" in steps and not payload.get("env_file"):
             env_file = models.run_environment(root, payload, cfg, needs_broker) or env_file
-        if needs_broker:
-            broker_project = _broker_project(root, env_file)
         harness_image = HARNESS_IMAGES.get(backend)
         previous = old_job if "prepare" not in steps else None
         if previous:
@@ -6344,10 +6261,11 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             or str(read_settings(root).get("image") or "").strip()
             or DEFAULT_IMAGE
         )
+        if not standalone and not image:
+            standalone = True
         if "prepare" in steps and ((run_root / "run").is_dir() or (run_root / "experiment").exists()):
             raise LabError("RUN_EXISTS", f"运行目录已存在：{run_root}，请换名或恢复原运行")
         if standalone:
-            broker_project = None
             harness_image = None
             image = "宿主 CLI"
             commands = _standalone_pipeline(
@@ -6365,7 +6283,6 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 image,
                 env_file,
                 steps,
-                broker_project=broker_project,
                 evaluate_only=evaluate_only,
                 transfer_from=None,
             )
@@ -6403,8 +6320,6 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         "unknown",
     ):
         raise LabError("RUN_BUSY", f"运行 {run_name} 仍在执行中")
-    if broker_project:
-        _ensure_broker(root, broker_project, env_file)
     run_root.mkdir(parents=True, exist_ok=True)
     job = {
         "run_name": run_name,
@@ -7486,6 +7401,9 @@ def _checkpoint_query(root, action, directory, request):
         "--mount",
         docker_mount(directory.resolve(), "/source", readonly=True),
     ]
+    image = str(read_settings(root).get("image") or DEFAULT_IMAGE).strip()
+    if not image:
+        raise LabError("IMAGE_REQUIRED", "Windows 检查点容器模式需要显式配置镜像（settings.image）")
     with tempfile.TemporaryDirectory(dir=local_runs_dir(root), prefix=".checkpoint-") as temp:
         if action == "create":
             destination = Path(request["output"])
@@ -7497,7 +7415,7 @@ def _checkpoint_query(root, action, directory, request):
             [
                 "--entrypoint",
                 "/opt/corsi-env/bin/python",
-                DEFAULT_IMAGE,
+                image,
                 "-I",
                 "-c",
                 _CHECKPOINT_REQUEST,
@@ -7519,7 +7437,7 @@ def _checkpoint_query(root, action, directory, request):
             )
             response = json.loads(result.stdout.splitlines()[-1])
         except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-            raise LabError("CHECKPOINT", f"无法读取检查点，请检查 Docker 和本地镜像 {DEFAULT_IMAGE}") from None
+            raise LabError("CHECKPOINT", f"无法读取检查点，请检查 Docker 和本地镜像 {image}") from None
         if action == "create" and "result" in response:
             # Windows rename is atomic and refuses an existing destination.
             try:
@@ -7590,23 +7508,21 @@ def _is_checkpoint_branch(directory):
 
 
 def _resume_windows_branch(root, name, run_root, payload, job):
-    identity = _read_json(run_root / RECIPE_IDENTITY) or {}
-    cfg = identity.get("config") or {}
-    target = ((cfg.get("target") or {}).get("adapter") or {}).get("config") or {}
-    worker = ((cfg.get("worker") or {}).get("client") or {}).get("config") or {}
     previous_env = (job or {}).get("env_file")
     env_file = resolve_env_file(root, {"env_file": previous_env} if previous_env else payload)
-    project = None
-    if target.get("container_image") or worker.get("container_image"):
-        project = _broker_project(root, env_file)
-    image = (job or {}).get("image") or read_settings(root).get("image") or DEFAULT_IMAGE
-    commands = build_pipeline(root, name, "", image, env_file, ("run",), broker_project=project, checkpoint_branch=True)
+    image = str(
+        (job or {}).get("image")
+        or payload.get("image")
+        or read_settings(root).get("image")
+        or DEFAULT_IMAGE
+    ).strip()
+    if not image:
+        raise LabError("IMAGE_REQUIRED", "恢复 Windows 分支容器模式需要显式配置镜像（image 或 settings.image）")
+    commands = build_pipeline(root, name, "", image, env_file, ("run",), checkpoint_branch=True)
     if payload.get("dry_run", True):
         return dict(success=True, dry_run=True, run_name=name, commands=commands)
     if payload.get("confirm") is not True:
         raise LabError("CONFIRM_REQUIRED", "运行分支可能调用模型，需要 confirm=true")
-    if project:
-        _ensure_broker(root, project, env_file)
     with _JOBS_LOCK:
         jobs = read_jobs(root)
         jobs["jobs"][name] = dict(

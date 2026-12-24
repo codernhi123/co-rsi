@@ -268,7 +268,7 @@ def test_ace_train_artifact_does_not_prevent_pairing_under_same_scoring(tmp_path
 
 
 def test_saved_target_alias_pairs_without_rewriting_inputs(tmp_path):
-    name, module, allowed = "AgentTarget", "corsi.adapters.target.harness.agent", True
+    name, module, allowed = "LocalTarget", "corsi.adapters.target.local", True
     baseline = prepared(tmp_path / "baseline", config())
     candidate = prepared(tmp_path / "candidate", config(attempts=1))
     path = candidate / "input/recipe.yaml"

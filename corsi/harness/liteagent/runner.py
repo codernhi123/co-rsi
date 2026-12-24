@@ -6,7 +6,6 @@ from copy import deepcopy
 from pathlib import Path
 from time import perf_counter, time
 
-from corsi.adapters.target.harness.dispatch import HarnessTaskRunner
 from corsi.harness.liteagent import RESOURCES, require_chat_completions
 from corsi.harness.request_options import validate_execution_options
 from corsi.substrate.metering.external_usage import UsageStats, collect_usage
@@ -75,7 +74,7 @@ def validate_directory(root):
     _validate_resources(lambda path: resource_path(root, path).read_bytes(), paths)
 
 
-class LiteAgentAdapter(HarnessTaskRunner):
+class LiteAgentAdapter:
     name = "liteagent"
 
     def __init__(
@@ -121,6 +120,17 @@ class LiteAgentAdapter(HarnessTaskRunner):
             raise ValueError("Task tool/network options must be boolean")
         if model_only_network and not container_image:
             raise ValueError("Model-only networking requires a task container")
+
+    def run_task(self, materialized_dir, task_prompt, working_dir, ctx=None):
+        return asyncio.run(self.arun_task(materialized_dir, task_prompt, working_dir, ctx))
+
+    async def arun_task(self, materialized_dir, task_prompt, working_dir, ctx=None):
+        if self.container_image:
+            raise ValueError(
+                "Legacy Broker container execution for LiteAgent has been retired; "
+                "use zero-image ACP transport (corsi liteagent-acp)."
+            )
+        return await self.run_host(materialized_dir, task_prompt, working_dir, ctx)
 
     async def run_host(self, materialized_dir, task_prompt, working_dir, ctx):
         usage = UsageStats()

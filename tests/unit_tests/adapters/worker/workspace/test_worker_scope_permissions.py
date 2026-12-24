@@ -45,6 +45,8 @@ def test_worker_rejects_editable_readonly_overlap_write(tmp_path):
 
 
 def test_worker_scope_accepts_canonical_scope_without_executable_opt_in():
+    from corsi.substrate.storage.scope_guard import advisory_high_risk_editable_patterns
+
     scope = ScopeSpec(
         editable_globs=[".git/config", ".mcp.json", "prompt.txt"],
         readonly_globs=[],
@@ -53,8 +55,11 @@ def test_worker_scope_accepts_canonical_scope_without_executable_opt_in():
     )
     guard = scope_guard(scope)
 
+    # Under D5, Tier 1 remains hard-locked; .mcp.json follows unified Scope with high-risk advisory.
     assert guard.resolve(".git/config") == "no_access"
-    assert guard.resolve(".mcp.json") == "readonly"
+    assert guard.resolve(".mcp.json") == "editable"
+    assert advisory_high_risk_editable_patterns([".mcp.json"]) == (".mcp.json",)
+    assert guard.requires_sandbox_only_execution([".mcp.json"]) is True
     assert guard.resolve("prompt.txt") == "editable"
 
 

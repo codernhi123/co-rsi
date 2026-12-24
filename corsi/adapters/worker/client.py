@@ -9,10 +9,6 @@ from tempfile import TemporaryDirectory
 
 from corsi.adapters.shared.backends import create_worker
 from corsi.adapters.shared.candidate_artifact import pack_candidate_files
-from corsi.adapters.worker.container import (
-    CandidateWorkerError as CandidateWorkerError,
-)
-from corsi.adapters.worker.container import ContainerWorker
 from corsi.adapters.worker.workspace.staging import ScopeSpec, scope_guard, tree
 from corsi.contracts.models import validate_relative_path
 from corsi.harness.harness_options import native_llm, native_options, normalize_native
@@ -77,17 +73,12 @@ class AgentClient:
             raise ValueError("Configure execution_artifacts on a managed Target")
         backend = config.get("backend", "liteagent")
         selected = harness(backend)
-        broker_worker = bool(config.get("container_image")) and selected.broker_worker
         if backend == "jiuwenswarm":
             from corsi.adapters.worker.jiuwenswarm.worker import normalize_worker_execution
 
-            config, broker_worker = normalize_worker_execution(config)
-        if broker_worker:
-            host_paths = ("environment", "source_dir", "python_executable")
-            if any(config.get(key) is not None for key in host_paths):
-                raise ValueError("Container Worker cannot use host runtime paths")
-            if backend != "liteagent":
-                config = dict(config, model_only_network=True, trusted_model_gateway=True)
+            config, _ = normalize_worker_execution(config)
+        if config.get("container_image"):
+            raise ValueError("Legacy Broker container_image Worker execution has been retired; use transport='acp'")
         task_isolation = (
             "container_image",
             "enable_file_tools",
@@ -96,7 +87,7 @@ class AgentClient:
             "prompt_profile",
             "prompt_profile_identity",
         )
-        if not broker_worker and any(key in config for key in task_isolation):
+        if any(key in config for key in task_isolation):
             raise ValueError("Task container isolation is not a Worker option")
         if config.get("enable_file_tools") or selected.worker is None:
             raise ValueError("Selected Harness does not provide a Worker")
@@ -228,8 +219,31 @@ class AgentClient:
     ):
         config = operation_config(self.config, operation)
         backend = config["backend"]
-        if backend == "liteagent" and config.get("container_image"):
-            worker = ContainerWorker.liteagent(dict(llm, model_api=config["model_api"]), config)
+        from corsi.harness.registry import HARNESSES
+
+        selected_entry = HARNESSES.get(backend)
+        declared_transport = config.get("transport")
+        effective_transport = declared_transport or (
+            selected_entry.transport
+            if selected_entry is not None
+            and selected_entry.task == "corsi.adapters.target.agent:AgentTarget"
+            and selected_entry.transport in ("acp", "command")
+            else None
+        )
+        if effective_transport in ("acp", "command"):
+            from corsi.adapters.worker.agent import ACPWorker
+
+            if backend == "codex" and config.get("allow_web_search"):
+                raise ValueError("Codex Worker requires disabled web search")
+            acp_backend = str(config.get("acp_backend") or backend)
+            worker = ACPWorker(
+                acp_backend,
+                dict(llm, timeout=config.get("timeout")),
+                adapter_command=config.get("acp_command") or (),
+                max_turns=config.get("max_turns"),
+                transport_kind=effective_transport,
+                gateway_url=config.get("gateway_url"),
+            )
         else:
             options = native_options(config)
             if "worker_execution" in config:
@@ -241,7 +255,7 @@ class AgentClient:
 
         worker.broker_options = broker_options(config)
         edit_params = inspect.signature(worker.aedit).parameters if operation == "edit" else {}
-        accepts_extra = isinstance(worker, ContainerWorker) or any(
+        accepts_extra = any(
             param.kind == inspect.Parameter.VAR_KEYWORD for param in edit_params.values()
         )
         if operation == "edit" and candidate_worker is not None and candidate_worker.has_source:

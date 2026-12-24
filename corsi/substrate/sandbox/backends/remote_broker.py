@@ -39,7 +39,7 @@ class RemoteBrokerBackend:
         self,
         client: BrokerClient | None = None,
         *,
-        default_image: str = "corsi-corsi:latest",
+        default_image: str = "corsi-liteagent:latest",
         gateway_ref: str = "default",
     ) -> None:
         self._client = client

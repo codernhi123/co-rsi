@@ -10,7 +10,6 @@ target:
     only the supplied description and starter files. Return the requested JSON object with complete implementation
     files, without fences or explanations.
   runtime:
-    container_image: corsi-jiuwenswarm:latest
     prompt_profile: qa_skill_v1
     api_key_env: OPENAI_API_KEY
     base_url_env: OPENAI_BASE_URL
@@ -26,8 +25,7 @@ target:
     trusted_model_gateway: true
     upstream_stream: true
 worker:
-  execution: broker
-  container_image: corsi-jiuwenswarm:latest
+  execution: acp
   api_key_env: OPENAI_API_KEY
   base_url_env: OPENAI_BASE_URL
   model_env: WORKER_MODEL_NAME

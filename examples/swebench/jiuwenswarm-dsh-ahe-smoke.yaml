@@ -22,7 +22,6 @@ target:
     region and use bash for focused checks when feasible. The official tests run separately. Briefly state
     the changes and the checks you performed.
   runtime:
-    container_image: corsi-jiuwenswarm:latest
     max_calls: 24
     max_tokens: 32768
     max_turns: 24
@@ -35,7 +34,7 @@ target:
     source_layout: harness-subtrees
     source_environment: /opt/corsi-backends/jiuwenswarm-source/source
 worker:
-  execution: broker
+  execution: acp
   api_key_env: OPENAI_API_KEY
   base_url_env: OPENAI_BASE_URL
   max_tokens: 32768
@@ -177,14 +176,8 @@ evaluation:
     max_retries: 3
 broker:
   max_calls: 24
-  artifact_stores:
-    CORSI_JIUWENSWARM_SOURCE_ARTIFACTS:
-      target_source: artifacts
-    CORSI_GIT_WORKSPACE_ARTIFACTS:
-      dataset_cache: workspaces
 trace_reference:
   target:
-    container_image: corsi-dsh:0.2.2rc2
     api_key_env: ANTHROPIC_API_KEY
     base_url_env: ANTHROPIC_BASE_URL
     reasoning_effort: high

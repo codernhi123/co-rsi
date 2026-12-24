@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -340,6 +340,7 @@ async def run_sandbox_stage_a(
     vault: LeaseProvider | None = None,
     ledger: LedgerStore | None = None,
     admission: AdmissionController | None = None,
+    executor: Callable[[SandboxBackend, str, SandboxStageAOptions], Awaitable[ExecResult]] | None = None,
 ) -> SandboxStageAResult:
     """Execute Stage A in an isolated sandbox and produce a snapshot or bundle manifest."""
     if not options.agent_argv:
@@ -417,12 +418,15 @@ async def run_sandbox_stage_a(
         if stage_a_files:
             await active_backend.copy_in(handle_id, pack_relative_tar(stage_a_files), options.working_dir)
 
-        exec_result = await active_backend.exec(
-            handle_id,
-            options.agent_argv,
-            command_id=f"{options.execution_id}:stage_a",
-            timeout_sec=options.timeout_sec,
-        )
+        if executor is not None:
+            exec_result = await executor(active_backend, handle_id, options)
+        else:
+            exec_result = await active_backend.exec(
+                handle_id,
+                options.agent_argv,
+                command_id=f"{options.execution_id}:stage_a",
+                timeout_sec=options.timeout_sec,
+            )
         receipt = _revoke_lease(vault, ledger, lease, options, receipt)
 
         timed_out = exec_result.timed_out or exec_result.exit_code == 124

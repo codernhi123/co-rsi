@@ -20,6 +20,9 @@ All user-facing commands run through `corsi` (or `uv run corsi` from a source ch
 | `corsi hotfix` | Inspect or queue a configuration patch for the next evolution round | `--output`, `--patch`, `--reason`, `--expected-revision` |
 | `corsi checkpoint` | List history or preview/create an independent branched run | Actions: `list`, `preview`, `create` |
 | `corsi meta-agent` | Monitor an experiment externally and submit bounded hotfix proposals | Actions: `monitor`, `tick`, `status`; options `--output`, `--workspace`, `--config` |
+| `corsi mcp` | Run the CO-RSI MCP stdio server for built-in or external ACP agents | Action: `serve`; options `--workspace-root`, `--smoke-max-attempts` |
+| `corsi liteagent-acp` | Run the built-in lightweight `LiteAgent` as an ACP stdio server | `--model`, `--base-url`, `--api-key`, `--system-prompt`, `--max-turns`, `--ask-permission-for-writes` |
+| `corsi chat` | Start an interactive ACP assistant session backed by `LiteAgent` or an external CLI | `--recipe`, `--cwd`, `--acp-command`, `--once`, `--no-mcp` |
 
 ## Subcommand details
 

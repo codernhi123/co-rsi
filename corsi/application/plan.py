@@ -10,6 +10,7 @@ from corsi.application.recipe.loader import infer_strategy, load_config
 from corsi.application.recipe.scope import query_experiment_scope
 from corsi.orchestration.presets import preset_maturity
 from corsi.orchestration.scope_limit import load_scope_limit
+from corsi.substrate.storage.scope_guard import advisory_high_risk_editable_patterns
 
 _MODEL_KEYS = (
     "api_key_env",
@@ -55,11 +56,13 @@ def _agent_plan_payload(loaded) -> dict:
         "strategy": strategy,
         "maturity": maturity,
     }
+    high_risk_editable = list(advisory_high_risk_editable_patterns(effective["scope"]["editable"]))
     scope = {
         "editable": effective["scope"]["editable"],
         "readonly": effective["scope"]["readonly"],
         "no_access": effective["scope"]["no_access"],
         "scope_limit": scope_limit,
+        "high_risk_editable": high_risk_editable,
     }
     evaluation = {
         "benchmark": benchmark.get("use") or benchmark.get("name"),
@@ -87,6 +90,11 @@ def _agent_plan_payload(loaded) -> dict:
         if worker_role.get("image"):
             extra_roles["worker_image"] = worker_role["image"]
 
+    warnings = list(loaded.warnings)
+    if high_risk_editable:
+        warnings.append(
+            "High-risk or broad editable scope patterns detected: " + ", ".join(high_risk_editable)
+        )
     return {
         "status": "planned",
         "kind": "agent",
@@ -113,7 +121,7 @@ def _agent_plan_payload(loaded) -> dict:
         "effective": effective,
         "roles": roles,
         "sources": resolved.get("sources", []),
-        "warnings": list(loaded.warnings),
+        "warnings": warnings,
         **extra_roles,
     }
 
@@ -123,9 +131,16 @@ def _workspace_plan_payload(loaded) -> dict:
     orchestrator = config.get("orchestrator") or {}
     use = orchestrator.get("use", "default")
     scope_cfg = config.get("scope") or {}
+    editable = list(scope_cfg.get("editable") or [])
+    high_risk_editable = list(advisory_high_risk_editable_patterns(editable))
     benchmark = (config.get("evaluation") or {}).get("benchmark") or {}
     scope_limit = load_scope_limit(use)
     strategy = infer_strategy(orchestrator) or use
+    warnings = list(loaded.warnings)
+    if high_risk_editable:
+        warnings.append(
+            "High-risk or broad editable scope patterns detected: " + ", ".join(high_risk_editable)
+        )
 
     return {
         "status": "planned",
@@ -147,10 +162,11 @@ def _workspace_plan_payload(loaded) -> dict:
             **deepcopy(config.get("target") or {}),
         },
         "scope": {
-            "editable": list(scope_cfg.get("editable") or []),
+            "editable": editable,
             "readonly": list(scope_cfg.get("readonly") or []),
             "no_access": list(scope_cfg.get("no_access") or []),
             "scope_limit": scope_limit,
+            "high_risk_editable": high_risk_editable,
         },
         "evaluation": {
             "benchmark": benchmark.get("use") or benchmark.get("name"),
@@ -174,7 +190,7 @@ def _workspace_plan_payload(loaded) -> dict:
         },
         "provenance": dict(sorted(loaded.provenance.items())),
         "config": config,
-        "warnings": list(loaded.warnings),
+        "warnings": warnings,
     }
 
 

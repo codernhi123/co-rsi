@@ -107,9 +107,7 @@ def test_dsh_baseline_evaluates_the_formal_held_out_test(tmp_path):
             k: v for k, v in paired["evaluation"].items() if k != "benchmark"
         }
         assert baseline["broker"]["max_calls"] == paired["broker"]["max_calls"]
-        assert baseline["broker"]["artifact_stores"] == {
-            k: v for k, v in paired["broker"]["artifact_stores"].items() if "dataset_cache" in v
-        }
+        assert "artifact_stores" not in baseline["broker"]
         assert instances["test"] == paired_bench["config"]["instances"]["test"]
         assert baseline_bench["use"] == paired_bench["use"]
         for key in ("source", "seed"):

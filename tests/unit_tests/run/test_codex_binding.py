@@ -37,14 +37,13 @@ def test_composed_entry_and_old_defaults(tmp_path):
         assert config["loop"]["max_attempts"] == attempts
         assert config["target"]["system_prompt"] == ""
         recipe = plan_experiment(path, "/tmp/not-created-codex-test")["recipe"]
-        assert (
-            recipe["target"]["adapter"]["config"]["container_image"]
-            == config["target"]["runtime"]["container_image"]
+        assert recipe["target"]["adapter"]["config"].get("container_image") == config["target"]["runtime"].get(
+            "container_image"
         )
         if attempts:
             worker = recipe["worker"]["client"]["config"]
             assert worker["backend"] == "codex"
-            assert worker["container_image"] == config["target"]["runtime"]["container_image"]
+            assert "container_image" not in worker
             assert worker["max_calls"] == 8
             assert recipe["worker"]["client"]["name"] == "AgentClient"
         else:

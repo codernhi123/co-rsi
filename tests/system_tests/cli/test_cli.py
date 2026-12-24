@@ -245,8 +245,7 @@ def test_prepare_resumes_before_recipe_identity_is_published(recipe_file, tmp_pa
     assert identity.read_bytes() == before
 
 
-def test_resume_rejects_frozen_identity_before_preparing_broker(recipe_file, tmp_path, monkeypatch):
-    from corsi.application import broker_environment
+def test_resume_rejects_frozen_identity_before_preparing_broker(recipe_file, tmp_path):
     from corsi.kernel import assembly
 
     directory = tmp_path / "run"
@@ -257,10 +256,6 @@ def test_resume_rejects_frozen_identity_before_preparing_broker(recipe_file, tmp
     target["retry_safe"] = not target["retry_safe"]
     identity_path.write_text(json.dumps(identity))
 
-    def unexpected_connection(*args, **kwargs):
-        pytest.fail("Broker preparation must follow frozen identity validation")
-
-    monkeypatch.setattr(broker_environment, "connection", unexpected_connection)
     result = command("run", "--resume", "--output", directory)
     assert result.returncode == 1
     assert "Run identity changed" in result.stderr
@@ -363,6 +358,9 @@ def test_retired_cli_entries_are_absent_from_help_and_rejected(tmp_path):
         "checkpoint",
         "hotfix",
         "meta-agent",
+        "liteagent-acp",
+        "mcp",
+        "chat",
     }
     for name in ("eval", "experiment", "migrate-experiment"):
         assert command(name, "--help").returncode == 2

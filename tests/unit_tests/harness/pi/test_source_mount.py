@@ -3,12 +3,20 @@
 
 
 def test_pi_source_mount_resolves_dependencies_from_the_pinned_install(tmp_path, monkeypatch):
+    import io
+    import tarfile
+
     from corsi.harness.pi import source
     from corsi.harness.source_artifact import sha256_file
-    from tests.support.sandbox_broker import archive
 
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as stream:
+        info = tarfile.TarInfo("dist/cli.js")
+        data = b"candidate CLI bytes"
+        info.size = len(data)
+        stream.addfile(info, io.BytesIO(data))
     artifact = tmp_path / "candidate.tar"
-    artifact.write_bytes(archive("dist/cli.js", b"candidate CLI bytes"))
+    artifact.write_bytes(buf.getvalue())
     install = tmp_path / "install"
     (install / "node_modules").mkdir(parents=True)
     dependency = install / "node_modules/locked-package"

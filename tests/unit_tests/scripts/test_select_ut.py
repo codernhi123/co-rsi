@@ -327,11 +327,6 @@ def test_gepa_recipe_change_selects_real_binding_test():
             "orchestration/test_recipe_stages",
         ),
         (
-            "corsi/substrate/defaults/broker.yaml",
-            "adapters/broker/test_experiment_broker",
-            "reports/test_epoch_coverage",
-        ),
-        (
             "corsi/substrate/defaults/jiuwenswarm_task.yaml",
             "harness/jiuwenswarm/test_source_target",
             "adapters/test_swebench_workspace",

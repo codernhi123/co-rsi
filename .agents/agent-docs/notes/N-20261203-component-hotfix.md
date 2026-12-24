@@ -9,7 +9,7 @@ files:
 - corsi/kernel/hotfix.py
 - corsi/application/hotfix.py
 - corsi/orchestration/runtime.py
-- corsi/application/broker_environment.py
+- corsi/harness/runtime/protocol.py
 - tests/system_tests/run/hotfix/test_component_hotfix.py
 - tests/unit_tests/run/test_hotfix_validation.py
 ---

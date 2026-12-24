@@ -6,7 +6,10 @@ import importlib.util
 import json
 from pathlib import Path
 
-from openjiuwen.core.single_agent.rail.base import AgentRail
+try:
+    from runtime.rail_base import AgentRail
+except ImportError:
+    from corsi.harness.liteagent.resources.runtime.rail_base import AgentRail
 
 
 def _load_gate_module(root: Path):

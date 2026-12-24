@@ -35,7 +35,7 @@ uv run corsi run --config "$study/jiuwenswarm-trace-comparison-smoke.yaml" \
 | 源码 AHE 对照 | [配方](jiuwenswarm-ahe-control-smoke.yaml) | [配方](jiuwenswarm-ahe-control-formal.yaml) |
 | 双轨迹源码 AHE | [配方](jiuwenswarm-dsh-ahe-smoke.yaml) | [配方](jiuwenswarm-dsh-ahe-formal.yaml) |
 
-组件演进配方在 `target.environment` 指定进程 Worker 所需的本机 JiuwenSwarm 环境。源码 AHE 需要先用 `corsi agent setup --backend jiuwenswarm-source --directory PATH` 准备固定源码环境。将该目录填到所选配方的 `target.runtime.source_environment`，框架按 `broker.artifact_stores` 声明自动挂载产物。自备清单中的每题都需提供已发布的 Git 工作区工件。外部 Broker 必须支持 `task_workspace_v1`，通过 `CORSI_GIT_WORKSPACE_ARTIFACTS` 访问工件目录，并使用包含通用工作区入口的 Task 镜像。旧部署的 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS` 仍可用于查找工件。[实验配置](../../docs/zh/reference/experiment-config.md) · [JiuwenSwarm 源码环境](../../docs/zh/how-to/setup/install.md#jiuwenswarm-源码与-worker)
+组件演进配方通过统一 ACP 协议驱动 `target` 与 `worker`（不再依赖旧版 `broker.artifact_stores` 与多 Harness 镜像）；如需进程级本机环境，可在 `target.environment` 指定 JiuwenSwarm 环境。源码 AHE 需要先用 `corsi agent setup --backend jiuwenswarm-source --directory PATH` 准备固定源码环境，并将该目录填到所选配方的 `target.runtime.source_environment`。自备清单中的每题都需提供已发布的 Git 工作区工件（`CORSI_GIT_WORKSPACE_ARTIFACTS`，旧部署的 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS` 仍可用于查找工件）。[实验配置](../../docs/zh/reference/experiment-config.md) · [JiuwenSwarm 源码环境](../../docs/zh/how-to/setup/install.md#jiuwenswarm-源码与-worker)
 
 启用 DSH 源码参考时，控制端按 DSH 的固定发行提交获取上游 Git 源码。离线准备可设置 `CORSI_DSH_REFERENCE_CHECKOUT`，指向包含该提交的本地 Git 仓库绝对路径。显式指定 `--dataset-cache` 时可复用其中的 `dsh-reference-source` 缓存。参考覆盖 CLI、Python SDK、工具与会话等运行相关模块及许可文件，排除测试资料、构建产物和界面包。运行将参考归档保存在 `reports/dsh-source.json.gz`。编辑器通过 `optimize.config.reference_workspace_root` 声明的虚拟目录搜索和读取参考源码。
 

@@ -31,15 +31,12 @@ def normalize_options(config, *, base_dir=None):
     options = shared(dict(config, model_api="chat_completions"), base_dir=base_dir)
     if effort is not None:
         options["reasoning_effort"] = effort
-    required = (
-        "container_image",
-        "model_only_network",
-        "trusted_model_gateway",
-        "upstream_stream",
-    )
-    if not all(options.get(key) for key in required):
-        raise ValueError("DSH requires the trusted streaming Messages gateway")
-    integer(options.get("max_calls"), "max_calls", 1)
+    if options.get("container_image") and not all(
+        options.get(key) for key in ("model_only_network", "trusted_model_gateway", "upstream_stream")
+    ):
+        raise ValueError("DSH container execution requires the trusted streaming Messages gateway")
+    if "max_calls" in options:
+        integer(options["max_calls"], "max_calls", 1)
     options.pop("max_turns")
     return dict(options, model_api="messages", runtime_identity=release)
 
@@ -52,7 +49,7 @@ def execution_options(config):
         "max_calls",
         "runtime_identity",
     )
-    return {key: config[key] for key in fields}
+    return {key: config[key] for key in fields if key in config}
 
 
 def materialize_benchmark(destination):

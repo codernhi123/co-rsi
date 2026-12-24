@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from corsi.adapters.target.harness.agent import _TaskArtifacts
+from corsi.adapters.target.agent import _TaskArtifacts
 from corsi.contracts.models import FileState
 from corsi.substrate.storage.archive import Archive, ArchiveError, EventValidationError
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot

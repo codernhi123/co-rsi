@@ -76,7 +76,7 @@ INIT: 评估初始主干 root (Train B_dev + Held-out Val 合并基线) -> 初�
 
 ### 常用命令
 
-准备好 Python 环境、数据、Docker（框架镜像 `corsi-corsi:latest`）与模型环境变量（`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME`）后执行：
+准备好 Python 环境、数据与模型环境变量（`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME`）后执行（默认零镜像 ACP 运行；如需容器隔离可构建可选 `corsi-liteagent:latest`）：
 
 ```sh
 # 1. 静态组件与配置自检（不发模型请求；可在配置中指定 orchestrator.use: arbor）

@@ -19,7 +19,6 @@ from corsi.substrate.container import (
     list_images,
     resolve_platform,
 )
-from corsi.substrate.sandbox import local_broker
 
 pytestmark = pytest.mark.unit
 
@@ -28,7 +27,7 @@ def _make_fake_wheel_package(pkg: Path) -> None:
     runtime = pkg / "substrate" / "container" / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     (runtime / "pyproject.toml").write_text('[project]\nname = "corsi"\n', encoding="utf-8")
-    (runtime / "Dockerfile").write_text("FROM scratch AS framework\n", encoding="utf-8")
+    (runtime / "Dockerfile").write_text("FROM scratch AS liteagent\n", encoding="utf-8")
     (runtime / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     (runtime / "README.md").write_text("# CO-RSI\n", encoding="utf-8")
     (runtime / "LICENSE").write_text("Apache-2.0\n", encoding="utf-8")
@@ -45,7 +44,7 @@ def test_wheel_mode_materializes_complete_build_context_and_reuses_digest_cache(
     _make_fake_wheel_package(pkg)
 
     digest = input_digest(root=None, package_dir=pkg)
-    ref = image_ref("framework", digest=digest, platform="linux/arm64")
+    ref = image_ref("liteagent", digest=digest, platform="linux/arm64")
     built_state: dict[str, dict] = {}
     commands: list[list[str]] = []
 
@@ -84,14 +83,13 @@ def test_wheel_mode_materializes_complete_build_context_and_reuses_digest_cache(
         }
 
     first = ensure_image(
-        "framework",
+        "liteagent",
         platform="linux/arm64",
         root=None,
         package_dir=pkg,
         cache_dir=tmp_path / "locks",
         release_version="0.1.0",
         env={
-            "CORSI_APT_MIRROR": "https://mirrors.tuna.tsinghua.edu.cn/debian",
             "UV_DEFAULT_INDEX": "https://pypi.tuna.tsinghua.edu.cn/simple",
             "HTTPS_PROXY": "http://127.0.0.1:7890",
         },
@@ -104,14 +102,13 @@ def test_wheel_mode_materializes_complete_build_context_and_reuses_digest_cache(
     assert first["image_id"] == "sha256:wheel-built"
     assert len(commands) == 1
     assert "--build-arg" in commands[0]
-    assert "APT_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian" in commands[0]
     assert "UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple" in commands[0]
     assert "HTTPS_PROXY=http://127.0.0.1:7890" in commands[0]
 
     # Mirror/proxy env must not alter content digest, and second run hits local cache without running docker build
     assert input_digest(root=None, package_dir=pkg) == digest
     second = ensure_image(
-        "framework",
+        "liteagent",
         platform="linux/arm64",
         root=None,
         package_dir=pkg,
@@ -130,7 +127,7 @@ def test_concurrent_builds_deduplicate_under_file_lock(tmp_path):
     pkg = tmp_path / "site-packages" / "corsi"
     _make_fake_wheel_package(pkg)
     digest = input_digest(root=None, package_dir=pkg)
-    ref = image_ref("framework", digest=digest, platform="linux/amd64")
+    ref = image_ref("liteagent", digest=digest, platform="linux/amd64")
 
     built: dict[str, dict] = {}
     build_count = 0
@@ -155,7 +152,7 @@ def test_concurrent_builds_deduplicate_under_file_lock(tmp_path):
     def worker() -> None:
         try:
             res = ensure_image(
-                "framework",
+                "liteagent",
                 platform="linux/amd64",
                 root=None,
                 package_dir=pkg,
@@ -182,28 +179,27 @@ def test_concurrent_builds_deduplicate_under_file_lock(tmp_path):
 
 
 def test_platform_resolution_mirrors_and_staged_build_diagnostics(tmp_path):
-    assert resolve_platform("jiuwenswarm", "linux/arm64") == "linux/amd64"
-    assert resolve_platform("framework", "linux/arm64", override="linux/amd64") == "linux/amd64"
-    assert {item["target"] for item in list_images()} >= {"framework", "jiuwenswarm", "codex", "dsh", "pi", "claude"}
-    assert collect_build_args({"NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com"}) == {
-        "NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com"
+    assert resolve_platform("liteagent", "linux/arm64") == "linux/arm64"
+    assert resolve_platform("liteagent", "linux/arm64", override="linux/amd64") == "linux/amd64"
+    assert [item["target"] for item in list_images()] == ["liteagent"]
+    assert collect_build_args({"UV_DEFAULT_INDEX": "https://pypi.tuna.tsinghua.edu.cn/simple"}) == {
+        "UV_DEFAULT_INDEX": "https://pypi.tuna.tsinghua.edu.cn/simple"
     }
 
     for sample, expected_stage in (
-        ("apt-get update: unable to fetch some archives", "apt_install"),
         ("uv sync failed connecting to pypi", "uv_sync"),
-        ("npm ci network error", "npm_install"),
+        ("platform mismatch exec format error", "platform_mismatch"),
         ("tls handshake timed out", "network_or_mirror"),
     ):
-        stage, recovery = classify_build_failure(sample, target="framework", platform="linux/amd64")
+        stage, recovery = classify_build_failure(sample, target="liteagent", platform="linux/amd64")
         assert stage == expected_stage
-        assert "corsi image build framework --platform linux/amd64" in recovery
+        assert "corsi image build liteagent --platform linux/amd64" in recovery
 
     pkg = tmp_path / "site-packages" / "corsi"
     _make_fake_wheel_package(pkg)
     with pytest.raises(ContainerBuildError) as offline_exc:
         ensure_image(
-            "framework",
+            "liteagent",
             platform="linux/amd64",
             root=None,
             package_dir=pkg,
@@ -214,11 +210,11 @@ def test_platform_resolution_mirrors_and_staged_build_diagnostics(tmp_path):
             docker_fn=lambda *_a, **_k: "buildx",
         )
     assert offline_exc.value.stage == "offline_cache_miss"
-    assert "corsi image build framework" in offline_exc.value.recovery_command
+    assert "corsi image build liteagent" in offline_exc.value.recovery_command
 
     with pytest.raises(ContainerBuildError) as build_exc:
         ensure_image(
-            "framework",
+            "liteagent",
             platform="linux/amd64",
             root=None,
             package_dir=pkg,
@@ -232,33 +228,12 @@ def test_platform_resolution_mirrors_and_staged_build_diagnostics(tmp_path):
     assert "UV_DEFAULT_INDEX" in build_exc.value.recovery_command
 
 
-def test_local_broker_image_builds_locally_without_source_checkout_or_registry(tmp_path, monkeypatch):
-    digest = input_digest(root=None)
-    ref = image_ref("framework", digest=digest, platform="linux/arm64")
-    monkeypatch.setenv("CORSI_RUNTIME_DIR", str(tmp_path / "broker-cache"))
-    monkeypatch.delenv("CORSI_IMAGE_REPOSITORY", raising=False)
+def test_wheel_mode_missing_root_assets_raises_actionable_container_build_error(tmp_path):
+    pkg = tmp_path / "slim-site-packages" / "corsi"
+    (pkg / "substrate" / "container" / "runtime").mkdir(parents=True)
+    (pkg / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
 
-    built_images: dict[str, dict] = {}
-    monkeypatch.setattr(local_broker, "inspect_image", lambda name: built_images.get(name))
-    monkeypatch.setattr(local_broker, "docker", lambda *args, **_kw: "buildx")
-
-    def fake_build(command: list[str], **_kwargs) -> None:
-        context = Path(command[-1])
-        assert (context / "pyproject.toml").is_file()
-        assert (context / "uv.lock").is_file()
-        built_images[ref] = {
-            "Id": "wheel-local-image-id",
-            "Os": "linux",
-            "Architecture": "arm64",
-            "Config": {
-                "Labels": {
-                    "org.corsi.source": digest,
-                    "org.opencontainers.image.version": local_broker.version("corsi"),
-                }
-            },
-        }
-
-    monkeypatch.setattr(local_broker, "run_supervised", fake_build)
-    assert local_broker.image("framework", "linux/arm64", None, digest, lambda: False, False, probe=False) == (
-        "wheel-local-image-id"
-    )
+    with pytest.raises(ContainerBuildError, match="CONTAINER_NO_FRAMEWORK_BASE") as exc_info:
+        input_digest(root=None, package_dir=pkg)
+    assert exc_info.value.stage == "wheel_assets_missing"
+    assert "corsi image build liteagent" in exc_info.value.recovery_command

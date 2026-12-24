@@ -59,9 +59,7 @@ function save(state) {
 }
 
 async function run() {
-  const status = JSON.parse(fs.readFileSync(path.join(job, "status.json"), "utf8"));
   const workspace = path.join(job, "workspace");
-  const assistant = status.kind === "experiment-assistant";
   // Creation belongs to the injected SDK service. This adapter only uses the
   // ordinary desktop chat/approval channel for that persisted native session.
   const state = JSON.parse(fs.readFileSync(sessionFile, "utf8"));
@@ -102,14 +100,109 @@ async function run() {
       session_id: sessionId, mode, work_mode: "code", project_id: projectId, project_dir: workspace,
       content: fs.readFileSync(path.join(job, "request.txt"), "utf8"), view_id: viewId,
     }, true);
-    state.progress = assistant ? (action === "revise" ? "WorkSwarm 正在修改实验方案" : "WorkSwarm 正在整理实验方案")
-      : action === "repair" ? "WorkSwarm 正在修正验证问题" : "WorkSwarm 正在适配";
+    state.progress = action === "repair" ? "WorkSwarm 正在修正验证问题" : "WorkSwarm 正在适配";
     save(state);
     if (fs.existsSync(path.join(job, "cancel.request"))) {
       await send("chat.interrupt", { session_id: sessionId, mode, intent: "cancel" });
     }
     const code = await finished;
     state.progress = code === 0 ? "桌面任务已结束" : "桌面任务已取消";
+    save(state);
+    return code;
+  } finally {
+    notify = () => {};
+    disconnected = () => {};
+  }
+}
+
+async function interactiveTurn() {
+  const resultFile = path.join(job, "turn-result.json");
+  const reqFile = path.join(job, "turn-request.json");
+  const req = JSON.parse(fs.readFileSync(reqFile, "utf8"));
+  const workspace = req.cwd || path.join(job, "workspace");
+  const state = JSON.parse(fs.readFileSync(sessionFile, "utf8"));
+  if (!state.session_id || !state.project_id) throw new Error("原生会话尚未由 SDK 创建");
+  const { session_id: sessionId, project_id: projectId } = state;
+
+  const events = [];
+  let outputText = "";
+  let stopReason = "end_turn";
+
+  function writeResult(payload) {
+    const temp = resultFile + ".tmp";
+    fs.writeFileSync(temp, JSON.stringify(payload));
+    fs.renameSync(temp, resultFile);
+  }
+
+  if (fs.existsSync(path.join(job, "cancel.request"))) {
+    writeResult({ output_text: "", stop_reason: "cancelled", events });
+    return 130;
+  }
+
+  const finished = new Promise((resolve) => {
+    let sawFinal = false;
+    disconnected = (err) => {
+      events.push({ kind: "warning", payload: { message: err.message }, timestamp: Date.now() / 1000 });
+      stopReason = "error";
+      resolve(1);
+    };
+    notify = (event, payload, outerSession) => {
+      if ((payload.session_id || outerSession) !== sessionId) return;
+      const ts = Date.now() / 1000;
+      if (event === "chat.tool_call") {
+        state.tool_calls = (state.tool_calls || 0) + 1;
+        state.progress = "WorkSwarm 正在执行工具";
+        save(state);
+        events.push({ kind: "tool_call", payload, timestamp: ts });
+      } else if (event === "chat.final") {
+        if (payload.event_type !== "runtime.accepted") {
+          sawFinal = true;
+          const text = payload.content ?? payload.text ?? payload.message ?? "";
+          if (typeof text === "string" && text) outputText = text;
+          events.push({ kind: "message", payload: { text: outputText }, timestamp: ts });
+        }
+      } else if (event === "chat.error") {
+        const message = payload.error || payload.message || "WorkSwarm 原生对话报错";
+        events.push({ kind: "warning", payload: { message }, timestamp: ts });
+        if (fs.existsSync(path.join(job, "cancel.request"))) {
+          stopReason = "cancelled";
+          resolve(130);
+        } else {
+          stopReason = "error";
+          if (!outputText) outputText = String(message);
+          resolve(1);
+        }
+      } else if (event === "chat.interrupt_result" && payload.success !== false
+          && (payload.intent === "cancel" || payload.action === "cancel" || payload.cancelled === true)) {
+        stopReason = "cancelled";
+        resolve(130);
+      } else if (event === "chat.processing_status" && payload.is_complete && !payload.is_processing) {
+        if (fs.existsSync(path.join(job, "cancel.request"))) {
+          stopReason = "cancelled";
+          resolve(130);
+        } else if (!sawFinal) {
+          stopReason = "cancelled";
+          resolve(130);
+        } else {
+          stopReason = "end_turn";
+          resolve(0);
+        }
+      }
+    };
+  });
+  try {
+    await send("chat.send", {
+      session_id: sessionId, mode, work_mode: "code", project_id: projectId, project_dir: workspace,
+      content: String(req.text || ""), view_id: viewId,
+    }, true);
+    state.progress = "WorkSwarm 正在回复";
+    save(state);
+    if (fs.existsSync(path.join(job, "cancel.request"))) {
+      await send("chat.interrupt", { session_id: sessionId, mode, intent: "cancel" });
+    }
+    const code = await finished;
+    writeResult({ output_text: outputText, stop_reason: stopReason, events });
+    state.progress = code === 0 ? "已回复" : code === 130 ? "已取消" : "执行失败";
     save(state);
     return code;
   } finally {
@@ -141,12 +234,16 @@ ws.addEventListener("error", () => {
 ws.addEventListener("open", async () => {
   clearTimeout(connecting);
   try {
-    process.exitCode = await (action === "cancel" ? cancel() : run());
+    process.exitCode = await (
+      action === "cancel" ? cancel() : action === "interactive" ? interactiveTurn() : run()
+    );
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
   } finally {
     closing = true;
+    const closeTimer = setTimeout(() => process.exit(process.exitCode ?? 0), 1500);
+    ws.addEventListener("close", () => clearTimeout(closeTimer), { once: true });
     ws.close();
   }
 });

@@ -173,7 +173,7 @@ class SelfRefWorkerClient(OfflineModel):
             )
         agent_src = (worker_source_files or {}).get("coding_agent.py", b"")
         if b"BROKEN_WORKER" in agent_src:
-            from corsi.adapters.worker.container import CandidateWorkerError
+            from corsi.adapters.worker.agent import CandidateWorkerError
 
             raise CandidateWorkerError("SyntaxError in candidate coding_agent.py")
         updated = dict(files or {})

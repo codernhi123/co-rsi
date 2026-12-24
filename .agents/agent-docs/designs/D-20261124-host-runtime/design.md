@@ -7,8 +7,7 @@ id: D-20261124-host-runtime
 modules:
 - host-runtime
 files:
-- corsi/application/broker_environment.py
-- corsi/substrate/sandbox/local_broker.py
+- corsi/harness/runtime/protocol.py
 - compose.yaml
 sources:
 - id: D-20261124-2216-corsi-host-runtime
@@ -40,7 +39,9 @@ sources:
 └── compose.yaml  # 容器部署入口
 ```
 
-[broker_environment.py](../../../../corsi/application/broker_environment.py) · [local_broker.py](../../../../corsi/substrate/sandbox/local_broker.py) · [compose.yaml](../../../../compose.yaml)
+> 注：旧版 `broker_environment.py` 与 `local_broker.py` 已随统一 ACP 架构退役，当前宿主机与容器运行时生命周期统一由 `RuntimeProvider` 与精简版 `compose.yaml` 管理。
+
+[runtime/protocol.py](../../../../corsi/harness/runtime/protocol.py) · [acp.py](../../../../corsi/harness/transport/acp.py) · [compose.yaml](../../../../compose.yaml)
 
 ## 机制与交接
 

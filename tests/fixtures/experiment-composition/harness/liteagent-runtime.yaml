@@ -15,9 +15,7 @@ config:
       model_api: chat_completions
       reasoning_effort: high
       llm_max_retries: 1
-      container_image: corsi-corsi:latest
       enable_file_tools: true
-      model_only_network: true
       trusted_model_gateway: true
       upstream_stream: true
     worker:

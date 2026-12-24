@@ -36,7 +36,7 @@ def test_standalone_server_serves_empty_workspace(tmp_path: Path) -> None:
             assert resp.status == 200
             assert meta["success"] is True
             assert meta["runtime"] == "standalone"
-            assert meta["capabilities"]["assistant"] is False
+            assert meta["capabilities"]["assistant"] is True
 
         with urllib.request.urlopen(base + "/api/bootstrap", timeout=10) as resp:
             bootstrap = json.loads(resp.read().decode("utf-8"))

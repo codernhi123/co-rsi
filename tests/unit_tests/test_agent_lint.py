@@ -970,6 +970,11 @@ def test_layer_diagnostics_enforces_ten_boundary_rules(tmp_path):
         "corsi/application/bad_games.py": "from corsi.adapters.target.games import finish\n",
         "corsi/lab/bad.py": "import corsi.cli.main\n",
         "corsi/cli/bad.py": "import corsi.lab.server\n",
+        "corsi/cli/bad_mcp.py": "import corsi.mcp.server\n",
+        "corsi/lab/bad_mcp.py": "from corsi.mcp import tools\n",
+        "corsi/application/bad_mcp.py": "import corsi.mcp.tools\n",
+        "corsi/mcp/bad_cli.py": "import corsi.cli.main\n",
+        "corsi/mcp/bad_lab.py": "from corsi.lab import server\n",
         "corsi/report/bad_adapter.py": "from corsi.adapters.shared import harness_options\n",
         "corsi/report/bad_app.py": "import corsi.application.resource_transfer\n",
     }
@@ -1003,6 +1008,7 @@ def test_layer_diagnostics_accepts_valid_layer_imports(tmp_path):
             "import corsi.adapters.benchmark.lifecycle\n"
         ),
         "corsi/cli/ok.py": "import corsi.application.command\nimport corsi.report.progress\n",
+        "corsi/mcp/ok.py": "import corsi.application.plan\nimport corsi.report.records\nimport corsi.contracts.acp\n",
         "corsi/lab/ok.py": "import corsi.application.experiment\nimport corsi.report.catalog\n",
         "corsi/report/ok.py": (
             "import corsi.contracts.methods\n"

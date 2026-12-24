@@ -118,7 +118,7 @@ def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch
     from types import SimpleNamespace
 
     from corsi.adapters.target import agent
-    from corsi.adapters.target.harness.legacy import SnapshotHarness
+    from corsi.adapters.target.local import LocalTarget
     from corsi.contracts.benchmark import AdapterError, Task
     from corsi.substrate.metering.external_usage import UsageStats
     from corsi.substrate.storage.snapshot_store import (
@@ -130,7 +130,7 @@ def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch
 
     store = SnapshotStore(tmp_path, FileRules(lambda _: True, "test"))
     snapshot = store.save(build_snapshot({"prompts/system.md": FileState(b"system")}))
-    harness = SnapshotHarness(tmp_path, "run", dict(backend="liteagent", failure_policy="stop", max_tokens=16))
+    harness = LocalTarget(tmp_path, "run", dict(backend="liteagent", failure_policy="stop", max_tokens=16))
     adapter = SimpleNamespace(run_task=lambda *args, **kwargs: ("answer", [], UsageStats(usage_unknown=True), None))
     monkeypatch.setattr(agent, "create_target", lambda *args, **kwargs: adapter)
     monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")

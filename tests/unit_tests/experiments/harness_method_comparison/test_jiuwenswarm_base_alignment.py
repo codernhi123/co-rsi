@@ -29,7 +29,6 @@ def common_budgets(config):
         "model_env",
         "api_key_env",
         "base_url_env",
-        "model_only_network",
         "trusted_model_gateway",
         "upstream_stream",
     )

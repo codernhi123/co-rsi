@@ -6,7 +6,6 @@ target:
     focused edit, and check the resulting diff before finishing. The official tests run separately. Briefly state
     the changes and checks performed.
   runtime:
-    container_image: corsi-dsh:0.2.2rc2
     api_key_env: ANTHROPIC_API_KEY
     base_url_env: ANTHROPIC_BASE_URL
     reasoning_effort: high
@@ -74,6 +73,3 @@ evaluation:
     max_retries: 3
 broker:
   max_calls: 24
-  artifact_stores:
-    CORSI_GIT_WORKSPACE_ARTIFACTS:
-      dataset_cache: workspaces

@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from corsi.adapters.target.harness.agent import AgentTarget
 from corsi.contracts.benchmark import AdapterError, Task
 from corsi.kernel.assembly import create_run, resume_run
 from corsi.kernel.dispatch.worker import ProcessExecutor
@@ -19,10 +18,8 @@ from corsi.kernel.evaluation.evaluator import (
 from corsi.kernel.evaluation.managed import ManagedEvaluation
 from corsi.kernel.recipe import normalize_recipe
 from corsi.report.reporting import read_report
-from corsi.substrate.metering.external_usage import UsageStats
 from corsi.substrate.metering.llm_meter import CallContext, UsageMeter, UsageRecorder
 from corsi.substrate.storage.archive import EventValidationError
-from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from tests.support.benchmark import evaluation_prepared, prepare_benchmark
 from tests.support.evaluation import Benchmark, Target
 from tests.support.recipe_components import Benchmark as RecipeBenchmark
@@ -534,37 +531,60 @@ def test_resume_uses_saved_output_and_completed_items(tmp_path):
         evaluate(make_evaluator(kernel.archive, target, benchmark), root, repetitions=2)
 
 
-def test_swebench_resume_preserves_grades_and_backs_off_after_gateway_failure(tmp_path, monkeypatch):
+def test_swebench_resume_preserves_grades_and_backs_off_after_gateway_failure(tmp_path):
     kernel, root = make_kernel(tmp_path)
-    directory = kernel.archive.directory
-    SnapshotStore(directory, FileRules(lambda _: True, "target-fixture")).save(root)
-    monkeypatch.setenv("MODEL_NAME", "fixture")
-    target = AgentTarget(
-        directory,
-        "run",
-        dict(
-            backend="jiuwenswarm",
-            container_image="fixture",
-            worker_execution="broker",
-            model_only_network=True,
-            trusted_model_gateway=True,
-        ),
-    )
     calls, waits = [], []
 
-    class TaskAdapter:
-        def run_task(self, candidate, prompt, working, *, ctx):
-            task_id = ctx["task_id"]
-            calls.append(task_id)
-            if task_id == "b" and calls.count("b") <= 2:
-                trace = [
-                    dict(type="model_usage", error_kind="transport", error_stage="request"),
-                    dict(type="task_container", removed=True),
-                ]
-                return "", trace, UsageStats(usage_unknown=True), "gateway failed"
-            return "answer", [], UsageStats(2, 1, 3, llm_calls=1), None
+    class RetryingTarget:
+        metering = "external"
+        execution_timeout = 120
+        retry_safe = False
+        requires_usage = True
+        allow_failure_scores = False
+        usage_metric = None
+        usage_provider = "fixture"
+        usage_model = "fixture"
 
-    monkeypatch.setattr(target, "_adapter", lambda *_: TaskAdapter())
+        def execute(self, snapshot_id, task, *, timeout):
+            return self.execute_with_recovery(snapshot_id, task, timeout=timeout, previous_failures=[])
+
+        def execute_with_recovery(self, snapshot_id, task, *, timeout, previous_failures):
+            del snapshot_id, timeout
+            calls.append(task.task_id)
+            if task.task_id == "b" and calls.count("b") <= 2:
+                wait = (15, 45, 120)[min(len(previous_failures), 2)]
+                facts = dict(
+                    status="failed",
+                    output=dict(failure_kind="transient", error="gateway failed"),
+                    artifacts=[],
+                    elapsed=0.1,
+                    token_usage=dict(
+                        provider="fixture",
+                        model="fixture",
+                        complete=False,
+                        usage=dict(input_tokens=0, output_tokens=0),
+                        granularity="aggregate",
+                        call_count=0,
+                    ),
+                )
+                raise AdapterError("gateway failed", retryable=True, wait=wait, facts=facts)
+            return dict(
+                status="completed",
+                output=dict(answer="answer"),
+                answer="answer",
+                artifacts=[],
+                elapsed=0.1,
+                token_usage=dict(
+                    provider="fixture",
+                    model="fixture",
+                    complete=True,
+                    usage=dict(input_tokens=2, output_tokens=1),
+                    granularity="aggregate",
+                    call_count=1,
+                ),
+            )
+
+    target = RetryingTarget()
     target.execution = {"workspace": {"kind": "git"}, "result": {"kind": "text"}}
     workspace = {"workspace": dict(base_commit="a" * 40, artifact=dict(key="b" * 64, sha256="c" * 64))}
     tasks = tuple(Task(key, key, "val", dict(prompt=key), execution_input=workspace) for key in "ab")

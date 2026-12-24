@@ -7,13 +7,10 @@ import hashlib
 import json
 import re
 import sys
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 
 from corsi.adapters.worker.continuous_session import dispatch
-from corsi.adapters.worker.continuous_session.container import (
-    ContainerSession,
-)
 from corsi.adapters.worker.continuous_session.manager import SessionManager, write_json
 from corsi.adapters.worker.continuous_session.registry import (
     driver_sources,
@@ -110,10 +107,7 @@ def configure(config, *, base_dir):
     config["agent"] = expected
     sandbox = config.get("sandbox")
     if isinstance(sandbox, dict) and sandbox.get("profile") == "container":
-        model = session["model"]
-        if sandbox.get("gateway_ref", model) != model:
-            raise ValueError("sandbox.gateway_ref must match session.model")
-        config["sandbox"] = dict(sandbox, gateway_ref=model)
+        raise ValueError("Legacy Broker container continuous sessions are retired; use host ACP continuous sessions")
     return session
 
 
@@ -133,17 +127,13 @@ def session_location(session, ctx, scope):
 
 
 class SessionTurn:
-    def __init__(self, session, config, ctx, lease, container):
+    def __init__(self, session, config, ctx, lease):
         self.session = session
         self.config = config
         self.ctx = ctx
         self.lease = lease
-        self.container = container
 
     def prepare(self, state):
-        if self.container is not None:
-            self.container.prepare_session(self.lease, Path(state), self.ctx)
-            return
         turn = dict(
             self.lease.turn,
             directory=self.session["directory"],
@@ -156,8 +146,7 @@ class SessionTurn:
         write_json(Path(state) / "session-turn.json", turn)
 
     def validate_delivery(self, state):
-        if self.container is not None:
-            self.container.prepare_delivery(self.lease, Path(state))
+        del state
         receipt = self.lease.validate_delivery()
         if receipt.get("usage"):
             self.ctx.record("native-usage", receipt["usage"])
@@ -170,6 +159,8 @@ class SessionTurn:
 
 @contextmanager
 def worker_turn(config, ctx, parent_id, scope):
+    if config["sandbox"]["profile"] == "container":
+        raise ValueError("Legacy Broker container continuous sessions are retired; use host ACP continuous sessions")
     session = session_location(config["session"], ctx, scope)
     binding_config = {key: value for key, value in config.items() if key != "session"}
     binding_config["session"] = {key: value for key, value in session.items() if key != "directory"}
@@ -180,11 +171,7 @@ def worker_turn(config, ctx, parent_id, scope):
         session["directory"], scope_id=session["scope_id"], binding=binding,
         backend=session["backend"],
     )
-    container = (
-        ContainerSession(session, config) if config["sandbox"]["profile"] == "container" else None
-    )
-    owner = container.ownership(ctx, binding) if container else nullcontext()
     attempt_id = ctx.config.get("worker_session_attempt", ctx.call_id)
     call_key = ctx.config.get("worker_session_call", ctx.call_id)
-    with owner, manager.turn(attempt_id=attempt_id, call_key=call_key, parent_snapshot=parent_id) as lease:
-        yield SessionTurn(session, config, ctx, lease, container)
+    with manager.turn(attempt_id=attempt_id, call_key=call_key, parent_snapshot=parent_id) as lease:
+        yield SessionTurn(session, config, ctx, lease)

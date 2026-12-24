@@ -55,7 +55,6 @@ def _execute_experiment(directory, args, *, config, cancelled, transfer=None, pr
             prepare_only=args.command == "prepare",
             audit_final=getattr(args, "audit_final", False),
             evaluate_only=True if args.command == "evaluate" else None,
-            local_broker=True,
             cancelled=cancelled,
             transfer=transfer,
             progress_factory=progress_factory,
@@ -131,12 +130,10 @@ def execute(args, cancelled, *, progress_factory=None):
 
 
 def _recipe(args, directory, cancelled, *, experiment_root=None, recipe_path=None, progress_factory=None):
-    from functools import partial
-
-    from corsi.application.broker_environment import connection
     from corsi.kernel.recipe import load_recipe
     from corsi.kernel.state.run import create_run, resume_run
 
+    del experiment_root
     recipe_path = getattr(args, "recipe", None) if recipe_path is None else recipe_path
     recipe = None
     if recipe_path is not None:
@@ -144,21 +141,10 @@ def _recipe(args, directory, cancelled, *, experiment_root=None, recipe_path=Non
             recipe = load_recipe(recipe_path, components=False, cancelled=cancelled)
         except OSError as exc:
             raise RecipeError([dict(path="recipe", reason=str(exc))]) from exc
-    environment = (
-        None
-        if args.command == "prepare"
-        else partial(
-            connection,
-            root=experiment_root or directory.resolve(),
-            path="reports/local-broker.json" if experiment_root else "runtime/local-broker.json",
-            offline=args.offline,
-            cancelled=cancelled,
-        )
-    )
     context = (
-        create_run(recipe, run_dir=directory, cancelled=cancelled, execution_environment=environment)
+        create_run(recipe, run_dir=directory, cancelled=cancelled)
         if recipe is not None and not args.resume
-        else resume_run(directory, recipe=recipe, cancelled=cancelled, execution_environment=environment)
+        else resume_run(directory, recipe=recipe, cancelled=cancelled)
     )
     import sys
     from contextlib import ExitStack

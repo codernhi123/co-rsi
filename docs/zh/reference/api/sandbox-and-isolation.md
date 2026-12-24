@@ -331,7 +331,7 @@ class SandboxStageAResult:
 在隔离沙箱中执行 Stage A 并生成带摘要的快照或产物包清单。
 
 ```python
-def run_sandbox_stage_a(backend: SandboxBackend, options: SandboxStageAOptions, *, vault: LeaseProvider | None = None, ledger: LedgerStore | None = None, admission: AdmissionController | None = None) -> SandboxStageAResult
+def run_sandbox_stage_a(backend: SandboxBackend, options: SandboxStageAOptions, *, vault: LeaseProvider | None = None, ledger: LedgerStore | None = None, admission: AdmissionController | None = None, executor: Callable[[SandboxBackend, str, SandboxStageAOptions], Awaitable[ExecResult]] | None = None) -> SandboxStageAResult
 ```
 
 ### select_handoff_mode

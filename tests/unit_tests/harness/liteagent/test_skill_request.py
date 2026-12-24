@@ -66,7 +66,7 @@ def test_candidate_rails_and_delegation_share_budget_and_isolate_history(tmp_pat
     import json
     from types import SimpleNamespace
 
-    from corsi.adapters.target.harness.agent import AgentTarget
+    from corsi.adapters.target.agent import AgentTarget
     from corsi.contracts.benchmark import AdapterError
     from corsi.substrate.storage.snapshot_store import (
         FileRules,
@@ -94,7 +94,7 @@ def test_candidate_rails_and_delegation_share_budget_and_isolate_history(tmp_pat
         "max_turns: 2\n---\nCheck each claim against the evidence in your assignment.\n"
     )
     (candidate / "rails/review.py").write_text(
-        """from openjiuwen.core.single_agent.rail.base import AgentRail, ModelCallInp\
+        """from runtime.rail_base import AgentRail, ModelCallInp\
 uts, ToolCallInputs
 
 class Rail(AgentRail):
@@ -273,7 +273,7 @@ def test_candidate_rail_force_finish_stops_target_calls(tmp_path, event, model_c
     (candidate / "rails").mkdir(exist_ok=True)
     result_type = "error" if event == "after_model_call" else "answer"
     (candidate / "rails/stop.py").write_text(
-        "from openjiuwen.core.single_agent.rail.base import AgentRail\n"
+        "from runtime.rail_base import AgentRail\n"
         "class Rail(AgentRail):\n"
         f"    async def {event}(self, ctx):\n"
         f"        ctx.request_force_finish({{'result_type':"
@@ -309,12 +309,10 @@ def test_candidate_rail_force_finish_stops_target_calls(tmp_path, event, model_c
 
 def test_sdk_invoke_and_stream_use_the_managed_candidate(tmp_path):
     import asyncio
-
-    from openjiuwen.core.session.agent import create_agent_session
-    from openjiuwen.core.session.stream.base import BaseStreamMode, OutputSchema
-    from openjiuwen.core.single_agent.base import BaseAgent
+    from types import SimpleNamespace
 
     from corsi.harness.liteagent import LiteAgent
+    from corsi.harness.liteagent.resources.runtime.rail_base import BaseAgent, BaseStreamMode, OutputSchema
     from tests.support.liteagent_http import provider
 
     source = materialize_benchmark(tmp_path / "source")
@@ -326,7 +324,7 @@ def test_sdk_invoke_and_stream_use_the_managed_candidate(tmp_path):
         first = await agent.invoke({"user_input": "first", "session_id": "first-id"})
         assert first.output == "42"
         assert any(event.get("session_id") == "first-id" for event in first.trace_events)
-        session = create_agent_session(session_id="sdk-session", card=agent.card)
+        session = SimpleNamespace(get_session_id=lambda: "sdk-session")
         chunks = [chunk async for chunk in agent.stream("second", session, [BaseStreamMode.OUTPUT])]
         assert len(chunks) == 1 and isinstance(chunks[0], OutputSchema)
         assert chunks[0].payload["content"] == "42"
@@ -364,7 +362,7 @@ def test_chat_tool_result_keeps_call_id_after_rail_copies_history(tmp_path, copy
     (source / "rails").mkdir(exist_ok=True)
     (source / "rails/copy_messages.py").write_text(
         "from copy import deepcopy\n"
-        "from openjiuwen.core.single_agent.rail.base import AgentRail\n"
+        "from runtime.rail_base import AgentRail\n"
         "class Rail(AgentRail):\n"
         "    async def before_model_call(self, ctx):\n"
         "        messages = ctx.inputs.messages\n"
@@ -549,7 +547,7 @@ def test_candidate_tools_are_validated_without_import_and_selected_by_name(tmp_p
 
     config.write_text(config.read_text().replace("rails: []", "rails: [conflict]"))
     (candidate / "rails/conflict.py").write_text(
-        "from openjiuwen.core.single_agent.rail.base import AgentRail\n"
+        "from runtime.rail_base import AgentRail\n"
         "class Rail(AgentRail):\n"
         "    def init(self, agent):\n"
         f"        agent.register_tool({dict(schema, name='delete_file')!r}, self.delete)\n"
@@ -570,7 +568,7 @@ def test_rail_registration_snapshots_reused_schema(tmp_path):
     config = candidate / "agent.yaml"
     config.write_text(config.read_text().replace("rails: []", "rails: [shared_schema]"))
     (candidate / "rails/shared_schema.py").write_text(
-        """from openjiuwen.core.single_agent.rail.base import AgentRail
+        """from runtime.rail_base import AgentRail
 
 async def first(args, invocation):
     return "first result"

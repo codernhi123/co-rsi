@@ -1097,7 +1097,7 @@ def test_ahe_control_and_paired_arms_share_evaluation_and_candidate_scope(scale)
     assert paired.pop("trace_reference")["source"] == {"checkout_env": "CORSI_DSH_REFERENCE_CHECKOUT"}
     worker = paired.pop("worker")
     assert worker["backend"] == "jiuwenswarm"
-    assert worker["execution"] == "broker"
+    assert worker["execution"] == "acp"
     assert worker["operations"] == ["ask"]
     control.pop("worker")
     paired_editor = paired["orchestrator"]["operators"].pop("optimize")

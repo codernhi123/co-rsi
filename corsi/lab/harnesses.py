@@ -2,27 +2,28 @@
 """Standalone Lab: explicit workspace registration, separate from environment discovery."""
 
 import json
+import shutil
 import time
 import uuid
 
 BUILTIN = "liteagent"
-IMAGES = {
-    "jiuwenswarm": "corsi-jiuwenswarm-runtime:local",
-    "codex": "corsi-codex:0.172.0",
-    "workswarm": "corsi-jiuwenswarm-runtime:local",
-    "dsh": "corsi-dsh:0.2.2rc2",
-    "pi": "corsi-pi:1.6.0",
-    "claude": "corsi-claude:2.1.332",
+ACP_COMMANDS = {
+    "liteagent": ("corsi", "liteagent-acp"),
+    "jiuwenswarm": ("jiuwenswarm-acp",),
+    "codex": ("codex-acp",),
+    "workswarm": ("jiuwenswarm-acp",),
+    "dsh": ("dsh", "--profile", "acp"),
+    "pi": ("pi-acp",),
+    "claude": ("claude-agent-acp",),
 }
 GUIDES = {
-    "liteagent": "内置实验适配器。规划需要在 Agent 服务环境安装项目依赖，运行实验还需 Docker 和配方资源。",
-    "jiuwenswarm": (
-        "规划：在单独环境中安装兼容 SDK，并用该环境启动 Agent 服务。候选版本："
-        'uv pip install -e . "workswarm==0.2.9b1"。实验：docker compose --profile jiuwenswarm build '
-        "corsi-jiuwenswarm，然后 docker tag corsi-jiuwenswarm:latest corsi-jiuwenswarm-runtime:local。"
-    ),
-    "codex": "规划：安装并登录 Codex CLI。实验：docker compose --profile codex build corsi-codex。",
-    "workswarm": "仅适用于 agentic_mutator；执行镜像还需在 PATH 提供 jiuwenswarm-process。",
+    "liteagent": "内置零镜像 ACP 适配器（corsi liteagent-acp，开箱即用，零 openjiuwen 依赖）。",
+    "jiuwenswarm": "外部可选 ACP 适配器（jiuwenswarm-acp），默认零镜像 os_light 执行。",
+    "codex": "外部可选 ACP 适配器（codex-acp），默认零镜像 os_light 执行。",
+    "claude": "外部可选 ACP 适配器（claude-agent-acp），默认零镜像 os_light 执行。",
+    "dsh": "外部可选 ACP 适配器（dsh --profile acp），默认零镜像 os_light 执行。",
+    "pi": "外部可选 ACP 适配器（pi-acp），默认零镜像 os_light 执行。",
+    "workswarm": "仅适用于 agentic_mutator；需在 PATH 提供 jiuwenswarm-acp 或 jiuwenswarm-process。",
 }
 
 
@@ -47,7 +48,7 @@ def read(root):
     if (
         not isinstance(profiles, dict)
         or BUILTIN not in profiles
-        or not all(key in (BUILTIN, *IMAGES) and isinstance(value, str) for key, value in profiles.items())
+        or not all(key in ACP_COMMANDS and isinstance(value, str) for key, value in profiles.items())
     ):
         raise ValueError("Harness 接入记录无效")
     return data
@@ -60,7 +61,7 @@ class Registry:
         self.root = root
         self.core = core
         self.planners = planners
-        self.images = set()
+        self.available_commands = set()
         self.expires = 0
 
     def profile(self, backend):
@@ -69,19 +70,21 @@ class Registry:
     def revision(self):
         return read(self.root)["revision"]
 
-    def probe_images(self, force=False):
+    def probe_commands(self, force=False):
         if force or time.monotonic() >= self.expires:
-            output = self.core.docker_text(["images", "--format", "{{.Repository}}:{{.Tag}}"], timeout=3)
-            self.images = set((output or "").splitlines())
+            self.available_commands = {
+                name for name, command in ACP_COMMANDS.items() if shutil.which(command[0]) is not None
+            }
+            self.available_commands.add(BUILTIN)
             self.expires = time.monotonic() + 30
-        return self.images
+        return self.available_commands
 
     def view(self, *, probe=False):
         data = read(self.root)
         profiles = data["profiles"]
         runtime = self.planners(probe) or {}
         planners = {item["id"]: item for item in runtime.get("runtimes", ())}
-        images = self.probe_images(probe) if probe or len(profiles) > 1 else self.images
+        available = self.probe_commands(probe) if probe or len(profiles) > 1 else self.available_commands
         items = []
         for name, label in self.core.models.LABELS.items():
             roles = [role for role, keys in self.core.models.BACKENDS.items() if name in keys]
@@ -89,10 +92,12 @@ class Registry:
             reasons = {}
             if "planner" in roles and not planner.get("available"):
                 reasons["planner"] = planner.get("reason") or "未启用规划服务"
-            image = IMAGES.get(name)
-            if image and image not in images:
-                reason = f"未检测到实验镜像 {image}" if self.expires else "请检测本地实验镜像"
+            command = ACP_COMMANDS.get(name)
+            if name != BUILTIN and command and name not in available:
+                cmd_text = " ".join(command)
+                reason = f"未检测到 ACP 命令 {cmd_text}" if self.expires else f"请检测本地 ACP 命令 {cmd_text}"
                 reasons.update({role: reason for role in roles if role != "planner"})
+            default_cmd = " ".join(command) if command else f"{name}-acp"
             items.append(
                 dict(
                     id=name,
@@ -104,7 +109,7 @@ class Registry:
                     roles=roles,
                     ready=[role for role in roles if role not in reasons],
                     reasons=reasons,
-                    guide=GUIDES.get(name, f"实验：docker compose --profile {name} build corsi-{name}。"),
+                    guide=GUIDES.get(name, f"外部可选 ACP 适配器（{default_cmd}），默认零镜像 os_light 执行。"),
                 )
             )
         return dict(revision=data["revision"], items=items)

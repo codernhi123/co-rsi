@@ -107,6 +107,12 @@ def run_log_scope(directory, run_id, *, config=None):
                 dict(output=[], level=log_level, propagate=False, log_file=str(sink.path)),
             )
             logger.add_handler(handler)
+        except ImportError:
+            # Fall back to a standalone stdlib Logger to avoid leaking loggerDict entries.
+            logger = logging.Logger("corsi.runtime." + uuid.uuid4().hex)
+            logger.propagate = False
+            logger.setLevel(getattr(logging, log_level))
+            logger.addHandler(handler)
         except Exception:
             sink.mark_failed()
         token = _current.set(((directory, run_id), logger, sink.secrets, getattr(logging, log_level)))
@@ -123,7 +129,10 @@ def run_log_scope(directory, run_id, *, config=None):
             _current.reset(token)
         if logger is not None:
             try:
-                logger.remove_handler(handler)
+                if hasattr(logger, "remove_handler"):
+                    logger.remove_handler(handler)
+                else:
+                    logger.removeHandler(handler)
             except Exception:
                 sink.mark_failed()
         sink.close()
@@ -187,19 +196,22 @@ def worker_sdk_logging(directory, request):
     try:
         try:
             from openjiuwen.core.common.logging.log_config import configure_log_config
-
-            configure_log_config(
-                dict(
-                    backend="default",
-                    output=[],
-                    interface_output=[],
-                    performance_output=[],
-                    log_path=str(Path(directory).resolve()),
+        except ImportError:
+            configure_log_config = None
+        if configure_log_config is not None:
+            try:
+                configure_log_config(
+                    dict(
+                        backend="default",
+                        output=[],
+                        interface_output=[],
+                        performance_output=[],
+                        log_path=str(Path(directory).resolve()),
+                    )
                 )
-            )
-            root.addHandler(handler)
-        except Exception:
-            sink.mark_failed()
+            except Exception:
+                sink.mark_failed()
+        root.addHandler(handler)
         yield
     finally:
         root.removeHandler(handler)

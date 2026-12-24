@@ -2,9 +2,7 @@
 """Real HTTP and subprocess checks across standalone and packaged plugin boundaries."""
 
 import json
-import os
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -16,9 +14,6 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 
-from corsi.lab.agent_client import AgentClient
-from corsi.lab.agent_service import Tasks
-from corsi.lab.agent_service import make_server as make_agent
 from corsi.lab.server import load_api, make_server
 from tests.support.paths import PROJECT
 from tests.support.rsi_lab import PLUGIN, RecordBuilder, load
@@ -106,7 +101,7 @@ def test_http_reads_existing_plugin_records_without_conversion(root, monkeypatch
         for game in ("tank", "kitchen", "tetris", "werewolf"):
             assert request(base + f"/games/{game}.html")[0] == 200
         assert request(base + "/games/player.js")[0] == 200
-        assert request(base + "/api/meta")[1]["capabilities"]["assistant"] is False
+        assert request(base + "/api/meta")[1]["capabilities"]["assistant"] is True
     assert json.loads(jobs.read_bytes()) == original_jobs
     assert (run.directory / "archive.jsonl").read_bytes() == archive_before
 
@@ -120,88 +115,48 @@ def test_local_http_rejects_cross_origin_root_escape_and_static_escape(root):
 
 
 def test_standalone_harness_enrollment_is_explicit_per_role_and_persistent(root, monkeypatch):
+    import shutil
+
     server = make_server(root, 0)
     core = server.api.load_core()
-    images = []
-    monkeypatch.setattr(core, "docker_text", lambda *args, **kwargs: "\n".join(images))
-    server.agent_enabled = True
-    server.planners = dict(
-        default="liteagent",
-        runtimes=[
-            dict(id="liteagent", available=True),
-            dict(id="jiuwenswarm", available=True),
-            dict(id="codex", available=False, reason="未安装 Codex CLI"),
-        ],
-    )
+    available = set()
+    monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/local/bin/{cmd}" if cmd in available else None)
     with serving(server) as base:
         endpoint = base + "/api/harnesses"
         first = request(base + "/api/bootstrap?light=1")[1]
         assert [r["id"] for r in first["capabilities"]["planners"]["runtimes"]] == ["liteagent"]
         assert [r["id"] for r in first["harnesses"]["items"] if r["connected"]] == ["liteagent"]
-        plan = dict(action="plan", planner_runtime="jiuwenswarm", prompt="SearchQA")
-        assert "未接入" in request(base + "/api/experiment-assistant", plan)[1]["error"]
         assert request(endpoint, dict(action="disconnect", id="liteagent", revision=""))[0] == 400
         assert request(endpoint, dict(action="connect", id="codex", revision=""))[0] == 400
+        available.add("jiuwenswarm-acp")
+        checked = request(endpoint, dict(action="check"))[1]["harnesses"]
+        assert checked["revision"] == ""
         connect = dict(action="connect", id="jiuwenswarm", revision="")
         result = request(endpoint, connect)[1]
         assert result["success"], result
         assert request(endpoint, connect)[0] == 400
         data = result["harnesses"]
-        assert next(row for row in data["items"] if row["id"] == "jiuwenswarm")["ready"] == ["planner"]
-        assert len(result["capabilities"]["planners"]["runtimes"]) == 2
         config = dict(
             revision="",
             profiles=[dict(id="a", name="A", model="m", api_key="dummy-only", base_url="http://127.0.0.1:8787/v1")],
             default_id="a",
             roles={"target": {"backend": "jiuwenswarm"}},
         )
-        assert request(base + "/api/settings", {"model_config": config})[0] == 400
-        images.append("corsi-jiuwenswarm-runtime:local")
-        checked = request(endpoint, dict(action="check"))[1]["harnesses"]
-        assert checked["revision"] == data["revision"]
         assert request(base + "/api/settings", {"model_config": config})[0] == 200
         assert request(endpoint, dict(action="disconnect", id="jiuwenswarm", revision=data["revision"]))[0] == 400
         registry = root / "local_runs/.rsi_lab/harnesses.json"
         assert "dummy-only" not in registry.read_text(encoding="utf-8")
-        images.clear()
-        server.planners["runtimes"][1]["available"] = False
-        stale = request(endpoint, {"action": "check"})[1]
-        assert len(stale["capabilities"]["planners"]["runtimes"]) == 1
-        assert next(row for row in stale["harnesses"]["items"] if row["id"] == "jiuwenswarm")["connected"]
+        assert request(endpoint, dict(id="jiuwenswarm", action="install", confirm=True, revision=data["revision"]))[0] == 400
         assert request(base + "/api/start", dict(harness_revision="", confirm=True))[0] == 400
     assert core.models.registry.get() is None
 
 
-def test_swarm_setup_requires_confirmation_and_does_not_enroll(root, monkeypatch):
-    from corsi.lab import swarm_environment
-
-    server = make_server(root, 0)
-    installed = []
-    monkeypatch.setattr(swarm_environment, "install", lambda: installed.append(True))
-    monkeypatch.setattr(server.api.load_core(), "docker_text", lambda *args, **kwargs: "")
-    server.agent_client = AgentClient(root)
-    monkeypatch.setattr(
-        server.agent_client,
-        "request",
-        lambda *args: {"planners": dict(default="liteagent", runtimes=[dict(id="jiuwenswarm", available=True)])},
-    )
-    with serving(server) as base:
-        url = base + "/api/harnesses"
-        install = dict(id="jiuwenswarm", action="install", revision="")
-        assert request(url, install)[0] == 400
-        assert request(url, dict(install, id="other", confirm=True))[0] == 400
-        assert request(url, dict(install, confirm=True), {"Content-Type": "text/plain"})[0] == 400
-        assert not installed
-        result = request(url, dict(install, confirm=True))[1]
-        assert result["success"] and installed == [True]
-        assert result["capabilities"]["planners"]["runtimes"] == []
-        assert not (root / "local_runs/.rsi_lab/harnesses.json").exists()
-
-
 def test_harness_models_precedence_disconnect_and_frozen_worker(root, monkeypatch):
+    import shutil
+
     server = make_server(root, 0)
     core, registry = server.api.load_core(), server.registry
-    monkeypatch.setattr(core, "docker_text", lambda *args, **kwargs: "corsi-jiuwenswarm-runtime:local")
+    monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/local/bin/{cmd}" if cmd == "jiuwenswarm-acp" else None)
     try:
         profiles = [dict(id=k, name=k, model=k, api_key="dummy", base_url="http://localhost:1234") for k in "abcd"]
         data = dict(revision="", profiles=profiles, roles={}, default_id="a")
@@ -249,163 +204,6 @@ def test_legacy_completed_job_without_exit_receipt_stays_unknown_without_docker(
     monkeypatch.setattr(core, "_docker_bin", lambda: None)
     result = core.execution_state(root, "old", dict(status="completed", containers={"run": "original-container"}))
     assert result["status"] == "unknown" and result["error"] == "缺少已确认的退出码"
-
-
-@pytest.fixture
-def fake_agent(tmp_path):
-    script = tmp_path / "fake_agent.py"
-    script.write_text(
-        """import json, sys, time
-from pathlib import Path
-prompt = sys.stdin.read()
-with Path("invocations.jsonl").open("a") as log:
-    log.write(json.dumps(sys.argv[1:]) + "\\n")
-print(json.dumps({"type":"thread.started","thread_id":"persistent-fixture-thread"}), flush=True)
-if prompt == "slow": time.sleep(30)
-Path("result.json").write_text(json.dumps({"prompt":prompt}))
-""",
-        encoding="utf-8",
-    )
-    return [sys.executable, str(script)]
-
-
-def job_directory(root):
-    directory = root / "local_runs/.rsi_lab/experiment-assistant" / ("a" * 32)
-    (directory / "workspace").mkdir(parents=True)
-    (directory / "request.txt").write_text("first", encoding="utf-8")
-    return directory
-
-
-def test_durable_agent_deduplicates_and_resumes_after_client_and_service_restart(root, fake_agent):
-    directory = job_directory(root)
-    server = make_agent(root, 0, fake_agent)
-    with serving(server):
-        client = AgentClient(root, server.server_port)
-        assert client.ready()
-        assert client.launch(directory) == 0
-        receipt = json.loads((directory / "agent-session.json").read_text(encoding="utf-8"))
-        assert receipt["session_id"] == "persistent-fixture-thread"
-        # A new client reattaches a completed request without invoking the model again.
-        assert AgentClient(root, server.server_port).launch(directory) == 0
-        assert len((directory / "workspace/invocations.jsonl").read_text().splitlines()) == 1
-        assert request(f"http://127.0.0.1:{server.server_port}/health")[0] == 403
-    server.tasks.db.close()
-    restarted = make_agent(root, 0, fake_agent)
-    with serving(restarted):
-        client = AgentClient(root, restarted.server_port)
-        assert client.launch(directory) == 0
-        (directory / "request.txt").write_text("revision", encoding="utf-8")
-        assert client.launch(directory, action="revise") == 0
-        calls = [json.loads(line) for line in (directory / "workspace/invocations.jsonl").read_text().splitlines()]
-        assert len(calls) == 2 and "resume" in calls[1] and "persistent-fixture-thread" in calls[1]
-    restarted.tasks.db.close()
-
-
-def test_agent_cancel_waits_for_exit_and_interrupted_tasks_are_not_replayed(root, fake_agent):
-    directory = job_directory(root)
-    tasks = Tasks(root, fake_agent)
-    task = tasks.submit(str(directory), "run", "slow")
-    deadline = time.monotonic() + 10
-    while tasks.get(task["id"])["status"] == "queued" and time.monotonic() < deadline:
-        time.sleep(0.02)
-    tasks.cancel(task["id"])
-    while tasks.get(task["id"])["code"] is None and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert tasks.get(task["id"])["code"] == 130
-    assert task["id"] not in tasks.processes
-    tasks.db.execute("UPDATE tasks SET status='running',code=NULL")
-    tasks.db.commit()
-    tasks.db.close()
-    cold = Tasks(root, fake_agent)
-    assert cold.get(task["id"])["status"] == "interrupted"
-    assert cold.submit(str(directory), "run", "slow")["code"] == 1
-    with pytest.raises(ValueError, match="未知"):
-        cold.submit(str(directory), "revise", "new")
-    cold.db.close()
-
-
-def test_command_line_starts_both_services_and_agent_survives_web_exit(root, fake_agent):
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        agent_port = listener.getsockname()[1]
-    command = [
-        sys.executable,
-        "-m",
-        "corsi.lab.server",
-        "--root",
-        str(root),
-        "--port",
-        "0",
-        "--agent-port",
-        str(agent_port),
-        "--agent-command",
-        json.dumps(fake_agent),
-    ]
-    client = AgentClient(root, agent_port)
-    process = subprocess.Popen(
-        command,
-        cwd=PROJECT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        env=dict(os.environ, PYTHONUTF8="1"),
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    lines = []
-
-    def collect():
-        lines.extend(iter(process.stdout.readline, ""))
-
-    reader = threading.Thread(target=collect, daemon=True)
-    reader.start()
-    try:
-        deadline = time.monotonic() + 20
-        while not any(line.startswith("RSI Lab: http") for line in lines) and time.monotonic() < deadline:
-            if process.poll() is not None:
-                break
-            time.sleep(0.05)
-        ready = next((line for line in lines if line.startswith("RSI Lab: http")), None)
-        assert ready, lines
-        base = ready.split()[2]
-        assert request(base + "/api/meta")[1]["capabilities"]["assistant"]
-        process.terminate()
-        process.wait(timeout=10)
-        assert client.ready()
-        directory = job_directory(root)
-        assert client.launch(directory) == 0
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            process.wait(timeout=10)
-        if client.ready():
-            client.request("/shutdown", {})
-        reader.join(timeout=5)
-
-
-def test_client_cancellation_matches_shared_dataset_contract(root, fake_agent):
-    directory = root / "local_runs/.rsi_lab/dataset-imports" / ("b" * 32)
-    (directory / "workspace").mkdir(parents=True)
-    (directory / "request.txt").write_text("slow", encoding="utf-8")
-    (directory / "status.json").write_text(
-        json.dumps(dict(status="running", step="agent", gateway_port=0)), encoding="utf-8"
-    )
-    server = make_agent(root, 0, fake_agent)
-    results = []
-    with serving(server):
-        client = AgentClient(root, server.server_port)
-        thread = threading.Thread(target=lambda: results.append(client.launch(directory)), daemon=True)
-        thread.start()
-        deadline = time.monotonic() + 10
-        while not (directory / "agent-session.json").exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert (directory / "agent-session.json").exists()
-        api = load_api()
-        result = api._dataset_module().cancel(api.load_core(), root, directory.name, native_agent=client.launch)
-        assert result["success"] and result["step"] == "cancelling"
-        thread.join(timeout=10)
-        assert results == [130]
-    server.tasks.db.close()
 
 
 def test_plugin_package_contains_shared_sources_and_installs_idempotently(tmp_path):

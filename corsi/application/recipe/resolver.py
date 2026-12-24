@@ -12,7 +12,6 @@ from corsi.contracts.recipe import record_user_fields
 from corsi.harness.components import evolution_categories, rules
 from corsi.harness.registry import harness
 from corsi.orchestration.presets import expand_preset_mapping
-from corsi.substrate.container.registry import get_image_spec
 
 DEFAULT_AGENT_SYSTEM_PROMPT = (
     "You are a careful assistant solving the user's task. Use the supplied question, "
@@ -62,52 +61,34 @@ def harness_defaults(
     if backend in ("liteagent", "jiuwenswarm"):
         runtime_defaults.update({"max_turns": 10 if minimal_mode else 3, "failure_policy": "score"})
 
-    liteagent_container = backend == "liteagent" and (
+    liteagent_defaults = backend == "liteagent" and (
         resources == "benchmark-evolution" or (minimal_mode and not evaluation_only)
     )
-    external_container = not has_env and ("runtime" not in raw_target or minimal_mode)
-    if liteagent_container:
+    external_defaults = not has_env and ("runtime" not in raw_target or minimal_mode)
+    if liteagent_defaults:
         runtime_defaults.update(
             {
                 "model_api": "chat_completions",
-                "container_image": get_image_spec("framework").aliases[0],
                 "enable_file_tools": True,
-                "model_only_network": True,
-                "trusted_model_gateway": True,
-                "upstream_stream": True,
             }
         )
-    elif backend == "jiuwenswarm" and external_container:
+    elif backend == "jiuwenswarm" and external_defaults:
         runtime_defaults.update(
             {
-                "container_image": get_image_spec("jiuwenswarm").aliases[0],
-                "model_only_network": True,
-                "trusted_model_gateway": True,
-                "upstream_stream": True,
                 "prompt_profile": "qa_skill_v1" if resources == "resources" else "qa_text_v1",
             }
         )
-    elif backend in ("claude", "dsh", "pi") and external_container:
+    elif backend in ("claude", "dsh", "pi") and external_defaults:
         runtime_defaults.update(
             {
                 "model_api": selected.wire_api or "chat_completions",
-                "container_image": get_image_spec(backend).aliases[0],
-                "model_only_network": True,
-                "trusted_model_gateway": True,
-                "upstream_stream": True,
-                "max_calls": 11,
             }
         )
-    elif backend == "codex" and external_container:
+    elif backend == "codex" and external_defaults:
         runtime_defaults.update(
             {
                 "model_api": "responses",
-                "container_image": get_image_spec("codex").aliases[0],
-                "model_only_network": True,
-                "trusted_model_gateway": True,
-                "upstream_stream": True,
                 "allow_web_search": False,
-                "max_calls": 11,
             }
         )
     return default_resources, runtime_defaults

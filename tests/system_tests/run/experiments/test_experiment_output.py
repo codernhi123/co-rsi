@@ -113,7 +113,6 @@ def tree(directory):
 def test_generated_experiment_public_cli_run_audit_refresh_and_resume(
     tmp_path, synthetic_evolution_config, monkeypatch
 ):
-    from corsi.application import broker_environment
     from corsi.kernel import recipe
     from corsi.kernel.dispatch import preflight
 
@@ -182,12 +181,8 @@ def test_generated_experiment_public_cli_run_audit_refresh_and_resume(
                 input_resources=resolved.input_resources,
             )
 
-        def unexpected_connection(*args, **kwargs):
-            pytest.fail("Broker preparation must follow frozen identity validation")
-
         with monkeypatch.context() as changed:
             changed.setattr(recipe, "load_recipe", load_changed_implementation)
-            changed.setattr(broker_environment, "connection", unexpected_connection)
             rejected = cli("run", "--resume", "--output", root, "--offline", code=2)
             assert len(requests) == unaudited_requests
             assert any("Run identity changed" in check["reason"] for check in rejected["checks"])

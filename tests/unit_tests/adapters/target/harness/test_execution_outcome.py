@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from corsi.adapters.target.harness.legacy import SnapshotHarness
+from corsi.adapters.target.local import LocalTarget
 from corsi.contracts.benchmark import AdapterError, Task
 from corsi.contracts.models import FileState, ScopeSpec
 from corsi.substrate.metering.external_usage import UsageStats
@@ -77,7 +77,7 @@ class FormalAgentComponents(unittest.TestCase):
         store = SnapshotStore(self.root, FileRules(lambda _: True, "test"))
         parent = store.save(build_snapshot({"prompts/system.md": FileState(b"parent")}))
         child = store.save(build_snapshot({"prompts/system.md": FileState(b"candidate")}, parent=parent))
-        target = SnapshotHarness(self.root, "test-run", {})
+        target = LocalTarget(self.root, "test-run", {})
         task = Task("public-task", "content", "train", dict(prompt="question"))
         usage = UsageStats(prompt_tokens=3, completion_tokens=2, total_tokens=5, llm_calls=1, usage_unknown=unknown)
         observed = {}

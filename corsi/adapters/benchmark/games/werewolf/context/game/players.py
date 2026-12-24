@@ -5,7 +5,6 @@ import asyncio
 import os
 import random
 import time
-from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -143,37 +142,17 @@ async def _native_call(backend, system, prompt, work, timeout):
             "usage": result.usage,
             "trace_events": result.trace_events,
         }
-    if backend != "jiuwenswarm":
+    from corsi.harness.registry import HARNESSES
+
+    if backend not in HARNESSES:
         raise ValueError("Unknown native backend")
-    from corsi.harness.jiuwenswarm.runner import JiuwenSwarmAdapter
+    from .acp_conversation import AcpConversation
 
-    root = Path(os.environ.get("CORSI_JIUWEN_BACKEND", "/opt/corsi-backends/jiuwenswarm"))
-    resources = jiuwen_resources(work / "resources", system)
-    task = work / "task"
-    task.mkdir()
-    adapter = JiuwenSwarmAdapter(
-        config,
-        source_dir=root / "sources/jiuwenswarm",
-        python_executable=root / "venv/bin/python",
-        max_turns=2,
-        timeout=timeout,
-        run_timeout=timeout,
-        preflight_timeout=min(45, timeout),
-        allowed_tools=(),
-        runs_root=work / "runs",
-    )
-    answer, steps, usage, error = await adapter.arun_task(resources, prompt, task)
-    if error and "cleanup" in error.lower():
-        from corsi.kernel.evaluation.evaluator import ExecutionUncertain
-
-        raise ExecutionUncertain("Jiuwen player cleanup unconfirmed")
-    return answer, {
-        "backend": backend,
-        "status": "error" if error else "finished",
-        "error": error,
-        "usage": asdict(usage),
-        "steps": steps,
-    }
+    conversation = AcpConversation(backend, config, system, work / "acp-session")
+    try:
+        return await conversation.ask(prompt, timeout)
+    finally:
+        await conversation.close()
 
 
 class Player:

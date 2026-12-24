@@ -275,7 +275,6 @@ def execute(
     offline=False,
     audit_final=False,
     evaluate_only=False,
-    local_broker=False,
     cancelled=lambda: False,
     recover_train=None,
     recover_ahe_validation=None,
@@ -401,17 +400,10 @@ def execute(
                 raise ValueError("Benchmark data plan changed since the experiment was initialized")
             checked = plan["checked_recipe"]
 
-    def broker_environment(config):
-        from corsi.application.broker_environment import connection
-
-        return connection(config, root, offline=offline, cancelled=cancelled)
-
     with owner(root, ".experiment.lock"), ExitStack() as runtime:
         try:
-            from corsi.application.broker_environment import experiment_environment
             from corsi.substrate.process.offline import offline_policy
 
-            runtime.enter_context(experiment_environment(source_config, root, dataset_cache))
             runtime.enter_context(offline_policy(offline))
             if evaluate_only and not prepare_only and not (root / "run/archive.jsonl").is_file():
                 receipt = json.loads(read_regular(root, "reports/experiment.json"))
@@ -463,12 +455,6 @@ def execute(
             run_dir = root_path(root / "run")
             has_archive = (run_dir / "archive.jsonl").exists()
             environment = None
-            if local_broker and not (evaluate_only and prepared_view["final_complete"]):
-                if has_archive:
-                    environment = broker_environment
-                else:
-                    with stage(root, "broker", progress_factory=progress_factory):
-                        runtime.enter_context(broker_environment(checked.execution_config))
             if not evaluate_only:
                 from corsi.application.native_methods import preflight
 

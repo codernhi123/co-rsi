@@ -8,7 +8,7 @@ Co-RSI `v0.1.0` 通过 **成熟度（GA / Experimental）× 分发方式（Built
 | :--- | :--- | :--- | :--- | :--- |
 | **CLI 主工作流**（`doctor`/`init`/`plan`/`prepare`/`evaluate`/`run`/`report`） | **GA** | Built-in | Core | 统一 `--config` 与 JSON/文本约定；空白目录可执行 |
 | **本机自举容器与 Broker**（`image list/build/prune`、`framework`） | **GA** | Built-in | Core + Docker | 确定性输入摘要标签；支持国内源与代理构建参数透传 |
-| **独立工作台**（`corsi-lab --no-agent`） | **GA** | Built-in | Core | 任意目录（含空目录）启动，完整包含静态前端资源 |
+| **独立工作台**（`corsi-lab`） | **GA** | Built-in | Core | 任意目录（含空目录）启动，完整包含静态前端资源与 `/api/interactive/*` ACP 宿主 |
 | **内置 `init` 脚手架**（`SearchQA smoke` + `LiteAgent` + `GEPA`） | **GA** | Built-in | Core | `corsi init --dir <dir>` 生成含离线微样本的工作区，无需下载案例包 |
 | **GA 案例包**（`hello_world`、`searchqa`、`aime`、`workspace_quickstart`） | **GA** | Fetch (`SHA-256`) | Core | 全量 21 个官方案例通过 `corsi example fetch` 按需拉取并校验摘要 |
 | **通用 QA 适配器**（`hotpotqa`、`nq`、`triviaqa`、`musique`） | **GA** | Built-in | Core | 统一 QA JSONL 契约与 EM/F1 评分 |
@@ -32,8 +32,8 @@ Co-RSI `v0.1.0` 通过 **成熟度（GA / Experimental）× 分发方式（Built
 
 ## 3. 国内镜像源、代理与跨架构 FAQ
 
-- **Q1：构建 `framework` 镜像时拉取基础镜像或 PyPI 包很慢 / 超时怎么办？**
-  导出以下环境变量后重跑 `corsi image build --target framework` 或 `corsi run`：
+- **Q1：构建可选 `liteagent` 隔离镜像时拉取基础镜像或 PyPI 包很慢 / 超时怎么办？**
+  导出以下环境变量后重跑 `corsi image build --target liteagent`（默认零镜像 ACP 运行无需构建任何镜像）：
   `CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL`、`CORSI_APT_MIRROR` 与 `HTTP_PROXY`/`HTTPS_PROXY`。
 - **Q2：Apple Silicon (`arm64`) 上为何构建 `jiuwenswarm` 会提示 `linux/amd64`？**
   `JiuwenSwarm` 锁定 `linux/amd64` + Python 3.12 二进制依赖；在 `arm64` 宿主机需跨架构模拟运行（速度较慢）。纯 Python / Prompt 演进建议首选原生 `liteagent` 或 `workspace_quickstart`。

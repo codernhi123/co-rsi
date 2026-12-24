@@ -13,7 +13,6 @@ target:
     region and use bash for focused checks when feasible. The official tests run separately. Briefly state
     the changes and the checks you performed.
   runtime:
-    container_image: corsi-jiuwenswarm:latest
     max_calls: 24
     max_tokens: 32768
     max_turns: 24
@@ -105,6 +104,3 @@ evaluation:
   total_timeout: 28800
 broker:
   max_calls: 24
-  artifact_stores:
-    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
-      dataset_cache: workspaces

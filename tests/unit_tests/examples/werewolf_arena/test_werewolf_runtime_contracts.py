@@ -69,38 +69,56 @@ def test_native_player_sends_delta_in_the_actual_model_request(tmp_path, monkeyp
         assert any("game_id" in row.get("content", "") for row in messages[:-1] if row["role"] == "user")
 
 
-def test_jiuwen_native_config_stays_fixed_while_turn_deadlines_change(tmp_path, monkeypatch):
-    from corsi.adapters.worker.jiuwenswarm.session import JiuwenSwarmSessionDriver
+def test_acp_conversation_reuses_session_and_fails_closed_on_timeout(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
 
-    calls = []
-
-    async def run_turn(driver, turn, workspace, prompt_file, state):
-        calls.append(turn)
-        if len(calls) == 3:
-            await asyncio.sleep(0.2)
-        (state / "receipt.json").write_text(json.dumps(dict(usage={}, history_evidence={}, lifecycle=[])))
-        return dict(native_session_id="one-native-session", answer='{"action":{"target":0},"memory":{}}')
-
-    monkeypatch.setattr(JiuwenSwarmSessionDriver, "arun_turn", run_turn)
+    root = Path(__file__).resolve().parents[4]
+    monkeypatch.setenv("PYTHONPATH", str(root))
+    fake_server = (
+        "import asyncio, json, sys\n"
+        "from pathlib import Path\n"
+        "from corsi.substrate.acp import ACPServer\n"
+        "state = Path(sys.argv[1])\n"
+        "class Backend:\n"
+        "    async def new_session(self, cwd, mcp_servers):\n"
+        "        state.write_text('0', encoding='utf-8')\n"
+        "        return 'acp-player-1'\n"
+        "    async def prompt(self, session_id, text, emit_update, request_permission):\n"
+        "        n = int(state.read_text(encoding='utf-8')) + 1\n"
+        "        state.write_text(str(n), encoding='utf-8')\n"
+        "        if n == 3:\n"
+        "            await asyncio.sleep(0.5)\n"
+        "        await emit_update({'sessionUpdate': 'agent_message_chunk', "
+        "'content': {'type': 'text', 'text': '{\"action\":{\"target\":0},\"memory\":{}}' }})\n"
+        "        return {'stopReason': 'end_turn', 'usage': {'input_tokens': n, 'output_tokens': 1}}\n"
+        "    async def cancel(self, session_id):\n"
+        "        return None\n"
+        "asyncio.run(ACPServer(Backend(), agent_capabilities={'loadSession': False}).serve())\n"
+    )
+    state_file = tmp_path / "turns.txt"
+    cmd = [sys.executable, "-u", "-c", fake_server, str(state_file)]
 
     async def scenario():
         session = Conversation(
-            "jiuwenswarm", "player only", tmp_path / "session", dict(model_name="fixture", max_tokens=None)
+            "jiuwenswarm",
+            "player only",
+            tmp_path / "session",
+            dict(model_name="fixture", max_tokens=None),
+            adapter_command=cmd,
         )
-        await session.ask("first", 10)
-        await session.ask("second", 5)
-        assert [call["driver"]["timeout"] for call in calls] == [10, 10]
-        assert calls[1]["previous_session_id"] == "one-native-session"
+        _, first = await session.ask("first", 10)
+        _, second = await session.ask("second", 10)
+        assert first["session_id"] == second["session_id"] == "acp-player-1"
+        assert second["resumed"] is True
         native = session.native_directory
         assert native != session.directory
         assert native.exists()
-        assert calls[0]["directory"] == str(native)
         with pytest.raises(TimeoutError):
-            await session.ask("third", 0.01)
+            await session.ask("third", 0.05)
         assert session.failed
         with pytest.raises(RuntimeError, match="failed"):
             await session.ask("no reset", 10)
-        assert len(calls) == 3
         await session.close()
         assert not native.exists()
 

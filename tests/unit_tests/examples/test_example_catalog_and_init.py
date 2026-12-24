@@ -85,13 +85,10 @@ def test_init_project_generates_offline_project_and_switches_ga_presets(tmp_path
     assert plan["evaluation"]["benchmark"] == "searchqa"
 
 
-def test_default_compose_services_reference_root_example_recipes():
+def test_default_compose_services_expose_slim_liteagent_runtime():
     compose = yaml.safe_load((PROJECT / "compose.yaml").read_text(encoding="utf-8"))
-    assert compose["services"]["corsi"]["command"][:3] == [
-        "evaluate",
-        "--config",
-        "examples/searchqa/recipe.yaml",
-    ]
-    for backend in ("codex", "dsh", "pi", "claude", "jiuwenswarm"):
-        args = compose["services"][f"corsi-{backend}"]["command"]
-        assert args[:3] == ["evaluate", "--config", "examples/hello_world/recipe.yaml"]
+    assert list(compose["services"].keys()) == ["corsi-liteagent"]
+    svc = compose["services"]["corsi-liteagent"]
+    assert svc["image"] == "corsi-liteagent:latest"
+    assert svc["build"]["target"] == "liteagent"
+    assert svc["command"] == ["liteagent-acp"]

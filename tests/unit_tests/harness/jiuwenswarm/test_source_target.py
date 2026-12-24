@@ -182,13 +182,10 @@ def fixed_layout_experiment(tmp_path, monkeypatch):
 
 
 def test_source_registration_has_target_only_and_declared_code_scope():
-    from corsi.adapters.target.harness.jiuwenswarm import run_source_in_workspace
     from corsi.harness.components import backend_rules
-    from corsi.harness.registry import resolve
 
     selected = harness("jiuwenswarm-source")
     assert selected.worker is None and selected.artifact_mounts
-    assert resolve(selected.workspace_entry) is run_source_in_workspace
     assert backend_rules(selected) == dict(backend_rules(harness("jiuwenswarm")), code=["jiuwenswarm/**"])
     assert not selected.external
 
@@ -230,11 +227,8 @@ def test_source_configuration_freezes_image_and_environment(tmp_path, monkeypatc
     assert frozen["source_build_identity"]["task_image"] == "fixture:jiuwen"
     assert normalize_native(frozen, tmp_path) == frozen
     from corsi.harness.jiuwenswarm import release_identity
-    from corsi.harness.jiuwenswarm.runner import JiuwenSwarmSourceAdapter
-    from tests.unit_tests.harness.jiuwenswarm.broker_payload import llm
 
     assert frozen["runtime_identity"] == release_identity()
-    assert JiuwenSwarmSourceAdapter(llm(), **native_options(frozen)).runtime_identity == release_identity()
     with pytest.raises(ValueError, match="swebench_source"):
         normalize_native(dict(config, workspace_transport="agentos"), tmp_path)
     for mode in ("normal", "code"):
@@ -243,13 +237,9 @@ def test_source_configuration_freezes_image_and_environment(tmp_path, monkeypatc
             tmp_path,
         )
         assert normalize_native(workspace, tmp_path) == workspace
-        adapter = JiuwenSwarmSourceAdapter(llm(), **native_options(workspace))
-        assert (adapter.workspace_transport, adapter.workspace_mode) == ("agentos", mode)
     drifted = dict(release_identity(), runtime_version="3")
     with pytest.raises(ValueError, match="Frozen JiuwenSwarm runtime identity changed"):
         normalize_native(dict(frozen, runtime_identity=drifted), tmp_path)
-    with pytest.raises(ValueError, match="Frozen JiuwenSwarm runtime identity changed"):
-        JiuwenSwarmSourceAdapter(llm(), **dict(native_options(frozen), runtime_identity=drifted))
     options = native_options(frozen)
     assert options["source_build_identity"] == frozen["source_build_identity"]
     assert "source_dir" not in options and "python_executable" not in options
@@ -267,10 +257,8 @@ def test_source_configuration_freezes_image_and_environment(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("profile", ["qa_text_v1", "qa_skill_v1"])
 def test_jiuwen_frozen_prompt_profile_uses_current_identity(tmp_path, profile):
-    from corsi.harness.harness_options import native_options, normalize_native
-    from corsi.harness.jiuwenswarm.runner import JiuwenSwarmAdapter
+    from corsi.harness.harness_options import normalize_native
     from corsi.harness.jiuwenswarm.runtime.profile import prompt_profile_identity
-    from tests.unit_tests.harness.jiuwenswarm.broker_payload import llm
 
     config = dict(
         backend="jiuwenswarm",
@@ -282,117 +270,8 @@ def test_jiuwen_frozen_prompt_profile_uses_current_identity(tmp_path, profile):
     current = normalize_native(config, tmp_path)
     expected = prompt_profile_identity(profile)
     assert current["prompt_profile_identity"] == expected
-    assert JiuwenSwarmAdapter(llm(), **native_options(current)).profile_identity == expected
     with pytest.raises(ValueError, match="prompt profile runtime identity changed"):
         normalize_native(dict(current, prompt_profile_identity=dict(expected, profile_version="1")), tmp_path)
-
-
-def test_jiuwen_source_image_preflight_requires_matching_runtime_release(monkeypatch):
-    from corsi.adapters.target.harness import jiuwenswarm as target
-    from corsi.harness.jiuwenswarm import release_identity
-
-    current = release_identity()
-    payload = dict(
-        backend="jiuwenswarm-source",
-        config=dict(
-            api_key="task-local-placeholder",
-            base_url="http://model-egress:8080/v1",
-            model_name="fixture",
-            max_tokens=120,
-        ),
-        max_turns=1,
-        max_calls=1,
-        deadline=10,
-        timeout=3,
-        enable_file_tools=False,
-        upstream_stream=False,
-        source_artifact={},
-        runtime_identity=current,
-    )
-    monkeypatch.setattr(target, "time", lambda: 0)
-    monkeypatch.setattr(target, "checked_environment", lambda deadline: {"deadline": deadline})
-
-    assert target.preflight(payload, source_build=True)[1:] == ({"deadline": 3}, 3)
-    for drifted in (dict(current, runtime_version="3"), dict(current, task_policy_sha256="0" * 64)):
-        with pytest.raises(ValueError, match="runtime identity differs from its controller"):
-            target.preflight(dict(payload, runtime_identity=drifted), source_build=True)
-    payload.pop("runtime_identity")
-    with pytest.raises(ValueError, match="Invalid Jiuwen Task payload fields"):
-        target.preflight(payload, source_build=True)
-
-
-@pytest.mark.parametrize(
-    ("error", "closed", "ready", "settled_event"),
-    [
-        (None, True, True, None),
-        (None, False, False, None),
-        ({"code": "TURN_LIMIT_EXCEEDED"}, True, True, ("workspace_stop", "turn_limit")),
-        ({"code": "TURN_LIMIT_EXCEEDED"}, False, False, None),
-        (
-            {"code": "RUNTIME_ERROR", "message": "Agent tool allowlist denied: bash"},
-            True,
-            True,
-            ("workspace_stop", "tool_denied"),
-        ),
-        (
-            {"code": "RUNTIME_ERROR", "message": "APIError: Incomplete model response"},
-            True,
-            True,
-            ("jiuwen_workspace_settled", "pending_gateway_stop"),
-        ),
-        ({"code": "RUNTIME_ERROR", "message": "Unexpected process output"}, True, False, None),
-    ],
-)
-def test_source_workspace_reports_settlement_separately_from_native_error(
-    tmp_path,
-    monkeypatch,
-    error,
-    closed,
-    ready,
-    settled_event,
-):
-    from corsi.adapters.target.harness import jiuwenswarm as target
-
-    options = {"prompt_profile": "qa_text_v1"}
-    source, working = tmp_path / "source", tmp_path / "checkout"
-    checked = object()
-    monkeypatch.setattr(target, "preflight", lambda payload, *, source_build: checked)
-    native_error = json.dumps(error) if error is not None else None
-    lifecycle = {
-        "type": "process_lifecycle",
-        "lifecycle": {
-            "process_exited": True,
-            "scope_closed": closed,
-            "cleanup_error": None,
-        },
-    }
-
-    def execute(payload, question, candidate, checkout, private, preflight, **settings):
-        assert (payload, question, candidate, checkout, private, preflight) == (
-            options,
-            "answer",
-            source,
-            working,
-            tmp_path,
-            checked,
-        )
-        assert settings == dict(
-            source_build=True,
-            allowed_tools=None,
-            compact_observations=True,
-            runs_root=tmp_path / "runs",
-        )
-        return dict(output="42", steps=[lifecycle], usage={}, error=native_error)
-
-    monkeypatch.setattr(target, "execute", execute)
-    result = target.run_source_in_workspace(options, "answer", source, working, tmp_path)
-    assert result["error"] == native_error
-    assert result["ready_for_result"] is ready
-    assert result.get("settled_error", False) is bool(settled_event and settled_event[0] == "workspace_stop")
-    steps = [lifecycle]
-    if settled_event:
-        steps.append(dict(type=settled_event[0], reason=settled_event[1]))
-    assert result["steps"] == steps
 
 
 def test_fixed_layout_ahe_compiles_combined_editable_scope(tmp_path, fixed_layout_experiment):
@@ -552,8 +431,6 @@ def source_environment(tmp_path):
 def test_native_harness_publishes_only_selected_product_source(source_environment, mode):
     from corsi.harness.harness_options import native_options, normalize_native
     from corsi.harness.jiuwenswarm import source
-    from corsi.harness.jiuwenswarm.runner import JiuwenSwarmSourceAdapter
-    from tests.unit_tests.harness.jiuwenswarm.broker_payload import llm
 
     root, identity = source_environment
     layout = "native-" + mode
@@ -576,19 +453,13 @@ def test_native_harness_publishes_only_selected_product_source(source_environmen
     )
     frozen = normalize_native(config, root)
     assert normalize_native(frozen, root) == frozen
-    adapter = JiuwenSwarmSourceAdapter(llm(), **native_options(frozen))
-    assert adapter.native_harness and adapter.workspace_mode == mode and adapter.workspace_transport == "agentos"
+    assert frozen["workspace_mode"] == mode and frozen["workspace_transport"] == "agentos"
     candidate = source.materialize_benchmark(
-        root / "candidate", source_environment=root, source_build_identity=adapter.source_build_identity
+        root / "candidate",
+        source_environment=root,
+        source_build_identity=native_options(frozen)["source_build_identity"],
     )
     assert not (candidate / "prompts").exists() and not (candidate / "skills").exists()
-    (candidate / path).write_bytes(b"SYSTEM_PROMPT = 'candidate'")
-    artifact, paths = asyncio.run(adapter.build_candidate(candidate, 30))
-    assert paths == (path,)
-    with tarfile.open(root / "artifacts" / (artifact["key"] + ".tar.gz")) as archive:
-        assert archive.extractfile(path).read() == b"SYSTEM_PROMPT = 'candidate'"
-        assert archive.extractfile(CORE_FILE).read() == b"baseline"
-    assert upstream.read_bytes() == b"SYSTEM_PROMPT = 'original'"
     for invalid in (dict(workspace_transport="cli"), dict(source_resources="swebench_source")):
         with pytest.raises(ValueError, match="Native Jiuwen"):
             normalize_native(dict(config, **invalid), root)
@@ -816,7 +687,7 @@ def test_swebench_source_uses_ahe(source_environment, arm, diagnose, scale):
         assert policy["editable"] == ["code", "prompt", "skill"]
         assert not policy["readonly"]
         options = recipe["worker"]["client"]["config"]
-        assert (options["backend"], options["worker_execution"]) == ("jiuwenswarm", "broker")
+        assert (options["backend"], options["worker_execution"]) == ("jiuwenswarm", "acp")
         assert options["operations"] == ["ask"]
     else:
         assert operators["optimize"]["name"] == "AHELiteAgentMutator"

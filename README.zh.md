@@ -6,7 +6,7 @@
 [![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-3776AB.svg)](pyproject.toml)
 [![openJiuwen](https://img.shields.io/badge/openJiuwen-JiuwenAgentOS-0F7B5C.svg)](https://www.openjiuwen.com/)
 
-**Co-RSI（Collaborative Recursive Self-Improvement）** 是 openJiuwen 开源、面向 Agent Harness、工程 Workspace 与模型的协同递归自演进引擎。在 `v0.1.0` 中，外部用户无需克隆框架源码或依赖私有镜像仓库，仅凭 `pip install corsi` + 本地 Docker + 模型服务即可在本机自举镜像并完成 Agent 与 Workspace 双主线自演进。
+**Co-RSI（Collaborative Recursive Self-Improvement）** 是 openJiuwen 开源、面向 Agent Harness、工程 Workspace 与模型的协同递归自演进引擎。在 `v0.1.0` 中，外部用户无需克隆框架源码或依赖私有镜像仓库，仅凭 `pip install corsi` + 模型服务即可通过零镜像统一 ACP 完成 Agent 与 Workspace 双主线自演进（仅在显式启用容器隔离时才需 Docker 与可选 `corsi-liteagent:latest` 镜像）。
 
 [引擎架构](#co-rsi-引擎架构) · [核心特性](#核心特性) · [安装](#安装) · [快速上手](#快速上手) · [完整文档](docs/README.zh.md) · [更新日志](CHANGELOG.md)
 
@@ -19,7 +19,7 @@ Co-RSI 采用 **`Application + Kernel + Substrate`** 11 目录单层 `corsi/` �
 ![Co-RSI 协同自演进架构全景](docs/zh/images/architecture/architecture-overview.svg)
 
 - **15 行极简 Recipe 与来源溯源**：遵循 `用户配置 > Preset/Profile > 组件默认值` 优先级，`corsi plan` 运行前只读展开并输出 8 项计划及字段来源。
-- **本机容器自举与无密钥 Broker**：从包内 `corsi/substrate/container/` 按精确输入摘要在本地自动构建并缓存镜像，零自有远程镜像仓依赖，支持国内源与代理构建参数透传。
+- **零镜像统一 ACP 与可选容器隔离**：6 大 Harness（`LiteAgent`、`JiuwenSwarm`、`Codex`、`Claude`、`DSH`、`Pi`）统一经 ACP 传输与 `RuntimeProvider` 调度，退役旧版 Broker 与按 Harness 打包的重型镜像；需要容器隔离时可按需构建可选精简镜像 `corsi-liteagent:latest`。
 - **Agent + Workspace 双主线**：支持 `LiteAgent` / `JiuwenSwarm` Agent 演进，也原生支持纯 Python 独立工程演进（`WorkspaceTarget` + `LocalCommandBenchmark`）。
 
 [深入理解核心架构](docs/zh/explanation/architecture.md)
@@ -31,13 +31,13 @@ Co-RSI 采用 **`Application + Kernel + Substrate`** 11 目录单层 `corsi/` �
 - **零克隆安装包与统一 CLI**：提供 `corsi doctor`、`init`、`plan`、`evaluate`、`run`、`report`、`example fetch`、`harness`、`image` 等标准命令。
 - **6 个 GA 算法与一键 Preset**：支持 `GEPA`、`ACE`、`AHE`、`OPRO`、`RRSI`、`SkillOpt` 通过 `orchestrator.preset` 一键装配，保留 12 个 Experimental 算法供研究扩展。
 - **阶段级断点续跑**：固定写入 `schema_version` 与 `corsi_version`，支持 `corsi run --resume` 无损复用已完成阶段结果。
-- **空白目录可用可视化工作台**：`corsi-lab --no-agent` 可在任意非仓库空目录直接启动，浏览内置模板、追踪进度与对比实验。
+- **空白目录可用可视化工作台**：`corsi-lab` 可在任意非仓库空目录直接启动，在浏览器中浏览内置模板、追踪进度、对比实验并使用统一 ACP 交互助手。
 
 ---
 
 ## 安装
 
-准备 Python `3.11–3.13`（执行容器化实验需 Docker Buildx）。Windows 用户须在 WSL2（Ubuntu）+ Docker Desktop Linux 容器模式下工作，并将工作目录置于 WSL2 原生文件系统（如 `~/`）；不支持纯原生 Windows。
+准备 Python `3.11–3.13`（Docker Buildx 仅在显式启用容器隔离如 `corsi-liteagent:latest` 时需要）。Windows 用户须在 WSL2（Ubuntu）+ Docker Desktop Linux 容器模式下工作，并将工作目录置于 WSL2 原生文件系统（如 `~/`）；不支持纯原生 Windows。
 
 ```sh
 # 方式一：标准用户安装（无需克隆仓库源码）
@@ -84,7 +84,7 @@ corsi report --output ./runs/ws-demo
 corsi-lab
 ```
 
-浏览器打开 **<http://127.0.0.1:8080>** 即可通过内置 LiteAgent 进行自然语言实验规划，只使用手动工作台可加 `--no-agent`（或直达 `#/lab`）。打开 **模型设置**（`#/settings`）保存支持工具调用的 Chat Completions 连接；规划助手、Target 与 Worker 可共用或分别指定连接。详细操作见 [网页端指南](docs/zh/how-to/setup/run-in-browser.md)、[服务与助手配置](corsi/lab/README.md) 与 [WorkSwarm 可选插件](plugins/rsi-lab/README.md#安装和连接)。
+浏览器打开 **<http://127.0.0.1:8080>** 即可通过内置 LiteAgent ACP 助手（`#/agent`，基于统一 `/api/interactive/*` 契约，支持切换到外部 ACP 命令）进行自然语言实验规划，或直达手动工作台（`#/lab`）。打开 **模型设置**（`#/settings`）保存支持工具调用的 Chat Completions 连接；规划助手、Target 与 Worker 可共用或分别指定连接。内置 LiteAgent 不依赖 openJiuwen。详细操作见 [网页端指南](docs/zh/how-to/setup/run-in-browser.md)、[服务与助手配置](corsi/lab/README.md) 与 [WorkSwarm 可选插件](plugins/rsi-lab/README.md#安装和连接)。
 
 ---
 

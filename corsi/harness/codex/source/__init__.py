@@ -70,7 +70,7 @@ def validate_scoped_resources(files, changed, *, parent=None, editable=None):
 
 
 def validate_candidate(files, config):
-    from corsi.harness.codex.runner import validate_candidate as validate_peripherals
+    from corsi.harness.codex import validate_candidate as validate_peripherals
 
     project = project_files(files, "codex")
     source_prefix = snapshot_source_root(files, "codex") + "/"

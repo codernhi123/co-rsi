@@ -20,8 +20,7 @@ def test_bootstrap_keeps_live_preflight_out_of_catalog(lab, monkeypatch):
     light = api.dispatch("GET", "/api/bootstrap", {"light": "1"}, default_root=str(root))
     assert light["catalog_pending"] and not checks
     full = api.dispatch("GET", "/api/bootstrap", default_root=str(root))
-    assert full["experiments"][0]["preflight"]["missing_images"]
-    assert len(checks) == 1
+    assert full["experiments"][0]["preflight"]["missing_images"] == []
     assert "settings" not in catalog and "preflight" not in catalog["experiments"][0]
 
 

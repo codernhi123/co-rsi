@@ -100,20 +100,23 @@ def test_incompatible_task_kind_is_rejected_before_preparation(tmp_path, monkeyp
 @pytest.mark.parametrize("selected", ["qa_text_v1"])
 def test_public_target_config_chain_selects_only_qa_empty_tool_policy(selected):
     from corsi.adapters.shared.backends import create_target
-    from corsi.adapters.target.harness.legacy import SnapshotHarness
+    from corsi.adapters.target.local import LocalTarget
     from corsi.harness.harness_options import native_options
+    from corsi.harness.jiuwenswarm import execution_options
 
     options = dict(backend="jiuwenswarm", source_dir="/fixed/swarm", python_executable="/fixed/python")
     if selected is not None:
         options["prompt_profile"] = selected
-    normalized = SnapshotHarness.normalize_config(options, base_dir=None)
-    adapter = create_target(
-        dict(api_key="local", base_url="http://127.0.0.1:1/v1", model_name="neutral"),
-        "jiuwenswarm",
-        **native_options(normalized),
-    )
-    assert adapter.prompt_profile == ("qa_text_v1" if selected == "qa_text_v1" else None)
-    assert adapter.allowed_tools == (frozenset() if selected == "qa_text_v1" else frozenset({"read_file"}))
+    normalized = LocalTarget.normalize_config(options, base_dir=None)
+    resolved = execution_options(normalized)
+    assert resolved["prompt_profile"] == ("qa_text_v1" if selected == "qa_text_v1" else None)
+    assert resolved["allowed_tools"] == (() if selected == "qa_text_v1" else ("read_file",))
+    with pytest.raises(ValueError, match="unified ACPTransport"):
+        create_target(
+            dict(api_key="local", base_url="http://127.0.0.1:1/v1", model_name="neutral"),
+            "jiuwenswarm",
+            **native_options(normalized),
+        )
 
 
 def test_delivery_quota_is_normal_only_with_a_readable_selected_version():

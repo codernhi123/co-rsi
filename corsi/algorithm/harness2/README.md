@@ -82,7 +82,7 @@ INIT: [offline 模式] 在 Validation 上评估初始基线 H_0；按 domain + r
 
 ### 常用命令
 
-准备好 Python 环境（`.venv`）、数据、Docker（`corsi-corsi:latest`）与模型凭据（`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME`）后执行：
+准备好 Python 环境（`.venv`）、数据与模型凭据（`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME`）后执行（默认零镜像 ACP 运行；如需容器隔离可构建可选 `corsi-liteagent:latest`）：
 
 ```sh
 # 1. 静态组件与配置自检（不发模型请求）

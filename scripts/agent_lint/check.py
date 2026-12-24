@@ -299,6 +299,7 @@ LAYER_FORBIDDEN = {
         "corsi.application",
         "corsi.cli",
         "corsi.lab",
+        "corsi.mcp",
         "corsi.report",
     ),
     "substrate": (
@@ -310,6 +311,7 @@ LAYER_FORBIDDEN = {
         "corsi.application",
         "corsi.cli",
         "corsi.lab",
+        "corsi.mcp",
         "corsi.report",
     ),
     "kernel": (
@@ -317,12 +319,14 @@ LAYER_FORBIDDEN = {
         "corsi.application",
         "corsi.cli",
         "corsi.lab",
+        "corsi.mcp",
         "corsi.report",
     ),
     "algorithm": (
         "corsi.application",
         "corsi.cli",
         "corsi.lab",
+        "corsi.mcp",
         "corsi.report",
     ),
     "orchestration": (
@@ -330,6 +334,7 @@ LAYER_FORBIDDEN = {
         "corsi.application",
         "corsi.cli",
         "corsi.lab",
+        "corsi.mcp",
         "corsi.report",
     ),
     "harness": (
@@ -338,21 +343,25 @@ LAYER_FORBIDDEN = {
         "corsi.application",
         "corsi.cli",
         "corsi.lab",
+        "corsi.mcp",
         "corsi.report",
     ),
     "adapters": (
         "corsi.application",
         "corsi.cli",
         "corsi.lab",
+        "corsi.mcp",
     ),
     "application": (
         "corsi.cli",
         "corsi.lab",
+        "corsi.mcp",
         "corsi.adapters.benchmark.swebench",
         "corsi.adapters.target.games",
     ),
-    "cli": ("corsi.lab",),
-    "lab": ("corsi.cli",),
+    "cli": ("corsi.lab", "corsi.mcp"),
+    "lab": ("corsi.cli", "corsi.mcp"),
+    "mcp": ("corsi.cli", "corsi.lab"),
     "report": (
         "corsi.algorithm",
         "corsi.orchestration",
@@ -361,6 +370,7 @@ LAYER_FORBIDDEN = {
         "corsi.application",
         "corsi.cli",
         "corsi.lab",
+        "corsi.mcp",
     ),
 }
 LAYER_ALLOWLIST: set[tuple[str, str]] = set()
@@ -831,6 +841,526 @@ def example_config_semantic_diagnostics(root):
     return issues
 
 
+_FORBIDDEN_VENDOR_SDK_IMPORTS = frozenset(
+    {
+        "openai_codex",
+        "claude_agent_sdk",
+        "deepseek_harness_sdk",
+        "codex_cli_bin",
+    }
+)
+_FORBIDDEN_VENDOR_SDK_DEPS = frozenset(
+    {
+        "openai-codex",
+        "claude-agent-sdk",
+        "deepseek-harness-sdk",
+    }
+)
+_DEP_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
+_DOCKER_FROM_FRAMEWORK_RE = re.compile(r"^\s*FROM\s+(?:--[^\s]+\s+)*framework(?::|\s|@|$)", re.IGNORECASE)
+_RUNTIME_DOCKER_PATH = "corsi/substrate/container/runtime"
+_ALLOWED_HARNESS_TRANSPORTS = frozenset({"acp", "command"})
+_RETIRED_BROKER_HARNESS_KWARGS = frozenset(
+    {
+        "container_entry",
+        "archived_container_entries",
+        "container_validate",
+        "container_worker_entry",
+        "broker_capabilities",
+        "broker_startup_capabilities",
+        "broker_worker_capabilities",
+        "broker_worker",
+        "jev_service_capability",
+        "chat_sse_capability",
+        "workspace_entry",
+        "workspace_validate",
+        "workspace_patch_stop",
+        "scoreable_execution_timeout",
+        "workspace_retry",
+        "workspace_round_interrupted",
+        "session_driver",
+    }
+)
+_RETIRED_BROKER_PATHS = (
+    "corsi/adapters/target/harness",
+    "corsi/substrate/sandbox/broker.py",
+    "corsi/substrate/sandbox/broker.yaml",
+    "corsi/substrate/sandbox/local_broker.py",
+    "corsi/substrate/sandbox/service.py",
+    "corsi/adapters/shared/broker_task.py",
+    "corsi/adapters/shared/experiment_broker.py",
+    "corsi/harness/transport/sdk.py",
+    "corsi/kernel/dispatch/broker_env.py",
+    "corsi/application/broker_environment.py",
+    "corsi/adapters/worker/container.py",
+    "corsi/adapters/worker/jiuwenswarm/session.py",
+    "corsi/adapters/worker/continuous_session/container.py",
+    "corsi/adapters/worker/continuous_session/sandbox_session.py",
+    "corsi/harness/codex/runtime/run_agent.py",
+    "corsi/adapters/benchmark/games/werewolf/context/game/codex_conversation.py",
+    "corsi/adapters/benchmark/games/werewolf/context/game/codex_text_gateway.py",
+)
+_RETIRED_IMAGE_ALIAS_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(corsi-(?:codex|claude|dsh|pi|jiuwenswarm|corsi))(?![A-Za-z0-9_-])"
+)
+
+
+def _load_toml(path):
+    import tomllib
+
+    if not path.is_file():
+        return None, None
+    raw = path.read_text(encoding="utf-8")
+    return raw, tomllib.loads(raw)
+
+
+def _find_line(text, needle):
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if needle in line:
+            return lineno
+    return 1
+
+
+def _normalize_pkg_name(raw_dep):
+    match = _DEP_NAME_RE.match(raw_dep)
+    if match is None:
+        return ""
+    return re.sub(r"[-_.]+", "-", match.group(1)).lower()
+
+
+def _is_corsi_import(target):
+    return target == "corsi" or target.startswith("corsi.")
+
+
+_CORSI_DASH_M_RE = re.compile(r"-m\s+corsi(?:\.|\b)")
+
+
+def _check_container_exec_ast(tree, rel):
+    issues = []
+    reported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _CORSI_DASH_M_RE.search(node.value):
+                key = (node.lineno, "-m corsi")
+                if key not in reported:
+                    reported.add(key)
+                    issues.append(
+                        f"{rel}:{node.lineno} ZERO_CORSI_IN_CONTAINER 禁止容器命令字符串调用 -m corsi*"
+                    )
+        elif isinstance(node, ast.JoinedStr):
+            joined = "".join(
+                part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            )
+            if _CORSI_DASH_M_RE.search(joined):
+                key = (node.lineno, "-m corsi")
+                if key not in reported:
+                    reported.add(key)
+                    issues.append(
+                        f"{rel}:{node.lineno} ZERO_CORSI_IN_CONTAINER 禁止容器 f-string 调用 -m corsi*"
+                    )
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            elts = node.elts
+            for cur, nxt in zip(elts, elts[1:], strict=False):
+                is_dash_m = isinstance(cur, ast.Constant) and cur.value == "-m"
+                is_corsi_mod = (
+                    isinstance(nxt, ast.Constant)
+                    and isinstance(nxt.value, str)
+                    and (nxt.value == "corsi" or nxt.value.startswith("corsi."))
+                )
+                if is_dash_m and is_corsi_mod:
+                    key = (cur.lineno, nxt.value)
+                    if key not in reported:
+                        reported.add(key)
+                        issues.append(
+                            f"{rel}:{cur.lineno} ZERO_CORSI_IN_CONTAINER 禁止容器命令序列调用 -m {nxt.value}"
+                        )
+    return issues
+
+
+def _extract_string_constant(tree, target_name):
+    for node in tree.body:
+        value = None
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == target_name for t in node.targets):
+                value = node.value
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == target_name:
+                value = node.value
+        if value is not None:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                return value.lineno, value.value
+            return node.lineno, None
+    return None, None
+
+
+def _is_env_home_subscript(target):
+    if not isinstance(target, ast.Subscript):
+        return False
+    is_env = isinstance(target.value, ast.Name) and target.value.id == "env"
+    is_home = isinstance(target.slice, ast.Constant) and target.slice.value == "HOME"
+    return is_env and is_home
+
+
+def _dict_has_home_key(node):
+    if not isinstance(node, ast.Dict):
+        return False
+    return any(isinstance(k, ast.Constant) and k.value == "HOME" for k in node.keys)
+
+
+def _assign_targets_and_value(stmt):
+    if isinstance(stmt, ast.Assign):
+        return stmt.targets, stmt.value
+    if isinstance(stmt, ast.AnnAssign):
+        return [stmt.target], stmt.value
+    return (), None
+
+
+def _assigns_env_home(stmt):
+    targets, value = _assign_targets_and_value(stmt)
+    for target in targets:
+        if _is_env_home_subscript(target):
+            return True
+        if isinstance(target, ast.Name) and target.id == "env" and _dict_has_home_key(value):
+            return True
+    return False
+
+
+def _rebinds_env_without_home(stmt):
+    targets, value = _assign_targets_and_value(stmt)
+    for target in targets:
+        if isinstance(target, ast.Name) and target.id == "env" and not _dict_has_home_key(value):
+            return True
+    return False
+
+
+def _is_harness_call(node):
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Name):
+        return node.func.id == "Harness"
+    return isinstance(node.func, ast.Attribute) and node.func.attr == "Harness"
+
+
+def _dynamic_vendor_imports(tree):
+    hits = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        func_name = None
+        if isinstance(node.func, ast.Name) and node.func.id == "__import__":
+            func_name = "__import__"
+        elif isinstance(node.func, ast.Attribute) and node.func.attr == "import_module":
+            func_name = "import_module"
+        if func_name is None:
+            continue
+        first_arg = node.args[0]
+        if isinstance(first_arg, ast.Constant) and isinstance(first_arg.value, str):
+            root_pkg = first_arg.value.split(".", 1)[0]
+            if root_pkg in _FORBIDDEN_VENDOR_SDK_IMPORTS:
+                hits.append((node.lineno, first_arg.value))
+    return hits
+
+
+def vendor_sdk_import_diagnostics(root):
+    """Forbid direct vendor SDK imports in corsi/ and dependencies in pyproject.toml."""
+    issues = []
+    corsi_root = root / "corsi"
+    if corsi_root.is_dir():
+        for path in sorted(corsi_root.rglob("*.py")):
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            except SyntaxError:
+                continue
+            reported = set()
+            for lineno, target in (*_imported_targets(tree), *_dynamic_vendor_imports(tree)):
+                root_pkg = target.split(".", 1)[0]
+                if root_pkg in _FORBIDDEN_VENDOR_SDK_IMPORTS and (lineno, root_pkg) not in reported:
+                    reported.add((lineno, root_pkg))
+                    issues.append(
+                        f"{rel}:{lineno} ACP_NO_VENDOR_SDK_IMPORT 禁止直接导入厂商 SDK：{target}"
+                    )
+
+    pyproject_raw, pyproject = _load_toml(root / "pyproject.toml")
+    if pyproject is not None:
+        project = pyproject.get("project") if isinstance(pyproject.get("project"), dict) else {}
+        dep_groups = [("[project].dependencies", project.get("dependencies") or ())]
+        opt_deps = project.get("optional-dependencies")
+        if isinstance(opt_deps, dict):
+            for group, entries in opt_deps.items():
+                dep_groups.append((f"[project.optional-dependencies.{group}]", entries or ()))
+        pep735_groups = pyproject.get("dependency-groups")
+        if isinstance(pep735_groups, dict):
+            for group, entries in pep735_groups.items():
+                dep_groups.append((f"[dependency-groups.{group}]", entries or ()))
+        for section, entries in dep_groups:
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, str):
+                    continue
+                if _normalize_pkg_name(entry) in _FORBIDDEN_VENDOR_SDK_DEPS:
+                    lineno = _find_line(pyproject_raw, entry)
+                    issues.append(
+                        f"pyproject.toml:{lineno} ACP_NO_VENDOR_SDK_IMPORT "
+                        f"禁止在 {section} 中声明厂商 SDK 依赖：{entry}"
+                    )
+    return issues
+
+
+def container_no_framework_base_diagnostics(root):
+    """Forbid FROM framework stages in runtime Dockerfile and wheel force-include."""
+    issues = []
+    dockerfile = root / _RUNTIME_DOCKER_PATH / "Dockerfile"
+    if dockerfile.is_file():
+        rel = dockerfile.relative_to(root).as_posix()
+        for lineno, line in enumerate(dockerfile.read_text(encoding="utf-8").splitlines(), 1):
+            if _DOCKER_FROM_FRAMEWORK_RE.match(line):
+                issues.append(
+                    f"{rel}:{lineno} CONTAINER_NO_FRAMEWORK_BASE "
+                    f"禁止基于 framework 阶段构建镜像：{line.strip()}"
+                )
+
+    pyproject_raw, pyproject = _load_toml(root / "pyproject.toml")
+    if pyproject is not None:
+        force_include = (
+            pyproject.get("tool", {})
+            .get("hatch", {})
+            .get("build", {})
+            .get("targets", {})
+            .get("wheel", {})
+            .get("force-include", {})
+        )
+        if isinstance(force_include, dict):
+            for src, dst in force_include.items():
+                if not isinstance(dst, str):
+                    continue
+                normalized_dst = dst.replace("\\", "/")
+                if _RUNTIME_DOCKER_PATH in normalized_dst:
+                    lineno = _find_line(pyproject_raw, dst)
+                    issues.append(
+                        f"pyproject.toml:{lineno} CONTAINER_NO_FRAMEWORK_BASE "
+                        f"禁止 wheel force-include 打包运行时容器目录：{src} -> {dst}"
+                    )
+    return issues
+
+
+def zero_corsi_in_container_diagnostics(root):
+    """Forbid invoking corsi modules inside container relays, transports, or bridges."""
+    issues = []
+    for rel_dir in ("corsi/harness/transport", "corsi/substrate/sandbox", "bridges"):
+        base_dir = root / rel_dir
+        if not base_dir.is_dir():
+            continue
+        is_bridges = rel_dir == "bridges"
+        for path in sorted(base_dir.rglob("*.py")):
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            except SyntaxError:
+                continue
+            issues.extend(_check_container_exec_ast(tree, rel))
+            if is_bridges:
+                reported = set()
+                for lineno, target in _imported_targets(tree):
+                    if _is_corsi_import(target) and (lineno, target) not in reported:
+                        reported.add((lineno, target))
+                        issues.append(
+                            f"{rel}:{lineno} ZERO_CORSI_IN_CONTAINER bridges/ 禁止导入 corsi：{target}"
+                        )
+
+    relay_path = root / "corsi/substrate/sandbox/mcp_relay.py"
+    if relay_path.is_file():
+        rel = relay_path.relative_to(root).as_posix()
+        try:
+            relay_tree = ast.parse(relay_path.read_text(encoding="utf-8"), filename=rel)
+        except SyntaxError:
+            relay_tree = None
+        if relay_tree is not None:
+            script_lineno, script_text = _extract_string_constant(relay_tree, "STANDALONE_FIFO_RELAY_SCRIPT")
+            if script_lineno is not None and script_text is None:
+                issues.append(
+                    f"{rel}:{script_lineno} ZERO_CORSI_IN_CONTAINER "
+                    "STANDALONE_FIFO_RELAY_SCRIPT 必须是字符串常量，禁止动态构造"
+                )
+            elif script_text is not None:
+                try:
+                    script_tree = ast.parse(script_text, filename=f"{rel}:STANDALONE_FIFO_RELAY_SCRIPT")
+                except SyntaxError as exc:
+                    issues.append(
+                        f"{rel}:{script_lineno} ZERO_CORSI_IN_CONTAINER "
+                        f"STANDALONE_FIFO_RELAY_SCRIPT 语法错误：{exc}"
+                    )
+                else:
+                    reported = set()
+                    for inner_lineno, target in _imported_targets(script_tree):
+                        if _is_corsi_import(target) and (inner_lineno, target) not in reported:
+                            reported.add((inner_lineno, target))
+                            lineno = script_lineno + inner_lineno - 1
+                            issues.append(
+                                f"{rel}:{lineno} ZERO_CORSI_IN_CONTAINER "
+                                f"STANDALONE_FIFO_RELAY_SCRIPT 禁止导入 corsi：{target}"
+                            )
+    return issues
+
+
+def _check_harness_registry(registry_path, root):
+    if not registry_path.is_file():
+        return []
+    rel = registry_path.relative_to(root).as_posix()
+    try:
+        tree = ast.parse(registry_path.read_text(encoding="utf-8"), filename=rel)
+    except SyntaxError:
+        return []
+    issues = []
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "Harness":
+            for stmt in node.body:
+                is_transport_ann = (
+                    isinstance(stmt, ast.AnnAssign)
+                    and isinstance(stmt.target, ast.Name)
+                    and stmt.target.id == "transport"
+                )
+                is_session_driver_ann = (
+                    isinstance(stmt, ast.AnnAssign)
+                    and isinstance(stmt.target, ast.Name)
+                    and stmt.target.id == "session_driver"
+                )
+                if is_session_driver_ann:
+                    issues.append(
+                        f"{rel}:{stmt.lineno} ACP_UNIFIED_HARNESS_CONTRACT "
+                        "Harness 禁止保留已退役 session_driver 字段"
+                    )
+                if is_transport_ann and stmt.value is not None:
+                    valid = (
+                        isinstance(stmt.value, ast.Constant)
+                        and isinstance(stmt.value.value, str)
+                        and stmt.value.value in _ALLOWED_HARNESS_TRANSPORTS
+                    )
+                    if not valid:
+                        issues.append(
+                            f"{rel}:{stmt.lineno} ACP_UNIFIED_HARNESS_CONTRACT "
+                            f"Harness.transport 默认值仅允许 acp/command，禁止：{ast.unparse(stmt.value)}"
+                        )
+    for val_node in ast.walk(tree):
+        if not _is_harness_call(val_node):
+            continue
+        for kw in val_node.keywords:
+            if kw.arg == "transport":
+                valid = (
+                    isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                    and kw.value.value in _ALLOWED_HARNESS_TRANSPORTS
+                )
+                if not valid:
+                    issues.append(
+                        f"{rel}:{kw.lineno} ACP_UNIFIED_HARNESS_CONTRACT "
+                        f"Harness transport 仅允许 acp/command，禁止：{ast.unparse(kw.value)}"
+                    )
+            elif kw.arg in _RETIRED_BROKER_HARNESS_KWARGS:
+                issues.append(
+                    f"{rel}:{kw.lineno} ACP_UNIFIED_HARNESS_CONTRACT "
+                    f"Harness 禁止使用已退役 Broker 参数：{kw.arg}"
+                )
+    return issues
+
+
+def _invalidates_env_home(stmt):
+    if isinstance(stmt, ast.Delete):
+        if any(_is_env_home_subscript(target) for target in stmt.targets):
+            return True
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+        call = stmt.value
+        if (
+            isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "env"
+        ):
+            if call.func.attr == "clear":
+                return True
+            first_arg = call.args[0] if call.args else None
+            if call.func.attr == "pop" and isinstance(first_arg, ast.Constant) and first_arg.value == "HOME":
+                return True
+    return False
+
+
+def _check_spawn_spec_home(specs_path, root):
+    if not specs_path.is_file():
+        return []
+    rel = specs_path.relative_to(root).as_posix()
+    try:
+        tree = ast.parse(specs_path.read_text(encoding="utf-8"), filename=rel)
+    except SyntaxError:
+        return []
+    target_fn = None
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "build_acp_spawn_spec":
+            target_fn = node
+            break
+    if target_fn is None:
+        return [
+            f"{rel}:1 ACP_UNIFIED_HARNESS_CONTRACT 缺少 build_acp_spawn_spec 定义"
+        ]
+    home_bound = False
+    for stmt in target_fn.body:
+        if _assigns_env_home(stmt):
+            home_bound = True
+        elif _rebinds_env_without_home(stmt) or _invalidates_env_home(stmt):
+            home_bound = False
+        for inner in ast.walk(stmt):
+            if isinstance(inner, ast.Return) and not home_bound:
+                return [
+                    f"{rel}:{inner.lineno} ACP_UNIFIED_HARNESS_CONTRACT "
+                    "build_acp_spawn_spec 存在未绑定 env['HOME'] 的提前返回"
+                ]
+    if not home_bound:
+        return [
+            f"{rel}:{target_fn.lineno} ACP_UNIFIED_HARNESS_CONTRACT "
+            "build_acp_spawn_spec 必须无条件绑定 env['HOME']"
+        ]
+    return []
+
+
+def acp_unified_harness_contract_diagnostics(root):
+    """Enforce unified ACP/command Harness registry and unconditional HOME binding."""
+    issues = _check_harness_registry(root / "corsi/harness/registry.py", root)
+    issues.extend(_check_spawn_spec_home(root / "corsi/harness/transport/specs.py", root))
+    return issues
+
+
+def zero_image_default_recipe_diagnostics(root):
+    """Forbid retired fat image aliases across code, compose, plugins, and example YAML files."""
+    candidates = []
+    compose_file = root / "compose.yaml"
+    if compose_file.is_file():
+        candidates.append(compose_file)
+    for rel_dir in ("corsi", "plugins", "examples"):
+        base_dir = root / rel_dir
+        if not base_dir.is_dir():
+            continue
+        allowed_suffixes = (".yaml", ".yml") if rel_dir == "examples" else (".py", ".yaml", ".yml", ".json")
+        for path in sorted(base_dir.rglob("*")):
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            if path.suffix.lower() in allowed_suffixes:
+                candidates.append(path)
+
+    issues = []
+    for path in candidates:
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for match in _RETIRED_IMAGE_ALIAS_RE.finditer(line):
+                issues.append(
+                    f"{rel}:{lineno} ZERO_IMAGE_DEFAULT_RECIPE 禁止引用已退役胖镜像别名：{match.group(1)}"
+                )
+    return issues
+
+
 def retired_directory_diagnostics(root):
     issues = []
     retired_rules = (
@@ -845,20 +1375,31 @@ def retired_directory_diagnostics(root):
             "案例说明请置于 examples/，专项验收置于 tests/acceptance/，通用说明置于 docs/",
         ),
     )
+    has_git = (root / ".git").exists()
     for rel, message in retired_rules:
         retired = root / rel
         tracked = set()
-        if (root / ".git").exists():
+        if has_git:
             tracked = git_paths(root, "ls-files", "--cached", "--", rel) - git_paths(
                 root, "ls-files", "--deleted", "--", rel
             )
         has_files = retired.is_file() or (retired.is_dir() and any(retired.rglob("*")))
         if has_files or tracked:
             issues.append(message)
+
+    for rel in _RETIRED_BROKER_PATHS:
+        retired = root / rel
+        tracked = set()
+        if has_git:
+            tracked = git_paths(root, "ls-files", "--cached", "--", rel) - git_paths(
+                root, "ls-files", "--deleted", "--", rel
+            )
+        if retired.exists() or retired.is_symlink() or tracked:
+            issues.append(f"{rel} RETIRED_BROKER_PATHS 已退役 Broker/SDK 路径禁止回归：{rel}")
     return issues
 
 
-if __name__ == "__main__":
+def main() -> int:
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument(
         "--arch-only",
@@ -872,6 +1413,12 @@ if __name__ == "__main__":
         issues.extend(algorithm_recipe_diagnostics(ROOT))
         issues.extend(algorithm_orphan_diagnostics(ROOT))
         issues.extend(resource_manifest_diagnostics(ROOT))
+        issues.extend(vendor_sdk_import_diagnostics(ROOT))
+        issues.extend(container_no_framework_base_diagnostics(ROOT))
+        issues.extend(zero_corsi_in_container_diagnostics(ROOT))
+        issues.extend(acp_unified_harness_contract_diagnostics(ROOT))
+        issues.extend(retired_directory_diagnostics(ROOT))
+        issues.extend(zero_image_default_recipe_diagnostics(ROOT))
     else:
         target_paths = {p.resolve() for p in args.paths} or None
         issues = diagnostics(ROOT, target_paths)
@@ -883,8 +1430,17 @@ if __name__ == "__main__":
         issues.extend(resource_manifest_diagnostics(ROOT))
         issues.extend(algorithm_recipe_diagnostics(ROOT))
         issues.extend(algorithm_orphan_diagnostics(ROOT))
+        issues.extend(vendor_sdk_import_diagnostics(ROOT))
+        issues.extend(container_no_framework_base_diagnostics(ROOT))
+        issues.extend(zero_corsi_in_container_diagnostics(ROOT))
+        issues.extend(acp_unified_harness_contract_diagnostics(ROOT))
         issues.extend(retired_directory_diagnostics(ROOT))
+        issues.extend(zero_image_default_recipe_diagnostics(ROOT))
     logging.basicConfig(stream=sys.stdout, format="%(message)s")
     for issue in issues:
         logging.error("%s", issue)
-    raise SystemExit(bool(issues))
+    return int(bool(issues))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

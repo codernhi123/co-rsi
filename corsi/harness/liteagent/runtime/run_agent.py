@@ -22,17 +22,9 @@ async def _run_isolated():
     request = json.load(sys.stdin)
     with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as output:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-        from openjiuwen.core.common.logging.log_config import configure_log_config
+        import logging
 
-        configure_log_config(
-            {
-                "backend": "default",
-                "level": "CRITICAL",
-                "output": ["console"],
-                "interface_output": ["console"],
-                "performance_output": ["console"],
-            }
-        )
+        logging.disable(logging.CRITICAL)
         # Load trusted helpers before executing the candidate package.
         if "corsi" not in sys.modules:
             package_dir = Path(__file__).resolve().parents[3]

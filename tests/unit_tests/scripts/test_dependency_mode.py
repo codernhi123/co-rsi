@@ -38,13 +38,15 @@ def test_harness_environment_accepts_compatible_range_and_rejects_mismatch(monke
     monkeypatch.setattr(environment, "asset", lambda name: project_toml if name == "framework-project" else None)
 
     monkeypatch.setattr(environment.importlib.metadata, "version", lambda _: "0.1.20.post1")
-    ok_result = environment.check("liteagent")
+    ok_result = environment.check("jiuwenswarm")
     assert ok_result["framework_openjiuwen"] == {"expected": "<0.2,>=0.1.20.post1", "installed": "0.1.20.post1"}
     assert "Framework openjiuwen differs from the project declaration" not in ok_result["issues"]
 
     monkeypatch.setattr(environment.importlib.metadata, "version", lambda _: "0.2.0")
-    bad_result = environment.check("liteagent")
+    bad_result = environment.check("jiuwenswarm")
     assert "Framework openjiuwen differs from the project declaration" in bad_result["issues"]
+    lite_result = environment.check("liteagent")
+    assert "Framework openjiuwen differs from the project declaration" not in lite_result["issues"]
 
 
 def test_dependency_mode_audit_passes_for_repo_and_blocks_dev_in_release(tmp_path):

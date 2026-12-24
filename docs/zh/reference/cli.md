@@ -20,6 +20,9 @@
 | `corsi hotfix` | 查询或提交下一轮生效的配置修订 | `--output`、`--patch`、`--reason`、`--expected-revision` |
 | `corsi checkpoint` | 查询历史候选与轮末检查点，或预览并创建独立分支运行 | 子动作：`list`、`preview`、`create` |
 | `corsi meta-agent` | 在原实验外周期巡检、诊断停滞并提交受限热修复提案 | 子动作：`monitor`、`tick`、`status`；参数 `--output`、`--workspace`、`--config` |
+| `corsi mcp` | 启动面向内置或外部 ACP Agent 的 CO-RSI MCP stdio 服务 | 子动作：`serve`；参数 `--workspace-root`、`--smoke-max-attempts` |
+| `corsi liteagent-acp` | 以 ACP stdio 服务形式运行内置轻量 `LiteAgent` | `--model`、`--base-url`、`--api-key`、`--system-prompt`、`--max-turns`、`--ask-permission-for-writes` |
+| `corsi chat` | 启动基于 `LiteAgent` 或外部 ACP CLI 的交互式助手会话 | `--recipe`、`--cwd`、`--acp-command`、`--once`、`--no-mcp` |
 
 ## 子命令详情
 

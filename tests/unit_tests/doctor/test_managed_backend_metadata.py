@@ -61,14 +61,14 @@ def test_plan_and_doctor_read_the_selected_runtime_metadata(
         config["worker"] = dict(worker_options, backend=worker_backend, environment=str(worker_root))
         path.write_text(yaml.safe_dump(config))
     recipe = plan_experiment(path, tmp_path / "planned")["recipe"]
-    expected_reads = ([target_root] if target_backend == "jiuwenswarm" and not separate else []) + (
+    expected_reads = ([target_root] if target_backend == "jiuwenswarm" else []) + (
         [worker_root] if separate else []
     )
     assert reads == expected_reads
     target = recipe["target"]["adapter"]["config"]
     worker = recipe["worker"]["client"]["config"]
     assert target["backend"] == target_backend
-    assert target.get("environment") == (str(target_root) if target_backend == "jiuwenswarm" and not separate else None)
+    assert target.get("environment") == (str(target_root) if target_backend == "jiuwenswarm" else None)
     assert worker["backend"] == worker_backend
     assert worker["environment"] == str(worker_root)
     assert worker["source_dir"] == str(worker_root / "sources/jiuwenswarm")

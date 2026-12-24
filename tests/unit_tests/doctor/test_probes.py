@@ -144,8 +144,8 @@ def test_broker_liteagent_does_not_require_provider_secrets_on_scheduler(monkeyp
     config = dict(
         target=dict(
             adapter=dict(
-                module="corsi.adapters.target.harness.legacy",
-                name="SnapshotHarness",
+                module="corsi.adapters.target.local",
+                name="LocalTarget",
                 config=dict(
                     backend="liteagent",
                     container_image="local:test",
@@ -158,10 +158,14 @@ def test_broker_liteagent_does_not_require_provider_secrets_on_scheduler(monkeyp
     )
     monkeypatch.setattr("corsi.application.doctor.shutil.which", lambda name: None)
     checks = environment_checks(config)
-    assert next(c for c in checks if c["id"] == "container.runtime")["status"] == "warn"
+    assert next(c for c in checks if c["id"] == "container.runtime")["status"] == "fail"
     credentials = next(c for c in checks if c["id"] == "model.credentials")
-    assert credentials["status"] == "pass"
-    assert set(credentials["evidence"]) == {"CORSI_TEST_BROKER_MODEL"}
+    assert credentials["status"] == "fail"
+    assert set(credentials["evidence"]) == {
+        "CORSI_TEST_BROKER_KEY",
+        "CORSI_TEST_BROKER_BASE",
+        "CORSI_TEST_BROKER_MODEL",
+    }
     config["target"]["adapter"]["config"]["container_image"] = None
     credentials = next(c for c in environment_checks(config) if c["id"] == "model.credentials")
     assert credentials["status"] == "fail"

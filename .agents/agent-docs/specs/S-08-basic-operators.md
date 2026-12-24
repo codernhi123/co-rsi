@@ -15,7 +15,6 @@ files:
 - corsi/orchestration/operator/filter/novelty_and_minibatch_guard.py
 - corsi/orchestration/operator/diagnose/component_rca.py
 - corsi/orchestration/operator/optimize/component_rca.py
-- tests/system_tests/run/experiments/test_component_evolution.py
 - corsi/orchestration/operator/optimize/resource_evolution.py
 - corsi/orchestration/operator/optimize/skill_patch.py
 - corsi/adapters/worker/response.py

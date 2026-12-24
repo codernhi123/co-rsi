@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Unit tests for SandboxRunner, BackendRegistry, RemoteBrokerBackend, Broker decoupling, and sandbox_environment."""
+"""Unit tests for SandboxRunner, BackendRegistry, RemoteBrokerBackend, and sandbox_environment."""
 
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ from corsi.substrate.sandbox.backends.bwrap_linux import BwrapLinuxBackend, comp
 from corsi.substrate.sandbox.backends.docker_backend import DockerSandboxBackend
 from corsi.substrate.sandbox.backends.protocol import BackendCapabilities, ExecResult, IsolationLevel
 from corsi.substrate.sandbox.backends.seatbelt_darwin import SeatbeltDarwinBackend, build_sbpl_profile
-from corsi.substrate.sandbox.broker import Broker
 from corsi.substrate.sandbox.control import (
     AgentRuntimeSpec,
     ExecutionLedger,
@@ -345,62 +344,6 @@ def test_remote_broker_backend_adapts_broker_client() -> None:
     assert b"out.txt" in tar_bytes
     assert asyncio.run(backend.destroy(hid)) is True
     assert [c[0] for c in calls] == ["create", "start", "wait", "delete"]
-
-
-def test_broker_gateway_image_decoupled_and_image_policy_standard(tmp_path: Path) -> None:
-    from tests.support.sandbox_broker import SECRET, Engine
-
-    class _RecordingEngine(Engine):
-        def __init__(self) -> None:
-            super().__init__()
-            self.created_bodies: list[dict[str, Any]] = []
-
-        def json(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
-            if method == "GET" and path.startswith("/images/"):
-                return {"Id": f"sha256:{path}"}
-            if method == "POST" and path.startswith("/containers/create") and isinstance(body, dict):
-                self.created_bodies.append(dict(body))
-            return super().json(method, path, body)
-
-    engine = _RecordingEngine()
-    broker = Broker(
-        directory=tmp_path,
-        secret=SECRET,
-        gateways={"gw": {"llm": {"api_key": "gw-secret"}}},
-        images={"corsi-audited:v1": "sha256:audited"},
-        engine=engine,
-        gateway_image="corsi-gateway:v1",
-        image_policy="standard",
-    )
-    req = {
-        "run_id": "r1",
-        "execution_id": "e1",
-        "task_id": "t1",
-        "profile": "container",
-        "deadline": 9_999_999_999.0,
-        "image": "debian:bookworm-slim",
-        "argv": ["echo", "hi"],
-        "files": {},
-        "result_paths": [],
-        "gateway_ref": "gw",
-    }
-    res = broker.create(req)
-    assert res.get("status") == "ready"
-    assert len(engine.created_bodies) == 2
-    gateway_cfg, task_cfg = engine.created_bodies[0], engine.created_bodies[1]
-    assert gateway_cfg["Image"] != task_cfg["Image"]
-    assert "corsi-gateway" in gateway_cfg["Image"]
-    assert "debian" in task_cfg["Image"]
-
-    audited_broker = Broker(
-        directory=tmp_path / "audited",
-        secret=SECRET,
-        gateways={"gw": {"llm": {"api_key": "gw-secret"}}},
-        images={"corsi-audited:v1": "sha256:audited"},
-        engine=engine,
-    )
-    with pytest.raises(ValueError, match="not allowed"):
-        audited_broker.create(dict(req, execution_id="e-audited"))
 
 
 def test_host_mailbox_bounds_sequence_and_idempotent_replay() -> None:

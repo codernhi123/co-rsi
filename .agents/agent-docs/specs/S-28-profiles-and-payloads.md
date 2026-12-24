@@ -8,9 +8,9 @@ modules:
 - sandbox
 files:
 - corsi/substrate/sandbox/__init__.py
-- corsi/substrate/sandbox/broker.py
+- corsi/harness/transport/acp.py
 - corsi/substrate/sandbox/client.py
-- corsi/adapters/shared/experiment_broker.py
+- corsi/harness/runtime/protocol.py
 - corsi/substrate/sandbox/payload.py
 - corsi/substrate/sandbox/backends/__init__.py
 - corsi/substrate/sandbox/backends/protocol.py
@@ -50,10 +50,10 @@ Broker `validate_request` 接收固定必需字段 `run_id`、`execution_id`、`
 
 | 条款 | 约束 | 核验点 |
 | --- | --- | --- |
-| SB-P1 | 不接受任意 HostConfig、`privileged`、`host` 网络或用户任意宿主挂载字段 | [validate_request](../../../corsi/substrate/sandbox/broker.py) |
+| SB-P1 | 不接受任意 HostConfig、`privileged`、`host` 网络或用户任意宿主挂载字段 | `DockerSandboxBackend` / `SandboxSpec`（旧版 `broker.py` 已退役） |
 | SB-P2 | 载荷与结果路径须满足相对路径、普通文件、文件数（≤ 4096）与字节上限（≤ 16 MiB）；`copy_out` 统一经 `payload.sanitize_copy_out_tar` 拒绝符号链接、硬链接、设备文件、路径穿越与嵌套 `.git`/`.gitmodules`，并剥离 SUID/SGID 位 | [payload.py](../../../corsi/substrate/sandbox/payload.py) |
 | SB-P3 | 任务不持有 Docker socket 或真实模型 Key，任务可写层按执行隔离 | Broker / `DockerSandboxBackend` 创建的 `HostConfig` |
-| SB-P4 | `ExperimentBroker` 的额外挂载只能由注册 Harness 的受信产物回调生成 | [experiment_broker.py](../../../corsi/adapters/shared/experiment_broker.py) 与 [注册项](../../../corsi/harness/registry.py) |
+| SB-P4 | 额外挂载只能由注册 Harness 的受信产物回调与 `RuntimeProvider` 生成（旧版 `experiment_broker.py` 已退役） | [runtime/protocol.py](../../../corsi/harness/runtime/protocol.py) 与 [注册项](../../../corsi/harness/registry.py) |
 | SB-P5 | `ExecutionRecord` 严格按 `PREFLIGHT_CHECKING -> PENDING_CREATE -> RUNNING -> COLLECTING_ARTIFACTS -> DESTROYING -> CLEANUP_CONFIRMED` 状态机迁移，仅在确认无残留进程/容器后置 `cleanup_confirmed=True` | [protocol.py](../../../corsi/substrate/sandbox/backends/protocol.py) |
 
 SB-P4 不开放用户任意挂载；例如 [Codex 传输](../../../corsi/harness/codex/source/transport.py)校验产物后交付只读挂载。旧 S-10 的“全部 Task 零挂载”不能覆盖这一已存在的受信路径。
@@ -78,7 +78,6 @@ Task 网络由 Broker 建立（容器内部网络或 `no-network`）；`restrict
 
 - [载荷测试](../../../tests/unit_tests/substrate/test_sandbox_payload.py)：路径、归档与大小上限。
 - [进程与受限档测试](../../../tests/unit_tests/substrate/test_sandbox_process.py)：`process` 复用与 `restricted` 无回退（含 macOS Seatbelt 端到端及纯原生 `win32` 拒绝）。
-- [Broker 测试](../../../tests/unit_tests/substrate/test_sandbox_broker.py) 与 [Broker V1 扩展测试](../../../tests/unit_tests/substrate/sandbox/test_broker_v1_extensions.py)：权限字段、身份、`runtime="runsc"` 防回退及 `cpu_quota_env`。
+- 旧版 Broker 测试（`test_sandbox_broker.py`、`test_broker_v1_extensions.py`、`test_sandbox_docker.py`）已随 Legacy Broker 退役。
 - [后端协议测试](../../../tests/unit_tests/substrate/sandbox/test_backends_protocol.py)、[Docker 后端测试](../../../tests/unit_tests/substrate/sandbox/test_docker_backend.py) 与 [轻量后端测试](../../../tests/unit_tests/substrate/sandbox/test_os_light_backends.py)：`ExecutionState` 状态机、`sanitize_copy_out_tar`、`DockerSandboxBackend`、`BwrapLinuxBackend` 与 `SeatbeltDarwinBackend` 单机契约。
 - [出口护栏单测](../../../tests/unit_tests/substrate/sandbox/test_egress_guard.py)、[出口代理重放测试](../../../tests/system_tests/substrate/sandbox/test_egress_proxy_replay_e2e.py) 与 [轻量后端实机测试](../../../tests/system_tests/substrate/sandbox/test_os_light_live.py)：四元组凭证隔离、双看门狗、`service_routes` IMDS/私网阻断与统一分段观测流。
-- [Docker 集成测试](../../../tests/system_tests/substrate/sandbox/test_sandbox_docker.py)：真实容器网络、挂载和凭据隔离验收（测试替身不能证明 Linux/Docker 宿主隔离强度）。

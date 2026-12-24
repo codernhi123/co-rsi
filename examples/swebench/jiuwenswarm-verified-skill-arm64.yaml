@@ -13,7 +13,6 @@ target:
     the changes and the checks you performed.
   runtime:
     # The Broker Task resolves CORSI_JIUWEN_BACKEND inside the image. No host checkout is used.
-    container_image: corsi-jiuwenswarm:arm64
     max_calls: 512
     max_tokens: 32768
     max_turns: 512
@@ -110,6 +109,3 @@ evaluation:
   total_timeout: 28800
 broker:
   max_calls: 512
-  artifact_stores:
-    CORSI_SWEBENCH_WORKSPACE_ARTIFACTS:
-      dataset_cache: workspaces

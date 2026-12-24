@@ -158,8 +158,8 @@ def prepared(root, value, *, resources=None, change=None, elapsed=False, commit=
         target=dict(
             source="source",
             adapter=dict(
-                module="corsi.adapters.target.harness.legacy",
-                name="SnapshotHarness",
+                module="corsi.adapters.target.local",
+                name="LocalTarget",
                 config=dict(value["agent"]["target"], backend="liteagent"),
             ),
         )

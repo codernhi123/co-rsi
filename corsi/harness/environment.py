@@ -30,6 +30,10 @@ def check(backend="liteagent", *, environment=None, cancelled=lambda: False):
 
     selected = harness(backend)
     project = tomllib.loads(asset("framework-project").read_text(encoding="utf-8"))["project"]
+    all_deps = list(project.get("dependencies", ())) + list(
+        project.get("optional-dependencies", {}).get("openjiuwen", ())
+    )
+    requires_openjiuwen = backend.startswith("jiuwenswarm")
     try:
         from packaging.specifiers import SpecifierSet
         from packaging.version import InvalidVersion, Version
@@ -37,10 +41,10 @@ def check(backend="liteagent", *, environment=None, cancelled=lambda: False):
         SpecifierSet = None
         InvalidVersion = ValueError
         Version = None
-        requirement = next((v for v in project["dependencies"] if v.startswith("openjiuwen")), "")
+        requirement = next((v for v in all_deps if v.startswith("openjiuwen")), "")
         expected = requirement.removeprefix("openjiuwen").strip() or "*"
     else:
-        req = _openjiuwen_requirement(project["dependencies"])
+        req = _openjiuwen_requirement(all_deps)
         expected = str(req.specifier) or "*"
     try:
         actual = importlib.metadata.version("openjiuwen")
@@ -52,12 +56,13 @@ def check(backend="liteagent", *, environment=None, cancelled=lambda: False):
     else:
         if sys.version.split()[0] not in SpecifierSet(project["requires-python"]):
             issues.append("Framework Python version is outside the supported range")
-        try:
-            compatible = actual is not None and Version(actual) in req.specifier
-        except InvalidVersion:
-            compatible = False
-        if not compatible:
-            issues.append("Framework openjiuwen differs from the project declaration")
+        if requires_openjiuwen:
+            try:
+                compatible = actual is not None and Version(actual) in req.specifier
+            except InvalidVersion:
+                compatible = False
+            if not compatible:
+                issues.append("Framework openjiuwen differs from the project declaration")
     result = dict(
         backend=backend,
         python=sys.version.split()[0],

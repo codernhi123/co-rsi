@@ -5,7 +5,7 @@ import difflib
 import random
 from dataclasses import replace
 
-from corsi.adapters.worker.container import CandidateWorkerError
+from corsi.adapters.worker.agent import CandidateWorkerError
 from corsi.algorithm.hyperagents.config import normalize_config, prepare, staged_task_subsets
 from corsi.algorithm.hyperagents.operators import adjusted_score, choose_parent
 from corsi.kernel.batching import FAILURES

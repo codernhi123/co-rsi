@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Resolve explicit, trusted driver extensions; only Jiuwen is built in."""
+"""Resolve explicit, trusted driver extensions and the unified ACP session driver."""
 
 from __future__ import annotations
 
@@ -12,14 +12,16 @@ from corsi.adapters.worker.continuous_session.driver import DriverCapabilities, 
 
 
 def builtin_driver(backend):
-    """Read the optional native session entry declared by a Harness."""
+    """Return the unified ACP session driver for any ACP-capable Worker Harness."""
     from corsi.harness.registry import HARNESSES
 
     selected = HARNESSES.get(backend)
-    if selected is None or selected.session_driver is None:
+    if selected is None or not selected.capabilities.supports_session:
         return None
-    module_name, class_name = selected.session_driver.split(":", 1)
-    return {"module": module_name, "name": class_name}
+    return {
+        "module": "corsi.adapters.worker.continuous_session.acp_driver",
+        "name": "AcpSessionDriver",
+    }
 
 
 def resolve_driver(backend: str, adapter: dict | None = None) -> tuple[SessionDriver, dict]:
@@ -48,7 +50,8 @@ def resolve_driver(backend: str, adapter: dict | None = None) -> tuple[SessionDr
     cls = getattr(importlib.import_module(adapter["module"]), adapter["name"], None)
     if not inspect.isclass(cls) or not issubclass(cls, SessionDriver):
         raise ValueError("Session adapter must implement SessionDriver")
-    driver = cls()
+    params = inspect.signature(cls.__init__).parameters
+    driver = cls(backend=backend) if "backend" in params else cls()
     if driver.backend != backend or not isinstance(driver.capabilities, DriverCapabilities):
         raise ValueError("Session adapter backend or capabilities do not match")
     return driver, dict(adapter)

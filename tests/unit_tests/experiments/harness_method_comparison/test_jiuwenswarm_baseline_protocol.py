@@ -54,8 +54,8 @@ def test_baseline_keeps_the_approved_benchmark_protocol_and_explicit_transport(t
     assert target["model_api"] == worker["model_api"] == "auto"
     assert target["model_env"] == "MODEL_NAME" and worker["model_env"] == "WORKER_MODEL_NAME"
     assert target["max_calls"] == 11 and worker["max_calls"] == 4
-    assert target["trusted_model_gateway"] and target["model_only_network"] and target["upstream_stream"]
-    assert target["container_image"] == "corsi-jiuwenswarm:latest"
+    assert target["trusted_model_gateway"] and target["upstream_stream"]
+    assert "container_image" not in target and "model_only_network" not in target
     assert worker["upstream_stream"]
     assert not {"container_image", "trusted_model_gateway", "model_only_network", "enable_file_tools"} & worker.keys()
 
@@ -90,7 +90,6 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
     def unexpected_call(*args, **kwargs):
         raise AssertionError("Dataset/resource preparation must not execute a model")
 
-    monkeypatch.setattr("corsi.harness.jiuwenswarm.runner.JiuwenSwarmAdapter.run_task", unexpected_call)
     monkeypatch.setattr("corsi.adapters.worker.jiuwenswarm.JiuwenSwarmWorker.aask", unexpected_call)
 
     destination = tmp_path / "prepared"
@@ -106,9 +105,9 @@ def _prepare(name, raw, data, tmp_path, monkeypatch):
         offline=True,
         cancelled=lambda: False,
         profile=plan["profile"],
-        container_only=True,
+        container_only=False,
     )
-    assert not checked
+    assert checked == [config["target"]["environment"]]
     recipe = yaml.safe_load(path.read_text(encoding="utf-8"))
     expected = plan["recipe"]
     recipe["name"] = expected["name"]

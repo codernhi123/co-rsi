@@ -162,8 +162,37 @@ def _load_module(name, path):
     return loaded
 
 
+def _is_valid_rail_class(candidate, local_base):
+    if not isinstance(candidate, type) or candidate is local_base:
+        return False
+    if issubclass(candidate, local_base):
+        return True
+    for mod_name in (
+        "runtime.rail_base",
+        "corsi.harness.liteagent.resources.runtime.rail_base",
+        "openjiuwen.core.single_agent.rail.base",
+    ):
+        alt_mod = sys.modules.get(mod_name)
+        alt_base = getattr(alt_mod, "AgentRail", None) if alt_mod is not None else None
+        if alt_base is not None and candidate is not alt_base and issubclass(candidate, alt_base):
+            return True
+    return False
+
+
+def _load_rail_base():
+    if __package__:
+        from .rail_base import AgentRail
+
+        return AgentRail
+    try:
+        from runtime.rail_base import AgentRail
+    except ImportError:
+        from corsi.harness.liteagent.resources.runtime.rail_base import AgentRail
+    return AgentRail
+
+
 def load(workspace_dir):
-    from openjiuwen.core.single_agent.rail.base import AgentRail
+    AgentRail = _load_rail_base()
 
     root = Path(workspace_dir)
     if root.is_symlink() or getattr(root, "is_junction", lambda: False)():
@@ -193,7 +222,7 @@ def load(workspace_dir):
     for name in ("skills", "subagents", *rails):
         plugin = _load_module(f"rail_{name}", resource_path(root, f"rails/{name}.py"))
         rail = getattr(plugin, "Rail", None)
-        if not isinstance(rail, type) or not issubclass(rail, AgentRail) or rail is AgentRail:
+        if not _is_valid_rail_class(rail, AgentRail):
             raise ValueError(f"rails/{name}.py must export a Rail class inheriting AgentRail")
         if name in RESERVED_RAILS:
             bundle.rails.append(rail(root, config))

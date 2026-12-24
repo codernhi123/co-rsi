@@ -84,16 +84,13 @@
     "substrate-sandbox": {
       "sources": [
         "corsi/substrate/sandbox/",
-        "corsi/substrate/sandbox/broker.yaml",
         "corsi/substrate/container/runtime/"
       ],
       "replay_e2e": [
-        "tests/system_tests/substrate/sandbox/test_gateway_failure_policy.py",
+        "tests/system_tests/substrate/sandbox/test_gateway_replay_e2e.py",
         "tests/system_tests/substrate/sandbox/test_egress_proxy_replay_e2e.py"
       ],
-      "live_env": [
-        "tests/system_tests/substrate/sandbox/test_sandbox_docker.py"
-      ]
+      "live_env": []
     },
     "substrate-core": {
       "sources": [
@@ -139,6 +136,7 @@
       "sources": [
         "corsi/application/",
         "corsi/cli/",
+        "corsi/mcp/",
         "corsi/__main__.py",
         "corsi/__init__.py",
         "corsi/report/",
@@ -158,7 +156,6 @@
         "corsi/adapters/__init__.py"
       ],
       "replay_e2e": [
-        "tests/system_tests/adapters/target/harness/test_capability_execution.py",
         "tests/system_tests/adapters/target/harness/test_harness_recipe_role_usage.py"
       ],
       "live_env": []
@@ -237,7 +234,6 @@
         "corsi/harness/"
       ],
       "replay_e2e": [
-        "tests/system_tests/adapters/target/harness/test_capability_execution.py",
         "tests/system_tests/harness/liteagent/test_builtin_liteagent.py"
       ],
       "live_env": []
@@ -257,44 +253,36 @@
         "corsi/harness/codex/"
       ],
       "replay_e2e": [
-        "tests/system_tests/adapters/target/harness/test_capability_execution.py"
+        "tests/system_tests/cli/test_doctor.py"
       ],
-      "live_env": [
-        "tests/system_tests/harness/codex/test_codex_sdk_broker.py"
-      ]
+      "live_env": []
     },
     "agents-claude": {
       "sources": [
         "corsi/harness/claude/"
       ],
       "replay_e2e": [
-        "tests/system_tests/adapters/target/harness/test_capability_execution.py"
+        "tests/system_tests/cli/test_doctor.py"
       ],
-      "live_env": [
-        "tests/system_tests/harness/claude/test_claude_sdk_broker.py"
-      ]
+      "live_env": []
     },
     "agents-dsh": {
       "sources": [
         "corsi/harness/dsh/"
       ],
       "replay_e2e": [
-        "tests/system_tests/adapters/target/harness/test_capability_execution.py"
+        "tests/system_tests/cli/test_doctor.py"
       ],
-      "live_env": [
-        "tests/system_tests/harness/dsh/test_dsh_sdk_broker.py"
-      ]
+      "live_env": []
     },
     "agents-pi": {
       "sources": [
         "corsi/harness/pi/"
       ],
       "replay_e2e": [
-        "tests/system_tests/adapters/target/harness/test_capability_execution.py"
+        "tests/system_tests/cli/test_doctor.py"
       ],
-      "live_env": [
-        "tests/system_tests/harness/pi/test_pi_cli_broker.py"
-      ]
+      "live_env": []
     },
     "agents-jiuwenswarm": {
       "sources": [
@@ -305,8 +293,7 @@
         "tests/system_tests/algorithm/ahe/swebench/operators/filter/test_jiuwenswarm_source_prompt_guard_dispatch.py"
       ],
       "live_env": [
-        "tests/system_tests/harness/jiuwenswarm/test_jiuwenswarm_client.py",
-        "tests/system_tests/harness/jiuwenswarm/test_jiuwenswarm_runtime_lifecycle.py"
+        "tests/system_tests/harness/jiuwenswarm/test_jiuwenswarm_client.py"
       ]
     },
     "algo-ace": {
@@ -441,9 +428,7 @@
         "examples/jev_model_rsi/"
       ],
       "replay_e2e": [
-        "tests/system_tests/algorithm/model_harness_rsi/test_model_rsi_closed_loop.py",
-        "tests/system_tests/adapters/target/harness/test_hybrid_jev_agent_target.py",
-        "tests/system_tests/acceptance/test_hybrid_workspace_assembly.py"
+        "tests/system_tests/algorithm/model_harness_rsi/test_model_rsi_closed_loop.py"
       ],
       "live_env": []
     },
@@ -517,7 +502,7 @@
         "tests/fixtures/bfcl/"
       ],
       "replay_e2e": [
-        "tests/system_tests/acceptance/test_hybrid_workspace_assembly.py"
+        "tests/system_tests/cli/test_doctor.py"
       ],
       "live_env": []
     },
@@ -536,7 +521,9 @@
       "sources": [
         "examples/humanevalplus_judge/"
       ],
-      "replay_e2e": [],
+      "replay_e2e": [
+        "tests/system_tests/cli/test_doctor.py"
+      ],
       "live_env": [
         "tests/system_tests/adapters/benchmark/test_humanevalplus_native.py"
       ]
@@ -585,7 +572,9 @@
         "corsi/adapters/benchmark/games/tank/",
         "corsi/adapters/target/games/tank.py"
       ],
-      "replay_e2e": [],
+      "replay_e2e": [
+        "tests/system_tests/cli/test_doctor.py"
+      ],
       "live_env": [
         "tests/system_tests/examples/tank_arena/test_tank_engine.py"
       ]
@@ -596,7 +585,9 @@
         "corsi/adapters/benchmark/games/tetris/",
         "corsi/adapters/target/games/tetris.py"
       ],
-      "replay_e2e": [],
+      "replay_e2e": [
+        "tests/system_tests/cli/test_doctor.py"
+      ],
       "live_env": [
         "tests/system_tests/examples/tetris/test_group_round.py"
       ]
@@ -607,7 +598,9 @@
         "corsi/adapters/target/games/",
         "examples/kitchen_coop/"
       ],
-      "replay_e2e": [],
+      "replay_e2e": [
+        "tests/system_tests/cli/test_doctor.py"
+      ],
       "live_env": [
         "tests/system_tests/examples/games/test_game_interface.py"
       ]
@@ -640,7 +633,6 @@
         "tests/support/"
       ],
       "replay_e2e": [
-        "tests/system_tests/substrate/sandbox/test_gateway_failure_policy.py",
         "tests/system_tests/harness/liteagent/test_builtin_liteagent.py"
       ],
       "live_env": []

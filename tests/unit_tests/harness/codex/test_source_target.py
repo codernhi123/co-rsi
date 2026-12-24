@@ -138,6 +138,8 @@ def test_source_experiment_plans_public_target_with_managed_build_identity(
     assert adapter["config"]["source_build_identity"] == identity
     prepared = tmp_path / "prepared-experiment"
     monkeypatch.setenv("MODEL_NAME", "codex-test")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid/v1")
     prepare_experiment(path, prepared, offline=True)
     assert (prepared / "source" / "codex" / CORE_FILE).read_bytes() == b"base"
     assert (prepared / "source/AGENTS.md").read_text().strip() == config["target"]["system_prompt"]

@@ -81,7 +81,7 @@ loop:
 
 `broker.max_calls` 可声明本机模型网关的每题调用上限。运行前会将 Target 和 Worker 的请求额度与该上限核对。
 
-`broker.artifact_stores` 将受信产物目录交给本机 Broker 只读访问。键采用 `CORSI_*_ARTIFACTS` 环境变量名。值可使用 `{dataset_cache: 子目录}` 指定数据缓存下的子目录，或使用 `{target_source: artifacts}` 引用 `target.runtime.source_environment` 下的产物目录。运行记录保存解析后的绝对路径供恢复使用。
+> `broker.artifact_stores` 已随旧版 Broker 退役，不再允许出现在实验配方中。
 
 冻结迁移通过 CLI `corsi prepare/evaluate --from-run <source-dir> --resources <cats>` 触发，并设置 `loop.max_attempts: 0` 与 `orchestrator.use: evaluation`。
 

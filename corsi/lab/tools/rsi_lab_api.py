@@ -70,11 +70,6 @@ def load_ownership() -> Any:
     return _plugin_module("rsi_lab_ownership")
 
 
-def load_experiment_assistant() -> Any:
-    """Return the shared experiment assistant handler module."""
-    return _plugin_module("rsi_lab_experiment_assistant")
-
-
 def build_native_launcher(
     client: Any,
     loop: asyncio.AbstractEventLoop,
@@ -245,36 +240,6 @@ def dispatch(
             if params.get("action") == "import-template":
                 return core.import_experiment_template(root, params)
             return core.create_experiment(root, params)
-        if route == "/api/experiment-assistant":
-            assistant = _plugin_module("rsi_lab_experiment_assistant")
-            job_id = _text(params.get("id"))
-            if verb == "GET":
-                if native_agent is not None and getattr(native_agent, "__self__", None) is not None:
-                    return assistant.status(core, root, job_id, launcher=native_agent, gateway_port=gateway_port)
-                return assistant.status(core, root, job_id)
-            if verb == "POST" and params.get("action") == "plan":
-                if native_agent is None and any(
-                    params.get(k) for k in ("planner_runtime", "planner_model", "planner_profile")
-                ):
-                    raise ValueError("插件规划由宿主管理，请在独立版选择规划后端")
-                return assistant.plan_experiment(
-                    core,
-                    native_agent or _dataset_module().launch_native_chat,
-                    root,
-                    _text(params.get("prompt")),
-                    gateway_port,
-                    job_id,
-                    params.get("revision"),
-                    planner_runtime=params.get("planner_runtime", ""),
-                    planner_model=params.get("planner_model", ""),
-                    planner_profile=params.get("planner_profile", ""),
-                    template_path=params.get("template_path", ""),
-                )
-            if verb == "POST" and params.get("action") == "role":
-                return assistant.change_role(core, root, job_id, params)
-            if verb == "POST" and params.get("action") == "start":
-                return assistant.start_experiment(core, root, job_id, params.get("confirm"), params.get("revision"))
-            raise ValueError("未知的实验助手操作")
         if route == "/api/dataset-import":
             dataset = _dataset_module()
             job_id = _text(params.get("id"))

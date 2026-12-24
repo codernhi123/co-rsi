@@ -44,12 +44,11 @@ workspace_mode: normal  # 可改为 code，省略此项时默认 code
 
 准备好下列环境后，从仓库根目录检查配置。
 
-- 在 Linux ARM64 上准备 Docker、SWE-bench 4.1.0、PyArrow、CO-RSI 框架镜像和可信的 JiuwenSwarm ARM64 任务镜像。示例使用 `corsi-jiuwenswarm:arm64`，可换成实际的本地引用。自动 Broker 要求该引用在 `CORSI_TRUSTED_TASK_IMAGES` 中。只允许已核验的任务镜像。
+- 在 Linux ARM64 上准备 Docker、SWE-bench 4.1.0、PyArrow 以及本地可执行的 JiuwenSwarm 环境。旧版 `corsi-jiuwenswarm:arm64` 专有镜像已退役，统一通过零镜像 ACP 协议调度目标与 Worker。
 - 按[模型环境](../../.env.example)设置 `MODEL_NAME`、`WORKER_MODEL_NAME`、`OPENAI_API_KEY` 和 `OPENAI_BASE_URL`。Target 与 Worker 共享一体机的 Chat Completions 服务，地址需要从网关容器和控制器都可访问。Target 超时 540 秒，执行超时 600 秒，调用和轮次保护上限均为 512。
 - 在 `evaluation.benchmark.config.local_images` 中设置 `arch: arm64`、`namespace` 和 `tag`。本机需预装至少三份匹配的 Linux ARM64 实例镜像。镜像名为 `<namespace>/sweb.eval.arm64.<转换后的实例 ID>:<tag>`，将实例 ID 转为小写并把 `__` 替换成 `_1776_`。镜像内的 `/testbed` 应对应题目基线提交，Python 和测试依赖应已就绪。离线使用还需预缓存 Verified 数据、Git 工作区和官方 harness 生成测试脚本所需的依赖文件。
 
 ```sh
-export CORSI_TRUSTED_TASK_IMAGES=corsi-jiuwenswarm:arm64
 uv run corsi doctor --config examples/swebench/jiuwenswarm-verified-skill-arm64.yaml --components
 uv run corsi run --config examples/swebench/jiuwenswarm-verified-skill-arm64.yaml \
   --output local_runs/swebench/verified-skill-arm64 --audit-final

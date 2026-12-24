@@ -171,7 +171,7 @@ class SelfRefMetaWorkerClient(OfflineModel):
             )
         meta_src = (worker_source_files or {}).get("meta_agent.py", b"")
         if b"BROKEN_META" in meta_src:
-            from corsi.adapters.worker.container import CandidateWorkerError
+            from corsi.adapters.worker.agent import CandidateWorkerError
 
             raise CandidateWorkerError("Broken meta_agent.py")
         updated = dict(files or {})

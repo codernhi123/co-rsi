@@ -81,7 +81,7 @@ See [Sandbox and isolation guide](../how-to/configure/sandbox.md).
 
 Set `broker.max_calls` to limit the number of model requests per task through the local gateway. The run checks Target and Worker requests against this limit before dispatch.
 
-Use `broker.artifact_stores` to mount trusted artifact directories read-only in the local Broker. Keys use `CORSI_*_ARTIFACTS` environment variable names. Values accept `{dataset_cache: SUBDIRECTORY}` or `{target_source: artifacts}` (resolved under `target.runtime.source_environment`). Resolved absolute paths are saved for resume.
+> `broker.artifact_stores` has been retired along with the legacy Broker and is rejected in experiment recipes.
 
 Frozen resource transfer is invoked via CLI `corsi prepare/evaluate --from-run <source-dir> --resources <cats>` with `loop.max_attempts: 0` and `orchestrator.use: evaluation`.
 

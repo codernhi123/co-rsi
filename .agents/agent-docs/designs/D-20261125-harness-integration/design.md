@@ -9,13 +9,12 @@ modules:
 files:
 - corsi/harness/registry.py
 - corsi/application/harness.py
-- corsi/adapters/target/harness/agent.py
-- corsi/adapters/target/harness/dispatch.py
-- corsi/adapters/shared/broker_task.py
+- corsi/adapters/target/agent.py
+- corsi/harness/transport/acp.py
+- corsi/adapters/target/sandbox_agent.py
 - corsi/adapters/shared/task_entry.py
 - corsi/substrate/sandbox/git_workspace.py
 - corsi/adapters/shared/task_workspace.py
-- corsi/harness/codex/runtime/run_agent.py
 - corsi/harness/jiuwenswarm/runtime/run_agent.py
 - corsi/harness/node_source.py
 sources:
@@ -167,7 +166,7 @@ adapters/
 3. runner 消费选中的 Prompt、Skill、插件或源码产物并返回答案、轨迹、用量及错误。可信网关记录实际调用，Benchmark 给分。Worker 的工作区、任务入口和写回独立于 Target。
 4. 恢复按冻结 Recipe、调用键、快照和产物身份复用事实。Task 与 Broker 负责截止时间、取消及资源回收。已登记产物缺失时停止恢复并要求找回原产物。
 
-装配、执行与资源检查的入口分别见[配方准备](../../../../corsi/application/harness.py)、[注册表](../../../../corsi/harness/registry.py)、[执行派发](../../../../corsi/adapters/target/harness/dispatch.py)、[Task 入口](../../../../corsi/adapters/shared/task_entry.py)。
+装配、执行与资源检查的入口分别见[配方准备](../../../../corsi/application/harness.py)、[注册表](../../../../corsi/harness/registry.py)、[统一 Agent Target](../../../../corsi/adapters/target/agent.py)、[沙箱 Agent Target](../../../../corsi/adapters/target/sandbox_agent.py)、[ACP 传输](../../../../corsi/harness/transport/acp.py)、[Task 入口](../../../../corsi/adapters/shared/task_entry.py)（旧版 `corsi/adapters/target/harness/dispatch.py` 已退役）。
 
 
 ### 仓库补丁任务

@@ -1,0 +1,66 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Pure ACP JSON-RPC 2.0 protocol substrate (no vendor or application coupling)."""
+
+from corsi.substrate.acp.client import (
+    ACPClient,
+    AllowAllPermissionHandler,
+    DenyAllPermissionHandler,
+)
+from corsi.substrate.acp.jsonrpc import (
+    ERR_INTERNAL,
+    ERR_INVALID_PARAMS,
+    ERR_INVALID_REQUEST,
+    ERR_METHOD_NOT_FOUND,
+    ERR_PARSE,
+    JSONRPC_VERSION,
+    METHOD_INITIALIZE,
+    METHOD_REQUEST_PERMISSION,
+    METHOD_SESSION_CANCEL,
+    METHOD_SESSION_CLOSE,
+    METHOD_SESSION_LOAD,
+    METHOD_SESSION_NEW,
+    METHOD_SESSION_PROMPT,
+    METHOD_SESSION_UPDATE,
+    JsonRpcError,
+    decode_line,
+    encode_message,
+    make_error,
+    make_notification,
+    make_request,
+    make_result,
+    normalize_session_update,
+)
+from corsi.substrate.acp.server import ACPServer, AgentSessionBackend
+from corsi.substrate.acp.stdio import SubprocessStdioStream, WireLogger
+
+__all__ = [
+    "ACPClient",
+    "ACPServer",
+    "AgentSessionBackend",
+    "AllowAllPermissionHandler",
+    "DenyAllPermissionHandler",
+    "ERR_INTERNAL",
+    "ERR_INVALID_PARAMS",
+    "ERR_INVALID_REQUEST",
+    "ERR_METHOD_NOT_FOUND",
+    "ERR_PARSE",
+    "JSONRPC_VERSION",
+    "JsonRpcError",
+    "METHOD_INITIALIZE",
+    "METHOD_REQUEST_PERMISSION",
+    "METHOD_SESSION_CANCEL",
+    "METHOD_SESSION_CLOSE",
+    "METHOD_SESSION_LOAD",
+    "METHOD_SESSION_NEW",
+    "METHOD_SESSION_PROMPT",
+    "METHOD_SESSION_UPDATE",
+    "SubprocessStdioStream",
+    "WireLogger",
+    "decode_line",
+    "encode_message",
+    "make_error",
+    "make_notification",
+    "make_request",
+    "make_result",
+    "normalize_session_update",
+]

@@ -333,7 +333,7 @@ When adding a Harness, reuse `AgentTarget` and shared Worker execution helpers b
 
 JiuwenSwarm's `materialize_benchmark` prepares initial directories, and `resources.yaml` declares evolvable categories such as `prompt` and `skill`. After preparation, the framework versions candidates and passes the actual evaluated snapshot directory to the runner.
 
-For example, when Optimize edits `prompts/system.md` from A to B, `JiuwenSwarmAdapter` reads B from the candidate directory passed to it—never back from seed A. [Resource setup](../../../corsi/harness/jiuwenswarm/__init__.py) · [Task runner](../../../corsi/harness/jiuwenswarm/runner.py)
+For example, when Optimize edits `prompts/system.md` from A to B, `JiuwenSwarmAdapter` reads B from the candidate directory passed to it—never back from seed A. [Resource setup](../../../corsi/harness/jiuwenswarm/__init__.py) · [ACP transport](../../../corsi/harness/transport/acp.py)
 
 New runners accept candidate directory, question, working directory, and execution context, returning answer, trace, usage, and errors. JiuwenSwarm implements async execution in `arun_task` while the base class provides sync wrappers. Clean up launched resources on timeout or cancellation.
 

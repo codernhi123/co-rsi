@@ -1,0 +1,341 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Offline unit tests for RuntimeProvider implementations."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import stat
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+import pytest
+import yaml
+from dotenv import dotenv_values
+
+from corsi.harness.runtime import (
+    DirectCliRuntimeProvider,
+    JiuwenSwarmRuntimeProvider,
+    RemoteGatewayRuntimeProvider,
+)
+
+
+def _write_exec_script(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _make_fake_init(path: Path, *, record_stdin_path: Path | None = None) -> Path:
+    record_snippet = (
+        f"Path({str(record_stdin_path)!r}).write_text(data, encoding='utf-8')\n" if record_stdin_path else ""
+    )
+    return _write_exec_script(
+        path,
+        f"""
+import os
+import sys
+from pathlib import Path
+
+data = sys.stdin.read()
+{record_snippet}
+home = Path(os.environ["JIUWENSWARM_HOME"])
+cfg_dir = home / "config"
+cfg_dir.mkdir(parents=True, exist_ok=True)
+(cfg_dir / "config.yaml").write_text(
+    "memory:\\n  plugin:\\n    default_enabled: true\\nother: preserved\\n",
+    encoding="utf-8",
+)
+""",
+    )
+
+
+def _make_fake_app(path: Path, *, pid_file: Path | None = None) -> Path:
+    pid_snippet = f"Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n" if pid_file else ""
+    return _write_exec_script(
+        path,
+        f"""
+import os
+import signal
+import socket
+import sys
+import time
+from pathlib import Path
+
+dotenv_path = Path(sys.argv[sys.argv.index("--dotenv") + 1])
+values = {{}}
+for line in dotenv_path.read_text(encoding="utf-8").splitlines():
+    if "=" in line:
+        k, v = line.split("=", 1)
+        values[k] = v
+
+host = values["GATEWAY_HOST"]
+port = int(values["GATEWAY_PORT"])
+{pid_snippet}
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind((host, port))
+srv.listen(4)
+srv.settimeout(0.1)
+
+running = True
+def _stop(_sig, _frame):
+    global running
+    running = False
+
+signal.signal(signal.SIGTERM, _stop)
+while running:
+    try:
+        conn, _ = srv.accept()
+        conn.close()
+    except TimeoutError:
+        pass
+srv.close()
+""",
+    )
+
+
+def _make_failing_app(path: Path, *, message: str = "boom startup error", code: int = 7) -> Path:
+    return _write_exec_script(
+        path,
+        f"""
+import sys
+sys.stderr.write({message!r} + "\\n")
+sys.stderr.flush()
+raise SystemExit({code})
+""",
+    )
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.unit
+def test_direct_cli_provider_start_stop_and_owned_cleanup(tmp_path):
+    provider = DirectCliRuntimeProvider(
+        "dsh",
+        model_env={"OPENAI_API_KEY": "k-base", "OPENAI_MODEL": "m-base"},
+    )
+    candidate_dir = tmp_path / "candidate"
+    candidate_dir.mkdir()
+
+    handle = asyncio.run(
+        provider.start(
+            working_dir=tmp_path / "work",
+            model_env={"OPENAI_API_KEY": "k-override"},
+            candidate_dir=candidate_dir,
+        )
+    )
+    try:
+        assert handle.backend == "dsh"
+        assert handle.spawn_spec.command == ("dsh", "--profile", "acp")
+        assert handle.home_dir is not None and handle.home_dir.is_dir()
+        assert handle.spawn_spec.env["HOME"] == str(handle.home_dir)
+        assert handle.spawn_spec.env["OPENAI_API_KEY"] == "k-override"
+        assert handle.spawn_spec.env["OPENAI_MODEL"] == "m-base"
+        assert handle.spawn_spec.env["CORSI_CANDIDATE_DIR"] == str(candidate_dir.resolve())
+        assert handle.metadata["owns_home_dir"] is True
+        assert handle.working_dir == (tmp_path / "work").resolve()
+        owned_home = handle.home_dir
+    finally:
+        asyncio.run(provider.stop(handle))
+
+    assert not owned_home.exists()
+    # Idempotent stop.
+    asyncio.run(provider.stop(handle))
+
+
+@pytest.mark.unit
+def test_direct_cli_provider_preserves_caller_home_and_cleans_on_error(tmp_path):
+    caller_home = tmp_path / "caller-home"
+    provider = DirectCliRuntimeProvider("pi", home_dir=caller_home)
+    handle = asyncio.run(provider.start())
+    assert handle.metadata["owns_home_dir"] is False
+    assert handle.spawn_spec.command == ("pi-acp",)
+    asyncio.run(provider.stop(handle))
+    assert caller_home.is_dir()
+
+    bad_provider = DirectCliRuntimeProvider("codex", candidate_binary=tmp_path / "missing-codex")
+    with pytest.raises(FileNotFoundError, match="refusing PATH fallback"):
+        asyncio.run(bad_provider.start())
+
+
+@pytest.mark.unit
+def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path):
+    stdin_record = tmp_path / "init_stdin.txt"
+    pid_file = tmp_path / "app.pid"
+    init_bin = _make_fake_init(tmp_path / "bin" / "jiuwenswarm-init", record_stdin_path=stdin_record)
+    app_bin = _make_fake_app(tmp_path / "bin" / "jiuwenswarm-app", pid_file=pid_file)
+    acp_dir = tmp_path / "acp_bin"
+    acp_bin = _write_exec_script(acp_dir / "jiuwenswarm-acp", "pass")
+
+    candidate_dir = tmp_path / "candidate"
+    (candidate_dir / "skills").mkdir(parents=True)
+    (candidate_dir / "skills" / "demo.md").write_text("# Demo skill\n", encoding="utf-8")
+    (candidate_dir / "config").mkdir(parents=True)
+    (candidate_dir / "config" / "config.yaml").write_text(
+        "memory:\n  plugin:\n    default_enabled: true\ncandidate_key: yes\n",
+        encoding="utf-8",
+    )
+
+    provider = JiuwenSwarmRuntimeProvider(
+        app_bin=app_bin,
+        init_bin=init_bin,
+        acp_bin=acp_bin,
+        work_mode="auto",
+        ready_timeout_sec=5.0,
+        stop_timeout_sec=2.0,
+    )
+
+    handle = asyncio.run(
+        provider.start(
+            candidate_dir=candidate_dir,
+            model_env={
+                "OPENAI_BASE_URL": "http://127.0.0.1:19999/v1",
+                "OPENAI_API_KEY": "sk-egress-test",
+                "MODEL_NAME": "gpt-test",
+            },
+        )
+    )
+    owned_home = handle.home_dir
+    assert owned_home is not None
+    pid = int(pid_file.read_text(encoding="utf-8"))
+
+    try:
+        assert stdin_record.read_text(encoding="utf-8") == "en\n"
+        assert handle.gateway_url is not None
+        parsed = urlparse(handle.gateway_url)
+        assert parsed.scheme == "ws"
+        assert parsed.hostname == "127.0.0.1"
+        assert parsed.path == "/acp"
+        assert parsed.port == handle.metadata["gateway_port"]
+
+        ports = {
+            handle.metadata["agent_port"],
+            handle.metadata["gateway_port"],
+            handle.metadata["web_port"],
+        }
+        assert len(ports) == 3
+
+        # config.yaml disables cross-session memory plugin even after candidate override.
+        cfg = yaml.safe_load((owned_home / "config" / "config.yaml").read_text(encoding="utf-8"))
+        assert cfg["memory"]["plugin"]["default_enabled"] is False
+        assert cfg["work_mode"] == "auto"
+        assert cfg["candidate_key"] is True
+        assert (owned_home / "skills" / "demo.md").read_text(encoding="utf-8") == "# Demo skill\n"
+
+        # All three dotenv files exist with mode 0o600 and mapped EgressGateway values.
+        for rel in ("isolated.env", "config/.env", "infra/config/.env"):
+            env_path = owned_home / rel
+            assert env_path.is_file()
+            mode = stat.S_IMODE(env_path.stat().st_mode)
+            assert mode == 0o600
+            vals = dotenv_values(env_path)
+            assert vals["JIUWENSWARM_DATA_DIR"] == str(owned_home)
+            assert vals["JIUWENSWARM_HOME"] == str(owned_home)
+            assert vals["API_BASE"] == "http://127.0.0.1:19999/v1"
+            assert vals["API_KEY"] == "sk-egress-test"
+            assert vals["OPENAI_BASE_URL"] == "http://127.0.0.1:19999/v1"
+            assert vals["OPENAI_API_KEY"] == "sk-egress-test"
+            assert vals["MODEL_NAME"] == "gpt-test"
+            assert vals["MODEL_PROVIDER"] == "OpenAI"
+            assert vals["ENDPOINT_PROFILE"] == "openai"
+            assert vals["AGENT_PORT"] == str(handle.metadata["agent_port"])
+            assert vals["AGENT_SERVER_PORT"] == str(handle.metadata["agent_port"])
+            assert vals["GATEWAY_PORT"] == str(handle.metadata["gateway_port"])
+            assert vals["WEB_PORT"] == str(handle.metadata["web_port"])
+
+        # SpawnSpec has isolated HOME, gateway_url, and PATH containing app_bin and acp_bin dirs.
+        assert handle.spawn_spec.command == (str(acp_bin.resolve()), "--gateway-url", handle.gateway_url)
+        assert handle.spawn_spec.env["HOME"] == str((owned_home / "acp_home").resolve())
+        path_parts = handle.spawn_spec.env["PATH"].split(":")
+        assert str(app_bin.parent.resolve()) in path_parts
+        assert str(acp_dir.resolve()) in path_parts
+        assert _pid_alive(pid)
+    finally:
+        asyncio.run(provider.stop(handle))
+
+    assert not _pid_alive(pid)
+    assert not owned_home.exists()
+    # Second stop is idempotent.
+    asyncio.run(provider.stop(handle))
+
+
+@pytest.mark.unit
+def test_jiuwenswarm_provider_early_exit_reports_stderr_and_cleans_up(tmp_path):
+    app_bin = _make_failing_app(tmp_path / "bin" / "jiuwenswarm-app", message="fatal config mismatch", code=9)
+    provider = JiuwenSwarmRuntimeProvider(
+        app_bin=app_bin,
+        init_bin=None,
+        ready_timeout_sec=3.0,
+    )
+    with pytest.raises(RuntimeError, match="exited early with code 9.*fatal config mismatch"):
+        asyncio.run(provider.start())
+
+
+@pytest.mark.unit
+def test_jiuwenswarm_provider_without_init_bin_creates_disabled_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    app_bin = _make_fake_app(tmp_path / "bin" / "jiuwenswarm-app")
+    caller_home = tmp_path / "supplied-js-home"
+    provider = JiuwenSwarmRuntimeProvider(
+        app_bin=app_bin,
+        ready_timeout_sec=5.0,
+        stop_timeout_sec=2.0,
+    )
+    handle = asyncio.run(provider.start(home_dir=caller_home))
+    try:
+        cfg = yaml.safe_load((caller_home / "config" / "config.yaml").read_text(encoding="utf-8"))
+        assert cfg["memory"]["plugin"]["default_enabled"] is False
+        assert handle.metadata["owns_home_dir"] is False
+        assert handle.spawn_spec.command == ("jiuwenswarm-acp", "--gateway-url", handle.gateway_url)
+    finally:
+        asyncio.run(provider.stop(handle))
+    assert caller_home.is_dir()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "",
+        "http://127.0.0.1:8080/acp",
+        "https://example.com/acp",
+        "ws://",
+        "ws://:8080/acp",
+        "not-a-url",
+    ],
+)
+def test_remote_gateway_provider_rejects_invalid_urls(bad_url):
+    with pytest.raises(ValueError, match="Invalid gateway_url"):
+        RemoteGatewayRuntimeProvider(bad_url)
+
+
+@pytest.mark.unit
+def test_remote_gateway_provider_valid_url_and_noop_stop(tmp_path):
+    caller_home = tmp_path / "remote-home"
+    provider = RemoteGatewayRuntimeProvider("wss://gateway.example.com/acp", home_dir=caller_home)
+    handle = asyncio.run(provider.start())
+    assert handle.gateway_url == "wss://gateway.example.com/acp"
+    assert handle.spawn_spec.command == ("jiuwenswarm-acp", "--gateway-url", "wss://gateway.example.com/acp")
+    assert handle.spawn_spec.env["HOME"] == str(caller_home.resolve())
+    assert handle.metadata["owns_home_dir"] is False
+
+    asyncio.run(provider.stop(handle))
+    assert caller_home.is_dir()
+
+    # Without caller home_dir, owned temp HOME is cleaned up cleanly without touching any process.
+    temp_provider = RemoteGatewayRuntimeProvider("ws://127.0.0.1:9999/acp")
+    temp_handle = asyncio.run(temp_provider.start())
+    owned = temp_handle.home_dir
+    assert owned is not None and owned.is_dir()
+    asyncio.run(temp_provider.stop(temp_handle))
+    assert not owned.exists()

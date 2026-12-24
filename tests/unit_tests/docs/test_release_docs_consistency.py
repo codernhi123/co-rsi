@@ -138,11 +138,15 @@ def test_third_party_notice_clean_and_synced() -> None:
     assert "src/corsi/" not in root_text
     assert not runtime_notice.exists()
     pyproject = tomllib.loads((PROJECT / "pyproject.toml").read_text(encoding="utf-8"))
-    force_include = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
-    assert (
-        force_include["Third_Party_Open_Source_Software_Notice.txt"]
-        == "corsi/substrate/container/runtime/Third_Party_Open_Source_Software_Notice.txt"
+    force_include = (
+        pyproject.get("tool", {})
+        .get("hatch", {})
+        .get("build", {})
+        .get("targets", {})
+        .get("wheel", {})
+        .get("force-include", {})
     )
+    assert "Third_Party_Open_Source_Software_Notice.txt" not in force_include
 
 
 def test_cli_reference_matches_live_parser() -> None:

@@ -17,7 +17,7 @@
 1. **单文件实验配置（推荐）**：在实验 YAML 中配置 `target.kind: agent`、`scope`（`editable` / `modules`）与 `orchestrator.use: dgm`，基础 SearchQA 示例参见 [examples/searchqa/recipe.yaml](../../../examples/searchqa/recipe.yaml) 与 [recipe.yaml](recipe.yaml)。
 2. **Recipe 组合**：将 [recipe.yaml](recipe.yaml) 合入完整 Recipe，按需覆盖 `orchestrator.config` 与 `orchestrator.operators`（默认绑定 `dgm_reflection` + `direct_llm_patch` + `resource_guard`，其中 `direct_llm_patch` 需提供 `objective`；如需开启自指 Worker，在 `worker` 中配置 `source: candidate_snapshot` 并绑定 `native_agent`）。
 
-准备好 Python 环境、数据、Docker（构建框架镜像 `corsi-corsi:latest`）与模型环境变量（`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME`，可在项目根目录 `.env` 或环境中配置）后，执行自检并启动运行：
+准备好 Python 环境、数据与模型环境变量（`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME`，可在项目根目录 `.env` 或环境中配置）后，执行自检并启动运行（默认零镜像 ACP 运行；如需容器隔离可构建可选 `corsi-liteagent:latest`）：
 
 ```sh
 corsi doctor --config my-dgm-recipe.yaml --components

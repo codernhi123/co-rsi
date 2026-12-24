@@ -72,7 +72,7 @@ def test_official_cli_surfaces_transient_http_errors_for_nested_requirements(
     from types import SimpleNamespace
 
     pytest.importorskip("swebench")
-    import requests
+    requests = pytest.importorskip("requests")
     from swebench.harness.test_spec import python as test_spec
 
     from corsi.adapters.benchmark.swebench import official
@@ -151,9 +151,8 @@ def django_checkout(tmp_path, monkeypatch):
 def test_official_cli_loads_fixed_dependency_includes_without_network(monkeypatch, django_checkout):
     import runpy
 
-    import requests
-
     pytest.importorskip("swebench")
+    requests = pytest.importorskip("requests")
     from swebench.harness.test_spec import python as test_spec
 
     from corsi.adapters.benchmark.swebench import official
@@ -183,7 +182,7 @@ def test_lite_preparation_freezes_official_fallback_and_nested_setup_files(monke
     pytest.importorskip("swebench")
     pa = pytest.importorskip("pyarrow")
     import pyarrow.parquet as parquet
-    import requests
+    requests = pytest.importorskip("requests")
     from swebench.harness.test_spec import python as test_spec
 
     from corsi.adapters.benchmark.swebench import dependencies, lite, official, workspace_source
@@ -259,7 +258,7 @@ def test_official_offline_environment_lookup_fails_closed_before_dispatch(monkey
     import runpy
 
     pytest.importorskip("swebench")
-    import requests
+    requests = pytest.importorskip("requests")
     from swebench.harness.test_spec import python as test_spec
 
     from corsi.adapters.benchmark.swebench import official
@@ -330,9 +329,8 @@ def test_official_cli_falls_back_to_bounded_http_for_unusable_cache(monkeypatch,
     import runpy
     from types import SimpleNamespace
 
-    import requests
-
     pytest.importorskip("swebench")
+    requests = pytest.importorskip("requests")
     from swebench.harness.test_spec import python as test_spec
 
     from corsi.adapters.benchmark.swebench import official
@@ -507,15 +505,13 @@ def test_experiment_uses_exact_manifest_and_rejects_changed_digest(tmp_path, mon
 @pytest.mark.skipif(os.name == "nt", reason="Formal archive publication requires directory fsync")
 def test_recipe_grader_keeps_private_rows_out_of_target_input(tmp_path, monkeypatch):
     from dataclasses import replace
-    from types import SimpleNamespace
 
     from corsi.adapters.benchmark.pinned_data import digest, encode
     from corsi.adapters.benchmark.swebench import benchmark
-    from corsi.adapters.target.harness.agent import AgentTarget
+    from corsi.adapters.target.agent import _TaskArtifacts
     from corsi.contracts.benchmark import AdapterError, Task
     from corsi.contracts.models import FileState
     from corsi.kernel.evaluation.evaluator import _execution_result
-    from corsi.substrate.metering.external_usage import UsageStats
     from corsi.substrate.preparation import PreparationContext, ScoringContext
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, build_snapshot
 
@@ -579,33 +575,48 @@ def test_recipe_grader_keeps_private_rows_out_of_target_input(tmp_path, monkeypa
         "diff --git a/example.txt b/example.txt\n--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-old\n+new\n"
     )
 
-    def run_task(resources, prompt, working, *, ctx):
-        assert ctx["repository_workspace"] == descriptor
-        assert ctx["execution"] == prepared["conditions"]["execution"]
-        ctx["git_patch"] = expected_patch.encode("utf-8")
-        return "", [], UsageStats(prompt_tokens=7, completion_tokens=3, total_tokens=10, llm_calls=1), None
-
     def fake_evaluation(instance, patch, *, timeout):
         assert instance == row
         assert patch == expected_patch
         assert timeout == 10
         return dict(run_id="evaluation", resolved=1.0, status="resolved")
 
-    target = AgentTarget.__new__(AgentTarget)
-    target.directory, target.run_id = tmp_path, "smoke"
-    target.execution = prepared["conditions"]["execution"]
-    target.config = dict(backend="jiuwenswarm", provider="mock", max_retry_tokens=None, max_tokens=32)
-    monkeypatch.setattr(
-        target,
-        "_model_config",
-        lambda: dict(
-            api_key="test-key",
-            base_url="http://localhost",
-            model_name="test-model",
-            max_tokens=32,
-        ),
-    )
-    monkeypatch.setattr(target, "_adapter", lambda *_: SimpleNamespace(run_task=run_task))
+    class _FakeGitTarget:
+        requires_usage = True
+        directory = tmp_path
+        run_id = "smoke"
+        execution = prepared["conditions"]["execution"]
+
+        def execute(self, snapshot_id, target_task, *, timeout):
+            del snapshot_id, timeout
+            assert target_task.execution_input == {"workspace": descriptor}
+            assert self.execution == prepared["conditions"]["execution"]
+            patch_ref = _TaskArtifacts(tmp_path, "smoke").write_patch("git_patch", expected_patch.encode("utf-8"))
+            return dict(
+                status="completed",
+                elapsed=0.01,
+                output={
+                    "task_id": target_task.task_id,
+                    "content_id": target_task.content_id,
+                    "repetition": target_task.repetition,
+                    "model_patch": expected_patch,
+                    "external_usage_complete": True,
+                    "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10},
+                },
+                artifacts=[patch_ref],
+                result_artifacts={"git_patch": patch_ref},
+                usage={"tokens": 10},
+                token_usage={
+                    "provider": "mock",
+                    "model": "test-model",
+                    "complete": True,
+                    "usage_unknown": False,
+                    "usage": {"input_tokens": 7, "output_tokens": 3},
+                    "granularity": "aggregate",
+                },
+            )
+
+    target = _FakeGitTarget()
     monkeypatch.setenv("CORSI_EXECUTION_ID", "execute")
     execution = target.execute(root.snapshot_id, task, timeout=10)
     output = _execution_result(execution, task, root.snapshot_id, target)

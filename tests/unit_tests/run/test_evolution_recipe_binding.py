@@ -92,18 +92,16 @@ def test_jiuwen_and_current_liteagent_method_assembly_coexist(tmp_path, monkeypa
                 no_access=["config/**", "components.yaml"],
             )
 
-    image = "liteagent-test:explicit"
     for method, flow in (("component", "default"), ("ace", "ace"), ("opro", "opro"), ("ahe", "ahe")):
         mini = plan_experiment(
             write_config(
                 tmp_path / ("mini-" + method + ".yaml"),
                 method=method,
-                overrides=dict(agent=dict(target=dict(container_image=image), worker=dict(container_image=image))),
             ),
             tmp_path / ("mini-" + method),
         )["recipe"]
         assert mini["orchestrator"]["use"] == flow
-        assert mini["target"]["adapter"]["config"]["container_image"] == image
-        assert mini["worker"]["client"]["config"]["container_image"] == image
+        assert "container_image" not in mini["target"]["adapter"]["config"]
+        assert "container_image" not in mini["worker"]["client"]["config"]
         assert mini["target"]["adapter"]["config"]["backend"] == "liteagent"
         assert mini["worker"]["client"]["config"]["backend"] == "liteagent"

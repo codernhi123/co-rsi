@@ -13,6 +13,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import uuid
 from functools import partial
@@ -410,11 +411,28 @@ def _validate_candidate(core, staged, job_root, relative, local, attempt):
         "OPENAI_API_KEY=offline-validation\nOPENAI_BASE_URL=http://127.0.0.1:1\nMODEL_NAME=offline-validation\n",
         encoding="utf-8",
     )
-    (command,) = core.build_pipeline(staged, smoke, relative, core.DEFAULT_IMAGE, offline_env, ("prepare",))
+    read_settings = getattr(core, "read_settings", None)
+    configured_image = read_settings(staged).get("image") if callable(read_settings) else None
+    image = str(configured_image or core.DEFAULT_IMAGE).strip()
     (core.local_runs_dir(staged) / smoke).mkdir(parents=True, exist_ok=True)
-    argv = command["argv"]
-    if local:
-        argv = [*argv[:2], "--network", "none", *argv[2:], "--offline"]
+    if image:
+        (command,) = core.build_pipeline(staged, smoke, relative, image, offline_env, ("prepare",))
+        argv = command["argv"]
+        if local:
+            argv = [*argv[:2], "--network", "none", *argv[2:], "--offline"]
+    else:
+        output_dir = core.local_runs_dir(staged) / smoke / "experiment"
+        argv = [
+            sys.executable,
+            "-m",
+            "corsi",
+            "prepare",
+            "--config",
+            str(staged / relative),
+            "--output",
+            str(output_dir),
+            *(["--offline"] if local else []),
+        ]
     log = job_root / f"prepare-{attempt}.log"
     _check_cancelled(job_root)
     code = core.run_preparation_step(smoke, argv, log)

@@ -256,29 +256,6 @@ def diagnose(
                 generated_resources=plan.get("generated_resources", ()) if plan else (),
             )
         )
-        from corsi.application.broker_environment import model_call_cap, readiness
-
-        experiment_config = plan["resolved"]["config"] if plan else {}
-        broker_config = experiment_config.get("broker", {})
-        with model_call_cap(broker_config.get("max_calls")):
-            broker = (
-                readiness(
-                    resolved.execution_config,
-                    offline=offline,
-                    cancelled=cancelled,
-                    experiment=experiment_config,
-                    dataset_cache=dataset_cache,
-                )
-                if scope_ok
-                else []
-            )
-        if broker:
-            for item in checks:
-                if item["id"] == "container.runtime" and item["reason"] == (
-                    "Broker connection and image availability are not verified"
-                ):
-                    item.update(status="skip", required=False, reason="See broker.readiness", remediation="")
-            checks.extend(broker)
         if plan is not None and scope_ok:
             from corsi.adapters.benchmark.lifecycle import benchmark_broker_readiness
 

@@ -79,9 +79,10 @@ def test_jiuwen_ahe_accepts_shared_nullable_budget_without_expanding_permissions
     assert worker["config"]["edit_max_turns"] == 30 and worker["config"]["edit_timeout"] == 1200
 
 
-def test_jiuwen_ahe_compatibility_keeps_custom_operator_bindings_visible(tmp_path):
+def test_jiuwen_ahe_compatibility_keeps_custom_operator_bindings_visible(tmp_path, monkeypatch):
     from tests.unit_tests.run.experiment_configurations import configuration
 
+    _native(tmp_path, monkeypatch)
     config = configuration(
         benchmark="searchqa",
         method="ahe",

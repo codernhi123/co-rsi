@@ -1,23 +1,28 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Standalone entry: python -m corsi.lab.server --root <existing checkout>."""
 
+from __future__ import annotations
+
 import argparse
+import asyncio
+import atexit
 import importlib.util
+import json
 import logging
 import mimetypes
-import os
-import subprocess
-import sys
+import signal
+import threading
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote
 
-from . import swarm_environment
-from .agent_client import AgentClient
 from .harnesses import Registry
 from .http import JsonHandler, LocalServer
+from .interactive import LabInteractiveController, SessionBusyError, default_liteagent_spawn_spec
 
 APP = Path(__file__).resolve().parent
 LOGGER = logging.getLogger(__name__)
+CONTROL_TIMEOUT_SEC = 30.0
+TURN_TIMEOUT_SEC = 300.0
 
 
 def load_api():
@@ -28,32 +33,41 @@ def load_api():
     return api
 
 
-def attach_agent(server, client):
-    health = client.request("/health")
-    if health.get("root") != str(server.root):
-        raise RuntimeError("Agent 服务绑定了其他工作区")
-    if not health.get("planners"):
-        raise RuntimeError("旧版 Agent 服务仍在运行，请先用 corsi-lab-agent --root <目录> --stop 停止空闲服务")
-    server.planners = health["planners"]
-    server.agent_client = client
-    server.agent_launcher = client.launch
-    server.agent_enabled = True
+def _default_planners():
+    return {
+        "default": "liteagent",
+        "runtimes": [
+            {
+                "id": "liteagent",
+                "label": "LiteAgent (ACP)",
+                "available": True,
+                "version": "builtin-acp",
+                "reason": "",
+            }
+        ],
+    }
 
 
 def capabilities(server, snapshot=None):
-    planners = server.planners
-    if planners:
-        items = (snapshot or server.registry.view())["items"]
-        ready = {item["id"] for item in items if item["connected"] and "planner" in item["ready"]}
-        planners = {
-            "default": planners["default"] if planners["default"] in ready else "liteagent",
-            "runtimes": [item for item in planners["runtimes"] if item["id"] in ready],
+    snapshot = snapshot or server.registry.view()
+    items = snapshot["items"]
+    ready = {item["id"] for item in items if item["connected"] and "planner" in item["ready"]}
+    runtimes = [
+        {
+            "id": item["id"],
+            "label": item["label"],
+            "available": True,
+            "version": item.get("version", ""),
+            "reason": "",
         }
-    dataset = not planners or any(row["id"] == "codex" for row in planners["runtimes"])
+        for item in items
+        if item["id"] in ready
+    ]
+    default = "liteagent" if "liteagent" in ready else next(iter(ready), "liteagent")
     return {
-        "assistant": server.agent_enabled,
-        "dataset_agent": server.agent_enabled and dataset,
-        "planners": planners,
+        "assistant": True,
+        "dataset_agent": False,
+        "planners": {"default": default, "runtimes": runtimes},
     }
 
 
@@ -64,34 +78,15 @@ def prepare_request(server, path, params):
     if checked and params["harness_revision"] != server.registry.revision():
         raise ValueError("Harness 接入已更新，请刷新后重新核对方案")
     if path == "/api/dataset-import" and params.get("action") not in ("inspect", "apply", "cancel"):
-        if not capabilities(server)["dataset_agent"]:
-            raise ValueError("生成数据集适配代码需要启用助手并配置 Codex CLI")
-    if path != "/api/experiment-assistant" or params.get("action") != "plan":
-        return
-    if not server.agent_enabled:
-        raise ValueError("助手已禁用，请移除 --no-agent 后重新启动")
-    if server.planners and not params.get("id"):
-        config = server.api.load_core().models.read(server.root)
-        saved = config["roles"].get("planner", {}).get("backend")
-        default = capabilities(server)["planners"]["default"]
-        runtime = params.setdefault("planner_runtime", saved or default)
-        if not runtime:
-            raise ValueError("请选择已接入的规划助手")
-        server.registry.require("planner", runtime)
+        raise ValueError("AI 数据集适配生成需要外部宿主 Agent launcher")
 
 
 def dispatch(server, method, path, query, body):
     registry = server.registry
     if path == "/api/harnesses":
         if method == "POST" and body.get("action") == "install":
-            if body.get("id") != "jiuwenswarm" or body.get("confirm") is not True or not server.agent_client:
-                raise ValueError("请在启用规划助手后明确确认安装 JiuwenSwarm")
-            if body.get("revision") != registry.revision():
-                raise ValueError("环境配置已更新，请重新检测")
-            swarm_environment.install()
-            snapshot = registry.view(probe=True)
-        else:
-            snapshot = registry.change(body) if method == "POST" else registry.view()
+            raise ValueError("请通过用户环境手动安装可选外部 Harness 运行时")
+        snapshot = registry.change(body) if method == "POST" else registry.view()
         return dict(success=True, harnesses=snapshot, capabilities=capabilities(server, snapshot))
     if method == "POST":
         prepare_request(server, path, body)
@@ -99,7 +94,7 @@ def dispatch(server, method, path, query, body):
     token = context.set(None if path == "/api/resume" else registry)
     try:
         result = server.api.dispatch(
-            method, path, query, body, default_root=str(server.root), native_agent=server.agent_launcher
+            method, path, query, body, default_root=str(server.root), native_agent=None
         )
     finally:
         context.reset(token)
@@ -111,7 +106,183 @@ def dispatch(server, method, path, query, body):
     return result
 
 
-def make_server(root, port=8080, *, launcher=None):
+class _AsyncLoopRunner:
+    """Dedicated background asyncio event loop thread for LabInteractiveController."""
+
+    def __init__(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        self._stop_lock = threading.Lock()
+        self._stopped = False
+        self._thread = threading.Thread(target=self._run, name="corsi-lab-interactive", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_forever()
+
+    def call(self, coro, *, timeout: float = CONTROL_TIMEOUT_SEC):
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            future.cancel()
+            raise
+
+    def stop(self) -> None:
+        with self._stop_lock:
+            if self._stopped:
+                return
+            self._stopped = True
+        if not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(timeout=5.0)
+        if not self._loop.is_closed():
+            self._loop.close()
+
+
+def _resolve_within_root(root: Path, raw_path: str | Path) -> Path:
+    candidate = Path(raw_path)
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root.resolve()):
+        raise ValueError("Path escapes lab workspace root")
+    return resolved
+
+
+def _resolve_planner_model_env(server) -> dict[str, str]:
+    """Read saved planner model credentials from rsi_lab_models into subprocess env."""
+    try:
+        core = server.api.load_core()
+        models = core.models
+        config = models.read(server.root)
+        if not config.get("revision"):
+            prior = models.legacy(server.root, core.read_settings(server.root))
+            if prior:
+                config = {**config, "profiles": [prior], "default_id": "legacy"}
+        profile = models.selected(config, "planner", backend="liteagent")
+    except Exception:  # noqa: BLE001 - fall back to ambient environment when unconfigured
+        LOGGER.debug("Skipping saved planner model lookup", exc_info=True)
+        return {}
+    if not isinstance(profile, dict):
+        return {}
+    env: dict[str, str] = {}
+    for src, dst in (("api_key", "OPENAI_API_KEY"), ("base_url", "OPENAI_BASE_URL"), ("model", "OPENAI_MODEL")):
+        val = profile.get(src)
+        if isinstance(val, str) and val.strip():
+            env[dst] = val.strip()
+    return env
+
+
+def _parse_cursor(raw_cursor: str | None) -> dict | None:
+    if not raw_cursor:
+        return None
+    parsed = json.loads(raw_cursor)
+    if not isinstance(parsed, dict):
+        raise ValueError("cursor must be a JSON object")
+    return parsed
+
+
+def _dispatch_interactive(server, method, path, query, body):
+    controller: LabInteractiveController = server.interactive_controller
+    runner: _AsyncLoopRunner = server.interactive_runner
+    if path == "/api/interactive/status" and method == "GET":
+        since = int(query.get("since") or 0)
+        snapshot = controller.status(since=since)
+        snapshot["harnesses"] = capabilities(server)["planners"]
+        return {"success": True, **snapshot}, 200
+    if path == "/api/interactive/start" and method == "POST":
+        recipe_path = _resolve_within_root(server.root, body["recipe_path"]) if body.get("recipe_path") else None
+        harness_label = str(body.get("harness") or "liteagent")
+        if body.get("command"):
+            spec = controller.external_spawn_spec(body["command"], env=body.get("env"))
+            if harness_label == "liteagent":
+                harness_label = "custom"
+        else:
+            planner_env = _resolve_planner_model_env(server)
+            if isinstance(body.get("env"), dict):
+                planner_env.update(body["env"])
+            spec = default_liteagent_spawn_spec(extra_env=planner_env)
+        session_id = runner.call(
+            controller.start(
+                spec,
+                inject_corsi_mcp=bool(body.get("inject_corsi_mcp", True)),
+                harness_label=harness_label,
+                recipe_path=recipe_path,
+            ),
+            timeout=CONTROL_TIMEOUT_SEC,
+        )
+        payload = {
+            "success": True,
+            "session_id": session_id,
+            "active_run_id": controller.active_run_id,
+            "harness": harness_label,
+        }
+        if controller.host.recipe_snapshot is not None:
+            payload["recipe"] = {
+                "path": str(controller.host.recipe_snapshot.path),
+                "sha256": controller.host.recipe_snapshot.sha256,
+            }
+        return payload, 200
+    if path == "/api/interactive/turn" and method == "POST":
+        result = runner.call(controller.send_turn(str(body.get("text") or "")), timeout=TURN_TIMEOUT_SEC)
+        return {"success": True, **result}, 200
+    if path == "/api/interactive/switch" and method == "POST":
+        spec = controller.external_spawn_spec(body["command"], env=body.get("env"))
+        harness_label = str(body.get("harness") or "custom")
+        session_id = runner.call(
+            controller.switch_harness(
+                spec,
+                inject_corsi_mcp=bool(body.get("inject_corsi_mcp", True)),
+                harness_label=harness_label,
+            ),
+            timeout=CONTROL_TIMEOUT_SEC,
+        )
+        return {
+            "success": True,
+            "session_id": session_id,
+            "active_run_id": controller.active_run_id,
+            "harness": harness_label,
+        }, 200
+    if path == "/api/interactive/recipe" and method == "GET":
+        return {"success": True, **controller.read_recipe()}, 200
+    if path == "/api/interactive/recipe" and method == "POST":
+        if body.get("recipe_path") and not body.get("expected_sha256"):
+            snap = controller.attach_recipe(_resolve_within_root(server.root, body["recipe_path"]))
+            return {
+                "success": True,
+                "status": "attached",
+                "attached": True,
+                "path": str(snap.path),
+                "sha256": snap.sha256,
+                "content": snap.content,
+            }, 200
+        result = controller.save_recipe_from_ui(
+            expected_sha256=str(body.get("expected_sha256") or ""),
+            content=body.get("content"),
+            patch=body.get("patch"),
+            validate=bool(body.get("validate", True)),
+        )
+        status = 200 if result.get("status") == "updated" else 409
+        return {"success": result.get("status") == "updated", **result}, status
+    if path == "/api/interactive/records" and method == "GET":
+        limit = int(query.get("limit") or 200)
+        cursor = _parse_cursor(query.get("cursor"))
+        run_dir = _resolve_within_root(server.root, query["run_dir"])
+        result = controller.get_run_records(
+            str(run_dir),
+            stream=str(query.get("stream") or "archive"),
+            cursor=cursor,
+            limit=limit,
+        )
+        return {"success": True, **result}, 200
+    if path == "/api/interactive/close" and method == "POST":
+        runner.call(controller.close(), timeout=CONTROL_TIMEOUT_SEC)
+        return {"success": True}, 200
+    return {"success": False, "error": f"Unknown interactive endpoint: {method} {path}"}, 404
+
+
+def make_server(root, port=8080):
     """Serve exactly one workspace using the same dispatcher as the plugin."""
     api = load_api()
     root = api.load_core().resolve_platform_root(root)
@@ -128,33 +299,18 @@ def make_server(root, port=8080, *, launcher=None):
                 for params in (query, body):
                     if params.get("root") and Path(params["root"]).resolve() != root:
                         raise ValueError("该服务绑定了其他工作区，请使用页面默认目录或以 --root 重新启动服务")
-                if method == "GET" and parsed.path == "/api/experiment-assistant/stream":
-                    assistant = server.api.load_experiment_assistant()
-                    core = server.api.load_core()
-                    job_id = str(query.get("id") or "").strip()
-                    launcher = (
-                        server.agent_launcher
-                        if getattr(server.agent_launcher, "__self__", None) is not None
-                        else None
-                    )
-                    token = core.models.registry.set(server.registry)
+                if parsed.path.startswith("/api/interactive/"):
+                    if method == "POST":
+                        body = {**query, **body}
                     try:
-                        payload, last_seq = assistant.stream_state(core, root, job_id, launcher=launcher)
-                    finally:
-                        core.models.registry.reset(token)
-                    self.begin_sse()
-                    sent_done = payload.get("status") != "planning"
-                    self.send_sse("done" if sent_done else "state", payload)
-                    while not sent_done:
-                        next_payload, next_seq = assistant.wait_stream(core, root, job_id, last_seq, timeout=15.0)
-                        if next_seq == last_seq and next_payload.get("status") == "planning":
-                            self.send_sse_comment("ping")
-                            payload = next_payload
-                            continue
-                        last_seq = next_seq
-                        payload = next_payload
-                        sent_done = payload.get("status") != "planning"
-                        self.send_sse("done" if sent_done else "state", payload)
+                        result, status = _dispatch_interactive(server, method, parsed.path, query, body)
+                    except SessionBusyError as exc:
+                        result, status = {"success": False, "error": str(exc)}, 409
+                    except TimeoutError as exc:
+                        result, status = {"success": False, "error": str(exc) or "Interactive request timed out"}, 504
+                    except (KeyError, ValueError, RuntimeError, FileNotFoundError) as exc:
+                        result, status = {"success": False, "error": str(exc)}, 400
+                    self.reply(result, status)
                     return
                 if method == "POST":
                     body = {**query, **body}
@@ -176,21 +332,30 @@ def make_server(root, port=8080, *, launcher=None):
 
     server = LocalServer(("127.0.0.1", port), Handler)
     server.api, server.root = api, root
+    server.registry = Registry(root, api.load_core(), lambda _probe: _default_planners())
+    server.interactive_runner = _AsyncLoopRunner()
+    server.interactive_controller = LabInteractiveController(root)
+    original_close = server.server_close
+    close_lock = threading.Lock()
+    closed = False
 
-    def unavailable(*_args, **_kwargs):
-        raise RuntimeError("Agent 服务未启用，请重新启动并移除 --no-agent")
+    def _close_with_interactive() -> None:
+        nonlocal closed
+        with close_lock:
+            if closed:
+                return
+            closed = True
+        try:
+            server.interactive_runner.call(server.interactive_controller.close(), timeout=5.0)
+        except Exception:  # noqa: BLE001
+            LOGGER.debug("Ignoring interactive controller shutdown error", exc_info=True)
+        try:
+            server.interactive_runner.stop()
+        finally:
+            original_close()
 
-    server.agent_launcher = launcher or unavailable
-    server.agent_enabled = launcher is not None
-    server.planners = None
-    server.agent_client = None
-
-    def planner_status(probe):
-        if probe and server.agent_client:
-            server.planners = server.agent_client.request("/recheck", {})["planners"]
-        return server.planners
-
-    server.registry = Registry(root, api.load_core(), planner_status)
+    server.server_close = _close_with_interactive
+    atexit.register(_close_with_interactive)
     return server
 
 
@@ -198,47 +363,26 @@ def main():
     parser = argparse.ArgumentParser(description="Start standalone RSI Lab in your browser")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--agent-port", type=int, default=8081)
-    parser.add_argument("--no-agent", action="store_true", help="Explicitly disable Agent features")
-    parser.add_argument("--agent-command", help="Use an explicit Codex-compatible CLI as the default planner")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    agent = None
-    # Bind ownership before launching a second service or changing any job state.
     server = make_server(args.root, args.port)
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+
+    def _handle_sigterm(_signum, _frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, _handle_sigterm)
     try:
-        if not args.no_agent:
-            command = [
-                sys.executable,
-                "-m",
-                "corsi.lab.agent_service",
-                "--root",
-                str(server.root),
-                "--port",
-                str(args.agent_port),
-            ]
-            if args.agent_command:
-                command += ["--command", args.agent_command]
-            client = AgentClient(server.root, args.agent_port)
-            if not client.ready():
-                agent = subprocess.Popen(
-                    command,
-                    cwd=APP.parents[1],
-                    start_new_session=os.name != "nt",
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-                )
-                client.wait_ready(agent)
-            attach_agent(server, client)
         LOGGER.info("RSI Lab: http://127.0.0.1:%s  root=%s", server.server_port, server.root)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, previous_sigterm)
         server.server_close()
         server.api.load_ownership().release_all()
-        # The Agent service deliberately survives a Web restart. Stop it explicitly
-        # through its authenticated shutdown endpoint when no task is running.
 
 
 if __name__ == "__main__":

@@ -17,8 +17,6 @@ config:
       model_api: auto
       reasoning_effort: high
       prompt_profile: qa_skill_v1
-      container_image: corsi-jiuwenswarm:latest
-      model_only_network: true
       trusted_model_gateway: true
       upstream_stream: true
     worker:

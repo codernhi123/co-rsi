@@ -26,7 +26,7 @@ def test_worker_gateway_options_are_not_forwarded_to_native_worker():
         "source_dir",
         "python_executable",
     }
-    with pytest.raises(ValueError, match="cannot use host runtime paths"):
+    with pytest.raises(ValueError, match="retired"):
         AgentClient.normalize_config(
             native(
                 container_image="fixture:jiuwen",

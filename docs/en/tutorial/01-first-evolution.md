@@ -11,10 +11,10 @@ Start with the standalone [browser interface](../how-to/setup/run-in-browser.md)
 After source installation, run from the checkout:
 
 ```sh
-uv run corsi-lab --no-agent
+uv run corsi-lab
 ```
 
-Open <http://127.0.0.1:8080>, save model settings, and select SearchQA, Harness, and LiteAgent. Prepare the runtime image via the [web guide](../how-to/setup/run-in-browser.md#prepare-the-runtime). Run a zero-attempt baseline and a one-attempt evolution with separate names and identical split sizes, then compare both records. Manual forms do not require the assistant; configure local Codex CLI and omit `--no-agent` to enable assistant features.
+Open <http://127.0.0.1:8080>, save model settings, and select SearchQA, Harness, and LiteAgent (or use the interactive ACP assistant at `#/agent`). Prepare the runtime image via the [web guide](../how-to/setup/run-in-browser.md#prepare-the-runtime). Run a zero-attempt baseline and a one-attempt evolution with separate names and identical split sizes, then compare both records. Manual forms work directly at `#/lab` without starting a chat session.
 
 ## CLI commands and reports
 

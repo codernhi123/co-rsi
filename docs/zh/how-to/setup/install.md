@@ -49,7 +49,7 @@ corsi doctor
 说明：
 
 - `corsi doctor` 遵循**只检不建**原则：检查 Python、Docker/Buildx、CPU 架构（Linux `x86_64` 与 Apple Silicon `arm64`）、本机镜像缓存与 `.env` 凭据指引。
-- 默认通过 `corsi image build --target framework` 或 `corsi run` 按包内定义在本机自动流式构建并缓存镜像；处于国内源或代理环境时，先导出构建透传变量：`CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL`、`CORSI_APT_MIRROR` 与 `HTTP_PROXY`/`HTTPS_PROXY`。若已有离线镜像归档，也可用 `docker load -i /path/to/image.tar` 或设置 `CORSI_IMAGE_REPOSITORY`。
+- 默认运行经零镜像统一 ACP 执行，无需构建任何容器镜像。Co-RSI 仅保留可选的精简隔离镜像 `liteagent`（`corsi image build --target liteagent`，标签 `corsi-liteagent:latest`）；旧版 `framework` 与各 Harness 重型镜像（`corsi-codex`、`corsi-claude`、`corsi-dsh`、`corsi-pi`、`corsi-jiuwenswarm`、`corsi-corsi`）均已退役。处于国内源或代理环境时，先导出构建透传变量：`CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL`、`CORSI_APT_MIRROR` 与 `HTTP_PROXY`/`HTTPS_PROXY`。
 - 通过 `corsi init --dir demo` 初始化空白可编辑工作区，或用 `corsi example fetch <name> --dest DIR` 按需拉取官方案例（含 `SHA-256` 校验）。
 
 ## 配置模型并检查运行环境
@@ -77,7 +77,7 @@ pip 用户在已激活的环境执行下表的命令。源码用户把命令开�
 
 | 你要做什么 | 从哪里开始 |
 | --- | --- |
-| 在浏览器运行第一个实验 | 从仓库根目录执行 `uv run corsi-lab --no-agent`，打开 <http://127.0.0.1:8080>，按[网页端指南](run-in-browser.md)选择案例。 |
+| 在浏览器运行第一个实验 | 从仓库根目录执行 `uv run corsi-lab`，打开 <http://127.0.0.1:8080>，按[网页端指南](run-in-browser.md)选择案例。 |
 | 在命令行运行第一个实验 | 按 [CLI 用户指南](../../tutorial/01-first-evolution.md) 准备 SearchQA 配置、启动运行和查阅结果。 |
 | 将 RSI Lab 安装到 WorkSwarm | 按 [RSI Lab 指南](../../../../plugins/rsi-lab/README.md) 设置安装位置、命名实例和连接，并从页面选择案例。 |
 
@@ -147,22 +147,18 @@ Claude Code 的公开发行物包含 SDK 和 CLI。闭源内核的 `claude-sourc
 
 从源码自动构建 JiuwenSwarm 镜像时，可设置 `CORSI_JIUWENSWARM_SOURCE_CACHE`，指向符合 `corsi agent setup --source-cache` 约定的本机 Git 缓存目录。各仓库须包含后端锁定的提交。镜像构建通过只读上下文使用缓存，依赖安装仍受锁文件约束。
 
-固定内核 Target 沿用已有 JiuwenSwarm 环境和原生资源。JiuwenSwarm Worker 默认通过 Broker Task 镜像执行，控制端只需安装 Co-RSI。可在顶层 `worker` 下覆盖镜像与预算。
+固定内核 Target 沿用已有 JiuwenSwarm 环境和原生资源。JiuwenSwarm Worker 统一通过 ACP（`execution: acp`）或托管环境进程（`execution: process`）执行，旧版 `execution: broker` 与 `corsi-jiuwenswarm:latest` 镜像已退役。可在顶层 `worker` 下覆盖预算配置。
 
 ```yaml
 worker:
   backend: jiuwenswarm
-  execution: broker
-  container_image: corsi-jiuwenswarm:latest
-  model_only_network: true
-  trusted_model_gateway: true
-  upstream_stream: true
+  execution: acp
   max_turns: 7
   max_calls: 10
   timeout: 220
 ```
 
-Broker 持有模型凭据。Worker 使用独立可信模板，将候选文件作为工作区数据。原生文件工具支持读取、新增和修改，回执记录支持的操作。Broker 模式在镜像不可用时报告准备错误。独立进程 Worker 使用 `execution: process` 和托管 `environment`，并移除容器选项。现有研究配置显式指定 `process`。旧 Recipe 引用在加载时统一转换为 `corsi.adapters.worker.client:AgentClient`，执行方式由 Worker 配置决定。冻结实现身份已变化的归档使用原发行版恢复。连续会话沿用原协议。
+独立进程 Worker 使用 `execution: process` 和托管 `environment`。旧 Recipe 引用在加载时统一转换为 `corsi.adapters.worker.client:AgentClient`，执行方式由 Worker 配置决定。冻结实现身份已变化的归档使用原发行版恢复。连续会话沿用原协议。
 
 源码 Target 在 Linux x86_64/Python 3.12 环境显式准备，首次准备会取得锁定来源并安装独立依赖：
 

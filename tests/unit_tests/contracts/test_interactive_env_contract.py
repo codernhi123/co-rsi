@@ -294,10 +294,8 @@ def test_liteagent_distinguishes_early_empty_stop_from_max_turns(tmp_path):
     import asyncio
     from types import SimpleNamespace
 
-    from openjiuwen.core.foundation.llm.schema.message import AssistantMessage
-    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
-
     from corsi.harness.liteagent.resources.runtime.agent import LiteAgent, TurnBudget
+    from corsi.harness.liteagent.resources.runtime.rail_base import AgentCard, AssistantResponse
     from corsi.harness.liteagent.resources.runtime.workspace import WorkspaceBundle
 
     def run_turns(max_turns):
@@ -306,7 +304,7 @@ def test_liteagent_distinguishes_early_empty_stop_from_max_turns(tmp_path):
         async def empty_model(_messages, *, tools=None):
             nonlocal calls
             calls += 1
-            return AssistantMessage(content="")
+            return AssistantResponse(content="")
 
         class DummyCallbacks:
             inputs = None

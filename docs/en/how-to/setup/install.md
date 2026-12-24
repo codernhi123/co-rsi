@@ -49,7 +49,7 @@ corsi doctor
 Notes:
 
 - `corsi doctor` follows a **check-only, never build** contract: it inspects Python, Docker/Buildx, CPU architecture (Linux `x86_64` or Apple Silicon `arm64`), local image cache, and `.env` credential hints.
-- By default, `corsi image build --target framework` or `corsi run` builds and caches container images locally from package definitions. In restricted networks or behind domestic mirrors, export build-arg env vars first: `CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, `CORSI_APT_MIRROR`, and `HTTP_PROXY`/`HTTPS_PROXY`. If you already have an offline image archive, load it with `docker load -i /path/to/image.tar` or set `CORSI_IMAGE_REPOSITORY`.
+- Default runs execute over zero-image unified ACP without building container images. Only the optional `liteagent` isolation image (`corsi image build --target liteagent`, tag `corsi-liteagent:latest`) is managed by Co-RSI; legacy per-harness fat images (`framework`, `corsi-codex`, `corsi-claude`, `corsi-dsh`, `corsi-pi`, `corsi-jiuwenswarm`, `corsi-corsi`) are retired. In restricted networks or behind domestic mirrors, export build-arg env vars first: `CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, `CORSI_APT_MIRROR`, and `HTTP_PROXY`/`HTTPS_PROXY`.
 - Initialize an editable workspace with `corsi init --dir demo`, or fetch an official example on demand with `corsi example fetch <name> --dest DIR` (`SHA-256` verified).
 
 ## Configure models and check the environment
@@ -77,7 +77,7 @@ To start in the browser, follow the [browser guide](run-in-browser.md). For the 
 
 | Goal | Starting point |
 | --- | --- |
-| Run your first experiment in the browser | Run `uv run corsi-lab --no-agent` from the repo root, open <http://127.0.0.1:8080>, and follow the [browser guide](run-in-browser.md). |
+| Run your first experiment in the browser | Run `uv run corsi-lab` from the repo root, open <http://127.0.0.1:8080>, and follow the [browser guide](run-in-browser.md). |
 | Run your first experiment from the CLI | Follow [01-first-evolution](../../tutorial/01-first-evolution.md) to configure SearchQA, launch runs, and read reports. |
 | Connect RSI Lab inside WorkSwarm | Follow the [WorkSwarm plugin guide](../../../../plugins/rsi-lab/README.md) to configure destination paths and instances. |
 
@@ -147,22 +147,18 @@ Public Claude Code releases include SDK and CLI; closed-source `claude-source` f
 
 When building a JiuwenSwarm Task image locally, set `CORSI_JIUWENSWARM_SOURCE_CACHE` to a local Git cache accepted by `corsi agent setup --source-cache`. Each cached repository must contain its pinned commit. The build reads the cache through a read-only context and installs locked dependencies.
 
-Fixed-kernel Targets reuse existing JiuwenSwarm environments and native resources. JiuwenSwarm Workers default to Broker Task images so the controller only needs Co-RSI installed. Override image and budget settings under top-level `worker`:
+Fixed-kernel Targets reuse existing JiuwenSwarm environments and native resources. JiuwenSwarm Workers execute over unified ACP (`execution: acp`, or `execution: process` with a managed `environment`). Legacy `execution: broker` and the retired `corsi-jiuwenswarm:latest` fat image are no longer used. Override budget settings under top-level `worker`:
 
 ```yaml
 worker:
   backend: jiuwenswarm
-  execution: broker
-  container_image: corsi-jiuwenswarm:latest
-  model_only_network: true
-  trusted_model_gateway: true
-  upstream_stream: true
+  execution: acp
   max_turns: 7
   max_calls: 10
   timeout: 220
 ```
 
-The Broker holds model credentials. The Worker uses a separate trusted template and treats candidate files as workspace data. Standalone process Workers use `execution: process` with a managed `environment` and remove container options; existing research configs explicitly specify `process`. Legacy Recipe references normalize to `corsi.adapters.worker.client:AgentClient` on load.
+Standalone process Workers use `execution: process` with a managed `environment`. Legacy Recipe references normalize to `corsi.adapters.worker.client:AgentClient` on load.
 
 Prepare the locked source Target explicitly on Linux x86-64 with Python 3.12:
 

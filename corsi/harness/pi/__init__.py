@@ -26,15 +26,12 @@ def normalize_options(config, *, base_dir=None):
         raise ValueError("Pi uses native tools and turns; bound execution with max_calls and timeout")
     config.setdefault("provider", "pi-chat")
     options = shared(dict(config, model_api="chat_completions"), base_dir=base_dir)
-    required = (
-        "container_image",
-        "model_only_network",
-        "trusted_model_gateway",
-        "upstream_stream",
-    )
-    if not all(options.get(key) for key in required):
-        raise ValueError("Pi requires the trusted streaming Chat Completions gateway")
-    integer(options.get("max_calls"), "max_calls", 1)
+    if options.get("container_image") and not all(
+        options.get(key) for key in ("model_only_network", "trusted_model_gateway", "upstream_stream")
+    ):
+        raise ValueError("Pi container execution requires the trusted streaming Chat Completions gateway")
+    if "max_calls" in options:
+        integer(options["max_calls"], "max_calls", 1)
     options.pop("max_turns")
     return dict(options, runtime_identity=expected)
 
@@ -47,7 +44,7 @@ def execution_options(config):
         "max_calls",
         "runtime_identity",
     )
-    return {key: config[key] for key in fields}
+    return {key: config[key] for key in fields if key in config}
 
 
 def materialize_benchmark(destination):

@@ -9,7 +9,6 @@ import signal
 import sys
 import tempfile
 import time
-import uuid
 from pathlib import Path
 
 from corsi.substrate.process.supervision import ProcessRun
@@ -127,79 +126,11 @@ def relay_stage(args):
 
 
 async def native_request(args, env):
-    """Trusted setup and source checks stay outside the Agent's filesystem view."""
-    from corsi.adapters.worker.jiuwenswarm.session import (
-        MODEL_ID,
-        TOOLS,
-        _config,
+    """Retired legacy JiuwenSwarm Process CLI setup."""
+    del args, env
+    raise RuntimeError(
+        "Legacy JiuwenSwarm Process CLI isolated runner is retired; use ACP transport='acp' instead."
     )
-    from corsi.harness.jiuwenswarm import runner as upstream
-
-    source = Path("/opt/corsi-process/sources/jiuwenswarm")
-    core = Path("/opt/corsi-process/sources/agent-core")
-    await upstream.verify_source(source, upstream.SWARM_PIN, ["pyproject.toml", "jiuwenswarm", "gateway"])
-    await upstream.verify_source(core, upstream.CORE_PIN, ["pyproject.toml", "openjiuwen"])
-    native = args.state_dir / "fresh-conversation/native"
-    data, logs = native / "data", native / "logs"
-    (data / "config").mkdir(parents=True)
-    logs.mkdir()
-    cfg = dict(timeout=args.timeout, max_tokens=None, max_turns=None, allow_local_execution=True)
-    (data / "config/config.yaml").write_text(_config(source, cfg))
-    env.update(
-        JIUWENSWARM_DATA_DIR=str(data),
-        JIUWENSWARM_CONFIG_DIR=str(data / "config"),
-        JIUWENSWARM_HOME=str(native),
-        CORSI_JIUWEN_LOG_DIR=str(logs),
-        OPENJIUWEN_RUNTIME_LOG_DIR=str(logs),
-        OPENJIUWEN_RUNTIME_LOG_FILE=str(logs / "runtime.log"),
-        CORSI_JIUWEN_SOURCE=str(source),
-        CORSI_CORE_SOURCE=str(core),
-        CORSI_JIUWEN_KEY=env["CORSI_MODEL_API_KEY"],
-        CORSI_JIUWEN_BASE=env["CORSI_MODEL_BASE_URL"],
-        CORSI_JIUWEN_MODEL=args.model,
-    )
-    tools = [*TOOLS, "bash"]
-    request = dict(
-        schema_version="0.1",
-        type="run",
-        request_id=uuid.uuid4().hex,
-        input=args.prompt_file.read_text()
-        + f"\nUse private scratch {args.state_dir / 'tmp'}."
-        + f"\nWALL CLOCK BUDGET: {args.timeout} seconds including API waits, tools and training. "
-        + f"Deadline Unix timestamp: {int(time.time()) + args.timeout}. "
-        + ("Use the clock in your shell to track remaining time. Reserve at least the final 60 seconds ")
-        + "for a bounded test, saving your own training evidence, and final delivery. "
-        + "When time is short, preserve partial work and clearly state unfinished items; "
-        + "finish instead of starting another long experiment.",
-        mode="agent.work.normal",
-        model=MODEL_ID,
-        skills=[],
-        mcp=[],
-        agent=dict(
-            name="corsi_private_fresh",
-            instructions="Complete the supplied CO-RSI delivery task. "
-            "Use only your private files and platform practice "
-            'API. Set shell_type="bash" on each bash call. '
-            "Deliver source and finish; this is a new independent agent for one round.",
-            tools=tools,
-            skills=[],
-            max_iterations=None,
-        ),
-        permissions=dict(tools={t: "allow" for t in tools}),
-        workspace=dict(
-            cwd=str(args.workspace),
-            project_dir=str(args.workspace),
-            trusted_dirs=[
-                str(args.workspace),
-                str(args.state_dir / "tmp"),
-                str(args.workspace.parent / "history"),
-                str(args.state_dir / "probe"),
-            ],
-        ),
-        timeout_seconds=args.timeout,
-        max_turns=None,
-    )
-    return request
 
 
 async def supervise(args):
@@ -263,37 +194,8 @@ async def supervise(args):
         if not reap(args.uid):
             raise RuntimeError("Private UID still active before evidence capture")
         if request:
-            from corsi.harness.jiuwenswarm import runner as upstream
-            from corsi.substrate.telemetry.log_redaction import redact_text
-
-            secrets = [env["CORSI_MODEL_API_KEY"], env["CORSI_MODEL_BASE_URL"]]
-            write_state(args.state_dir, "native-protocol.jsonl", redact_text(stdout.decode(), secrets))
-            write_state(
-                args.state_dir,
-                "native-stderr.txt",
-                redact_text(stderr.decode(errors="replace"), secrets),
-            )
-            result, records, usage = upstream.parse_response(
-                stdout.decode(), run.process.returncode, request["request_id"]
-            )
-            receipt = dict(
-                status=result["status"],
-                native_session_id=result["session_id"],
-                resumed=False,
-                usage=dict(
-                    native_session_id=result["session_id"],
-                    sequence=1,
-                    input_tokens=usage.prompt_tokens,
-                    output_tokens=usage.completion_tokens,
-                    total_tokens=usage.total_tokens,
-                    calls=usage.llm_calls,
-                    complete=not usage.usage_unknown,
-                    source="jiuwenswarm.process_cli",
-                ),
-            )
-            write_state(args.state_dir, "fresh-receipt.json", json.dumps(receipt))
-            progress_logger(__name__, sys.stdout).info(
-                "%s", json.dumps(dict(type="worker.final", answer=upstream.final_answer(records)))
+            raise RuntimeError(
+                "Legacy JiuwenSwarm Process CLI isolated runner is retired; use ACP transport='acp' instead."
             )
         else:
             sys.stdout.buffer.write(stdout)

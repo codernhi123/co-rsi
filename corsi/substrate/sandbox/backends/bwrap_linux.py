@@ -14,10 +14,11 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from corsi.contracts.acp import StdioStream
 from corsi.substrate.sandbox.egress import (
     render_nftables_egress_rules as render_nftables_rules,
 )
@@ -175,6 +176,8 @@ def build_bwrap_argv(
         "--ro-bind",
         "/",
         "/",
+        "--dev",
+        "/dev",
         "--bind",
         ws_str,
         ws_str,
@@ -515,6 +518,60 @@ class BwrapLinuxBackend(PosixLightSandboxBase):
                 env=env,
                 pass_fds=pass_fds,
             )
+        finally:
+            if seccomp_fd is not None:
+                os.close(seccomp_fd)
+
+    async def open_stdio(
+        self,
+        handle_id: str,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> StdioStream:
+        """Open a bidirectional bwrap-wrapped stdio stream inside handle_id."""
+        handle = self._get_handle(handle_id)
+        if not argv:
+            raise ValueError("open_stdio argv must not be empty")
+        child_env = self._build_child_env(handle, "stdio")
+        if env:
+            child_env.update({str(k): str(v) for k, v in env.items() if str(k) not in ("HOME", "TMPDIR")})
+        is_egress = handle.spec.network_mode == "egress-gateway"
+        if is_egress and not self._has_socat_bridge():
+            raise SandboxUnavailableError(
+                "BwrapLinuxBackend cannot kernel-enforce 'egress-gateway' without an active socat UDS bridge"
+            )
+        use_seccomp = self._runner is None and self._enable_seccomp and sys.platform.startswith("linux")
+        seccomp_fd = _write_seccomp_pipe(compile_seccomp_bpf(allow_af_unix=is_egress)) if use_seccomp else None
+        try:
+            pass_fds: tuple[int, ...] = (seccomp_fd,) if seccomp_fd is not None else ()
+            if is_egress:
+                listen_port = handle.spec.effective_proxy_port() or 18080
+                proxy_url = f"http://127.0.0.1:{listen_port}"
+                child_env["HTTP_PROXY"] = proxy_url
+                child_env["HTTPS_PROXY"] = proxy_url
+                child_env["CORSI_EGRESS_PROXY"] = proxy_url
+                child_env["OPENAI_BASE_URL"] = f"{proxy_url}/v1"
+                cmd = build_bwrap_egress_bridge_argv(
+                    handle.spec,
+                    handle.workspace_dir,
+                    argv,
+                    uds_path=str(self._egress_uds_path),
+                    listen_port=listen_port,
+                    seccomp_fd=seccomp_fd,
+                    bwrap_bin=self._bwrap_bin,
+                    socat_bin=self._socat_bin,
+                )
+            else:
+                cmd = build_bwrap_argv(
+                    handle.spec,
+                    handle.workspace_dir,
+                    argv,
+                    seccomp_fd=seccomp_fd,
+                    bwrap_bin=self._bwrap_bin,
+                )
+
+            return await self._open_stdio_wrapped(handle, cmd, env=child_env, pass_fds=pass_fds)
         finally:
             if seccomp_fd is not None:
                 os.close(seccomp_fd)

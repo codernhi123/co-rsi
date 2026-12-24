@@ -134,7 +134,7 @@ Co-RSI 采用**「策略归算子，调度归内核，机制归底座」**的分
 | [`corsi/report/`](../../../corsi/report/) · [`corsi/cli/`](../../../corsi/cli/) | 基于正式归档的可比性报告、统一 CLI 入口（14 项子命令） |
 | [`corsi/lab/`](../../../corsi/lab/) · [`plugins/rsi-lab/`](../../../plugins/rsi-lab/) | 独立网页版 RSI Lab（含 `LocalModelRunner` 协议与离线静态资源）及 WorkSwarm 桌面插件 |
 
-容器沙箱侧由 `Target` 将题目和候选快照提交给 Broker，由 Broker 管理任务容器，Responses 网关在独立容器内代持上游凭据并回收用量；各组件共用底座的进程管理与沙箱命令载荷入口。[Broker Task 客户端](../../../corsi/adapters/shared/broker_task.py) · [Broker 服务](../../../corsi/adapters/shared/experiment_broker.py) · [Responses 网关](../../../corsi/substrate/sandbox/gateways/responses.py) · [进程管理](../../../corsi/substrate/process) · [沙箱命令载荷](../../../corsi/substrate/sandbox/process.py)
+6 大 Harness 统一经 ACP 传输与 `RuntimeProvider` 执行，需要隔离时由 `SandboxBackend`（`os_light` / `docker`）承担并通过 `mcp_relay` 保持容器零 `corsi` 依赖（旧版 `broker_task.py` 与 `experiment_broker.py` 已退役）。[ACP 传输](../../../corsi/harness/transport/acp.py) · [运行时](../../../corsi/harness/runtime) · [沙箱 Agent Target](../../../corsi/adapters/target/sandbox_agent.py) · [进程管理](../../../corsi/substrate/process) · [沙箱命令载荷](../../../corsi/substrate/sandbox/process.py)
 
 <a id="模块索引与扩展位置"></a>
 

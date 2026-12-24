@@ -28,20 +28,29 @@ TIER1_LOCKED_GLOBS: tuple[str, ...] = (
     "**/.profile",
 )
 
-TIER3_EXECUTABLE_CONFIG_GLOBS: tuple[str, ...] = (
-    ".claude/hooks/**",
-    ".codex/hooks/**",
-    ".claude/plugins/**",
-    ".claude/settings.json",
-    ".codex/config.toml",
+_ADVISORY_HIGH_RISK_TOKENS: tuple[str, ...] = (
+    ".claude",
+    ".codex",
+    ".cursor",
+    ".gemini",
     ".mcp.json",
-    "**/.mcp.json",
-    "**/.claude/hooks/**",
-    "**/.codex/hooks/**",
-    "**/.claude/plugins/**",
-    "**/.claude/settings.json",
-    "**/.codex/config.toml",
+    "hooks",
+    "Makefile",
+    "build.rs",
+    "conftest.py",
+    "setup.py",
+    "pyproject.toml",
 )
+
+
+def advisory_high_risk_editable_patterns(editable_globs: Iterable[str]) -> tuple[str, ...]:
+    """Flag broad wildcards or common executable/hook/build globs for plan/prepare advisories."""
+    flagged: list[str] = []
+    for raw in editable_globs:
+        pattern = str(raw)
+        if _is_broad_wildcard(pattern) or any(token in pattern for token in _ADVISORY_HIGH_RISK_TOKENS):
+            flagged.append(pattern)
+    return tuple(flagged)
 
 _CONCRETE_TIER1_PATHS: tuple[str, ...] = (
     ".git",
@@ -104,9 +113,6 @@ def _compile(pattern: str) -> re.Pattern[str]:
 
 _TIER1_LOCKED_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (pattern, _compile(pattern)) for pattern in TIER1_LOCKED_GLOBS
-)
-_TIER3_EXECUTABLE_CONFIG_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
-    (pattern, _compile(pattern)) for pattern in TIER3_EXECUTABLE_CONFIG_GLOBS
 )
 
 
@@ -190,20 +196,11 @@ class ScopeGuard:
         )
         return tuple(matched)
 
-    @staticmethod
-    def _tier3_matches(path: str) -> tuple[str, ...]:
-        return tuple(pat for pat, regex in _TIER3_EXECUTABLE_CONFIG_RULES if regex.fullmatch(path))
-
-    def _is_allow_exec_opted_in(self, path: str) -> bool:
-        return any(regex.fullmatch(path) is not None for _, regex in self._allow_exec_rules)
-
-    def tier_of(self, path: str) -> Literal[1, 2, 3]:
-        """Classify path into Tier 1 (locked), Tier 3 (executable agent config), or Tier 2 (standard)."""
+    def tier_of(self, path: str) -> Literal[1, 2]:
+        """Classify path into Tier 1 (locked) or Tier 2 (unified Scope)."""
         validate_relative_path(path)
         if self._tier1_matches(path):
             return 1
-        if self._tier3_matches(path):
-            return 3
         return 2
 
     def matching_rules(self, path: str) -> tuple[RuleMatch, ...]:
@@ -212,11 +209,6 @@ class ScopeGuard:
         tier1_matches = self._tier1_matches(path)
         if tier1_matches:
             return tier1_matches + user_matches
-        tier3_pats = self._tier3_matches(path)
-        if tier3_pats and user_matches and user_matches[0].access == FileAccess.EDITABLE:
-            if not self._is_allow_exec_opted_in(path):
-                tier3_downgrades = tuple(RuleMatch(FileAccess.READONLY, pat) for pat in tier3_pats)
-                return tier3_downgrades + user_matches
         return user_matches
 
     def resolve(self, path: str) -> FileAccess:
@@ -224,15 +216,11 @@ class ScopeGuard:
         if self._tier1_matches(path):
             return FileAccess.NO_ACCESS
         user_matches = tuple(rule for rule, regex in self._rules if regex.fullmatch(path) is not None)
-        access = user_matches[0].access if user_matches else FileAccess.HIDDEN
-        if access == FileAccess.EDITABLE and self._tier3_matches(path):
-            if not self._is_allow_exec_opted_in(path):
-                return FileAccess.READONLY
-        return access
+        return user_matches[0].access if user_matches else FileAccess.HIDDEN
 
     def requires_sandbox_only_execution(self, paths: Iterable[str]) -> bool:
-        """Return True if any path resolves to Tier 3 EDITABLE (sandbox-only execution required)."""
-        return any(self.tier_of(path) == 3 and self.resolve(path) == FileAccess.EDITABLE for path in paths)
+        """Return True if any editable path matches D5 advisory high-risk patterns."""
+        return bool(advisory_high_risk_editable_patterns(p for p in paths if self.resolve(p) == FileAccess.EDITABLE))
 
     def visible_paths(self, paths: Iterable[str], *, warn: bool = True) -> tuple[str, ...]:
         paths = tuple(paths)

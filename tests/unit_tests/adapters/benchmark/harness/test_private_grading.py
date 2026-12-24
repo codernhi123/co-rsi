@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from corsi.adapters.target.harness.legacy import SnapshotHarness
+from corsi.adapters.target.local import LocalTarget
 from corsi.contracts.benchmark import AdapterError, Task
 from corsi.contracts.models import FileState, ScopeSpec
 from corsi.kernel.evaluation.evaluator import _execution_result
@@ -87,14 +87,14 @@ class FormalAgentComponents(unittest.TestCase):
                     answer=answer,
                 ),
             )
-            output = _execution_result(receipt, task, "root", SnapshotHarness)
+            output = _execution_result(receipt, task, "root", LocalTarget)
             self.assertEqual(benchmark.grade(task, output, timeout=1)["scores"], dict(correct=1))
         self.assertEqual(prepared["conditions"]["metrics"]["tokens"]["source"], "observed_execution_tokens")
         output["answer"] = '{"name":"Lin","name":"Lin"}'
         self.assertEqual(benchmark.grade(task, output, timeout=1)["scores"]["correct"], 0)
         receipt["token_usage"]["complete"] = False
         with self.assertRaisesRegex(AdapterError, "usage"):
-            _execution_result(receipt, task, "root", SnapshotHarness)
+            _execution_result(receipt, task, "root", LocalTarget)
 
     def test_benchmark_rejects_private_artifact_tampering(self):
         prepared, benchmark = self.benchmark()
@@ -116,7 +116,7 @@ class FormalAgentComponents(unittest.TestCase):
         store = SnapshotStore(self.root, FileRules(lambda _: True, "test"))
         parent = store.save(build_snapshot({"prompts/system.md": FileState(b"parent")}))
         child = store.save(build_snapshot({"prompts/system.md": FileState(b"candidate")}, parent=parent))
-        target = SnapshotHarness(self.root, "test-run", {})
+        target = LocalTarget(self.root, "test-run", {})
         task = Task("public-task", "content", "train", dict(prompt="question"))
         usage = UsageStats(prompt_tokens=3, completion_tokens=2, total_tokens=5, llm_calls=1, usage_unknown=unknown)
         observed = {}

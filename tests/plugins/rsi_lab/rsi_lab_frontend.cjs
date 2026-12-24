@@ -107,36 +107,65 @@ test('standalone defaults to Agent without hijacking manual, embedded or saved L
   assert.equal(run(`location.hash = ''; currentRoute().page`), 'runs');
 });
 
-function agent() {
-  const {run} = app({blockedStorage:true});
-  run(fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/agent.js'),'utf8'));
-  run(`
-    state.root = '/project'; state.catalog = {experiments:[
-      {path:'artifact:cannbench', benchmark:'cannbench', optimization_objects:['artifact'],
-        preflight:{docker:true,missing_images:[],missing_environment:[]}},
-    ]};
-    document.documentElement = {dataset:{theme:'light'}};
-    location.hash = '#/agent';
-    window.createAgentView = (_, callback) => {
-      act = callback;
-      return { render(value) { model = value; }, destroy() {} };
+function createInteractiveDom() {
+  const nodes = [];
+  function makeNode(tag) {
+    const attrs = new Map();
+    const listeners = new Map();
+    const children = [];
+    const node = {
+      tagName: String(tag || '').toUpperCase(),
+      className: '',
+      textContent: '',
+      value: '',
+      hidden: false,
+      disabled: false,
+      readOnly: false,
+      checked: false,
+      selected: false,
+      open: false,
+      dataset: {},
+      children,
+      listeners,
+      attrs,
+      setAttribute(name, val) { attrs.set(name, String(val)); },
+      getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+      hasAttribute(name) { return attrs.has(name); },
+      removeAttribute(name) { attrs.delete(name); },
+      addEventListener(name, fn) { listeners.set(name, fn); },
+      appendChild(child) { children.push(child); return child; },
+      replaceChildren(...next) { children.length = 0; children.push(...next); },
     };
-    history = { replaceState(a,b,url) { location.hash = url; }, pushState(a,b,url) { location.hash = url; } };
-    requests = [];
-    review = {id:'a'.repeat(32), status:'review', revision:1, can_revise:true, preview:'name: sample'};
-    started = {...review, status:'started', run_name:'run-1', can_revise:false};
-    detail = { name:'run-1', status:'running', phase:{attempts_started:2, max_attempts:3, label:'验证'},
-      calls:[{stage:'gate',status:'running'}], config:{operators:{gate:'test.Gate'}},
-      usage:{summary:{tokens:1000,complete:false}} };
-    post = async (path, body) => {
-      requests.push({path,body});
-      if (body.action === 'plan') return {...review,revision:(body.revision || 0)+1};
-      return started;
-    };
-    api = async path => path.startsWith('/api/bootstrap?') ? state.catalog : path.startsWith('/api/run?') ? detail : started;
-    window.rsiAgent.enter(state.root, '', true);
-  `);
-  return run;
+    nodes.push(node);
+    return node;
+  }
+  function findAll(root, pred, out = []) {
+    if (!root || typeof root !== 'object') return out;
+    if (pred(root)) out.push(root);
+    for (const child of root.children || []) findAll(child, pred, out);
+    return out;
+  }
+  return { makeNode, findAll, nodes };
+}
+
+function loadInteractiveAgent(fetchImpl) {
+  const dom = createInteractiveDom();
+  const agentPage = dom.makeNode('div');
+  const elements = new Map([['agentPage', agentPage]]);
+  const context = vm.createContext({
+    document: {
+      getElementById: (id) => elements.get(id) || null,
+      createElement: (tag) => dom.makeNode(tag),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+    },
+    window: {},
+    fetch: fetchImpl,
+    encodeURIComponent,
+    JSON,
+    console,
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../corsi/lab/static/agent.js'), 'utf8'), context);
+  return { context, agentPage, dom, run: (src) => vm.runInContext(src, context) };
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -157,422 +186,117 @@ test('Harness management deep link and manual experiment choices use per-role re
   assert.equal(run(`templateAvailable({path:'artifact:cannbench'})`), true);
 });
 
-test('an installed but disconnected planner cannot be selected until connected', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`window.rsiLabHost.capabilities = {planners:{default:'liteagent',runtimes:[
-    {id:'liteagent',available:true},{id:'jiuwenswarm',available:true}
-  ]}};
-  state.harnesses = {revision:'one',items:[
-    {id:'liteagent',label:'LiteAgent',connected:true,ready:['planner']},
-    {id:'jiuwenswarm',label:'JiuwenSwarm',connected:false,ready:['planner']}
-  ]}; act('new'); act('runtime','jiuwenswarm')`);
-  assert.equal(run(`model.runtime`), 'liteagent');
-  assert.equal(run(`model.runtimes.some(row=>row.id==='jiuwenswarm')`), false);
-  run(`state.harnesses = {revision:'two',items:state.harnesses.items.map(row=>({...row,connected:true}))};
-    window.rsiAgent.enter(state.root,'',true); act('runtime','jiuwenswarm'); act('send','帮我规划一轮')`);
-  await settle();
-  assert.equal(run('requests[0].body.planner_runtime'), 'jiuwenswarm');
-});
-
-test('adding a Target preserves the prompt and planner; SDK alone does not authorize a Target', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`state.harnesses = {revision:'1',items:[
-    {id:'liteagent',connected:true,ready:['planner','target','worker']},
-    {id:'jiuwenswarm',label:'JiuwenSwarm',connected:false,ready:['planner']}
-  ]}; act('new'); act('send','优化 JiuwenSwarm 的 Harness，用 SearchQA 跑一轮')`);
-  assert.equal(run('requests.length'), 0);
-  assert.equal(run('model.pendingContinue.role'), 'target');
-  run(`act('connect-harness'); window.rsiAgent.leave(true);
-    state.harnesses = {revision:'2',items:state.harnesses.items.map(r=>({...r,connected:true}))};
-    location.hash='#/agent'; window.rsiAgent.enter(state.root,'',true)`);
-  assert.equal(run('model.pendingContinue.connected'), false);
-  run(`state.harnesses.items[1].ready.push('target'); state.harnesses={...state.harnesses,revision:'3'};
-    window.rsiAgent.enter(state.root,'',true)`);
-  assert.equal(run('model.pendingContinue.connected'), true);
-  assert.equal(run('requests.length'), 0);
-  run(`act('continue-pending')`);
-  await settle();
-  assert.equal(run('requests.length'), 1);
-  assert.equal(run('requests[0].body.planner_runtime'), 'liteagent');
-  assert.equal(run('requests[0].body.prompt'), '优化 JiuwenSwarm 的 Harness，用 SearchQA 跑一轮');
-});
-
-test('standalone selects a planner once, restores events and keeps model overrides out of revisions', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`window.rsiLabHost = {capabilities:{planners:{default:'liteagent',runtimes:[
-    {id:'liteagent',available:true},{id:'jiuwenswarm',available:true},{id:'codex',available:false}
-  ]}}}; state.settings = {model:'experiment'}; act('new')`);
-  assert.equal(run('model.runtime'), 'liteagent');
-  assert.equal(run('model.defaultModel'), 'experiment');
-  assert.equal(run(`act('runtime','codex'); model.runtime`), 'liteagent');
-  run(`review.events=['读取技能 · corsi-experiment']; act('runtime','jiuwenswarm');
-    act('model',' planner-only '); act('send','规划实验')`);
-  await settle();
-  assert.equal(run('requests[0].body.planner_runtime'), 'jiuwenswarm');
-  assert.equal(run('requests[0].body.planner_model'), 'planner-only');
-  assert.equal(run('model.runtimeLocked'), true);
-  assert.equal(run('model.events[0]'), '读取技能 · corsi-experiment');
-  run(`act('runtime','liteagent'); act('model','replacement'); act('send','改为两轮')`);
-  await settle();
-  assert.equal(run('model.runtime'), 'jiuwenswarm');
-  assert.equal(run('model.plannerModel'), 'planner-only');
-  assert.equal(run(`'planner_runtime' in requests[1].body || 'planner_model' in requests[1].body`), false);
-  assert.equal(run(`act('settings'); location.hash`), '#/settings');
-});
-
-test('planner and experiment role overrides travel separately and require a new review', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`window.rsiLabHost = {capabilities:{planners:{default:'liteagent',runtimes:[{id:'liteagent',available:true}]}}};
-    state.modelConfig = {profiles:[{id:'main',model:'base'},{id:'aux',model:'other'}],default_id:'main',
-      roles:{planner:{backend:'liteagent',profile:'main'}}};
-    act('new'); act('planner-profile','aux'); act('send','试验')`);
-  await settle();
-  assert.equal(run('requests[0].body.planner_profile'), 'aux');
-  run(`post = async (path,body) => {requests.push({path,body}); return {...review,revision:2}};
-    act('role',{role:'worker',backend:'liteagent',profile:'main'})`);
-  await settle();
-  assert.equal(run('requests[1].body.revision'), 1);
-  assert.equal(run('requests[1].body.profile'), 'main');
-  assert.equal(run(`'planner_profile' in requests[1].body`), false);
-  run(`act('start')`);
-  await settle();
-  assert.equal(run('requests[2].body.revision'), 2);
-});
-
-test('standalone streams steps, reasoning and reply into an inline live message without exposing raw JSON fences', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`
-    class MockEventSource {
-      constructor(url) {
-        this.url = url;
-        this.listeners = new Map();
-        this.closed = false;
-        MockEventSource.instances.push(this);
-      }
-      addEventListener(name, fn) { this.listeners.set(name, fn); }
-      emit(name, payload) {
-        const fn = this.listeners.get(name);
-        if (fn) fn({ data: JSON.stringify(payload) });
-      }
-      close() { this.closed = true; }
+test('interactive agent page binds /api/interactive/* with real boolean disabled props', async () => {
+  const calls = [];
+  const { agentPage, dom, run } = loadInteractiveAgent(async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : undefined });
+    if (url === '/api/interactive/status') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          active: false,
+          busy: false,
+          host_managed: false,
+          harness: 'liteagent',
+          recipe: { attached: false },
+        }),
+      };
     }
-    MockEventSource.instances = [];
-    EventSource = MockEventSource;
-    window.rsiLabHost = {
-      runtime: 'standalone',
-      capabilities: { planners: { default: 'liteagent', runtimes: [{ id: 'liteagent', available: true }] } },
-    };
-    post = async (path, body) => {
-      requests.push({ path, body });
-      return { id: 'a'.repeat(32), status: 'planning', revision: 1, events: ['加载技能 · corsi-experiment'] };
-    };
-    act('new');
-    act('send', '流式规划 SearchQA');
-  `);
-  await settle();
-  assert.equal(run('MockEventSource.instances.length'), 1);
-  assert.equal(run('model.messages.at(-1).streaming'), true);
-  run(`MockEventSource.instances[0].emit('state', {
-    id: 'a'.repeat(32),
-    status: 'planning',
-    revision: 1,
-    steps: [
-      { id: 'skill-1', kind: 'skill', label: '加载技能 · corsi-experiment', status: 'done' },
-      { id: 'runtime-1', kind: 'model', label: '初始化 LiteAgent 运行时', status: 'running' }
-    ],
-    stream: { reasoning: '', text: '' }
-  })`);
-  assert.equal(run('model.messages.at(-1).statusHint'), '');
-  run(`MockEventSource.instances[0].emit('state', {
-    id: 'a'.repeat(32),
-    status: 'planning',
-    revision: 1,
-    steps: [
-      { id: 'skill-1', kind: 'skill', label: '读取技能 · corsi-adapter', status: 'done' },
-      { id: 'model-1', kind: 'model', label: 'LiteAgent · 第 1 次模型调用', status: 'running' }
-    ],
-    stream: {
-      reasoning: '先确认模板参数。',
-      text: '我将选用 SearchQA 模板。\\n\`\`\`json\\n{"base":"examples/search.yaml"}'
+    if (url === '/api/interactive/start') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, session_id: 's1', harness: 'liteagent' }),
+      };
     }
-  })`);
-  assert.equal(run('model.messages.at(-1).streaming'), true);
-  assert.equal(run('model.messages.at(-1).text'), '我将选用 SearchQA 模板。');
-  assert.equal(run('model.messages.at(-1).reasoning'), '先确认模板参数。');
-  assert.equal(run('model.messages.at(-1).statusHint'), '正在整理实验配置…');
-  assert.equal(run('model.messages.at(-1).steps.length'), 2);
+    if (url === '/api/interactive/turn') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          session_id: 's1',
+          output_text: '规划已完成',
+          stop_reason: 'end_turn',
+          events: [{ kind: 'tool_call', payload: { name: 'recipe_plan' } }],
+          recipe_changed: false,
+        }),
+      };
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  run("window.rsiAgent.enter('/workspace')");
+  await settle();
+  assert.equal(calls[0].url, '/api/interactive/status');
+  const sendBtn = dom.findAll(agentPage, (n) => n.tagName === 'BUTTON' && n.children.some((c) => c.textContent === '发送'))[0];
+  assert.ok(sendBtn);
+  assert.equal(sendBtn.disabled, false);
+  assert.equal(sendBtn.hasAttribute('disabled'), false);
+  const closeBtn = dom.findAll(agentPage, (n) => n.tagName === 'BUTTON' && n.children.some((c) => c.textContent === '关闭会话'))[0];
+  assert.ok(closeBtn);
+  assert.equal(closeBtn.disabled, true);
+  assert.equal(dom.findAll(agentPage, (n) => n.className === 'interactive-switch').length, 1);
 
-  run(`MockEventSource.instances[0].emit('done', {
-    id: 'a'.repeat(32),
-    status: 'review',
-    revision: 1,
-    can_revise: true,
-    preview: 'name: sample',
-    reply: '我将选用 SearchQA 模板运行 2 轮。',
-    steps: [
-      { id: 'skill-1', kind: 'skill', label: '读取技能 · corsi-adapter', status: 'done' },
-      { id: 'model-1', kind: 'model', label: 'LiteAgent · 第 1 次模型调用', status: 'running' }
-    ],
-    stream: { reasoning: '先确认模板参数。', text: '我将选用 SearchQA 模板运行 2 轮。' }
-  })`);
-  assert.equal(run('MockEventSource.instances[0].closed'), true);
-  assert.equal(run('model.messages.at(-1).streaming'), false);
-  assert.equal(run('model.messages.at(-1).text'), '我将选用 SearchQA 模板运行 2 轮。');
-  assert.equal(run('model.messages.at(-1).steps[1].status'), 'done');
-  assert.equal(run('model.messages.at(-1).statusHint'), '');
+  const textarea = dom.findAll(agentPage, (n) => n.tagName === 'TEXTAREA')[0];
+  textarea.value = '帮我规划 SearchQA';
+  const form = dom.findAll(agentPage, (n) => n.tagName === 'FORM')[0];
+  await form.listeners.get('submit')({ preventDefault() {} });
+  await settle();
+  assert.equal(calls[1].url, '/api/interactive/start');
+  assert.equal(calls[2].url, '/api/interactive/turn');
+  assert.equal(calls[2].body.text, '帮我规划 SearchQA');
+  const msgs = dom.findAll(agentPage, (n) => typeof n.className === 'string' && n.className.includes('interactive-assistant'));
+  assert.equal(msgs.length, 1);
 });
 
-test('a missing case does not silently start a different experiment or invoke the planner', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`act('case', 'missing:bfcl')`);
+test('interactive agent page hides ACP switch bar when hostManaged and handles CAS 409 conflict', async () => {
+  const { agentPage, dom, run } = loadInteractiveAgent(async (url, init = {}) => {
+    if (url === '/api/interactive/status') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          active: true,
+          session_id: 'native-1',
+          busy: false,
+          host_managed: true,
+          harness: 'jiuwenswarm',
+          recipe: { attached: true, path: '/workspace/recipe.yaml', sha256: 'abc123def456' },
+        }),
+      };
+    }
+    if (url === '/api/interactive/recipe' && (init.method || 'GET') === 'POST') {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ success: false, status: 'hash_conflict' }),
+      };
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  run("window.rsiAgent.enter('/workspace')");
   await settle();
-  assert.equal(run('model.caseChecks.length'), 1);
-  assert.equal(run('model.guide'), undefined);
-  assert.equal(run('model.home'), true);
-  assert.equal(run('requests.length'), 0);
+  assert.equal(dom.findAll(agentPage, (n) => n.className === 'interactive-switch').length, 0);
+  const saveBtn = dom.findAll(agentPage, (n) => n.tagName === 'BUTTON' && n.children.some((c) => c.textContent === '保存'))[0];
+  assert.ok(saveBtn);
+  assert.equal(saveBtn.disabled, false);
+  await saveBtn.listeners.get('click')();
+  await settle();
+  const alerts = dom.findAll(agentPage, (n) => typeof n.getAttribute === 'function' && n.getAttribute('role') === 'alert');
+  assert.ok(alerts.some((n) => /哈希冲突/.test(n.textContent)));
 });
 
-test('Agent revises by version, requires a click, suppresses duplicate starts and returns from Lab', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`act('case', 'artifact:cannbench')`);
+test('interactive agent page handles fetch rejection cleanly without hanging', async () => {
+  const { agentPage, dom, run } = loadInteractiveAgent(async () => {
+    throw new Error('network down');
+  });
+  run("window.rsiAgent.enter('/workspace')");
   await settle();
-  assert.match(run('requests[0].body.prompt'), /CANNBench/);
-  assert.equal(run('requests[0].body.template_path'), 'artifact:cannbench');
-  assert.equal(run('model.preview'), 'name: sample');
-  run(`act('send', '只运行一轮')`);
-  await settle();
-  assert.equal(run('requests[1].body.revision'), 1);
-  assert.equal(run('requests[1].body.id'), 'a'.repeat(32));
-  run(`act('send', '开始演进')`);
-  assert.equal(run('requests.length'), 2);
-  run(`act('start'); act('start')`);
-  await settle();
-  assert.equal(run('requests.length'), 3);
-  assert.equal(run('requests[2].body.confirm'), true);
-  assert.equal(run('requests[2].body.revision'), 2);
-  assert.equal(run('model.stage'), '验证');
-  assert.equal(run('model.stages.length'), 1);
-  assert.equal(run('model.stages[0].tone'), 'active');
-  assert.equal(run('model.metrics[1].label'), '已知 Token');
-  assert.equal(run(`act('lab'); location.hash`), '#/runs/run-1');
-  run(`window.rsiAgent.leave(); location.hash='#/agent'; window.rsiAgent.enter(state.root, '', true)`);
-  await settle();
-  assert.equal(run('model.runName'), 'run-1');
-  assert.equal(run('location.hash'), '#/agent/' + 'a'.repeat(32));
-  assert.ok(run(`model.messages.some(item => item.text === '只运行一轮')`));
-});
-
-test('an uncertain start must be reconciled before another confirmation', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`act('send','规划实验')`);
-  await settle();
-  assert.equal(run('model.canStart'), true);
-  run(`post = async () => { requests.push('start'); throw Error('offline'); }; act('start')`);
-  await settle();
-  assert.equal(run('model.canStart'), false);
-  run(`act('start'); act('refresh')`);
-  await settle();
-  assert.equal(run('requests.length'), 2);
-  assert.equal(run('model.runName'), 'run-1');
-  assert.equal(run('model.canStart'), false);
-});
-
-test('a branch uses its own run in Agent, including refresh, controls and the link back to details', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`window.rsiAgent.enter(state.root, started.id, true)`);
-  await settle();
-  run(`window.rsiAgent.leave();
-    const branchName = "assistant-parent-r1-new";
-    location.hash = agentRouteForRun(branchName);
-    const reads = [];
-    detail = {...detail, name:branchName};
-    api = async path => {reads.push(path); return detail};
-    window.rsiAgent.enter(state.root, currentRoute().jobId, true, currentRoute().runName)`);
-  await settle();
-  assert.equal(run('model.runName'), 'assistant-parent-r1-new');
-  assert.equal(run('model.home'), false);
-  assert.equal(run('location.hash'), '#/agent/run/assistant-parent-r1-new');
-  assert.equal(run('model.canStop'), true);
-  run("window.confirm=()=>true; act('stop')");
-  await settle();
-  assert.equal(run('requests[0].body.name'), 'assistant-parent-r1-new');
-  run("detail={...detail,status:'stopped',resume_available:true};act('refresh')");
-  await settle();
-  run("act('resume')");
-  await settle();
-  assert.equal(run('requests[1].body.name'), 'assistant-parent-r1-new');
-  assert.equal(run("reads.every(url=>url.startsWith('/api/run?') && url.endsWith('name='+branchName))"), true);
-  run("act('lab')");
-  assert.equal(run("location.hash"), '#/runs/assistant-parent-r1-new');
-  assert.equal(run("location.hash='#/agent/run/..%2Fother';currentRoute().page"), 'runs');
-});
-
-test('Agent opens a branch with its own benchmark and execution bindings without a planning session', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`detail = {...detail,name:'branch',source_checkpoint:'round:1',config:{...detail.config,scenario:'SearchQA',method:'component',
-    primary_metric:'correct',counts:{train:32,val:16,test:32},target:'liteagent',worker:'codex',
-    scope:'5 条可编辑规则',backend:'liteagent'}};
-    window.rsiAgent.enter(state.root, '', true, detail.name)`);
-  await settle();
-  assert.equal(run('model.summary.dataset'), 'SearchQA');
-  assert.equal(run('model.summary.target'), 'liteagent');
-  assert.equal(run('model.summary.worker'), 'codex');
-  assert.equal(run('model.summary.scope'), '5 条可编辑规则');
-  assert.match(run('model.messages[0].text'), /round:1.*SearchQA.*liteagent.*codex.*5 条可编辑规则/);
-  assert.equal(run('model.monitor.orbit.panels["评测基准"].intro'), 'SearchQA');
-  assert.equal(run('model.monitor.orbit.panels["评测基准"].fields[1][1]'), 16);
-  assert.equal(run('model.monitor.orbit.panels["优化执行器"].fields[0][1]'), 'codex');
-  assert.equal(run('model.monitor.orbit.panels["修改范围"].fields[1][1]'), '5 条可编辑规则');
-  assert.equal(run('model.monitor.orbit.panels["修改范围"].fields[2][1]'), 'round:1');
-  await run(`detail.config={scenario_label:'新场景'};act('monitor-refresh')`);
-  assert.equal(run('model.summary.dataset'), '新场景');
-  assert.equal(run('model.summary.worker'), undefined);
-  assert.equal(run('requests.length'), 0);
-});
-
-test('Agent distinguishes a partial live API from missing archive data and updates the whole run on refresh', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`detail.checkpoint_available=true;
-    detail.config.scenario='SearchQA';
-    detail.evaluation_progress=[{role:'parent_validation',split:'val',question_count:16,reported:true}];
-    window.rsiAgent.enter(state.root,'',true,detail.name)`);
-  await settle();
-  assert.match(run('model.notice'), /实验结束后重启 Lab/);
-  assert.equal(run('model.monitor.orbit.panels["评测基准"].fields[1].join()'), '最近验证题数,16');
-  assert.equal(run('model.summary.worker'), undefined);
-  await run(`detail.source_checkpoint='round:1';
-    Object.assign(detail.config,{target:'one',worker:'two',scope:'scope',counts:{val:32}});
-    act('monitor-refresh')`);
-  assert.equal(run('model.notice'), '');
-  assert.equal(run('model.summary.counts.val'), 32);
-  assert.match(run('model.messages[0].text'), /round:1.*one.*two.*scope/);
-});
-
-test('Agent uses planned rounds and omits unknown or outdated limits', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`detail.phase={attempts_started:3,max_attempts:100};
-    detail.config.round_limit=3; detail.round_progress={rounds:[]};
-    window.rsiAgent.enter(state.root,'',true,detail.name)`);
-  await settle();
-  assert.equal(run('model.metrics[0].value'), '3 / 3');
-  for (const limit of [null, 2]) {
-    await run(`detail.config.round_limit=${limit};act('monitor-refresh')`);
-    assert.equal(run('model.metrics[0].value'), '3');
-  }
-});
-
-test('Agent keeps a tournament open after its first candidate finishes', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`detail.phase={attempts_started:1,max_attempts:100};
-    detail.config.round_limit=3;
-    detail.attempts=[{attempt_id:'attempt-0',status:'no_change'}];
-    detail.round_progress={mode:'serial',rounds:[{round:1,committed:false,
-      implementation:{total:3},branches:[{attempt_id:'attempt-0',finished:true}]}]};
-    window.rsiAgent.enter(state.root,'',true,detail.name)`);
-  await settle();
-  assert.equal(run('model.metrics[0].value'), '1 / 3');
-  assert.equal(run('model.monitor.orbit.history.tabs[0].status'), '进行中');
-});
-
-test('Agent and details track validation before gate calls and clear stale progress', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`detail.calls=[{stage:'gate',attempt_id:'old',status:'failed',finished_at:'then'}];
-    detail.round_progress={rounds:[{round:3,attempt_ids:['now']}]};
-    detail.evaluation_progress=[{attempt_id:'now',role:'parent_validation',split:'val',
-      evaluated_questions:9,question_count:16},{attempt_id:'old',split:'val',evaluated_questions:2,question_count:5}];
-    window.rsiAgent.enter(state.root,'',true,detail.name)`);
-  await settle();
-  assert.equal(run('model.monitor.orbit.progress'), '父本验证 · 已评 9/16 题');
-  assert.match(run('model.stage'), /父本验证 已评 9\/16 题/);
-  assert.equal(run('model.stages[0].tone'), 'active');
-  assert.equal(run('pipelineStages(detail)[0].status'), '父本验证中');
-  await run(`detail.evaluation_progress[0].role='candidate_validation';act('monitor-refresh')`);
-  assert.equal(run('model.stages[0].activity'), '候选验证');
-  await run(`detail.status='stopped';act('monitor-refresh')`);
-  assert.equal(run('model.monitor.orbit.progress'), '');
-  assert.equal(run('model.stages[0].tone'), '');
-  assert.equal(run('requests.length'), 0);
-});
-
-test('detail and records navigation return to the same run even without a planning job', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`window.scrollTo = () => {};
-    document.querySelector = () => ({});
-    document.body.classList.contains = () => true;
-    selectRun = async name => {state.selected=name};
-    loadRuns = async () => {};
-    detail = {...detail, name:'branch-42'};
-    location.hash=runRoute(detail.name)`);
-  await run('showRoute()');
-  assert.equal(run("$('agentLink').href"), '#/agent/run/branch-42');
-  assert.equal(run("$('experimentContext').hidden"), false);
-  assert.equal(run("$('experimentLink')['aria-current']"), 'page');
-  assert.equal(run("$('conversationLink').href"), '#/agent/run/branch-42');
-  await run("location.hash=$('conversationLink').href;showRoute()");
-  await settle();
-  assert.equal(run('model.runName'), 'branch-42');
-  assert.equal(run("$('conversationLink')['aria-current']"), 'page');
-  assert.equal(run("$('experimentLink').href"), '#/runs/branch-42');
-  await run("location.hash=$('experimentLink').href;showRoute()");
-  assert.equal(run("state.selected"), "branch-42");
-  await run("act('runs');showRoute()");
-  assert.equal(run("$('experimentContext').hidden"), true);
-  assert.equal(run("$('agentLink').href"), '#/agent/run/branch-42');
-  await run("location.hash=$('agentLink').href;showRoute()");
-  await settle();
-  run("act('lab')");
-  assert.equal(run('location.hash'), '#/runs/branch-42');
-});
-
-test('Agent controls use the bound run, require confirmation and do not map pause to stop', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`window.rsiAgent.enter(state.root, started.id, true)`);
-  await settle();
-  run(`act('send','查询进展')`);
-  await settle();
-  assert.match(run('model.messages.at(-1).text'), /验证.*2 [/] 3.*1,000/);
-  run(`window.confirm = () => false; act('stop'); window.confirm = () => true;
-    act('send','不要停止'); act('send','暂停'); act('resume')`);
-  assert.equal(run('requests.length'), 0);
-  run(`detail = {...detail, status:'stopped', resume_available:true}; act('send','停止实验')`);
-  await settle();
-  assert.equal(run('requests[0].path'), '/api/stop');
-  assert.equal(run('requests[0].body.name'), 'run-1');
-  assert.equal(run('model.canResume'), true);
-  run(`act('send','继续运行')`);
-  await settle();
-  assert.equal(run('requests[1].path'), '/api/resume');
-  assert.equal(run('requests[1].body.confirm'), true);
-});
-
-test('late replies cannot rebind a different workspace or resurrect a discarded plan', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`post = () => new Promise(resolve => { reply = resolve; }); act('send','规划实验');
-    window.rsiAgent.leave(); state.root='/other'; window.rsiAgent.enter(state.root,'',true); reply(review)`);
-  await settle();
-  assert.equal(run('model.home'), true);
-  assert.equal(run('labStorage.getItem(assistantJobKey(state.root))'), null);
-  run(`api = () => new Promise(resolve => { reply = resolve; });
-    window.rsiAgent.enter(state.root, review.id, true); act('new'); reply(review)`);
-  await settle();
-  assert.equal(run('model.status'), 'idle');
+  const alerts = dom.findAll(agentPage, (n) => typeof n.getAttribute === 'function' && n.getAttribute('role') === 'alert');
+  assert.ok(alerts.some((n) => /network down/.test(n.textContent)));
 });
 
 test('sandboxed storage does not block boot, connection or the assistant panel', async () => {
@@ -1476,18 +1200,6 @@ test('launching an unchanged official variant uses its original YAML', async () 
   assert.equal(run('requests.length'), 1);
   assert.equal(run('requests[0].route'), '/api/start');
   assert.equal(run('requests[0].payload.experiment'), element('baseSelect').value);
-
-  run(`requests = [];
-    state.modelConfig = {revision:""};
-    currentBase().requires_broker_defaults = true;
-    post = async (route, payload) => {
-      requests.push({route, payload});
-      return {path:"generated/research.yaml", commands:[]};
-    };`);
-  await run('createAndRun()');
-  assert.deepEqual(Array.from(run('requests'), request => request.route), ['/api/experiment', '/api/start']);
-  assert.equal(run('requests[0].payload.base'), element('baseSelect').value);
-  assert.equal(run('requests[1].payload.experiment'), 'generated/research.yaml');
 });
 
 test('the pipeline displays the frozen AHE Gate and only configured or observed stages', () => {
@@ -1671,8 +1383,8 @@ test('each new root edge gets its own point color even in a later round', () => 
  assert.notEqual(fills[4],fills[1]);assert.notEqual(fills[4],fills[2]);
  const shipped=fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/index.html'),'utf8');
  assert.match(shipped,/app\.js\?v=20261224-recovery/);
- assert.match(shipped,/agent\.js\?v=20261224-epochs/);
- assert.match(shipped,/agent-view\.js\?v=20261224-epochs/);
+ assert.match(shipped,/agent\.js\?v=20261224-interactive/);
+ assert.doesNotMatch(shipped,/agent-view\.js/);
  assert.match(shipped,/experiment-assistant\.js\?v=20261224-epochs/);
  assert.match(shipped,/styles\.css\?v=20261223-retry/);
  assert.doesNotMatch(shipped,/data-(nav|page)="overview"|id="recentRuns"/);
@@ -1740,23 +1452,6 @@ test('workspace switch clears retained states and drops outstanding list respons
   assert.equal(element('detailBody').hidden, true);
   assert.equal(element('tickTotal').textContent, '—');
   assert.equal(element('workspaceStats').textContent, '');
-});
-
-test('Agent shows the archived error and routes resume commands to guidance', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`detail = {...detail, status:'failed', checkpoint_available:false,
-    recovery:{code:'archived_failure',message:'父本验证判分超时，已判分 0/16 题。'}};
-    $('recoveryDialog').showModal = function() {this.open = true};
-    window.rsiAgent.enter(state.root, started.id, true)`);
-  await settle();
-  assert.equal(run('model.recoveryGuide'), true);
-  assert.match(run('model.stage'), /判分超时/);
-  run("act('send','恢复运行')");
-  await settle();
-  assert.equal(run("$('recoveryDialog').open"), true);
-  assert.equal(run("$('recoveryCreate').hidden"), true);
-  assert.equal(run('requests.length'), 0);
 });
 
 test('archived failure without checkpoints can preview a new draft without launching it', async () => {
@@ -2388,267 +2083,32 @@ test('standalone without an Agent hides the new experiment assistant', () => {
   assert.equal(element('experimentBee').hidden, true);
 });
 
-
-test('case preflight blocks stale ready cards and never plans when rechecking', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  assert.equal(run('model.caseChecks[0].ready'), true);
-  await run(`const base = state.catalog.experiments[0];
-    api = async path => ({experiments:[{...base, runner:'cannbench-product',
-      missing:['CANNBENCH_ROOT','CORSI_CANNBENCH_PASSWORD','corsi-cannbench-runtime:local']}]});
-    act('case', 'artifact:cannbench')`);
-  assert.match(run('model.caseChecks[0].label'), /缺 3 项/);
-  assert.match(run('model.caseChecks[0].issues.join()'), /env.rsi-lab.*credentials.env.*corsi-cannbench-runtime/);
-  await run(`api = async () => state.catalog; act('case-refresh')`);
-  assert.equal(run('model.caseChecks[0].ready'), true);
-  assert.equal(run('requests.length'), 0);
-});
-
-test('case cards require fresh Docker evidence before planning', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  await run(`const row = state.catalog.experiments[0];
-    let check = {...row.preflight, missing_images:['kitchen:local'], build:'docker build example'};
-    api = async () => ({experiments:[{...row,preflight:check}]});
-    act('case','artifact:cannbench')`);
-  assert.match(run('model.guide.issues.join()'), /kitchen:local.*docker build example/);
-  await run(`check = {...row.preflight,docker:false}; act('case-refresh')`);
-  assert.equal(run('model.guide.label'), 'Docker 不可用');
-  await run(`check = undefined; act('case-refresh')`);
-  assert.equal(run('model.guide.label'), '待复查');
-  await run(`check = {...row.preflight,missing_environment:['MODEL_NAME']}; act('case-refresh')`);
-  assert.match(run('model.guide.issues.join()'), /MODEL_NAME/);
-  await run(`check = {...row.preflight,broker_error:'max_calls 超过 Broker 上限'}; act('case-refresh')`);
-  assert.match(run('model.guide.issues.join()'), /max_calls/);
-  assert.ok(!run('model.guide.ready'));
-  await run(`check = row.preflight; act('case-refresh')`);
-  assert.equal(run('model.guide.ready'), true);
-  assert.equal(run('requests.length'), 0);
-});
-
-test('case preflight rejects check failures and a late response after leaving', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  await run(`api = async () => {throw Error('offline')}; act('case', 'artifact:cannbench')`);
-  assert.equal(run('model.guide.label'), '待复查');
-  await run(`api = async () => state.catalog; act('case-refresh')`);
-  run(`api = () => new Promise(resolve => finish = resolve); act('case', 'artifact:cannbench');
-    window.rsiAgent.leave(); finish(state.catalog)`);
+test('experiment assistant syncs with /api/interactive/status and unhides revision box', async () => {
+  const { run, element } = app();
+  const calls = [];
+  run('window.rsiLabHost.runtime="standalone"; window.rsiLabHost.capabilities={assistant:true}');
+  run('fetch = async (url, init = {}) => { return globalThis.__eaFetch(url, init); };');
+  element('assistantRevision').hidden = true;
+  element('assistantReview').hidden = true;
+  element('assistantPrompt').value = '规划一轮 SearchQA';
+  run(`globalThis.__eaFetch = async (url, init) => {
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    globalThis.__eaCalls.push({ url, method: init.method || 'GET', body });
+    if (url === '/api/interactive/status') {
+      return { ok: true, status: 200, json: async () => ({ success: true, active: true }) };
+    }
+    if (url === '/api/interactive/turn') {
+      return { ok: true, status: 200, json: async () => ({ success: true, output_text: '已生成草稿', recipe_sha256: 'deadbeef' }) };
+    }
+    throw new Error('unexpected ' + url);
+  }; globalThis.__eaCalls = [];`);
+  run(fs.readFileSync(path.join(__dirname, '../../../corsi/lab/static/experiment-assistant.js'), 'utf8'));
+  await element('assistantForm').listeners.get('submit')({ preventDefault() {} });
   await settle();
-  assert.equal(run('requests.length'), 0);
-});
-
-
-test('recommendations rank ready templates first and deduplicate benchmark variants', t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`const row = state.catalog.experiments[0]; state.catalog.experiments = [
-    {...row, missing:['docker']}, {...row, benchmark:'aime', path:'a1', missing:['tool']},
-    {...row, benchmark:'aime', path:'a2'}, {...row, benchmark:'searchqa', path:'s'},
-    {...row, benchmark:'unknown', path:'custom'}, {...row, benchmark:'baseline',max_attempts:0},
-    {...row, benchmark:'frozen',frozen_only:true}, {...row, benchmark:'invalid',error:'broken'}
-  ]; window.rsiAgent.enter(state.root, '', true)`);
-  assert.equal(run("model.caseChecks.map(c => c.path).join(',')"), 's,a2,custom,artifact:cannbench');
-  assert.equal(run('requests.length'), 0);
-});
-
-test('home cases distinguish GEPA epochs, fixed plans and legacy attempt caps', t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`const template={...state.catalog.experiments[0],origin:'example',backend:'liteagent',method:'gepa',
-    max_attempts:100,round_limit:null};
-    state.catalog.experiments=[
-      {...template,benchmark:'searchqa',path:'large',rounds_per_epoch:12},
-      {...template,benchmark:'searchqa',path:'small',rounds_per_epoch:2,counts:{train:6,val:3,test:3}},
-      {...template,benchmark:'aime',path:'aime',rounds_per_epoch:5,counts:{train:15,val:5,test:10}}];
-    window.rsiAgent.enter(state.root,'',true)`);
-  assert.equal(run("model.caseChecks.find(c=>c.path==='small').strategy"), '每周期 2 轮 · 共 12 题');
-  assert.equal(run("model.caseChecks.find(c=>c.path==='aime').strategy"), '每周期 5 轮 · 共 30 题');
-  run(`state.catalog.experiments=[{...template,path:'fixed',benchmark:'searchqa',round_limit:4},
-    {...template,path:'legacy',benchmark:'aime',round_limit:undefined}];
-    window.rsiAgent.enter(state.root,'',true)`);
-  assert.match(run("model.caseChecks.find(c=>c.path==='fixed').strategy"), /最多 4 轮/);
-  assert.doesNotMatch(run("model.caseChecks.find(c=>c.path==='legacy').strategy"), /100 轮/);
-});
-
-test('home cases keep stable titles, size and lightweight defaults across catalog refreshes', t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`const sample={...state.catalog.experiments[0],origin:'example',backend:'liteagent',method:'component',
-      counts:{train:8,val:4,test:4},scope:{rules:[{component:'skill'}]},max_attempts:1};
-    const rows=['gpqa','mbpp'].flatMap(benchmark=>[
-      {...sample,benchmark,path:benchmark+'-full',max_attempts:25},
-      {...sample,benchmark,path:benchmark+'-small',name:benchmark+'-skill-tsi'}]);
-    const showCases=()=>{state.catalog.experiments=rows;window.rsiAgent.enter(state.root,'',true)};
-    showCases()`);
-  assert.equal(run('model.caseChecks.map(c=>c.title).join()'), 'MBPP 代码生成,GPQA 科学推理');
-  assert.equal(run('model.caseChecks[0].meta'), 'LiteAgent · 单技能优化');
-  assert.equal(run('model.caseChecks[0].strategy'), '最多 1 轮 · 共 16 题');
-  assert.equal(run('model.caseChecks.map(c=>c.path).join()'), 'mbpp-small,gpqa-small');
-  run("rows.reverse();showCases()");
-  assert.equal(run('model.caseChecks.map(c=>c.path).join()'), 'mbpp-small,gpqa-small');
-  run("rows.find(r=>r.path==='mbpp-small').missing=['docker'];showCases()");
-  assert.equal(run('model.caseChecks[0].path'), 'mbpp-full');
-  assert.match(run('model.caseChecks[0].strategy'), /25 轮/);
-  assert.equal(run('requests.length'), 0);
-});
-
-test('unregistered case labels use the scenario or benchmark without leaking recipe names or partial counts', t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`const item={...state.catalog.experiments[0],name:'assistant-generated-123',counts:{train:8}};
-    state.catalog.experiments=[
-      {...item,benchmark:'new_task',path:'new',scenario_label:'new-task-skill-tsi'},
-      {...item,benchmark:'paper_refinement',path:'paper',scenario_label:'LaTeX 论文修订'}];
-    window.rsiAgent.enter(state.root,'',true)`);
-  assert.equal(run('model.caseChecks.map(c=>c.title).join()'), 'New task,LaTeX 论文修订');
-  assert.doesNotMatch(run('model.caseChecks[0].strategy'), /题/);
-});
-
-test('case refresh cannot silently substitute another recipe for the selected benchmark', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  await run(`api = async () => ({experiments:[{...state.catalog.experiments[0],path:'replacement'}]});
-    act('case','artifact:cannbench')`);
-  assert.equal(run('model.guide.label'), '模板已变更');
-  assert.equal(run('requests.length'), 0);
-});
-
-test('orbit separates baseline from current round and hides evolution for evaluation only', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run('window.rsiAgent.enter(state.root, started.id, true)');
-  await settle();
-  await run(`detail.phase.attempts_started=0; detail.calls=[];
-    detail.evaluation_progress=[{evaluation_id:'baseline',split:'val',evaluated_questions:0,question_count:16}];
-    act('monitor-refresh')`);
-  assert.equal(run('model.monitor.orbit.baseline'), true);
-  assert.equal(run('model.monitor.orbit.progress'), 'val · 已评 0/16 题');
-  await run(`detail.phase.attempts_started=2;
-    detail.round_progress={rounds:[{branches:[{attempt_id:'new'}]}]};
-    detail.calls=[{stage:'rollout',attempt_id:'old',status:'failed'}, {stage:'rollout',attempt_id:'new',status:'running'}];
-    detail.evaluation_progress.push({attempt_id:'new',split:'train',evaluated_questions:10,question_count:32});
-    act('monitor-refresh')`);
-  assert.equal(run('model.monitor.orbit.baseline'), false);
-  assert.match(run('model.monitor.orbit.byStage.rollout.join()'), /10\/32/);
-  assert.doesNotMatch(run('model.monitor.orbit.byStage.rollout.join()'), /old/);
-  assert.equal(run('model.stages.find(s=>s.stage==="rollout").tone'), 'active');
-  await run(`detail.optimization_flow='evaluation'; act('monitor-refresh')`);
-  assert.equal(run('model.monitor.orbit.enabled'), false);
-  assert.equal(run('requests.length'), 0);
-});
-
-test('Agent separates failed round, selected version and final audit, including replay and bounded evidence', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`const reason='InvalidOperatorOutput: Invalid structured diagnosis: Invalid task_ids references';
-    const selected='04151a8d8ca8abcdef';
-    detail={...detail, source_checkpoint:'round:1',selected_version:selected,
-      config:{primary_metric:'correct', metric_definitions:{correct:{format:'percent'}},
-        operators:{diagnose:'Diagnosis', optimize:'Optimize',filter:'Filter',gate:'Gate'}},
-      attempts:[{attempt_id:'a',status:'promoted',candidate_snapshot_id:selected},
-        {attempt_id:'b',status:'rejected_gate'}, {attempt_id:'c',status:'failed',reason}],
-      calls:[{stage:'diagnose',attempt_id:'a',status:'completed',finished_at:1},
-        {stage:'diagnose',attempt_id:'c',call_id:'c:diagnose',status:'failed',reason,finished_at:3,details_available:true}],
-      round_progress:{rounds:['a','b','c'].map((id,i)=>({round:i+2,committed:true,
-        branches:[{attempt_id:id,finished:true}]}))},
-      evaluation_progress:[{evaluation_id:'test-audit',split:'test',snapshot_id:selected,
-        question_count:32,evaluated_questions:10,reported:false}]};
-    const reads=[];
-    api=async url=>{reads.push(url);return url.startsWith('/api/run?') ? detail : {text:'record'}};
-    window.rsiAgent.enter(state.root,'',true,detail.name)`);
-  await settle();
-  assert.equal(run('model.runStatus'), '最终评测中');
-  assert.equal(run('model.monitor.orbit.history.tabs.map(t=>t.status).join()'), '已继承,已晋级,未晋级,异常,进行中');
-  assert.match(run('model.monitor.orbit.history.notice'), /第 4 轮异常.*第 2 轮晋级.*无需干预/);
-  assert.equal(run('model.stages.map(s=>s.caption).join()'), '输出校验失败,已跳过,已跳过,已跳过');
-  assert.match(run('model.monitor.orbit.panels.diagnose.issue.text'), /任务编号/);
-  assert.match(run('model.monitor.orbit.panels.diagnose.issue.impact'), /未生成/);
-  assert.equal(run('model.metrics.find(m=>m.copy).copy'), '04151a8d8ca8abcdef');
-  run("act('round',2)");
-  await run("act('monitor-refresh')");
-  assert.equal(run('model.monitor.orbit.history.key'), 2);
-  assert.equal(run('model.monitor.orbit.progress'), '');
-  assert.equal(run('model.monitor.orbit.panels.diagnose.issue'), undefined);
-  assert.equal(run('model.stages[0].tone'), 'done');
-  assert.equal(run('model.canStop'), true);
-  assert.equal(run('model.messages.filter(m=>m.highlight).length'), 3);
-  assert.ok(run("reads.every(url=>url.startsWith('/api/run?'))"));
-  run("act('round',null)");
-  await run("act('record',{callId:'c:diagnose',part:'result',offset:42})");
-  assert.match(run('reads.at(-1)'), /call-record.*name=run-1.*call_id=c%3Adiagnose.*part=result.*offset=42/);
-  await run(`detail.status='failed'; detail.execution={status:'interrupted',source:'container'};
-    Object.assign(detail.evaluation_progress[0],{complete:true,coverage:1,evaluated_questions:32});
-    detail.metrics={test:{correct:0.8125}};
-    detail.evaluations=[{...detail.evaluation_progress[0],metrics:detail.metrics.test}];
-    act('monitor-refresh')`);
-  assert.equal(run('model.runStatus'), '失败');
-  assert.match(run('model.stage'), /容器.*中断.*最终评测记录/);
-  assert.equal(run('model.monitor.orbit.history.tabs.at(-1).status'), '已完成');
-  assert.match(run('model.messages.at(-1).text'), /最终评测已完成.*正确率/);
-  assert.equal(run('model.metrics.at(-1).label'), '测试集正确率');
-  assert.equal(run('model.canStop || model.canResume'), false);
-  await run(`detail.execution={status:'exited',source:'job'};
-    detail.status_detail='最终评测覆盖率为 0%，请核对 Broker 策略';
-    Object.assign(detail.evaluation_progress[0],{coverage:0,evaluated_questions:0,failed_samples:32});
-    detail.calls.at(-1).reason='InvalidOperatorOutput: Broker create failed (HTTP 400)';
-    act('monitor-refresh')`);
-  assert.equal(run('model.monitor.orbit.history.tabs.at(-1).status'), '执行失败');
-  assert.match(run('model.stage'), /覆盖率为 0%/);
-  assert.equal(run('model.stages[0].caption'), '任务创建失败');
-  assert.equal(run('requests.length'), 0);
-});
-
-test('parallel rounds wait for commit, preserve raw failures and avoid inferring skipped siblings', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run(`detail.round_progress={mode:'parallel',rounds:[{round:1,committed:false,branches:[
-      {attempt_id:'a',finished:true,status:'failed'}, {attempt_id:'b',finished:true,status:'promoted'}]}]};
-    detail.config.operators.diagnose='Diagnosis';
-    detail.calls=[{attempt_id:'a',stage:'diagnose',status:'failed',finished_at:1,reason:'unclassified'}];
-    window.rsiAgent.enter(state.root,'',true,detail.name)`);
-  await settle();
-  assert.equal(run('model.monitor.orbit.history.tabs[0].status'), '进行中');
-  await run("detail.round_progress.rounds[0].committed=true; act('monitor-refresh')");
-  assert.equal(run('model.monitor.orbit.history.tabs[0].status'), '部分异常');
-  assert.match(run('model.monitor.orbit.panels.diagnose.issue.text'), /unclassified/);
-  assert.equal(run('model.stages.some(s=>s.caption==="已跳过")'), false);
-});
-
-test('independent orbit panels keep stage events and worker tasks out of unrelated views', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run('window.rsiAgent.enter(state.root, started.id, true)');
-  await settle();
-  await run(`detail.events=[{kind:'global-only'}, {kind:'trace-only',stage:'diagnose',attempt_id:'a'},
-    {kind:'previous',stage:'diagnose',attempt_id:'b'}];
-    detail.round_progress={rounds:[{round:2, branches:[{attempt_id:'a'}]}]};
-    detail.calls=[{attempt_id:'a',stage:'optimize',workers:[{execution_id:'worker-job'}]}];
-    detail.evaluation_progress=[{attempt_id:'a',split:'train',evaluated_questions:0,question_count:8}];
-    act('monitor-refresh')`);
-  run('const panels=model.monitor.orbit.panels');
-  assert.equal(run('Object.keys(panels).length'), 10);
-  assert.equal(run('new Set(Object.values(panels).map(p=>p.intro)).size'), 10);
-  assert.equal(run('panels.rollout.progress[0].value'), 0);
-  assert.equal(run('panels.gate.progress.length'), 0);
-  assert.match(run('panels.diagnose.records.join()'), /trace-only/);
-  assert.doesNotMatch(run('JSON.stringify(panels)'), /global-only|previous/);
-  assert.match(run('panels["优化执行器"].records.join()'), /worker-job/);
-  assert.doesNotMatch(run('JSON.stringify(panels["评测基准"])'), /worker-job|trace-only/);
-  assert.match(run('model.monitor.events.join()'), /global-only/);
-  assert.equal(run('requests.length'), 0);
-});
-
-test('ring monitor refreshes events and failure reason without posting or changing chat', async t => {
-  const run = agent();
-  t.after(() => run('window.rsiAgent.leave()'));
-  run("window.rsiAgent.enter(state.root, started.id, true)");
-  await settle();
-  run("const before = model.messages.length; detail.events = [{kind:'first'}, {kind:'last'}]");
-  await run("act('monitor-refresh')");
-  assert.equal(run('model.monitor.events[0]'), 'last');
-  await run("detail.status='failed'; detail.status_detail='External Broker has no call budget for the selected model'; act('monitor-refresh')");
-  assert.match(run('model.monitor.reason'), /调用预算/);
-  assert.equal(run('model.messages.length'),run('before'));
-  assert.equal(run('requests.length'),0);
+  const recorded = run('globalThis.__eaCalls');
+  calls.push(...recorded);
+  assert.equal(calls[0].url, '/api/interactive/status');
+  assert.equal(calls[1].url, '/api/interactive/turn');
+  assert.equal(element('assistantReview').hidden, false);
+  assert.equal(element('assistantRevision').hidden, false);
 });

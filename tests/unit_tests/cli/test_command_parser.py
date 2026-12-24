@@ -125,6 +125,9 @@ def test_retired_cli_entries_are_absent_from_help_and_rejected(tmp_path, capsys)
         "checkpoint",
         "meta-agent",
         "hotfix",
+        "mcp",
+        "liteagent-acp",
+        "chat",
     }
     for name in ("eval", "experiment", "migrate-experiment"):
         assert main([name, "--help"]) == 2

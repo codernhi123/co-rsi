@@ -6,7 +6,7 @@
 [![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-3776AB.svg)](pyproject.toml)
 [![openJiuwen](https://img.shields.io/badge/openJiuwen-JiuwenAgentOS-0F7B5C.svg)](https://www.openjiuwen.com/)
 
-**Co-RSI (Collaborative Recursive Self-Improvement)** is an open-source openJiuwen self-evolution framework for AI Agents, engineering workspaces, and models. With `pip install corsi`, local Docker, and an OpenAI-compatible model endpoint, you can initialize, preview, locally bootstrap containers, evolve agents or workspaces, and inspect reproducible reports without cloning the repository.
+**Co-RSI (Collaborative Recursive Self-Improvement)** is an open-source openJiuwen self-evolution framework for AI Agents, engineering workspaces, and models. With `pip install corsi` and an OpenAI-compatible model endpoint, you can initialize, preview, evolve agents or workspaces over unified zero-image ACP, and inspect reproducible reports without cloning the repository (Docker with optional `corsi-liteagent:latest` is only needed when container isolation is enabled).
 
 [Architecture](#co-rsi-engine-architecture) · [Core features](#core-features) · [Installation](#installation) · [Quick start](#quick-start) · [Documentation](docs/README.md) · [Changelog](CHANGELOG.md)
 
@@ -19,7 +19,7 @@ Artifacts, agent harnesses, and models can evolve independently or collaborative
 ![Co-RSI collaborative self-improvement architecture](docs/en/images/architecture/architecture-overview.svg)
 
 - **Minimal recipes with provenance.** Write ~15-line `recipe.yaml` files; `corsi plan` expands `User > Preset/Profile > Component Defaults`, validates compatibility before execution, and attributes every field's origin.
-- **Self-bootstrapping containers & credential-free Broker.** Build deterministic digest-pinned runtime images locally from packaged `corsi/substrate/container/` definitions—no private external image registry required.
+- **Zero-image unified ACP & optional container isolation.** All six harnesses (`LiteAgent`, `JiuwenSwarm`, `Codex`, `Claude`, `DSH`, `Pi`) communicate over a unified ACP transport managed by `RuntimeProvider`, requiring no per-harness fat images or legacy Broker; an optional slim `corsi-liteagent:latest` image is available for containerized LiteAgent isolation.
 - **Agent + Workspace dual lines.** Evolve agent prompts, skills, and harnesses (`LiteAgent`, `JiuwenSwarm`), or evolve standalone repositories (`WorkspaceTarget` + `LocalCommandBenchmark`).
 
 [Explore the architecture](docs/en/explanation/architecture.md)
@@ -31,13 +31,13 @@ Artifacts, agent harnesses, and models can evolve independently or collaborative
 - **Zero-clone packaging & CLI.** `corsi doctor`, `corsi init`, `corsi plan`, `corsi evaluate`, `corsi run`, `corsi report`, `corsi example fetch`, `corsi harness`, and `corsi image`.
 - **Six GA algorithms + extensible registry.** Built-in `GEPA`, `ACE`, `AHE`, `OPRO`, `RRSI`, and `SkillOpt` via `orchestrator.preset`, plus 12 Experimental algorithms.
 - **Checkpoints & resume.** Persist `schema_version`, `corsi_version`, and frozen identities after every stage for idempotent `corsi run --resume`.
-- **Standalone RSI Lab.** Start `corsi-lab --no-agent` in any working directory (including an empty directory) to inspect templates, runs, and comparisons in the browser.
+- **Standalone RSI Lab.** Start `corsi-lab` in any working directory (including an empty directory) to inspect templates, runs, comparisons, and interactive ACP sessions in the browser.
 
 ---
 
 ## Installation
 
-Prepare Python `3.11–3.13` (Docker + Buildx required for containerized runs). On Windows, use WSL2 (Ubuntu) with Docker Desktop in Linux containers mode on the native WSL2 filesystem (`~/`); pure native Windows is unsupported.
+Prepare Python `3.11–3.13` (Docker + Buildx is optional and only needed when running containerized isolation such as `corsi-liteagent:latest`). On Windows, use WSL2 (Ubuntu) with Docker Desktop in Linux containers mode on the native WSL2 filesystem (`~/`); pure native Windows is unsupported.
 
 ```sh
 # Standard installation (no source checkout required)
@@ -84,7 +84,7 @@ Start from any workspace directory (including an empty directory) — the defaul
 corsi-lab
 ```
 
-Open **<http://127.0.0.1:8080>** for Co-RSI Agent, or pass `--no-agent` for the manual workbench only (`#/lab`). Open **Model settings** (`#/settings`) to save a Chat Completions endpoint, model name, and key (shared across planner, Target, and Worker, or assigned separately). The built-in LiteAgent uses openJiuwen for natural-language planning; optional JiuwenSwarm or Codex planners can be selected per conversation. See [Run in the Browser](docs/en/how-to/setup/run-in-browser.md), [Service & Assistant Configuration](corsi/lab/README.md), and [Optional WorkSwarm Integration](plugins/rsi-lab/README.md).
+Open **<http://127.0.0.1:8080>** for Co-RSI Agent (`#/agent`, backed by the unified `/api/interactive/*` ACP contract with the built-in LiteAgent or an external ACP command) or switch directly to the manual workbench (`#/lab`). Open **Model settings** (`#/settings`) to save a Chat Completions endpoint, model name, and key (shared across planner, Target, and Worker, or assigned separately). The built-in LiteAgent runs natively without requiring openJiuwen. See [Run in the Browser](docs/en/how-to/setup/run-in-browser.md), [Service & Assistant Configuration](corsi/lab/README.md), and [Optional WorkSwarm Integration](plugins/rsi-lab/README.md).
 
 ---
 

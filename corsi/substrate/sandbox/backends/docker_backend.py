@@ -4,23 +4,28 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import inspect
 import io
 import json
 import logging
+import os
 import posixpath
 import re
+import shutil
 import struct
 import tarfile
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from urllib.parse import quote
 
+from corsi.contracts.acp import SpawnSpec, StdioStream
+from corsi.substrate.acp.stdio import SubprocessStdioStream
 from corsi.substrate.sandbox.docker_api import DockerAPI, DockerError
 from corsi.substrate.sandbox.errors import SandboxError
 from corsi.substrate.sandbox.payload import relative_path
@@ -38,6 +43,8 @@ from .protocol import (
 )
 
 __all__ = [
+    "TOOL_MOUNT_PATH_PREFIX",
+    "TOOL_MOUNT_TARGET",
     "DockerSandboxBackend",
     "build_hardened_host_config",
     "confirm_container_absent",
@@ -49,6 +56,21 @@ __all__ = [
 
 _CONTAINER_NAME_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 _ALLOWED_LEVELS: tuple[str, ...] = ("runc", "runsc")
+TOOL_MOUNT_TARGET = "/opt/corsi-harness"
+TOOL_MOUNT_PATH_PREFIX = "/opt/corsi-harness/bin:/opt/corsi-harness"
+
+
+def _validate_tool_mount(tool_mount: str | Path) -> str:
+    raw = str(tool_mount) if isinstance(tool_mount, Path) else tool_mount
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        raise ValueError(f"tool_mount must be a non-empty NUL-free path, got {tool_mount!r}")
+    path = Path(raw)
+    if not path.is_absolute():
+        raise ValueError(f"tool_mount must be an absolute directory path, got {tool_mount!r}")
+    resolved = path.resolve()
+    if not resolved.exists() or not resolved.is_dir():
+        raise ValueError(f"tool_mount must be an existing directory, got {tool_mount!r}")
+    return str(resolved)
 
 
 def _has_runsc_runtime(info: Any) -> bool:
@@ -204,6 +226,7 @@ class _DockerHandle:
     spec: SandboxSpec
     image: str
     working_dir: str = "/tmp/workspace"
+    active_streams: list[StdioStream] = field(default_factory=list)
 
 
 def _validate_dest_dir(dest_dir: str) -> str:
@@ -276,6 +299,7 @@ def _inject_egress_spec_env(merged_env: dict[str, str], spec: SandboxSpec) -> li
     merged_env.setdefault("https_proxy", endpoint)
     base_v1 = f"{endpoint.rstrip('/')}/v1"
     merged_env.setdefault("OPENAI_BASE_URL", base_v1)
+    merged_env.setdefault("ANTHROPIC_BASE_URL", endpoint.rstrip("/"))
     if spec.egress_token:
         merged_env.setdefault("OPENAI_API_KEY", spec.egress_token)
         merged_env.setdefault("ANTHROPIC_API_KEY", spec.egress_token)
@@ -382,6 +406,7 @@ class DockerSandboxBackend:
         cgroup_base: Path | None = None,
         default_level: IsolationLevel = "runc",
         trusted_mounts: Sequence[dict[str, Any]] = (),
+        tool_mount: str | Path | None = None,
         run_probe: bool = False,
         image: str = "corsi-sandbox:latest",
         egress_network: str = "corsi-egress",
@@ -395,6 +420,20 @@ class DockerSandboxBackend:
         self._active_level: IsolationLevel | None = None
         self._runsc_available = False
         self._trusted_mounts = [dict(mount) for mount in trusted_mounts]
+        self._tool_mount: str | None = None
+        if tool_mount is not None:
+            validated_tool_mount = _validate_tool_mount(tool_mount)
+            self._tool_mount = validated_tool_mount
+            if any(mount.get("Target") == TOOL_MOUNT_TARGET for mount in self._trusted_mounts):
+                raise ValueError(f"Duplicate mount targeting {TOOL_MOUNT_TARGET}")
+            self._trusted_mounts.append(
+                {
+                    "Type": "bind",
+                    "Source": validated_tool_mount,
+                    "Target": TOOL_MOUNT_TARGET,
+                    "ReadOnly": True,
+                }
+            )
         self._run_verify_probe = run_probe
         self._image = image
         self._egress_network = egress_network
@@ -626,6 +665,7 @@ class DockerSandboxBackend:
 
         container_body: dict[str, Any] = {
             "Image": effective_image,
+            "Entrypoint": [],
             "Cmd": ["sleep", "infinity"],
             "WorkingDir": working_dir,
             "Tty": False,
@@ -724,11 +764,20 @@ class DockerSandboxBackend:
 
         cid = quote(handle.container_id, safe="")
         started = time.monotonic()
+        cmd_argv = list(argv)
+        if self._tool_mount is not None:
+            cmd_argv = [
+                "/bin/sh",
+                "-c",
+                f'export PATH="{TOOL_MOUNT_PATH_PREFIX}${{PATH:+:$PATH}}"; exec "$@"',
+                "--",
+                *cmd_argv,
+            ]
         exec_cfg = {
             "AttachStdout": True,
             "AttachStderr": True,
             "Tty": False,
-            "Cmd": list(argv),
+            "Cmd": cmd_argv,
             "Env": [f"{k}={v}" for k, v in cpu_quota_env(handle.spec.cpu_quota_cores).items()],
         }
         exec_created = await self._engine_json("POST", f"/containers/{cid}/exec", exec_cfg)
@@ -776,6 +825,72 @@ class DockerSandboxBackend:
         )
         self._emit_exec_event(handle, result)
         return result
+
+    async def open_stdio(
+        self,
+        handle_id: str,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> StdioStream:
+        """Open a live interactive stdio stream inside a running Docker container via docker exec -i."""
+        handle = self._get_handle(handle_id)
+        if not argv:
+            raise ValueError("open_stdio argv must not be empty")
+        docker_bin = shutil.which("docker") or "docker"
+        cmd: list[str] = [docker_bin, "exec", "-i", "-w", handle.working_dir]
+        merged_env = dict(cpu_quota_env(handle.spec.cpu_quota_cores))
+        if env:
+            # Never clobber container PATH with host-side directories.
+            merged_env.update({str(k): str(v) for k, v in env.items() if str(k) != "PATH"})
+        # Pass only env var names via -e KEY so secret values never appear in host argv/ps.
+        for key in sorted(merged_env):
+            cmd.extend(["-e", key])
+        cmd.append(handle.container_id)
+        pid_file = f"/tmp/.corsi-stdio-{uuid.uuid4().hex[:12]}.pid"
+        quoted_argv = " ".join(
+            "'" + str(item).replace("'", "'\"'\"'") + "'" for item in argv
+        )
+        shell_body = f"echo $$ > {pid_file}; exec {quoted_argv}"
+        if self._tool_mount is not None:
+            shell_body = f"export PATH='{TOOL_MOUNT_PATH_PREFIX}'\"${{PATH:+:$PATH}}\"; {shell_body}"
+        cmd.extend(["/bin/sh", "-c", shell_body])
+        spawn_env = dict(os.environ)
+        spawn_env.update(merged_env)
+        stream = await SubprocessStdioStream.spawn(SpawnSpec(command=tuple(cmd), env=spawn_env), inherit_env=False)
+        handle.active_streams.append(stream)
+        original_close = stream.close
+
+        async def _kill_container_pid() -> None:
+            kill_cmd = [
+                docker_bin,
+                "exec",
+                handle.container_id,
+                "/bin/sh",
+                "-c",
+                f"if [ -f {pid_file} ]; then pid=$(cat {pid_file}); rm -f {pid_file}; "
+                "kill -TERM \"$pid\" 2>/dev/null || true; "
+                "i=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$i\" -lt 5 ]; do sleep 0.05; i=$((i+1)); done; "
+                "kill -KILL \"$pid\" 2>/dev/null || true; fi",
+            ]
+            with contextlib.suppress(OSError, TimeoutError):
+                proc = await asyncio.create_subprocess_exec(
+                    *kill_cmd,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+
+        async def _tracked_close() -> None:
+            try:
+                await _kill_container_pid()
+                await original_close()
+            finally:
+                if stream in handle.active_streams:
+                    handle.active_streams.remove(stream)
+
+        stream.close = _tracked_close  # type: ignore[method-assign]
+        return stream
 
     async def copy_out(self, handle_id: str, paths: Sequence[str]) -> tuple[bytes, dict]:
         handle = self._get_handle(handle_id)
@@ -859,6 +974,10 @@ class DockerSandboxBackend:
         handle = self._handles.get(handle_id)
         if handle is None:
             return False
+        for stream in list(handle.active_streams):
+            with contextlib.suppress(OSError):
+                await stream.close()
+        handle.active_streams.clear()
         if inspect.iscoroutinefunction(self.engine.request) or inspect.iscoroutinefunction(self.engine.json):
             cid = quote(handle.container_id, safe="")
             try:

@@ -53,6 +53,7 @@ def _swebench_evaluation(evaluation):
 
 
 def _runtime_match(arms):
+    has_broker_image = any(runtime["broker_image"] for runtime in arms)
     for key in ("model_names", "task_images", "broker_image"):
         present = [runtime[key] for runtime in arms if runtime[key]]
         if present and any(value != present[0] for value in present[1:]):
@@ -60,7 +61,7 @@ def _runtime_match(arms):
     if any(
         len(runtime["model_names"]) != 1
         or len(runtime["task_images"]) != 1
-        or not runtime["broker_image"]
+        or (has_broker_image and not runtime["broker_image"])
         or runtime["items_without_runtime_evidence"]
         for runtime in arms
     ):

@@ -113,14 +113,14 @@ B1 单会话里角色切换时，把下列 JSON 写入可见上下文（字段�
 | [../swebench/jiuwenswarm-baseline-smoke.yaml](../swebench/jiuwenswarm-baseline-smoke.yaml) | 单智能体冻结评测（官方） |
 | [../swebench/jiuwenswarm-component-smoke.yaml](../swebench/jiuwenswarm-component-smoke.yaml) | 单智能体组件演进（官方） |
 | [jiuwenswarm-session-team-baseline-smoke.yaml](jiuwenswarm-session-team-baseline-smoke.yaml) | 单会话三角色冻结评测 |
-| [jiuwenswarm-session-team-component-smoke.yaml](jiuwenswarm-session-team-component-smoke.yaml) | 单会话三角色组件演进（Worker=`broker`） |
+| [jiuwenswarm-session-team-component-smoke.yaml](jiuwenswarm-session-team-component-smoke.yaml) | 单会话三角色组件演进（Worker=`acp`） |
 | [jiuwenswarm-predefined-team-baseline-smoke.yaml](jiuwenswarm-predefined-team-baseline-smoke.yaml) | 原生固定团队冻结评测 |
-| [jiuwenswarm-predefined-team-component-smoke.yaml](jiuwenswarm-predefined-team-component-smoke.yaml) | 原生固定团队组件演进（Worker=`broker`） |
+| [jiuwenswarm-predefined-team-component-smoke.yaml](jiuwenswarm-predefined-team-component-smoke.yaml) | 原生固定团队组件演进（Worker=`acp`） |
 
 ### baseline vs component
 
 - **baseline**：只起 Target → patch → 官方评分。  
-- **component**：另需 **Worker** 改 prompt/skill；本目录 session-team component 用 `execution: broker`（Docker），不必本机 `/opt/...` process 环境。
+- **component**：另需 **Worker** 改 prompt/skill；本目录 component 配方使用 `execution: acp`（统一 ACP 传输协议，已退役旧版 `broker` 执行与专有 `corsi-jiuwenswarm` 镜像）。
 
 评分依赖 `swebench==4.1.0`、`pyarrow`，镜像 **linux/amd64**。
 

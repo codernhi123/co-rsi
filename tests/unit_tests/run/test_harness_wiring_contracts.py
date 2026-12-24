@@ -10,7 +10,7 @@ import yaml
 
 from corsi.application.experiment import ExperimentError, _merge, load_experiment
 from corsi.harness.harness_options import native_llm, normalize_native
-from corsi.harness.jiuwenswarm.runner import prompt_profile_identity
+from corsi.harness.jiuwenswarm.runtime.profile import prompt_profile_identity
 from tests.support.paths import PROJECT
 
 
@@ -44,7 +44,7 @@ def test_public_experiment_freezes_profile_before_recipe_preparation(tmp_path, m
     frozen.write_text(yaml.safe_dump(resolved["config"]), encoding="utf-8")
     changed = deepcopy(expected)
     changed["profile_version"] = "unknown"
-    monkeypatch.setattr("corsi.harness.jiuwenswarm.runner.prompt_profile_identity", lambda _: changed)
+    monkeypatch.setattr("corsi.harness.jiuwenswarm.runtime.profile.prompt_profile_identity", lambda _: changed)
     with pytest.raises(ValueError, match="identity changed"):
         load_experiment(frozen)
 

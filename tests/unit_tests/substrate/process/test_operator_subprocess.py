@@ -79,8 +79,8 @@ def test_run_operator_in_subprocess_strips_secrets_injection_and_disables_hooks(
         "has_ld_preload": False,
         "has_dyld": False,
         "corsi_hooks": "1",
-        "claude_hooks": "1",
-        "codex_config": "1",
+        "claude_hooks": None,
+        "codex_config": None,
         "allowed_var": "safe-value",
         "extra": "visible",
     }

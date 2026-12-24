@@ -32,15 +32,16 @@ MODEL_NAME=<答题模型名>
 WORKER_MODEL_NAME=<演进模型名>
 ```
 
-### 2. 预览计划与本机预热镜像
+### 2. 预览计划（可选构建 LiteAgent 隔离镜像）
 
 ```sh
 corsi plan --config demo/recipe.yaml
 corsi image list
-corsi image build --target framework
+# 仅在显式启用容器化 LiteAgent 隔离时需要：
+corsi image build --target liteagent
 ```
 
-未提前预热时，`corsi run` 会在启动容器阶段按包内输入摘要流式构建并缓存镜像，同时拉起无密钥隔离 Local Broker；处于代理或国内镜像源环境时，可在运行前导出 `CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL` 与 `CORSI_APT_MIRROR`。
+默认演进经零镜像统一 ACP 执行，无需构建任何容器镜像；仅在启用容器隔离并构建 `liteagent` 镜像时，才需按需导出 `CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL` 与 `CORSI_APT_MIRROR`。
 
 ### 3. 启动演进运行并查看报告
 

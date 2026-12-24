@@ -2,20 +2,18 @@
 """Native Target: the complete managed Harness execution and usage flow."""
 
 import asyncio
+import json
 import os
+import sys
 import time
 import uuid
+from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from corsi.adapters.shared.backends import create_target
-from corsi.adapters.shared.task_workspace import (
-    EXECUTION_CONTEXT,
-    PATCH_RESULT,
-    WORKSPACE_CONTEXT,
-    validate_workspace_harness,
-)
 from corsi.adapters.shared.task_workspace import (
     LEGACY_WORKSPACE as LEGACY_WORKSPACE,
 )
@@ -85,6 +83,12 @@ class LocalTarget(Target):
         value = normalize_native_target(config, base_dir)
         if value.get("upstream_stream") and not value.get("trusted_model_gateway"):
             raise ValueError("Target upstream streaming requires the trusted gateway")
+        if "transport" in value and value["transport"] not in ("native", "acp"):
+            raise ValueError(f"Unsupported LocalTarget transport: {value['transport']!r}")
+        if value.get("container_image"):
+            raise ValueError(
+                "LocalTarget is host-only; use SandboxAgentTarget(transport='acp') for container_image runs"
+            )
         return value
 
     @classmethod
@@ -93,19 +97,17 @@ class LocalTarget(Target):
             return
         kind = spec["workspace"].get("kind")
         if kind == "git":
-            from corsi.harness.registry import harness
-
-            validate_workspace_harness(harness(config.get("backend", "liteagent")))
-            if not config.get("container_image"):
-                raise ValueError("Git workspace execution requires a Broker Task image")
-            return
+            raise ValueError(
+                "LocalTarget does not support workspace kind 'git'; "
+                "use SandboxAgentTarget(transport='acp') for sandboxed repository tasks"
+            )
         if kind == "interactive_env":
             from corsi.contracts.environment import InteractiveEnvironment
             from corsi.harness.registry import harness, resolve
 
             backend = config.get("backend", "liteagent")
             selected = harness(backend)
-            if "interactive_env" not in selected.task_kinds:
+            if config.get("transport") != "acp" and "interactive_env" not in selected.task_kinds:
                 raise ValueError(f"Harness {backend!r} does not support interactive_env execution")
             if config.get("container_image"):
                 raise ValueError("interactive_env currently requires host execution")
@@ -123,11 +125,24 @@ class LocalTarget(Target):
         target.execution.update(conditions)
         return target
 
+    def _uses_acp_transport(self) -> bool:
+        if self.config.get("transport") == "acp":
+            return True
+        if self.config.get("transport") is not None:
+            return False
+        from corsi.harness.registry import harness as resolve_harness
+
+        return resolve_harness(self.config["backend"]).task == "corsi.adapters.target.agent:AgentTarget"
+
     def __init__(self, directory, run_id, config):
         self.directory, self.run_id = Path(directory), run_id
         self.config = self.normalize_config(config, base_dir=None)
         self.execution_timeout = self.config["timeout"]
         self.execution = {}
+        if "requires_usage" in self.config:
+            self.requires_usage = bool(self.config["requires_usage"])
+        elif self._uses_acp_transport() and self.config.get("metering") != "gateway":
+            self.requires_usage = False
 
     def execute(self, snapshot_id, task, *, timeout):
         return self.execute_with_recovery(snapshot_id, task, timeout=timeout, previous_failures=[])
@@ -135,6 +150,8 @@ class LocalTarget(Target):
     def execute_with_recovery(self, snapshot_id, task, *, timeout, previous_failures):
         number(timeout, "timeout")
         prompt = text(task.public_input.get("prompt"), "prompt")
+        if self._uses_acp_transport():
+            return self._execute_acp(snapshot_id, task, prompt, timeout=timeout)
         # Credentials are read only in the execution process, never serialized.
         llm = self._model_config()
         cap = self.config["max_retry_tokens"] or self.config["max_tokens"]
@@ -158,22 +175,373 @@ class LocalTarget(Target):
     def _model_config(self):
         return native_llm(self.config)
 
+    def _execute_acp(self, snapshot_id, task, prompt, *, timeout):
+        from corsi.adapters.benchmark.pinned_data import digest
+        from corsi.contracts.acp import McpServerSpec, ProtocolHandshakeError, TransportInterruptedError
+        from corsi.contracts.environment import EnvironmentHandle
+        from corsi.harness.registry import HARNESSES, resolve
+        from corsi.harness.transport import build_acp_spawn_spec, create_transport
+        from corsi.substrate.acp import AllowAllPermissionHandler
+        from corsi.substrate.acp.jsonrpc import JsonRpcError
+        from corsi.substrate.process.supervision import ExecutionUncertain
+        from corsi.substrate.storage._archive_storage import read_regular
+
+        started = time.monotonic()
+        spec = execution_spec(getattr(self, "execution", {}))
+        workspace_kind = spec.get("workspace", {}).get("kind")
+        if workspace_kind == "git":
+            raise ValueError(
+                "LocalTarget does not support workspace kind 'git'; "
+                "use SandboxAgentTarget(transport='acp') for sandboxed repository tasks"
+            )
+        workspace = validate_execution_input(spec, getattr(task, "execution_input", None))
+        env_mode = workspace is not None and workspace_kind == "interactive_env"
+
+        backend = str(self.config.get("acp_backend") or self.config.get("backend") or "liteagent")
+        command = tuple(self.config.get("acp_command") or ())
+        execution_id = os.environ.get("CORSI_EXECUTION_ID") or f"acp-{uuid.uuid4().hex[:12]}"
+        home_dir = self.directory / "acp-homes" / execution_id
+        model_env = {}
+        for dst, key_name in (
+            ("OPENAI_API_KEY", "api_key_env"),
+            ("OPENAI_BASE_URL", "base_url_env"),
+            ("OPENAI_MODEL", "model_env"),
+        ):
+            env_key = self.config.get(key_name)
+            env_val = os.environ.get(env_key) if env_key else None
+            if env_val:
+                model_env[dst] = env_val
+        api_key = model_env.get("OPENAI_API_KEY")
+        extra_secrets = [api_key] if api_key else []
+        pythonpath = os.environ.get("PYTHONPATH")
+        if pythonpath:
+            model_env.setdefault("PYTHONPATH", pythonpath)
+
+        def _build_token_usage(reported):
+            model_name = model_env.get("OPENAI_MODEL") or self.config.get("model_name") or ""
+            if isinstance(reported, Mapping):
+                inp = reported.get("input_tokens", reported.get("prompt_tokens"))
+                out = reported.get("output_tokens", reported.get("completion_tokens"))
+                if all(type(v) is int and v >= 0 for v in (inp, out)):
+                    return {
+                        "provider": self.config.get("provider"),
+                        "model": model_name,
+                        "complete": True,
+                        "usage_unknown": False,
+                        "usage": {"input_tokens": inp, "output_tokens": out},
+                        "granularity": "aggregate",
+                    }
+            return {
+                "provider": self.config.get("provider"),
+                "model": model_name,
+                "complete": False,
+                "usage_unknown": True,
+                "usage": {},
+                "granularity": "aggregate",
+            }
+
+        def _write_mcp_endpoint(endpoint_dir: Path, endpoint, *, server_name: str = "corsi-benchmark") -> McpServerSpec:
+            ep_path = endpoint_dir / "benchmark-endpoint.json"
+            payload = {
+                "url": endpoint.url,
+                "token": endpoint.token,
+                "tools": [dict(t) for t in endpoint.tools],
+                "timeout": float(endpoint.timeout),
+                "server_name": server_name,
+            }
+            fd = os.open(ep_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+            mcp_env = {}
+            if os.environ.get("PYTHONPATH"):
+                mcp_env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+            return McpServerSpec(
+                name=server_name,
+                transport="stdio",
+                command=(
+                    sys.executable,
+                    "-m",
+                    "corsi.adapters.shared.mcp_services",
+                    "benchmark-http",
+                    "--endpoint-file",
+                    str(ep_path),
+                ),
+                env=mcp_env,
+            )
+
+        with ExitStack() as stack:
+            resources = None
+            if (self.directory / "snapshots").is_dir():
+                store = SnapshotStore(self.directory, FileRules(lambda _: True, "agent-snapshot"), create=False)
+                snapshot = store.load(snapshot_id)
+                resources = stack.enter_context(store.materialize(snapshot))
+                model_env["CORSI_CANDIDATE_DIR"] = str(resources)
+            working = stack.enter_context(TemporaryDirectory(prefix="corsi-agent-acp-"))
+            endpoint_dir = Path(stack.enter_context(TemporaryDirectory(prefix="corsi-mcp-ep-")))
+            gateway_url = self.config.get("gateway_url")
+            selected_entry = HARNESSES.get(backend)
+            uses_jiuwenswarm_runtime = bool(
+                selected_entry is not None and selected_entry.runtime_provider == "jiuwenswarm"
+            )
+            raw_candidate_binary = self.config.get("candidate_binary")
+            candidate_binary = Path(raw_candidate_binary) if raw_candidate_binary else None
+            runtime_provider = None
+            runtime_handle = None
+            if gateway_url:
+                if not uses_jiuwenswarm_runtime and not command:
+                    raise ValueError(
+                        f"gateway_url is only supported for JiuwenSwarm runtime backends or custom acp_command, "
+                        f"got backend={backend!r}"
+                    )
+                from corsi.harness.runtime.jiuwenswarm import RemoteGatewayRuntimeProvider
+
+                runtime_provider = RemoteGatewayRuntimeProvider(
+                    gateway_url,
+                    backend=backend,
+                    home_dir=home_dir,
+                    model_env=model_env or None,
+                    adapter_command=command,
+                )
+            elif uses_jiuwenswarm_runtime and not command:
+                from corsi.harness.runtime.jiuwenswarm import JiuwenSwarmRuntimeProvider
+
+                runtime_provider = JiuwenSwarmRuntimeProvider(
+                    backend=backend,
+                    home_dir=home_dir,
+                    model_env=model_env or None,
+                )
+            transport = create_transport("acp", session_mode="stateless", max_turns=self.config.get("max_turns"))
+
+            async def _run_prompt(working_dir, effective_prompt, mcp_servers, deadline_sec):
+                nonlocal runtime_handle
+                if runtime_provider is not None:
+                    runtime_handle = await runtime_provider.start(
+                        working_dir=Path(working_dir),
+                        home_dir=home_dir,
+                        model_env=model_env or None,
+                        candidate_dir=resources,
+                        candidate_binary=candidate_binary,
+                        adapter_command=command,
+                    )
+                    effective_spec = runtime_handle.spawn_spec
+                else:
+                    effective_spec = build_acp_spawn_spec(
+                        backend,
+                        home_dir=home_dir,
+                        model_env=model_env or None,
+                        candidate_binary=candidate_binary,
+                        adapter_command=command,
+                    )
+                try:
+                    session = await transport.open_session(
+                        effective_spec,
+                        cwd=Path(working_dir),
+                        mcp_servers=mcp_servers,
+                        permission_handler=AllowAllPermissionHandler(),
+                    )
+                    try:
+                        return await session.prompt(effective_prompt, timeout_sec=deadline_sec)
+                    finally:
+                        await session.close()
+                finally:
+                    if runtime_provider is not None and runtime_handle is not None:
+                        await runtime_provider.stop(runtime_handle)
+
+            async def _run_with_env(working_dir):
+                limit_sec = min(float(timeout), float(self.execution_timeout))
+                if not env_mode:
+                    mcp_servers = []
+                    effective_prompt = prompt
+                    env_handle = getattr(task, "environment_handle", None)
+                    if isinstance(env_handle, EnvironmentHandle):
+                        extra_secrets.append(env_handle.endpoint.token)
+                        mcp_servers.append(_write_mcp_endpoint(endpoint_dir, env_handle.endpoint))
+                        if env_handle.prompt_addon:
+                            effective_prompt = f"{prompt}\n\n{env_handle.prompt_addon}"
+                    turn_result = await _run_prompt(working_dir, effective_prompt, mcp_servers, limit_sec)
+                    return turn_result, None, None
+
+                env_cls = resolve(spec["workspace"]["provider"])
+                env = env_cls.from_execution(
+                    spec["workspace"].get("config", {}),
+                    directory=self.directory,
+                    run_id=self.run_id,
+                )
+                deadline = min(time.time() + limit_sec, float(os.environ.get("CORSI_EXECUTION_DEADLINE", "inf")))
+                env_artifact = None
+                try:
+                    try:
+                        handle = await env.start(
+                            task,
+                            workspace,
+                            snapshot_id=snapshot_id,
+                            working_dir=Path(working_dir),
+                            deadline=deadline,
+                        )
+                    except ExecutionUncertain:
+                        raise
+                    except Exception as exc:
+                        return None, env.classify_infrastructure_error(exc), None
+                    extra_secrets.append(handle.endpoint.token)
+                    mcp_servers = [_write_mcp_endpoint(endpoint_dir, handle.endpoint)]
+                    effective_prompt = f"{prompt}\n\n{handle.prompt_addon}" if handle.prompt_addon else prompt
+                    turn_result = await _run_prompt(working_dir, effective_prompt, mcp_servers, limit_sec)
+                    if turn_result.stop_reason in ("end_turn", "max_turns"):
+                        try:
+                            env_artifact = await env.finish(
+                                task,
+                                snapshot_id=snapshot_id,
+                                archive_dir=self.directory,
+                                deadline=deadline,
+                            )
+                            if not isinstance(env_artifact, dict):
+                                raise ValueError("Environment finish did not return an ArtifactRef")
+                            art_path = env_artifact.get("path")
+                            art_sha = env_artifact.get("sha256")
+                            if not isinstance(art_path, str) or not isinstance(art_sha, str):
+                                raise ValueError("Environment finish ArtifactRef requires path and sha256")
+                            if digest(read_regular(self.directory, art_path)) != art_sha:
+                                raise ValueError("Interactive environment artifact digest mismatch")
+                        except ExecutionUncertain:
+                            raise
+                        except Exception as exc:
+                            return turn_result, env.classify_infrastructure_error(exc), None
+                    return turn_result, None, env_artifact
+                finally:
+                    await env.close()
+
+            try:
+                turn, env_error, env_artifact = asyncio.run(_run_with_env(working))
+            except TransportInterruptedError as exc:
+                partial_events = [
+                    {"kind": ev.kind, "payload": dict(ev.payload)} for ev in exc.partial_events
+                ]
+                evidence = redact(
+                    {
+                        "snapshot_id": snapshot_id,
+                        "task_id": task.task_id,
+                        "content_id": task.content_id,
+                        "repetition": task.repetition,
+                        "answer": "",
+                        "stop_reason": "cancelled",
+                        "reported_usage": None,
+                        "usage_unknown": True,
+                        "events": partial_events,
+                    },
+                    extra_secrets,
+                )
+                facts = {
+                    "status": "failed",
+                    "output": evidence,
+                    "answer": evidence["answer"],
+                    "artifacts": [],
+                    "elapsed": time.monotonic() - started,
+                    "token_usage": _build_token_usage(None),
+                }
+                raise AdapterError(f"ACP target interrupted: {exc}", cancelled=True, facts=facts) from exc
+            except (ProtocolHandshakeError, JsonRpcError, OSError) as exc:
+                evidence = redact(
+                    {
+                        "snapshot_id": snapshot_id,
+                        "task_id": task.task_id,
+                        "content_id": task.content_id,
+                        "repetition": task.repetition,
+                        "answer": "",
+                        "stop_reason": "error",
+                        "error": str(exc),
+                        "reported_usage": None,
+                        "usage_unknown": True,
+                        "events": [],
+                    },
+                    extra_secrets,
+                )
+                facts = {
+                    "status": "failed",
+                    "output": evidence,
+                    "answer": "",
+                    "artifacts": [],
+                    "elapsed": time.monotonic() - started,
+                    "token_usage": _build_token_usage(None),
+                }
+                raise AdapterError(f"ACP target transport error: {exc}", fatal=True, facts=facts) from exc
+
+        reported = turn.reported_usage if turn is not None else None
+        token_usage = _build_token_usage(reported)
+        if env_error is not None:
+            evidence = redact(
+                {
+                    "snapshot_id": snapshot_id,
+                    "task_id": task.task_id,
+                    "content_id": task.content_id,
+                    "repetition": task.repetition,
+                    "answer": turn.output_text if turn is not None else "",
+                    "stop_reason": turn.stop_reason if turn is not None else "error",
+                    "error": env_error,
+                    "failure_kind": "configuration",
+                    "reported_usage": reported,
+                    "usage_unknown": token_usage["usage_unknown"],
+                    "events": (
+                        [{"kind": ev.kind, "payload": dict(ev.payload)} for ev in turn.events]
+                        if turn is not None
+                        else []
+                    ),
+                },
+                extra_secrets,
+            )
+            facts = {
+                "status": "failed",
+                "output": evidence,
+                "artifacts": [],
+                "elapsed": time.monotonic() - started,
+                "token_usage": token_usage,
+            }
+            raise AdapterError(env_error, fatal=True, facts=facts)
+
+        ok = turn.stop_reason in ("end_turn", "max_turns")
+        evidence = redact(
+            {
+                "snapshot_id": snapshot_id,
+                "task_id": task.task_id,
+                "content_id": task.content_id,
+                "repetition": task.repetition,
+                "answer": turn.output_text,
+                "stop_reason": turn.stop_reason,
+                "reported_usage": reported,
+                "usage_unknown": token_usage["usage_unknown"],
+                "events": [{"kind": ev.kind, "payload": dict(ev.payload)} for ev in turn.events],
+            },
+            extra_secrets,
+        )
+        facts = {
+            "status": "completed" if ok else "failed",
+            "output": evidence,
+            "artifacts": [env_artifact] if env_artifact is not None else [],
+            "elapsed": time.monotonic() - started,
+            "token_usage": token_usage,
+        }
+        if env_mode and env_artifact is not None:
+            facts["result_artifacts"] = {spec["result"]["artifact_name"]: env_artifact}
+        else:
+            facts["answer"] = evidence["answer"]
+        if not ok:
+            raise AdapterError(
+                f"ACP target failed with stop_reason={turn.stop_reason!r}",
+                facts=facts,
+            )
+        return facts
+
     def _adapter(self, llm, timeout):
         options = native_options(self.config)
         from corsi.harness.registry import harness as resolve_harness
 
         task_options = resolve_harness(self.config["backend"]).task_options
         options.update({key: self.config[key] for key in task_options if key in self.config})
-        if self.config["backend"] == "liteagent" and not self.config.get("container_image"):
-            from corsi.adapters.target.harness.liteagent import web_options
+        if self.config["backend"] == "liteagent":
+            from corsi.substrate.sandbox.service_network import web_options
 
             options["web"] = web_options(self.config)
         options["timeout"] = min(timeout, self.execution_timeout)
-        adapter = create_target(llm, self.config["backend"], **options)
-        from corsi.substrate.sandbox.options import broker_options
-
-        adapter.broker_options = broker_options(self.config)
-        return adapter
+        return create_target(llm, self.config["backend"], **options)
 
     def validate_candidate(self, files):
         from corsi.harness.registry import harness, resolve
@@ -300,10 +668,10 @@ class LocalTarget(Target):
         return result, cancelled, env_artifact, runtime_token
 
     def _execute(self, adapter, store, snapshot, archive, task, prompt, llm, previous_failures):
+        del previous_failures
         snapshot_id = snapshot.snapshot_id
         started = time.monotonic()
         cancelled = None
-        patch_artifact = None
         env_artifact = None
         extra_secrets = []
         with (
@@ -314,10 +682,6 @@ class LocalTarget(Target):
             spec = execution_spec(getattr(self, "execution", {}))
             workspace = validate_execution_input(spec, getattr(task, "execution_input", None))
             env_mode = workspace is not None and spec["workspace"]["kind"] == "interactive_env"
-            if workspace is not None and not env_mode:
-                context[EXECUTION_CONTEXT] = spec
-                context[WORKSPACE_CONTEXT] = workspace
-            collect_patch = workspace is not None and spec["result"]["kind"] == "git_patch"
             if env_mode:
                 result, cancelled, env_artifact, runtime_token = asyncio.run(
                     self._run_interactive(
@@ -341,17 +705,7 @@ class LocalTarget(Target):
                         raise
             answer, trace, usage, error = result
             complete = cancelled is None and usage_is_complete(usage)
-            patch = context.get(PATCH_RESULT)
-            patch_text = None
-            if collect_patch:
-                if isinstance(patch, bytes):
-                    try:
-                        patch_text = patch.decode("utf-8")
-                    except UnicodeDecodeError:
-                        patch_text = None
-                elif error is None:
-                    error = "Target did not return the declared Git patch"
-            kind = self._failure_kind(error, trace, workspace=None if env_mode else workspace, usage_complete=complete)
+            kind = self._failure_kind(error, trace, workspace=None, usage_complete=complete)
             evidence = redact(
                 dict(
                     snapshot_id=snapshot_id,
@@ -366,7 +720,6 @@ class LocalTarget(Target):
                     error=error,
                     failure_kind=kind,
                     request_max_tokens=llm["max_tokens"],
-                    **({"model_patch": patch_text} if collect_patch and patch_text is not None else {}),
                 ),
                 [llm["api_key"], llm["base_url"], *extra_secrets],
             )
@@ -377,9 +730,6 @@ class LocalTarget(Target):
                     evidence["recovered_gateway_rate_limit"] = True
             output_id = uuid.uuid4().hex
             artifact = archive.write_json_artifact(f"agent-outputs/{output_id}.json", evidence)
-            patch_ready = complete or evidence.get("recovered_gateway_rate_limit")
-            if collect_patch and error is None and patch_ready:
-                patch_artifact = archive.write_patch(output_id, patch)
         missing_required_usage = self.requires_usage and not complete and not self.allows_incomplete_usage(evidence)
         from corsi.substrate.sandbox.audit import observed_model, role_totals, role_usage
 
@@ -388,19 +738,10 @@ class LocalTarget(Target):
         model = llm["model_name"]
         if any("model" in row for row in roles.values()):
             model = observed_model(requests, model)
-        execution_artifacts = next(
-            (
-                row["execution_artifacts"]
-                for row in trace
-                if row.get("type") == "task_container" and "execution_artifacts" in row
-            ),
-            {},
-        )
         facts = dict(
             status="completed" if not error and not missing_required_usage else "failed",
             output=evidence,
-            artifacts=[artifact, *execution_artifacts.get("references", ())],
-            **({"execution_artifacts": execution_artifacts["manifest"]} if execution_artifacts else {}),
+            artifacts=[artifact],
             elapsed=time.monotonic() - started,
             token_usage=dict(
                 provider=self.config["provider"],
@@ -414,10 +755,7 @@ class LocalTarget(Target):
                 **({"role_usage": roles} if roles else {}),
             ),
         )
-        if patch_artifact is not None:
-            facts["artifacts"].append(patch_artifact)
-            facts["result_artifacts"] = {"git_patch": patch_artifact}
-        elif env_artifact is not None:
+        if env_artifact is not None:
             facts["artifacts"].append(env_artifact)
             facts["result_artifacts"] = {spec["result"]["artifact_name"]: env_artifact}
         if cancelled is not None:
@@ -428,14 +766,6 @@ class LocalTarget(Target):
                 facts=facts,
             ) from cancelled
         if error or missing_required_usage:
-            if (
-                self.score_on_model_call_budget
-                and kind == "model_call_budget"
-                and _settled_model_call_budget(trace, complete)
-            ):
-                facts["task_failure_kind"] = "model_call_budget"
-                raise AdapterError(error, facts=facts)
-            # Target completeness is independent of the metering source.
             last_model_call = requests[-1] if requests else {}
             last_status = last_model_call.get("status_code")
             last_error_type = last_model_call.get("error_type")
@@ -446,38 +776,18 @@ class LocalTarget(Target):
             elif isinstance(last_status, int) and last_status in (408, 425, 500, 502, 503, 504):
                 facts["http_status"] = last_status
             ordinary = self.allow_failure_scores and kind not in ("configuration", "evidence_incomplete")
-            settled_transport = (
-                workspace is not None
-                and kind == "transient"
-                and any(row.get("type") == "task_container" and row.get("removed") is True for row in trace)
-            )
-            retryable = (
-                settled_transport
-                or ordinary
-                and (
-                    kind in ("transient", "model_request_timeout")
-                    or (
-                        kind == "output_limit"
-                        and llm["max_tokens"] < (self.config["max_retry_tokens"] or self.config["max_tokens"])
-                    )
+            retryable = ordinary and (
+                kind in ("transient", "model_request_timeout")
+                or (
+                    kind == "output_limit"
+                    and llm["max_tokens"] < (self.config["max_retry_tokens"] or self.config["max_tokens"])
                 )
             )
-            wait = 0
-            if settled_transport:
-                # Give the route time to recover before spending another clean
-                # execution slot. The evaluator persists and bounds this wait.
-                transient_failures = sum(
-                    (failure.get("output") or {}).get("failure_kind") == "transient" for failure in previous_failures
-                )
-                wait = (15, 45, 120)[min(transient_failures, 2)]
-            if self._scoreable_execution_timeout(error, trace, usage, context):
-                facts["task_failure_kind"] = "execution_timeout"
-                raise AdapterError(error, retryable=True, wait=wait, facts=facts)
             err = AdapterError(
                 error or "Agent external usage incomplete",
-                fatal=not (ordinary or settled_transport),
+                fatal=not ordinary,
                 retryable=retryable,
-                wait=wait,
+                wait=0,
                 facts=facts,
             )
             if is_rate_limit:
@@ -497,72 +807,17 @@ class LocalTarget(Target):
             or usage.total_tokens != usage.prompt_tokens + usage.completion_tokens
         ):
             raise AdapterError(invalid_answer, fatal=True, facts=facts)
-        # Repository patch and interactive env tasks grade structured artifacts.
-        if not collect_patch and not env_mode:
+        if not env_mode:
             facts["answer"] = evidence["answer"]
         return facts
 
-    def _scoreable_execution_timeout(self, error, trace, usage, context):
-        if not self.score_on_execution_timeout:
-            return False
-        from corsi.harness.registry import harness, resolve
-
-        callback = harness(self.config["backend"]).scoreable_execution_timeout
-        if callback is None:
-            return False
-        return resolve(callback)(
-            error, trace, usage, run_id=self.run_id, execution_id=context.get("execution_id")
-        )
-
     def _failure_kind(self, error, trace, *, workspace, usage_complete):
+        del usage_complete
         if error and error.startswith("EnvironmentInfrastructureError:"):
             return "configuration"
         if not error or workspace is None:
             return classify_failure(error, trace, model_request_timeout=self.config.get("model_request_timeout"))
-        from corsi.harness.registry import harness, resolve
-        selected = harness(self.config["backend"])
-        interrupted = resolve(selected.workspace_round_interrupted) if selected.workspace_round_interrupted else None
-        kind = classify_failure(error, trace, scoreable_workspace=True, workspace_round_interrupted=interrupted)
-        if selected.workspace_retry and resolve(selected.workspace_retry)(error, trace, usage_complete=usage_complete):
-            return "transient"
-        return kind
-
-
-def _settled_model_call_budget(trace, usage_complete):
-    if not usage_complete:
-        return False
-    containers = [row for row in trace if row.get("type") == "task_container"]
-    gateways = [row for row in trace if row.get("type") == "trusted_model_gateway"]
-    if len(containers) != 1 or len(gateways) != 1:
-        return False
-    container, audit = containers[0], gateways[0]
-    if (
-        container.get("removed") is not True
-        or container.get("timed_out") is not False
-        or container.get("exit_code") != 0
-    ):
-        return False
-    artifacts = container.get("execution_artifacts")
-    if container.get("failure_kind") or (artifacts and artifacts["manifest"]["complete"] is not True):
-        return False
-    if audit.get("budget_exhausted") is not True or audit.get("role_budget_rejections"):
-        return False
-    records = audit.get("records")
-    limit = audit.get("max_calls")
-    if type(limit) is not int or not isinstance(records, list) or not 0 < limit == len(records):
-        return False
-    # Older Chat gateways use this same rejection for malformed requests. A
-    # full, settled audit and its quota flag establish the quota cause.
-    violations = audit.get("violations")
-    if not (
-        violations == ["Invalid request or trusted model budget exhausted"]
-        or (violations == [] and audit.get("task_budget_rejections"))
-    ):
-        return False
-    return all(
-        isinstance(row, dict) and row.get("status_code") == 200 and row.get("finish_reason") and not row.get("error")
-        for row in records
-    ) and usage_is_complete(collect_usage(records))
+        return classify_failure(error, trace, scoreable_workspace=True)
 
 
 def classify_failure(

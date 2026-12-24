@@ -21,12 +21,7 @@ class Harness:
     environment_setup: str | None = None
     environment_load: str | None = None
     environment_check: str | None = None
-    container_entry: str | None = None
-    container_worker_entry: str | None = None
-    workspace_entry: str | None = None
-    workspace_validate: str | None = None
     wire_api: str = "chat_completions"
-    broker_worker: bool = False
 ```
 
 | 名称 | 类型 | 默认 / 必填 | 说明 |
@@ -38,9 +33,7 @@ class Harness:
 | `target` | `str` | `LocalTarget` | 托管执行候选的 Target 类引用 |
 | `candidate_check` / `scoped_resource_check` | `str \| None` | `None` | 完整候选加载校验与 Filter 可见资源规则校验 |
 | `environment_setup` / `environment_load` / `environment_check` | `str \| None` | `None` | 受管环境安装、规划元数据读取与就绪检查入口 |
-| `container_entry` / `container_worker_entry` | `str \| None` | `None` | 容器内 Target 与 Worker 执行入口 |
-| `workspace_entry` / `workspace_validate` | `str \| None` | `None` | Git 工作目录任务执行入口与派发前校验 |
-| `wire_api` / `broker_worker` | `str` / `bool` | `chat_completions` / `False` | 模型协议类型及是否通过 Broker 启动 Worker |
+| `wire_api` | `str` | `chat_completions` | 模型协议类型（所有 Harness 统一经 ACP 调度，旧 Broker/容器入口字段已退役） |
 
 ### harness
 

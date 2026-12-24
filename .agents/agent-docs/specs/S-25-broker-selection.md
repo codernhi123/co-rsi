@@ -7,8 +7,7 @@ id: S-25-broker-selection
 modules:
 - host-runtime
 files:
-- corsi/application/broker_environment.py
-- corsi/substrate/sandbox/local_broker.py
+- corsi/harness/runtime/protocol.py
 - corsi/substrate/container/runtime/Dockerfile
 - compose.yaml
 ---
@@ -53,4 +52,4 @@ files:
 
 ## 验证入口
 
-[选择与预算测试](../../../tests/unit_tests/run/test_broker_environment.py)覆盖组件启用、策略和外部服务配置；[本地服务测试](../../../tests/unit_tests/substrate/test_local_broker.py)覆盖 Engine、身份、复用和失败。真实 Docker 与各平台仍按实际运行环境验收，测试替身通过不代表真机通过。
+旧版 `test_broker_environment.py` 与 `test_local_broker.py` 已随 Legacy Broker 退役；当前运行时生命周期与统一传输验证见 [RuntimeProvider 测试](../../../tests/unit_tests/harness/runtime/test_runtime_providers.py) 与 [ACP 传输测试](../../../tests/unit_tests/harness/transport/test_command_transport.py)。真实 Docker 与各平台仍按实际运行环境验收，测试替身通过不代表真机通过。

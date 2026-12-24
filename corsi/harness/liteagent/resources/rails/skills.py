@@ -3,7 +3,10 @@
 
 import re
 
-from openjiuwen.core.single_agent.rail.base import AgentRail
+try:
+    from runtime.rail_base import AgentRail
+except ImportError:
+    from corsi.harness.liteagent.resources.runtime.rail_base import AgentRail
 
 SCHEMA = {
     "name": "read_skill",
@@ -17,31 +20,34 @@ SCHEMA = {
 }
 
 
-def _skill_path(root, name):
-    from runtime.workspace import resource_path
+def _workspace():
+    try:
+        from runtime import workspace
+    except ImportError:
+        from corsi.harness.liteagent.resources.runtime import workspace
+    return workspace
 
+
+def _skill_path(root, name):
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise ValueError("Expected the name of an available directory Skill")
-    return resource_path(root, f"skills/{name}/SKILL.md")
+    return _workspace().resource_path(root, f"skills/{name}/SKILL.md")
 
 
 def read_skill(root, name):
-    from runtime.workspace import skill_description
-
     with _skill_path(root, name).open(encoding="utf-8") as stream:
-        skill_description(stream, name)
+        _workspace().skill_description(stream, name)
         return stream.read().strip()
 
 
 def _skills(root, selected):
-    from runtime.workspace import resource_path, skill_description
-
-    folder = resource_path(root, "skills")
+    ws = _workspace()
+    folder = ws.resource_path(root, "skills")
     found = {}
     for path in sorted(folder.glob("*/SKILL.md")):
         name = path.parent.name
         with _skill_path(root, name).open(encoding="utf-8") as stream:
-            found[name] = skill_description(stream, name)
+            found[name] = ws.skill_description(stream, name)
     if set(selected) - found.keys():
         name = sorted(set(selected) - found.keys())[0]
         raise ValueError(f"Skill {name} requires skills/{name}/SKILL.md")

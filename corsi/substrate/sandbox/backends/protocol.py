@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
+from corsi.contracts.acp import StdioStream
 from corsi.substrate.sandbox.errors import SandboxError as SandboxError
 from corsi.substrate.sandbox.errors import SandboxUnavailableError as SandboxUnavailableError
 from corsi.substrate.sandbox.payload import sanitize_copy_out_tar as sanitize_copy_out_tar
@@ -305,6 +306,20 @@ class CapacityProbeCapable(Protocol):
 
     async def probe_capacity(self) -> BackendCapacity:
         """Sample live backend capacity, active execution count, and queue depth."""
+
+
+@runtime_checkable
+class StdioCapable(Protocol):
+    """Optional capability for backends supporting interactive bidirectional stdio pipes."""
+
+    async def open_stdio(
+        self,
+        handle_id: str,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> StdioStream:
+        """Launch a command inside handle_id and return a live NDJSON StdioStream."""
 
 
 def cpu_quota_env(cpu_quota_cores: int) -> dict[str, str]:

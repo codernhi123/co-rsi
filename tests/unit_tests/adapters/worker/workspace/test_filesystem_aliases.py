@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 from corsi.adapters.worker.jiuwenswarm import JiuwenSwarmWorker
 from corsi.adapters.worker.liteagent import LiteAgentWorker
 from corsi.adapters.worker.workspace.staging import ScopeSpec
-from corsi.harness.jiuwenswarm.runner import load_agent_resources
+from corsi.harness.jiuwenswarm import load_agent_resources
 
 
 class AliasTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class AliasTests(unittest.TestCase):
                 invoke_name = "invoke_record" if kind == "liteagent" else "_invoke"
 
                 async def edit_stage(*args, **kwargs):
-                    stage = args[2] if isinstance(args[1], dict) else args[1]
+                    stage = args[0] if isinstance(args[0], Path) else (args[2] if isinstance(args[1], dict) else args[1])
                     (stage / "editable.txt").write_bytes(b"updated")
 
                 original_write = Path.write_bytes
@@ -47,6 +47,59 @@ class AliasTests(unittest.TestCase):
                 self.assertEqual(record["partial_write_paths"], ["editable.txt"])
                 self.assertTrue(record["partial_writeback"])
                 self.assertEqual((root / "editable.txt").read_bytes(), b"partial")
+
+    def test_delete_and_create_writeback_audit_handles_missing_file_accurately(self):
+        original_unlink = Path.unlink
+        original_write = Path.write_bytes
+
+        # Delete fails before unlinking: file still exists, so NOT a partial writeback.
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / "victim.txt").write_bytes(b"keep")
+            worker = LiteAgentWorker({}, scoped_edits=True)
+
+            async def remove_stage(*args, **kwargs):
+                stage = args[0] if isinstance(args[0], Path) else (args[2] if isinstance(args[1], dict) else args[1])
+                original_unlink(stage / "victim.txt")
+
+            def fail_root_unlink(path, *args, **kwargs):
+                if path == root / "victim.txt":
+                    raise OSError("unlink failed")
+                return original_unlink(path, *args, **kwargs)
+
+            with (
+                patch.object(worker, "invoke_record", side_effect=remove_stage),
+                patch.object(Path, "unlink", fail_root_unlink),
+            ):
+                with self.assertRaises(RuntimeError):
+                    worker.edit(root, "Delete", ScopeSpec(["victim.txt"], [], []))
+            record = worker.records[-1]
+            self.assertFalse(record.get("partial_writeback", False))
+            self.assertEqual(record.get("partial_write_paths", []), [])
+
+        # Create fails before writing bytes: file absent, so NOT partial_writeback and NOT writeback_uncertain.
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            worker = LiteAgentWorker({}, scoped_edits=True)
+
+            async def create_stage(*args, **kwargs):
+                stage = args[0] if isinstance(args[0], Path) else (args[2] if isinstance(args[1], dict) else args[1])
+                original_write(stage / "created.txt", b"new")
+
+            def fail_root_write(path, content):
+                if path == root / "created.txt":
+                    raise OSError("create failed")
+                return original_write(path, content)
+
+            with (
+                patch.object(worker, "invoke_record", side_effect=create_stage),
+                patch.object(Path, "write_bytes", fail_root_write),
+            ):
+                with self.assertRaises(RuntimeError):
+                    worker.edit(root, "Create", ScopeSpec(["created.txt"], [], []))
+            record = worker.records[-1]
+            self.assertFalse(record.get("partial_writeback", False))
+            self.assertFalse(record.get("writeback_uncertain", False))
 
     def workers(self, root):
         return (LiteAgentWorker({}), JiuwenSwarmWorker({}, source_dir=root))

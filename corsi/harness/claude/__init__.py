@@ -2,9 +2,8 @@
 """Fixed official Claude Code CLI, controlled by its official Python SDK."""
 
 import json
-import os
 import re
-from importlib.metadata import distribution
+import shutil
 from pathlib import Path
 
 from corsi.substrate.json_io import load_json_strict
@@ -38,17 +37,19 @@ def normalize_options(config, *, base_dir=None):
         raise ValueError("Unsupported trusted Claude reasoning effort")
     config.setdefault("provider", "anthropic-messages")
     options = shared(dict(config, model_api="chat_completions"), base_dir=base_dir)
-    gateway_options = ("container_image", "model_only_network", "trusted_model_gateway", "upstream_stream")
-    if not all(options.get(key) for key in gateway_options):
-        raise ValueError("Claude Code requires the trusted streaming Messages gateway")
-    integer(options.get("max_calls"), "max_calls", 1)
+    if options.get("container_image") and not all(
+        options.get(key) for key in ("model_only_network", "trusted_model_gateway", "upstream_stream")
+    ):
+        raise ValueError("Claude Code container execution requires the trusted streaming Messages gateway")
+    if "max_calls" in options:
+        integer(options["max_calls"], "max_calls", 1)
     options.pop("max_turns")
     return dict(options, model_api="messages", runtime_identity=expected)
 
 
 def execution_options(config):
     fields = ("timeout", "container_image", "upstream_stream", "max_calls", "runtime_identity")
-    return {key: config[key] for key in fields}
+    return {key: config[key] for key in fields if key in config}
 
 
 def materialize_benchmark(destination):
@@ -105,20 +106,11 @@ def validate_resources(root):
     return _plugins(files)
 
 
-def bundled_cli(expected):
-    installed = distribution(expected["sdk_package"])
-    if installed.version != expected["sdk_version"]:
-        raise ValueError("Claude Agent SDK differs from frozen release")
-    cli = Path(installed.locate_file("claude_agent_sdk/_bundled/claude")).absolute()
-    if cli.is_symlink() or not cli.is_file() or not os.access(cli, os.X_OK):
-        raise ValueError("Bundled Claude Code CLI is missing")
-    return cli
-
-
 def check_resources():
     try:
         validate_resources(SEED)
-        bundled_cli(release_identity())
-    except (ValueError, FileNotFoundError, ImportError) as exc:
+        if shutil.which("claude-agent-acp") is None:
+            return ["ACP adapter 'claude-agent-acp' not found on PATH"]
+    except (ValueError, FileNotFoundError) as exc:
         return [str(exc)]
     return []

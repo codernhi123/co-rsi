@@ -12,7 +12,7 @@ from corsi.adapters.benchmark.binding import (
     experiment_name,
     verify_dataset_inputs,
 )
-from corsi.adapters.worker.jiuwenswarm.worker import JIUWEN_WORKER_IMAGE, jiuwen_worker_execution
+from corsi.adapters.worker.jiuwenswarm.worker import jiuwen_worker_execution
 from corsi.harness.components import backend_rules
 from corsi.harness.registry import component, harness, load_managed_environment, resolve
 from corsi.harness.worker_options import ahe_edit_budgets
@@ -85,36 +85,20 @@ def container_only_target(config, worker=None, *, has_transfer=False):
 
 
 def legacy_container_environment(target):
-    runtime = target.get("runtime") or {}
-    return (
-        target.get("backend") == "jiuwenswarm"
-        and isinstance(runtime, dict)
-        and runtime.get("container_image") == "corsi-jiuwenswarm:latest"
-        and target.get("environment") == "/opt/corsi-backends/jiuwenswarm"
-    )
+    """Legacy Broker container environments are retired in favor of zero-image ACP."""
+    del target
+    return False
 
 
 def worker_image(target, backend, *, worker=None):
-    """Select the Worker image independently, retaining explicit local environments."""
+    """Select an explicitly configured Worker image; default is zero-image host execution."""
+    del target, backend
     options = worker or {}
     if options.get("execution") == "process":
         if options.get("container_image"):
             raise ValueError("Process Worker cannot use a container image")
         return None
-    if options.get("container_image") is not None or options.get("environment") is not None:
-        return options.get("container_image")
-    target_image = (target.get("runtime") or {}).get("container_image")
-    if target_image not in ("corsi-corsi:latest", "corsi-jiuwenswarm:latest", "corsi-codex:latest"):
-        return None
-    target_backend = target["backend"]
-    if harness(target_backend).external:
-        if target_image != "corsi-jiuwenswarm:latest":
-            return None
-        if target.get("environment") is not None and not legacy_container_environment(target):
-            return None
-    if backend == target_backend:
-        return target_image if harness(backend).worker else None
-    return {"liteagent": "corsi-corsi:latest", "jiuwenswarm": JIUWEN_WORKER_IMAGE}.get(backend)
+    return options.get("container_image")
 
 
 def worker_selection(target, operators, *, worker=None):
@@ -122,16 +106,12 @@ def worker_selection(target, operators, *, worker=None):
     selection = effective_worker(target["backend"], options, operators=operators)
     options.update(selection["options"], backend=selection["backend"])
     image = worker_image(target, selection["backend"], worker=worker)
-    if options.get("execution") not in (None, "process", "broker", "container"):
-        raise ValueError("Worker execution must be process or broker")
+    if options.get("execution") not in (None, "acp", "process", "container"):
+        raise ValueError("Worker execution must be acp or process")
     if selection["backend"] == "jiuwenswarm":
         local = not image and options.get("environment") is not None
         options["execution"] = jiuwen_worker_execution(options.get("execution"), local=local)
-        if options["execution"] == "broker":
-            if options.get("environment") is not None:
-                raise ValueError("JiuwenSwarm Broker Worker uses its Task image, not a host environment")
-            image = image or JIUWEN_WORKER_IMAGE
-    if options.get("execution") in ("broker", "container") and not image:
+    if options.get("execution") == "container" and not image:
         raise ValueError("Container Worker requires a container image")
     if image is not None:
         options["container_image"] = image
@@ -151,10 +131,7 @@ def worker_configuration(backend, native, options, *, cancelled=None, operators=
             local=not options.get("container_image") and options.get("environment") is not None,
         )
         options["worker_execution"] = execution
-        if execution == "broker":
-            if options.get("environment") is not None:
-                raise ValueError("JiuwenSwarm Broker Worker uses its Task image, not a host environment")
-            options["container_image"] = options.get("container_image") or JIUWEN_WORKER_IMAGE
+        if execution == "acp":
             return worker, dict(options, backend=actual_backend, **worker["options"])
     if "container_image" in options and options["container_image"] is None:
         options = {key: value for key, value in options.items() if key != "container_image"}
@@ -208,12 +185,14 @@ def validate_evolution_profile(target, worker, scope, *, strategy=None, operator
     if "type" in worker:
         effective_worker(target["backend"], worker, operators=operators)
     worker_backend = effective_worker(target["backend"], worker, operators=operators)["backend"]
-    broker_worker = worker.get("container_image") and harness(worker_backend).broker_worker
+    acp_or_container_worker = harness(worker_backend).transport == "acp" or bool(
+        worker.get("container_image") and harness(worker_backend).worker
+    )
     if worker_backend == "jiuwenswarm":
-        broker_worker = (
-            jiuwen_worker_execution(worker.get("execution"), local=worker.get("environment") is not None) == "broker"
-        )
-    if not broker_worker and worker.get("max_turns") != 1:
+        acp_or_container_worker = jiuwen_worker_execution(
+            worker.get("execution"), local=worker.get("environment") is not None
+        ) in ("acp", "process")
+    if not acp_or_container_worker and worker.get("max_turns") != 1:
         raise ValueError("Resource evolution uses a one-turn text Worker")
     if target["backend"] == "jiuwenswarm-source" and strategy == "ahe":
         from corsi.harness.components import _covers

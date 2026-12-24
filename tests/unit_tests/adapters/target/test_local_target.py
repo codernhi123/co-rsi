@@ -3,13 +3,13 @@
 
 import pytest
 
+from corsi.adapters.target.agent import AgentTarget
 from corsi.adapters.target.base import Target
-from corsi.adapters.target.harness.agent import AgentTarget
 from corsi.adapters.target.local import LocalTarget
-from corsi.application.broker_environment import NATIVE_TYPES
 from corsi.application.harness import bind_target_scoped_filter
 from corsi.application.target_identity import target_reference
 from corsi.harness.registry import harness, resolve
+from corsi.kernel.dispatch.preflight import NATIVE_TYPES
 
 
 def test_native_default_and_compatibility_share_one_implementation():
@@ -23,7 +23,7 @@ def test_native_default_and_compatibility_share_one_implementation():
 
 @pytest.mark.parametrize("module,name", [
     ("corsi.adapters.target.local", "LocalTarget"),
-    ("corsi.adapters.target.harness.agent", "AgentTarget"),
+    ("corsi.adapters.target.agent", "AgentTarget"),
 ])
 def test_native_and_old_bindings_keep_backend_filter_and_transfer(module, name):
     binding = dict(module=module, name=name, config={"backend": "jiuwenswarm"})

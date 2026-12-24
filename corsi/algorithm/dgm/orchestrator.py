@@ -6,7 +6,7 @@ import json
 import random
 from dataclasses import replace
 
-from corsi.adapters.worker.container import CandidateWorkerError
+from corsi.adapters.worker.agent import CandidateWorkerError
 from corsi.algorithm.dgm.config import normalize_config, prepare, staged_task_subsets, validate_loop
 from corsi.algorithm.dgm.operators import choose_entry, choose_parents
 from corsi.kernel.batching import FAILURES

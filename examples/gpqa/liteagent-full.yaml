@@ -13,8 +13,8 @@ target:
     Solve the science question. End with a single line of the form "Final answer: A" using A, B, C or D.
   runtime: {max_tokens: 16384, max_retry_tokens: null, failure_policy: score, max_turns: 10, timeout: 300,
     api_key_env: OPENAI_API_KEY, base_url_env: OPENAI_BASE_URL, model_env: MODEL_NAME, max_calls: 11,
-    model_api: chat_completions, reasoning_effort: high, llm_max_retries: 1, container_image: 'corsi-corsi:latest',
-    enable_file_tools: true, model_only_network: true, trusted_model_gateway: true, upstream_stream: true}
+    model_api: chat_completions, reasoning_effort: high, llm_max_retries: 1,
+    enable_file_tools: true, trusted_model_gateway: true, upstream_stream: true}
 worker: {max_tokens: 32768, max_turns: 1, timeout: 600, max_retry_tokens: null, reasoning_effort: high,
   api_key_env: OPENAI_API_KEY, base_url_env: OPENAI_BASE_URL, model_env: WORKER_MODEL_NAME,
   model_api: chat_completions, llm_max_retries: 1, upstream_stream: true}

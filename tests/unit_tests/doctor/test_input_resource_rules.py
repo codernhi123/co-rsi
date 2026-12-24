@@ -34,8 +34,8 @@ def test_native_backend_still_checks_its_declared_runtime_fields(tmp_path):
     config = dict(
         target=dict(
             adapter=dict(
-                module="corsi.adapters.target.harness.legacy",
-                name="SnapshotHarness",
+                module="corsi.adapters.target.local",
+                name="LocalTarget",
                 config=dict(backend="liteagent", python_executable=str(tmp_path / "missing")),
             )
         )

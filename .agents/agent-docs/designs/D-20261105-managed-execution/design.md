@@ -16,7 +16,7 @@ files:
 - corsi/substrate/leasing/probe_spi.py
 - corsi/adapters/shared/resource_probes/ascend_npu.py
 - corsi/adapters/shared/resource_probes/nvidia_gpu.py
-- corsi/substrate/sandbox/broker.py
+- corsi/harness/transport/acp.py
 - corsi/adapters/target/cannbench/client.py
 sources:
 - id: F_20261114_1737_stage-timeouts-retries

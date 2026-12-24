@@ -54,6 +54,7 @@
       ],
       "tests": [
         "tests/unit_tests/test_agent_lint.py",
+        "tests/unit_tests/test_agent_lint_acp_slimming.py",
         "tests/unit_tests/test_managed_documents.py"
       ]
     },
@@ -97,11 +98,9 @@
     },
     "broker-image-and-model-policy": {
       "sources": [
-        "corsi/substrate/defaults/broker.yaml",
-        "corsi/substrate/sandbox/broker.yaml"
+        "corsi/substrate/defaults/broker.yaml"
       ],
       "tests": [
-        "tests/unit_tests/adapters/broker/test_experiment_broker.py",
         "tests/unit_tests/run/test_harness_selection.py"
       ]
     },
@@ -132,7 +131,7 @@
     },
     "continuous-session-worker-profile": {
       "sources": [
-        "corsi/adapters/worker/jiuwenswarm/session.py",
+        "corsi/adapters/worker/continuous_session/acp_driver.py",
         "corsi/adapters/worker/continuous_session/turn.py"
       ],
       "tests": [
@@ -197,19 +196,6 @@
       ],
       "tests": [
         "tests/unit_tests/examples/test_example_fetch_and_workspace_quickstart.py"
-      ]
-    },
-    "container-bootstrap-and-broker": {
-      "sources": [
-        "corsi/substrate/container/__init__.py",
-        "corsi/substrate/container/registry.py",
-        "corsi/substrate/container/resolver.py",
-        "corsi/substrate/container/builder.py",
-        "corsi/substrate/sandbox/local_broker.py"
-      ],
-      "tests": [
-        "tests/unit_tests/substrate/test_container_bootstrap.py",
-        "tests/unit_tests/substrate/test_local_broker.py"
       ]
     },
     "cli-unified-onboarding": {
@@ -371,15 +357,6 @@
       "tests": [
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab_dataset_validation.py"
-      ]
-    },
-    "lab-experiment-assistant-api": {
-      "sources": [
-        "plugins/rsi-lab/tools/rsi_lab_experiment_assistant.py",
-        "corsi/lab/tools/rsi_lab_experiment_assistant.py"
-      ],
-      "tests": [
-        "tests/unit_tests/plugins/rsi_lab/test_rsi_lab_experiment_assistant.py"
       ]
     },
     "lab-game-replay-artifacts": {
@@ -554,17 +531,6 @@
         "tests/unit_tests/examples/paper_refinement/test_paper_seed.py"
       ]
     },
-    "pinned-task-release": {
-      "sources": [
-        "corsi/harness/claude/upstream.json",
-        "corsi/harness/codex/upstream.json",
-        "corsi/harness/dsh/upstream.json",
-        "corsi/harness/pi/upstream.json"
-      ],
-      "tests": [
-        "tests/unit_tests/harness/test_pinned_task_release.py"
-      ]
-    },
     "published-model-price-snapshot": {
       "sources": [
         "corsi/substrate/model/model_prices.example.yaml"
@@ -628,9 +594,7 @@
     },
     "jiuwenswarm-predefined-team": {
       "sources": [
-        "corsi/adapters/target/harness/jiuwenswarm.py",
         "corsi/harness/jiuwenswarm/__init__.py",
-        "corsi/harness/jiuwenswarm/runner.py",
         "corsi/harness/jiuwenswarm/runtime/__init__.py",
         "corsi/harness/jiuwenswarm/runtime/run_team.py",
         "corsi/harness/jiuwenswarm/scoped_resources.py",
@@ -640,7 +604,6 @@
       ],
       "tests": [
         "tests/unit_tests/adapters/test_swebench_workspace.py",
-        "tests/unit_tests/harness/jiuwenswarm/test_jiuwenswarm_adapter.py",
         "tests/unit_tests/harness/jiuwenswarm/test_predefined_team.py",
         "tests/unit_tests/experiments/test_public_research_recipes.py"
       ]
@@ -669,14 +632,6 @@
       ],
       "tests": [
         "tests/unit_tests/examples/tank_arena/test_tank_private.py"
-      ]
-    },
-    "tetris-group-deadline-configuration": {
-      "sources": [
-        "examples/tetris_group/recipe.yaml"
-      ],
-      "tests": [
-        "tests/unit_tests/run/test_broker_environment.py"
       ]
     },
     "tetris-legacy-role-policy-paths": {
@@ -1041,6 +996,61 @@
       ],
       "tests": [
         "tests/unit_tests/algorithm/harness2/test_harness2.py"
+      ]
+    },
+    "editable-recipe-cas": {
+      "sources": [
+        "corsi/application/recipe/editable.py"
+      ],
+      "tests": [
+        "tests/unit_tests/application/test_editable_recipe_cas.py"
+      ]
+    },
+    "corsi-mcp-shell": {
+      "sources": [
+        "corsi/mcp/__main__.py"
+      ],
+      "tests": [
+        "tests/unit_tests/mcp/test_corsi_mcp_tools.py"
+      ]
+    },
+    "liteagent-acp-core": {
+      "sources": [
+        "corsi/harness/liteagent/core.py",
+        "corsi/harness/liteagent/mcp_client.py",
+        "corsi/harness/liteagent/acp_server.py"
+      ],
+      "tests": [
+        "tests/unit_tests/harness/test_liteagent_acp.py"
+      ]
+    },
+    "agent-transport-and-relay": {
+      "sources": [
+        "corsi/harness/transport/",
+        "corsi/substrate/sandbox/mcp_relay.py"
+      ],
+      "tests": [
+        "tests/unit_tests/harness/test_transport_acp_and_sdk.py",
+        "tests/unit_tests/substrate/test_sandbox_open_stdio_and_relay.py",
+        "tests/unit_tests/substrate/sandbox/test_mcp_relay.py"
+      ]
+    },
+    "zero-openjiuwen-convergence": {
+      "sources": [
+        "corsi/substrate/container/runtime/Dockerfile",
+        "pyproject.toml"
+      ],
+      "tests": [
+        "tests/unit_tests/harness/test_zero_openjiuwen_convergence.py"
+      ]
+    },
+    "acp-acceptance-matrix": {
+      "sources": [
+        "corsi/harness/transport/specs.py"
+      ],
+      "tests": [
+        "tests/unit_tests/harness/test_acp_acceptance_matrix.py",
+        "tests/unit_tests/adapters/worker/test_agent_worker.py"
       ]
     }
   }

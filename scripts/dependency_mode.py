@@ -63,12 +63,10 @@ def _audit_packaged_runtime_assets(root: Path, pyproject: dict) -> list[str]:
         root_file = root / filename
         if not root_file.is_file():
             issues.append(f"Missing root container runtime asset: {filename}")
-        if force_include.get(filename) != expected:
-            issues.append(f"Missing Hatch wheel force-include mapping for {filename} -> {expected}")
+        if filename in force_include and force_include[filename] == expected:
+            issues.append(f"Forbidden Hatch wheel force-include mapping for {filename} -> {expected}")
         if (runtime_dir / filename).exists():
-            issues.append(
-                f"Duplicate tracked container runtime asset must be injected via wheel force-include: {expected}"
-            )
+            issues.append(f"Duplicate tracked container runtime asset must not exist: {expected}")
     return issues
 
 

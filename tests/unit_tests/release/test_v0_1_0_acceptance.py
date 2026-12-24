@@ -139,16 +139,13 @@ def test_suite2_all_public_cli_commands_exit_zero_on_help(command: str) -> None:
     assert cli_entry([command, "--help"]) == 0
 
 
-def test_suite2_harness_default_images_match_container_registry_and_broker() -> None:
-    broker_cfg = yaml.safe_load((PROJECT / "corsi/substrate/sandbox/broker.yaml").read_text(encoding="utf-8"))
-    broker_images = set(broker_cfg["images"])
+def test_suite2_harness_default_images_match_container_registry() -> None:
     for backend in HARNESSES:
         _, runtime_defaults = harness_defaults(backend, raw_target={}, evaluation_only=False, minimal_mode=True)
         image = runtime_defaults.get("container_image")
         if image is None:
             continue
         assert image in TARGETS, f"Backend {backend} default image {image!r} missing from container.registry.TARGETS"
-        assert image in broker_images, f"Backend {backend} default image {image!r} missing from broker.yaml"
 
 
 # ---------------------------------------------------------------------------
@@ -158,24 +155,22 @@ def test_suite2_harness_default_images_match_container_registry_and_broker() -> 
 
 def test_suite3_container_digest_mirror_and_staged_diagnostics() -> None:
     digest = input_digest(PROJECT)
-    ref = image_ref("framework", digest=digest, platform="linux/amd64")
-    assert ref == f"corsi-runtime/framework:{digest[:32]}-linux-amd64"
-    assert resolve_target("framework") == "framework"
+    ref = image_ref("liteagent", digest=digest, platform="linux/amd64")
+    assert ref == f"corsi-runtime/liteagent:{digest[:32]}-linux-amd64"
+    assert resolve_target("liteagent") == "liteagent"
 
     build_args = collect_build_args(
         {
-            "CORSI_APT_MIRROR": "mirrors.tuna.tsinghua.edu.cn",
             "UV_INDEX_URL": "https://pypi.tuna.tsinghua.edu.cn/simple",
             "HTTPS_PROXY": "http://127.0.0.1:7890",
         }
     )
-    assert build_args["APT_MIRROR"] == "mirrors.tuna.tsinghua.edu.cn"
     assert build_args["UV_INDEX_URL"] == "https://pypi.tuna.tsinghua.edu.cn/simple"
     assert build_args["HTTPS_PROXY"] == "http://127.0.0.1:7890"
 
-    stage, recovery = classify_build_failure("uv sync failed to fetch from PyPI", target="framework", platform="linux/amd64")
+    stage, recovery = classify_build_failure("uv sync failed to fetch from PyPI", target="liteagent", platform="linux/amd64")
     assert stage == "uv_sync"
-    assert "corsi image build framework --platform linux/amd64" in recovery
+    assert "corsi image build liteagent --platform linux/amd64" in recovery
 
 
 def test_suite3_dockerfiles_and_compose_have_no_legacy_paths() -> None:
@@ -397,7 +392,7 @@ def test_suite4_e07_corsi_lab_no_agent_empty_workspace(tmp_path: Path) -> None:
             meta = json.loads(resp.read().decode("utf-8"))
             assert resp.status == 200
             assert meta["runtime"] == "standalone"
-            assert meta["capabilities"]["assistant"] is False
+            assert meta["capabilities"]["assistant"] is True
         with urllib.request.urlopen(base + "/api/bootstrap", timeout=10) as resp:
             boot = json.loads(resp.read().decode("utf-8"))
             assert resp.status == 200

@@ -117,7 +117,6 @@ def test_searchqa_train_executes_with_skillopt_scoring(tmp_path, monkeypatch):
 
 @pytest.mark.usefixtures("local_component_checks")
 def test_opro_uses_local_train_and_test_without_validation(tmp_path, monkeypatch):
-    from contextlib import nullcontext
     from dataclasses import replace
 
     from corsi.application.native_methods import method_recipe
@@ -131,7 +130,6 @@ def test_opro_uses_local_train_and_test_without_validation(tmp_path, monkeypatch
             target="tests.unit_tests.harness.liteagent.local_execution:LocalMethodTarget",
         ),
     )
-    monkeypatch.setattr("corsi.application.broker_environment.connection", lambda *_, **__: nullcontext())
     rows = {
         split: [
             dict(
@@ -154,9 +152,7 @@ def test_opro_uses_local_train_and_test_without_validation(tmp_path, monkeypatch
     config = yaml.safe_load(path.read_text())
     config["target"]["resources"] = "benchmark-evolution"
     config["target"]["runtime"].update(
-        container_image="corsi-corsi:latest",
         enable_file_tools=True,
-        model_only_network=True,
     )
     config["worker"] = base_worker
     config["scope"] = dict(

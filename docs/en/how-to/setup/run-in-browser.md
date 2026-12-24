@@ -9,21 +9,21 @@ Screenshots below show the shared RSI Lab interface used by both entry points; s
 After [installing from source](install.md#install-from-source), run from the repository root:
 
 ```sh
-uv run corsi-lab --no-agent
+uv run corsi-lab
 ```
 
 Open <http://127.0.0.1:8080>. The top bar reports that the Lab service is ready, and the project root defaults to the checkout where the service was started. Open **New experiment** and confirm SearchQA templates appear. Each service binds to one workspace; to switch checkouts, stop the service and pass its absolute path explicitly:
 
 ```sh
-uv run corsi-lab --root /absolute/path/to/co-rsi --no-agent
+uv run corsi-lab --root /absolute/path/to/co-rsi
 ```
 
 On Windows WSL2, pass the native WSL2 Linux absolute path (avoid `/mnt/<drive>`). Pass `--port 8082` if the web port is occupied. The web service listens only on localhost and the terminal must stay open.
 
-Browsing local records does not require a model call. To run SearchQA, start Docker and build the framework image from the connected checkout:
+Browsing local records does not require a model call. SearchQA runs over zero-image unified ACP by default; if you want containerized LiteAgent isolation, optionally build the `liteagent` image:
 
 ```sh
-uv run corsi image build --target framework
+uv run corsi image build --target liteagent
 ```
 
 Open **Model settings** and save the answering model connection. The planner, Target and Worker share the default connection unless you assign separate ones. During plan review, select an editable Target or Worker on the loop to change it for this experiment only. Review the revised plan before confirming. Keep the same answering model and data splits for both baseline and evolution. The default SearchQA smoke sample ships with the framework. See [SearchQA setup](../../../../examples/searchqa/README.md) for dataset, image, and Worker settings.
@@ -95,7 +95,7 @@ Method comparisons and frozen transfers are grouped by research question under t
 - Use **Advanced options · Edit YAML** to inspect or adjust the generated config before launch.
 - **New experiment** also supports importing YAML, picking a method template, and narrowing editable scope. Empty concurrency limits inherit the template; check archived config details for effective values.
 - After clicking **Stop**, wait for **Stopping** to transition to **Stopped**. Return to the detail page to click **Resume**; if resume is unavailable, follow the displayed reason. [Execution and recovery](../../explanation/execution-and-recovery.md)
-- Restarting without `--no-agent` opens Co-RSI Agent by default. Save a Chat Completions endpoint with tool support under **Model settings** to plan with the built-in LiteAgent without Codex. A new conversation may override the planner connection or switch to an installed JiuwenSwarm or Codex backend. Planning itself makes model calls. During plan review, select an editable Target or Worker on the loop to adjust this experiment only, then review the revised plan and budget before confirming. Only the Codex backend and dataset adapter generation require Codex CLI setup.
+- Opening `#/agent` connects to the built-in LiteAgent ACP assistant through the unified `/api/interactive/*` endpoints. Save a Chat Completions endpoint with tool support under **Model settings** to plan without Codex, or switch to an external ACP command (such as `codex-acp`). Planning itself makes model calls. Review the generated recipe and budget before confirming execution.
 
 ## Run paper refinement
 
@@ -113,23 +113,15 @@ The theme button shows the theme you can switch to. Your choice survives a reloa
 
 Round counts, scores and usage load after the initial list. Score labels identify the test or validation split. Older runs with an unnamed score and no primary metric show the raw value.
 
-## Manage web and assistant services
+## Manage web and interactive assistant
 
-Manual forms and record browsing work with `--no-agent`. For natural-language planning, restart without that flag:
+Both the manual workbench (`#/lab`) and the interactive ACP assistant (`#/agent`) are served by a single `corsi-lab` process — no separate `corsi-lab-agent` daemon is required:
 
 ```sh
 uv run corsi-lab
 ```
 
-Web uses port `8080`; the persistent Agent service uses `8081`. Configure a Chat Completions endpoint with tool support in Lab for the default LiteAgent. A new conversation may override the planner model or use an installed JiuwenSwarm or Codex backend. Only the Codex backend and dataset adapter generation require Codex CLI setup. Planning itself makes model calls; review the plan and budget before confirming the experiment.
-
-Stopping Web with `Ctrl+C` leaves the Agent service running for reconnection. Stop an idle Agent explicitly:
-
-```sh
-uv run corsi-lab-agent --root /absolute/path/to/co-rsi --port 8081 --stop
-```
-
-Wait for active tasks to finish or cancel them first. See [service configuration](../../../../corsi/lab/README.md).
+Web listens on port `8080` and manages the interactive ACP subprocess lifecycle inside `LabInteractiveController` (closing the active subprocess cleanly on `POST /api/interactive/close`, `SIGINT`, or `SIGTERM`). Save a Chat Completions endpoint with tool support under **Model settings** for the built-in LiteAgent, or switch to an external ACP command in `#/agent`. Planning itself makes model calls; review the recipe and budget before confirming the experiment. See [service configuration](../../../../corsi/lab/README.md).
 
 ## Optional: connect via the WorkSwarm plugin
 

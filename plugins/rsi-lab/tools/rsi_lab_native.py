@@ -16,7 +16,10 @@ class NativeSessions:
 
     @staticmethod
     def _envelope(method, params, user_id):
-        from jiuwenswarm.common.e2a.gateway_normalize import e2a_from_agent_fields
+        try:
+            from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields
+        except ImportError:
+            from jiuwenswarm.common.e2a.gateway_normalize import e2a_from_agent_fields
         from jiuwenswarm.common.schema.message import ReqMethod
 
         return e2a_from_agent_fields(
@@ -53,12 +56,13 @@ class NativeSessions:
         if state.get("project_id") and state.get("session_id"):
             return state
         status = self.core.read_managed_json(directory / "status.json") or {}
-        workspace = directory / "workspace"
+        raw_workspace = status.get("workspace_dir")
+        workspace = Path(raw_workspace).resolve() if raw_workspace else directory / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
         title = state.get("title") or (
-            f"CO-RSI 实验助手 · {str(status['id'])[:6]}"
-            if status.get("kind") == "experiment-assistant"
-            else f"CO-RSI 数据集 · {status['slug']} · {str(status['id'])[:6]}"
+            f"CO-RSI 助手 · {str(status['id'])[:6]}"
+            if status.get("kind") == "interactive"
+            else f"CO-RSI 数据集 · {status.get('slug', 'dataset')} · {str(status['id'])[:6]}"
         )
         if not state.get("project_id"):
             project = await self._request(

@@ -922,7 +922,7 @@ function applyGalleryRoute(gallery, force = false) {
   $("benchmarkSelect").value = preset.benchmark;
   renderBaseOptions(base.path);
   if ($("baseSelect").value !== base.path) return showGalleryNotice("无法载入指定模板，请检查项目目录。");
-  applyTemplateImage(base.runtime_image || preset.image || "corsi-corsi:latest");
+  applyTemplateImage(base.runtime_image || preset.image || "");
   if (preset.path === SEARCHQA_BASE) $("counts").value = "32/16/32";
   if (preset.attempts !== undefined) $("maxAttempts").value = preset.attempts;
   const suffix = preset.variant === "once" ? "evolution" : preset.variant;
@@ -2106,7 +2106,7 @@ async function createAndRun() {
     const payload = experimentPayload();
     const connection_revision = state.modelConfig?.revision || "";
     const base = currentBase();
-    const runPreset = !connection_revision && usesPresetDefaults(base) && !base.requires_broker_defaults
+    const runPreset = !connection_revision && usesPresetDefaults(base)
       && !activeYaml() && !payload.method && !payload.counts_mode
       && payload.max_attempts === undefined && payload.token_limit === undefined
       && payload.max_operator_calls === undefined && payload.max_active_workers === undefined

@@ -1,7 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Run real LiteAgent logic without a Broker in offline scenarios."""
 
-from corsi.adapters.target.harness.legacy import SnapshotHarness
+from corsi.adapters.target.local import LocalTarget as SnapshotHarness
 from corsi.harness.harness_options import native_llm, native_options
 from corsi.harness.registry import harness, resolve
 

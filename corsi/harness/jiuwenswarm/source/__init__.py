@@ -281,8 +281,6 @@ def normalize_options(config, *, base_dir=None):
 
     source = source_options(config, base_dir, backend="jiuwenswarm-source", load_environment=environment_for_image)
     result = normalize_fixed(config, base_dir=base_dir)
-    if not result.get("container_image"):
-        raise ValueError("JiuwenSwarm source Target requires a Broker Task image")
     if resources != "text":
         result["source_resources"] = resources
     return dict(result, **source)
@@ -363,7 +361,7 @@ def candidate_source_paths(files, identity, resources):
 
 
 def validate_candidate(files, config):
-    from corsi.harness.jiuwenswarm.runner import validate_candidate as validate_peripherals
+    from corsi.harness.jiuwenswarm import validate_candidate as validate_peripherals
 
     identity = config.get("source_build_identity", {})
     resources = config.get("source_resources", "text")
@@ -379,7 +377,7 @@ def validate_candidate(files, config):
                 resources == SWEBENCH_SOURCE_PROFILE and SWEBENCH_SKILL not in peripherals
             ):
                 raise ValueError("JiuwenSwarm source snapshot lacks its required prompt or Skill")
-            from corsi.harness.jiuwenswarm.runner import _resource_selection
+            from corsi.harness.jiuwenswarm import _resource_selection
 
             _resource_selection(peripherals, lambda path: peripherals.get(path).content, ("read_file",))
         return
@@ -423,7 +421,7 @@ def task_tools(root, prompt_profile):
 
 
 def validate_container_resources(root, *, prompt_profile=None, allowed_tools=None):
-    from corsi.harness.jiuwenswarm.runner import load_agent_resources
+    from corsi.harness.jiuwenswarm import load_agent_resources
 
     if allowed_tools is None:
         allowed_tools = task_tools(root, prompt_profile)

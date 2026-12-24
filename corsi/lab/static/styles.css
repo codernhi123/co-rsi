@@ -1,5 +1,5 @@
 /* CO-RSI — minimalist blue-violet laboratory workbench skin.
-   Aligned with agent-view.css tokens across dark and light themes while keeping
+   Shared theme tokens across dark and light modes while keeping
    data-dense tables, charts, logs, and embedded plugin compatibility. */
 
 :root {
@@ -1580,3 +1580,49 @@ body:has(#experimentContext:not([hidden])) { --workspace-height: 114px; }
 #recoveryDialog p { color: var(--ink-2); margin: 12px 0; }
 #recoverySummary { white-space: pre-line; background: var(--wash); padding: 14px 16px; border-left: 3px solid var(--accent); }
 #recoveryDialog footer { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+
+/* Unified /api/interactive/* assistant shell */
+.interactive-shell {
+  max-width: 1080px; margin: 0 auto; padding: 20px 24px 32px;
+  display: grid; gap: 16px; color: var(--ink);
+}
+.interactive-header {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding-bottom: 12px; border-bottom: 1px solid var(--border);
+}
+.interactive-header h2 { margin: 0; font-size: 18px; }
+.interactive-header .meta { margin-right: auto; color: var(--ink-2); font-size: 13px; }
+.interactive-transcript {
+  display: grid; gap: 12px; max-height: 46vh; overflow: auto;
+  padding: 12px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface);
+}
+.interactive-msg {
+  padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface-2); display: grid; gap: 6px;
+}
+.interactive-user { border-left: 3px solid var(--blue); }
+.interactive-assistant { border-left: 3px solid var(--accent); }
+.interactive-msg pre {
+  margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 13px/1.55 var(--font-mono);
+}
+.interactive-form, .interactive-switch, .interactive-recipe, .interactive-records {
+  padding: 14px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface); display: grid; gap: 10px;
+}
+.interactive-switch { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.interactive-form textarea, .interactive-recipe textarea, .interactive-switch input,
+.interactive-recipe input, .interactive-records input {
+  width: 100%; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg-2); color: var(--ink);
+  font: 13px/1.5 var(--font-mono);
+}
+.interactive-recipe > div, .interactive-records > div {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+}
+.interactive-recipe input, .interactive-records input { flex: 1 1 240px; width: auto; }
+.interactive-records pre {
+  margin: 0; max-height: 260px; overflow: auto; padding: 10px;
+  border-radius: 8px; background: var(--bg-2); font: 12px/1.5 var(--font-mono);
+}

@@ -127,6 +127,8 @@ flowchart TD
 | [S-28 沙箱执行档位与载荷规约](../../specs/S-28-profiles-and-payloads.md) | `os_light` / `runc` / `runsc` 进程与文件系统 OS 级隔离执行 | 沙箱后端、Worker 执行器 |
 | [S-10 受管执行规约](../../specs/S-10-managed-execution.md) | 进程监督、截止时间与清理证明 | `ProcessExecutor`、`workspace.py` |
 
+> **2026-12-24 补充**：`enforce_host_harness_trust` 拒绝未知 `isolation_level`；`LocalTarget` / `AgentClient` 与 `validate_experiment` 已通过 `normalize_native` 共享 ACP/计量/D3 门禁字段。外部成熟 Harness 不在 ACP 协议层裁剪原生工具，由物理沙箱边界与 `ScopeGuard` Diff 校验负责安全与公平。
+
 ## 来源与署名
 
 原署名与原文 Git blob 保存在 frontmatter 的 `sources`；可用 `git show <git_blob>` 读取。历史验证不作为本次验证结果。

@@ -133,4 +133,6 @@ Scope 输出文件可见性与修改权限，快照模块与 `workspace.py` 据�
 | `ExecEnvPolicy.sanitize_env(..., disable_local_hooks=True)` | 剥离密钥与 `LD_PRELOAD`/`PYTHONSTARTUP` 等注入变量，并注入外层本地钩子禁用标记 |
 | 多项违规出现在同一 Diff 或 `NoAccess` 路径违规 | 报告列出全部违规路径及规则但不含 `NoAccess` 内容，整个候选被拒绝，父本不变 |
 
+> **2026-12-24 补充（D3 宿主认证门禁）**：`PolicyGuard.enforce_host_harness_trust` 对未知 `isolation_level` 一律拒绝（防止降级绕过）；`PolicyGuard._path_denied_by_policy` 对绝对路径先做 `posixpath.normpath` 归一化再匹配策略。外部成熟 Harness 在评测期与编辑期不裁剪原生工具权限，安全由物理隔离边界（挂载、网络、预算）与出门后 `ScopeGuard` 真实 Diff 校验保障。
+
 验证入口：[test_scope_guard.py](../../../tests/unit_tests/substrate/test_scope_guard.py)、[test_policy_guard.py](../../../tests/unit_tests/substrate/storage/test_policy_guard.py)、[test_snapshot_store.py](../../../tests/unit_tests/substrate/test_snapshot_store.py)。

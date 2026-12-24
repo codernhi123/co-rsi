@@ -20,11 +20,8 @@ files:
 - corsi/kernel/dispatch/worker_events.py
 - tests/unit_tests/kernel/test_worker_events.py
 - corsi/adapters/worker/agentic/cli.py
-- corsi/adapters/shared/experiment_broker.py
-- corsi/adapters/shared/broker_task.py
-- corsi/substrate/sandbox/broker.yaml
-- corsi/substrate/sandbox/local_broker.py
-- tests/system_tests/substrate/sandbox/test_experiment_broker.py
+- corsi/harness/runtime/protocol.py
+- corsi/adapters/target/sandbox_agent.py
 updated: '2026-12-02'
 ---
 

@@ -2,7 +2,7 @@
 """Fixed official Codex and its versioned peripheral resources."""
 
 import json
-from importlib.metadata import version
+import shutil
 from pathlib import Path
 from tomllib import loads as load_toml
 
@@ -51,9 +51,12 @@ def normalize_options(config, *, base_dir=None):
     options["model_api"] = "responses"
     options["allow_web_search"] = allow_web_search
     options["runtime_identity"] = expected
-    if not options.get("trusted_model_gateway") or not options.get("upstream_stream"):
-        raise ValueError("Codex Target requires the trusted container Responses gateway")
-    integer(options.get("max_calls"), "max_calls", 1)
+    if options.get("container_image") and not (
+        options.get("trusted_model_gateway") and options.get("upstream_stream")
+    ):
+        raise ValueError("Codex container execution requires the trusted container Responses gateway")
+    if "max_calls" in options:
+        integer(options["max_calls"], "max_calls", 1)
     return options
 
 
@@ -72,9 +75,9 @@ def execution_options(config):
 
 
 def validate_worker(adapter):
-    """Enforce Broker image and disabled web search for Codex Workers."""
-    if not adapter.container_image or adapter.allow_web_search:
-        raise ValueError("Codex Worker requires a Broker image and disabled web search")
+    """Enforce disabled web search for Codex Workers."""
+    if adapter.allow_web_search:
+        raise ValueError("Codex Worker requires disabled web search")
 
 
 def materialize_benchmark(destination):
@@ -112,17 +115,21 @@ def release_identity():
     return json.loads(Path(__file__).with_name("upstream.json").read_bytes())
 
 
+def validate_candidate(files, config):
+    del config
+    validate_layout(files)
+    for path in REQUIRED_RESOURCES:
+        if path not in files:
+            raise ValueError("Codex snapshot missing " + path)
+    validate_config(files["config.toml"].content.decode("utf-8"))
+
+
 def check_resources():
     try:
         validate_resources(RESOURCES)
-        from codex_cli_bin import bundled_codex_path
-
-        expected = release_identity()["version"]
-        packages = ("openai-codex", "openai-codex-cli-bin")
-        if any(version(package) != expected for package in packages):
-            raise ValueError("Codex SDK/runtime differs from the pinned release")
-        bundled_codex_path()
-    except (ValueError, ImportError, FileNotFoundError) as error:
+        if shutil.which("codex-acp") is None:
+            return ["ACP adapter 'codex-acp' not found on PATH"]
+    except (ValueError, FileNotFoundError) as error:
         return [str(error)]
     return []
 

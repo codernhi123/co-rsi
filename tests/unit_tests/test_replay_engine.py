@@ -320,7 +320,6 @@ def test_shared_providers_use_replay_protocol_shapes():
     from scripts.verify_cassettes import _check_protocol_completeness, extract_response_signature
     from tests.support.codex_provider import events as codex_events
     from tests.support.codex_provider import provider as codex_provider
-    from tests.support.jev_hybrid import hybrid_liteagent_llm_server
     from tests.support.liteagent_http import provider as liteagent_provider
     from tests.support.replay import split_sse_frames
 
@@ -345,15 +344,3 @@ def test_shared_providers_use_replay_protocol_shapes():
         assert _check_protocol_completeness("responses", sig) == []
         assert "CODEX_OK" in raw.decode("utf-8")
     assert len(codex_reqs) == 1
-
-    with hybrid_liteagent_llm_server(answer_map={"capital": "Paris"}) as (hybrid_cfg, hybrid_reqs):
-        status, _, raw = _post_json(
-            f"{hybrid_cfg['base_url']}/chat/completions",
-            {"messages": [{"role": "system", "content": "VERIFY_ENTITIES"}, {"role": "user", "content": "capital"}]},
-        )
-        assert status == 200
-        body = json.loads(raw)
-        assert body["choices"][0]["message"]["content"] == "<answer>Paris</answer>"
-        sig = extract_response_signature("chat", {"status": status, "body_json": body})
-        assert _check_protocol_completeness("chat", sig) == []
-    assert len(hybrid_reqs) == 1

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import os
 import shutil
@@ -12,11 +13,13 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from corsi.contracts.acp import StdioStream
+from corsi.substrate.acp.stdio import DEFAULT_STREAM_LIMIT, SubprocessStdioStream
 from corsi.substrate.sandbox import payload
 
 from .protocol import (
@@ -33,6 +36,7 @@ class _PosixLightHandle:
     workspace_dir: Path
     spec: SandboxSpec
     active_pgids: set[int] = field(default_factory=set)
+    active_streams: list[StdioStream] = field(default_factory=list)
 
 
 def _resolve_relative_dest(workspace_dir: Path, dest_dir: str) -> Path:
@@ -146,6 +150,10 @@ class PosixLightSandboxBase:
         handle = self._handles.get(handle_id)
         if handle is None:
             return False
+        for stream in list(handle.active_streams):
+            with contextlib.suppress(Exception):
+                await stream.close()
+        handle.active_streams.clear()
         for pgid in list(handle.active_pgids):
             try:
                 os.killpg(pgid, signal.SIGKILL)
@@ -175,6 +183,7 @@ class PosixLightSandboxBase:
                 env["HTTPS_PROXY"] = proxy_url
                 env["CORSI_EGRESS_PROXY"] = proxy_url
                 env.setdefault("OPENAI_BASE_URL", f"{proxy_url.rstrip('/')}/v1")
+                env.setdefault("ANTHROPIC_BASE_URL", proxy_url.rstrip("/"))
             if handle.spec.egress_token:
                 env.setdefault("OPENAI_API_KEY", handle.spec.egress_token)
                 env.setdefault("ANTHROPIC_API_KEY", handle.spec.egress_token)
@@ -267,3 +276,46 @@ class PosixLightSandboxBase:
                 return result
         finally:
             handle.active_pgids.discard(pgid)
+
+    @staticmethod
+    async def _open_stdio_wrapped(
+        handle: _PosixLightHandle,
+        wrapped_argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        pass_fds: tuple[int, ...] = (),
+        cleanup: Callable[[], None] | None = None,
+    ) -> StdioStream:
+        proc = await asyncio.create_subprocess_exec(
+            *wrapped_argv,
+            cwd=str(handle.workspace_dir),
+            env=dict(env),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            pass_fds=pass_fds,
+            limit=DEFAULT_STREAM_LIMIT,
+        )
+        stream = SubprocessStdioStream(proc)
+        pgid = proc.pid
+        handle.active_pgids.add(pgid)
+        handle.active_streams.append(stream)
+        original_close = stream.close
+        cleaned = False
+
+        async def _tracked_close() -> None:
+            nonlocal cleaned
+            try:
+                await original_close()
+            finally:
+                handle.active_pgids.discard(pgid)
+                if stream in handle.active_streams:
+                    handle.active_streams.remove(stream)
+                if not cleaned:
+                    cleaned = True
+                    if cleanup is not None:
+                        cleanup()
+
+        stream.close = _tracked_close  # type: ignore[method-assign]
+        return stream

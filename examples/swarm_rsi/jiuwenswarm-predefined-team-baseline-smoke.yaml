@@ -23,7 +23,6 @@ target:
     - Never hardcode a benchmark instance id or paste a full predetermined patch.
     - Keep changes minimal and preserve existing callers.
   runtime:
-    container_image: corsi-jiuwenswarm:latest
     max_calls: 72
     max_tokens: 32768
     max_turns: 72
@@ -71,6 +70,3 @@ evaluation:
     max_retries: 2
 broker:
   max_calls: 72
-  artifact_stores:
-    CORSI_GIT_WORKSPACE_ARTIFACTS:
-      dataset_cache: workspaces

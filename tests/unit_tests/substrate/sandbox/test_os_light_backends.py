@@ -63,6 +63,7 @@ def test_bwrap_builders_seccomp_and_nftables(tmp_path: Path) -> None:
 
     assert cmd[0] == "/usr/bin/bwrap"
     assert cmd[1:4] == ["--ro-bind", "/", "/"]
+    assert cmd[4:6] == ["--dev", "/dev"]
     assert "--bind" in cmd
     assert "--unshare-user" in cmd
     assert "--unshare-pid" in cmd
@@ -340,7 +341,7 @@ def test_os_light_backends_inject_egress_proxy_env_and_log_events(tmp_path: Path
     env_script = (
         "import json, os; "
         "print(json.dumps({k: os.environ.get(k) for k in "
-        "('HTTP_PROXY', 'HTTPS_PROXY', 'CORSI_EGRESS_PROXY', 'CORSI_COMMAND_ID')}))"
+        "('HTTP_PROXY', 'HTTPS_PROXY', 'CORSI_EGRESS_PROXY', 'CORSI_COMMAND_ID', 'ANTHROPIC_BASE_URL')}))"
     )
     egress_spec = _os_light_spec(network_mode="egress-gateway", proxy_port=18181)
 
@@ -357,6 +358,7 @@ def test_os_light_backends_inject_egress_proxy_env_and_log_events(tmp_path: Path
         )
         assert sb_res.exit_code == 0
         assert '"http://127.0.0.1:18181"' in sb_res.stdout
+        assert '"ANTHROPIC_BASE_URL": "http://127.0.0.1:18181"' in sb_res.stdout
         assert '"CORSI_COMMAND_ID": "cmd-sb-egress"' in sb_res.stdout
     finally:
         assert asyncio.run(sb.destroy(sb_hid)) is True

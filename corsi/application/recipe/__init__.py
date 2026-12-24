@@ -4,8 +4,11 @@
 _EXPORTS = {
     "ConfigKind": ("loader", "ConfigKind"),
     "ConfigLoadError": ("loader", "ConfigLoadError"),
+    "EditableRecipeSnapshot": ("editable", "EditableRecipeSnapshot"),
     "LoadedConfig": ("loader", "LoadedConfig"),
+    "RecipeHashConflictError": ("editable", "RecipeHashConflictError"),
     "RunMode": ("loader", "RunMode"),
+    "compute_recipe_sha256": ("editable", "compute_recipe_sha256"),
     "detect_config_kind": ("loader", "detect_config_kind"),
     "detect_config_kind_from_path": ("loader", "detect_config_kind_from_path"),
     "frozen_evaluation_reason": ("scope", "frozen_evaluation_reason"),
@@ -14,8 +17,11 @@ _EXPORTS = {
     "normalize_scope": ("policy", "normalize_scope"),
     "query_experiment_scope": ("scope", "query_experiment_scope"),
     "read_document": ("composition", "read_document"),
+    "read_editable_recipe": ("editable", "read_editable_recipe"),
     "run_mode": ("loader", "run_mode"),
+    "update_editable_recipe": ("editable", "update_editable_recipe"),
     "validate_action": ("composition", "validate_action"),
+    "verify_confirmed_recipe_hash": ("editable", "verify_confirmed_recipe_hash"),
     "verify_frozen": ("composition", "verify_frozen"),
 }
 

@@ -8,9 +8,11 @@ import os
 import signal
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+from corsi.contracts.acp import StdioStream
 
 from .posix_light import PosixLightSandboxBase
 from .protocol import (
@@ -281,3 +283,43 @@ class SeatbeltDarwinBackend(PosixLightSandboxBase):
                 env=env,
                 stderr_validator=_validate_seatbelt_stderr,
             )
+
+    async def open_stdio(
+        self,
+        handle_id: str,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> StdioStream:
+        """Open a bidirectional Seatbelt-wrapped stdio stream inside handle_id."""
+        handle = self._get_handle(handle_id)
+        if not argv:
+            raise ValueError("open_stdio argv must not be empty")
+        extra_read_paths: list[str] = []
+        for mount in handle.spec.mounts:
+            if mount.kind != "bind" or not mount.read_only:
+                raise SandboxUnavailableError("SeatbeltDarwinBackend only supports read-only bind mounts")
+            extra_read_paths.append(mount.source)
+        profile_text = build_sbpl_profile(
+            handle.workspace_dir,
+            network_mode=handle.spec.network_mode,
+            denied_paths=handle.spec.denied_paths,
+            proxy_port=handle.spec.effective_proxy_port(),
+            extra_read_paths=extra_read_paths,
+        )
+        child_env = self._build_child_env(handle, "stdio")
+        if env:
+            child_env.update({str(k): str(v) for k, v in env.items() if str(k) not in ("HOME", "TMPDIR")})
+        tmpdir = tempfile.TemporaryDirectory(prefix="corsi-sb-stdio-")
+        try:
+            profile_path = Path(tmpdir.name) / "profile.sb"
+            profile_path.write_text(profile_text, encoding="utf-8")
+            return await self._open_stdio_wrapped(
+                handle,
+                [self._sandbox_exec_bin, "-f", str(profile_path), *argv],
+                env=child_env,
+                cleanup=tmpdir.cleanup,
+            )
+        except BaseException:
+            tmpdir.cleanup()
+            raise

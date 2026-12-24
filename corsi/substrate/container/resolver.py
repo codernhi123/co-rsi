@@ -24,11 +24,9 @@ _PACKAGED_ROOT_ASSETS = (
     "Third_Party_Open_Source_Software_Notice.txt",
 )
 _PASSTHROUGH_ENV_KEYS = (
-    "APT_MIRROR",
     "UV_DEFAULT_INDEX",
     "UV_INDEX_URL",
     "PIP_INDEX_URL",
-    "NPM_CONFIG_REGISTRY",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -122,7 +120,17 @@ def collect_wheel_inputs(package_dir: Path | None = None) -> list[tuple[Path, Pa
     entries: list[tuple[Path, Path]] = []
     for rel_dest, src in required_mapping:
         if not src.is_file() or src.is_symlink():
-            raise RuntimeError(f"Required packaged Docker build asset is missing: {src}")
+            from corsi.substrate.container.builder import ContainerBuildError
+
+            raise ContainerBuildError(
+                f"Wheel 模式下缺少容器构建根目录资产 ({rel_dest.as_posix()})；"
+                "Wheel 不再打包运行时容器资产（CONTAINER_NO_FRAMEWORK_BASE），"
+                "请从源码检出目录构建可选 liteagent 镜像，或使用零镜像宿主 ACP 执行路径",
+                stage="wheel_assets_missing",
+                target="liteagent",
+                platform="linux",
+                recovery_command="git clone <co-rsi> && corsi image build liteagent --platform linux/amd64",
+            )
         entries.append((rel_dest, src))
 
     seen = {rel for rel, _ in entries}
@@ -177,10 +185,8 @@ def materialize_build_context(context_dir: Path, *, root: Path | None = None, pa
 
 
 def resolve_platform(target: str, host_platform: str, *, override: str | None = None) -> str:
-    """Select the container platform, honoring overrides and target-specific platform pins."""
-    spec = get_image_spec(target)
-    if spec.forced_platform is not None:
-        return spec.forced_platform
+    """Select the container platform for a managed target, honoring explicit overrides."""
+    get_image_spec(target)
     selected = (override or os.environ.get("CORSI_DOCKER_PLATFORM") or host_platform).strip()
     if selected not in _SUPPORTED_PLATFORMS:
         supported = ", ".join(sorted(_SUPPORTED_PLATFORMS))
@@ -198,12 +204,7 @@ def collect_build_args(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """Extract optional mirror and proxy Docker build arguments without leaking empty vars."""
     source_env = os.environ if env is None else env
     args: dict[str, str] = {}
-    apt_mirror = (source_env.get("CORSI_APT_MIRROR") or source_env.get("APT_MIRROR") or "").strip()
-    if apt_mirror:
-        args["APT_MIRROR"] = apt_mirror
     for key in _PASSTHROUGH_ENV_KEYS:
-        if key == "APT_MIRROR":
-            continue
         value = (source_env.get(key) or "").strip()
         if value:
             args[key] = value

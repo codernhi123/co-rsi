@@ -245,8 +245,6 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
             if "backend" in runtime or "environment" in runtime:
                 raise ExperimentError("Set Target backend and environment in target")
             config = dict(runtime)
-            if task_kind == "repository_patch" and not config.get("container_image"):
-                raise ExperimentError("Repository patch execution requires a Broker Task image")
             backend = target["backend"]
             environment = target.get("environment")
         else:
@@ -282,10 +280,12 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
             if resource_profile != "text":
                 config["source_resources"] = resource_profile
         if harness(backend).external and not (
-            config.get("container_image") or config.get("worker_execution") == "broker"
+            config.get("container_image")
+            or config.get("worker_execution") == "acp"
+            or harness(backend).transport == "acp"
         ):
             if not environment:
-                raise ExperimentError("YAML external harness requires a managed environment")
+                raise ExperimentError("YAML external harness requires a managed environment or ACP transport")
             config.update(source_dir=".", python_executable="python")
         if role == "target":
             try:
@@ -362,9 +362,7 @@ def _validate_config(value, path, sources):
         if "max_calls" in broker:
             integer(broker["max_calls"], "broker.max_calls", 1)
         if "artifact_stores" in broker:
-            from corsi.application.broker_environment import validate_artifact_stores
-
-            validate_artifact_stores(broker["artifact_stores"])
+            raise ExperimentError("Legacy Broker artifact_stores configuration is retired")
     if "sandbox" in value and value["sandbox"] is not None:
         from corsi.application.sandbox_environment import resolve_sandbox_environment
 
@@ -502,13 +500,14 @@ def _validate_config(value, path, sources):
         _validate_epoch_batch_rollout(value, counts)
     if target.get("resources") in ("benchmark-initial", "benchmark-evolution"):
         loop = value.get("loop")
-        image_error = "Native initial baseline requires zero evolution and an isolated task image"
-        if not isinstance(loop, dict) or not runtime.get("container_image"):
-            raise ExperimentError(image_error)
+        if not isinstance(loop, dict):
+            raise ExperimentError("benchmark-initial/benchmark-evolution requires a loop configuration")
         if target["resources"] == "benchmark-initial" and loop.get("max_attempts") != 0:
-            raise ExperimentError(image_error)
-        if runtime.get("enable_file_tools") is not True or runtime.get("model_only_network") is not True:
-            raise ExperimentError("Native supplied-context baseline requires file tools and model-only network")
+            raise ExperimentError("Native initial baseline requires zero evolution")
+        if runtime.get("container_image") and (
+            runtime.get("enable_file_tools") is not True or runtime.get("model_only_network") is not True
+        ):
+            raise ExperimentError("Containerized supplied-context baseline requires file tools and model-only network")
     if scope is not None and not evaluation_only:
         from corsi.application.evolution import compile_policy
         from corsi.application.harness import validate_evolution_profile
@@ -650,7 +649,11 @@ def plan_experiment(
     worker_options = None
     if config["orchestrator"]["use"] != "evaluation":
         worker_options = worker_selection(target, config["orchestrator"]["operators"], worker=config.get("worker"))
-    if selected.external and not container_only_target(config, worker_options, has_transfer=transfer is not None):
+    if (
+        selected.external
+        and target.get("environment") is not None
+        and not container_only_target(config, worker_options, has_transfer=transfer is not None)
+    ):
         try:
             managed = load_managed_environment(target["backend"], target["environment"])
         except FileNotFoundError as exc:
@@ -835,6 +838,52 @@ def validate_experiment(
     plan = plan_experiment(
         path, destination, frozen=frozen, operation=operation, transfer=transfer, cancelled=cancelled
     )
+    resolved_cfg = plan["resolved"]["config"]
+    target_rt = (resolved_cfg.get("target") or {}).get("runtime") or {}
+    worker_cfg = resolved_cfg.get("worker") or {}
+    metering_mode = target_rt.get("metering") or worker_cfg.get("metering")
+    if metering_mode is not None:
+        from corsi.harness.transport.base import validate_metering_preflight
+
+        try:
+            validate_metering_preflight(
+                metering=metering_mode,
+                capture_rl_trajectories=bool(
+                    target_rt.get("capture_rl_trajectories") or worker_cfg.get("capture_rl_trajectories")
+                ),
+                requires_usage=bool(target_rt.get("requires_usage") or worker_cfg.get("requires_usage")),
+            )
+        except ValueError as exc:
+            raise ExperimentError(str(exc)) from exc
+    external_host_auth = bool(
+        target_rt.get("external_host_auth") or worker_cfg.get("external_host_auth")
+    )
+    if external_host_auth:
+        from corsi.substrate.storage.policy_guard import PolicyDegradationError, enforce_host_harness_trust
+        from corsi.substrate.storage.scope_guard import advisory_high_risk_editable_patterns
+
+        sandbox_cfg = resolved_cfg.get("sandbox") or {}
+        isolation_level = (
+            sandbox_cfg.get("isolation_level")
+            or target_rt.get("isolation_level")
+            or ("runc" if target_rt.get("container_image") else "os_light")
+        )
+        editable_globs = (resolved_cfg.get("scope") or {}).get("editable") or ()
+        try:
+            trust = enforce_host_harness_trust(
+                external_host_auth=True,
+                isolation_level=isolation_level,
+                trust_host_harness=bool(
+                    target_rt.get("trust_host_harness") or worker_cfg.get("trust_host_harness")
+                ),
+                is_research_benchmark=bool(target_rt.get("is_research_benchmark")),
+                has_source_build=bool(target_rt.get("has_source_build")),
+                has_high_risk_editable=bool(advisory_high_risk_editable_patterns(editable_globs)),
+            )
+        except PolicyDegradationError as exc:
+            raise ExperimentError(str(exc)) from exc
+        if trust.get("auth_trust_tag"):
+            plan["resolved"]["auth_trust_tag"] = trust["auth_trust_tag"]
     resolved = normalize_recipe(
         plan["recipe"], base_dir=plan["base_dir"], cancelled=cancelled, frozen=frozen is not None
     )

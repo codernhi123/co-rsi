@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.adapters.target.harness.legacy import SnapshotHarness
+from corsi.adapters.target.local import LocalTarget
 from corsi.adapters.worker.client import AgentClient
 from corsi.harness.harness_options import native_options, normalize_native
 
@@ -73,4 +73,4 @@ def test_explicit_physical_cap_is_effective_for_existing_liteagent_gateway():
 
 def test_target_streaming_cannot_bypass_trusted_gateway():
     with pytest.raises(ValueError, match="requires the trusted gateway"):
-        SnapshotHarness.normalize_config(dict(model_api="chat_completions", upstream_stream=True), base_dir=None)
+        LocalTarget.normalize_config(dict(model_api="chat_completions", upstream_stream=True), base_dir=None)

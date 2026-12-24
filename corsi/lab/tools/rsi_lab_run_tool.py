@@ -102,7 +102,7 @@ class RsiLabRunTool(Tool):
                         },
                         "image": {
                             "type": "string",
-                            "description": "Docker 镜像，默认 corsi-corsi:latest",
+                            "description": "可选 Docker 镜像（默认空，走零镜像 os_light / ACP）",
                         },
                         "env_file": {
                             "type": "string",

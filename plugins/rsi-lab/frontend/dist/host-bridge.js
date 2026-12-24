@@ -27,7 +27,6 @@
     "/api/artifact/export",
     "/api/start",
     "/api/dataset-import",
-    "/api/experiment-assistant",
     "/api/stop",
     "/api/resume",
     "/api/checkpoints",
@@ -39,6 +38,13 @@
     "/api/overview",
     "/api/compare",
     "/api/settings",
+    "/api/interactive/status",
+    "/api/interactive/start",
+    "/api/interactive/turn",
+    "/api/interactive/switch",
+    "/api/interactive/recipe",
+    "/api/interactive/records",
+    "/api/interactive/close",
   ]);
 
   const pending = new Map();
@@ -190,10 +196,11 @@
 
   function makeResponse(payload) {
     const body = payload && typeof payload === "object" ? payload : {};
-    const ok = body.success === true;
+    const status = Number.isInteger(body.http_status) ? body.http_status : body.success === true ? 200 : 400;
+    const ok = status >= 200 && status < 300 && body.success === true;
     return {
       ok,
-      status: ok ? 200 : 400,
+      status,
       async json() {
         return body;
       },

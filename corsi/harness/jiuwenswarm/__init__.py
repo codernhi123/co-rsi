@@ -18,12 +18,8 @@ def validate_experiment_profile(profile, task_kind, target):
         raise ValueError("Jiuwen workspace_mode requires SWE-bench resources")
     prompt_profile = target.get("prompt_profile")
     if profile in SWEBENCH_PROFILES:
-        if (
-            task_kind != "repository_patch"
-            or prompt_profile not in (None, "native")
-            or not target.get("container_image")
-        ):
-            raise ValueError("SWE-bench resources require a native container repository patch Target")
+        if task_kind != "repository_patch" or prompt_profile not in (None, "native"):
+            raise ValueError("SWE-bench resources require a repository patch Target")
     if (profile == SKILL_PROFILE) != (prompt_profile == "qa_skill_v1"):
         raise ValueError("Jiuwen native Skill resources and qa_skill_v1 must be selected together")
 
@@ -67,7 +63,7 @@ def benchmark_files(profile):
 
 
 def _validate_prompt_profile_identity(profile, identity):
-    from .runner import prompt_profile_identity
+    from .runtime.profile import prompt_profile_identity
 
     if identity != prompt_profile_identity(profile):
         raise ValueError("Jiuwen prompt profile runtime identity changed")
@@ -124,8 +120,6 @@ def normalize_options(config, *, base_dir=None):
         text(bridge["container_image"], "container_image")
         if not bridge.get("model_only_network") or not bridge.get("trusted_model_gateway"):
             raise ValueError("Jiuwen Task image requires isolated trusted model gateway")
-    elif bridge.get("model_only_network") or bridge.get("trusted_model_gateway"):
-        raise ValueError("Jiuwen Task gateway requires an isolated task image")
     if "workspace_mode" in bridge or "workspace_transport" in bridge:
         transport = bridge.get("workspace_transport", "cli")
         if transport not in ("cli", "agentos"):
@@ -134,8 +128,8 @@ def normalize_options(config, *, base_dir=None):
             raise ValueError("Jiuwen standalone normal requires workspace_transport=agentos")
         bridge["workspace_transport"] = transport
         bridge.setdefault("workspace_mode", "code")
-        if bridge["workspace_mode"] not in ("normal", "code") or not bridge.get("container_image"):
-            raise ValueError("Jiuwen workspace_mode requires normal or code in a repository container")
+        if bridge["workspace_mode"] not in ("normal", "code"):
+            raise ValueError("Jiuwen workspace_mode requires normal or code")
         if bridge.get("prompt_profile") not in (None, "native"):
             raise ValueError("Jiuwen workspace_mode requires the native profile")
     if "allowed_tools" in bridge:
@@ -151,16 +145,11 @@ def normalize_options(config, *, base_dir=None):
         required = {"qa_text_v1": set(), "qa_skill_v1": {"read_file"}}.get(bridge.get("prompt_profile"))
         if required is not None and set(tools) != required:
             raise ValueError("allowed_tools conflicts with the Jiuwen prompt profile")
-    routed = bool(bridge.get("container_image") or bridge.get("upstream_stream"))
     if "max_calls" in bridge:
         integer(bridge["max_calls"], "max_calls", 1)
-        if not routed:
-            raise ValueError("max_calls requires a managed model gateway")
     if "reasoning_effort" in bridge:
         if bridge["reasoning_effort"] not in ("none", "minimal", "low", "medium", "high", "xhigh"):
             raise ValueError("Unsupported reasoning_effort")
-        if not routed:
-            raise ValueError("Jiuwen reasoning policy requires a managed model gateway")
     if "prompt_profile" in bridge and bridge["prompt_profile"] not in (
         "native",
         "qa_text_v1",
@@ -168,7 +157,7 @@ def normalize_options(config, *, base_dir=None):
     ):
         raise ValueError("Unsupported Jiuwen Target prompt_profile")
     if bridge.get("prompt_profile") in ("qa_text_v1", "qa_skill_v1"):
-        from corsi.harness.jiuwenswarm.runner import prompt_profile_identity
+        from corsi.harness.jiuwenswarm.runtime.profile import prompt_profile_identity
 
         profile = bridge["prompt_profile"]
         identity = bridge.get("prompt_profile_identity", prompt_profile_identity(profile))
@@ -314,9 +303,102 @@ def materialize_smoke(destination):
     return root
 
 
-def validate_container_resources(root, *, prompt_profile=None, allowed_tools=None):
-    from corsi.harness.jiuwenswarm.runner import load_agent_resources
+def _agent_selection(paths, read, allowed_tools):
+    import re
 
+    from .task_policy import AGENT_DECLARATION
+
+    if AGENT_DECLARATION in paths:
+        return validate_agent(read(AGENT_DECLARATION))
+    skills = sorted(
+        path.split("/")[1]
+        for path in paths
+        if path.startswith("skills/") and path.count("/") == 2 and path.endswith("/SKILL.md")
+    )
+    if any(not re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in skills):
+        raise ValueError("Candidate skills must be explicit safe directory names")
+    return dict(tools=sorted(allowed_tools), skills=skills)
+
+
+def _resource_selection(paths, read, allowed_tools):
+    import re
+
+    import yaml
+
+    from .task_policy import skill_path, system_prompt_path
+
+    agent = _agent_selection(paths, read, allowed_tools)
+    prompt = system_prompt_path(agent)
+    if not read(prompt).decode("utf-8").strip():
+        raise ValueError("Missing or empty selected system instruction")
+    tools, skills = agent.get("tools"), agent.get("skills")
+    if not isinstance(tools, list) or any(not isinstance(name, str) for name in tools):
+        raise ValueError("Candidate tools must be an explicit string list")
+    if set(tools) - set(allowed_tools) or len(set(tools)) != len(tools):
+        raise ValueError("Candidate tools exceed adapter policy or contain duplicates")
+    if not isinstance(skills, list) or any(
+        not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in skills
+    ):
+        raise ValueError("Candidate skills must be explicit safe directory names")
+    if len(set(skills)) != len(skills):
+        raise ValueError("Duplicate Skill selection")
+    for name in skills:
+        skill = skill_path(name)
+        if skill not in paths:
+            raise ValueError(f"Missing selected Skill: {name}")
+        text = read(skill).decode("utf-8")
+        pieces = text.split("---", 2)
+        metadata = yaml.safe_load(pieces[1]) if text.startswith("---") and len(pieces) == 3 else None
+        invalid_skill = f"Invalid Skill front matter: {name}"
+        if not isinstance(metadata, dict) or metadata.get("name") != name:
+            raise ValueError(invalid_skill)
+        description = metadata.get("description")
+        if not isinstance(description, str) or not description.strip() or not pieces[2].strip():
+            raise ValueError(invalid_skill)
+    if skills and "read_file" not in tools:
+        raise ValueError("Selected Skills require read_file for progressive disclosure")
+    return tools, skills
+
+
+def load_agent_resources(candidate, allowed_tools):
+    from corsi.substrate.sandbox.workspace_paths import checked_directory
+
+    candidate = checked_directory(candidate)
+
+    def read(path):
+        resource = candidate / path
+        if not resource.is_file():
+            raise ValueError(f"Missing candidate resource: {path}")
+        return resource.read_bytes()
+
+    paths = {path.relative_to(candidate).as_posix() for path in candidate.rglob("*") if path.is_file()}
+    return _resource_selection(paths, read, allowed_tools)
+
+
+def validate_candidate(files, config):
+    import yaml
+
+    def read(path):
+        if path not in files:
+            raise ValueError(f"Missing candidate resource: {path}")
+        return files[path].content
+
+    try:
+        read("config/config.yaml")
+        profile = config.get("prompt_profile")
+        if profile in ("qa_text_v1", "qa_skill_v1"):
+            read("agent.yaml")
+        defaults = () if profile == "qa_text_v1" else ("read_file",)
+        _resource_selection(files, read, config.get("allowed_tools", defaults))
+        if "team.yaml" in files:
+            from corsi.harness.jiuwenswarm.team_policy import validate_team
+
+            validate_team(files["team.yaml"].content)
+    except yaml.YAMLError as exc:
+        raise ValueError("Invalid JiuwenSwarm resource YAML") from exc
+
+
+def validate_container_resources(root, *, prompt_profile=None, allowed_tools=None):
     if allowed_tools is None:
         allowed_tools = ("read_file",) if prompt_profile == "qa_skill_v1" else ()
     load_agent_resources(root, allowed_tools)

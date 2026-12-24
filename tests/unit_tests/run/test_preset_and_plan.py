@@ -51,7 +51,7 @@ def test_minimal_15_line_searchqa_gepa_plan_outputs_all_8_items_via_cli(tmp_path
     assert payload["evaluation"]["profile"] == "smoke"
     assert payload["evaluation"]["counts"] == {"train": 6, "val": 3, "test": 3}
     assert payload["environment"]["harness"] == "liteagent"
-    assert payload["environment"]["broker_required"] is True
+    assert payload["environment"]["broker_required"] is False
     assert payload["provenance"]["target.backend"] == "user"
     assert payload["provenance"]["orchestrator.preset"] == "user"
     assert payload["provenance"]["orchestrator.use"] == "preset:gepa"
@@ -83,16 +83,7 @@ def test_minimal_15_line_searchqa_gepa_plan_outputs_all_8_items_via_cli(tmp_path
         (
             "ahe",
             "ahe",
-            [
-                "agent.yaml",
-                "middleware/**",
-                "prompts/**",
-                "rails/**",
-                "runtime/**",
-                "skills/**",
-                "sub_agents/**",
-                "tools/**",
-            ],
+            ["prompts/**", "skills/**"],
         ),
         ("opro", "opro", ["prompts/system.md"]),
         ("rrsi", "rrsi", ["prompts/**"]),

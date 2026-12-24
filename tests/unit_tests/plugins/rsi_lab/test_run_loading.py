@@ -117,14 +117,13 @@ def test_windows_branch_dry_run_uses_archive_root_and_does_not_launch(lab, monke
     cfg = {"target": {"adapter": {"config": {"container_image": "local"}}}}
     identity.write_text(json.dumps({"config": cfg}), encoding="utf-8")
     monkeypatch.setattr(core, "_image_python", lambda image: "python")
-    monkeypatch.setattr(core, "_ensure_broker", lambda *args: pytest.fail("unexpected broker start"))
     monkeypatch.setattr(core, "launch_pipeline", lambda *args: pytest.fail("unexpected launch"))
-    preview = core._resume_windows_branch(root, "branch", run, {}, None)
+    preview = core._resume_windows_branch(root, "branch", run, {"image": "corsi-liteagent:latest"}, None)
     argv = preview["commands"][0]["argv"]
-    assert preview["dry_run"] and "--resume" in argv and "--network" in argv
+    assert preview["dry_run"] and "--resume" in argv
     assert argv[argv.index("--output") + 1] == "/work"
     with pytest.raises(core.LabError, match="confirm=true"):
-        core._resume_windows_branch(root, "branch", run, {"dry_run": False}, None)
+        core._resume_windows_branch(root, "branch", run, {"dry_run": False, "image": "corsi-liteagent:latest"}, None)
 
 
 def test_windows_branch_reuses_saved_model_file(lab, monkeypatch):
@@ -136,7 +135,7 @@ def test_windows_branch_reuses_saved_model_file(lab, monkeypatch):
     original = root / "original.env"
     original.write_text("MODEL_NAME=original\n", encoding="utf-8")
     monkeypatch.setattr(core, "launch_pipeline", lambda *args: None)
-    payload = dict(dry_run=False, confirm=True, env_file=str(original))
+    payload = dict(dry_run=False, confirm=True, env_file=str(original), image="corsi-liteagent:latest")
     core._resume_windows_branch(root, "branch", run, payload, None)
     job = core.read_jobs(root)["jobs"]["branch"]
     (root / ".env").write_text("MODEL_NAME=other\n", encoding="utf-8")

@@ -19,7 +19,7 @@
    - **默认通用模式**：`meta_harness_diagnose` + `direct_llm_patch` + `resource_guard`（跨平台兼容，仅需 OpenAI 兼容模型服务）。
    - **原生 Coding Agent 文件系统模式（Linux/POSIX 或容器沙箱）**：将 `diagnose` 设为 `raw_passthrough`、`optimize` 设为 `meta_harness_agentic_proposer`，编排器会将完整历史候选的源码、分数与执行轨迹物化到 `state/experience/` 只读目录树，由 Coding Agent（`workswarm` / `codex` / `pi` / `command`）通过 `grep` / `cat` / `Read` 按需查阅并直接修改工作区。
 
-准备好 Python 环境、数据、Docker（构建框架镜像 `corsi-corsi:latest`）与模型环境变量（`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME`，可在项目根目录 `.env` 或环境中配置）后，执行自检并启动运行：
+准备好 Python 环境、数据与模型环境变量（`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`WORKER_MODEL_NAME`，可在项目根目录 `.env` 或环境中配置）后，执行自检并启动运行（默认零镜像 ACP 运行；如需容器隔离可构建可选 `corsi-liteagent:latest`）：
 
 ```sh
 corsi doctor --config my-meta-harness-recipe.yaml --components

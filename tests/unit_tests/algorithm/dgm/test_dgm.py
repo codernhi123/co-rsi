@@ -188,7 +188,7 @@ def test_dgm_valid_parent_filtering():
 
 
 def test_dgm_candidate_worker_error_classification():
-    from corsi.adapters.worker.container import CandidateWorkerError
+    from corsi.adapters.worker.agent import CandidateWorkerError
     from corsi.algorithm.dgm.orchestrator import _is_candidate_worker_error
     from corsi.kernel.dispatch.worker import ExecutionFailed
 

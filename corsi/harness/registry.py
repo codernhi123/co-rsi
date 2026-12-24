@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass
 from importlib import import_module
+from typing import Literal
 
 from corsi.harness.capabilities import HarnessCapabilities
 from corsi.harness.project_source import project_files, source_no_access
@@ -74,17 +75,15 @@ def normalize_options(config, *, base_dir=None):
         if key in optional and not isinstance(optional[key], bool):
             raise ValueError(key + " must be boolean")
     if optional.get("model_only_network") and not optional.get("container_image"):
-        raise ValueError("Model-only networking requires an isolated task image")
+        optional = dict(optional)
     if optional.get("trusted_model_gateway") and (
         not optional.get("model_only_network") or result["model_api"] != "chat_completions"
     ):
-        raise ValueError("Trusted gateway requires isolated model-only chat_completions")
+        raise ValueError("Trusted gateway requires model-only chat_completions")
     if optional.get("upstream_stream") and result["model_api"] != "chat_completions":
         raise ValueError("Upstream streaming requires chat_completions")
     if "max_calls" in optional:
         integer(optional["max_calls"], "max_calls", 1)
-        if not optional.get("container_image") and not optional.get("upstream_stream"):
-            raise ValueError("max_calls requires a managed model gateway")
     result.update(optional)
     return result
 
@@ -157,22 +156,12 @@ class Harness:
     resource_inventory: str | None = None
     resource_target_options: tuple = ()
     environment_load: str | None = None
-    container_entry: str | None = None
-    container_worker_entry: str | None = None
     source_worker_entry: str | None = None
-    archived_container_entries: tuple[str, ...] = ()
-    container_validate: str | None = None
     wire_api: str = "chat_completions"
-    broker_worker: bool = False
-    broker_capabilities: tuple[str, ...] = ()
-    broker_startup_capabilities: tuple[str, ...] = ()
-    broker_worker_capabilities: tuple[str, ...] = ()
-    jev_service_capability: str | None = None
     edit_history: bool = False
     independent_call_budget: bool = False
     document_gateway: bool = False
     artifact_mounts: str | None = None
-    chat_sse_capability: str | None = None
     uses_max_turns: bool = True
     execution_options: str | None = None
     preserve_instruction: bool = False
@@ -181,16 +170,11 @@ class Harness:
     source_environment_check: str | None = None
     resource_key: str | None = None
     resource_categories: tuple[str, ...] = ()
-    workspace_entry: str | None = None
-    workspace_validate: str | None = None
-    workspace_patch_stop: str | None = None
-    scoreable_execution_timeout: str | None = None
-    workspace_retry: str | None = None
-    workspace_round_interrupted: str | None = None
     worker_label: str | None = None
     worker_validator: str | None = None
-    session_driver: str | None = None
     seed_sync: str | None = None
+    runtime_provider: str | None = None
+    transport: Literal["acp", "command"] = "acp"
 
     @property
     def capabilities(self) -> HarnessCapabilities:
@@ -198,8 +182,9 @@ class Harness:
         return HarnessCapabilities(
             supports_target=bool(self.target and self.task),
             supports_worker=self.worker is not None,
-            supports_session=self.session_driver is not None,
+            supports_session=self.worker is not None and self.transport == "acp",
             supports_source_build=self.artifact_mounts is not None,
+            transport=self.transport,
         )
 
     @property
@@ -209,20 +194,12 @@ class Harness:
 
 HARNESSES = {
     "liteagent": Harness(
-        broker_capabilities=("liteagent_task_gateway",),
-        broker_startup_capabilities=("independent_liteagent_call_budget",),
-        broker_worker_capabilities=("native_worker_v1", "liteagent_workspace_worker"),
-        jev_service_capability="liteagent_jev_service",
         edit_history=True,
         independent_call_budget=True,
         document_gateway=True,
         scoped_resource_check="corsi.harness.liteagent.scoped_resources:validate_scoped_resources",
         normalize="corsi.harness.registry:normalize_liteagent",
-        container_entry="corsi.adapters.target.harness.liteagent:main",
-        container_worker_entry="corsi.adapters.worker.liteagent:run_task_entry",
         source_worker_entry="corsi.adapters.worker.candidate_source:run_candidate_worker",
-        archived_container_entries=("corsi.adapters.target.harness.liteagent_task:main",),
-        container_validate="corsi.harness.liteagent:validate_container_resources",
         instruction_file="prompts/system.md",
         resource_inventory="corsi.harness.liteagent:benchmark_files",
         resources="corsi.harness.liteagent:materialize_benchmark",
@@ -233,12 +210,13 @@ HARNESSES = {
         resource_validator="corsi.harness.components:validate_agent",
         worker="corsi.adapters.worker.liteagent:LiteAgentWorker",
         worker_label="LiteAgent",
-        broker_worker=True,
         task_kinds=("text", "interactive_env"),
         resource_profiles=("text", "resources", "benchmark-initial", "benchmark-evolution"),
         evolution_profiles=("resources", "benchmark-evolution"),
         resource_check="corsi.harness.liteagent:check_resources",
         seed_sync="corsi.harness.liteagent:sync_seed_overlay",
+        runtime_provider="direct_cli",
+        transport="acp",
     ),
     "codex": Harness(
         scoped_resource_check="corsi.harness.codex:validate_scoped_resources",
@@ -247,97 +225,74 @@ HARNESSES = {
         resource_key="codex",
         resource_categories=("prompt", "skill", "plugin", "config"),
         resource_inventory="corsi.harness.codex:benchmark_files",
-        task="corsi.harness.codex.runner:CodexAdapter",
+        task="corsi.adapters.target.agent:AgentTarget",
         worker="corsi.adapters.worker.agent:AgentWorker",
         worker_label="Codex",
         worker_validator="corsi.harness.codex:validate_worker",
-        candidate_check="corsi.harness.codex.runner:validate_candidate",
+        candidate_check="corsi.harness.codex:validate_candidate",
         normalize="corsi.harness.codex:normalize_options",
         execution_options="corsi.harness.codex:execution_options",
-        container_entry="corsi.adapters.target.harness.codex:run_pinned_task",
-        archived_container_entries=(
-            "corsi.harness.codex.runner:run_pinned_task",
-            "corsi.harness.codex.container_entry:run_pinned_task",
-        ),
-        container_validate="corsi.harness.codex:validate_resources",
         wire_api="responses",
-        broker_worker=True,
         instruction_file="AGENTS.md",
         preserve_instruction=True,
         no_access=("components.yaml",),
         evolution_profiles=("text",),
         resource_check="corsi.harness.codex:check_resources",
+        runtime_provider="direct_cli",
+        transport="acp",
     ),
     "dsh": Harness(
         task_kinds=("text", "repository_patch"),
         resources="corsi.harness.dsh:materialize_benchmark",
         resource_manifest="dsh/resources.yaml",
         resource_key="dsh",
+        runtime_provider="direct_cli",
+        transport="acp",
         resource_categories=("prompt", "plugin"),
         resource_inventory="corsi.harness.dsh:benchmark_files",
-        task="corsi.harness.dsh.runner:DshAdapter",
+        task="corsi.adapters.target.agent:AgentTarget",
         worker="corsi.adapters.worker.agent:AgentWorker",
         worker_label="DSH",
         candidate_check="corsi.harness.dsh:validate_candidate",
         normalize="corsi.harness.dsh:normalize_options",
         execution_options="corsi.harness.dsh:execution_options",
-        container_entry="corsi.adapters.target.harness.dsh:run_pinned_task",
-        workspace_entry="corsi.adapters.target.harness.dsh:run_in_workspace",
-        workspace_patch_stop="corsi.adapters.target.harness.dsh:workspace_patch_stop",
-        workspace_retry="corsi.harness.dsh.failures:workspace_retry",
-        archived_container_entries=(
-            "corsi.harness.dsh.runner:run_pinned_task",
-            "corsi.harness.dsh.container_entry:run_pinned_task",
-        ),
-        container_validate="corsi.harness.dsh:validate_resources",
         wire_api="messages",
-        broker_worker=True,
         instruction_file="AGENTS.md",
         preserve_instruction=True,
         no_access=("components.yaml",),
         evolution_profiles=("text",),
     ),
     "claude": Harness(
-        broker_capabilities=("claude_messages",),
         resources="corsi.harness.claude:materialize_benchmark",
         resource_manifest="claude/resources.yaml",
         resource_key="claude",
         resource_inventory="corsi.harness.claude:benchmark_files",
-        task="corsi.harness.claude.runner:ClaudeAdapter",
+        task="corsi.adapters.target.agent:AgentTarget",
         worker="corsi.adapters.worker.agent:AgentWorker",
         worker_label="Claude Code",
         candidate_check="corsi.harness.claude:validate_candidate",
         normalize="corsi.harness.claude:normalize_options",
         execution_options="corsi.harness.claude:execution_options",
-        container_entry="corsi.adapters.target.harness.claude:run_pinned_task",
-        archived_container_entries=(
-            "corsi.harness.claude.runner:run_pinned_task",
-            "corsi.harness.claude.container_entry:run_pinned_task",
-        ),
-        container_validate="corsi.harness.claude:validate_resources",
         wire_api="messages",
-        broker_worker=True,
         instruction_file="AGENTS.md",
         preserve_instruction=True,
         no_access=("components.yaml",),
         evolution_profiles=("text",),
         resource_check="corsi.harness.claude:check_resources",
+        runtime_provider="direct_cli",
+        transport="acp",
     ),
     "dsh-source": Harness(
         resources="corsi.harness.dsh.source:materialize_benchmark",
         resource_manifest="dsh/resources.yaml",
         resource_key="dsh",
-        task="corsi.harness.dsh.runner:DshSourceAdapter",
+        runtime_provider="direct_cli",
+        transport="acp",
+        task="corsi.adapters.target.agent:AgentTarget",
         candidate_check="corsi.harness.dsh.source:validate_candidate",
         normalize="corsi.harness.dsh.source:normalize_options",
         execution_options="corsi.harness.dsh.source:execution_options",
         environment_setup="corsi.harness.dsh.source.build:setup_environment",
-        container_entry="corsi.adapters.target.harness.dsh:run_source_task",
-        archived_container_entries=(
-            "corsi.harness.dsh.runner:run_source_task",
-            "corsi.harness.dsh.source:run_source_task",
-        ),
-        container_validate="corsi.harness.dsh:validate_resources",
         artifact_mounts="corsi.harness.dsh.source:task_mounts",
         instruction_file="AGENTS.md",
         resource_target_options=("source_environment",),
@@ -350,23 +305,17 @@ HARNESSES = {
         resources="corsi.harness.pi:materialize_benchmark",
         resource_manifest="pi/resources.yaml",
         resource_key="pi",
+        runtime_provider="direct_cli",
+        transport="acp",
         resource_categories=("prompt", "plugin"),
         resource_inventory="corsi.harness.pi:benchmark_files",
-        task="corsi.harness.pi.runner:PiAdapter",
+        task="corsi.adapters.target.agent:AgentTarget",
         worker="corsi.adapters.worker.agent:AgentWorker",
         worker_label="Pi",
         candidate_check="corsi.harness.pi:validate_candidate",
         normalize="corsi.harness.pi:normalize_options",
         execution_options="corsi.harness.pi:execution_options",
-        container_entry="corsi.adapters.target.harness.pi:run_pinned_task",
-        archived_container_entries=(
-            "corsi.harness.pi.runner:run_pinned_task",
-            "corsi.harness.pi.container_entry:run_pinned_task",
-        ),
-        container_validate="corsi.harness.pi:validate_resources",
-        chat_sse_capability="pi_chat_sse",
         uses_max_turns=False,
-        broker_worker=True,
         instruction_file="AGENTS.md",
         preserve_instruction=True,
         no_access=("components.yaml",),
@@ -376,43 +325,24 @@ HARNESSES = {
         resources="corsi.harness.pi.source:materialize_benchmark",
         resource_manifest="pi/resources.yaml",
         resource_key="pi",
-        task="corsi.harness.pi.runner:PiSourceAdapter",
+        runtime_provider="direct_cli",
+        transport="acp",
+        task="corsi.adapters.target.agent:AgentTarget",
         candidate_check="corsi.harness.pi.source:validate_candidate",
         normalize="corsi.harness.pi.source:normalize_options",
         execution_options="corsi.harness.pi.source:execution_options",
         environment_setup="corsi.harness.pi.source.build:setup_environment",
-        container_entry="corsi.adapters.target.harness.pi:run_source_task",
-        archived_container_entries=(
-            "corsi.harness.pi.runner:run_source_task",
-            "corsi.harness.pi.source:run_source_task",
-        ),
-        container_validate="corsi.harness.pi:validate_resources",
         artifact_mounts="corsi.harness.pi.source:task_mounts",
         instruction_file="AGENTS.md",
         resource_target_options=("source_environment",),
-        chat_sse_capability="pi_chat_sse",
         uses_max_turns=False,
         preserve_instruction=True,
         no_access=("components.yaml",) + source_no_access("pi"),
         evolution_profiles=("text",),
     ),
     "jiuwenswarm": Harness(
-        broker_worker_capabilities=("jiuwenswarm_worker",),
         task_kinds=("text", "repository_patch"),
         scoped_resource_check="corsi.harness.jiuwenswarm.scoped_resources:validate_scoped_resources",
-        chat_sse_capability="jiuwenswarm_sse",
-        container_entry="corsi.adapters.target.harness.jiuwenswarm:main",
-        workspace_entry="corsi.adapters.target.harness.jiuwenswarm:run_in_workspace",
-        workspace_validate="corsi.adapters.target.harness.jiuwenswarm:validate_workspace_resources",
-        workspace_patch_stop="corsi.adapters.target.harness.jiuwenswarm:workspace_patch_stop",
-        scoreable_execution_timeout="corsi.adapters.target.harness.jiuwenswarm:scoreable_jiuwen_execution_timeout",
-        workspace_retry="corsi.adapters.target.harness.jiuwenswarm:workspace_retry",
-        workspace_round_interrupted="corsi.adapters.target.harness.jiuwenswarm:workspace_round_interrupted",
-        archived_container_entries=(
-            "corsi.harness.jiuwenswarm.runner:main",
-            "corsi.harness.jiuwenswarm.container_entry:main",
-        ),
-        container_validate="corsi.harness.jiuwenswarm:validate_container_resources",
         instruction_file="prompts/system.md",
         evolution_paths=("prompts/system.md",),
         resource_profiles=("text", "resources", "swebench_resources", "swebench_predefined_team"),
@@ -420,32 +350,32 @@ HARNESSES = {
         normalize="corsi.harness.jiuwenswarm:normalize_options",
         execution_options="corsi.harness.jiuwenswarm:execution_options",
         resources="corsi.harness.jiuwenswarm:materialize_benchmark",
-        task="corsi.harness.jiuwenswarm.runner:JiuwenSwarmAdapter",
+        task="corsi.adapters.target.agent:AgentTarget",
         resource_manifest="jiuwenswarm/resources.yaml",
         resource_key="jiuwenswarm",
         resource_categories=("prompt", "skill", "config"),
         resource_inventory="corsi.harness.jiuwenswarm:benchmark_files",
-        candidate_check="corsi.harness.jiuwenswarm.runner:validate_candidate",
+        candidate_check="corsi.harness.jiuwenswarm:validate_candidate",
         resource_validator="corsi.harness.jiuwenswarm:validate_agent",
         smoke_resources="corsi.harness.jiuwenswarm:materialize_smoke",
         seed_sync="corsi.harness.jiuwenswarm:sync_seed_overlay",
         task_options=("allowed_tools",),
-        worker="corsi.adapters.worker.jiuwenswarm:JiuwenSwarmBrokerWorker",
+        worker="corsi.adapters.worker.jiuwenswarm:JiuwenSwarmWorker",
         worker_label="JiuwenSwarm",
-        session_driver="corsi.adapters.worker.jiuwenswarm.session:JiuwenSwarmSessionDriver",
-        broker_worker=True,
         model_api=False,
         environment_check="corsi.harness.jiuwenswarm.environment:check_environment",
         environment_setup="corsi.harness.jiuwenswarm.environment:setup_environment",
         environment_load="corsi.harness.jiuwenswarm.environment:load_environment",
         no_access=("config/**", "components.yaml"),
+        runtime_provider="jiuwenswarm",
+        transport="acp",
     ),
     "jiuwenswarm-source": Harness(
         task_kinds=("text", "repository_patch"),
         scoped_resource_check="corsi.harness.jiuwenswarm.scoped_resources:validate_scoped_resources",
         resource_profiles=("text", "joint", "swebench_source"),
         resources="corsi.harness.jiuwenswarm.source:materialize_benchmark",
-        task="corsi.harness.jiuwenswarm.runner:JiuwenSwarmSourceAdapter",
+        task="corsi.adapters.target.agent:AgentTarget",
         resource_manifest="jiuwenswarm/resources.yaml",
         resource_key="jiuwenswarm",
         normalize="corsi.harness.jiuwenswarm.source:normalize_options",
@@ -453,21 +383,10 @@ HARNESSES = {
         candidate_check="corsi.harness.jiuwenswarm.source:validate_candidate",
         environment_setup="corsi.harness.jiuwenswarm.source.build:setup_environment",
         source_environment_check="corsi.harness.jiuwenswarm.source:load_environment",
-        container_entry="corsi.adapters.target.harness.jiuwenswarm:run_source_task",
+        runtime_provider="jiuwenswarm",
+        transport="acp",
         source_worker_entry="corsi.adapters.worker.candidate_source:run_candidate_worker",
-        workspace_entry="corsi.adapters.target.harness.jiuwenswarm:run_source_in_workspace",
-        workspace_validate="corsi.adapters.target.harness.jiuwenswarm:validate_source_workspace_resources",
-        workspace_patch_stop="corsi.adapters.target.harness.jiuwenswarm:workspace_patch_stop",
-        scoreable_execution_timeout="corsi.adapters.target.harness.jiuwenswarm:scoreable_jiuwen_execution_timeout",
-        workspace_retry="corsi.adapters.target.harness.jiuwenswarm:workspace_retry",
-        workspace_round_interrupted="corsi.adapters.target.harness.jiuwenswarm:workspace_round_interrupted",
-        archived_container_entries=(
-            "corsi.harness.jiuwenswarm.runner:run_source_task",
-            "corsi.harness.jiuwenswarm.source:run_source_task",
-        ),
-        container_validate="corsi.harness.jiuwenswarm.source:validate_container_resources",
         artifact_mounts="corsi.harness.jiuwenswarm.source:task_mounts",
-        chat_sse_capability="jiuwenswarm_sse",
         instruction_file="prompts/system.md",
         resource_target_options=("source_environment", "source_build_identity"),
         preserve_instruction=True,
@@ -480,24 +399,20 @@ HARNESSES = {
         resources="corsi.harness.codex.source:materialize_benchmark",
         resource_manifest="codex/resources.yaml",
         resource_key="codex",
-        task="corsi.harness.codex.runner:CodexSourceAdapter",
+        task="corsi.adapters.target.agent:AgentTarget",
         candidate_check="corsi.harness.codex.source:validate_candidate",
         normalize="corsi.harness.codex.source:normalize_options",
         execution_options="corsi.harness.codex.source:execution_options",
         environment_setup="corsi.harness.codex.source.build:setup_environment",
-        container_entry="corsi.adapters.target.harness.codex:run_source_task",
-        archived_container_entries=(
-            "corsi.harness.codex.runner:run_source_task",
-            "corsi.harness.codex.container_entry:run_source_task",
-        ),
         artifact_mounts="corsi.harness.codex.source.transport:task_mounts",
-        container_validate="corsi.harness.codex:validate_resources",
         instruction_file="AGENTS.md",
         resource_target_options=("source_environment",),
         wire_api="responses",
         preserve_instruction=True,
         no_access=("components.yaml",) + source_no_access("codex"),
         evolution_profiles=("text",),
+        runtime_provider="direct_cli",
+        transport="acp",
     ),
 }
 

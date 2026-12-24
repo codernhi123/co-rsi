@@ -24,7 +24,6 @@ target:
     - Never hardcode a benchmark instance id or paste a full predetermined patch.
     - Keep changes minimal and preserve existing callers.
   runtime:
-    container_image: corsi-jiuwenswarm:latest
     max_calls: 72
     max_tokens: 32768
     max_turns: 72
@@ -37,18 +36,15 @@ target:
 worker:
   api_key_env: OPENAI_API_KEY
   base_url_env: OPENAI_BASE_URL
-  container_image: corsi-jiuwenswarm:latest
-  execution: broker
+  execution: acp
   max_calls: 10
   max_retry_tokens: null
   max_tokens: 32768
   max_turns: 7
   model_api: auto
   model_env: WORKER_MODEL_NAME
-  model_only_network: true
   reasoning_effort: high
   timeout: 600
-  trusted_model_gateway: true
   upstream_stream: true
 scope:
   editable:
@@ -133,6 +129,3 @@ evaluation:
     max_retries: 2
 broker:
   max_calls: 72
-  artifact_stores:
-    CORSI_GIT_WORKSPACE_ARTIFACTS:
-      dataset_cache: workspaces

@@ -9,14 +9,9 @@ modules:
 files:
 - corsi/harness/jiuwenswarm/source/build.py
 - corsi/harness/jiuwenswarm/source/task.py
-- corsi/harness/jiuwenswarm/runner.py
 - corsi/adapters/worker/jiuwenswarm/worker.py
-- corsi/harness/codex/runner.py
 - corsi/harness/codex/source/build.py
-- corsi/harness/dsh/runner.py
 - corsi/harness/dsh/source/build.py
-- corsi/harness/pi/runner.py
-- corsi/harness/claude/runner.py
 - corsi/harness/pi/source/build.py
 - corsi/harness/node_source.py
 - corsi/harness/source_artifact.py
@@ -29,28 +24,20 @@ files:
 - corsi/harness/jiuwenswarm/runtime/profile.py
 - corsi/harness/jiuwenswarm/runtime/prompt_guard.py
 - corsi/harness/jiuwenswarm/runtime/skill_tools.py
-- corsi/adapters/shared/broker_task.py
-- corsi/adapters/shared/experiment_broker.py
+- corsi/adapters/target/sandbox_agent.py
+- corsi/harness/runtime/protocol.py
 - corsi/adapters/worker/streaming.py
 - compose.yaml
 - corsi/harness/liteagent/resources.yaml
 - corsi/adapters/shared/task_entry.py
-- corsi/adapters/target/harness/dispatch.py
-- corsi/adapters/target/harness/codex.py
-- corsi/adapters/target/harness/jiuwenswarm.py
-- corsi/adapters/target/harness/dsh.py
-- corsi/adapters/target/harness/pi.py
-- corsi/adapters/target/harness/claude.py
-- corsi/adapters/target/harness/liteagent.py
+- corsi/harness/transport/acp.py
 - corsi/adapters/worker/liteagent/worker.py
-- corsi/harness/codex/runtime/run_agent.py
 - corsi/harness/liteagent/runtime/run_agent.py
 - corsi/substrate/sandbox/gateways/chat.py
 - corsi/harness/liteagent/runtime/process.py
 - corsi/harness/liteagent/resources/tools/files.py
 - corsi/substrate/sandbox/gateways/local.py
-- tests/system_tests/substrate/sandbox/test_task_container.py
-- corsi/adapters/target/harness/agent.py
+- corsi/adapters/target/agent.py
 - corsi/harness/registry.py
 - corsi/harness/components.py
 - corsi/harness/jiuwenswarm/resources.yaml
@@ -75,7 +62,7 @@ files:
 - corsi/adapters/worker/continuous_session/dispatch.py
 - corsi/adapters/worker/continuous_session/driver.py
 - corsi/adapters/worker/continuous_session/registry.py
-- corsi/adapters/worker/jiuwenswarm/session.py
+- corsi/adapters/worker/continuous_session/acp_driver.py
 - corsi/harness/project_source.py
 ---
 
