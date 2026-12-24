@@ -95,22 +95,22 @@ def test_standalone_empty_workspace_start_run_preview_prepare_and_resume(tmp_pat
     assert run_cmd["host"] is True
     assert prepare_cmd["argv"][:3] == [sys.executable, "-m", "corsi"]
     assert "docker" not in prepare_cmd["argv"][0]
-    assert "/opt/corsi" not in prepare_cmd["display"]
+    assert prepare_cmd["argv"][prepare_cmd["argv"].index("--config") + 1] == str(empty_ws / "recipe.yaml")
+    assert "/opt/corsi/" not in prepare_cmd["display"]
 
     core.save_model_env(
         empty_ws,
         {"api_key": "sk-test", "base_url": "http://127.0.0.1:9", "model": "mock-model"},
     )
-    launched = core.start_run(
-        empty_ws,
-        {
-            "run_name": "demo-standalone",
-            "experiment": "recipe.yaml",
-            "steps": ["prepare"],
-            "dry_run": False,
-            "confirm": True,
-        },
-    )
+    launch = dict(run_name="demo-standalone", experiment="recipe.yaml", steps=["prepare"], dry_run=False, confirm=True)
+    if sys.platform == "win32":
+        with pytest.raises(core.LabError, match="WSL2") as error:
+            core.start_run(empty_ws, launch)
+        assert error.value.code == "STANDALONE_PLATFORM"
+        assert not core.read_jobs(empty_ws)["jobs"]
+        assert not (empty_ws / "local_runs/demo-standalone").exists()
+        return
+    launched = core.start_run(empty_ws, launch)
     assert launched["success"] is True
     thread = core._PIPELINES.get("demo-standalone")
     if thread is not None:
@@ -150,6 +150,7 @@ def test_standalone_empty_workspace_passes_model_env_without_docker_or_compose(
         {"api_key": "sk-test", "base_url": "http://127.0.0.1:9", "model": "mock-model"},
     )
     captured: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(core, "_docker_bin", lambda: None)
     monkeypatch.setattr(core, "launch_pipeline", lambda *args, **kwargs: captured.append((args, kwargs)))
 

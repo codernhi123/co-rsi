@@ -4,8 +4,10 @@ window.rsiAgent = (() => {
   const endpoint = "/api/experiment-assistant";
   const caseNames = new Map([
     ["searchqa", "SearchQA 搜索问答"], ["aime", "AIME 数学推理"],
+    ["mbpp", "MBPP 代码生成"], ["gpqa", "GPQA 科学推理"],
     ["swebench", "SWE-Bench 代码修复"], ["cannbench", "CANNBench 昇腾算子"],
   ]);
+  const caseOrder = [...caseNames.keys()];
   const KNOWN_HARNESS_LABELS = {
     liteagent: "LiteAgent",
     jiuwenswarm: "JiuwenSwarm",
@@ -434,11 +436,41 @@ window.rsiAgent = (() => {
     });
   }
 
+  function runSummary(detail, job) {
+    if (!detail) return job?.summary || null;
+    const config = detail.config || {};
+    const summary = {...job?.summary};
+    const fields = {
+      dataset: config.scenario_label || config.scenario,
+      method: config.method || detail.optimization_flow,
+      counts: {...summary.counts, ...config.counts},
+      max_attempts: config.max_attempts ?? detail.phase?.max_attempts,
+      round_limit: config.round_limit,
+      target: config.target || config.backend || job?.roles?.target?.backend,
+      backend: config.backend,
+      worker: config.worker || job?.roles?.worker?.backend,
+      scope: config.scope,
+      image: config.image || detail.job?.image,
+      template: detail.job?.experiment,
+      optimization_object: config.optimization_object || detail.job?.kind || (config.backend ? "harness" : null),
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      if (value != null && value !== "") summary[key] = value;
+    }
+    return summary;
+  }
+
   function orbitPanels(detail, job, round, inRound) {
     const config = detail.config || {};
     const plan = job?.summary || {};
     const phase = detail.phase || {};
     const counts = {...plan.counts, ...config.counts};
+    const splitSize = (split, label) => {
+      if (counts[split] != null) return [label + "集题数", counts[split]];
+      const observed = detail.evaluation_progress?.findLast(row =>
+        row.split === split && row.role !== "probe" && Number.isInteger(row.question_count));
+      return ["最近" + label + "题数", observed?.question_count];
+    };
     const mode = detail.round_progress?.mode || phase.round_progress?.mode;
     const calls = (detail.calls || []).filter(inRound);
     const attempts = (detail.attempts || []).filter(inRound);
@@ -450,22 +482,23 @@ window.rsiAgent = (() => {
     const snapshots = candidates.map(row => `${row.attempt_id} · ${row.candidate_snapshot_id.slice(0, 12)}`);
     const split = name => samples.filter(row => row.split === name);
     const progress = name => split(name).map(row => ({
-      label: `${row.attempt_id} · ${name}`, value: row.evaluated_questions, total: row.question_count,
+      label: `${row.attempt_id} · ${evaluationLabel(row)}`, value: row.evaluated_questions, total: row.question_count,
     })).filter(row => Number.isFinite(row.value) && row.total > 0);
     const metric = config.primary_metric;
     const definition = config.metric_definitions?.[metric];
     const scores = ["val", "test"].flatMap(key => {
       const value = detail.metrics?.[key]?.[metric];
-      return Number.isFinite(value) ? [[key === "val" ? "验证集" : "测试集", formatMetric(value, definition)]] : [];
+      const format = metricDefinitionForValue(config.metric_definitions, metric, value);
+      return Number.isFinite(value) ? [[key === "val" ? "验证集" : "测试集", formatMetric(value, format)]] : [];
     });
     const panels = {
       select: {intro: "选择本轮修改所依据的父本版本。", fields: [["已记录版本数", detail.versions?.length],
         ["本轮父本", attempts.map(row => row.parent_snapshot_id?.slice(0, 12)).filter(Boolean).join("、")]]},
       rollout: {intro: "在训练任务上运行目标，采集后续诊断所需的轨迹。", fields: [["采样基准", plan.dataset || config.scenario],
-        ["训练集题数", counts.train]], progress: progress("train")},
+        splitSize("train", "训练")], progress: progress("train")},
       diagnose: {intro: "分析采样轨迹，定位可以修正的问题。", fields: [["诊断输入", "本轮采样轨迹"],
         ["采样失败数", split("train").filter(r => Number.isFinite(r.failed_samples)).map(r => `${r.attempt_id}：${r.failed_samples}`).join("、")]]},
-      optimize: {intro: "由优化执行器在允许范围内生成候选版本。", fields: [["执行器", job?.roles?.worker?.backend || plan.worker],
+      optimize: {intro: "由优化执行器在允许范围内生成候选版本。", fields: [["执行器", plan.worker],
         ["可修改范围", plan.scope], ["候选快照", snapshots.join("、")]]},
       filter: {intro: "检查候选是否满足进入验证的条件。算子结束不代表候选通过。", fields: [["已记录候选", snapshots.join("、")],
         ["筛选调用数", calls.filter(row => row.stage === "filter").length]]},
@@ -476,17 +509,18 @@ window.rsiAgent = (() => {
             ["父本 → 候选", comparison || "暂无可比的完整验证结果"], ...(row.reason ? [["原因", row.reason]] : [])];
         })], progress: progress("val")},
       "编排策略": {intro: "决定每轮如何派发算子与执行器。", fields: [["优化方法", config.method || plan.method],
-        ["运行模式", ({serial: "串行", parallel: "并行"})[mode] || mode], ["轮次上限", phase.max_attempts ?? config.max_attempts ?? plan.max_attempts],
+        ["运行模式", ({serial: "串行", parallel: "并行"})[mode] || mode], ["最大尝试次数", phase.max_attempts ?? config.max_attempts ?? plan.max_attempts],
         ["算子并发上限", phase.concurrency?.max_operator_calls], ["执行器并发上限", phase.concurrency?.max_active_workers]],
         heading: "算子编排", records: STAGES.filter(([key]) => config.operators?.[key]).map(([key]) =>
           `${STAGE_NAMES[key]}：${typeof config.operators[key] === "string" ? config.operators[key] : "已配置"}`)},
-      "评测基准": {intro: plan.dataset || config.scenario || "数据集与评测协议", fields: [["训练集题数", counts.train], ["验证集题数", counts.val],
-        ["测试集题数", counts.test], ["主指标", definition?.label || metric], ["指标说明", definition?.description], ...scores],
+      "评测基准": {intro: plan.dataset || config.scenario || "数据集与评测协议", fields: [splitSize("train", "训练"), splitSize("val", "验证"),
+        splitSize("test", "测试"), ["主指标", definition?.label || metric], ["指标说明", definition?.description], ...scores],
         heading: "最近评测", records: (detail.evaluation_progress || []).slice(-8).reverse().map(row =>
           [row.evaluation_id, row.split, Number.isFinite(row.evaluated_questions) && `${row.evaluated_questions}/${row.question_count ?? "—"} 题`].filter(Boolean).join(" · "))},
       "修改范围": {intro: "这里显示方案允许修改的内容，不代表已经改动的文件。", fields: [["优化对象", plan.optimization_object],
-        ["范围声明", plan.scope], ["方案模板", plan.template]], heading: "本轮候选快照", records: snapshots},
-      "优化执行器": {intro: "执行优化任务的 Worker，与被评测的 Target 分开记录。", fields: [["执行后端", job?.roles?.worker?.backend || plan.worker],
+        ["范围声明", plan.scope], detail.source_checkpoint ? ["来源检查点", detail.source_checkpoint] : ["方案模板", plan.template]],
+        heading: "本轮候选快照", records: snapshots},
+      "优化执行器": {intro: "执行优化任务的 Worker，与被评测的 Target 分开记录。", fields: [["执行后端", plan.worker],
         ["执行器并发上限", phase.concurrency?.max_active_workers], ["本轮执行记录数", workers.length]], heading: "执行任务", records: workers},
     };
     for (const [key] of STAGES) {
@@ -499,20 +533,147 @@ window.rsiAgent = (() => {
     return panels;
   }
 
-  function orbitData(detail, job) {
+  function roundHistory(detail, requested) {
+    const progress = detail.round_progress || detail.phase?.round_progress;
+    const rounds = progress?.rounds || [];
+    const selected = retainedSnapshot(detail);
+    const attempts = new Map((detail.attempts || []).map(row => [row.attempt_id, row]));
+    const tabs = [];
+    const highlights = [];
+    const inherited = /^round:(\d+)$/.exec(detail.source_checkpoint || "")?.[1];
+    if (inherited && !rounds.some(r => r.round === Number(inherited))) {
+      tabs.push({label: `第 ${inherited} 轮`, status: "已继承", inherited: true});
+    }
+    let owner = "";
+    for (const round of rounds) {
+      const branches = (round.branches || []).map(b => ({...b, ...attempts.get(b.attempt_id)}));
+      const promoted = branches.some(b => b.status === "promoted");
+      const failed = branches.filter(b => b.status === "failed");
+      const done = round.committed ?? (progress.mode !== "parallel" && branches.length &&
+        branches.every(b => b.finished || b.finished_at));
+      const label = `第 ${round.round} 轮`;
+      if (selected && branches.some(b => b.candidate_snapshot_id === selected && b.status === "promoted")) owner = label;
+      const rejected = branches.some(b => b.status?.startsWith("rejected") || b.status === "no_change");
+      const status = !done ? (detail.status === "running" ? "进行中" : "未完成") :
+        failed.length ? (failed.length === branches.length ? "异常" : "部分异常") :
+        promoted ? "已晋级" : rejected ? "未晋级" : "已结束";
+      tabs.push({key: round.round, label, status, failed: failed.length > 0});
+      if (done && (failed.length || promoted)) {
+        const branch = failed[0] || branches.find(b => b.status === "promoted");
+        const stage = Object.keys(branch.stages || {}).find(key => branch.stages[key] === "failed") ||
+          (failed.length ? detail.calls?.find(c => c.attempt_id === branch.attempt_id && c.status === "failed")?.stage : "");
+        highlights.push({key: round.round, stage, at: branch.finished_at, failed: !!failed.length,
+          text: `${label}${status}。` + (failed.length ? failureText(branch.reason, stage) : "候选版本已通过准入。")});
+      }
+    }
+    const audit = detail.evaluation_progress?.findLast(row => row.split === "test" && !row.attempt_id &&
+      !row.is_showcase && !row.is_probe && (!selected || !row.snapshot_id || row.snapshot_id === selected));
+    const testing = !!audit && !detail.stop_requested && activeEvaluations(detail).includes(audit);
+    const complete = audit?.complete === true && (audit.coverage == null || audit.coverage === 1);
+    const interrupted = detail.execution?.status === "interrupted";
+    const executionNote = interrupted && complete
+      ? `${detail.execution.source === "container" ? "容器" : ""}执行状态为中断，最终评测记录已完整保存。请在实验详情中核对运行日志。` : "";
+    const version = selected ? `${owner ? owner + "晋级的" : "选中的"}版本 ${selected.slice(0, 10)}` : "";
+    if (audit) {
+      const failed = audit.complete === true && audit.coverage === 0;
+      const status = testing ? "进行中" : complete ? "已完成" : failed ? "执行失败" : "未完成";
+      tabs.push({key: "test", label: "最终评测", status});
+      highlights.push({key: "test", at: audit.started_at, text: `开始最终评测。${version ? "使用" + version + "。" : ""}`});
+      if (failed) {
+        highlights.push({key:"test", failed:true, text:detail.status_detail || "最终评测覆盖率为 0%，没有有效作答。"});
+      } else if (complete) {
+        const metric = detail.config?.primary_metric;
+        const score = detail.metrics?.test?.[metric];
+        const label = metric === "correct" ? "正确率" : detail.config?.metric_definitions?.[metric]?.label || metric;
+        const definition = metricDefinitionForValue(detail.config?.metric_definitions, metric, score);
+        const result = Number.isFinite(score) ? `，测试集${label} ${formatMetric(score, definition)}` : "";
+        highlights.push({key:"test", complete:true, text:`最终评测已完成${result}。`});
+      }
+    }
+    const picked = requested != null && rounds.find(row => row.round === requested);
+    const round = picked || rounds.at(-1);
+    const key = picked ? picked.round : audit ? "test" : round?.round;
+    const latest = tabs.find(tab => tab.key === rounds.at(-1)?.round && !tab.inherited);
+    const issue = latest?.failed ? `${latest.label}${latest.status}。` : "";
+    return {tabs, key, highlights: highlights.slice(-4), testing, complete, version, audit, executionNote,
+      parallel: progress?.mode === "parallel",
+      liveKey: audit ? "test" : rounds.at(-1)?.round,
+      historical: !!picked && (round !== rounds.at(-1) || !!audit),
+      ...currentRound(detail, round),
+      notice: issue + (testing && version ? `正在评测${version}，无需干预。` :
+        complete && version ? `最终评测使用${version}。` : "")};
+  }
+
+  function failureText(reason, stage) {
+    if (reason?.includes("Broker create failed")) {
+      return "Broker 未能创建执行任务，请核对镜像、推理策略和调用上限。";
+    }
+    if (reason?.includes("Invalid task_ids references")) {
+      return "诊断报告中的任务编号引用未通过校验，可能存在编号重复、格式错误或引用了本轮采样以外的任务。";
+    }
+    if (reason?.includes("InvalidOperatorOutput")) return "算子返回的数据未通过输出校验。";
+    return `${STAGE_NAMES[stage] || "本轮"}执行失败。${reason || "未记录具体原因，请查看运行日志。"}`;
+  }
+
+  function explainStages(detail, history, stages, panels) {
+    const calls = (detail.calls || []).filter(history.inRound);
+    const attempts = (detail.attempts || []).filter(history.inRound);
+    const branches = history.round?.branches || [];
+    const single = !history.parallel && !(history.round?.implementation?.total > 1) &&
+      branches.length === 1 && attempts.length <= 1;
+    const outcome = single ? attempts[0]?.status || branches[0].status : null;
+    const closed = history.round?.committed ?? (single && branches[0].finished);
+    let blocked = "";
+    let failure;
+    const skipped = [];
+    for (const step of stages) {
+      const panel = panels[step.stage];
+      const failed = calls.filter(c => c.stage === step.stage && ["failed","error","timeout","cancelled"].includes(c.status));
+      if (step.tone === "failed") {
+        const reason = failed[0]?.reason || (single ? attempts[0]?.reason : "") || "";
+        step.caption = step.counts.total > step.counts.failed ? "部分失败" :
+          reason.includes("Broker create failed") ? "任务创建失败" :
+          reason.includes("InvalidOperatorOutput") ? "输出校验失败" : "执行失败";
+        const noCandidate = closed && outcome === "failed" && attempts[0] && !attempts[0].candidate_snapshot_id;
+        panel.issue = {reason, text: failureText(reason, step.stage),
+          impact: noCandidate ? "本轮未生成候选版本。" : "本阶段有调用失败，其他调用结果请查看阶段记录。",
+          advice: history.executionNote || (history.testing ? "最终评测仍在进行，无需恢复。请等待评测结果。" :
+            detail.status === "running" ? "实验仍在运行，请关注后续进度。" :
+            detail.recovery?.message || "可在实验详情中核对结果和可用检查点，再决定是否创建分支。"),
+          calls: failed.filter(c => c.details_available && c.call_id)};
+        if (closed && outcome === "failed") {
+          blocked = STAGE_NAMES[step.stage];
+          failure = panel.issue;
+        }
+      } else if (!step.counts.total && !step.activity && step.status !== "由编排处理") {
+        if (blocked) {
+          step.caption = "已跳过";
+          step.status = `${blocked}失败，本轮未执行此阶段`;
+          skipped.push(STAGE_NAMES[step.stage]);
+        } else if (closed && ["rejected_filter","no_change"].includes(outcome) && step.stage === "gate") {
+          step.caption = "已跳过";
+          step.status = outcome === "no_change" ? "没有产生新版本" : "候选未通过筛选";
+        } else if (!closed && detail.status === "running" && !detail.stop_requested && !history.audit) {
+          step.caption = "待执行";
+        }
+      }
+    }
+    if (failure && skipped.length) failure.impact += `已跳过${skipped.join("、")}。`;
+  }
+
+  function orbitData(detail, job, history, stages) {
     const rows = detail.evaluation_progress || [];
-    const last = rows.at(-1);
+    const active = history.historical ? [] : activeEvaluations(detail);
+    const last = active.at(-1);
     const progress = row => row && Number.isFinite(row.evaluated_questions) && Number.isFinite(row.question_count)
-      ? `${row.split || "评测"} · 已评 ${row.evaluated_questions}/${row.question_count} 题` : "";
-    const round = (detail.round_progress || detail.phase?.round_progress)?.rounds?.at(-1);
-    const ids = new Set((round?.branches || []).map(row => row.attempt_id).filter(Boolean));
-    const inRound = row => !ids.size || ids.has(row.attempt_id);
+      ? `${row.role ? evaluationLabel(row) : row.split || "评测"} · 已评 ${row.evaluated_questions}/${row.question_count} 题` : "";
+    const {round, inRound} = history;
     const attempts = (detail.attempts || []).filter(inRound);
     const byStage = {};
     for (const [stage] of STAGES) {
       const calls = (detail.calls || []).filter(row => row.stage === stage && inRound(row));
       const items = calls.map(call => [call.attempt_id, call.call_id, STATUS[call.status]?.[0] || call.status,
-        call.reason].filter(Boolean).join(" · "));
+        call.status !== "failed" && call.reason].filter(Boolean).join(" · "));
       if (stage === "select") {
         for (const row of attempts) {
           if (row.parent_snapshot_id) items.unshift(`${row.attempt_id} · 父本 ${row.parent_snapshot_id.slice(0, 12)}`);
@@ -525,21 +686,23 @@ window.rsiAgent = (() => {
       }
       byStage[stage] = items.slice(0, 12);
     }
+    const panels = orbitPanels(detail, job, round, inRound);
+    explainStages(detail, history, stages, panels);
     return {
-      enabled: !evaluationOnly(detail), byStage, panels: orbitPanels(detail, job, round, inRound),
-      progress: progress(last),
+      enabled: !evaluationOnly(detail), byStage, panels, history,
+      progress: active.length > 1 ? `${active.length} 项评测进行中` : progress(last),
       baseline: last?.evaluation_id === "baseline" && !last.complete && !detail.phase?.attempts_started && detail.status === "running",
       method: detail.config?.method,
     };
   }
 
-  function monitorData(detail, job) {
+  function monitorData(detail, job, history, stages) {
     if (!detail) return null;
     const error = detail.status === "failed" ? String(detail.status_detail || detail.job?.error || detail.error || "") : "";
     const failure = error.match(/"status"\s*:\s*"fail"[^{}]*?"reason"\s*:\s*"([^"\n]+)"/);
     const reason = failure?.[1] || error.slice(-600);
     return {
-      orbit: orbitData(detail, job),
+      orbit: orbitData(detail, job, history, stages),
       reason: reason.includes("External Broker has no call budget for the selected model")
         ? "启动检查未通过：External Broker 未为所选模型配置调用预算。请核对实验模型与预算配置。" : reason,
       events: (detail.events || []).slice(-30).reverse().map(event => [
@@ -551,14 +714,15 @@ window.rsiAgent = (() => {
     };
   }
 
-  function progress(detail) {
+  function progress(detail, history) {
     const phase = detail?.phase || {};
     const metrics = [];
     const attempt = phase.attempts_started;
     if (attempt != null) {
+      const limit = detail.config?.round_limit === undefined ? phase.max_attempts : detail.config.round_limit;
       metrics.push({
         label: detail.round_progress || phase.round_progress ? "轮次" : "尝试次数",
-        value: phase.max_attempts == null ? String(attempt) : `${attempt} / ${phase.max_attempts}`,
+        value: limit > 0 && attempt <= limit ? `${attempt} / ${limit}` : String(attempt),
       });
     }
     const usage = tokenSummary(detail?.usage || {});
@@ -568,21 +732,34 @@ window.rsiAgent = (() => {
     const metric = detail?.config?.primary_metric;
     const score = detail?.metrics?.val?.[metric];
     if (Number.isFinite(score)) {
-      metrics.push({label: "验证集", value: fmtMetrics({[metric]: score}, detail.config.metric_definitions)});
+      metrics.push(metric === "correct" ? {label: "验证集正确率", value: formatMetric(score, metricDefinitionForValue(detail.config.metric_definitions, metric, score))}
+        : {label: "验证集", value: fmtMetrics({[metric]: score}, detail.config.metric_definitions)});
     }
-    const selected = detail?.selected_version || detail?.result?.selected_version;
-    if (selected) metrics.push({ label: "选中版本", value: selected.slice(0, 12) });
+    const selected = detail && retainedSnapshot(detail);
+    if (selected) metrics.push({ label: "选中版本", value: selected.slice(0, 10), copy: selected });
     const test = detail?.evaluations?.findLast(row => row.split === "test" && !row.is_showcase &&
       row.complete === true && (row.coverage == null || row.coverage === 1) &&
       (!selected || row.snapshot_id === selected));
     if (test?.metrics) {
-      metrics.push({ label: "Test", value: fmtMetrics(test.metrics, test.conditions?.metrics || detail.config?.metric_definitions) });
+      const definitions = test.conditions?.metrics || detail.config?.metric_definitions;
+      if (Number.isFinite(test.metrics[metric])) {
+        const label = metric === "correct" ? "正确率" : definitions?.[metric]?.label || metric;
+        metrics.push({label:"测试集" + label, value:formatMetric(test.metrics[metric], metricDefinitionForValue(definitions, metric, test.metrics[metric]))});
+      } else {
+        metrics.push({label:"测试集", value:fmtMetrics(test.metrics, definitions)});
+      }
     }
+    const active = detail ? activeEvaluations(detail) : [];
+    const activity = active.length > 1 ? `${active.length} 项评测进行中` :
+      active.map(row => [evaluationLabel(row), evaluationQuantity(row)].filter(Boolean).join(" ")).join("");
     return {
       metrics,
-      stages: detail ? pipelineStages(detail) : [],
-      runStatus: detail?.stop_requested ? "停止中" : STATUS[detail?.status]?.[0] || "待确认",
-      stage: phase.label || detail?.status_detail || "",
+      stages: detail ? pipelineStages(detail, history) : [],
+      runStatus: detail?.stop_requested ? "停止中" : history?.testing ? "最终评测中" : STATUS[detail?.status]?.[0] || "待确认",
+      stage: detail?.recovery?.message || history?.executionNote ||
+        (detail?.status === "failed" && detail.status_detail) || (history?.testing ? activity :
+        history?.complete && detail.status === "running" ? "最终评测已完成，等待运行结束" :
+        [phase.label, activity].filter(Boolean).join(" · ")) || detail?.status_detail || "",
       canStop: detail?.status === "running" && !detail.stop_requested,
       recoveryGuide: needsRecoveryGuide(detail),
       canResume: Boolean((detail?.resume_available || needsRecoveryGuide(detail)) && !detail.stop_requested && detail.status !== "running"),
@@ -594,8 +771,14 @@ window.rsiAgent = (() => {
     syncEnvironment(s);
     const { job, detail, error } = s;
     const disabled = !s.root || !state.catalog || s.root !== state.root;
-    const live = progress(detail);
-    const warning = detail?.sync?.sync_error || detail?.archive_error;
+    const history = detail ? roundHistory(detail, s.round) : null;
+    const live = progress(detail, history);
+    const summary = runSummary(detail, job);
+    if (state.page === "agent" && !suspended) updateRunContext(job?.run_name, summary?.dataset);
+    const legacy = detail?.checkpoint_available && !Object.hasOwn(detail, "source_checkpoint") &&
+      !evaluationOnly(detail) && (!summary.target || !summary.scope || !summary.worker);
+    const warning = detail?.sync?.sync_error || detail?.archive_error ||
+      (legacy ? "当前 Lab 服务返回的运行配置受限。请等实验结束后重启 Lab 服务，再刷新页面。无需重新运行实验。" : "");
     const harnesses = getHarnessesState();
     const profiles = state.modelConfig?.profiles || [];
     const activeHarnessItem = harnesses?.items?.find((item) => item && item.id === s.runtime) || null;
@@ -606,7 +789,7 @@ window.rsiAgent = (() => {
       profiles,
     });
     const defaultModel = defaultResolution.profile?.model || state.settings?.model || "";
-    const staleNotice = !s.id && s.staleRuntime && !error && !s.pending
+    const staleNotice = job?.run_name ? "" : !s.id && s.staleRuntime && !error && !s.pending
       ? `已保存的规划助手「${harnessLabel(harnesses, s.staleRuntime)}」当前不可用（${s.staleReason || "尚未接入"}），请切换可用助手或前往接入。`
       : (!s.id && harnesses && !s.runtimes.some((r) => r.available) && !error && !s.pending
         ? "当前尚未接入可用的规划助手，请先接入 Harness 后使用。"
@@ -621,10 +804,10 @@ window.rsiAgent = (() => {
         }
       : null;
 
-    const recommendations = s.id ? [] : recommendCases(s);
+    const recommendations = s.id || job?.run_name ? [] : recommendCases(s);
     view.render({
       ...live,
-      monitor: monitorData(detail, job),
+      monitor: monitorData(detail, {...job, summary}, history, live.stages),
       caseChecks: recommendations,
       caseLoading: !s.caseCatalog,
       caseError: !Array.isArray(s.caseCatalog?.experiments) || s.caseCatalog.catalog_refreshing,
@@ -644,21 +827,27 @@ window.rsiAgent = (() => {
       profiles,
       plannerProfile: s.plannerProfile,
       roles: job?.roles || {},
-      runtimeLocked: Boolean(s.id || s.pending || disabled),
+      runtimeLocked: Boolean(s.id || job?.run_name || s.pending || disabled),
       events: job?.events || [],
       dark: document.documentElement.dataset.theme === "dark",
       disabled,
       busy: Boolean(s.pending || job?.status === "planning" || (s.reading && !job?.run_name)),
       canStart: !disabled && !s.pending && !s.reading && !error && job?.status === "review",
-      home: !s.id && !s.messages.length && !pendingContinue && !s.harnessGuidance,
-      messages: s.messages.slice(),
+      home: !s.id && !job?.run_name && !s.messages.length && !pendingContinue && !s.harnessGuidance,
+      messages: s.messages.map(entry => {
+        if (!entry.runIntro || !detail) return entry;
+        const context = [detail.source_checkpoint && `来源检查点 ${detail.source_checkpoint}`,
+          summary.dataset, summary.method, summary.target && `Target ${summary.target}`,
+          summary.worker && `优化执行器 ${summary.worker}`, summary.scope].filter(Boolean);
+        return {...entry, text: [`已打开实验 ${detail.name}。`, context.join(" · ")].filter(Boolean).join("\n")};
+      }),
       draft: s.draft || "",
       pendingContinue,
       harnessGuidance: s.harnessGuidance,
       status: job?.status || "idle",
-      notice: disabled ? "尚未连接工作区，请在 RSI Lab 中检查连接。" :
+      notice: disabled ? "尚未连接，请在顶栏的「工作区」检查连接。" :
         error || s.pending || warning || staleNotice || (job?.status === "planning" ? job.message : ""),
-      summary: job?.summary || null,
+      summary,
       preview: job?.status === "review" ? job.preview : "",
       runName: job?.run_name || "",
       runStatus: job?.run_name ? live.runStatus : "",
@@ -668,7 +857,7 @@ window.rsiAgent = (() => {
   }
 
   function remember(s) {
-    if (session !== s || state.root !== s.root) return;
+    if (session !== s || state.root !== s.root || !s.id) return;
     labStorage.setItem(assistantJobKey(s.root), s.id);
     const route = currentRoute();
     if (view && route.page === "agent" && route.jobId !== s.id) {
@@ -772,7 +961,7 @@ window.rsiAgent = (() => {
   }
 
   async function refresh(s, answer = false) {
-    if (!s.id || s.pending || session !== s || s.root !== state.root) return;
+    if ((!s.id && !s.job?.run_name) || s.pending || session !== s || s.root !== state.root) return;
     clearTimeout(timer);
     const request = Symbol();
     s.reading = request;
@@ -786,9 +975,18 @@ window.rsiAgent = (() => {
       if (name) {
         if (result.name !== name) throw new Error("收到其他实验的记录，请刷新。");
         s.detail = result;
+        const timeline = roundHistory(result);
+        if (!evaluationOnly(result)) {
+          for (const item of timeline.highlights) {
+            const id = `${name}/${item.key}/${item.failed ? "failed" : item.complete ? "done" : "ready"}`;
+            if (s.messages.some(entry => entry.eventId === id)) continue;
+            const time = item.at ? fmtTime(item.at, {short:true}) : "";
+            message(s, [time, item.text].filter(Boolean).join(" · "), false, {eventId:id, highlight:item});
+          }
+        }
         if (answer) {
-          const live = progress(result);
-          message(s, [live.runStatus, live.stage, ...live.metrics.map(m => `${m.label} ${m.value}`)]
+          const live = progress(result, timeline);
+          message(s, [live.runStatus, live.stage === live.runStatus ? "" : live.stage, ...live.metrics.map(m => `${m.label} ${m.value}`)]
             .filter(Boolean).join(" · "));
         }
       } else {
@@ -796,7 +994,7 @@ window.rsiAgent = (() => {
         if (result.run_name && view) return refresh(s, answer);
       }
     } catch (error) {
-      if (request === s.reading) s.error = `状态待确认：${error.message}。请刷新或打开 RSI Lab。`;
+      if (request === s.reading) s.error = `状态待确认：${error.message}。请刷新或查看实验记录。`;
     } finally {
       if (request === s.reading) {
         s.reading = null;
@@ -806,7 +1004,7 @@ window.rsiAgent = (() => {
     }
   }
 
-  async function submit(s, action, prompt) {
+  async function submit(s, action, prompt, templatePath) {
     clearTimeout(timer);
     s.reading = null;
     s.error = "";
@@ -827,6 +1025,7 @@ window.rsiAgent = (() => {
         message(s, action === "stop" ? "已提交停止请求，等待确认退出。" : "已提交恢复请求，等待框架检查。");
       } else {
         const body = { root:s.root, action };
+        if (!job && action === "plan" && templatePath) body.template_path = templatePath;
         if (job) Object.assign(body, { id:job.id, revision:job.revision });
         else if (action === "plan" && s.runtime) {
           body.planner_runtime = s.runtime;
@@ -861,6 +1060,7 @@ window.rsiAgent = (() => {
         if (action === "plan" && typeof prompt === "string" && prompt.trim()) {
           s.pendingContinue = {
             prompt: prompt.trim(),
+            templatePath,
             harnessId: guidance.harnessId,
             harnessLabel: guidance.label,
             guide: guidance.guide,
@@ -889,16 +1089,16 @@ window.rsiAgent = (() => {
     const live = progress(s.detail);
     const stop = action === "stop";
     if (s.error || !(stop ? live.canStop : live.canResume)) {
-      message(s, "当前状态不支持此操作，请刷新进度或查看 RSI Lab。");
+      message(s, "当前状态不支持此操作，请刷新进度或查看实验详情。");
       render(s);
       return;
     }
     if (!stop && needsRecoveryGuide(s.detail)) return guideRecovery(s.job.run_name, s.detail);
-    const warning = stop ? "停止不等于暂停，可能无法恢复。" : "恢复会继续调用已配置的模型。";
+    const warning = stop ? "停止不等于暂停，可能无法恢复。" : "恢复会继续调用已配置的模型，可能产生费用。";
     if (window.confirm(`${warning}\n确认${stop ? "停止" : "恢复"}实验 ${s.job.run_name}？`)) submit(s, action);
   }
 
-  function send(s, text) {
+  function send(s, text, templatePath) {
     if (!text || text.length > 6000 || s.job?.status === "planning") return false;
     syncEnvironment(s);
     s.draft = "";
@@ -923,6 +1123,7 @@ window.rsiAgent = (() => {
         s.harnessGuidance = null;
         s.pendingContinue = {
           prompt: text,
+          templatePath,
           harnessId: unconnected.id,
           role: unconnected.role,
           harnessLabel: unconnected.label,
@@ -935,6 +1136,7 @@ window.rsiAgent = (() => {
         s.harnessGuidance = null;
         s.pendingContinue = {
           prompt: text,
+          templatePath,
           harnessId: s.staleRuntime || "",
           role: "planner",
           harnessLabel: missingLabel,
@@ -946,7 +1148,7 @@ window.rsiAgent = (() => {
           : "当前尚未接入可用的规划助手，已为你保留当前需求，未产生计费。请先接入 Harness 后一键继续。");
       } else {
         s.pendingContinue = null;
-        submit(s, "plan", text);
+        submit(s, "plan", text, templatePath);
       }
     }
     render(s);
@@ -958,25 +1160,53 @@ window.rsiAgent = (() => {
       (row.backend || row.optimization_objects?.includes("artifact"));
   }
 
+  function describeCase(row) {
+    const benchmark = row.benchmark;
+    const label = row.scenario_label?.trim();
+    const fallback = benchmark.replace(/[_-]+/g, " ").trim().replace(/^[a-z]/, c => c.toUpperCase());
+    const title = caseNames.get(benchmark) || (label && label !== benchmark && !/^[\w.-]+[-_][\w.-]+$/.test(label)
+      ? label : fallback);
+    const backend = KNOWN_HARNESS_LABELS[row.backend] || row.backend || "Artifact";
+    const scope = row.scope?.rules;
+    const skill = scope?.length === 1 && scope[0].component === "skill";
+    const meta = [backend, skill ? "单技能优化" : row.method === "component" ? "组件优化" : row.method]
+      .filter(Boolean).join(" · ");
+    const counts = ["train", "val", "test"].map(split => row.counts?.[split]);
+    const size = counts.every(n => Number.isSafeInteger(n) && n >= 0)
+      ? counts.reduce((total, n) => total + n, 0) : null;
+    const limit = caseRoundLimit(row);
+    const rounds = limit > 0 ? `最多 ${limit} 轮` :
+      row.rounds_per_epoch > 0 ? `每周期 ${row.rounds_per_epoch} 轮` : "沿用模板设置";
+    const strategy = [rounds,
+      size ? `共 ${size} 题` : ""].filter(Boolean).join(" · ");
+    return {path:row.path, benchmark, title, meta, strategy};
+  }
+
+  function caseRoundLimit(row) {
+    if (row.round_limit !== undefined) return row.round_limit;
+    // Older catalogs only distinguish the attempt cap for single-attempt rounds.
+    return row.method === "component" ? row.max_attempts : null;
+  }
+
   function recommendCases(s) {
     const catalog = s.caseCatalog;
     if (!Array.isArray(catalog?.experiments) || catalog.catalog_refreshing) return [];
     const candidates = catalog.experiments.filter(eligibleCase).map(row => ({
-      path: row.path, benchmark: row.benchmark,
-      title: caseNames.get(row.benchmark) || row.scenario_label || row.name || row.benchmark,
-      meta: [row.benchmark, row.backend || "Artifact"].join(" · "),
-      strategy: [row.method, row.max_attempts ? `最多 ${row.max_attempts} 轮` : "沿用模板设置"].filter(Boolean).join(" · "),
-      ...checkDependencies(s, row),
+      row, check:checkDependencies(s, row),
     }));
-    // Prefer a ready recipe before deduplicating variants of the same benchmark.
-    candidates.sort((a, b) => Number(!!b.ready) - Number(!!a.ready) ||
-      Number(b.benchmark === "searchqa") - Number(a.benchmark === "searchqa"));
-    const seen = new Set();
-    return candidates.filter(item => {
-      if (seen.has(item.benchmark)) return false;
-      seen.add(item.benchmark);
-      return true;
-    });
+    // Choose a recipe independently of card order. Preserve catalog order for equal variants.
+    candidates.sort((a, b) => Number(!!b.check.ready) - Number(!!a.check.ready) ||
+      Number(b.row.origin === "example") - Number(a.row.origin === "example") ||
+      Number(!!a.row.official_variant) - Number(!!b.row.official_variant) ||
+      (caseRoundLimit(a.row) ?? Infinity) - (caseRoundLimit(b.row) ?? Infinity) ||
+      (a.row.rounds_per_epoch ?? Infinity) - (b.row.rounds_per_epoch ?? Infinity));
+    const cards = new Map();
+    for (const {row, check} of candidates) {
+      if (!cards.has(row.benchmark)) cards.set(row.benchmark, {...describeCase(row), ...check});
+    }
+    const rank = key => caseNames.has(key) ? caseOrder.indexOf(key) : caseOrder.length;
+    return [...cards.values()].sort((a, b) => Number(!!b.ready) - Number(!!a.ready) ||
+      rank(a.benchmark) - rank(b.benchmark) || a.benchmark.localeCompare(b.benchmark, "en"));
   }
 
   function inspectCase(s, selected) {
@@ -998,6 +1228,7 @@ window.rsiAgent = (() => {
         !Array.isArray(check.missing_images) || !Array.isArray(check.missing_environment)) {
       return {label: "待复查", issues: ["无法确认模板依赖，请检查服务版本和模板配置后重新检查。"]};
     }
+    if (check.broker_error) return {label: "隔离服务配置不匹配", issues: [check.broker_error]};
     const images = check.missing_images;
     const fields = check.missing_environment;
     const missing = [...new Set(row.missing || [])].filter(key => key !== row.runtime_image);
@@ -1071,7 +1302,7 @@ window.rsiAgent = (() => {
       if (inspectCase(s, selected).ready) {
         s.guideCase = null;
         return send(s, `使用已注册模板 ${selected.path} 为「${selected.title}」生成演进方案。` +
-          "沿用模板的评测协议、轮次和预算。若条件不满足请先澄清，不要替换任务。");
+          "沿用模板的算子、评测协议、轮次和预算。若条件不满足请先澄清，不要替换任务。", selected.path);
       }
       s.guideCase = selected;
     }
@@ -1083,6 +1314,17 @@ window.rsiAgent = (() => {
     if (action === "case-close") {
       s.guideCase = null;
       return;
+    }
+    if (action === "round") {
+      s.round = value;
+      render(s);
+      return;
+    }
+    if (action === "record") {
+      const {callId, part, offset} = value;
+      if (!s.detail?.calls?.some(row => row.call_id === callId && row.details_available)) return;
+      const query = new URLSearchParams({root:s.root, name:s.job.run_name, call_id:callId, part, offset:String(offset)});
+      return api(`/api/call-record?${query}`);
     }
     if (action === "lab") location.hash = s.job?.run_name ? runRoute(s.job.run_name) : "#/lab";
     else if (action === "runs") location.hash = "#/runs";
@@ -1146,7 +1388,7 @@ window.rsiAgent = (() => {
           s.runtime = s.runtimes.find((r) => r.available).id;
         }
       }
-      submit(s, "plan", prompt);
+      submit(s, "plan", prompt, pending.templatePath);
     } else if (action === "edit-pending" && s.pendingContinue) {
       s.draft = s.pendingContinue.prompt;
       s.pendingContinue = null;
@@ -1207,13 +1449,23 @@ window.rsiAgent = (() => {
     });
   }
 
-  function enter(root, jobId, connected) {
+  function activeRun(root) {
+    return session?.root === root ? session.job?.run_name : undefined;
+  }
+
+  function enter(root, jobId, connected, runName) {
     suspended = false;
-    const id = jobId || (connected && labStorage.getItem(assistantJobKey(root))) || "";
-    if (root !== session?.root || id !== session?.id) {
+    const id = runName ? "" : jobId || (connected && labStorage.getItem(assistantJobKey(root))) || "";
+    const different = runName ? activeRun(root) !== runName : id !== session?.id || (!id && session?.job?.run_name);
+    if (root !== session?.root || different) {
       clearTimeout(timer);
       closeStream(session);
       session = fresh(root, id);
+      if (runName) {
+        // A checkpoint branch has a run identity, but no planning job of its own.
+        session.job = {status: "started", run_name: runName};
+        message(session, `已打开实验 ${runName}。`, false, {runIntro:true});
+      }
     }
     if (!session.pending) syncEnvironment(session);
     if (!view) {
@@ -1221,11 +1473,19 @@ window.rsiAgent = (() => {
       $("agentPage").replaceChildren(host);
       view = window.createAgentView(host, act);
     }
-    if (connected && !id && !session.pending) loadCases(session);
-    if (session.job) remember(session);
+    if (connected && !id && !runName && !session.pending) loadCases(session);
+    if (session.job && !runName) remember(session);
     render(session);
-    if (connected && id) refresh(session);
+    if (connected && (id || runName)) refresh(session);
   }
 
-  return { enter, leave };
+  function refreshTheme() {
+    if (session && !suspended) render(session);
+  }
+
+  function benchmarkLabel(value) {
+    return caseNames.get(String(value).toLowerCase()) || value;
+  }
+
+  return { enter, leave, activeRun, refreshTheme, benchmarkLabel };
 })();

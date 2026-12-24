@@ -2,9 +2,39 @@
 (() => {
   const SVG_NS = "http://www.w3.org/2000/svg";
 
-  const CASE_ART = [
-    {
-      icon: "code",
+  const CASE_ART = {
+    searchqa: {
+      icon: "search",
+      art: [
+        ["rect", { x: "8", y: "5", width: "43", height: "45", rx: "6" }],
+        ["path", { d: "M16 15h26M16 23h16M16 31h11M16 39h9M59 38l13 13" }],
+        ["circle", { cx: "48", cy: "28", r: "15" }],
+        ["path", { d: "M42 25a6 6 0 1 1 9 5q-3 1-3 4m0 3v1" }],
+      ],
+    },
+    aime: {
+      icon: "geometry", tone: "violet",
+      art: [
+        ["path", { d: "M10 46 36 7l34 39ZM36 7v39m0-8h8v8M20 31a18 18 0 0 1 8 15" }],
+        ...[[10,46],[36,7],[70,46]].map(([cx,cy]) => ["circle", {cx,cy,r:3}]),
+      ],
+    },
+    mbpp: {
+      icon: "code", tone: "teal",
+      art: [
+        ["rect", { x: "5", y: "5", width: "70", height: "46", rx: "6" }],
+        ["path", { d: "M5 16h70M12 11h2m4 0h2m4 0h2m2 14-10 8 10 8m24-16 10 8-10 8m-9-19-6 22" }],
+      ],
+    },
+    gpqa: {
+      icon: "lab", tone: "violet",
+      art: [
+        ...[0,60,120].map(angle => ["ellipse", {cx:40,cy:28,rx:29,ry:11,transform:`rotate(${angle} 40 28)`}]),
+        ["circle", {cx:40,cy:28,r:4, class:"case-dot"}],
+      ],
+    },
+    cannbench: {
+      icon: "chip", tone: "teal",
       art: [
         ["path", { d: "M24 4v48M35 4v48M46 4v48M57 4v48M12 17h56M12 28h56M12 39h56" }],
         ["rect", { x: "17", y: "9", width: "46", height: "38", rx: "6" }],
@@ -12,8 +42,8 @@
         ["path", { d: "M35 16v24m10-24v24M26 28h28" }],
       ],
     },
-    {
-      icon: "versions",
+    swebench: {
+      icon: "branch",
       art: [
         ["path", { d: "M5 12h13q8 0 14 16t14 16h28M5 28h69M5 44h13q8 0 14-16t14-16h28M67 6l7 6-7 6m0 4 7 6-7 6m0 4 7 6-7 6" }],
         ["circle", { cx: "10", cy: "12", r: "4" }],
@@ -21,8 +51,42 @@
         ["circle", { cx: "10", cy: "44", r: "4" }],
       ],
     },
-    {
-      icon: "swarm",
+    kitchen_coop: {
+      icon: "pot", tone: "amber",
+      art: [
+        ["path", {d:"M14 24h52l-4 20q-1 6-8 6H26q-7 0-8-6ZM14 29H6v5h10m48 0h10v-5h-8M11 20h58M29 15c-7-6 7-6 0-12m11 12c-7-6 7-6 0-12m11 12c-7-6 7-6 0-12"}],
+      ],
+    },
+    paper_refinement: {
+      icon: "paper", tone: "teal",
+      art: [
+        ["path", {d:"M47 50H14V5h32l10 10v8M46 5v11h10M22 19h16M22 27h23M22 35h13M44 45l2-9 20-20 7 7-20 20ZM61 21l7 7"}],
+      ],
+    },
+    tank_arena: {
+      icon: "aim", tone: "violet",
+      art: [
+        ["circle", {cx:40,cy:28,r:21}],
+        ["circle", {cx:40,cy:28,r:11}],
+        ["path", {d:"M40 2v12m0 28v12M9 28h17m28 0h17"}],
+        ["circle", {cx:40,cy:28,r:2,class:"case-dot"}],
+      ],
+    },
+    tetris_group: {
+      icon: "blocks", tone: "amber",
+      art: [
+        ...[[33,3],[46,3],[59,3],[46,16],[7,29],[20,29],[7,42],[20,42],[33,42],[46,42],[59,42],[59,29]]
+          .map(([x,y]) => ["rect", {x,y,width:11,height:11,rx:2}]),
+      ],
+    },
+    werewolf_arena: {
+      icon: "swarm", tone: "violet",
+      art: [
+        ["path", {d:"M55 7a23 23 0 1 0 11 35A26 26 0 0 1 55 7ZM60 13v13m-6-6h12M16 8v8m-4-4h8"}],
+      ],
+    },
+    generic: {
+      icon: "versions",
       art: [
         ["path", { d: "m8 38 32 14 32-14-32-14Z" }],
         ["path", { d: "m8 28 32 14 32-14-32-14Z" }],
@@ -30,7 +94,7 @@
         ["circle", { cx: "40", cy: "18", r: "4" }],
       ],
     },
-  ];
+  };
 
   const STATUS_LABELS = {
     idle: "等待输入",
@@ -61,6 +125,14 @@
     const defs = svgEl("defs");
 
     const symbols = {
+      search: [["circle", {cx:10,cy:10,r:7}], ["path",{d:"m15 15 6 6"}]],
+      pot: [["path", {d:"M4 11h16l-2 9H6ZM2 11h20M8 7V4m4 3V4m4 3V4"}]],
+      paper: [["path", {d:"M5 2h10l4 4v16H5ZM14 2v5h5M9 11h6m-6 4h6"}]],
+      aim: [["circle",{cx:12,cy:12,r:8}],["path",{d:"M12 1v6m0 10v6M1 12h6m10 0h6"}]],
+      blocks: [["path",{d:"M3 3h8v8H3ZM13 3h8v8h-8ZM3 13h8v8H3Z"}]],
+      geometry: [["path", {d:"M2 20 11 4l11 16ZM11 4v16m0-4h4v4"}]],
+      chip: [["rect",{x:5,y:5,width:14,height:14,rx:2}],["path",{d:"M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"}]],
+      branch: [["path",{d:"M6 5v14m0-5q12 0 12-8"}], ...[[6,4],[6,20],[18,4]].map(([cx,cy]) => ["circle",{cx,cy,r:2}])],
       plus: [["path", { d: "M5 12h14M12 5v14" }]],
       history: [["path", { d: "M3 5v5h5M3.5 10A9 9 0 1 1 5 18M12 7v5l3 2" }]],
       lab: [["path", { d: "M9 3h6m-5 0v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10" }]],
@@ -286,7 +358,12 @@
       }
     }
 
-    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
+    let resizeFrame;
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+      // Resizing the drawing buffer inside the observer can trigger another layout.
+      cancelAnimationFrame(resizeFrame);
+      resizeFrame = requestAnimationFrame(update);
+    }) : null;
     resizeObserver?.observe(canvas);
     motion.addEventListener?.("change", update);
     document.addEventListener("visibilitychange", update);
@@ -303,6 +380,7 @@
         destroyed = true;
         stopRaf();
         resizeObserver?.disconnect();
+        cancelAnimationFrame(resizeFrame);
         motion.removeEventListener?.("change", update);
         document.removeEventListener("visibilitychange", update);
       },
@@ -377,7 +455,9 @@
       { label: "优化对象", value: optMap[summary.optimization_object] || summary.optimization_object },
       { label: "Harness 底座", value: backendMap[summary.backend] || summary.backend },
       { label: "优化方法", value: summary.method ? String(summary.method).toUpperCase() : "沿用模板" },
-      { label: "运行轮数", value: summary.max_attempts != null ? String(summary.max_attempts) : null },
+      { label: "计划轮数", value: summary.round_limit > 0 ? String(summary.round_limit) : null },
+      { label: "每周期轮数", value: summary.rounds_per_epoch > 0 ? String(summary.rounds_per_epoch) : null },
+      { label: "最大尝试次数", value: summary.max_attempts != null ? String(summary.max_attempts) : null },
       { label: "数据划分", value: countsText || null },
       { label: "Token 预算", value: tokenText },
       { label: "费用上限", value: summary.cost_limit != null ? String(summary.cost_limit) : null },
@@ -490,41 +570,12 @@
 
     const stylesheet = document.createElement("link");
     stylesheet.rel = "stylesheet";
-    stylesheet.href = "./agent-view.css?v=20261222-panels";
+    stylesheet.href = "./agent-view.css?v=20261223-layout";
 
     const shell = document.createElement("div");
     shell.className = "shell is-home";
 
     const sprite = createSprite();
-
-    // Header
-    const header = document.createElement("header");
-    header.className = "topbar";
-
-    const brandBtn = button("Co-RSI", "mark", "brand");
-    brandBtn.setAttribute("aria-label", "Co-RSI Agent 首页");
-
-    const envBadge = document.createElement("span");
-    envBadge.className = "env-badge";
-    envBadge.textContent = "Experiment Agent";
-
-    const nav = document.createElement("nav");
-    nav.className = "nav";
-    nav.setAttribute("aria-label", "Co-RSI Agent 导航");
-
-    const newBtn = button("新对话", "plus", "task-only");
-    const runsBtn = button("任务记录", "history");
-    const manualBtn = button("手动配置", "sliders");
-    const labBtn = button("RSI Lab", "lab", "lab-link");
-    const themeBtn = document.createElement("button");
-    themeBtn.type = "button";
-    themeBtn.className = "theme-btn";
-    themeBtn.setAttribute("aria-label", "切换深浅主题");
-    themeBtn.setAttribute("aria-pressed", "false");
-    themeBtn.appendChild(iconSvg("moon"));
-
-    nav.append(newBtn, runsBtn, manualBtn, labBtn, themeBtn);
-    header.append(brandBtn, envBadge, nav);
 
     // Main dual-mode workspace
     const main = document.createElement("main");
@@ -552,6 +603,14 @@
     const refreshBtn = button("刷新进度", "refresh", "secondary");
     barRight.appendChild(refreshBtn);
     stageBar.append(barLeft, barRight);
+    const timeline = document.createElement("section");
+    timeline.className = "run-timeline";
+    timeline.hidden = true;
+    const roundNav = document.createElement("nav");
+    roundNav.setAttribute("aria-label", "优化轮次与最终评测");
+    const roundNote = document.createElement("p");
+    roundNote.setAttribute("role", "status");
+    timeline.append(roundNav, roundNote);
 
     const engine = document.createElement("div");
     engine.className = "engine";
@@ -587,7 +646,9 @@
     monitorActions.append(dismiss, update);
     const facts = document.createElement("dl");
     facts.className = "orbit-facts";
-    monitor.append(monitorTitle, summaryLine, warning, facts, stageList, eventTitle, eventList, monitorActions);
+    const evidence = document.createElement("section");
+    evidence.className = "stage-evidence";
+    monitor.append(monitorTitle, summaryLine, warning, evidence, facts, stageList, eventTitle, eventList, monitorActions);
     let focusKey = "";
     function inspect(key = "") {
       focusKey = key;
@@ -654,26 +715,58 @@
     });
     engine.append(links);
 
+    function renderTimeline(history) {
+      timeline.hidden = !history?.tabs.length;
+      if (timeline.hidden) return;
+      const {tabs, key, liveKey, historical, round, notice, executionNote} = history;
+      const signature = JSON.stringify([tabs, key]);
+      if (roundNav.dataset.signature !== signature) {
+        roundNav.dataset.signature = signature;
+        roundNav.replaceChildren(...tabs.map(tab => {
+          const item = button(tab.label);
+          const state = document.createElement("small");
+          state.textContent = tab.status;
+          item.append(state);
+          item.setAttribute("aria-label", tab.label + "，" + tab.status);
+          item.setAttribute("aria-pressed", String(!tab.inherited && tab.key === key));
+          item.disabled = !!tab.inherited;
+          if (tab.inherited) item.title = "来自检查点，本实验没有该轮独立调用记录";
+          item.dataset.tone = tab.failed ? "bad" : tab.status === "已晋级" ? "ok" : "";
+          item.onclick = () => onAction("round", tab.key === liveKey ? null : tab.key);
+          return item;
+        }));
+        const selected = roundNav.querySelector('[aria-pressed="true"]');
+        if (selected) roundNav.scrollLeft = selected.offsetLeft - (roundNav.clientWidth - selected.offsetWidth) / 2;
+      }
+      const context = historical ? `正在回看第 ${key} 轮，运行状态和控制按钮仍对应当前实验。` :
+        key === "test" && round ? `下方节点显示第 ${round.round} 轮。` : "";
+      roundNote.textContent = [historical ? "" : notice, historical ? "" : executionNote, context].filter(Boolean).join(" ");
+      roundNote.hidden = !roundNote.textContent;
+      roundNote.classList.toggle("has-issue", !historical && (!!executionNote || tabs.some(t => t.failed && t.key === round?.round)));
+    }
+
     function renderOrbit(model) {
       const orbit = model.monitor?.orbit;
       const show = Boolean(model.runName && orbit?.enabled);
       engine.classList.toggle("has-orbit", show);
       graph.hidden = links.hidden = !show;
+      renderTimeline(show ? orbit.history : null);
       if (!show) return;
       const plan = model.summary || {};
-      const values = [orbit.method || plan.method, plan.dataset, plan.scope, model.roles?.worker?.backend || plan.worker];
+      const values = [orbit.method || plan.method, plan.dataset, plan.scope, plan.worker];
       const tones = stepDefs.map(([key, label], i) => {
         const step = model.stages.find(item => item.stage === key);
         const {node, state} = nodes[i];
         const tone = step?.tone || "";
         node.dataset.tone = tone;
-        state.textContent = ({active: "▶ 执行中", done: "✓ 已结束", failed: "! 失败"})[tone] ||
+        state.textContent = step?.caption || (step?.activity ? step.activity + "中" : "") ||
+          ({active: "▶ 执行中", done: "✓ 已完成", failed: "! 失败"})[tone] ||
           (step ? (step.status === "由编排处理" ? "编排处理" : "暂无调用") : "未配置");
         node.title = [label, step?.operator, step?.status].filter(Boolean).join(" · ");
         return tone;
       });
       cards.forEach(({card, value, paths}, i) => {
-        value.textContent = values[i] || "未提供";
+        value.textContent = values[i] || (model.monitor ? "暂无记录" : "读取中");
         card.title = `${sockets[i][0]}：${value.textContent}`;
         const active = sockets[i][2].map((index, j) => {
           const live = tones[index] === "active";
@@ -694,6 +787,53 @@
       }));
     }
 
+    function renderEvidence(issue, run, round) {
+      evidence.hidden = !issue;
+      const signature = JSON.stringify([run, round, focusKey, issue?.reason, issue?.calls.map(c => c.call_id)]);
+      if (signature === evidence.dataset.signature) return;
+      evidence.dataset.signature = signature;
+      evidence.replaceChildren();
+      if (!issue) return;
+      if (issue.reason) {
+        const raw = document.createElement("details");
+        const title = document.createElement("summary");
+        title.textContent = "查看原始错误";
+        const text = document.createElement("pre");
+        text.textContent = issue.reason;
+        raw.append(title, text);
+        evidence.append(raw);
+      }
+      for (const call of issue.calls) {
+        const actions = document.createElement("div");
+        const output = document.createElement("pre");
+        const next = button("下一段");
+        output.hidden = next.hidden = true;
+        let request = 0;
+        async function load(part, offset = 0) {
+          const token = ++request;
+          next.hidden = true;
+          output.hidden = false;
+          output.textContent = "读取中…";
+          try {
+            const page = await onAction("record", {callId:call.call_id, part, offset});
+            if (token !== request || !output.isConnected) return;
+            output.textContent = page?.text || "暂无记录";
+            next.hidden = !page?.has_more;
+            next.onclick = () => load(part, page.next_offset);
+          } catch (error) {
+            if (token === request) output.textContent = error.message;
+          }
+        }
+        if (issue.calls.length > 1) actions.append(call.call_id);
+        for (const [part, label] of [["input","算子输入"],["result","结果归档"],["logs","Agent 日志"]]) {
+          const action = button(label);
+          action.onclick = () => load(part);
+          actions.append(action);
+        }
+        evidence.append(actions, output, next);
+      }
+    }
+
     function renderMonitor(model, data) {
       if (monitor.open && monitor.dataset.run !== model.runName) monitor.close();
       inspectRun.hidden = !model.runName;
@@ -702,16 +842,18 @@
       inspectRun.querySelector(".btn-text").textContent = model.canStop ? "监看进度" : "查看记录";
       update.disabled = model.busy || model.disabled;
       const panel = data?.orbit?.panels[focusKey];
+      renderEvidence(panel?.issue, model.runName, data?.orbit?.history?.key);
       facts.hidden = !panel;
       facts.replaceChildren();
       if (panel) {
         const step = model.stages.find(item => item.stage === focusKey);
         const label = stepDefs.find(([key]) => key === focusKey)?.[1];
-        monitorTitle.textContent = label || focusKey;
-        summaryLine.textContent = panel.intro;
+        monitorTitle.textContent = (label || focusKey) + (panel.issue ? " · " + step.caption : "");
+        summaryLine.textContent = panel.issue?.text || panel.intro;
         warning.textContent = model.notice || "";
         warning.hidden = !warning.textContent;
         const fields = [...panel.fields];
+        if (panel.issue) fields.unshift(["影响范围", panel.issue.impact], ["处理建议", panel.issue.advice]);
         if (label) fields.push(["阶段状态", step?.status || "未配置"], ["算子", step?.operator]);
         for (const [name, value] of fields) {
           const term = document.createElement("dt");
@@ -954,8 +1096,7 @@
     runActions.className = "actions";
     const stopBtn = button("停止运行", "stop", "danger-btn");
     const resumeBtn = button("恢复运行", "play", "secondary");
-    const detailBtn = button("进入本次详情", "lab", "primary");
-    runActions.append(stopBtn, resumeBtn, detailBtn);
+    runActions.append(stopBtn, resumeBtn);
     const pipeline = document.createElement("ol");
     pipeline.className = "pipeline";
     pipeline.setAttribute("aria-label", "实验阶段与调用情况");
@@ -969,7 +1110,7 @@
     stateActions.append(fallbackRefreshBtn, fallbackNewBtn);
 
     stageStack.append(noticeBanner, reviewCard, runCard, stateActions);
-    stageSection.append(stageBar, engine, heroTitle, stageStack);
+    stageSection.append(stageBar, timeline, engine, heroTitle, stageStack);
 
     // Conversation section
     const convSection = document.createElement("section");
@@ -980,9 +1121,8 @@
     chatHead.className = "chat-head task-only";
     const chatTitle = document.createElement("strong");
     chatTitle.textContent = "任务对话";
-    const chatSub = document.createElement("span");
-    chatSub.textContent = "Co-RSI Agent";
-    chatHead.append(chatTitle, chatSub);
+    const newBtn = button("新对话", "plus", "new-conversation");
+    chatHead.append(chatTitle, newBtn);
 
     const messageLog = document.createElement("div");
     messageLog.className = "messages task-only";
@@ -1112,18 +1252,20 @@
     let caseKey;
     const more = document.createElement("button");
     more.className = "case-more home-only";
+    caseShelf.id = "case-shelf";
+    more.setAttribute("aria-controls", caseShelf.id);
     more.onclick = () => {
       expanded = !expanded;
       updateCases();
     };
     let recommendations = [];
     let casesDisabled = false;
-    function createCard(item, index) {
-      const artStyle = CASE_ART[index % CASE_ART.length];
+    function createCard(item) {
+      const artStyle = Object.hasOwn(CASE_ART, item.benchmark) ? CASE_ART[item.benchmark] : CASE_ART.generic;
       const card = document.createElement("button");
       card.type = "button";
       card.className = "case-card";
-
+      card.dataset.tone = artStyle.tone || "blue";
 
       const art = svgEl("svg", { class: "case-art", viewBox: "0 0 80 56", "aria-hidden": "true" });
       for (const [tag, attrs] of artStyle.art) art.appendChild(svgEl(tag, attrs));
@@ -1160,7 +1302,7 @@
       actionTag.dataset.ready = String(!!item.ready);
       verb.textContent = item.ready ? "生成方案" : "配置指引";
       card.title = item.path;
-      card.setAttribute("aria-label", `${item.title}，${item.label}，${verb.textContent}`);
+      card.setAttribute("aria-label", [item.title, item.meta, item.strategy, item.label, verb.textContent].join("，"));
       return card;
     }
 
@@ -1174,6 +1316,7 @@
       for (const card of caseShelf.children) card.disabled = casesDisabled;
       caseShelf.hidden = !visible.length;
       more.hidden = recommendations.length <= 3;
+      more.setAttribute("aria-expanded", String(expanded));
       more.textContent = expanded ? "收起案例" : `更多案例（${recommendations.length - 3}）`;
       more.setAttribute("aria-expanded", String(expanded));
     }
@@ -1323,7 +1466,7 @@
     roleModal.append(roleModalHead, roleCurrentBox, roleAlert, roleForm);
     roleBackdrop.append(roleModal);
 
-    shell.append(sprite, header, main, footer, roleBackdrop, guide, monitor);
+    shell.append(sprite, main, footer, roleBackdrop, guide, monitor);
     shadow.append(stylesheet, shell);
 
     const ring = createRingController(ringCanvas);
@@ -1719,17 +1862,10 @@
       submitComposer();
     });
 
-    brandBtn.addEventListener("click", () => {
-      if (!currentModel.home && !currentModel.disabled) onAction("new");
-    });
     newBtn.addEventListener("click", () => onAction("new"));
     fallbackNewBtn.addEventListener("click", () => onAction("new"));
-    runsBtn.addEventListener("click", () => onAction("runs"));
-    manualBtn.addEventListener("click", () => onAction("manual"));
     settingsBtn.addEventListener("click", () => onAction("settings"));
-    labBtn.addEventListener("click", () => onAction("lab"));
-    detailBtn.addEventListener("click", () => onAction("lab"));
-    themeBtn.addEventListener("click", () => onAction("theme"));
+
     refreshBtn.addEventListener("click", () => onAction("refresh"));
     fallbackRefreshBtn.addEventListener("click", () => onAction("refresh"));
     startBtn.addEventListener("click", () => {
@@ -1836,6 +1972,19 @@
       hintWrap.append(hintDots, hintText);
 
       el.append(traceDetails, thinkingDetails, bodyWrap, hintWrap);
+      if (msg.highlight) {
+        const item = msg.highlight;
+        el.classList.add("run-highlight");
+        if (item.failed) el.classList.add("is-anomaly");
+        const link = button(item.failed && item.stage ? "查看失败详情" : item.key === "test" ? "查看评测记录" : "查看本轮");
+        link.onclick = () => {
+          onAction("round", item.key === "test" ? null : item.key);
+          if (item.stage) inspect(item.stage);
+          else if (item.key === "test") inspect("评测基准");
+          else timeline.scrollIntoView({block:"nearest"});
+        };
+        el.append(link);
+      }
 
       const record = {
         el,
@@ -1994,12 +2143,28 @@
       if (model.runName && model.monitor?.orbit?.enabled) {
         const orbit = model.monitor.orbit;
         const active = stepDefs.filter(([key]) => model.stages.some(s => s.stage === key && s.tone === "active"));
-        eyebrow.textContent = "Target · " + model.runStatus;
-        title.textContent = model.roles?.target?.backend || model.summary?.target || model.summary?.backend || model.summary?.optimization_object || "未提供";
-        sub.textContent = active.map(item => item[1]).join(" / ") || (orbit.baseline ? "初始验证" : model.stage || model.runStatus);
-        if (orbit.progress) {
+        const history = orbit.history;
+        const tab = history.tabs.find(t => t.key === history.key && !t.inherited);
+        eyebrow.textContent = history.historical ? `第 ${history.key} 轮 · 回看` :
+          history.testing ? "Target · 最终评测" : history.key === "test" ? "Target" :
+          history.round?.round ? `Target · 第 ${history.round.round} 轮` : "Target";
+        title.textContent = model.summary?.target || model.summary?.backend || "暂无记录";
+        sub.textContent = history.testing && !history.historical ? `已评 ${history.audit.evaluated_questions ?? "—"}/${history.audit.question_count ?? "—"} 题` :
+          history.historical ? tab?.status : active.map(([key, label]) => model.stages.find(s => s.stage === key)?.activity || label).join(" / ") ||
+          (orbit.baseline ? "初始验证" : tab ? (tab.key === "test" ? tab.label + " · " : "") + tab.status : model.runStatus);
+        if (history.testing && !history.historical && history.audit.question_count > 0) {
+          const bar = document.createElement("progress");
+          bar.setAttribute("aria-label", "最终评测进度");
+          bar.max = history.audit.question_count;
+          bar.value = history.audit.evaluated_questions || 0;
+          sub.append(bar);
+        } else if (history.complete && !history.historical && history.audit.question_count > 0) {
           const line = document.createElement("small");
-          line.textContent = orbit.progress;
+          line.textContent = `已评 ${history.audit.evaluated_questions ?? "—"}/${history.audit.question_count} 题`;
+          sub.append(line);
+        } else if (orbit.progress && !history.testing) {
+          const line = document.createElement("small");
+          line.textContent = orbit.progress.replace(/^.*? · 已评 /, "已评 ");
           sub.append(line);
         }
       } else if (model.runName) {
@@ -2031,7 +2196,7 @@
 
     function renderComposerControls(model) {
       const hasRuntimes = model.runtimes.length > 0;
-      const showPlanner = model.hasHarnessesMode || hasRuntimes;
+      const showPlanner = !model.runName && (model.hasHarnessesMode || hasRuntimes);
       const hasProfiles = model.profiles.length > 0;
       const isCodex = model.runtime.toLowerCase() === "codex";
       plannerToggle.hidden = !showPlanner;
@@ -2237,18 +2402,7 @@
         panelToggleBtn.setAttribute("aria-pressed", "true");
       }
 
-      // Theme button
-      themeBtn.setAttribute("aria-pressed", String(model.dark));
-      themeBtn.setAttribute("aria-label", model.dark ? "切换浅色主题" : "切换深色主题");
-      themeBtn.replaceChildren(iconSvg(model.dark ? "sun" : "moon"));
-
-      // Environment badge & header nav
-      envBadge.textContent = model.disabled ? "工作区未连接" : model.busy ? "处理中" : "Experiment Agent";
-      envBadge.dataset.tone = model.disabled ? "warn" : "normal";
-      newBtn.disabled = model.disabled;
-      labBtn.querySelector(".btn-text").textContent = model.runName ? "本次详情" : "RSI Lab";
-      labBtn.setAttribute("aria-label", model.runName ? "在 RSI Lab 查看本次详情" : "RSI Lab");
-
+      newBtn.disabled = model.disabled || model.busy;
       // Ring state
       const ringActive =
         model.status === "planning" ||
@@ -2276,7 +2430,7 @@
         : model.status === "review"
           ? "输入修改意见（如：改成 2 轮、Token 预算 50000）…"
           : model.runName
-            ? "输入“进度”“停止”或“恢复”，或新建对话…"
+            ? `输入“进度”${model.canStop ? "或“停止”" : model.canResume ? "或“恢复”" : ""}，也可以新建对话…`
             : "继续补充需求或修改意见…";
       textarea.title = model.disabled
         ? "请先连接工作区"
@@ -2408,12 +2562,13 @@
 
         runCard.hidden = !showRun;
         if (showRun) {
-          runNameEl.textContent = model.runName || "实验任务";
+          runNameEl.textContent = "运行摘要";
           runStatusEl.textContent = model.runStatus || STATUS_LABELS[model.status] || "运行中";
           runStatusEl.dataset.tone = model.canStop ? "info" : model.canResume ? "warn" : tone;
 
-          runStageLine.hidden = !model.stage;
-          runStageLine.textContent = model.stage ? `当前阶段：${model.stage}` : "";
+          runStageLine.hidden = !model.stage || model.stage === model.monitor?.orbit?.history?.executionNote;
+          runActions.hidden = !model.canStop && !model.canResume;
+          runStageLine.textContent = rawModel.recoveryGuide ? model.stage : model.stage ? `当前阶段：${model.stage}` : "";
           pipeline.hidden = !model.stages.length || Boolean(model.monitor?.orbit?.enabled);
           pipeline.replaceChildren(...model.stages.map(({label, operator, tone, status}) => {
             const step = document.createElement("li");
@@ -2437,6 +2592,21 @@
                 const val = document.createElement("strong");
                 val.textContent = String(m?.value ?? "-");
                 box.append(label, val);
+                if (m.copy) {
+                  const copy = button(m.value + "…");
+                  copy.title = m.copy;
+                  copy.setAttribute("aria-label", "复制完整版本号 " + m.copy);
+                  copy.onclick = async () => {
+                    try {
+                      await navigator.clipboard.writeText(m.copy);
+                      copy.textContent = "已复制";
+                      setTimeout(() => { copy.textContent = m.value + "…"; }, 1500);
+                    } catch {
+                      window.prompt("请复制完整版本号", m.copy);
+                    }
+                  };
+                  val.replaceChildren(copy);
+                }
                 return box;
               }),
             );

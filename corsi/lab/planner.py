@@ -23,6 +23,7 @@ INSTRUCTIONS = """你是 Co-RSI 实验规划助手。只规划，不执行实验
 若需澄清，代码块只写 {"question":"一个简短的中文澄清问题"}；否则必须含 base（模板 path）和 max_attempts
 （明确的非负整数，0 仅评估），可选 method、token_limit、counts、full_dataset、operators、
 editable_paths。counts 使用模板的全部划分名。未指定预算、划分、方法时沿用模板；不要猜测费用上限。
+沿用模板时省略 operators，不要复制算子类路径。只有用户明确更换算子时才填写对应阶段的注册短名。
 修改方案时保留未要求修改的设置。文件由宿主写入。"""
 _FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 

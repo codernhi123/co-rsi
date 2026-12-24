@@ -26,6 +26,209 @@ def read_json_file(path):
     return json.loads(path.read_bytes())
 
 
+def test_searchqa_smoke_preview_survives_relocation_to_generated_directory(lab):
+    _, core, root = lab
+    base = "examples/searchqa/recipe.yaml"
+    (root / base).parent.mkdir(parents=True)
+    shutil.copyfile(PROJECT / base, root / base)
+    shutil.copytree(PROJECT / "corsi", root / "corsi", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    aime = "examples/aime/recipe.yaml"
+    (root / aime).parent.mkdir(parents=True)
+    shutil.copyfile(PROJECT / aime, root / aime)
+    catalog = {row["path"]: row for row in core.list_experiments(root)}
+    for path in (base, aime):
+        assert catalog[path]["requires_broker_defaults"] is True
+        generated = core.create_experiment(root, dict(base=path, name=path.split("/")[1] + "-defaults"))
+        core.models.check_broker_policy(root, core.resolve_experiment(root, generated["path"])["config"])
+        assert (root / path).read_bytes() == (PROJECT / path).read_bytes()
+    form = dict(base=base, name="searchqa-check", max_attempts=1, training_mode="attempts")
+    preview = core.create_experiment(root, dict(form, action="preview-yaml"))
+    saved = core.create_experiment(root, form)
+    assert saved["content"] == preview["content"]
+    path = root / saved["path"]
+    config = core.load_mapping(path)[0]
+    assert config["target"]["runtime"]["reasoning_effort"] == "high"
+    assert config["worker"]["reasoning_effort"] == "high"
+    splits = config["evaluation"]["benchmark"]["config"]["splits"]
+    assert set(splits) == {"train", "val", "test"}
+    for split, value in splits.items():
+        assert value == f"../../../../corsi/adapters/benchmark/searchqa/assets/smoke/{split}.jsonl"
+        assert (path.parent / value).is_file()
+
+
+def test_broker_policy_is_checked_before_start_without_changing_explicit_settings(lab):
+    _, core, root = lab
+    policy = root / "corsi/substrate/sandbox/broker.yaml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("images: [local]\nmodel: {max_calls: 11, max_tokens: 512, reasoning_effort: medium}\n")
+    runtime = dict(container_image="local", max_turns=10, max_tokens=512)
+    config = dict(target=dict(kind="agent", backend="liteagent", runtime=runtime), worker=dict(runtime))
+    core.models.check_broker_policy(root, config, inherit=True)
+    assert runtime["reasoning_effort"] == config["worker"]["reasoning_effort"] == "medium"
+    runtime.update(max_turns=12, max_calls=11)
+    with pytest.raises(ValueError, match="Target.*max_turns.*12.*11"):
+        core.models.check_broker_policy(root, config)
+    runtime["max_turns"] = 11
+    config["worker"].update(max_turns=12, max_calls=11)
+    core.models.check_broker_policy(root, config)
+    for key, value in (("reasoning_effort", "high"), ("max_calls", 24), ("max_tokens", 513), ("container_image", "other")):
+        bad = dict(config, worker=dict(config["worker"], **{key: value}))
+        with pytest.raises(ValueError, match=key):
+            core.models.check_broker_policy(root, bad, inherit=True)
+        assert bad["worker"][key] == value
+        core.models.check_broker_policy(root, dict(bad, loop={"max_attempts": 0}))
+
+
+def test_zero_coverage_terminal_audit_is_distinct_from_a_wrong_answer(lab):
+    _, core, root = lab
+    audit = dict(split="test", complete=True, coverage=0.0, metrics={"correct": 0})
+    archive = dict(result={}, evaluations=[audit], run_id="done")
+    execution = dict(status="exited", source="job")
+    state, receipt, _ = core._run_display_state(root, "done", {}, archive, execution)
+    assert state == "failed" and "覆盖率" in receipt["error"]
+    guidance = core._recovery_guidance(root, {"name": "done"}, receipt, archive)
+    assert guidance == {"code": "no_coverage", "message": receipt["error"]}
+    assert execution["status"] == "exited"
+    for item in (dict(audit, coverage=1.0), dict(audit, is_probe=True), dict(audit, is_showcase=True)):
+        assert core._run_display_state(root, "other", {}, dict(archive, evaluations=[item]), execution)[0] == "completed"
+
+
+def test_zero_coverage_persists_across_overview_and_archive_outage(lab):
+    _, core, root = lab
+    run = RecordBuilder(root / "local_runs/example/run")
+    job = dict(host=True, status="completed", exit_code=0, started_at="start")
+    seed_jobs(core, root, dict(jobs=dict(example=job)))
+    path = terminal_display_file(core, root, "example")
+    write_json_fixture(path, dict(generation="start", status="completed", usage={}, finalized=True))
+    assert core.overview(root)["counts"] == {"completed": 1}
+    run.fact(
+        "evaluation_recorded",
+        evaluation_id="final",
+        purpose="test",
+        snapshot=dict(snapshot_id="selected"),
+        metadata=dict(complete=True, coverage=0),
+    )
+    run.runtime("run:finished", dict(selected_version="selected"))
+    assert core.discover_runs(root)[0]["status"] == "failed"
+    assert core.describe_run(root, "example")["status"] == "failed"
+    assert read_json_file(path)["status"] == "failed"
+    overview = core.overview(root)
+    assert overview["counts"] == {"failed": 1}
+    assert overview["board"][0]["status"] == "failed"
+    for source in ("memory", "disk"):
+        if source == "disk":
+            core._RUN_DISPLAY.clear()
+        state = core._run_display_state(root, "example", job, dict(error="offline"), dict(status="unknown"))
+        assert state[0] == "failed"
+
+
+def test_previous_success_corrected_even_when_execution_is_unknown(lab):
+    _, core, root = lab
+    path = terminal_display_file(core, root, "old")
+    usage = dict(display_tokens=123)
+    write_json_fixture(path, dict(generation="t", status="completed", usage=usage, finalized=True))
+    job = dict(started_at="t")
+    execution = dict(status="unknown", source="container")
+    archive = dict(result={}, evaluations=[dict(split="test", complete=True, coverage=0)])
+    assert core._run_display_state(root, "old", job, archive, execution)[0] == "failed"
+    core._RUN_DISPLAY.clear()
+    state, _, saved = core._run_display_state(root, "old", job, dict(error="offline"), execution)
+    assert (state, saved) == ("failed", usage)
+    assert core._run_display_state(root, "old", dict(started_at="new"), {}, execution)[0] == "unknown"
+
+
+@pytest.mark.parametrize("coverage", [0, 1])
+def test_exited_archive_synced_once_per_execution(lab, monkeypatch, coverage):
+    _, core, root = lab
+    syncs = []
+
+    def sync(*args, **kwargs):
+        syncs.append(kwargs["force"])
+        return dict(success=True)
+
+    monkeypatch.setattr(core, "sync_container_run", sync)
+    job = dict(started_at="t")
+    archive = dict(result={}, evaluations=[dict(split="test", complete=True, coverage=coverage)])
+    core._run_display_state(root, "old", job, archive, dict(status="exited"))
+    for _ in range(3):
+        outcome = core._sync_exited_archive(root, "old", job, {})
+        core._run_display_state(root, "old", job, archive, dict(status="exited"), exit_synced=bool(outcome))
+        core._RUN_DISPLAY.clear()
+    assert syncs == [True]
+    core._sync_exited_archive(root, "old", dict(started_at="next"), {})
+    assert syncs == [True, True]
+
+
+def test_overview_migrates_legacy_receipts_outside_board_once(lab, monkeypatch):
+    _, core, root = lab
+    jobs = {}
+    for name in ("one", "two"):
+        run = RecordBuilder(root / "local_runs" / name / "run")
+        run.fact("evaluation_recorded", purpose="test", metadata=dict(complete=True, coverage=0))
+        run.runtime("run:finished", dict(reason="attempt_limit"))
+        jobs[name] = dict(host=True, status="completed", started_at=name, exit_code=0)
+        write_json_fixture(
+            terminal_display_file(core, root, name), dict(generation=name, status="completed", usage={}, finalized=True)
+        )
+    seed_jobs(core, root, dict(jobs=jobs))
+    overview = core._build_overview(root, limit=1)
+    assert len(overview["board"]) == 1
+    assert overview["counts"] == {"failed": 2}
+    core._RUN_DISPLAY.clear()
+    monkeypatch.setattr(core, "_list_run_state", lambda *args: pytest.fail("unexpected archive read"))
+    assert all(row["status"] == "failed" for row in core.discover_runs(root, overview_only=True))
+
+
+def test_generated_inputs_relocate_only_workspace_paths(lab):
+    _, core, root = lab
+    directory = core.workspace_config_dir(root, "generated")
+    data = root / "corsi" / "assets" / "smoke"
+    data.mkdir(parents=True)
+    splits = {key: str(data / f"{key}.jsonl") for key in ("train", "val", "test")}
+    for key in splits:
+        (data / f"{key}.jsonl").touch()
+    options = dict(source="local", splits=splits, manifest=str(data / "manifest.json"))
+    config = dict(
+        evaluation=dict(benchmark=dict(use="searchqa", config=options)),
+        target=dict(seed=str(root / "examples/seed"), environment="/opt/corsi-backends/jiuwenswarm"),
+        worker=dict(environment=str(root / "examples/worker")),
+        loop=dict(budget=dict(price_file=str(root / "examples/prices.json"))),
+    )
+    core._portable_experiment_inputs(root, config, directory)
+    core._check_docker_splits(root, config, directory)
+    for key, path in splits.items():
+        assert path == f"../../../../corsi/assets/smoke/{key}.jsonl"
+    assert options["manifest"] == "../../../../corsi/assets/smoke/manifest.json"
+    assert config["target"]["seed"] == "../../../../examples/seed"
+    assert config["target"]["environment"] == "/opt/corsi-backends/jiuwenswarm"
+    assert config["worker"]["environment"] == "../../../../examples/worker"
+    assert config["loop"]["budget"]["price_file"] == "../../../../examples/prices.json"
+
+
+@pytest.mark.parametrize("path", ["D:/project/train.jsonl", "../../../../unmounted/train.jsonl", "missing.jsonl"])
+def test_docker_rejects_unreadable_local_splits_before_launch(lab, path):
+    _, core, root = lab
+    options = dict(source="local", splits={"train": path})
+    config = dict(evaluation=dict(benchmark=dict(use="searchqa", config=options)))
+    with pytest.raises(core.LabError, match="train") as error:
+        core._check_docker_splits(root, config, core.workspace_config_dir(root, "generated"))
+    assert error.value.code == "DATASET_PATH"
+
+
+def test_prepare_error_reports_required_failure_instead_of_json_tail(lab):
+    _, core, root = lab
+    log = root / "prepare.log"
+    checks = [
+        dict(id="optional", required=False, status="fail", reason="other"),
+        dict(id="config.data", required=True, status="fail", reason="invalid path", remediation="check data"),
+        dict(id="last", status="pass", evidence="x" * 4000),
+    ]
+    log.write_text(json.dumps(dict(checks=checks)) + "\n", encoding="utf-8")
+    assert core._operation_diagnostic(log) == "config.data：invalid path。建议：check data"
+    log.write_text("ordinary failure", encoding="utf-8")
+    assert core._operation_diagnostic(log) == "ordinary failure"
+
+
 def test_event_api_uses_valid_run_identity_after_malformed_first_line(lab):
     api, _, root = lab
     run = RecordBuilder(root / "local_runs/example/run")
@@ -168,6 +371,114 @@ def test_tampered_reference_is_incomplete(lab):
         assert saved["usage"]["known_tokens"] == 0
         assert any("digest mismatch" in error for error in saved["usage"]["errors"])
         assert any("JSON object" in error for error in saved["usage"]["errors"])
+
+
+def test_archived_grade_timeout_blocks_stale_resume_without_changing_run(lab):
+    _, core, root = lab
+    run = RecordBuilder(root / "local_runs/example/experiment/run")
+    identity = "attempt-1:parent-val"
+    job = dict(status="stopped", experiment="example.yaml")
+    seed_jobs(core, root, dict(jobs=dict(example=job)))
+    run.fact("snapshot_recorded", snapshot=dict(snapshot_id="initial"))
+    assert core.describe_run(root, "example")["resume_available"]
+    report = dict(
+        run_id="experiment",
+        evaluation_id=identity,
+        valid=0,
+        planned=16,
+        conditions=dict(grading_timeout=10),
+        items=[dict(failed_stage="grade", failure_kind="facility", calls=[dict(error="timeout", fatal=True)])],
+    )
+    ref = run.reference(dict(kind="report", report=report), "evaluations/abc/21.json")
+    run.fact("evaluation_recorded", evaluation_id=identity, purpose="val", artifacts=[ref])
+    job.update(status="failed", error=f"corsi: Shared evaluation facility failed: {identity}")
+    seed_jobs(core, root, dict(jobs=dict(example=job)))
+    with pytest.raises(core.LabError, match="判分超时") as failure:
+        core.resume_run(root, dict(name="example", dry_run=False, confirm=True))
+    assert failure.value.code == "RESUME_BLOCKED"
+    detail = core.describe_run(root, "example")
+    assert not detail["resume_available"]
+    assert detail["recovery"]["code"] == "archived_failure"
+    assert "10 秒" in detail["recovery"]["message"] and "0/16" in detail["recovery"]["message"]
+    assert core.read_jobs(root)["jobs"]["example"] == job
+    assert core.records.artifact(run.directory, ref)["report"] == report
+    event = dict(
+        time="2026-12-23T06:31:34Z",
+        source="corsi",
+        run_id="experiment",
+        event="run_error",
+        message=job["error"],
+    )
+    (run.directory / "logs").mkdir()
+    (run.directory / "logs/runtime.log").write_text(json.dumps(event))
+    job.update(started_at="2026-12-23T06:29:31Z", error="run failed")
+    seed_jobs(core, root, dict(jobs=dict(example=job)))
+    assert core.describe_run(root, "example")["recovery"]["code"] == "archived_failure"
+    (run.directory / ref["path"]).write_text("{}")
+    assert core.describe_run(root, "example")["recovery"]["code"] == "unverified"
+    job.update(started_at="2026-12-23T07:00:00Z")
+    seed_jobs(core, root, dict(jobs=dict(example=job)))
+    assert core.describe_run(root, "example")["resume_available"]
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        ("Run identity changed: config", "identity"),
+        ("Execution termination proof is incomplete", "uncertain"),
+        ("Shared evaluation facility failed: baseline", "unverified"),
+        ("exit 137", None),
+    ],
+)
+@pytest.mark.parametrize("status", ["failed", "interrupted"])
+def test_recovery_guidance_distinguishes_failed_jobs(lab, error, code, status):
+    _, core, root = lab
+    run = RecordBuilder(root / "local_runs/example/run")
+    run.fact("snapshot_recorded", snapshot=dict(snapshot_id="initial"))
+    seed_jobs(core, root, dict(jobs=dict(example=dict(status=status, experiment="example.yaml", error=error))))
+    detail = core.describe_run(root, "example")
+    assert (detail["recovery"] or {}).get("code") == code
+    assert detail["resume_available"] is (code is None)
+    if code:
+        with pytest.raises(core.LabError) as blocked:
+            core.resume_run(root, dict(name="example", dry_run=True))
+        assert blocked.value.code == "RESUME_BLOCKED"
+        with pytest.raises(core.LabError) as direct:
+            core.start_run(root, dict(run_name="example", experiment="example.yaml", steps=["run"], dry_run=True))
+        assert direct.value.code == "RESUME_BLOCKED"
+
+
+def test_failed_prepare_without_archive_requires_a_new_run(lab):
+    _, core, root = lab
+    (root / "local_runs/example/logs").mkdir(parents=True)
+    job = dict(status="failed", current_step="prepare", experiment="example.yaml")
+    seed_jobs(core, root, dict(jobs=dict(example=job)))
+    detail = core.describe_run(root, "example")
+    assert detail["recovery"]["code"] == "prepare"
+    assert not detail["resume_available"]
+
+
+def test_stopped_run_deadline_is_checked_again_before_resume(lab, monkeypatch):
+    _, core, root = lab
+    run = RecordBuilder(root / "local_runs/example/run")
+    run.runtime("run", dict(deadline=200, config={}))
+    seed_jobs(core, root, dict(jobs=dict(example=dict(status="stopped", experiment="example.yaml"))))
+    monkeypatch.setattr(core.time, "time", lambda: 199)
+    assert core.describe_run(root, "example")["resume_available"]
+    monkeypatch.setattr(core.time, "time", lambda: 200)
+    with pytest.raises(core.LabError, match="总时限"):
+        core.resume_run(root, dict(name="example"))
+
+
+@pytest.mark.parametrize("reason", ["budget_exhausted", "deadline"])
+def test_recovery_does_not_reset_finished_limits(lab, reason):
+    _, core, root = lab
+    run = RecordBuilder(root / "local_runs/example/run")
+    run.runtime("run:finished", dict(status="completed", reason=reason))
+    seed_jobs(core, root, dict(jobs=dict(example=dict(status="completed", exit_code=0, experiment="example.yaml"))))
+    detail = core.describe_run(root, "example")
+    assert detail["recovery"]["code"] == "limit"
+    assert not detail["resume_available"]
 
 
 def test_stop_intent_survives_late_pipeline_failure(lab):
@@ -358,12 +669,89 @@ def test_agent_native_usage_deduplicates_sessions_and_includes_separate_framewor
     assert core.records.overview(run.directory)["usage"] == usage
 
 
+@pytest.mark.parametrize(
+    ("method", "options", "planned"),
+    [
+        ("gepa", dict(num_epochs=1, reflection_minibatch_size=3), 2),
+        ("gepa", dict(num_epochs=1, reflection_minibatch_size=4), 2),
+        ("ace", dict(num_epochs=2, batch_size=3), 4),
+        ("skillopt", dict(num_epochs=2, batch_size=4), 4),
+        ("evo_harness", dict(num_epochs=1, batch_size=3), 2),
+        ("skilladam", dict(max_iterations=5, batch_size=2), 3),
+        ("dynamic_cheatsheet", {}, 6),
+        ("memevolve", dict(batch_size=1, rounds=5, candidates=3), 3),
+        ("custom", {}, None),
+    ],
+)
+def test_record_round_limit_preserves_attempt_cap(lab, method, options, planned):
+    _, core, _ = lab
+    config = dict(method=method, counts=dict(train=6, val=3), orchestrator_config=options,
+                  max_attempts=100, primary_metric="correct")
+    summary = core._record_summary({}, config)
+    assert summary["config"]["round_limit"] == planned
+    assert summary["config"]["max_attempts"] == 100
+    assert core._round_limit(dict(config, max_attempts=0)) == 0
+    assert core._round_limit(dict(config, counts={"train": "all"})) is None
+    if method == "gepa":
+        assert core._round_limit(dict(config, max_attempts=1)) == 1
+
+
+@pytest.mark.parametrize(("train", "per_epoch"), [(6, 2), (15, 5), (7, 3)])
+def test_gepa_catalog_distinguishes_epoch_size_from_attempt_cap(lab, train, per_epoch):
+    _, core, _ = lab
+    row = dict(method="gepa", counts=dict(train=train, val=3), max_attempts=100)
+    options = dict(num_epochs=None, reflection_minibatch_size=3)
+    recipe = dict(orchestrator=dict(use="population", config=options))
+    assert core.round_plan(row, recipe) == dict(round_limit=None, rounds_per_epoch=per_epoch)
+    assert options["num_epochs"] is None and row["max_attempts"] == 100
+    options["num_epochs"] = 2
+    assert core.round_plan(row, recipe) == dict(round_limit=2 * per_epoch)
+    assert core.round_plan(dict(row, max_attempts=1), recipe) == dict(round_limit=1)
+
+
+def test_record_list_reads_nested_counts_from_managed_experiment(lab):
+    _, core, root = lab
+    host = root / "managed"
+    reports = host / "experiment/reports"
+    reports.mkdir(parents=True)
+    (reports / "experiment.yaml").write_text(
+        "evaluation: {benchmark: {use: searchqa, config: {counts: {train: 6, val: 3}}}}\n"
+        "loop: {max_attempts: 100}\n",
+        encoding="utf-8",
+    )
+    recorded = dict(orchestrator=dict(use="population", config=dict(num_epochs=1, reflection_minibatch_size=3)))
+    config = core._overview_config(root, dict(name="managed", run_root=str(host)), {}, {"managed": recorded})
+    assert core._record_summary({}, config)["config"]["round_limit"] == 2
+
+
+def test_memevolve_candidate_records_share_rounds_in_list_and_detail(lab):
+    _, core, root = lab
+    run = RecordBuilder(root / "tournament")
+    options = dict(batch_size=1, candidates=3, rounds=3)
+    config = dict(orchestrator=dict(use="memevolve", config=options), loop=dict(max_attempts=100))
+    run.runtime("recipe:identity", dict(config=config))
+    display = dict(method="memevolve", orchestrator_config=options, counts=dict(train=6),
+                   max_attempts=100, primary_metric="correct")
+    for index in range(9):
+        attempt = f"attempt-{index}"
+        run.fact("attempt_started", attempt_id=attempt, metadata=dict(evolution_round=index // 3))
+        run.fact("attempt_finished", attempt_id=attempt, status="no_change")
+        archive = core.records.summary(run.directory, lightweight=True)
+        progress = archive["round_progress"]
+        phase = core._phase(root, run.directory, "running", archive, {})
+        row = core._record_summary(core.records.overview(run.directory), display)
+        assert row["config"]["round_limit"] == 3
+        assert row["rounds_started"] == phase["attempts_started"] == index // 3 + 1
+        assert progress["completed_rounds"] == (index + 1) // 3
+        assert progress["rounds"][-1]["attempt_ids"] == [f"attempt-{i}" for i in range(index - index % 3, index + 1)]
+
+
 def test_round_progress_preserves_explicit_one_based_rounds(lab):
     _, core, root = lab
     run = RecordBuilder(root / "rounds")
     run.runtime("recipe:identity", dict(config=dict(orchestrator=dict(use="rrsi"))))
     for index in range(6):
-        run.fact("attempt_started", attempt_id=f"attempt-{index}", metadata=dict(round=index // 3 + 1))
+        run.fact("attempt_started", attempt_id=f"attempt-{index}", metadata=dict(round=index // 3 + 1, evolution_round=index))
         if index < 3:
             run.fact("attempt_finished", attempt_id=f"attempt-{index}", status="completed")
     archive = core.records.summary(run.directory, lightweight=True)

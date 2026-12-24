@@ -13,7 +13,7 @@ import math
 import os
 import re
 import stat
-from collections import deque
+from collections import Counter, deque
 from copy import deepcopy
 from datetime import datetime
 from functools import lru_cache
@@ -413,6 +413,16 @@ def overview(run_dir):
     )
 
 
+def _attempt_round_number(key, explicit, evolution_round, fallback):
+    """Explicit rounds are one-based, numeric evolution indices are zero-based."""
+    if type(explicit) is int and explicit > 0:
+        return explicit
+    if type(evolution_round) is int and evolution_round >= 0:
+        return evolution_round + 1
+    match = re.match(r"attempt-(\d+)(?:-|$)", str(key))
+    return int(match[1]) + 1 if match else fallback
+
+
 @lru_cache(maxsize=512)
 def _overview_index(run_dir, modified_ns, size):
     # Cache the archive scan. Referenced bytes may change independently and
@@ -446,12 +456,11 @@ def _overview_index(run_dir, modified_ns, size):
         )
         if kind == "attempt_started":
             attempts.add(event.get("attempt_id"))
-            explicit = metadata.get("round")
-            match = re.match(r"attempt-(\d+)(?:-|$)", str(event.get("attempt_id")))
-            if type(explicit) is int and explicit > 0:
-                round_numbers.add(explicit)
-            elif match:
-                round_numbers.add(int(match[1]) + 1)
+            number = _attempt_round_number(
+                event.get("attempt_id"), metadata.get("round"), metadata.get("evolution_round"), None
+            )
+            if number is not None:
+                round_numbers.add(number)
             branch = re.fullmatch(r"attempt-\d+-(?:agent|branch)-.+", str(event.get("attempt_id")))
             parallel = parallel or bool(branch)
         elif kind == "snapshot_recorded" and not root_selection:
@@ -684,14 +693,13 @@ def round_progress(attempts, calls, runtime, config):
     options = (config.get("orchestrator") or {}).get("config") or {}
     expected = options.get("num_agents") if flow == "artifact_group" else options.get("parents_per_round")
     if not parallel:
-        expected = 1
+        candidates = options.get("candidates") if flow == "memevolve" else None
+        expected = candidates if type(candidates) is int and candidates > 0 else 1
     grouped, attempt_rounds = {}, {}
     for ordinal, (key, attempt) in enumerate(attempts.items()):
-        match = re.match(r"attempt-(\d+)(?:-|$)", key)
-        number = int(match[1]) if match else ordinal
-        explicit = attempt.get("round_number")
-        if type(explicit) is int:
-            number = explicit - 1
+        number = _attempt_round_number(
+            key, attempt.get("round_number"), attempt.get("evolution_round"), ordinal + 1
+        ) - 1
         attempt_rounds[key] = number
         row = grouped.setdefault(number, dict(round=number + 1, branches=[], calls=[], committed=False))
         if attempt.get("control") or re.fullmatch(r"attempt-\d+-(selection|diagnosis)", key):
@@ -763,7 +771,7 @@ def round_progress(attempts, calls, runtime, config):
         row["implementation"] = dict(totals, total=total)
         row["attempt_ids"] = [c["attempt_id"] for c in row["branches"]]
         if not parallel:
-            row["committed"] = bool(row["branches"]) and all(b["finished"] for b in row["branches"])
+            row["committed"] = len(row["branches"]) == total and all(b["finished"] for b in row["branches"])
         row["stages"] = {}
         for stage in ("select", "rollout", "diagnose", "optimize", "filter", "gate"):
             values = [c for c in row["calls"] if c.get("stage") == stage]
@@ -780,6 +788,65 @@ def round_progress(attempts, calls, runtime, config):
         rounds=rounds,
         current_round=rounds[-1]["round"] if rounds else 0,
         completed_rounds=sum(r["committed"] for r in rounds),
+    )
+
+
+def run_bindings(config, *, frozen=False):
+    """Expose only display identifiers from the compiled Recipe, never client settings."""
+    bindings = {}
+    evaluation = config.get("evaluation") or {}
+    benchmark = evaluation.get("benchmark") or {}
+    if isinstance(benchmark, dict):
+        scenario = benchmark.get("use") or benchmark.get("name")
+        if isinstance(scenario, str) and scenario:
+            bindings["scenario"] = scenario
+    if evaluation.get("primary_metric"):
+        bindings["primary_metric"] = evaluation.get("primary_metric")
+    frozen = frozen or (config.get("loop") or {}).get("max_attempts") == 0 or (
+        config.get("orchestrator") or {}
+    ).get("use") == "evaluation"
+    editable = (config.get("scope") or {}).get("editable") if isinstance(config.get("scope"), dict) else None
+    if frozen:
+        bindings["frozen"] = True
+    elif isinstance(editable, list) and all(isinstance(item, str) and item.strip() for item in editable):
+        bindings["editable"] = list(dict.fromkeys(editable))
+    for role, component in (("target", "adapter"), ("worker", "client")):
+        if frozen and role == "worker":
+            continue
+        spec = config.get(role)
+        if not isinstance(spec, dict):
+            continue
+        nested = spec.get(component)
+        nested = nested if isinstance(nested, dict) else {}
+        options = nested.get("config") or {}
+        backend = spec.get("backend") or (options.get("backend") if isinstance(options, dict) else None)
+        name = backend or nested.get("use") or nested.get("name")
+        if isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}(?:-source)?", name):
+            bindings[role] = name
+            if role == "target" and backend:
+                bindings["backend"] = name
+    return bindings
+
+
+@lru_cache(maxsize=32)
+def _prepared_metrics(directory, path, digest, size, modified):
+    """Cache only public counts and declarations across live archive updates."""
+    prepared = artifact(directory, {"path": path, "sha256": digest})
+    return _benchmark_summary(prepared)
+
+
+def _benchmark_summary(prepared):
+    if not isinstance(prepared, dict) or prepared.get("schema_version") != 2:
+        return {}
+    tasks = prepared.get("tasks")
+    conditions = prepared.get("conditions")
+    if not isinstance(tasks, list) or not isinstance(conditions, dict):
+        return {}
+    counts = Counter(task["split"] for task in tasks if isinstance(task, dict))
+    return dict(
+        counts={split: counts[split] for split in ("train", "val", "test")},
+        primary_metric=conditions.get("primary_metric"),
+        metric_definitions=conditions.get("metrics") or {},
     )
 
 
@@ -862,10 +929,27 @@ def summary(run_dir: Path, *, lightweight=False):
         timeline.append(view)
         kind, attempt = event.get("kind"), event.get("attempt_id")
         meter.observe(event)
+        if kind == "checkpoint_imported":
+            origin = (event.get("metadata") or {}).get("branched_from")
+            if isinstance(origin, dict) and isinstance(origin.get("checkpoint_id"), str):
+                result["source_checkpoint"] = origin["checkpoint_id"]
         key = (event.get("metadata") or {}).get("key")
         if kind == "runtime_recorded" and isinstance(key, str):
             result["runtime_keys"].append(key)
             references = event.get("artifacts") or []
+            if lightweight and key == "recipe:benchmark" and references:
+                # Lightweight container mirrors can omit the prepared task file.
+                ref = references[0]
+                path = Path(ref["path"])
+                if path.parent == Path("runtime") and (run_dir / path).is_file():
+                    try:
+                        info = (run_dir / path).stat()
+                        result["benchmark_summary"] = deepcopy(
+                            _prepared_metrics(run_dir, ref["path"], ref["sha256"], info.st_size, info.st_mtime_ns)
+                        )
+                    except (OSError, ValueError, TypeError, KeyError) as exc:
+                        errors.append(f"{key}: {exc}")
+                continue
             if lightweight and key.startswith("call:") and key.endswith(":identity"):
                 logical = key[5:-9]
                 formal_calls.add(logical)
@@ -886,6 +970,10 @@ def summary(run_dir: Path, *, lightweight=False):
                 errors.append(f"{key}: {exc}")
                 continue
             runtime[key] = value
+            if key == "recipe:benchmark":
+                result["benchmark_summary"] = _benchmark_summary(value)
+            if key == "run" and isinstance(value, dict) and type(value.get("deadline")) in (int, float):
+                result["run_deadline"] = value["deadline"]
             if key == "run:finished":
                 if isinstance(value, dict):
                     result["result"] = value
@@ -982,6 +1070,15 @@ def summary(run_dir: Path, *, lightweight=False):
             if attempt is not None:
                 attempt_row = result["attempts"].setdefault(attempt, dict(attempt_id=attempt, stages={}))
                 attempt_row["stages"][row["stage"]] = row["status"]
+        elif kind == "checkpoint_committed":
+            metadata = event.get("metadata") or {}
+            number = metadata.get("completed_round")
+            point = metadata.get("checkpoint_id")
+            previous = result.get("latest_checkpoint") or {}
+            if type(number) is int and number > previous.get("completed_round", 0) and isinstance(point, str):
+                result["latest_checkpoint"] = dict(
+                    source_run_id=event.get("run_id"), checkpoint_id=point, completed_round=number,
+                )
         elif kind == "checkpoint_imported" and event.get("metadata", {}).get("method") in (
             "tree_exploration",
             "opro",
@@ -1063,6 +1160,7 @@ def summary(run_dir: Path, *, lightweight=False):
         value for key, value in runtime.items() if key.endswith("-group:finished")
     ]
     config = (runtime.get("recipe:identity") or {}).get("config") or (runtime.get("run") or {}).get("config") or {}
+    result["bindings"] = run_bindings(config)
     primary = (config.get("evaluation") or {}).get("primary_metric") or config.get("primary_metric")
     result["round_progress"] = round_progress(result["attempts"], list(calls.values()), runtime, config)
     result["selected_version"] = overview(run_dir).get("selected_version")

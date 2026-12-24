@@ -158,11 +158,17 @@ corsi/report/records.py  # 框架公共运行记录投影
 
 ## 编辑 YAML、生成工作区并启动
 
+源码工作区生成容器实验时，Lab 按当前 Broker 策略补齐缺省推理强度，保留显式设置。启动时重新核对受管镜像与模型上限，禁止通过自动放宽服务策略来适配模板。独立工作区只读取本地记录和明确接管的容器，不从宿主全局容器名或卷名发现其他实验。
+
 以选研究配方并切换方法为例，表单生成草稿，高级编辑器校验并应用 YAML；选择恢复表单时改用表单输入。预览可在保存前完成，原模板保留，凭据由独立环境设置提供。
 
 1. 用户应用 YAML 并确认生成后，`save_experiment_yaml` 将原文保存到宿主的 `local_runs/.rsi_lab/configs/generated/<实验名>.yaml`。
 2. 首次启动时，插件为准备阶段构造 `corsi prepare --config /opt/corsi/local_runs/.rsi_lab/configs/generated/<实验名>.yaml --output /work/experiment`，Runner 解析并冻结配置，再生成 `input/recipe.yaml`。
 3. 随后的运行和中断恢复沿用 `/work/experiment`，使用 `--resume` 读取 `reports/experiment.yaml`，核对 `reports/experiment.json` 与已发布的 `input/recipe.yaml`。 [启动参数](../../../../corsi/lab/tools/rsi_lab_core.py) · [冻结配置读取](../../../../corsi/application/experiment_run.py) · [Recipe 装配](../D-20261105-recipe-assembly/design.md)
+
+详情页和助手共用 /api/run 的 recovery 提示。Lab 按当前作业错误定位正式评估，通过 records.artifact 核对摘要，读取失败阶段、时限和判分进度。读取运行记录中的绝对截止时间后，详情查询和恢复提交分别按当前时间判断。查看恢复方案沿用检查点列表与预览，创建分支和启动分开确认。新建草稿经 preview-yaml 读取当前模板，清除运行确认，交由新建页核对。见 [作业控制规约](../../specs/S-33-run-control.md#3-原运行恢复)。
+
+运行详情从归档事件提取最高已提交轮次，打开恢复方案时直接展示。用户选择预览后才检查接续条件。需要完整候选列表时，Windows 优先在本机用同一框架 catalog.history 读取和校验，缺少本地运行环境时回到 Docker。预览和创建仍在隔离容器中执行。
 
 ### 原生会话与实验助手
 
@@ -199,6 +205,8 @@ CANNBench 源码优化复用产物入口，使用受信任模板绑定专用 Run
 ## 读取运行进度与结果
 
 插件分别展示实际执行状态、归档结果和最后成功同步时间。分数、尝试、选中版本和导出文件来自框架归档与快照；CANNBench 使用对应的公开投影。进程退出可以改变执行状态，正式结果仍以归档终态为准。验收走完选择研究配方、切换方法、编辑 YAML、确认、启动和查看结果，核对生成配置、冻结配置、正式记录和页面指标。产物入口分别检查论文的通用 Recipe 和 CANNBench 专用启动。 [记录读取](../../../../corsi/lab/tools/rsi_lab_records.py) · [工作区与报告](../D-20261109-run-views/design.md)
+
+实验记录通过 `/api/runs?summary=1` 复用列表已经读取的归档摘要，范围跟随已结束容器选项。工作区快照只取最近 5 项的成绩与趋势。旧服务尚未返回逐行摘要时，页面按运行名关联旧版概览。规划预览和运行详情从同一套 Recipe 绑定中提取组件标识及可编辑范围，由 Lab 生成简短说明。
 
 ### 详情摘要与按需读取
 

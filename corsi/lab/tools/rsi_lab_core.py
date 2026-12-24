@@ -27,7 +27,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
@@ -56,6 +56,7 @@ GEPA_OPERATORS = (
 )
 LAB_STATE_DIR = ".rsi_lab"
 WORKSPACE_CONFIGS = Path("local_runs") / LAB_STATE_DIR / "configs"
+DOCKER_INPUT_DIRS = ("corsi", "examples", WORKSPACE_CONFIGS.as_posix())
 OFFICIAL_CASES = Path("corsi/application/catalog/catalog.yaml")
 OFFICIAL_CASES_LEGACY = Path("corsi/application/catalog/official_cases.json")
 SAFE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
@@ -435,6 +436,64 @@ def _rebase_experiment_paths(data: dict[str, Any], origin: Path, destination: Pa
             if relative and not (key == "environment" and value.startswith("/")):
                 path = (origin / value).resolve()
                 mapping[key] = os.path.relpath(path, destination).replace("\\", "/")
+
+
+def _experiment_inputs(config):
+    """Only fields resolved as filesystem inputs by Experiment and dataset providers."""
+    yield config.get("target"), ("environment", "seed")
+    yield config.get("worker"), ("environment",)
+    yield (config.get("loop") or {}).get("budget"), ("price_file",)
+    benchmark = (config.get("evaluation") or {}).get("benchmark") or {}
+    options = benchmark.get("config") or {}
+    if not benchmark.get("use") or not isinstance(options, dict):
+        return
+    yield options, ("manifest",)
+    if benchmark["use"] == "appworld":
+        yield options, ("root", "appworld_python")
+    if benchmark["use"] == "alfworld":
+        yield options, ("archive", "alfworld_python")
+    splits = options.get("splits")
+    if isinstance(splits, dict):
+        yield splits, tuple(splits)
+
+
+def _portable_experiment_inputs(root, config, destination):
+    """Undo host expansion when serializing a composed template in a new directory."""
+    root = root.resolve()
+    for mapping, keys in _experiment_inputs(config):
+        if not isinstance(mapping, dict):
+            continue
+        for key in keys:
+            value = mapping.get(key)
+            if not isinstance(value, str) or not Path(value).is_absolute():
+                continue
+            path = Path(value)
+            if path.is_relative_to(root):
+                mapping[key] = Path(os.path.relpath(path, destination)).as_posix()
+
+
+def _check_docker_splits(root, config, directory):
+    evaluation = config.get("evaluation")
+    benchmark = evaluation.get("benchmark") if isinstance(evaluation, dict) else None
+    if not isinstance(benchmark, dict) or not benchmark.get("use"):
+        return
+    options = benchmark.get("config") or {}
+    splits = options.get("splits") if isinstance(options, dict) else None
+    if not isinstance(splits, dict) or options.get("source", "local") != "local":
+        return
+    root = root.resolve()
+    for split, value in splits.items():
+        if not isinstance(value, str):
+            continue
+        if PureWindowsPath(value).drive or "\\" in value:
+            raise LabError("DATASET_PATH", f"{split} 使用了 Windows 路径，Docker 无法读取，请从模板重新生成配置。")
+        if PurePosixPath(value).is_absolute():
+            continue  # Explicit paths inside the image are checked by prepare.
+        source = (directory / value).resolve()
+        if not any(source.is_relative_to(root / area) for area in DOCKER_INPUT_DIRS):
+            raise LabError("DATASET_PATH", f"{split} 数据文件不在 Docker 挂载目录内，请将其放入 examples 并更新路径。")
+        if not source.is_file():
+            raise LabError("DATASET_PATH", f"找不到 {split} 数据文件：{value}，请检查模板和数据集。")
 
 
 def _selectable_configs(root: Path):
@@ -849,6 +908,13 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
         budget = loop.get("budget") if isinstance(loop.get("budget"), dict) else {}
         raw_target = config.get("target")
         agent = raw_target if isinstance(raw_target, dict) and raw_target.get("kind") == "agent" else {}
+        if query_enabled and agent and not _is_standalone_workspace(root):
+            try:
+                effective = deepcopy(config)
+                models.check_broker_policy(root, effective, inherit=True)
+                row["requires_broker_defaults"] = effective != config
+            except ValueError as error:
+                row["broker_error"] = str(error)
         operators = _operator_bindings(config)
         if query_enabled:
             try:
@@ -899,6 +965,7 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
                 "parser": resolved["parser"],
             }
         )
+        row.update(round_plan(row, config))
         rows.append(row)
     for row, result in zip(pending, _scope_results(root, requests), strict=True):
         if result.get("error"):
@@ -966,6 +1033,15 @@ def _registry_entries(root: Path) -> list[dict[str, str]]:
             stage, name = match.groups()
             entries.setdefault((stage, name), dict(stage=stage, name=name, module="", implementation=""))
     return list(entries.values())
+
+
+def operator_aliases(root: Path) -> dict[tuple[str, str], str]:
+    """Reverse expanded bindings only when the stage and implementation match."""
+    return {
+        (entry["stage"], f"{entry['module']}.{entry['implementation']}"): entry["name"]
+        for entry in _registry_entries(root)
+        if entry["module"] and entry["implementation"]
+    }
 
 
 def list_operators(root: Path) -> list[dict[str, Any]]:
@@ -1137,9 +1213,6 @@ def _cannbench_runner():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-ARTIFACT_PYTHON = "/opt/rsi-agents/bin/python3"
 
 
 def _artifact_runtime_roots(root: Path) -> tuple[list[Path], list[str]]:
@@ -1676,7 +1749,7 @@ def _artifact_container(
     *,
     docker_images: list[str] | None = None,
     keys: tuple[str, ...] = (),
-    python: str = ARTIFACT_PYTHON,
+    python: str | None = None,
 ) -> list[str]:
     hostname = f"rsi-artifact-{hashlib.sha256(str(run_root).encode()).hexdigest()[:16]}"
     argv = [
@@ -1685,7 +1758,7 @@ def _artifact_container(
         "--rm",
         "--init",
         "--entrypoint",
-        python,
+        python or _image_python(image),
         "--hostname",
         hostname,
         "--workdir",
@@ -1757,7 +1830,7 @@ def _artifact_pipeline(
             container,
             docker_images=docker_images,
             keys=tuple(keys),
-            python=manifest.get("runtime_python") or ARTIFACT_PYTHON,
+            python=manifest.get("runtime_python"),
         )
         command = "prepare" if step == "init" else "run"
         argv += ["-m", "corsi", command, "--output", "/work/run", "--format", "json"]
@@ -1890,7 +1963,7 @@ def export_artifact(root: Path, raw_name: str) -> dict[str, Any]:
     target = run_root / "exports" / f"{name}-{selected[:12]}.zip"
     script = Path(__file__).with_name("rsi_lab_snapshot_export.py")
     image = manifest.get("runtime_image") or ARTIFACT_IMAGE
-    argv = _artifact_container(run_root, runtime, image, python=manifest.get("runtime_python") or ARTIFACT_PYTHON)
+    argv = _artifact_container(run_root, runtime, image, python=manifest.get("runtime_python"))
     argv[-1:-1] = ["--network", "none", "--mount", docker_mount(script, "/rsi-export.py", readonly=True)]
     exported = subprocess.run(
         [
@@ -2785,6 +2858,8 @@ def list_run_volumes() -> list[dict[str, Any]]:
 
 def _volume_descriptors(root: Path, known_runs: set[str], known_containers: set[str]) -> list[dict[str, Any]]:
     """Container runs we only know through their docker volume (container may be gone)."""
+    if _is_standalone_workspace(root):
+        return []
     items: list[dict[str, Any]] = []
     for item in list_run_volumes():
         run_name = str(item["run_name"])
@@ -2906,7 +2981,7 @@ def _container_index(root: Path) -> dict[str, dict[str, Any]]:
     adopted = _adopted_containers(root)
     for item in adopted:
         index[str(item["run_name"])] = item
-    for item in list_containers():
+    for item in ([] if _is_standalone_workspace(root) else list_containers()):
         if any(item["container"] == entry.get("container_name") for entry in adopted):
             continue
         if str(item["run_name"]) in index:
@@ -3098,7 +3173,8 @@ def _merge_container_rows(root: Path, rows: list[dict[str, Any]], include_stoppe
     adopted = _adopted_containers(root)
     adopted_names = {item["run_name"] for item in adopted}
     adopted_containers = {item.get("container_name") for item in adopted}
-    observed = list_containers(include_stopped=include_stopped)
+    standalone = _is_standalone_workspace(root)
+    observed = list_containers(include_stopped=include_stopped) if adopted or not standalone else []
     for item in adopted:
         live = next(
             (entry for entry in observed if entry["container"] in (item.get("container_name"), item["container"])), None
@@ -3108,7 +3184,7 @@ def _merge_container_rows(root: Path, rows: list[dict[str, Any]], include_stoppe
     containers = [
         item
         for item in observed
-        if item["run_name"] not in adopted_names and item["container"] not in adopted_containers
+        if not standalone and item["run_name"] not in adopted_names and item["container"] not in adopted_containers
     ]
     containers.extend(adopted)
     known = {str(item.get("container") or "") for item in containers}
@@ -3210,6 +3286,7 @@ def discover_runs(
     include_stopped_containers: bool = True,
     *,
     overview_only: bool = False,
+    include_summary: bool = False,
 ) -> list[dict[str, Any]]:
     """List run roots under ``local_runs`` cheaply, without parsing whole archives."""
     runs_dir = local_runs_dir(root)
@@ -3265,15 +3342,14 @@ def discover_runs(
     rows = _merge_container_rows(root, rows, include_stopped_containers)
     jobs = read_jobs(root)["jobs"]
     if overview_only:
-        # The board is a navigation summary. Docker's live listing is sufficient
-        # here; do not inspect old container identities or reopen every archive.
+        rows.sort(key=lambda item: item.get("updated_ts") or 0, reverse=True)
+        rows = rows[:limit]
+        # Only pre-audit receipts need migration. Never inspect stopped containers here.
         for row in rows:
             row.pop("_container_descriptor", None)
             job = jobs.get(row["name"]) or {}
-            saved = _read_json(_terminal_display_path(root, row["name"])) or {}
             generation = job.get("started_at")
-            if generation is not None and saved.get("generation") != generation:
-                saved = {}
+            saved = _terminal_receipt(root, row["name"], generation)
             process = _PROCESSES.get(row["name"])
             pipeline = _PIPELINES.get(row["name"])
             copy = _archive_copy_execution(row.get("run_dir")) if not job and not row.get("container") else None
@@ -3284,8 +3360,12 @@ def discover_runs(
                 copy = None
             elif copy:
                 status = copy["status"]
+                if status == "completed":
+                    status, copy = _audited_display(status, copy, _list_run_state(root, Path(row["run_dir"])))
             elif saved.get("finalized") is True:
                 status = saved.get("status") or row.get("status")
+                if status == "completed" and not saved.get("audited") and row.get("run_dir"):
+                    status = _audit_legacy_receipt(root, row, saved)
             elif job.get("status") in ("stopped", "failed", "interrupted"):
                 status = job["status"]
             elif row.get("container"):
@@ -3300,8 +3380,9 @@ def discover_runs(
                 execution=copy or dict(status=status, source="overview"),
                 tokens=(saved.get("usage") or {}).get("display_tokens"),
             )
-        rows.sort(key=lambda item: item.get("updated_ts") or 0, reverse=True)
-        return rows[:limit]
+        return rows
+    rows.sort(key=lambda item: item.get("updated_ts") or 0, reverse=True)
+    rows = rows[:limit]
     listed = [
         (
             row,
@@ -3334,7 +3415,8 @@ def discover_runs(
         if descriptor and execution["status"] == "exited" and job:
             outcome = _sync_exited_archive(root, row["name"], job, descriptor)
             if outcome is not None:
-                row["sync_error"] = outcome.get("error")
+                row["sync_error"] = outcome.get("error") or outcome.get("sync_error")
+                row["_exit_synced"] = outcome.get("success") is True
                 run_dir = Path(row["run_root"]) / "run"
                 if (run_dir / "archive.jsonl").is_file():
                     row.update(run_dir=str(run_dir), has_archive=True, data_loaded=True)
@@ -3345,9 +3427,20 @@ def discover_runs(
         )
         return _list_run_state(root, Path(row["run_dir"]), cache_errors=cache_errors)
 
+    recipes = (_read_json(lab_state_dir(root) / "recipe-summaries.json") or {}) if include_summary else {}
+
+    def row_config(row):
+        try:
+            return _overview_config(root, row, jobs.get(row["name"]) or {}, recipes)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, LabError):
+            # A missing or damaged optional recipe must not hide the execution list.
+            return {"primary_metric": None}
+
     with ThreadPoolExecutor(max_workers=6, thread_name_prefix="rsi-list") as pool:
         summaries = list(pool.map(read_summary, zip(listed, executions, strict=True)))
-    for (row, job, _), execution, saved in zip(listed, executions, summaries, strict=True):
+        if include_summary:
+            configs = list(pool.map(row_config, rows))
+    for index, ((row, job, _), execution, saved) in enumerate(zip(listed, executions, summaries, strict=True)):
         if (job or {}).get("runner") == "cannbench-product":
             saved = _cannbench_runner().read_projection(sys.modules[__name__], Path(job["run_root"]))
             row["has_archive"] = bool(saved.get("run_id"))
@@ -3355,18 +3448,26 @@ def discover_runs(
         elif (job or {}).get("kind") == "model":
             saved = _local_model_module().apply_list_projection(_self_module(), job, saved, row)
         status, execution, usage = _run_display_state(
-            root, row["name"], job, saved, execution, sync_error=row.get("sync_error")
+            root, row["name"], job, saved, execution,
+            sync_error=row.get("sync_error"), exit_synced=row.pop("_exit_synced", False),
         )
         row.update(
             status=status,
             execution=execution,
             live=status == "running",
             tokens=usage.get("display_tokens"),
-            sync_error=execution.get("error") or row.get("sync_error") or saved.get("error"),
+            status_detail=execution.get("error"),
+            sync_error=row.get("sync_error") or saved.get("error"),
             experiment_status="finished" if saved.get("result") is not None else "unfinished",
         )
-    rows.sort(key=lambda item: item.get("updated_ts") or 0, reverse=True)
-    return rows[:limit]
+        if include_summary:
+            if (job or {}).get("runner") == "cannbench-product":
+                metrics = {}
+                _cannbench_summary(metrics, saved)
+            else:
+                metrics = saved
+            row["summary"] = _record_summary(metrics, configs[index])
+    return rows
 
 
 def _read_archive(run_dir: Path) -> dict[str, Any]:
@@ -3581,6 +3682,8 @@ def case_preflight(root, rows, settings):
             result.append(row)
             continue
         check = {"docker": output is not None, "missing_images": [], "missing_environment": []}
+        if row.get("broker_error"):
+            check["broker_error"] = row["broker_error"]
         try:
             hint = None
             if artifact and row.get("runner") != "cannbench-product":
@@ -3749,7 +3852,7 @@ def _overview_config(root, row, job, summaries):
         return deepcopy(cached[2])
     value = _build_overview_config(root, row, job, summaries)
     _OVERVIEW_CONFIG_CACHE[key] = (identity, time.monotonic(), deepcopy(value))
-    if len(_OVERVIEW_CONFIG_CACHE) > 128:
+    if len(_OVERVIEW_CONFIG_CACHE) > 256:
         _OVERVIEW_CONFIG_CACHE.pop(next(iter(_OVERVIEW_CONFIG_CACHE)))
     return value
 
@@ -3788,11 +3891,11 @@ def _build_overview_config(
     if row.get("run_dir"):
         identity = _read_json(Path(str(row["run_dir"])) / RECIPE_IDENTITY) or {}
     recorded = identity.get("config") or summaries.get(row["name"]) or {}
-    benchmark = config.get("benchmark") or {}
+    benchmark = (config.get("evaluation") or {}).get("benchmark") or config.get("benchmark") or {}
     adapter = (recorded.get("evaluation") or {}).get("benchmark") or {}
     scenario = adapter.get("use") or adapter.get("name")
     scenario_label = None
-    primary_metric = None
+    primary_metric = (recorded.get("evaluation") or config.get("evaluation") or {}).get("primary_metric")
     if isinstance(template, str) and template.startswith(ARTIFACT_PREFIX):
         scenario = template.removeprefix(ARTIFACT_PREFIX)
         evaluation = recorded.get("evaluation") or config.get("evaluation") or {}
@@ -3823,9 +3926,12 @@ def _build_overview_config(
             **(artifact.get("overrides", {}).get("operators") or {}),
         }
         recorded = {"operators": {stage: {"use": name} for stage, name in effective.items()}}
-    declaration = _benchmark_declaration(_published_report(host))
+    report = _published_report(host)
+    declaration = _benchmark_declaration(report)
     primary_metric = declaration.get("primary_metric", primary_metric)
     method = _experiment_method(recorded) or _experiment_method(config) or row.get("method")
+    if not method:
+        method = (recorded.get("orchestrator") or {}).get("use")
     # The experiment YAML describes inputs to the compiler. The prepared recipe
     # contains the method-specific bindings resolved for this particular run.
     recipe_operators = {}
@@ -3844,6 +3950,8 @@ def _build_overview_config(
                     raise ValueError("Archived recipe orchestrator must be a mapping")
                 recipe_operators = _operator_bindings(compiled)
                 recipe_options = orchestrator.get("config", {})
+                if not adapter:
+                    adapter = (compiled.get("evaluation") or {}).get("benchmark") or {}
             except recipe_errors:
                 pass  # Try the other archive layout when this recipe cannot be read.
             else:
@@ -3865,7 +3973,9 @@ def _build_overview_config(
         "primary_metric": primary_metric,
         "metric_definitions": declaration.get("metrics", {}),
         "scoring": benchmark.get("variant") or primary_metric,
-        "counts": (benchmark.get("config") or {}).get("counts"),
+        "counts": (report.get("task_counts") if isinstance(report, dict) else None)
+        or (adapter.get("config") or {}).get("counts")
+        or (benchmark.get("config") or {}).get("counts"),
         "mutator": stage_operators.get("optimize"),
         "operators": stage_operators,
         "fixed_operator_stages": fixed_stages,
@@ -3981,12 +4091,130 @@ def overview(root: Path, limit: int = 8) -> dict[str, Any]:
     return deepcopy(value)
 
 
+def _cannbench_summary(state, projection):
+    """Use final selections and omit probes in both lightweight views."""
+    state.update(
+        evaluations=[item for item in projection.get("evaluations", []) if not item.get("is_probe")],
+        attempts=len(projection.get("attempt_order") or []),
+        rounds_started=(projection.get("round_progress") or {}).get("current_round"),
+        run_id=projection.get("run_id"),
+    )
+    selected = (
+        projection.get("selected_version")
+        or (projection.get("result") or {}).get("selected_version")
+        or projection.get("group_selected_version")
+    )
+    if selected:
+        eligible = records.retained_evaluations(state["evaluations"], selected)
+        if state.get("selected_version") != selected:
+            state["retained_history"] = eligible
+        state.update(selected_version=selected, retained_evaluations=eligible)
+
+
+def _round_limit(config):
+    """Project planned rounds without changing the attempt cap used for resuming."""
+    cap = config.get("max_attempts")
+    if cap == 0:
+        return 0
+    method = config.get("method")
+    options = config.get("orchestrator_config") or {}
+    counts = config.get("counts") or {}
+    if not isinstance(options, dict) or not isinstance(counts, dict):
+        return None
+    train = counts.get("train")
+    epochs = options.get("num_epochs")
+    size = options.get("batch_size")
+
+    def positive(*values):
+        return all(type(value) is int and value > 0 for value in values)
+
+    def bounded(steps):
+        return min(steps, cap) if positive(cap) else steps
+
+    if method in ("gepa", "population"):
+        from corsi.algorithm.gepa.config import budget
+
+        if not positive(train, counts.get("val"), epochs, options.get("reflection_minibatch_size")):
+            return None
+        _, _, iterations = budget({"max_metric_calls": None, **options}, train, counts["val"])
+        return bounded(iterations)
+    if method in ("ace", "skillopt", "evo_harness"):
+        return bounded(epochs * ((train + size - 1) // size)) if positive(train, size, epochs) else None
+    if method == "dynamic_cheatsheet":
+        return bounded(train) if positive(train) else None
+    if method == "skilladam":
+        iterations = options.get("max_iterations")
+        return bounded(min(train // size, iterations)) if positive(train, size, iterations) else None
+    if method == "memevolve":
+        candidates, rounds = options.get("candidates"), options.get("rounds")
+        if positive(train, size, candidates, rounds, cap):
+            return min(rounds, train // (2 * size), cap // candidates)
+        return None
+    if method in ("component", "default", "rrsi", "tree_exploration", "artifact_group", "ahe"):
+        return cap if positive(cap) else None
+    return None
+
+
+def round_plan(summary, recipe):
+    """Keep a GEPA epoch's batch count separate from the experiment's attempt cap."""
+    flow = recipe.get("orchestrator") or {}
+    options = flow.get("config") or {}
+    method = summary.get("method") or flow.get("use")
+    display = dict(summary, method=method, orchestrator_config=options)
+    limit = _round_limit(display)
+    if limit is None and method in ("gepa", "population") and isinstance(options, dict):
+        if options.get("num_epochs") is None:
+            epoch = dict(display, max_attempts=None, orchestrator_config=dict(options, num_epochs=1))
+            return dict(round_limit=None, rounds_per_epoch=_round_limit(epoch))
+    return dict(round_limit=limit)
+
+
+def _record_summary(state, config):
+    """Use the same retained, complete measurements in list and overview responses."""
+    score_evaluations = state.get("retained_evaluations", state.get("evaluations", []))
+    latest = score_evaluations[-1] if score_evaluations else None
+    val = next(
+        (
+            item
+            for item in reversed(score_evaluations)
+            if item.get("split") == "val" and item.get("complete") is True
+        ),
+        None,
+    )
+    test = next(
+        (
+            item
+            for item in reversed(score_evaluations)
+            if item.get("split") == "test" and item.get("complete") is True
+        ),
+        None,
+    )
+    primary_metric = config["primary_metric"]
+    scored = val if state.get("selected_version") else (val or latest) if primary_metric else latest
+    return dict(
+        config=dict(config, round_limit=_round_limit(config)),
+        attempts=state.get("attempts"),
+        rounds_started=state.get("rounds_started"),
+        evaluations=len(state.get("evaluations", [])),
+        trend=_overview_trend(
+            state.get("retained_history", score_evaluations), primary_metric, config.get("metric_definitions")
+        ),
+        selected_version=state.get("selected_version"),
+        score_pending=bool(state.get("selected_version")) and val is None,
+        latest=latest.get("metrics") if latest else None,
+        val=val.get("metrics") if val else None,
+        test=test.get("metrics") if test else None,
+        score=_score_of(scored.get("metrics"), primary_metric) if scored else None,
+    )
+
+
 def _build_overview(root: Path, limit: int = 8) -> dict[str, Any]:
     """Rebuild from cached light archive readers; never copy container artifacts."""
     runs = discover_runs(root, limit=400, include_stopped_containers=False, overview_only=True)
     counts: dict[str, int] = {}
     for row in runs:
-        counts[str(row.get("status") or "no_log")] = counts.get(str(row.get("status") or "no_log"), 0) + 1
+        key = str(row.get("status") or "no_log")
+        counts[key] = counts.get(key, 0) + 1
     board: list[dict[str, Any]] = []
     jobs = read_jobs(root)["jobs"]
     summaries = _read_json(lab_state_dir(root) / "recipe-summaries.json") or {}
@@ -4009,49 +4237,15 @@ def _build_overview(root: Path, limit: int = 8) -> dict[str, Any]:
         job = jobs.get(row["name"]) or {}
         if job.get("runner") == "cannbench-product":
             projection = _cannbench_runner().read_projection(sys.modules[__name__], Path(job["run_root"]))
-            state.update(
-                evaluations=[item for item in projection.get("evaluations", []) if not item.get("is_probe")],
-                attempts=len(projection.get("attempt_order") or []),
-                rounds_started=(projection.get("round_progress") or {}).get("current_round"),
-                run_id=projection.get("run_id"),
-            )
-            selected = (
-                projection.get("selected_version")
-                or (projection.get("result") or {}).get("selected_version")
-                or projection.get("group_selected_version")
-            )
-            if selected:
-                eligible = records.retained_evaluations(state["evaluations"], selected)
-                if state.get("selected_version") != selected:
-                    state["retained_history"] = eligible
-                state.update(selected_version=selected, retained_evaluations=eligible)
+            _cannbench_summary(state, projection)
         status = row.get("status") or state["status"]
-        score_evaluations = state.get("retained_evaluations", state["evaluations"])
-        latest = score_evaluations[-1] if score_evaluations else None
-        val = next(
-            (
-                item
-                for item in reversed(score_evaluations)
-                if item.get("split") == "val" and item.get("complete") is True
-            ),
-            None,
-        )
-        test = next(
-            (
-                item
-                for item in reversed(score_evaluations)
-                if item.get("split") == "test" and item.get("complete") is True
-            ),
-            None,
-        )
         primary_metric = config["primary_metric"]
-        scored = val if state.get("selected_version") else (val or latest) if primary_metric else latest
         series = [
             {
                 "attempt": item.get("attempt"),
                 "score": _score_of(item.get("metrics"), primary_metric),
             }
-            for item in state.get("retained_history", score_evaluations)
+            for item in state.get("retained_history", state.get("retained_evaluations", state["evaluations"]))
         ]
         board.append(
             {
@@ -4060,26 +4254,12 @@ def _build_overview(root: Path, limit: int = 8) -> dict[str, Any]:
                 "kind": row.get("kind") or "host",
                 "live": bool(row.get("live")),
                 "has_archive": bool(row.get("has_archive")),
-                "attempts": state["attempts"],
-                "rounds_started": state.get("rounds_started"),
-                "evaluations": len(state["evaluations"]),
                 "tokens": row.get("tokens"),
                 "current_step": job.get("current_step"),
                 "image": job.get("image"),
                 "operator": row.get("operator"),
-                "error": row.get("sync_error") or job.get("error"),
-                "config": config,
-                "trend": _overview_trend(
-                    state.get("retained_history", score_evaluations),
-                    primary_metric,
-                    config.get("metric_definitions"),
-                ),
-                "selected_version": state.get("selected_version"),
-                "score_pending": bool(state.get("selected_version")) and val is None,
-                "latest": latest.get("metrics") if latest else None,
-                "val": val.get("metrics") if val else None,
-                "test": test.get("metrics") if test else None,
-                "score": _score_of(scored.get("metrics"), primary_metric) if scored else None,
+                "error": row.get("sync_error") or row.get("status_detail") or job.get("error"),
+                **_record_summary(state, config),
                 "series": series[-40:],
                 "updated_at": state.get("updated_at")
                 or row.get("updated_at")
@@ -4564,6 +4744,134 @@ game_replays = importlib.util.module_from_spec(_GAME_SPEC)
 _GAME_SPEC.loader.exec_module(game_replays)
 
 
+_SCOPE_ITEM = re.compile(r"[\w./*-]+")
+
+
+def display_bindings(bindings):
+    """Keep the Lab's short labels separate from the archive projection."""
+    values = dict(bindings)
+    editable = values.pop("editable", None)
+    if values.pop("frozen", False):
+        values["scope"] = "冻结评估（不可编辑）"
+    elif editable is not None:
+        values["scope"] = _scope_label(editable)
+    return values
+
+
+def _scope_label(items):
+    if not items:
+        return "无可编辑项"
+    if len(items) <= 6 and all(_SCOPE_ITEM.fullmatch(item) for item in items):
+        labels = "、".join(items)
+        if len(labels) <= 48:
+            return f"可编辑：{labels}"
+    return f"{len(items)} 条可编辑规则"
+
+
+def _failed_evaluation(run_dir, evaluation_id):
+    """Read only the committed report referenced by this failure, including its digest."""
+    for event in records.events(run_dir):
+        if event.get("kind") != "evaluation_recorded" or event.get("evaluation_id") != evaluation_id:
+            continue
+        for ref in reversed(event.get("artifacts") or []):
+            if not ref["path"].startswith("evaluations/"):
+                continue
+            fact = records.artifact(run_dir, ref)
+            if fact.get("kind") != "report":
+                continue
+            report = fact["report"]
+            if report["evaluation_id"] == evaluation_id and report["run_id"] == event["run_id"]:
+                return report
+            break
+        break
+    return None
+
+
+def _facility_guidance(run_dir, evaluation_id):
+    try:
+        report = _failed_evaluation(run_dir, evaluation_id) if run_dir else None
+        for item in (report or {}).get("items", []):
+            fatal = next((call for call in item["calls"] if call.get("fatal")), None)
+            if not fatal and item.get("failure_kind") not in ("facility", "configuration"):
+                continue
+            stage = item.get("failed_stage") or (fatal or {}).get("stage")
+            label = {"grade": "判分", "execute": "执行"}.get(stage, "评估")
+            limit = report["conditions"].get({"grade": "grading_timeout", "execute": "execution_timeout"}.get(stage))
+            if fatal and fatal.get("error") == "timeout":
+                label += "超时" + (f"（{limit} 秒）" if limit else "")
+            else:
+                label += "失败"
+            role = {"parent-val": "父本验证", "candidate-val": "候选验证", "baseline": "基线验证"}.get(
+                evaluation_id.split(":")[-1], "评估"
+            )
+            return dict(
+                code="archived_failure",
+                evaluation_id=evaluation_id,
+                stage=stage,
+                message=f"{role}（{evaluation_id}）{label}，已判分 {report['valid']}/{report['planned']} 题。"
+                "直接恢复会复用失败报告。可检查轮末记录，或用新名称重新启动实验。",
+            )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return dict(code="unverified", message="无法核实失败评估的归档。请重新载入产物，检查运行日志及归档完整性。")
+
+
+def _current_run_error(run_dir, job, run_id):
+    """CLI output can replace the evaluation ID with a user-facing failure reason."""
+    since = iso_to_ts(job.get("started_at"))
+    if not run_dir or not run_id or since is None:
+        return ""
+    if (run_dir / "logs/runtime.log").is_symlink():
+        return ""
+    for entry in reversed(_scan_runtime_log(run_dir)["entries"]):
+        if entry.get("source") != "corsi" or entry.get("run_id") != run_id:
+            continue
+        if entry.get("event") == "run_error":
+            at = iso_to_ts(entry.get("time"))
+            return str(entry.get("message") or "") if at is not None and at >= since else ""
+    return ""
+
+
+def _recovery_guidance(run_dir, job, execution, archive):
+    """Describe known blockers without dispatching work or changing any run data."""
+    if not job or job.get("kind") in ("artifact", "model") or job.get("runner") == "cannbench-product":
+        return None
+    status = execution["status"]
+    if status in ("running", "stopping"):
+        return None
+    if status == "unknown":
+        return dict(code="unknown", message="无法确认执行状态。请检查原进程或容器，重新载入产物后再试。")
+    result = archive.get("result")
+    reason = (result or {}).get("reason")
+    audit_error = _final_evaluation_failure(archive)
+    if audit_error:
+        return dict(code="no_coverage", message=audit_error)
+    error = ""
+    if status in ("failed", "interrupted"):
+        error = _current_run_error(run_dir, job, archive.get("run_id")) or str(
+            job.get("error") or execution.get("error") or ""
+        )
+    uncertain = r"termination unconfirmed|termination (?:is not confirmed|proof is incomplete)|ExecutionUncertain"
+    if re.search(uncertain, error, re.I):
+        return dict(code="uncertain", message="上次执行未确认退出。请先核对原任务是否已停止，再考虑从检查点接续。")
+    if re.search(
+        r"Run identity changed|Selected implementation changed|Frozen (?:LiteAgent implementation|experiment operation)"
+        r" changed|Prepared (?:Recipe|Benchmark dataset file|dataset manifest) changed|Benchmark data plan changed",
+        error,
+    ):
+        return dict(code="identity", message="配置、实现或输入与原运行不一致。请核对变动，按当前配置新建实验。")
+    match = re.search(r"Shared evaluation facility failed: ([\w.:-]+)", error)
+    if match:
+        return _facility_guidance(run_dir, match[1])
+    expired = result is None and archive.get("run_deadline") is not None and time.time() >= archive["run_deadline"]
+    if reason in ("budget_exhausted", "deadline") or expired:
+        label = "运行总时限已到" if expired or reason == "deadline" else "运行预算已耗尽"
+        return dict(code="limit", message=f"{label}。请在新实验中调整限制，原目录恢复不会重置额度。")
+    if not run_dir and status == "failed" and job.get("current_step") == "prepare":
+        return dict(code="prepare", message="准备阶段失败，尚无运行归档。请检查准备日志，修正配置后新建实验。")
+    return None
+
+
 def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]:
     """Return the full read model the lab UI shows for one run."""
     run_root, container = resolve_run_root(root, name, refresh=refresh)
@@ -4611,7 +4919,6 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
             concurrency=None,
         )
     else:
-        _scan_runtime_log(run_dir)
         archive = _read_archive(run_dir)
         status = "unknown"
     if is_cannbench:
@@ -4633,6 +4940,7 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
         execution,
         sync_error=(terminal_sync or {}).get("error")
         or (_read_mirror_meta(run_root).get("sync_error") if container is not None else None),
+        exit_synced=(terminal_sync or {}).get("success") is True,
     )
     for call in archive.get("calls") or []:
         if not call.get("finished_at") and execution["status"] not in ("running", "stopping"):
@@ -4714,6 +5022,29 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
     if container is not None and phase.get("max_attempts") is None and container.get("max_attempts"):
         phase["max_attempts"] = container["max_attempts"]
     config = _overview_config(root, {"name": name, "run_root": str(run_root), "run_dir": run_dir}, job or {}, {})
+    for key, value in display_bindings(archive.get("bindings") or {}).items():
+        if not config.get(key):
+            config[key] = value
+    prepared = archive.get("benchmark_summary") or {}
+    if prepared.get("counts"):
+        config["counts"] = prepared["counts"]
+    elif not config.get("counts") and isinstance(report_payload, dict):
+        config["counts"] = report_payload.get("task_counts")
+    for key in ("primary_metric", "metric_definitions"):
+        if not config.get(key) and prepared.get(key):
+            config[key] = prepared[key]
+    if not config.get("method"):
+        config["method"] = archive.get("optimization_flow")
+    config["round_limit"] = _round_limit(config)
+    if status == "completed" and result and result.get("reason") in ("attempt_limit", "epoch_limit"):
+        count = phase.get("attempts_started")
+        if count and count == config["round_limit"]:
+            phase["round_summary"] = "已完成计划轮次"
+            attempts = archive.get("attempts") or {}
+            if len(attempts) == count and all(a.get("reason") == "perfect_minibatch" for a in attempts.values()):
+                phase["round_summary"] += f" · {count} 轮采样均满分，未生成新候选"
+            phase["label"] = phase["round_summary"]
+    guidance = _recovery_guidance(run_dir, job, execution, archive)
     return {
         "success": True,
         "name": name,
@@ -4729,8 +5060,10 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
         "experiment_status": "finished" if result is not None else "unfinished",
         "sync": sync,
         "calls": archive.get("calls") or [],
+        "recovery": guidance,
         "resume_available": bool(
-            run_dir
+            not guidance
+            and run_dir
             and (job or {}).get("kind") not in ("artifact", "model")
             and (
                 execution["status"] in ("stopped", "interrupted", "failed")
@@ -4747,6 +5080,8 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
             )
         ),
         "checkpoint_available": bool(run_dir and (run_dir / RECIPE_IDENTITY).is_file()),
+        "latest_checkpoint": archive.get("latest_checkpoint"),
+        "source_checkpoint": archive.get("source_checkpoint"),
         "observation_status": archive.get("observation_status"),
         "phase": phase,
         "cannbench_resume": is_cannbench
@@ -5097,6 +5432,8 @@ def save_experiment_yaml(root: Path, payload: dict[str, Any], *, surface=None) -
     config = _parse_experiment_yaml(content, root=root)
     _reject_yaml_credentials(config)
     target_dir = _workspace_config_dir(root, "generated")
+    if _has_scope_query(root) and not _is_standalone_workspace(root):
+        _check_docker_splits(root, config, target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / f"{name}.yaml"
     with tempfile.NamedTemporaryFile(
@@ -5112,6 +5449,8 @@ def save_experiment_yaml(root: Path, payload: dict[str, Any], *, surface=None) -
         stream.write(content)
     try:
         resolved = resolve_experiment(root, draft.relative_to(root).as_posix())
+        if _has_scope_query(root) and not _is_standalone_workspace(root):
+            models.check_broker_policy(root, resolved["config"])
         if models.registry.get():
             models.registry.get().validate_experiment(resolved["config"])
         if surface is None:
@@ -5426,6 +5765,11 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             expanded["loop"].pop("stage_overrides", None)
             expanded["loop"].pop("candidate_train", None)
         models.bind_experiment(root, expanded, payload)
+        if unified_scope:
+            _portable_experiment_inputs(root, expanded, target_dir)
+            if not _is_standalone_workspace(root):
+                _check_docker_splits(root, expanded, target_dir)
+                models.check_broker_policy(root, expanded, inherit=True)
         if models.registry.get():
             models.registry.get().validate_experiment(expanded)
         _reject_yaml_credentials(expanded)
@@ -5450,18 +5794,20 @@ def docker_mount(source: Path, target: str, readonly: bool = False) -> str:
 
 
 _IMAGE_PYTHON_CACHE: dict[str, str] = {}
-_IMAGE_PYTHON_FALLBACK = "/opt/rsi-agents/bin/python"
+_IMAGE_PYTHON_FALLBACK = "/opt/corsi-env/bin/python"
 
 
 def _image_python(image: str) -> str:
     """Return an interpreter inside ``image`` that can import ``corsi`` (cached)."""
-    cached = _IMAGE_PYTHON_CACHE.get(image)
+    identity = docker_text(["image", "inspect", image, "--format", "{{.Id}}"], timeout=5)
+    cached = _IMAGE_PYTHON_CACHE.get(identity) if identity else None
     if cached:
         return cached
     docker = _docker_bin()
     if docker:
         probe = (
-            "for p in /opt/rsi-agents/bin/python /opt/corsi-env/bin/python python3 python; do "
+            "for p in /opt/corsi-env/bin/python /opt/rsi-agents/bin/python "
+            "/opt/rsi-agents/bin/python3 python3 python; do "
             'if "$p" -c "import corsi" >/dev/null 2>&1; then printf "%s" "$p"; exit 0; fi; '
             "done; exit 3"
         )
@@ -5473,6 +5819,8 @@ def _image_python(image: str) -> str:
                     "--rm",
                     "--pull",
                     "never",
+                    "--network",
+                    "none",
                     "--entrypoint",
                     "sh",
                     image,
@@ -5485,7 +5833,8 @@ def _image_python(image: str) -> str:
             )
             found = (result.stdout or "").strip()
             if result.returncode == 0 and found:
-                _IMAGE_PYTHON_CACHE[image] = found
+                if identity:
+                    _IMAGE_PYTHON_CACHE[identity] = found
                 return found
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -5588,6 +5937,8 @@ def build_pipeline(
     config_id = None
     if "prepare" in steps:
         path = _config_path(root, experiment_rel)
+        if _has_scope_query(root):
+            _check_docker_splits(root, load_mapping(path)[0], path.parent)
         config_id = (PurePosixPath("/opt/corsi") / _relative_to(root, path)).as_posix()
     run_root = (local_runs_dir(root) / run_name).resolve()
     managed = not checkpoint_branch and _uses_managed_experiments(root, run_root)
@@ -5596,12 +5947,7 @@ def build_pipeline(
     cache_dir.mkdir(parents=True, exist_ok=True)
     dataset_cache = docker_mount(cache_dir.resolve(), "/cache")
     inputs = []
-    for name in (
-        "corsi",
-        "examples",
-        "pyproject.toml",
-        WORKSPACE_CONFIGS.as_posix(),
-    ):
+    for name in (*DOCKER_INPUT_DIRS, "pyproject.toml"):
         if (root / name).exists():
             inputs.extend(("--mount", docker_mount((root / name).resolve(), f"/opt/corsi/{name}", readonly=True)))
     source_mount = []
@@ -5902,8 +6248,13 @@ def _ensure_broker(root: Path, project: str, env_file: Path | None) -> None:
 def start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     with _CONTROL_LOCK:
         name = str(payload.get("run_name") or payload.get("name") or "")
-        if (read_jobs(root)["jobs"].get(name) or {}).get("source") == "adopted":
+        job = read_jobs(root)["jobs"].get(name) or {}
+        if job.get("source") == "adopted":
             raise LabError("RUN_CONFLICT", "运行名已用于接管容器，请换名或使用恢复入口")
+        steps = payload.get("steps") or PIPELINE_STEPS
+        if "run" in steps and "prepare" not in steps and job.get("kind") not in ("artifact", "model"):
+            if job or _is_checkpoint_branch(local_runs_dir(root) / _safe_name(name, "运行名")):
+                return resume_run(root, dict(payload, name=name))
         return _start_run(root, payload)
 
 
@@ -5969,6 +6320,8 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             worker_cfg = agent_config.get("worker") or {}
             backend = agent_config.get("backend")
         needs_broker = bool(runtime_cfg.get("container_image") or worker_cfg.get("container_image"))
+        if needs_broker and not standalone:
+            models.check_broker_policy(root, cfg)
         if "prepare" in steps and not payload.get("env_file"):
             env_file = models.run_environment(root, payload, cfg, needs_broker) or env_file
         if needs_broker:
@@ -6032,6 +6385,11 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         }
     if payload.get("confirm") is not True:
         raise LabError("CONFIRM_REQUIRED", "真正运行会调用真实模型并产生费用，需要 confirm=true")
+    if standalone and sys.platform == "win32":
+        raise LabError(
+            "STANDALONE_PLATFORM",
+            "独立工作区不支持原生 Windows。请在 WSL2 的 Linux 文件系统中启动 Lab，或打开源码仓库使用 Docker。",
+        )
     if not standalone:
         if not _docker_bin():
             raise LabError("DOCKER_MISSING", "未找到 docker，无法启动实验容器")
@@ -6405,6 +6763,7 @@ def _paper_compile(root: Path, run_root: Path, files: dict[str, bytes], config: 
             runtime,
             manifest.get("runtime_image") or ARTIFACT_IMAGE,
             docker_images=manifest.get("docker_images") or [config["image"]],
+            python=manifest.get("runtime_python"),
         )
         argv[-1:-1] = ["--network", "none"]
         argv += [
@@ -6678,12 +7037,35 @@ def run_preparation_step(run_name: str, argv: list[str], log_path: Path) -> int:
     return _wait_step(run_name, _start_step(run_name, argv, log_path))
 
 
+def _failed_check_diagnostic(line):
+    try:
+        report = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(report, dict) or not isinstance(report.get("checks"), list):
+        return None
+    for item in report["checks"]:
+        if not isinstance(item, dict) or item.get("status") != "fail" or not item.get("required"):
+            continue
+        reason = item.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            message = f"{item.get('id', '检查失败')}：{reason.strip()}"
+            if item.get("remediation"):
+                message += f"。建议：{item['remediation']}"
+            return message[:600]
+    return None
+
+
 def _operation_diagnostic(log_path: Path) -> str:
     # An operation diagnostic is shown verbatim; it never decides business results.
     try:
         with log_path.open("rb") as stream:
-            stream.seek(max(0, log_path.stat().st_size - 2000))
+            stream.seek(max(0, log_path.stat().st_size - 65536))
             lines = stream.read().decode("utf-8", "replace").splitlines()
+        if lines and lines[-1].startswith("{"):
+            diagnostic = _failed_check_diagnostic(lines[-1])
+            if diagnostic:
+                return diagnostic
         return " ".join(lines[-3:])[-600:] or log_path.name
     except OSError:
         return log_path.name
@@ -6870,7 +7252,7 @@ def execution_state(root: Path, name: str, job=None, container=None, *, inspecti
 
 
 _RUN_DISPLAY = {}
-_RUN_DISPLAY_LOCK = threading.Lock()
+_RUN_DISPLAY_LOCK = threading.RLock()
 
 
 def _terminal_display_path(root, name):
@@ -6887,22 +7269,87 @@ def _clear_run_display(root, name):
             pass
 
 
+def _terminal_receipt(root, name, generation):
+    with _RUN_DISPLAY_LOCK:
+        saved = _RUN_DISPLAY.get((str(root), name))
+        if saved is None:
+            saved = _read_json(_terminal_display_path(root, name))
+        if not isinstance(saved, dict) or not isinstance(saved.get("usage"), dict) or not saved.get("status"):
+            return {}
+        if generation is not None and saved.get("generation") != generation:
+            return {}
+        return saved
+
+
+def _store_display(root, name, receipt):
+    """Replace a receipt under the display lock. Never persist live observations."""
+    key = (str(root), name)
+    if len(_RUN_DISPLAY) >= 512 and key not in _RUN_DISPLAY:
+        _RUN_DISPLAY.pop(next(iter(_RUN_DISPLAY)))
+    _RUN_DISPLAY[key] = receipt
+    if receipt["finalized"] and receipt.get("generation") is not None:
+        try:
+            _write_json(_terminal_display_path(root, name), receipt)
+        except OSError:
+            pass
+
+
+def _audit_legacy_receipt(root, row, saved):
+    archive = _list_run_state(root, Path(row["run_dir"]))
+    if archive.get("error") or not isinstance(archive.get("result"), dict):
+        return saved["status"]
+    name = row["name"]
+    status, _ = _audited_display(saved["status"], {}, archive)
+    with _RUN_DISPLAY_LOCK:
+        current = _terminal_receipt(root, name, None)
+        if current != saved:
+            return current.get("status", "unknown")
+        _store_display(root, name, dict(saved, status=status, audited=True))
+    return status
+
+
 def _sync_exited_archive(root, name, job, container):
     """Read a fresh mirror before accepting terminal usage."""
     generation = (job or {}).get("started_at")
-    with _RUN_DISPLAY_LOCK:
-        previous = _RUN_DISPLAY.get((str(root), name))
-        if previous and previous[3] and previous[1] == "completed":
-            if generation is None or previous[0] == generation:
-                return None
+    previous = _terminal_receipt(root, name, generation)
+    if previous.get("finalized") and previous.get("exit_synced"):
+        return None
     if container.get("mirror_only"):
         return _pull_volume_run(root, container, force=True)
     return sync_container_run(root, container, force=True)
 
 
-def _run_display_state(root, name, job, archive, execution, *, sync_error=None):
+def _final_evaluation_failure(archive):
+    """A committed audit with zero coverage does not measure answer quality."""
+    result = archive.get("result")
+    if not isinstance(result, dict):
+        return None
+    selected = archive.get("selected_version") or result.get("selected_version")
+    for row in reversed(archive.get("evaluations") or []):
+        if row.get("split") != "test" or any(row.get(k) for k in ("is_probe", "is_showcase", "attempt_id")):
+            continue
+        if selected and row.get("snapshot_id") != selected:
+            continue
+        if row.get("complete") is not True or row.get("coverage") != 0:
+            return None
+        attempts = archive.get("attempts")
+        if isinstance(attempts, dict) and any(
+            "Broker create failed" in str(item.get("reason")) for item in attempts.values()
+        ):
+            return "最终评测覆盖率为 0%，Broker 创建任务失败。请核对推理策略、调用上限和镜像后从模板新建实验。"
+        return "最终评测覆盖率为 0%，没有有效作答。请检查任务执行记录后从模板新建实验。"
+    return None
+
+
+def _audited_display(status, execution, archive):
+    audit_error = _final_evaluation_failure(archive) if status == "completed" else None
+    if audit_error:
+        return "failed", dict(execution, error=audit_error)
+    return status, execution
+
+
+def _run_display_state(root, name, job, archive, execution, *, sync_error=None, exit_synced=False):
     job = job or {}
-    key = (str(root), name)
     generation = job.get("started_at") or archive.get("run_id")
     usage = dict(archive.get("usage") or {})
     tokens = usage.get("reported_tokens")
@@ -6912,7 +7359,8 @@ def _run_display_state(root, name, job, archive, execution, *, sync_error=None):
     if execution.get("source") == "archive_copy":
         # Snapshot labels must expire with the archive signature, not become
         # a frozen execution receipt reused after this directory changes.
-        return execution["status"], execution, usage
+        status, execution = _audited_display(execution["status"], execution, archive)
+        return status, execution, usage
     read_error = sync_error or archive.get("error") or "; ".join(usage.get("errors") or [])
     status = execution["status"]
     if status == "exited":
@@ -6921,50 +7369,55 @@ def _run_display_state(root, name, job, archive, execution, *, sync_error=None):
             execution = dict(execution, error=read_error or "执行已退出，正式结果尚不可用")
     if status == "interrupted":
         status = "failed"
+    status, execution = _audited_display(status, execution, archive)
 
     with _RUN_DISPLAY_LOCK:
         path = _terminal_display_path(root, name)
-        previous = _RUN_DISPLAY.get(key)
-        if previous is None:
-            saved = _read_json(path) or {}
-            if isinstance(saved, dict) and isinstance(saved.get("usage"), dict):
-                previous = (
-                    saved.get("generation"),
-                    saved.get("status"),
-                    saved["usage"],
-                    saved.get("finalized") is True,
-                )
-        if previous and generation is not None and previous[0] != generation:
-            previous = None
-        if previous and (previous[1] != "completed" or previous[3]):
+        previous = _terminal_receipt(root, name, generation)
+        if previous and (previous.get("status") != "completed" or previous.get("finalized")):
             if execution["status"] == "unknown" or (status == "unknown" and read_error):
-                return previous[1], execution, dict(previous[2])
+                status, execution = _audited_display(previous["status"], execution, archive)
+                if status != previous["status"] and not archive.get("error"):
+                    _store_display(root, name, dict(previous, status=status, audited=True))
+                    _invalidate_display_views(root)
+                return status, execution, dict(previous["usage"])
         finalized = False
+        changed = False
+        synced = exit_synced and not read_error
         if status in ("completed", "stopped", "failed"):
             if read_error:
                 execution = dict(execution, error=execution.get("error") or read_error)
-            if previous and previous[1] == status and previous[3]:
-                usage = dict(previous[2])
+            if previous.get("status") == status and previous.get("finalized"):
+                usage = dict(previous["usage"])
                 finalized = True
+                changed = synced and not previous.get("exit_synced")
+                synced = synced or previous.get("exit_synced", False)
             elif not read_error:
                 finalized = True
-                _OVERVIEW_CACHE.clear()
-                _COMPARE_CACHE.clear()
-                if generation is not None:
-                    try:
-                        _write_json(path, dict(generation=generation, status=status, usage=usage, finalized=True))
-                    except OSError:
-                        pass
-        elif status == "running" and previous and previous[3]:
+                changed = True
+        elif status == "running" and previous.get("finalized"):
             try:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
         if status != "unknown":
-            if len(_RUN_DISPLAY) >= 512 and key not in _RUN_DISPLAY:
-                _RUN_DISPLAY.pop(next(iter(_RUN_DISPLAY)))
-            _RUN_DISPLAY[key] = (generation, status, usage, finalized)
+            receipt = dict(
+                generation=generation, status=status, usage=usage, finalized=finalized,
+                audited=finalized, exit_synced=synced,
+            )
+            if receipt != previous:
+                _store_display(root, name, receipt)
+            if changed:
+                _invalidate_display_views(root)
     return status, execution, usage
+
+
+def _invalidate_display_views(root):
+    _COMPARE_CACHE.clear()
+    try:
+        _invalidate_overview(root)
+    except OSError:
+        pass
 
 
 def _framework_run_entry(item):
@@ -6990,13 +7443,14 @@ def _framework_run_entry(item):
 
 _CHECKPOINT_REQUEST = """
 import json, sys
-from corsi.kernel.checkpoint import branch, catalog
 action, directory = sys.argv[1:]
 request = json.load(sys.stdin)
 try:
     if action == "list":
+        from corsi.kernel.checkpoint import catalog
         result = catalog.history(directory)
     else:
+        from corsi.kernel.checkpoint import branch
         result = getattr(branch, action)(directory, **request)
     print(json.dumps({"result": result}))
 except (OSError, ValueError, RuntimeError) as exc:
@@ -7007,7 +7461,16 @@ except (OSError, ValueError, RuntimeError) as exc:
 def _checkpoint_query(root, action, directory, request):
     if sys.platform != "win32":
         return framework_json(root, _CHECKPOINT_REQUEST, action, directory, payload=request)
-    # The framework requires POSIX. Never expose the live workspace or model credentials.
+    # The read-only catalog has no POSIX execution requirements. Read the NTFS
+    # archive locally instead of crossing the Docker mount for each artifact.
+    if action == "list" and (root / "corsi/kernel/checkpoint/catalog.py").is_file():
+        try:
+            return framework_json(root, _CHECKPOINT_REQUEST, action, directory, payload=request)
+        except LabError as exc:
+            if exc.code != "YAML_VALIDATOR":
+                raise
+            # Standalone installations may only have a usable framework inside Docker.
+    # Preview and create construct components. Keep them inside the isolated runtime.
     docker = _docker_bin()
     if not docker:
         raise LabError("DOCKER_MISSING", "Windows 检查点需要 Docker Desktop，请先启动 Docker")
@@ -7210,10 +7673,19 @@ def resume_run(root: Path, payload: dict[str, Any]):
         busy = state["status"] in ("running", "stopping", "unknown") and not fresh_branch
         if busy or (thread and thread.is_alive()):
             raise LabError("RUN_BUSY", "执行尚未确认退出，不能恢复")
+        if job and not fresh_branch:
+            directories = discover_run_dirs(run_root)
+            directory = directories[0][1] if directories else None
+            archive = _read_archive(directory) if directory else {}
+            guidance = _recovery_guidance(directory, job, state, archive)
+            if guidance:
+                raise LabError("RESUME_BLOCKED", guidance["message"])
         if branch:
             return _resume_branch(root, name, run_root, payload, job)
         if job and job.get("experiment") and container is None:
-            return start_run(
+            if job.get("source") == "adopted":
+                raise LabError("RESUME_ENTRY_UNKNOWN", "无法确认接管容器的原运行入口")
+            return _start_run(
                 root,
                 dict(
                     payload,

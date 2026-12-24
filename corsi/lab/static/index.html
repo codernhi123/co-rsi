@@ -10,8 +10,8 @@
     />
     <link rel="stylesheet" href="./fonts.css?v=20261116-startup" />
     <link rel="stylesheet" href="./experiment-assistant.css?v=20261118-mingshi-bee" />
-    <script src="./theme.js?v=20261117-theme"></script>
-    <link rel="stylesheet" href="./styles.css?v=20261217-roles-recovery" />
+    <script src="./theme.js?v=20261223-sync"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261223-retry" />
     <link rel="stylesheet" href="./model-settings.css?v=20261217-harness" />
   </head>
   <body class="booting">
@@ -23,98 +23,59 @@
         <progress id="startupProgress" max="2" value="0" aria-label="工作台加载进度"></progress>
       </div>
     </section>
-    <div id="agentPage" data-page="agent" hidden></div>
     <div class="scanline" aria-hidden="true"></div>
-
     <header class="topbar">
       <div class="brand">
-        <span class="brand-glyph">∞</span>
-        <span class="brand-name">CO<span class="brand-slash">-</span>RSI</span>
-        <span class="brand-tag">EVOLUTION WORKBENCH</span>
+        <svg width="38" height="28" viewBox="0 0 76 50" aria-hidden="true">
+          <defs><linearGradient id="brandWave"><stop stop-color="#08bafd"/><stop offset=".48" stop-color="#3066ff"/><stop offset="1" stop-color="#9763ff"/></linearGradient></defs>
+          <path d="M38 25C27 9 22 8 17 8C0 8 0 42 17 42C31 42 45 8 59 8C76 8 76 42 59 42C52 42 47 38 38 25Z" fill="none" stroke="url(#brandWave)" stroke-width="8"/>
+        </svg>
+        <span class="brand-name">Co-RSI</span>
       </div>
-      <span id="hostState" class="chip idle">连接宿主…</span>
-      <div class="rootbox">
-        <span class="prompt">root&#8594;</span>
-        <input id="rootInput" spellcheck="false" placeholder="CO-RSI 项目根目录的绝对路径" />
-        <button id="rootBtn" class="btn ghost small">连接</button>
-      </div>
+      <nav class="workbench-nav" aria-label="Co-RSI 导航">
+        <a href="#/agent" data-nav="agent" id="agentLink" hidden>Co-RSI Agent</a>
+        <a href="#/runs" data-nav="runs">实验记录</a>
+        <a href="#/new" data-nav="new">新建实验</a>
+        <a href="#/settings" data-nav="settings">环境配置</a>
+      </nav>
       <div class="topbar-right">
-        <span id="clock" class="clock">--:--:--</span>
-        <button id="themeToggle" class="btn ghost small theme-toggle" type="button" aria-label="亮色主题" aria-pressed="false">
+        <details id="workspaceMenu" class="workspace-menu">
+          <summary>工作区 <span aria-hidden="true">⌄</span></summary>
+          <div class="workspace-content">
+            <span id="hostState" class="chip idle">连接宿主…</span>
+            <label for="rootInput">Co-RSI 项目根目录</label>
+            <div class="rootbox">
+              <input id="rootInput" spellcheck="false" placeholder="项目根目录的绝对路径" />
+              <button id="rootBtn" class="btn ghost small">连接</button>
+            </div>
+          </div>
+        </details>
+        <button id="themeToggle" class="btn ghost small theme-toggle" type="button" aria-label="切换至亮色主题">
           <span aria-hidden="true">☀</span><span>亮色</span>
         </button>
       </div>
     </header>
-
-    <nav class="workbench-nav" aria-label="CO-RSI 导航">
-      <a href="#/agent" data-nav="agent" id="agentLink" hidden>Co-RSI Agent</a>
-      <a href="#/" data-nav="overview" aria-current="page">概览</a>
-      <a href="#/new" data-nav="new">新建实验</a>
-      <a href="#/runs" data-nav="runs">实验记录</a>
-      <a href="#/settings" data-nav="settings">环境配置</a>
-    </nav>
+    <section id="experimentContext" aria-label="当前实验" hidden>
+      <div class="context-identity">
+        <a href="#/runs" class="route-back">实验记录</a><span aria-hidden="true">/</span>
+        <strong id="contextTitle"></strong><span id="contextId"></span>
+      </div>
+      <nav id="viewSwitch" aria-label="切换实验视图">
+        <a id="conversationLink">Agent 对话</a><a id="experimentLink">实验详情</a>
+      </nav>
+    </section>
+    <section id="startupError" class="startup-error" role="alert" hidden>
+      <strong id="startupErrorTitle">无法打开工作区</strong>
+      <p id="startupErrorMessage"></p>
+      <button id="startupRetry" class="btn primary" type="button">重新加载</button>
+    </section>
+    <div id="agentPage" data-page="agent" hidden></div>
 
     <main class="layout">
       <div id="routeLoading" class="route-loader" role="status" aria-label="正在加载页面" hidden>
         <div class="route-pulse" aria-hidden="true"></div>
       </div>
       <section data-page="settings" id="modelSettingsPage" aria-label="环境配置" hidden></section>
-      <section class="panel overview" data-page="overview" aria-label="实验概览">
-        <div class="lab-heading">
-          <h2>实验概览</h2>
-          <span class="lab-caption" id="overviewTime"></span>
-          <button id="analyticsRefresh" class="lab-action"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-1 6M20 4v6h-6"/></svg>刷新</button>
-          <a class="lab-action primary" href="#/new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建实验</a>
-        </div>
-        <div class="lab-warning" id="overviewWarning" role="status" hidden></div>
-        <div class="overview-hero" id="ticker">
-          <div class="overview-total">
-            <details class="overview-scope">
-              <summary title="查看统计范围">实验总数 <span aria-hidden="true">i</span></summary>
-              <p>概览统计最近最多 400 项，不额外扫描已结束容器。实验记录最多显示 200 项，默认包含已结束容器，并会重新核对状态。</p>
-            </details>
-            <strong id="tickTotal">—</strong>
-            <svg class="overview-art" viewBox="0 0 300 160" aria-hidden="true">
-              <defs>
-                <linearGradient id="layerFace" x1="0" y1="0" x2=".9" y2=".8">
-                  <stop stop-color="#f5ffff"/><stop offset=".38" stop-color="#89d8ff"/><stop offset="1" stop-color="#3666fb"/>
-                </linearGradient>
-                <linearGradient id="layerSide">
-                  <stop stop-color="#789dff"/><stop offset=".5" stop-color="#1b55fc"/><stop offset="1" stop-color="#67ceff"/>
-                </linearGradient>
-                <g id="labLayer" stroke-linejoin="round">
-                  <path d="M70 51v8q0 4 6 7l67 32q7 3 14 0l67-32q6-3 6-7v-8Z" fill="url(#layerSide)"/>
-                  <path d="M76 45l67-32q7-3 14 0l67 32q12 6 0 12l-67 32q-7 3-14 0L76 57q-12-6 0-12Z" fill="url(#layerFace)" stroke="#e8faff" stroke-width="1.6"/>
-                </g>
-              </defs>
-              <g stroke="currentColor" stroke-width=".8" fill="none" opacity=".3">
-                <path d="M5 19l279 134M15 132L280 5M24 80l126 61 126-61-126-61Z" stroke-dasharray="3 4"/>
-                <ellipse cx="150" cy="81" rx="141" ry="47" transform="rotate(-15 150 81)"/>
-              </g>
-              <g fill="currentColor"><circle cx="35" cy="121" r="3"/><circle cx="268" cy="39" r="3"/><circle cx="80" cy="31" r="2"/></g>
-              <use href="#labLayer" y="48" opacity=".64"/><use href="#labLayer" y="24" opacity=".82"/>
-              <use href="#labLayer"/>
-              <path d="M102 57l31-15 18 9 36-17m-19-1 19 1-3 10" fill="none" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </div>
-          <div class="overview-mix">
-            <div class="status-links">
-              <button data-run-status="running"><span>运行中</span><strong id="tickRunning">—</strong></button>
-              <button data-run-status="completed"><span>已结束</span><strong id="tickCompleted">—</strong></button>
-              <button data-run-status="failed"><span>失败或中断</span><strong id="tickFailed">—</strong></button>
-              <button data-run-status="other" title="含已停止、准备中、待确认等状态"><span>其他</span><strong id="tickOther">—</strong></button>
-            </div>
-            <div id="chartStatusLegend" class="status-distribution" aria-hidden="true"></div>
-          </div>
-        </div>
-        <div class="recent-heading">
-          <h3>最近实验</h3>
-          <span class="lab-caption" id="tickEvals"></span>
-          <a href="#/runs" id="allRuns">全部记录 <span aria-hidden="true">→</span></a>
-        </div>
-        <div id="recentRuns"></div>
-      </section>
-
       <aside id="experimentConfig" class="panel config" data-page="new" hidden>
         <div class="gallery-notice" id="galleryNotice" hidden>
           <p id="galleryMessage" role="status"></p>
@@ -331,33 +292,41 @@
         <div class="lab-heading">
           <h2 id="runsTitle">实验记录</h2>
           <span class="lab-caption" id="runCount" role="status"></span>
-          <div class="runs-tools">
-            <label><input type="checkbox" id="autoRefresh" checked />自动刷新</label>
-            <label title="同时扫描已结束的 Docker 容器，不影响本地记录"><input type="checkbox" id="showStopped" checked />含已结束容器</label>
-          </div>
           <button id="refreshBtn" class="lab-action"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-1 6M20 4v6h-6"/></svg>刷新</button>
           <button id="compareToggle" class="lab-action primary" aria-pressed="false">对比实验</button>
         </div>
         <div class="lab-warning" id="runsWarning" role="status" hidden></div>
+        <div class="lab-warning" id="overviewWarning" role="status" hidden></div>
+        <div class="status-links" id="ticker" role="group" aria-label="按状态筛选">
+          <button data-run-status="all">全部 <strong id="tickTotal">—</strong></button>
+          <button data-run-status="running">运行中 <strong id="tickRunning">—</strong></button>
+          <button data-run-status="completed">已结束 <strong id="tickCompleted">—</strong></button>
+          <button data-run-status="failed">失败或中断 <strong id="tickFailed">—</strong></button>
+          <button data-run-status="other" title="含已停止、准备中、待确认等状态">其他 <strong id="tickOther">—</strong></button>
+        </div>
         <div class="run-filters">
           <label class="run-search">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg>
-            <input type="search" id="runFilter" placeholder="搜索实验名称" aria-label="搜索实验名称" spellcheck="false" />
+            <input type="search" id="runFilter" placeholder="搜索实验名称、基准或策略" aria-label="搜索实验名称、基准或策略" spellcheck="false" />
           </label>
-          <select id="runStatus" aria-label="筛选实验">
-            <option value="all">全部状态</option>
-            <option value="running">运行中</option>
-            <option value="completed">已结束</option>
-            <option value="failed">失败或中断</option>
-            <option value="other">其他状态</option>
-            <option value="archive">仅归档副本</option>
-          </select>
           <select id="runOrder" aria-label="记录排序">
             <option value="recent">最近更新</option>
             <option value="oldest">最早更新</option>
             <option value="tokens">Token 从高到低</option>
             <option value="name">名称 A–Z</option>
           </select>
+          <details class="list-options" id="listOptions">
+            <summary>筛选与显示 <span aria-hidden="true">⌄</span></summary>
+            <div class="list-options-menu">
+              <label><input type="checkbox" id="archiveOnly" />仅归档副本</label>
+          <div class="runs-tools">
+            <label><input type="checkbox" id="autoRefresh" checked />自动刷新</label>
+            <label title="同时扫描已结束的 Docker 容器，不影响本地记录"><input type="checkbox" id="showStopped" checked />含已结束容器</label>
+          </div>
+              <p>统计当前搜索范围，最多 200 项。点击状态可筛选。</p>
+              <p id="workspaceStats"></p><span id="overviewTime"></span>
+            </div>
+          </details>
           <button id="runReset" type="button">重置</button>
         </div>
         <div id="compareSelection" class="compare-selection" hidden>
@@ -367,7 +336,7 @@
           <button id="compareStart" class="lab-action primary" type="button" disabled>开始对比</button>
         </div>
         <div class="runlist-head" aria-hidden="true">
-          <span>实验名称</span><span>来源</span><span>状态</span><span>已记录 Token</span><span>更新时间</span>
+          <span>实验名称</span><span>策略</span><span>状态</span><span>轮次</span><span>成绩</span><span>Token</span><span>更新时间</span><span>更多</span>
         </div>
         <div id="runList" class="runlist"></div>
       </section>
@@ -404,7 +373,6 @@
       </section>
 
       <section class="panel detail" data-page="detail" hidden>
-        <div class="panel-head"><a class="route-back" href="#/runs">← 返回实验记录</a></div>
         <p id="detailEmpty" class="empty" role="status" hidden></p>
         <div id="detailBody" hidden>
           <div class="detail-head">
@@ -595,12 +563,13 @@
       <img src="./bee-static.png?v=20261118-mingshi" alt="" draggable="false" width="96" height="96" />
     </button>
     <dialog id="recoveryDialog" class="yaml-dialog" aria-labelledby="recoveryTitle">
-      <h2 id="recoveryTitle">上次执行未确认退出</h2>
-      <p>原实验不能直接续跑。可从已提交的轮末检查点创建新分支，保留原实验。中断轮次需要重新执行。</p>
+      <h2 id="recoveryTitle">恢复方案</h2>
+      <p id="recoveryReason"></p>
       <section id="recoverySummary" role="status"></section>
-      <p>创建分支不会调用模型。请确认旧任务已退出，再在新分支中点击「恢复」。Windows 分支使用 Docker，运行可能产生费用。</p>
+      <p>创建分支或草稿会保留原实验，不会调用模型。请先确认旧任务已退出。启动新运行可能产生费用。</p>
       <footer>
         <button id="recoveryCancel" class="btn ghost">取消</button>
+        <button id="recoveryDraft" class="btn ghost" hidden>用原配置新建草稿</button>
         <button id="recoveryOther" class="btn ghost">选择其他历史点</button>
         <button id="recoveryCreate" class="btn" disabled>从检查点创建分支</button>
       </footer>
@@ -665,11 +634,11 @@
       </div>
     </div>
     <div id="toast" class="toast" hidden></div>
-    <script src="./host-bridge.js?v=20261217-agent"></script>
+    <script src="./host-bridge.js?v=20261223-retry"></script>
     <script src="./model-settings.js?v=20261217-harness"></script>
-    <script src="./agent-view.js?v=20261222-preflight"></script>
-    <script src="./agent.js?v=20261222-preflight"></script>
-    <script src="./app.js?v=20261222-runs-recovery"></script>
-    <script src="./experiment-assistant.js?v=20261217-agent"></script>
+    <script src="./agent-view.js?v=20261224-epochs"></script>
+    <script src="./agent.js?v=20261224-epochs"></script>
+    <script src="./app.js?v=20261224-recovery"></script>
+    <script src="./experiment-assistant.js?v=20261224-epochs"></script>
   </body>
 </html>

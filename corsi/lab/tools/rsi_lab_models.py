@@ -327,6 +327,45 @@ def run_environment(root, payload, experiment, broker):
     return path
 
 
+def check_broker_policy(root, config, *, inherit=False):
+    """Validate Compose-backed tasks against the checkout's trusted service limits."""
+    import yaml
+
+    path = root / "corsi/substrate/sandbox/broker.yaml"
+    if not path.is_file():
+        return
+    policy = yaml.safe_load(path.read_text(encoding="utf-8"))
+    target = config.get("target") or {}
+    for role, options in (("Target", target.get("runtime")), ("Worker", active_worker(config))):
+        if not isinstance(options, dict) or not options.get("container_image"):
+            continue
+        image = options["container_image"]
+        if image not in policy["images"]:
+            raise ValueError(f"{role} 的 container_image {image} 未获 Broker 授权，请选择已授权的镜像。")
+        model = policy.get("model") or (policy.get("model_bindings") or {}).get(options.get("gateway_binding"))
+        if not model:
+            continue  # A model selected by the environment is resolved by the Broker.
+        effort = model.get("reasoning_effort")
+        if inherit and effort is not None:
+            options.setdefault("reasoning_effort", effort)
+        if options.get("reasoning_effort") != effort:
+            raise ValueError(f"{role} 的 reasoning_effort 与 Broker 不一致，请从模板重新生成或设为 {effort}。")
+        cap = model.get("max_calls")
+        if type(cap) is int and ("max_calls" in options or "max_turns" in options):
+            from corsi.application.broker_environment import check_task_budget
+            from corsi.substrate.sandbox.options import TaskCallBudgetError
+
+            worker = role == "Worker"
+            backend = options.get("backend") if worker else target.get("backend")
+            try:
+                check_task_budget(dict(options, worker=worker, backend=backend), cap)
+            except TaskCallBudgetError as exc:
+                raise ValueError(f"{role} 调用预算与 Broker 不匹配：{exc}。请核对模板预算。") from exc
+        tokens, limit = options.get("max_tokens"), model.get("max_tokens")
+        if isinstance(tokens, int) and isinstance(limit, int) and tokens > limit:
+            raise ValueError(f"{role} 的 max_tokens 需要 {tokens}，超过 Broker 上限 {limit}，请核对模板预算。")
+
+
 def broker_policy(root, path, target, editor, dry_run):
     """Preserve the trusted image allowlist and service caps; only change named model references."""
     import yaml

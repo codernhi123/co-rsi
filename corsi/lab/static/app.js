@@ -76,10 +76,12 @@ const SPLIT_COLORS = { train: COLORS.accent, val: COLORS.blue, test: COLORS.viol
 
 const state = {
   root: "",
-  page: "overview",
+  page: "runs",
   catalog: null,
   settings: null,
   runs: [],
+  runsLoaded: false,
+  runStatus: "all",
   selected: null,
   detail: null,
   overview: null,
@@ -152,11 +154,22 @@ function fmtNumber(value) {
   return Math.abs(value) >= 100 ? value.toFixed(1) : value.toFixed(2);
 }
 
+function metricDefinitionForValue(definitions, metric, value) {
+  const definition = definitions?.[metric];
+  if (definition) return definition;
+  // Older summaries can omit the definition for the built-in fractional correctness metric.
+  return metric === "correct" && Number.isFinite(value) && value >= 0 && value <= 1
+    ? {format:"percent",label:"正确率"} : {};
+}
+
 function fmtMetrics(metrics, definitions = {}) {
   if (!metrics || typeof metrics !== "object") return "-";
   const parts = Object.entries(metrics)
     .filter(([, value]) => value !== null && value !== undefined)
-    .map(([key, value]) => `${definitions[key]?.label || key} ${formatMetric(value, definitions[key])}`);
+    .map(([key, value]) => {
+      const definition = metricDefinitionForValue(definitions, key, value);
+      return `${definition.label || key} ${formatMetric(value, definition)}`;
+    });
   return parts.length ? parts.join(" · ") : "-";
 }
 
@@ -650,6 +663,9 @@ async function connect({ startup = false } = {}) {
     state.modelConfig = null;
     state.harnesses = null;
     state.lastRouteHash = "";
+    state.lastViewedRun = null;
+    state.detailViewRun = null;
+    updateRunContext(null);
     window.rsiAgent?.leave();
     state.gallery = null;
     state.galleryDirty = false;
@@ -659,12 +675,14 @@ async function connect({ startup = false } = {}) {
     state.catalog = null;
     state.runs = [];
     state.overview = null;
+    state.runSummaries = null;
     state.runsError = "";
     state.runsSummaryPending = false;
     state.compareMode = false;
     resetRunFilters();
     state.runsLoading = null;
     state.overviewLoading = null;
+    state.legacyOverview = false;
     state.detail = null;
     state.detailRequest = null;
     state.selected = null;
@@ -672,11 +690,10 @@ async function connect({ startup = false } = {}) {
     document.querySelectorAll("[data-page]").forEach((item) => { item.hidden = true; });
     $("detailBody").hidden = true;
     updateLabRows($("runList"), "");
-    updateLabRows($("recentRuns"), "");
+    state.runsLoaded = false;
     $("overviewWarning").hidden = true;
     $("runsWarning").hidden = true;
     $("refreshBtn").ariaBusy = "false";
-    $("analyticsRefresh").ariaBusy = "false";
     $("runCount").textContent = "";
     renderCompareSelection();
     renderTicker();
@@ -727,9 +744,14 @@ async function connect({ startup = false } = {}) {
       await showRoute();
     }
     if (startup) $("startupProgress").value = 2;
+    $("workspaceMenu").open = false;
     startTimers();
     if (!startup && await catalogReady) toast("已连接平台目录", "ok");
   } catch (error) {
+    if (state.root === root) {
+      $("workspaceMenu").open = true;
+      if (startup && !state.catalog) showStartupError("无法连接工作区", error);
+    }
     if (state.root === root && currentRoute().gallery) {
       showGalleryNotice("连接 Lab 失败，请检查平台目录并重新连接。", "retry");
       $("experimentConfig").hidden = false;
@@ -740,7 +762,7 @@ async function connect({ startup = false } = {}) {
 
 function assistantEnabled() {
   const host = window.rsiLabHost;
-  return host.runtime !== "standalone" || host.capabilities?.assistant === true;
+  return Boolean(host && (host.runtime !== "standalone" || host.capabilities?.assistant === true));
 }
 
 function assistantJobKey(root) {
@@ -931,19 +953,26 @@ function currentRoute() {
     const names = [...new Set(new URLSearchParams(hash.slice("#/compare?".length)).getAll("run"))];
     return { page: "compare", names };
   }
-  if (hash.startsWith("#/runs/")) {
+  const runAgent = assistantEnabled() && hash.startsWith("#/agent/run/");
+  if (runAgent || hash.startsWith("#/runs/")) {
     try {
-      const name = decodeURIComponent(hash.slice("#/runs/".length));
-      if (/^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)?$/i.test(name)) return { page: "detail", name };
+      const name = decodeURIComponent(hash.slice(runAgent ? "#/agent/run/".length : "#/runs/".length));
+      if (/^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)?$/i.test(name)) {
+        return runAgent ? {page: "agent", runName: name} : {page: "detail", name};
+      }
     } catch {
-      return { page: "overview" };
+      return { page: "runs" };
     }
   }
-  return { page: "overview" };
+  return { page: "runs" };
 }
 
 function runRoute(name) {
   return `#/runs/${encodeURIComponent(name)}`;
+}
+
+function agentRouteForRun(name) {
+  return name ? `#/agent/run/${encodeURIComponent(name)}` : "#/agent";
 }
 
 function animateRoute(panel) {
@@ -990,7 +1019,7 @@ function openModelSettings() {
       if (previous && harnessReady(previous, "worker")) $("agentBackend").value = previous;
       updateAgentHint();
       if (!state.catalog.catalog_pending) renderExperimentSelectors();
-      if (state.page === "agent") window.rsiAgent.enter(root, currentRoute().jobId, true);
+      if (state.page === "agent") window.rsiAgent.enter(root, currentRoute().jobId, true, currentRoute().runName);
       return result.harnesses;
     },
     async onSave(config) {
@@ -1013,8 +1042,33 @@ function openModelSettings() {
   state.modelEditor = editor;
 }
 
+function runLabel(value) {
+  return window.rsiAgent?.benchmarkLabel?.(value) || value || "";
+}
+
+// Both views belong to the same run. The switch never resolves via the last planning job.
+function updateRunContext(name, scenario) {
+  $("experimentContext").hidden = !name;
+  if (!name) return;
+  const label = runLabel(scenario);
+  $("contextTitle").textContent = label || name;
+  $("contextId").textContent = label ? name : "";
+  $("contextId").title = name;
+  $("contextTitle").title = label || name;
+  $("viewSwitch").hidden = !assistantEnabled();
+  $("conversationLink").href = agentRouteForRun(name);
+  $("agentLink").href = agentRouteForRun(name);
+  $("experimentLink").href = runRoute(name);
+  for (const [id, page] of [["conversationLink", "agent"], ["experimentLink", "detail"]]) {
+    if (state.page === page) $(id).setAttribute("aria-current", "page");
+    else $(id).removeAttribute("aria-current");
+  }
+}
+
 async function showRoute() {
-  const { page, name, names, jobId, gallery } = currentRoute();
+  if (!window.rsiLabHost) return;
+  if (state.catalog) $("startupError").hidden = true;
+  const { page, name, names, jobId, gallery, runName } = currentRoute();
   if (page !== "settings") {
     if (!closeModelSettings()) {
       history.replaceState(null, "", "#/settings");
@@ -1023,21 +1077,23 @@ async function showRoute() {
     state.lastRouteHash = location.hash || (page === "agent" ? "#/agent" : "#/lab");
   }
   $("agentLink").hidden = !assistantEnabled();
+  if (state.page === "agent") state.lastViewedRun = window.rsiAgent?.activeRun?.(state.root);
+  if (page === "detail") state.lastViewedRun = name;
+  $("agentLink").href = agentRouteForRun(page === "detail" ? name : page === "runs" ? state.lastViewedRun : runName);
   if (page !== "agent") window.rsiAgent?.leave(page === "settings");
   const request = Symbol(page);
   state.routeRequest = request;
   state.page = page;
+  $("workspaceMenu").open = false;
+  $("listOptions").open = false;
+  updateRunContext(page === "detail" ? name : page === "agent" ? runName : null);
   if ((page !== "new" || gallery) && $("yamlDialog").open) $("yamlDialog").close();
   const loader = $("routeLoading");
   const panel = document.querySelector(`[data-page="${page}"]`);
   document.querySelectorAll("[data-page]").forEach((item) => { item.hidden = true; });
   loader.hidden = !state.catalog;
-  if (page === "runs" && state.runs?.length) {
+  if (page === "runs" && state.runsLoaded) {
     renderRuns();
-    panel.hidden = false;
-    loader.hidden = true;
-  }
-  if (page === "overview" && state.overview) {
     panel.hidden = false;
     loader.hidden = true;
   }
@@ -1056,7 +1112,13 @@ async function showRoute() {
   window.scrollTo(0, 0);
   try {
     if (page === "agent") {
-      window.rsiAgent.enter(state.root, jobId, Boolean(state.catalog));
+      try {
+        if (!window.rsiAgent?.enter) throw new Error("Agent 脚本未加载，请重新加载页面。");
+        window.rsiAgent.enter(state.root, jobId, Boolean(state.catalog), runName);
+        $("startupError").hidden = true;
+      } catch (error) {
+        showStartupError("无法打开 Agent 对话", error);
+      }
       return;
     }
     if (!state.catalog) {
@@ -1072,7 +1134,6 @@ async function showRoute() {
         return;
       }
     }
-    if (page === "overview") await loadOverview();
     if (page === "new") {
       applyGalleryRoute(gallery);
       if (state.galleryBlocked) return;
@@ -1080,7 +1141,10 @@ async function showRoute() {
       await loadImages();
     }
     if (page === "dataset") await refreshDatasetJob();
-    if (page === "runs") await loadRuns({ fast: false });
+    if (page === "runs") {
+      void loadOverview();
+      await loadRuns();
+    }
     if (page === "detail") await selectRun(name);
     if (page === "compare") await loadComparison(names, request);
   } finally {
@@ -2041,11 +2105,13 @@ async function createAndRun() {
   try {
     const payload = experimentPayload();
     const connection_revision = state.modelConfig?.revision || "";
-    const runPreset = !connection_revision && usesPresetDefaults(currentBase()) && !activeYaml() && !payload.method && !payload.counts_mode
+    const base = currentBase();
+    const runPreset = !connection_revision && usesPresetDefaults(base) && !base.requires_broker_defaults
+      && !activeYaml() && !payload.method && !payload.counts_mode
       && payload.max_attempts === undefined && payload.token_limit === undefined
       && payload.max_operator_calls === undefined && payload.max_active_workers === undefined
       && !Object.keys(payload.operators).length
-      && (currentBase().operators?.optimize !== "agentic_mutator"
+      && (base.operators?.optimize !== "agentic_mutator"
         || !["codex", "workswarm"].includes(payload.agent_backend));
     const experiment = runPreset ? {path: payload.base} : await post("/api/experiment", payload);
     if (cancelled()) return;
@@ -2189,13 +2255,20 @@ async function loadRunsInner(request, stopped, light) {
   const isCurrent = () => state.root === root && state.workspaceRequest === workspace && state.runsRequest === request;
   try {
     const payload = await api(
-      `/api/runs?root=${encodeURIComponent(root)}&stopped=${stopped}${light ? "&light=1" : ""}`,
+      `/api/runs?root=${encodeURIComponent(root)}&stopped=${stopped}${light ? "&light=1" : "&summary=1"}`,
     );
     if (!isCurrent()) return;
     state.runs = payload.runs || [];
+    state.runsLoaded = true;
     state.runsError = "";
     state.runsSummaryPending = Boolean(payload.summary_pending);
     renderRuns();
+    // An older running Gateway may serve new static files before its next restart.
+    if (!light && state.runs.length > 5 && !state.runs.some(row => row.summary) && !state.legacyOverview) {
+      state.legacyOverview = true;
+      await state.overviewLoading;
+      if (isCurrent() && state.page === "runs") void loadOverview();
+    }
     if (light && state.runsSummaryPending) {
       setTimeout(() => {
         if (isCurrent() && state.page === "runs") void loadRuns({ fast: stopped === "0", light: false });
@@ -2231,15 +2304,13 @@ function runTimestamp(run) {
   return typeof run.updated_at === "number" ? run.updated_at : Date.parse(run.updated_at) / 1000;
 }
 
-function filteredRuns() {
-  const filter = $("runFilter").value.trim().toLowerCase();
-  const status = $("runStatus").value || "all";
+function filteredRuns(rows = searchedRuns()) {
+  const status = state.runStatus || "all";
   const order = $("runOrder").value;
-  const rows = state.runs.filter((run) => {
-    if (!run.name.toLowerCase().includes(filter)) return false;
-    return status === "archive" ? isArchiveCopy(run) : status === "all" || status === runGroup(run.status);
-  });
-  return rows.sort((a, b) => {
+  return rows.filter(run => status === "archive" ? isArchiveCopy(run) : status === "all" || status === runGroup(run.status))
+    .sort(compare);
+
+  function compare(a, b) {
     if (order === "name") return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
     const left = order === "tokens" ? a.tokens : runTimestamp(a);
     const right = order === "tokens" ? b.tokens : runTimestamp(b);
@@ -2247,12 +2318,24 @@ function filteredRuns() {
       return Number(Number.isFinite(right)) - Number(Number.isFinite(left));
     }
     return order === "oldest" ? left - right : right - left;
+  }
+}
+
+function searchedRuns() {
+  const filter = $("runFilter").value.trim().toLowerCase();
+  return state.runs.filter(run => {
+    if ($("archiveOnly").checked && !isArchiveCopy(run)) return false;
+    if (!filter) return true;
+    const config = state.runSummaries?.get(run.name)?.config;
+    return [run.name, config?.scenario, runLabel(config?.scenario_label || config?.scenario), config?.method]
+      .some(value => value && value.toLowerCase().includes(filter));
   });
 }
 
 function resetRunFilters(status = "all") {
   $("runFilter").value = "";
-  $("runStatus").value = status;
+  state.runStatus = status;
+  $("archiveOnly").checked = false;
   $("runOrder").value = "recent";
 }
 
@@ -2279,33 +2362,72 @@ function updateLabRows(node, html) {
 }
 
 function runRow(run) {
+  const row = state.runSummaries?.get(run.name);
+  const config = row?.config || {};
   const picked = state.comparePicked.has(run.name);
   const name = escapeHtml(run.name);
+  const label = runLabel(config.scenario_label || config.scenario);
+  const method = config.method && (config.method[0].toUpperCase() + config.method.slice(1));
+  const count = row?.rounds_started ?? row?.attempts;
+  const progress = count == null ? "—" : [count, displayRoundLimit(config, count)].filter(n => n != null).join(" / ");
   const deferred = run.kind === "container" && run.data_loaded === false && !isArchiveCopy(run);
-  const hint = run.sync_error || (deferred ? "点击载入" : "");
+  const hint = run.sync_error || run.status_detail || (deferred ? "进入详情载入容器记录" : "");
   const status = run.status === "archived" ? '<span class="chip idle">已归档</span>' : statusChip(run.status);
   const check = state.compareMode ? `<span class="compare-check" aria-hidden="true">${picked ? "✓" : ""}</span>` : "";
-  return `<button class="run-row" data-name="${name}" ${state.compareMode ? `aria-pressed="${picked}"` : ""}
-    title="${escapeHtml(run.container || run.run_root || run.name)}">
-    <span class="run-identity">${check}<span class="run-name" title="${name}">${name}</span></span>
-    <span class="run-source">${runSource(run)}${hint ? `<small title="${escapeHtml(hint)}">${escapeHtml(hint)}</small>` : ""}</span>
-    <span class="run-state">${status}</span>
-    <span class="run-tokens">${Number.isFinite(run.tokens) ? fmtTokens(run.tokens) : "—"}</span>
-    ${runTime(run)}
-  </button>`;
+  const tokens = Number.isFinite(run.tokens) ? fmtTokens(run.tokens) : "—";
+  const source = escapeHtml(runSource(run));
+  const archive = row ? recentConfig(row) : "";
+  const trend = row?.trend?.values?.filter(Number.isFinite).length > 1 ? recentTrend(row) : "";
+  return `<article class="record-item">
+    <button class="run-row" data-name="${name}" ${state.compareMode ? `aria-pressed="${picked}"` : ""}
+      title="${escapeHtml(run.container || run.run_root || run.name)}">
+      <span class="run-identity">${check}${scenarioMark(label)}
+        <span class="record-title"><strong class="run-name">${escapeHtml(label) || name}</strong>
+        <small>${label ? name : source}</small></span>
+      </span>
+      <span class="record-method">${escapeHtml(method) || "—"}</span>
+      <span class="run-state">${status}</span>
+      <span class="record-round" title="${row?.rounds_started != null ? "轮次" : "尝试次数"}">${escapeHtml(progress)}</span>
+      ${row ? recentScore(row) : '<span class="recent-score">—</span>'}
+      <span class="run-tokens">${tokens}</span>
+      ${runTime(run)}
+    </button>
+    <details class="run-insights" data-name="${name}">
+      <summary title="配置与评测" aria-label="展开 ${name} 的配置与评测"></summary>
+      <div class="recent-config">
+        <span>来源 ${source}</span>${hint ? `<span class="record-hint">${escapeHtml(hint)}</span>` : ""}
+        ${archive || "<span>暂无评测摘要，请进入实验详情查看。</span>"}${trend}
+        ${assistantEnabled() ? `<a href="${escapeHtml(agentRouteForRun(run.name))}">Agent 对话</a>` : ""}
+        <a href="${escapeHtml(runRoute(run.name))}">实验详情</a>
+      </div>
+    </details>
+  </article>`;
+}
+
+function displayRoundLimit(config, count, fallback = config?.max_attempts) {
+  const limit = config?.round_limit === undefined ? fallback : config.round_limit;
+  return limit > 0 && count <= limit ? limit : null;
 }
 
 function renderRuns() {
   renderCompareSelection();
-  const visible = filteredRuns();
+  state.runSummaries = new Map((state.overview?.board || []).map(row => [row.name, row]));
+  for (const run of state.runs) {
+    if (run.summary) state.runSummaries.set(run.name, {
+      ...run.summary, image:run.job?.image, error:run.sync_error || run.status_detail || run.job?.error, updated_at:run.updated_at,
+    });
+  }
+  const matches = searchedRuns();
+  renderTicker(matches);
+  const visible = filteredRuns(matches);
   const count = visible.length === state.runs.length ? `${visible.length}` : `${visible.length} / ${state.runs.length}`;
   const scope = state.runs.length === 200 ? "最近 " : "";
-  const summary = state.runsError && !state.runs.length ? "" :
+  const summary = !state.runs.length && !state.runsLoaded ? "" :
     `${scope}${count} 项${state.runsSummaryPending ? " · 用量加载中" : ""}`;
   if ($("runCount").textContent !== summary) $("runCount").textContent = summary;
   $("runsWarning").hidden = !state.runsError || !state.runs.length;
   $("runsWarning").textContent = state.runsError ? `刷新失败，保留上次记录。${state.runsError}` : "";
-  $("runReset").disabled = !$("runFilter").value && $("runStatus").value === "all" && $("runOrder").value === "recent";
+  $("runReset").disabled = !$("archiveOnly").checked && !$("runFilter").value && state.runStatus === "all" && $("runOrder").value === "recent";
   let html = visible.map(runRow).join("");
   if (!visible.length) {
     const message = state.runs.length ? "没有匹配的实验，请调整筛选条件" : state.runsError
@@ -2408,14 +2530,17 @@ async function selectRun(name) {
   if (!name) return;
   resetGameReplay();
   state.selected = name;
-  selectedScoreSplit = null;
-  selectedGroupAgent = null;
+  if (state.detailViewRun !== name) {
+    state.detailViewRun = name;
+    state.reviewAttempt = null;
+    state.detailTab = null;
+    selectedScoreSplit = null;
+    selectedGroupAgent = null;
+  }
   state.logName = null;
   state.logOffset = 0;
   state.logTail = "";
   state.detail = null;
-  state.reviewAttempt = null;
-  state.detailTab = null;
   $("runInfo").open = false;
   $("technicalEvents").checked = false;
   document.querySelector(".operator-call-details").open = false;
@@ -2540,9 +2665,11 @@ function renderRunFocus(detail, test, definitions, active, phaseNotes) {
     spot.innerHTML = `<span>当前评测</span><strong>${escapeHtml(row.quantity)}</strong>${bar}`
       + (active.length > 1 ? `<small>${escapeHtml(active.slice(1).map(item => item.quantity).join(" · "))}</small>` : "");
   } else if (keys.length) {
-    spot.innerHTML = `<span>最终测试 · TEST</span><div class="run-scores">${keys.map(key =>
-      `<div><strong>${escapeHtml(formatMetric(test[key], definitions[key]))}</strong>
-      <span>${escapeHtml(definitions[key]?.label || key)}</span></div>`).join("")}</div>`;
+    spot.innerHTML = `<span>最终测试 · TEST</span><div class="run-scores">${keys.map(key => {
+      const definition = metricDefinitionForValue(definitions, key, test[key]);
+      return `<div><strong>${escapeHtml(formatMetric(test[key], definition))}</strong>
+      <span>${escapeHtml(definition.label || key)}</span></div>`;
+    }).join("")}</div>`;
   } else {
     const running = detail.status === "running";
     spot.innerHTML = `<span>最终测试 · TEST</span><p>${running ? "等待完整评测" : "暂无完整测试成绩"}</p>`;
@@ -2649,7 +2776,8 @@ function renderDetail() {
   if (!detail) return;
   $("detailEmpty").hidden = true;
   $("detailBody").hidden = false;
-  $("detailName").textContent = detail.name;
+  updateRunContext(detail.name, detail.config?.scenario_label || detail.config?.scenario);
+  $("detailName").textContent = "运行概况";
   $("detailPath").textContent = shortPath(detail.run_root);
   $("detailPath").title = detail.run_root;
   if (detail.kind === "container" && detail.container) {
@@ -2668,6 +2796,7 @@ function renderDetail() {
   $("stopBtn").textContent = Boolean(detail.stop_requested) ? "停止中…" : "停止";
   $("resumeBtn").hidden = !detail.resume_available && !needsRecoveryGuide(detail);
   $("resumeBtn").textContent = needsRecoveryGuide(detail) ? "查看恢复方案" : "恢复";
+  $("resumeBtn").title = detail.recovery?.message || "由框架检查恢复条件，未完成的调用可能重新执行";
   $("checkpointBtn").hidden = !detail.checkpoint_available;
   const deleteBtn = $("deleteBtn");
   if (deleteBtn) {
@@ -2679,13 +2808,9 @@ function renderDetail() {
   const phase = detail.phase || {};
   const activeQuantities = [];
   if (jobStatus === "running" && detail.execution?.status === "running") {
-    const finished = new Set((detail.attempts || []).filter(row => row.finished_at).map(row => row.attempt_id));
-    const active = (detail.evaluation_progress || []).filter(row => !row.reported && !finished.has(row.attempt_id));
-    const labels = {train:"训练", val:"验证", test:"最终评测", probe:"训练探针",
-      initial_validation:"初始验证", parent_validation:"父本验证", candidate_validation:"候选验证"};
-    for (const row of active) {
+    for (const row of activeEvaluations(detail)) {
       const quantity = evaluationQuantity(row);
-      if (quantity) activeQuantities.push({...row, quantity: `${labels[row.role || row.split] || "评测"} ${quantity}`});
+      if (quantity) activeQuantities.push({...row, quantity: `${evaluationLabel(row)} ${quantity}`});
     }
   }
   const artifact = detail.job?.kind === "artifact";
@@ -2706,11 +2831,13 @@ function renderDetail() {
     candidate_failures: "所有候选调用均失败",
   };
   const reason = jobStatus === "completed" && detail.result?.reason;
-  const description = reason ? reasons[reason] || reason
+  const description = reason && phase.round_summary ? phase.round_summary
+    : reason ? reasons[reason] || reason
     : jobStatus === "failed" ? detail.status_detail || "执行异常退出"
     : jobStatus === "stopped" ? "已确认执行退出"
     : "";
   const warnings = [
+    detail.recovery?.message,
     detail.sync?.sync_error && `刷新失败，保留已有数据：${detail.sync.sync_error}`,
     detail.archive_error && `正式记录不完整：${detail.archive_error}`,
     detail.observation_status?.warnings?.length && "部分过程事件不可用",
@@ -2719,10 +2846,10 @@ function renderDetail() {
   ].filter(Boolean);
   const progress = detail.round_progress || phase.round_progress;
   const attempts = phase.attempts_started;
-  const limit = phase.max_attempts ?? detail.config?.max_attempts;
+  const limit = displayRoundLimit(detail.config, attempts, phase.max_attempts ?? detail.config?.max_attempts);
   const unit = progress?.rounds?.length || progress?.mode ? "轮" : "次尝试";
   const tries = evaluationOnly(detail) ? "仅评测，不执行演进" : attempts == null ? ""
-    : `已启动 ${attempts}${limit == null || reason === "attempt_limit" ? "" : ` / ${limit}`} ${unit}`;
+    : `已启动 ${attempts}${limit == null ? "" : ` / ${limit}`} ${unit}`;
   const notes = [tries, reason === "evaluation_only" ? "" : description];
   $("summaryWarnings").textContent = warnings.join(" · ");
   $("summaryWarnings").hidden = !warnings.length;
@@ -2783,7 +2910,10 @@ function renderDetail() {
   renderAttempts(detail.attempts || []);
   renderLogOptions(detail.logs || []);
   $("tabBtnPaper").hidden = !hasPaperView(detail);
-  if (!state.detailTab || document.querySelector(`.tab[data-tab="${state.detailTab}"]`)?.hidden) {
+  if (state.detailTab && !document.querySelector(`.tab[data-tab="${state.detailTab}"]`)?.hidden) {
+    if ($(`tab-${state.detailTab}`).hidden) showDetailTab(state.detailTab);
+  } else {
+    state.detailTab = null;
     const initial = jobStatus === "running" ? "timeline"
       : detail.attempts?.length ? "versions" : evaluations.length ? "evaluations" : "timeline";
     if ($(`tab-${initial}`).hidden && document.querySelector(`.tab[data-tab="${initial}"]`)) showDetailTab(initial);
@@ -2815,7 +2945,7 @@ function updateCard(id, metrics, definitions = {}) {
   const team = keys.filter((key) => key.startsWith("team."));
   const rows = (team.length ? team : keys).map((key) => {
     const value = values[key];
-    const definition = definitions[key] || {
+    const definition = key === "correct" ? metricDefinitionForValue(definitions, key, value) : definitions[key] || {
       label: {"team.score": "得分", "team.completion": "完成率", "team.faults": "故障数"}[key],
       format: key === "team.completion" ? "percent" : "number",
     };
@@ -2830,14 +2960,33 @@ function updateCard(id, metrics, definitions = {}) {
 
 const STAGE_NAMES = {select: "选择", rollout: "采样", diagnose: "诊断", optimize: "优化", filter: "筛选", gate: "门控"};
 
-function pipelineStages(detail) {
-  const calls = detail.calls || [];
+function evaluationLabel(row) {
+  const labels = {train:"训练", val:"验证", test:"最终评测", probe:"训练探针",
+    initial_validation:"初始验证", parent_validation:"父本验证", candidate_validation:"候选验证"};
+  return labels[row.role] || labels[row.split] || "评测";
+}
+
+function currentRound(detail, round = (detail.round_progress || detail.phase?.round_progress)?.rounds?.at(-1)) {
+  const ids = new Set([...(round?.attempt_ids || []), ...(round?.branches || []).map(b => b.attempt_id)].filter(Boolean));
+  return {round, inRound: row => !ids.size || ids.has(row.attempt_id)};
+}
+
+function activeEvaluations(detail) {
+  if (detail.status !== "running" || (detail.execution?.status && detail.execution.status !== "running")) return [];
+  const {inRound} = currentRound(detail);
+  const finished = new Set((detail.attempts || []).filter(row => row.finished_at).map(row => row.attempt_id));
+  return (detail.evaluation_progress || []).filter(row => !row.reported && !row.complete &&
+    (row.attempt_id ? inRound(row) && !finished.has(row.attempt_id) :
+      row.evaluation_id !== "baseline" || !detail.phase?.attempts_started));
+}
+
+function pipelineStages(detail, selection = currentRound(detail)) {
+  const {round: current, inRound} = selection;
+  const calls = (detail.calls || []).filter(inRound);
   const operators = detail.config?.operators || {};
   const fixed = detail.config?.fixed_operator_stages || [];
-  const progress = detail.round_progress || detail.phase?.round_progress;
-  const rounds = progress?.rounds || [];
-  const current = rounds.at(-1);
-  const observed = new Set(calls.map(call => call.stage));
+  const active = activeEvaluations(detail).filter(inRound);
+  const observed = new Set([...calls.map(call => call.stage), ...Object.keys(current?.stages || {})]);
   const stages = STAGES.filter(([stage]) => Object.hasOwn(operators, stage) || observed.has(stage));
   return stages.map(([stage, label]) => {
     const grouped = calls.filter(call => call.stage === stage);
@@ -2847,15 +2996,20 @@ function pipelineStages(detail) {
       completed: grouped.filter(call => call.finished_at).length,
       failed: grouped.filter(call => call.finished_at && ["failed", "error", "timeout", "cancelled"].includes(call.status)).length,
     };
-    if (detail.status && detail.status !== "running") counts = {...counts, running: 0};
+    if ((detail.status && detail.status !== "running") || current?.committed) counts = {...counts, running: 0};
     const status = counts.total ? `${counts.running} 运行 · ${counts.completed}/${counts.total} 已结束${counts.failed ? ` · ${counts.failed} 失败` : ""}`
       : fixed.includes(stage) ? "由编排处理" : "暂无本轮调用";
+    const evaluating = active.filter(row => row.attempt_id &&
+      ((stage === "gate" && row.split === "val") || (stage === "rollout" && row.split === "train")));
+    const activity = [...new Set(evaluating.map(evaluationLabel))].join(" / ");
     return {
       stage,
       label: label + (fixed.includes(stage) ? "（固定）" : ""),
       operator: typeof operators[stage] === "string" ? operators[stage] : "",
-      tone: counts.running ? "active" : counts.failed ? "failed" : counts.completed ? "done" : "",
-      status,
+      tone: counts.running || activity ? "active" : counts.failed ? "failed" : counts.completed ? "done" : "",
+      activity,
+      counts,
+      status: activity ? [activity + "中", counts.total && status].filter(Boolean).join(" · ") : status,
     };
   });
 }
@@ -3153,6 +3307,7 @@ let checkpointGeneration = 0;
 function resetCheckpointPreview() {
   checkpointGeneration++;
   checkpointPlan = null;
+  $("checkpointPlan").disabled = Boolean($("checkpointPoint").disabled);
   $("checkpointPreview").textContent = "";
   $("checkpointCreate").disabled = true;
 }
@@ -3190,22 +3345,32 @@ function renderCheckpointPoints(points, history) {
   for (const round of ordered) points.appendChild(groups.get(round));
 }
 
-async function openCheckpointDialog(source) {
+async function openCheckpointDialog(source, listed) {
   const name = typeof source === "string" ? source : state.selected;
   const root = state.root;
   const route = location.hash;
+  const current = {name, root, route};
+  checkpointSource = current;
   try {
-    const history = await post("/api/checkpoints", withRoot({ name, action: "list" }));
-    if (state.root !== root || location.hash !== route) return;
-    checkpointSource = {name, root, route};
     const points = $("checkpointPoint");
-    renderCheckpointPoints(points, history);
+    points.replaceChildren();
     $("checkpointName").value = "";
     $("checkpointOverrides").value = "";
     resetCheckpointPreview();
-    $("checkpointDialog").showModal();
+    $("checkpointPlan").disabled = points.disabled = true;
+    $("checkpointPreview").textContent = "正在读取历史候选和轮末检查点…";
+    const dialog = $("checkpointDialog");
+    dialog.showModal();
+    const history = listed || await post("/api/checkpoints", withRoot({ name, action: "list" }));
+    if (checkpointSource !== current || state.root !== root || location.hash !== route || !dialog.open) return;
+    renderCheckpointPoints(points, history);
+    const available = history.checkpoints.length || history.candidates.some(row => row.snapshot_id);
+    $("checkpointPlan").disabled = points.disabled = !available;
+    $("checkpointPreview").textContent = available ? "选择历史点后点击「预览」，检查可继承的结果。" : "暂无可用的历史点。";
   } catch (error) {
-    toast(error.message, "bad");
+    if (checkpointSource === current && state.root === root && location.hash === route) {
+      $("checkpointPreview").textContent = error.message;
+    }
   }
 }
 
@@ -3215,6 +3380,8 @@ async function previewCheckpoint() {
   if (!source || source.root !== state.root || source.route !== location.hash) return;
   const branchName = $("checkpointName").value.trim();
   const generation = checkpointGeneration;
+  $("checkpointPlan").disabled = true;
+  $("checkpointPreview").textContent = "正在核对快照、配置和历史评估，可能需要几十秒…";
   try {
     const request = {
       root: source.root,
@@ -3237,6 +3404,8 @@ async function previewCheckpoint() {
     $("checkpointCreate").disabled = !branchName;
   } catch (error) {
     if (generation === checkpointGeneration) $("checkpointPreview").textContent = error.message;
+  } finally {
+    if (generation === checkpointGeneration) $("checkpointPlan").disabled = false;
   }
 }
 
@@ -3261,6 +3430,7 @@ async function createCheckpointBranch() {
 }
 
 function needsRecoveryGuide(detail) {
+  if (detail?.recovery) return !detail.stop_requested && detail.status !== "running";
   return detail?.status === "failed" && [detail.status_detail, detail.job?.error, detail.error].some(value =>
     /termination unconfirmed|Execution termination is not confirmed|Execution termination proof is incomplete/i.test(value));
 }
@@ -3273,32 +3443,65 @@ function currentRecovery(item) {
 async function guideRecovery(name, detail) {
   const dialog = $("recoveryDialog");
   if (dialog.open) return;
-  const item = {root: state.root, name, route: location.hash};
+  const item = {root: state.root, name, route: location.hash, base: detail.job?.experiment};
   recovery = item;
+  const code = detail.recovery?.code || "uncertain";
+  const check = ["archived_failure", "uncertain"].includes(code) && detail.checkpoint_available !== false;
+  $("recoveryTitle").textContent = code === "unknown" ? "需要核对执行状态" : "无法直接恢复运行";
+  $("recoveryReason").textContent = detail.recovery?.message || "上次执行未确认退出，请先确认原任务已停止。";
+  const draft = $("recoveryDraft");
+  draft.hidden = !item.base || !["archived_failure", "identity", "limit", "prepare", "no_coverage"].includes(code);
+  draft.disabled = false;
   const summary = $("recoverySummary");
   const create = $("recoveryCreate");
+  create.hidden = $("recoveryOther").hidden = !check;
+  summary.hidden = !check;
+  dialog.showModal();
+  if (!check) return;
   create.disabled = true;
   create.textContent = "从检查点创建分支";
   $("recoveryOther").disabled = true;
   summary.textContent = "正在检查已提交的轮末记录…";
-  dialog.showModal();
   try {
-    const history = await post("/api/checkpoints", {root: item.root, name, action: "list"});
+    const latest = detail.latest_checkpoint;
+    const projected = latest?.source_run_id && latest.source_run_id === detail.run_id &&
+      latest.checkpoint_id && Number.isInteger(latest.completed_round) && latest.completed_round > 0;
+    const history = projected ? {checkpoints: [latest]} :
+      await post("/api/checkpoints", {root: item.root, name, action: "list"});
     if (!currentRecovery(item)) return;
+    if (!projected) item.history = history;
     $("recoveryOther").disabled = !(history.candidates?.length || history.checkpoints?.length);
     const point = (history.checkpoints || []).filter(row => row.checkpoint_id && row.source_run_id &&
       Number.isInteger(row.completed_round) && row.completed_round > 0)
       .sort((a, b) => b.completed_round - a.completed_round)[0];
     if (!point) {
-      summary.textContent = "没有已提交的轮末检查点。若有历史候选，可选择候选从第 1 轮重新开始。";
+      summary.textContent = history.candidates?.length
+        ? "没有可接续的轮末检查点。可选择历史候选从第 1 轮重新开始。"
+        : "没有可用的检查点或历史候选。请用新名称从头运行实验。";
       return;
     }
+    item.point = point;
+    item.max = displayRoundLimit(detail.config, point.completed_round, null);
+    summary.textContent = `第 ${point.completed_round} 轮已保存。预览后可确认接续轮次和需要补评的项目。`;
+    create.textContent = `预览第 ${point.completed_round} 轮检查点`;
+    create.disabled = false;
+  } catch (error) {
+    if (currentRecovery(item)) summary.textContent = `无法读取检查点：${error.message}`;
+  }
+}
+
+async function previewRecovery(item) {
+  const {name, point, max} = item;
+  const create = $("recoveryCreate");
+  const summary = $("recoverySummary");
+  create.disabled = true;
+  summary.textContent = "正在核对快照、配置和历史评估，可能需要几十秒…";
+  try {
     const selection = {source_run_id: point.source_run_id, checkpoint_id: point.checkpoint_id};
     const request = {root: item.root, name, selection, overrides: {}};
     const plan = await post("/api/checkpoints", {...request, action: "preview"});
     if (!currentRecovery(item)) return;
     const start = plan.start_round;
-    const max = detail.phase?.max_attempts ?? detail.config?.max_attempts;
     if (start !== point.completed_round + 1 || (Number.isInteger(max) && start > max)) {
       summary.textContent = "最近的检查点没有可继续的轮次，请选择其他历史点。";
       return;
@@ -3311,18 +3514,22 @@ async function guideRecovery(name, detail) {
       `新运行名：${branch}`,
     ].filter(Boolean).join("\n");
     item.request = {...request, branch_name: branch, action: "create"};
-    create.textContent = `从第 ${start} 轮创建分支`;
+    create.textContent = `创建第 ${start} 轮分支（不启动）`;
     create.disabled = false;
   } catch (error) {
-    if (currentRecovery(item)) summary.textContent = `无法预览检查点：${error.message}`;
+    if (currentRecovery(item)) {
+      summary.textContent = `无法预览检查点：${error.message}`;
+      create.disabled = false;
+    }
   }
 }
 
 async function createRecoveryBranch() {
   const item = recovery;
-  if (!item?.request || !currentRecovery(item) || item.saving) return;
+  if (!item?.point || !currentRecovery(item) || item.saving || $("recoveryCreate").disabled) return;
+  if (!item.request) return previewRecovery(item);
   item.saving = true;
-  $("recoveryCreate").disabled = $("recoveryOther").disabled = $("recoveryCancel").disabled = true;
+  $("recoveryDraft").disabled = $("recoveryCreate").disabled = $("recoveryOther").disabled = $("recoveryCancel").disabled = true;
   try {
     await post("/api/checkpoints", item.request);
     if (!currentRecovery(item)) return;
@@ -3332,6 +3539,7 @@ async function createRecoveryBranch() {
   } catch (error) {
     if (currentRecovery(item)) {
       $("recoverySummary").textContent = `创建未确认：${error.message}。请检查运行列表后再试。`;
+      $("recoveryDraft").disabled = false;
       $("recoveryOther").disabled = false;
     }
   } finally {
@@ -3340,13 +3548,55 @@ async function createRecoveryBranch() {
   }
 }
 
+async function draftFromRecovery() {
+  const item = recovery;
+  if (!item?.base || !currentRecovery(item) || item.saving || $("recoveryDraft").hidden) return;
+  if (!window.confirm("将用原配置文件的当前内容替换新建页草稿。请核对模型、预算和输入，确认后才会运行。继续吗？")) return;
+  item.saving = true;
+  $("recoveryDraft").disabled = true;
+  try {
+    const name = `${item.name.slice(0, 36)}-copy-${Date.now().toString(36)}`;
+    const catalog = await api(`/api/bootstrap?root=${encodeURIComponent(item.root)}&refresh=1`);
+    if (!currentRecovery(item)) return;
+    const base = catalog.experiments?.find(row => row.path === item.base && templateAvailable(row));
+    if (!base || !catalog.yaml_editor || isFileRecipe(base)) throw new Error("原模板不可用，请在新建页重新选择模板。");
+    const draft = await post("/api/experiment", {root: item.root, action: "preview-yaml", name, base: item.base});
+    if (!currentRecovery(item)) return;
+    if (!draft.preview || !draft.content) throw new Error("无法读取原配置，请检查模板。");
+    state.catalog = catalog;
+    state.gallery = null;
+    state.galleryDirty = false;
+    $("confirmRun").checked = false;
+    $("commandPreview").hidden = true;
+    renderExperimentSelectors();
+    $("benchmarkSelect").value = base.benchmark;
+    $("optimizationObject").value = "harness";
+    renderBaseOptions(base.path);
+    if (currentBase()?.path !== base.path) throw new Error("原模板不可用，请检查配置。");
+    $("expName").value = name;
+    state.yamlSource = {root: item.root, template: yamlTemplateSelection(), content: draft.content, surface: draft.surface};
+    $("recoveryDialog").close();
+    location.hash = "#/new";
+    toast("已生成新草稿，请在高级选项中检查 YAML 和预算。尚未启动实验。", "ok");
+  } catch (error) {
+    if (currentRecovery(item)) {
+      $("recoverySummary").hidden = false;
+      $("recoverySummary").textContent = error.message;
+      $("recoveryDraft").disabled = false;
+    }
+  } finally {
+    item.saving = false;
+  }
+}
+
+$("recoveryDraft").addEventListener("click", draftFromRecovery);
 $("recoveryCancel").addEventListener("click", () => $("recoveryDialog").close());
 $("recoveryDialog").addEventListener("cancel", event => { if (recovery?.saving) event.preventDefault(); });
 $("recoveryCreate").addEventListener("click", createRecoveryBranch);
 $("recoveryOther").addEventListener("click", () => {
   if (!recovery || !currentRecovery(recovery) || recovery.saving) return;
   $("recoveryDialog").close();
-  openCheckpointDialog(recovery.name);
+  openCheckpointDialog(recovery.name, recovery.history);
 });
 
 async function resumeSelected() {
@@ -3386,12 +3636,8 @@ async function stopSelected() {
 function loadOverview() {
   if (!state.root) return;
   if (!state.overviewLoading) {
-    $("analyticsRefresh").ariaBusy = "true";
     const request = fetchOverview().finally(() => {
-      if (state.overviewLoading === request) {
-        state.overviewLoading = null;
-        $("analyticsRefresh").ariaBusy = "false";
-      }
+      if (state.overviewLoading === request) state.overviewLoading = null;
     });
     state.overviewLoading = request;
   }
@@ -3402,20 +3648,15 @@ async function fetchOverview() {
   const root = state.root;
   const workspace = state.workspaceRequest;
   try {
-    const payload = await api(`/api/overview?root=${encodeURIComponent(root)}&limit=5`);
+    const payload = await api(`/api/overview?root=${encodeURIComponent(root)}&limit=${state.legacyOverview ? 200 : 5}`);
     if (state.root !== root || state.workspaceRequest !== workspace) return;
     state.overview = payload;
     $("overviewWarning").hidden = true;
-    renderTicker();
-    renderRecentRuns(payload.board || []);
+    if (state.runsLoaded || state.runs.length || state.runsError) renderRuns();
   } catch (error) {
     if (state.root !== root || state.workspaceRequest !== workspace) return;
     $("overviewWarning").hidden = false;
-    $("overviewWarning").textContent = `${state.overview ? "刷新失败，保留上次概览" : "状态待确认"}。${error.message}`;
-    if (!state.overview) {
-      renderTicker();
-      updateLabRows($("recentRuns"), '<div class="lab-empty">请检查连接后刷新</div>');
-    }
+    $("overviewWarning").textContent = `近期成绩与趋势刷新失败${state.overview ? "，保留上次数据" : ""}。${error.message}`;
   }
 }
 
@@ -3425,20 +3666,25 @@ function overviewGroups(counts) {
   return groups;
 }
 
-function renderTicker() {
-  const overview = state.overview;
-  const groups = overviewGroups(overview?.counts || {});
-  $("tickTotal").textContent = overview?.total ?? "—";
+function renderTicker(matches = searchedRuns()) {
+  const loaded = state.runsLoaded || state.runs.length > 0;
+  const groups = {running:0, completed:0, failed:0, other:0};
+  for (const row of matches) groups[runGroup(row.status)]++;
+  $("tickTotal").textContent = loaded ? matches.length : "—";
   for (const [key, count] of Object.entries(groups)) {
-    $(`tick${key[0].toUpperCase()}${key.slice(1)}`).textContent = overview ? count : "—";
+    $(`tick${key[0].toUpperCase()}${key.slice(1)}`).textContent = loaded ? count : "—";
   }
-  $("chartStatusLegend").innerHTML = Object.entries(groups)
-    .filter(([, count]) => count > 0)
-    .map(([key, count]) => `<i data-run-status="${key}" style="flex-grow:${Number(count)}"></i>`).join("");
+  document.querySelectorAll("button[data-run-status]").forEach(button => {
+    button.setAttribute("aria-pressed", String(state.runStatus === button.dataset.runStatus));
+  });
+  const overview = state.overview;
+  const stats = overviewGroups(overview?.counts || {});
   const recent = (overview?.board || []).slice(0, 5);
   const evals = recent.reduce((sum, row) => sum + (row.evaluations ?? row.series?.length ?? 0), 0);
-  $("tickEvals").textContent = recent.length ? `${recent.length} 项 · 共 ${evals} 次评测` : "";
-  const stamp = overview?.generated_at ? `更新于 ${fmtTime(overview.generated_at)}` : "";
+  $("workspaceStats").textContent = overview ?
+    `工作区快照（最近 400 项以内，不额外扫描已结束容器）共 ${overview.total} 项，运行中 ${stats.running}、已结束 ${stats.completed}、失败或中断 ${stats.failed}、其他 ${stats.other}。` +
+    (recent.length ? `最近 ${recent.length} 项共 ${evals} 次评测。` : "") : "";
+  const stamp = overview?.generated_at ? `快照更新于 ${fmtTime(overview.generated_at)}` : "";
   $("overviewTime").textContent = overview?.overview_refreshing ? `${stamp} · 正在更新` : stamp;
 }
 
@@ -3472,10 +3718,10 @@ function recentConfig(row) {
   const operators = Object.entries(stageLabels)
     .filter(([stage]) => config.operators?.[stage])
     .map(([stage, label]) => `${label} ${config.operators[stage]}`);
-  const test = fmtMetrics(row.test, config.metric_definitions || {});
-  const definition = config.metric_definitions?.[config.primary_metric];
-  const score = row.score_pending ? "当前保留版本待测评" : row.selected_version && Number.isFinite(row.score)
-    ? `当前保留版本评分 ${formatMetric(row.score, definition)}` : "";
+  const test = fmtMetrics(row.test, config.metric_definitions);
+  const measurement = recordMeasurement(row, "val");
+  const score = row.score_pending ? "当前保留版本待测评" : row.selected_version && measurement
+    ? `当前保留版本评分 ${measurement.text}` : "";
   const notes = [
     score, test !== "-" && `测试评估 ${test}`, row.image || config.image,
     row.updated_at && `更新 ${fmtTimeFull(row.updated_at)}`, row.error,
@@ -3483,18 +3729,32 @@ function recentConfig(row) {
   return [...parameters, ...operators, ...notes].map(text => `<span>${escapeHtml(text)}</span>`).join("");
 }
 
+function recordMeasurement(row, split) {
+  const metrics = row[split] || {};
+  const keys = Object.keys(metrics).filter(key => Number.isFinite(metrics[key]));
+  const primary = row.config?.primary_metric;
+  const key = primary || (keys.length === 1 ? keys[0] : null);
+  if (key && Number.isFinite(metrics[key])) {
+    const value = metrics[key];
+    const def = metricDefinitionForValue(row.config?.metric_definitions, key, value);
+    return {label:key === "correct" ? "正确率" : def.label || key, text:formatMetric(value, def)};
+  }
+  // Older summaries may contain only a scalar. Never infer its unit from a different metric.
+  if (split === "val" && (!primary || !keys.length) && row.selected_version && !row.score_pending && Number.isFinite(row.score)) {
+    const def = metricDefinitionForValue(row.config?.metric_definitions, primary, row.score);
+    return {label:def.label || primary || "评分", text:formatMetric(row.score, def)};
+  }
+  return null;
+}
+
 function recentScore(row) {
-  const config = row.config || {};
-  const key = Number.isFinite(row.test?.[config.primary_metric]) ? config.primary_metric :
-    Object.keys(row.test || {}).find(key => Number.isFinite(row.test[key]));
-  const val = row.selected_version ? row.score : row.val?.[config.primary_metric];
-  if (!key && (row.score_pending || !Number.isFinite(val))) {
+  const test = recordMeasurement(row, "test");
+  const measurement = test || recordMeasurement(row, "val");
+  if (!measurement) {
     return `<span class="recent-score">${row.score_pending ? "待测评" : "—"}</span>`;
   }
-  const metric = key || config.primary_metric;
-  const def = config.metric_definitions?.[metric] || {};
-  const label = [key ? "Test" : "Val", def.label || metric].filter(Boolean).join(" · ");
-  return `<span class="recent-score"><strong>${escapeHtml(formatMetric(key ? row.test[key] : val, def))}</strong>
+  const label = `${test ? "Test" : "Val"} · ${measurement.label}`;
+  return `<span class="recent-score"><strong>${escapeHtml(measurement.text)}</strong>
     <small title="${escapeHtml(label)}">${escapeHtml(label)}</small></span>`;
 }
 
@@ -3511,38 +3771,6 @@ function recentTrend(row) {
   return `<span class="recent-trend" title="${escapeHtml(label)}">
     <svg viewBox="-3 -3 114 32" role="img" aria-label="${escapeHtml(label)}">${plot}</svg>
     <small>${escapeHtml(caption || label)}</small></span>`;
-}
-
-function renderRecentRuns(board) {
-  const recent = board.slice(0, 5);
-  if (!recent.length) {
-    updateLabRows($("recentRuns"), `<div class="lab-empty">${emptyLab()}</div>`);
-    return;
-  }
-  const versionNotice = recent.some(row => !Object.hasOwn(row.config || {}, "operators"))
-    ? '<p class="lab-caption">请重新启动 Lab 服务以加载阶段算子。</p>' : "";
-  const steps = { prepare: "准备输入", init: "初始化", run: "运行" };
-  const html = recent.map(row => {
-    const config = row.config || {};
-    const scenario = config.scenario_label || config.scenario;
-    const subtitle = [scenario, config.method?.toUpperCase()].filter(Boolean).join(" · ");
-    const progress = row.rounds_started != null ? `${row.rounds_started} 轮` : row.attempts
-      ? `${row.attempts} 次尝试` : row.status === "running" ? steps[row.current_step] : "";
-    const name = escapeHtml(row.name);
-    return `<article class="recent-item">
-      <a class="recent-run" href="${escapeHtml(runRoute(row.name))}" data-name="${name}">
-        ${scenarioMark(config.scenario || scenario)}
-        <span class="recent-label"><strong title="${name}">${name}</strong><small>${escapeHtml(subtitle)}</small></span>
-        <span class="recent-status">${statusChip(row.status)}<small>${escapeHtml(progress)}</small></span>
-        ${recentScore(row)}${recentTrend(row)}${runTime(row)}
-      </a>
-      <details data-name="${name}">
-        <summary aria-label="实验配置与评测 ${name}" title="实验配置与评测"></summary>
-        <div class="recent-config">${recentConfig(row)}</div>
-      </details>
-    </article>`;
-  }).join("");
-  updateLabRows($("recentRuns"), versionNotice + html);
 }
 
 function renderCompareSelection() {
@@ -4021,20 +4249,25 @@ function startTimers() {
   state.timers.push(
     setInterval(() => {
       if (!$("autoRefresh").checked || !state.root || state.routeRequest) return;
-      if (state.page === "overview") loadOverview();
+      if (state.page === "runs") loadOverview();
     }, 12000),
-  );
-  state.timers.push(
-    setInterval(() => {
-      const now = new Date();
-      const pad = (value) => String(value).padStart(2, "0");
-      $("clock").textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-    }, 1000),
   );
 }
 
 /* ------------------------------------------------------------------- wiring */
 
+for (const id of ["workspaceMenu", "listOptions"]) {
+  const menu = $(id);
+  document.addEventListener("click", event => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  menu.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+    }
+  });
+}
 window.addEventListener("hashchange", showRoute);
 $("rootBtn").addEventListener("click", connect);
 $("rootInput").addEventListener("keydown", (event) => {
@@ -4163,10 +4396,12 @@ $("imageList").addEventListener("change", () => {
   if (input.hidden) input.value = picker.value;
   else input.focus();
 });
-$("refreshBtn").addEventListener("click", () => loadRuns({ fast: false }));
-$("analyticsRefresh").addEventListener("click", loadOverview);
+$("refreshBtn").addEventListener("click", () => {
+  void loadOverview();
+  void loadRuns();
+});
 $("runFilter").addEventListener("input", renderRuns);
-$("runStatus").addEventListener("change", renderRuns);
+$("archiveOnly").addEventListener("change", renderRuns);
 $("runOrder").addEventListener("change", renderRuns);
 $("runReset").addEventListener("click", () => {
   resetRunFilters();
@@ -4189,15 +4424,18 @@ $("comparePickedList").addEventListener("click", event => {
 });
 document.querySelectorAll("button[data-run-status]").forEach(button => {
   button.addEventListener("click", () => {
-    resetRunFilters(button.dataset.runStatus);
-    location.hash = "#/runs";
+    state.runStatus = state.runStatus === button.dataset.runStatus ? "all" : button.dataset.runStatus;
+    renderRuns();
   });
 });
-$("allRuns").addEventListener("click", () => resetRunFilters());
 $("showStopped").addEventListener("change", () => loadRuns({ fast: false }));
 $("stopBtn").addEventListener("click", stopSelected);
 $("checkpointBtn").addEventListener("click", openCheckpointDialog);
 $("checkpointClose").addEventListener("click", () => $("checkpointDialog").close());
+$("checkpointDialog").addEventListener("close", () => {
+  checkpointSource = null;
+  resetCheckpointPreview();
+});
 $("checkpointPlan").addEventListener("click", previewCheckpoint);
 $("checkpointCreate").addEventListener("click", createCheckpointBranch);
 for (const id of ["checkpointPoint", "checkpointName", "checkpointOverrides"]) {
@@ -4308,16 +4546,42 @@ window.__rsiLab = state; // debugging handle (read-only by convention)
 
 if (typeof ResizeObserver === "function") {
   const chartScore = $("chartScore");
+  let chartWidth = 0;
   new ResizeObserver(() => {
-    if (state.page === "detail" && state.detail && chartScore.clientWidth) {
-      renderDetailScore(state.detail.evaluations || []);
-    }
+    const width = chartScore.clientWidth;
+    if (width === chartWidth) return;
+    chartWidth = width;
+    if (!width) return;
+    // The SVG itself changes size when redrawn. Wait until layout has settled.
+    requestAnimationFrame(() => {
+      if (state.page === "detail" && state.detail && chartScore.clientWidth === width) {
+        renderDetailScore(state.detail.evaluations || []);
+      }
+    });
   }).observe(chartScore);
 }
 
 /* boot -------------------------------------------------------------------- */
 
+function showStartupError(title, error) {
+  $("startupErrorTitle").textContent = title;
+  $("startupErrorMessage").textContent = error?.message || "请检查 Lab 服务是否在运行。";
+  $("startupError").hidden = false;
+}
+
+$("startupRetry").addEventListener("click", () => location.reload());
+
 async function initialWorkspaceRoot() {
+  if (!window.rsiLabHost) {
+    // Retry the same host adapter. The embedded plugin must keep its own transport.
+    const bridge = document.createElement("script");
+    bridge.src = "./host-bridge.js?retry=1";
+    await new Promise(resolve => {
+      bridge.onload = bridge.onerror = resolve;
+      document.head.appendChild(bridge);
+    });
+    if (!window.rsiLabHost) throw new Error("连接脚本加载失败，请检查 Lab 服务或浏览器是否拦截了 host-bridge.js。");
+  }
   const fromUrl = new URLSearchParams(location.search).get("root");
   if (fromUrl && window.rsiLabHost.runtime !== "standalone" && !currentRoute().gallery) return fromUrl;
   const stored = labStorage.getItem("rsiLabRoot");
@@ -4341,19 +4605,20 @@ async function initialWorkspaceRoot() {
     const root = await initialWorkspaceRoot();
     if (window.rsiLabHost.runtime === "standalone" && assistantEnabled() && !labStorage.getItem("rsiLabTheme")) {
       document.documentElement.dataset.theme = "light";
-      $("themeToggle").setAttribute("aria-pressed", "true");
     }
     window.dispatchEvent?.(new Event("rsi-lab-ready"));
     $("rootInput").value = root;
     await showRoute();
+    if (!root) $("workspaceMenu").open = true;
     if (root) await connect({ startup: true });
     else if (currentRoute().gallery) showGalleryNotice("请先在顶部填写 CO-RSI 项目目录，再连接 Lab。", "retry");
   } catch (error) {
-    if (currentRoute().gallery) {
+    if (window.rsiLabHost && currentRoute().gallery) {
       showGalleryNotice("无法读取工作区，请在顶部填写项目目录并重新连接。", "retry");
       $("experimentConfig").hidden = false;
+    } else {
+      showStartupError("无法打开工作区", error);
     }
-    toast(error.message, "bad");
   } finally {
     document.body.classList.remove("booting");
     animateRoute(document.querySelector("[data-page]:not([hidden])"));

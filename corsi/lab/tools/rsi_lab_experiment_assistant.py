@@ -13,7 +13,6 @@ from contextvars import copy_context
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}(?:-source)?")
-_SCOPE_ITEM = re.compile(r"[\w./*-]+")
 _ACTIVE = set()
 _LOCK = threading.RLock()
 _STREAM_CV = threading.Condition(_LOCK)
@@ -182,6 +181,7 @@ def _catalog(core, root):
         "editable_files",
     )
     selected = {}
+    aliases = core.operator_aliases(root)
     registry = core.models.registry.get()
     if registry:
         targets = {item["id"] for item in registry.view()["items"] if item["connected"] and "target" in item["ready"]}
@@ -193,6 +193,10 @@ def _catalog(core, root):
             continue
         if row.get("backend") or "artifact" in row.get("optimization_objects", ()):
             selected[row["path"]] = {key: row[key] for key in keys if key in row}
+            if row.get("operators"):
+                selected[row["path"]]["operators"] = {
+                    stage: aliases.get((stage, value), value) for stage, value in row["operators"].items()
+                }
     return selected
 
 
@@ -253,6 +257,9 @@ def validate_plan(plan, catalog, method_ids, job_id):
                 not isinstance(item, str) for item in (choice.values() if key == "operators" else choice)
             ):
                 raise ValueError("可编辑范围或阶段算子格式错误。")
+            if key == "operators" and (not method or method == row.get("method")):
+                defaults = row.get("operators") or {}
+                choice = {stage: value for stage, value in choice.items() if value != defaults.get(stage)}
             form[key] = choice
     return form, row
 
@@ -283,25 +290,6 @@ def _short_identifier(value):
     return None
 
 
-def _scope_summary(scope):
-    editable = scope.get("editable") if isinstance(scope, dict) else None
-    if not isinstance(editable, list):
-        return None
-    items = []
-    for item in editable:
-        if not isinstance(item, str) or not item.strip():
-            return None
-        if item not in items:
-            items.append(item)
-    if not items:
-        return "无可编辑项"
-    if len(items) <= 6 and all(_SCOPE_ITEM.fullmatch(item) for item in items):
-        labels = "、".join(items)
-        if len(labels) <= 48:
-            return f"可编辑：{labels}"
-    return f"{len(items)} 条可编辑规则"
-
-
 def _is_frozen_evaluation(config, attempts, row):
     if type(attempts) is int and attempts == 0:
         return True
@@ -311,35 +299,13 @@ def _is_frozen_evaluation(config, attempts, row):
     return bool(isinstance(row, dict) and row.get("frozen_only"))
 
 
-def _preview_bindings(config, attempts, row=None):
+def _preview_bindings(core, config, attempts, row=None):
     """Show explicit execution bindings only; the planning session is not a Worker."""
     if not isinstance(config, dict):
         return {}
-    result = {}
-    target = config.get("target")
-    if isinstance(target, dict):
-        adapter = target.get("adapter")
-        target_name = _short_identifier(target.get("backend"))
-        if not target_name and isinstance(adapter, dict):
-            target_name = _short_identifier(adapter.get("name"))
-        if target_name:
-            result["target"] = target_name
-    worker = config.get("worker")
-    if isinstance(worker, dict):
-        client = worker.get("client")
-        worker_name = _short_identifier(worker.get("backend"))
-        if not worker_name and isinstance(client, dict):
-            worker_name = _short_identifier(client.get("name"))
-        if worker_name:
-            result["worker"] = worker_name
-    if _is_frozen_evaluation(config, attempts, row):
-        result.pop("worker", None)
-        result["scope"] = "冻结评估（不可编辑）"
-    else:
-        scope = _scope_summary(config.get("scope"))
-        if scope:
-            result["scope"] = scope
-    return result
+    bindings = core.records.run_bindings(config, frozen=_is_frozen_evaluation(config, attempts, row))
+    labels = core.display_bindings(bindings)
+    return {key: value for key, value in labels.items() if key in ("target", "worker", "scope")}
 
 
 def _summarize(core, preview, form, row, image, model):
@@ -347,7 +313,7 @@ def _summarize(core, preview, form, row, image, model):
     loop = config.get("loop") or {}
     budget = loop.get("budget") or {}
     attempts = loop.get("max_attempts", form["max_attempts"])
-    return {
+    summary = {
         "dataset": row.get("scenario_label") or row["benchmark"],
         "template": form["base"],
         "optimization_object": form["optimization_object"],
@@ -363,8 +329,10 @@ def _summarize(core, preview, form, row, image, model):
         "cost_limit": budget.get("cost_limit"),
         "model": model,
         "image": image,
-        **_preview_bindings(config, attempts, row),
+        **_preview_bindings(core, config, attempts, row),
     }
+    summary.update(core.round_plan(summary, config))
+    return summary
 
 
 def _targets(row, catalog, attempts):
@@ -448,6 +416,12 @@ def _worker_role(core, saved, overrides, config, cli):
 
 def _review(core, root, state, plan):
     catalog = _catalog(core, root)
+    if state.get("template_path") and state["revision"] == 1 and isinstance(plan, dict):
+        if plan.get("base") != state["template_path"]:
+            raise ValueError("规划助手选择的模板与所选卡片不一致，请重新选择模板。")
+        # A card requests the template's bindings, including fixed stages and their config.
+        plan = dict(plan)
+        plan.pop("operators", None)
     methods = {item["id"] for item in core.list_method_templates(root)}
     form, row = validate_plan(plan, catalog, methods, state["id"])
     saved = core.models.read(root)
@@ -640,6 +614,7 @@ def plan_experiment(
     planner_runtime="",
     planner_model="",
     planner_profile="",
+    template_path="",
 ):
     if not 1 <= len(prompt) <= 6000:
         raise ValueError("请输入实验需求，最多 6000 字符。")
@@ -702,6 +677,8 @@ def plan_experiment(
     catalog = _catalog(core, root)
     if not catalog:
         raise ValueError("当前平台没有可用于规划的任务模板。")
+    if not isinstance(template_path, str) or (template_path and template_path not in catalog):
+        raise ValueError("所选模板不可用，请刷新模板列表。")
     skills = core.platform_skills(root)
     native = planner_runtime in ("liteagent", "jiuwenswarm")
     for name in ("corsi-experiment", "corsi-adapter"):
@@ -737,6 +714,8 @@ def plan_experiment(
         "status": "planning",
         "message": "Agent 正在整理实验方案。",
     }
+    if template_path:
+        state["template_path"] = template_path
     if planner_runtime:
         state.update(
             planner_runtime=planner_runtime,

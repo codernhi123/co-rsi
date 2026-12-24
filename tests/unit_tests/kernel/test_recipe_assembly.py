@@ -69,7 +69,9 @@ def test_new_runs_and_semantic_conflict(recipe_config, tmp_path):
             "from corsi.kernel.assembly import resume_run,RunBusy\ntry:\n with "
             "resume_run(__import__('sys').argv[1]): pass\nexcept RunBusy: raise SystemExit(23)"
         )
-        result = subprocess.run([sys.executable, "-c", code, str(b.directory)], timeout=20)
+        # The child runs isolated component preflight before trying the nonblocking lock.
+        # It does not inherit the parent's local_component_checks fixture.
+        result = subprocess.run([sys.executable, "-c", code, str(b.directory)], timeout=90)
         assert result.returncode == 23
         assert journal(b.directory, b.run_id).get("run") is None
     with pytest.raises(RunConflict):
@@ -178,8 +180,12 @@ def test_historical_recipe_concurrency_alias_and_owned_event_lifetime(recipe_con
         assert run._kernel.config["scheduling"] == canonical.config["loop"]["scheduling"]
         identity = journal(directory, run.run_id).get("recipe:identity")
     assert owned.closed
+    kinds = [event["kind"] for event in owned.observations.read_after()[0]]
+    assert kinds[-1] == "run_left" and kinds.count("run_entered") == kinds.count("run_left")
     with resume_run(directory, recipe=canonical) as run:
         assert journal(directory, run.run_id).get("recipe:identity") == identity
         assert run._kernel.config["scheduling"] == canonical.config["loop"]["scheduling"]
         assert run._kernel.events is not owned
     assert run._kernel.events.closed
+    resumed = [event["kind"] for event in run._kernel.events.observations.read_after()[0]][len(kinds) :]
+    assert resumed[-1] == "run_left" and resumed.count("run_entered") == resumed.count("run_left")

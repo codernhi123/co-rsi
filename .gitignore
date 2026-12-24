@@ -7,6 +7,8 @@ code/
 
 # IDE 与编辑器配置
 .cursor/
+/.claude/launch.json
+/.claude/settings.local.json
 .vscode/
 .obsidian/
 

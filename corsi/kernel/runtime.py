@@ -218,6 +218,8 @@ class Kernel:
         self.meter, self.cancelled, self.checkpoint = meter, cancelled, checkpoint
         if events is not None and events.archive is not archive:
             raise ValueError("Event service belongs to another Archive")
+        # Assembly keeps its injected service open until the log scope emits run_left.
+        self._owns_events = events is None
         self.events = events if events is not None else for_archive(archive)
         self.journal = Journal(archive)
         self.executor = ProcessExecutor(archive.directory / "executions", events=self.events)
@@ -349,7 +351,8 @@ class Kernel:
             ledger = getattr(self, "scheduling_ledger", None)
             if ledger is not None:
                 cleanup.callback(ledger.close)
-            cleanup.callback(self.events.close)
+            if self._owns_events:
+                cleanup.callback(self.events.close)
             coordinator = getattr(self, "coordinator", None)
             if coordinator is not None:
                 coordinator.close()

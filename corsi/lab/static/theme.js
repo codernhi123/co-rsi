@@ -11,12 +11,20 @@
   document.addEventListener("DOMContentLoaded", () => {
     const button = document.getElementById("themeToggle");
     function updateButton() {
-      button.setAttribute("aria-pressed", String(root.dataset.theme === "light"));
+      const light = root.dataset.theme === "light";
+      const action = light ? "切换至暗色主题" : "切换至亮色主题";
+      button.title = action;
+      button.setAttribute("aria-label", action);
+      button.firstElementChild.textContent = light ? "☾" : "☀";
+      button.lastElementChild.textContent = light ? "暗色" : "亮色";
     }
     updateButton();
+    window.addEventListener("rsi-lab-ready", updateButton);
     button.addEventListener("click", () => {
       root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
       updateButton();
+      // Native clicks may flush microtasks between listeners. Refresh after the DOM change.
+      window.rsiAgent?.refreshTheme?.();
       try {
         localStorage.setItem(key, root.dataset.theme);
       } catch {

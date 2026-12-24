@@ -26,7 +26,11 @@ Browsing local records does not require a model call. To run SearchQA, start Doc
 uv run corsi image build --target framework
 ```
 
-Open **Model settings** and save the answering model connection. The planner, Target and Worker share the default connection unless you assign separate ones. During plan review, select an editable Target or Worker on the loop to change it for this experiment only. Review the revised plan before confirming. Keep the same answering model and data splits for both baseline and evolution. First runs also need access to the example dataset. See [SearchQA setup](../../../../examples/searchqa/README.md) for dataset, image, and Worker settings.
+Open **Model settings** and save the answering model connection. The planner, Target and Worker share the default connection unless you assign separate ones. During plan review, select an editable Target or Worker on the loop to change it for this experiment only. Review the revised plan before confirming. Keep the same answering model and data splits for both baseline and evolution. The default SearchQA smoke sample ships with the framework. See [SearchQA setup](../../../../examples/searchqa/README.md) for dataset, image, and Worker settings.
+
+In a source checkout, Lab fills in the Broker’s default reasoning effort for containerized Targets and Workers when generating a plan. If policies conflict, check the template’s `reasoning_effort`, call limits and image. Standalone workspaces on native Windows require WSL2 to run the host CLI. You can also use Docker from a source checkout.
+
+Check both coverage and accuracy in the final evaluation. Lab reports a failure at 0% coverage because no answers were graded. Check the execution records, generate a new draft from the template and review it before launching. At 100% coverage and 0% accuracy, all answers were graded.
 
 ## Select the SearchQA template
 
@@ -44,6 +48,8 @@ A baseline with zero attempts evaluates the initial version on final Test. Evolu
 Confirm `recipe.yaml` is selected on the right and check `agent:liteagent` and `scoring:skillopt_hard_f1` above it.
 
 ## Launch both runs and track progress
+
+**Rounds** shows the current round and the planned total. For example, `3 / 3` means the third planned round has started. The algorithm may plan fewer rounds than the configured attempt cap based on training set size, batch size and epochs. A run may stop early if it exhausts its budget. When the total is unknown, only the current round appears.
 
 Fill in the baseline settings, verify the image and run name, confirm real model calls, then click **Generate and run** (or click **Generate config only** to inspect the YAML first). Generated Harness configs are saved under `local_runs/.rsi_lab/configs/generated/`.
 
@@ -70,6 +76,18 @@ Offline demo runs show 0% baseline and 100% selected version on a single task af
 
 Interrupted runs show a **Resume** button on the detail page when an original execution entry is supported, reusing committed results. Use a new run name whenever you change the template, method, split size, or budget.
 
+When the assistant is enabled, choose **Co-RSI Agent** on a run's detail page to monitor that run. Use the detail button in Agent to switch back. For a checkpoint branch, queries and controls target the branch by name. The original planning conversation stays with its original task.
+
+When the detail page or assistant offers **View recovery options**, check the reason before continuing.
+
+| Condition | Next step |
+| --- | --- |
+| A fatal evaluation failure was archived | Resuming in place would reuse the failed report. Preview the latest committed round and the starting round. Create a branch, confirm the old task has exited, then choose **Resume** on the branch. |
+| No checkpoint, changed inputs or implementation, or exhausted budget or time | When the template is available, create a draft from the original configuration. Review the YAML, model, inputs and budget. The current template may differ from the frozen configuration. |
+| Unconfirmed termination or unverifiable archive | Check the process, container and logs, then reload artifacts. Keep the original directory and locks intact. |
+
+Recovery options show the latest committed round when available. Choose **Preview** to check configuration, snapshots and historical evaluations before creating the branch. You can also select another round or candidate. Previewing, branching and drafting leave the experiment stopped. Confirming a run may incur model charges. Windows checkpoint previews and branch creation require Docker Desktop and the local runtime image.
+
 ## Adjust templates and runs
 
 Method comparisons and frozen transfers are grouped by research question under task templates. Selecting a research recipe carries over its task, method, budget, and edit scope. Switching methods on a general template uses product defaults and computes editable paths for the selected Harness. [SearchQA variants and paired baselines](../../../../examples/searchqa/README.md#方法变体与配对基线)
@@ -89,7 +107,11 @@ Point `--root` to the original platform checkout to reuse its `local_runs/`, inc
 
 Only one Lab service should manage a workspace. Stop the old WorkSwarm Gateway before switching to the standalone service. To keep Gateway running, browse an independent copy of the records instead. Original experiment containers can continue running. If Docker is unavailable, archived results remain readable while execution status may be unknown.
 
-Records appear before scoring and usage enrichment completes. The overview reads summaries only for visible entries; repeated requests reuse derived caches.
+**Experiment records** lists up to 200 runs. Search by name, benchmark or strategy, then select a status to filter the results. Select it again to clear the filter. Expand a row for configuration and trends. **Filters and display** includes refresh settings and a separate workspace snapshot covering up to 400 runs. When the assistant is enabled, switch between **Agent chat** and **Experiment details** beside the run name to stay on the same experiment.
+
+The theme button shows the theme you can switch to. Your choice survives a reload if the browser allows local storage.
+
+Round counts, scores and usage load after the initial list. Score labels identify the test or validation split. Older runs with an unnamed score and no primary metric show the raw value.
 
 ## Manage web and assistant services
 

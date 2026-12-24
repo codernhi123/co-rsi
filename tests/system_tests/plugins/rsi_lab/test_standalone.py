@@ -501,6 +501,12 @@ def test_http_overview_catalog_and_lazy_call_record(root, monkeypatch):
         with monkeypatch.context() as overview_guard:
             overview_guard.setattr(core, "_read_archive", forbidden)
             overview_guard.setattr(core, "sync_container_run", forbidden)
+            status, listing = request(f"{base}/api/runs?root={root}&summary=1")
+            assert status == 200 and listing["success"]
+            (record,) = listing["runs"]
+            assert record["name"] == "old-plugin"
+            assert record["summary"]["val"] == {"score": 0.5}
+            assert "large-payload-" not in json.dumps(listing)
             status, overview = request(f"{base}/api/overview?root={root}&limit=5")
         assert status == 200 and overview["success"] and overview["total"] == 1
         assert overview["board"][0]["name"] == "old-plugin"

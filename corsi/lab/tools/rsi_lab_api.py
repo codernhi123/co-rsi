@@ -199,6 +199,7 @@ def dispatch(
                 root,
                 include_stopped_containers=include_stopped,
                 overview_only=light,
+                include_summary=not light and params.get("summary") == "1",
             )
             jobs = core.read_jobs(root).get("jobs", {})
             for row in runs:
@@ -267,6 +268,7 @@ def dispatch(
                     planner_runtime=params.get("planner_runtime", ""),
                     planner_model=params.get("planner_model", ""),
                     planner_profile=params.get("planner_profile", ""),
+                    template_path=params.get("template_path", ""),
                 )
             if verb == "POST" and params.get("action") == "role":
                 return assistant.change_role(core, root, job_id, params)

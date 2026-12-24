@@ -6,12 +6,12 @@ its orchestration entry there. Production registries are never modified.
 """
 
 import asyncio
-import json
 import os
 import signal
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 from corsi.contracts.benchmark import Task, metric, prepared_benchmark
 from corsi.contracts.models import DiagnosisReport, OperatorContext
@@ -82,8 +82,8 @@ class Diagnose:
         directory = Path(ctx.config["directory"])
         directory.mkdir(parents=True, exist_ok=True)
         marker = ctx.config["marker"]
-        with (directory / "invocations.jsonl").open("a") as stream:
-            stream.write(json.dumps(dict(marker=marker, at=time.time())) + "\n")
+        # Concurrent appends can overwrite one another on a Docker Desktop bind mount.
+        (directory / f"invocation-{uuid4().hex}").write_text(marker, encoding="utf-8")
         emit("worker_ready", message=f"Acceptance {marker}")
         (directory / f"started-{marker}").touch()
         until = time.monotonic() + 180

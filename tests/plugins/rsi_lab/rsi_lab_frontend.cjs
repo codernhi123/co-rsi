@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function app({blockedStorage = false, hostRoot} = {}) {
+function app({blockedStorage = false, hostRoot, missingBridge = false} = {}) {
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
@@ -42,25 +42,69 @@ function app({blockedStorage = false, hostRoot} = {}) {
     get() { throw new Error("The document is sandboxed and lacks the allow-same-origin flag"); },
   });
   if (hostRoot) sandbox.window.rsiLabHost.defaultRoot = async () => hostRoot;
+  if (missingBridge) {
+    delete sandbox.window.rsiLabHost;
+    sandbox.location.hash = '#/agent';
+    sandbox.document.head = {appendChild(script) { script.onerror(); }};
+  }
   const context = vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../corsi/lab/static/app.js'), 'utf8'), context);
+  vm.runInContext(`function showSummaries(board) {
+    state.overview = {total:board.length, board};
+    state.runs = board.map(({name,status}) => ({name,status}));
+    renderRuns();
+  }`, context);
+
   return { element, run: (source) => vm.runInContext(source, context) };
 }
+
+test('missing host adapter leaves a persistent retry action on the original Agent URL', async () => {
+  const {run,element} = app({missingBridge:true});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(run('assistantEnabled()'),false);
+  assert.equal(element('startupError').hidden,false);
+  assert.match(element('startupErrorMessage').textContent,/host-bridge/);
+  run('location.reload = () => { location.retried = location.hash; }');
+  element('startupRetry').listeners.get('click')();
+  assert.equal(run('location.retried'),'#/agent');
+});
+
+test('standalone startup retries transient metadata failures once and preserves real capabilities', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/standalone-bridge.js'),'utf8');
+  for (const mode of ['network','server','offline']) {
+    let requests=0;
+    const window={fetch:async url=>{
+      assert.equal(url,'/api/meta');
+      requests++;
+      if (mode==='offline' || (mode==='network' && requests===1)) throw new TypeError('Failed to fetch');
+      if (requests===1) return {status:503,ok:false};
+      return {ok:true,status:200,json:async()=>({success:true,default_root:'/lab',capabilities:{assistant:false}})};
+    }};
+    vm.runInNewContext(source,{window,document:{getElementById:()=>null},AbortController,clearTimeout,
+      setTimeout:(fn,ms)=>ms===400 ? fn() : setTimeout(fn,ms)});
+    if (mode==='offline') await assert.rejects(window.rsiLabHost.defaultRoot(),/无法读取 Lab/);
+    else {
+      assert.equal(await window.rsiLabHost.defaultRoot(),'/lab');
+      assert.equal(window.rsiLabHost.capabilities.assistant,false);
+    }
+    assert.equal(requests,2);
+  }
+});
 
 test('standalone defaults to Agent without hijacking manual, embedded or saved Lab routes', () => {
   const {run} = app();
   run(`location.hash = ''; window.rsiLabHost.capabilities = {assistant:true}`);
-  assert.equal(run('currentRoute().page'), 'overview');
+  assert.equal(run('currentRoute().page'), 'runs');
   run(`window.rsiLabHost.runtime = 'standalone'`);
   assert.equal(run('currentRoute().page'), 'agent');
-  for (const [hash, page] of [['#/', 'overview'], ['#/lab', 'overview'], ['#/new', 'new'],
+  for (const [hash, page] of [['#/', 'runs'], ['#/lab', 'runs'], ['#/new', 'new'],
     ['#/runs/run-1', 'detail'], ['#/runs', 'runs'], ['#/compare?run=a&run=b', 'compare']]) {
     assert.equal(run(`location.hash = '${hash}'; currentRoute().page`), page);
   }
   assert.equal(run(`location.hash = '#/agent/' + 'a'.repeat(32); currentRoute().jobId`), 'a'.repeat(32));
   run('window.rsiLabHost.capabilities.assistant = false');
-  assert.equal(run('currentRoute().page'), 'overview');
-  assert.equal(run(`location.hash = ''; currentRoute().page`), 'overview');
+  assert.equal(run('currentRoute().page'), 'runs');
+  assert.equal(run(`location.hash = ''; currentRoute().page`), 'runs');
 });
 
 function agent() {
@@ -300,6 +344,7 @@ test('Agent revises by version, requires a click, suppresses duplicate starts an
   run(`act('case', 'artifact:cannbench')`);
   await settle();
   assert.match(run('requests[0].body.prompt'), /CANNBench/);
+  assert.equal(run('requests[0].body.template_path'), 'artifact:cannbench');
   assert.equal(run('model.preview'), 'name: sample');
   run(`act('send', '只运行一轮')`);
   await settle();
@@ -338,6 +383,160 @@ test('an uncertain start must be reconciled before another confirmation', async 
   assert.equal(run('requests.length'), 2);
   assert.equal(run('model.runName'), 'run-1');
   assert.equal(run('model.canStart'), false);
+});
+
+test('a branch uses its own run in Agent, including refresh, controls and the link back to details', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  run(`window.rsiAgent.leave();
+    const branchName = "assistant-parent-r1-new";
+    location.hash = agentRouteForRun(branchName);
+    const reads = [];
+    detail = {...detail, name:branchName};
+    api = async path => {reads.push(path); return detail};
+    window.rsiAgent.enter(state.root, currentRoute().jobId, true, currentRoute().runName)`);
+  await settle();
+  assert.equal(run('model.runName'), 'assistant-parent-r1-new');
+  assert.equal(run('model.home'), false);
+  assert.equal(run('location.hash'), '#/agent/run/assistant-parent-r1-new');
+  assert.equal(run('model.canStop'), true);
+  run("window.confirm=()=>true; act('stop')");
+  await settle();
+  assert.equal(run('requests[0].body.name'), 'assistant-parent-r1-new');
+  run("detail={...detail,status:'stopped',resume_available:true};act('refresh')");
+  await settle();
+  run("act('resume')");
+  await settle();
+  assert.equal(run('requests[1].body.name'), 'assistant-parent-r1-new');
+  assert.equal(run("reads.every(url=>url.startsWith('/api/run?') && url.endsWith('name='+branchName))"), true);
+  run("act('lab')");
+  assert.equal(run("location.hash"), '#/runs/assistant-parent-r1-new');
+  assert.equal(run("location.hash='#/agent/run/..%2Fother';currentRoute().page"), 'runs');
+});
+
+test('Agent opens a branch with its own benchmark and execution bindings without a planning session', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`detail = {...detail,name:'branch',source_checkpoint:'round:1',config:{...detail.config,scenario:'SearchQA',method:'component',
+    primary_metric:'correct',counts:{train:32,val:16,test:32},target:'liteagent',worker:'codex',
+    scope:'5 条可编辑规则',backend:'liteagent'}};
+    window.rsiAgent.enter(state.root, '', true, detail.name)`);
+  await settle();
+  assert.equal(run('model.summary.dataset'), 'SearchQA');
+  assert.equal(run('model.summary.target'), 'liteagent');
+  assert.equal(run('model.summary.worker'), 'codex');
+  assert.equal(run('model.summary.scope'), '5 条可编辑规则');
+  assert.match(run('model.messages[0].text'), /round:1.*SearchQA.*liteagent.*codex.*5 条可编辑规则/);
+  assert.equal(run('model.monitor.orbit.panels["评测基准"].intro'), 'SearchQA');
+  assert.equal(run('model.monitor.orbit.panels["评测基准"].fields[1][1]'), 16);
+  assert.equal(run('model.monitor.orbit.panels["优化执行器"].fields[0][1]'), 'codex');
+  assert.equal(run('model.monitor.orbit.panels["修改范围"].fields[1][1]'), '5 条可编辑规则');
+  assert.equal(run('model.monitor.orbit.panels["修改范围"].fields[2][1]'), 'round:1');
+  await run(`detail.config={scenario_label:'新场景'};act('monitor-refresh')`);
+  assert.equal(run('model.summary.dataset'), '新场景');
+  assert.equal(run('model.summary.worker'), undefined);
+  assert.equal(run('requests.length'), 0);
+});
+
+test('Agent distinguishes a partial live API from missing archive data and updates the whole run on refresh', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`detail.checkpoint_available=true;
+    detail.config.scenario='SearchQA';
+    detail.evaluation_progress=[{role:'parent_validation',split:'val',question_count:16,reported:true}];
+    window.rsiAgent.enter(state.root,'',true,detail.name)`);
+  await settle();
+  assert.match(run('model.notice'), /实验结束后重启 Lab/);
+  assert.equal(run('model.monitor.orbit.panels["评测基准"].fields[1].join()'), '最近验证题数,16');
+  assert.equal(run('model.summary.worker'), undefined);
+  await run(`detail.source_checkpoint='round:1';
+    Object.assign(detail.config,{target:'one',worker:'two',scope:'scope',counts:{val:32}});
+    act('monitor-refresh')`);
+  assert.equal(run('model.notice'), '');
+  assert.equal(run('model.summary.counts.val'), 32);
+  assert.match(run('model.messages[0].text'), /round:1.*one.*two.*scope/);
+});
+
+test('Agent uses planned rounds and omits unknown or outdated limits', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`detail.phase={attempts_started:3,max_attempts:100};
+    detail.config.round_limit=3; detail.round_progress={rounds:[]};
+    window.rsiAgent.enter(state.root,'',true,detail.name)`);
+  await settle();
+  assert.equal(run('model.metrics[0].value'), '3 / 3');
+  for (const limit of [null, 2]) {
+    await run(`detail.config.round_limit=${limit};act('monitor-refresh')`);
+    assert.equal(run('model.metrics[0].value'), '3');
+  }
+});
+
+test('Agent keeps a tournament open after its first candidate finishes', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`detail.phase={attempts_started:1,max_attempts:100};
+    detail.config.round_limit=3;
+    detail.attempts=[{attempt_id:'attempt-0',status:'no_change'}];
+    detail.round_progress={mode:'serial',rounds:[{round:1,committed:false,
+      implementation:{total:3},branches:[{attempt_id:'attempt-0',finished:true}]}]};
+    window.rsiAgent.enter(state.root,'',true,detail.name)`);
+  await settle();
+  assert.equal(run('model.metrics[0].value'), '1 / 3');
+  assert.equal(run('model.monitor.orbit.history.tabs[0].status'), '进行中');
+});
+
+test('Agent and details track validation before gate calls and clear stale progress', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`detail.calls=[{stage:'gate',attempt_id:'old',status:'failed',finished_at:'then'}];
+    detail.round_progress={rounds:[{round:3,attempt_ids:['now']}]};
+    detail.evaluation_progress=[{attempt_id:'now',role:'parent_validation',split:'val',
+      evaluated_questions:9,question_count:16},{attempt_id:'old',split:'val',evaluated_questions:2,question_count:5}];
+    window.rsiAgent.enter(state.root,'',true,detail.name)`);
+  await settle();
+  assert.equal(run('model.monitor.orbit.progress'), '父本验证 · 已评 9/16 题');
+  assert.match(run('model.stage'), /父本验证 已评 9\/16 题/);
+  assert.equal(run('model.stages[0].tone'), 'active');
+  assert.equal(run('pipelineStages(detail)[0].status'), '父本验证中');
+  await run(`detail.evaluation_progress[0].role='candidate_validation';act('monitor-refresh')`);
+  assert.equal(run('model.stages[0].activity'), '候选验证');
+  await run(`detail.status='stopped';act('monitor-refresh')`);
+  assert.equal(run('model.monitor.orbit.progress'), '');
+  assert.equal(run('model.stages[0].tone'), '');
+  assert.equal(run('requests.length'), 0);
+});
+
+test('detail and records navigation return to the same run even without a planning job', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`window.scrollTo = () => {};
+    document.querySelector = () => ({});
+    document.body.classList.contains = () => true;
+    selectRun = async name => {state.selected=name};
+    loadRuns = async () => {};
+    detail = {...detail, name:'branch-42'};
+    location.hash=runRoute(detail.name)`);
+  await run('showRoute()');
+  assert.equal(run("$('agentLink').href"), '#/agent/run/branch-42');
+  assert.equal(run("$('experimentContext').hidden"), false);
+  assert.equal(run("$('experimentLink')['aria-current']"), 'page');
+  assert.equal(run("$('conversationLink').href"), '#/agent/run/branch-42');
+  await run("location.hash=$('conversationLink').href;showRoute()");
+  await settle();
+  assert.equal(run('model.runName'), 'branch-42');
+  assert.equal(run("$('conversationLink')['aria-current']"), 'page');
+  assert.equal(run("$('experimentLink').href"), '#/runs/branch-42');
+  await run("location.hash=$('experimentLink').href;showRoute()");
+  assert.equal(run("state.selected"), "branch-42");
+  await run("act('runs');showRoute()");
+  assert.equal(run("$('experimentContext').hidden"), true);
+  assert.equal(run("$('agentLink').href"), '#/agent/run/branch-42');
+  await run("location.hash=$('agentLink').href;showRoute()");
+  await settle();
+  run("act('lab')");
+  assert.equal(run('location.hash'), '#/runs/branch-42');
 });
 
 test('Agent controls use the bound run, require confirmation and do not map pause to stop', async t => {
@@ -826,28 +1025,99 @@ test('a pending retained validation never substitutes for a Test score', () => {
   run(`
     const row = {name:'qa<run>',status:'completed',score_pending:true,selected_version:'v1',
       config:{primary_metric:'f1',metric_definitions:{f1:{format:'percent'}}},latest:{f1:0.99}};
-    renderRecentRuns([{...row,test:{f1:0.625}}]);
+    showSummaries([{...row,test:{f1:0.625}}]);
   `);
-  const html = element('recentRuns').innerHTML;
+  const html = element('runList').innerHTML;
   assert.match(html, /qa&lt;run&gt;/);
   assert.match(html, /Test/i);
   assert.match(html, /62\.5%/);
-  run('renderRecentRuns([{...row,test:{f1:null}}])');
-  assert.match(element('recentRuns').innerHTML, /当前保留版本待测评/);
-  assert.doesNotMatch(element('recentRuns').innerHTML, /62\.5%|99%/);
+  run('showSummaries([{...row,test:{f1:null}}])');
+  assert.match(element('runList').innerHTML, /当前保留版本待测评/);
+  assert.doesNotMatch(element('runList').innerHTML, /62\.5%|99%/);
 });
 
 function runListApp() {
   const {element, run} = app();
   element('compareToggle').setAttribute = () => {};
   const visible = (status = '', order = '') => {
-    element('runStatus').value = status;
+    run(`state.runStatus = ${JSON.stringify(status)}`);
     element('runOrder').value = order;
     run('renderRuns()');
-    return Array.from(element('runList').innerHTML.matchAll(/data-name="([^"]+)"/g), match => match[1]);
+    return Array.from(element('runList').innerHTML.matchAll(/class="run-row" data-name="([^"]+)"/g), match => match[1]);
   };
   return {element, run, visible};
 }
+
+test('record counts match search results and overview metrics enrich matching rows only', () => {
+  const {run, element, visible} = runListApp();
+  run(`state.runs = [{name:'qa-a',status:'running'}, {name:'qa-b',status:'interrupted'},
+      {name:'other',status:'completed'}];
+    state.overview = {total:400, counts:{completed:400}, board:[
+      {name:'absent',config:{operators:{}},test:{unused:999}},
+      {name:'qa-b',config:{operators:{},scenario:'SearchQA'},test:{score:42},evaluations:3}]};`);
+  element('runFilter').value = 'qa';
+  visible('failed', 'name');
+  assert.equal(element('tickTotal').textContent, 2);
+  assert.equal(element('tickFailed').textContent, 1);
+  assert.equal(element('tickRunning').textContent, 1);
+  assert.equal(element('tickCompleted').textContent, 0);
+  assert.match(element('workspaceStats').textContent, /400.*3 次评测/);
+  const html = element('runList').innerHTML;
+  assert.equal(html.match(/class="run-row"/g).length, 1);
+  assert.match(html, /qa-b[\s\S]+SearchQA[\s\S]+42/);
+  assert.doesNotMatch(html, /qa-a|absent|999/);
+  visible('running');
+  assert.doesNotMatch(element('runList').innerHTML, /SearchQA|qa-b|Test · score/);
+});
+
+test('list rows use their own summary and never assign another metric to correctness', () => {
+  const {run,element} = app();
+  run(`state.overview={board:[{name:'demo',test:{correct:1}}]};
+    state.runs=[{name:'demo',status:'running',summary:{selected_version:'v',score:0.25,
+      val:{reward:0.25,correct:0.75},config:{}}}];renderRuns()`);
+  assert.match(element('runList').innerHTML, /Val · 评分/);
+  assert.doesNotMatch(element('runList').innerHTML, /正确率|25%|100%/);
+  run(`state.runs[0].summary.config.primary_metric='correct';renderRuns()`);
+  assert.match(element('runList').innerHTML, /75%[\s\S]*Val · 正确率/);
+  assert.match(element('runList').innerHTML, /当前保留版本评分 75%/);
+  run("updateCard('metricVal', {correct:0.75})");
+  assert.match(element('metricVal').innerHTML, /正确率<\/dt><dd>75%/);
+  assert.equal(run("fmtMetrics({correct:0.75})"), "正确率 75%");
+  assert.equal(run("fmtMetrics({correct:0.75},{correct:{label:'raw',format:'number'}})"), "raw 0.75");
+  assert.doesNotMatch(run('recentScore({config:{primary_metric:"reward"},test:{correct:1}})'), /正确率/);
+});
+
+test('theme changes reach the Agent after the document updates even with storage denied', () => {
+  const root = {dataset:{}}, changes = [];
+  let click;
+  const button = {firstElementChild:{},lastElementChild:{},setAttribute(k,v){this[k]=v;},addEventListener(k,fn){click=fn;}};
+  const document = {documentElement:root, getElementById:()=>button, addEventListener(k,fn){fn();}};
+  const window = {addEventListener(){},rsiAgent:{refreshTheme(){changes.push([root.dataset.theme,button.lastElementChild.textContent]);}}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/theme.js'),'utf8'),{document,window});
+  click();
+  click();
+  assert.deepEqual(changes,[['light','暗色'],['dark','亮色']]);
+});
+
+test('compact records find scenarios and methods, keep unavailable summaries and show fractional scores', () => {
+  const {element,run,visible} = runListApp();
+  run(`state.runs=[{name:'branch',status:'failed'},{name:'raw-run',status:'archived'}];
+    state.overview={board:[{name:'branch',config:{scenario:'SearchQA',method:'component',max_attempts:100,round_limit:4},
+      rounds_started:4, score:null, test:{correct:0.8125}, trend:{values:[0.8125]}}]}`);
+  assert.deepEqual(visible('all','name'),['branch','raw-run']);
+  assert.match(element('runList').innerHTML, /81\.3%[\s\S]*Test · 正确率/);
+  assert.doesNotMatch(element('runList').innerHTML, /recent-trend/);
+  assert.match(element('runList').innerHTML, /4 \/ 4/);
+  for (const query of ['searchqa','Component','BRANCH']) {
+    element('runFilter').value = query;
+    assert.deepEqual(visible('all'),['branch']);
+  }
+  element('runFilter').value = '';
+  element('archiveOnly').checked = true;
+  assert.deepEqual(visible('all'),['raw-run']);
+  run('resetRunFilters()');
+  assert.equal(element('archiveOnly').checked,false);
+});
 
 test('run filters distinguish archive copies from runs that merely have archives', () => {
   const {element, run, visible} = runListApp();
@@ -877,7 +1147,7 @@ test('record ordering uses update times, names and known Token amounts including
   assert.deepEqual(visible('all','oldest'), ['zulu','alpha','bravo']);
   assert.deepEqual(visible('all','name'), ['alpha','bravo','zulu']);
   assert.deepEqual(visible('all','tokens'), ['alpha','zulu','bravo']);
-  const rows = element('runList').innerHTML.split('data-name=').slice(1).map(row => row.replace(/<[^>]*>/g, ' '));
+  const rows = element('runList').innerHTML.split('class="run-row" data-name=').slice(1).map(row => row.replace(/<[^>]*>/g, ' '));
   assert.match(rows[1], /\b0\b/);
   assert.match(rows[2], /—/);
 });
@@ -895,6 +1165,21 @@ test('filtering does not discard or reorder escaped comparison picks', () => {
   assert.doesNotMatch(picked, /second<x>/);
   assert.equal((picked.match(/<button\b/g) || []).length, 2);
   assert.equal(element('compareStart').disabled, false);
+});
+
+test('only a legacy server needs a larger overview to fill the list', async () => {
+  const {run} = runListApp();
+  run(`state.root='/platform'; state.page='runs';
+    const requests=[];
+    const rows=Array.from({length:6},(_,i)=>({name:'run'+i,status:'completed',summary:{config:{}}}));
+    api=async url=>{requests.push(url);return {runs:rows,board:[]};};`);
+  await run('loadRuns({light:false})');
+  await run('loadOverview()');
+  assert.match(run('requests[0]'), /summary=1/);
+  assert.match(run('requests[1]'), /limit=5$/);
+  run('rows.forEach(row=>delete row.summary)');
+  await run('loadRuns({light:false})');
+  assert.match(run('requests.at(-1)'), /limit=200$/);
 });
 
 test('changing the stopped-container scope starts a new request and ignores late responses', async () => {
@@ -939,7 +1224,7 @@ test('failed refresh keeps cached rows, selections and counts until the next suc
     assert.equal(element(id).hidden, false);
     assert.match(element(id).textContent, /offline/);
   }
-  for (const id of ['recentRuns','runList','comparePickedList']) assert.match(element(id).innerHTML, /prior/);
+  for (const id of ['runList','comparePickedList']) assert.match(element(id).innerHTML, /prior/);
   assert.equal(String(element('tickCompleted').textContent), '1');
   run('api = success');
   await refresh();
@@ -950,11 +1235,11 @@ test('an older run without selected_version uses only its own validation metric'
   const {element, run} = app();
   run(`
     const legacy = {name:'legacy',status:'completed',config:{primary_metric:'f1'},score:99,latest:{f1:99}};
-    renderRecentRuns([{...legacy,val:{f1:0}}]);
+    showSummaries([{...legacy,val:{f1:0}}]);
   `);
-  assert.match(element('recentRuns').innerHTML, /<strong>0<\/strong>[\s\S]+Val · f1/);
-  run('renderRecentRuns([legacy])');
-  assert.doesNotMatch(element('recentRuns').innerHTML, /99|Val · f1/);
+  assert.match(element('runList').innerHTML, /<strong>0<\/strong>[\s\S]+Val · f1/);
+  run('showSummaries([legacy])');
+  assert.doesNotMatch(element('runList').innerHTML, /99|Val · f1/);
 });
 
 test('a late overview cannot overwrite a new workspace generation at the same root', async () => {
@@ -968,7 +1253,7 @@ test('a late overview cannot overwrite a new workspace generation at the same ro
   await pending;
   assert.equal(run('state.overview.total'), 0);
   assert.equal(element('tickTotal').textContent, '');
-  assert.doesNotMatch(element('recentRuns').innerHTML,/previous-workspace/);
+  assert.doesNotMatch(element('runList').innerHTML,/previous-workspace/);
 });
 
 test('API reports malformed JSON from a successful HTTP response', async () => {
@@ -1191,6 +1476,18 @@ test('launching an unchanged official variant uses its original YAML', async () 
   assert.equal(run('requests.length'), 1);
   assert.equal(run('requests[0].route'), '/api/start');
   assert.equal(run('requests[0].payload.experiment'), element('baseSelect').value);
+
+  run(`requests = [];
+    state.modelConfig = {revision:""};
+    currentBase().requires_broker_defaults = true;
+    post = async (route, payload) => {
+      requests.push({route, payload});
+      return {path:"generated/research.yaml", commands:[]};
+    };`);
+  await run('createAndRun()');
+  assert.deepEqual(Array.from(run('requests'), request => request.route), ['/api/experiment', '/api/start']);
+  assert.equal(run('requests[0].payload.base'), element('baseSelect').value);
+  assert.equal(run('requests[1].payload.experiment'), 'generated/research.yaml');
 });
 
 test('the pipeline displays the frozen AHE Gate and only configured or observed stages', () => {
@@ -1373,8 +1670,15 @@ test('each new root edge gets its own point color even in a later round', () => 
  assert.equal(fills[1],fills[3]);
  assert.notEqual(fills[4],fills[1]);assert.notEqual(fills[4],fills[2]);
  const shipped=fs.readFileSync(path.join(__dirname,'../../../corsi/lab/static/index.html'),'utf8');
- assert.match(shipped,/app\.js\?v=20261222-runs/);
- assert.match(shipped,/styles\.css\?v=20261217-roles/);
+ assert.match(shipped,/app\.js\?v=20261224-recovery/);
+ assert.match(shipped,/agent\.js\?v=20261224-epochs/);
+ assert.match(shipped,/agent-view\.js\?v=20261224-epochs/);
+ assert.match(shipped,/experiment-assistant\.js\?v=20261224-epochs/);
+ assert.match(shipped,/styles\.css\?v=20261223-retry/);
+ assert.doesNotMatch(shipped,/data-(nav|page)="overview"|id="recentRuns"/);
+ assert.equal(shipped.match(/data-nav="runs"/g).length,1);
+ const ids=Array.from(shipped.matchAll(/\sid="([^"]+)"/g), match=>match[1]);
+ assert.equal(new Set(ids).size,ids.length,'shared navigation must not reuse detail panel IDs');
  assert.match(shipped,/model-settings\.js\?v=20261217-harness/);
 });
 
@@ -1422,7 +1726,7 @@ test('workspace switch clears retained states and drops outstanding list respons
     };
   `);
   element('tickTotal').textContent = '12';
-  element('chartStatusLegend').innerHTML = '旧工作区数据';
+  element('workspaceStats').textContent = '旧工作区数据';
   const pending = run('loadRuns({fast:true})');
   element('rootInput').value = '/new';
   await run('connect()');
@@ -1435,21 +1739,92 @@ test('workspace switch clears retained states and drops outstanding list respons
   assert.equal(run('state.selected'), null);
   assert.equal(element('detailBody').hidden, true);
   assert.equal(element('tickTotal').textContent, '—');
-  assert.equal(element('chartStatusLegend').innerHTML, '');
+  assert.equal(element('workspaceStats').textContent, '');
 });
 
-test('unconfirmed termination previews the latest round without starting a run', async () => {
+test('Agent shows the archived error and routes resume commands to guidance', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`detail = {...detail, status:'failed', checkpoint_available:false,
+    recovery:{code:'archived_failure',message:'父本验证判分超时，已判分 0/16 题。'}};
+    $('recoveryDialog').showModal = function() {this.open = true};
+    window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  assert.equal(run('model.recoveryGuide'), true);
+  assert.match(run('model.stage'), /判分超时/);
+  run("act('send','恢复运行')");
+  await settle();
+  assert.equal(run("$('recoveryDialog').open"), true);
+  assert.equal(run("$('recoveryCreate').hidden"), true);
+  assert.equal(run('requests.length'), 0);
+});
+
+test('archived failure without checkpoints can preview a new draft without launching it', async () => {
+  const {element, run} = app();
+  const dialog = element('recoveryDialog');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  await run(`state.selected='source'; state.detail={name:'source', status:'failed',
+    job:{experiment:'original.yaml'}, recovery:{code:'archived_failure',message:'判分超时'}};
+    const actions=[];
+    api=async()=>({yaml_editor:true,experiments:[{path:'original.yaml',benchmark:'searchqa'}]});
+    post=async (path,body)=>{
+      actions.push(body.action);
+      return body.action==='list' ? {checkpoints:[]} : {preview:true,content:'name: '+body.name};
+    }; window.confirm=()=>true; $('confirmRun').checked=true; resumeSelected()`);
+  assert.equal(element('recoveryReason').textContent, '判分超时');
+  assert.equal(element('recoveryCreate').disabled, true);
+  assert.equal(element('recoveryDraft').hidden, false);
+  await run('draftFromRecovery()');
+  assert.equal(run('actions.join()'), 'list,preview-yaml');
+  assert.equal(run('location.hash'), '#/new', element('recoverySummary').textContent);
+  assert.match(run('activeYaml().content'), /^name: source-copy-/);
+  assert.equal(element('confirmRun').checked, false);
+});
+
+test('unknown execution only shows inspection advice without querying checkpoints or restarting', async () => {
+  const {element, run} = app();
+  element('recoveryDialog').showModal = function () { this.open = true; };
+  await run(`state.selected='unknown'; state.detail={name:'unknown',status:'unknown',
+    job:{experiment:'original.yaml'}, recovery:{code:'unknown',message:'检查进程'}};
+    const actions=[]; post=async path=>actions.push(path); resumeSelected()`);
+  assert.equal(element('recoveryReason').textContent, '检查进程');
+  assert.equal(element('recoveryCreate').hidden, true);
+  assert.equal(element('recoveryDraft').hidden, true);
+  assert.equal(run('actions.length'), 0);
+});
+
+test('latest committed point is visible from detail before any list or preview request', async () => {
+  const { element, run } = app();
+  const dialog = element('recoveryDialog');
+  dialog.showModal = () => { dialog.open = true; };
+  await run(`state.selected='run'; state.detail={name:'run',run_id:'id',status:'failed',
+    recovery:{code:'archived_failure'},phase:{max_attempts:100},config:{round_limit:null},
+    latest_checkpoint:{source_run_id:'id',checkpoint_id:'round:3',completed_round:3}};
+    const actions=[];post=async(path,body)=>{actions.push(body.action);return {start_round:4}};
+    resumeSelected()`);
+  assert.equal(run('actions.length'), 0);
+  assert.match(element('recoverySummary').textContent, /第 3 轮已保存/);
+  await run('createRecoveryBranch()');
+  assert.equal(run('actions.join()'), 'preview');
+  assert.match(element('recoveryCreate').textContent, /第 4 轮/);
+  assert.doesNotMatch(element('recoverySummary').textContent, /剩余/);
+});
+
+test('unconfirmed termination previews the latest round only upon request without starting a run', async () => {
   const { element, run } = app();
   const dialog = element('recoveryDialog');
   dialog.showModal = () => { dialog.open = true; };
   await run(`state.selected='source'; state.detail={name:'source', status:'failed',
-    job:{error:'termination unconfirmed'}, phase:{max_attempts:4}};
+    job:{error:'termination unconfirmed'}, phase:{max_attempts:100}, config:{round_limit:4}};
     const recoveryCalls=[];
     post=async (path,body)=>{
       recoveryCalls.push([path,body.action,body.selection?.checkpoint_id]);
       return body.action==='list' ? {checkpoints:[2,1].map(n=>({completed_round:n,source_run_id:'id',checkpoint_id:'round:'+n}))}
         : {start_round:3,inherit:{evaluations:[1,2]},reevaluate:[]};
     }; resumeSelected()`);
+  assert.equal(run('recoveryCalls.map(r=>r[1]).join()'), 'list');
+  await run('createRecoveryBranch()');
   assert.match(element('recoverySummary').textContent, /第 3 轮继续，剩余 2 轮/);
   assert.equal(element('recoveryCreate').disabled, false);
   dialog.open = false;
@@ -1457,6 +1832,25 @@ test('unconfirmed termination previews the latest round without starting a run',
   assert.equal(run('recoveryCalls.map(r=>r[1]).join()'), 'list,preview');
   assert.equal(run('recoveryCalls[1][2]'), 'round:2');
   assert.equal(run(`needsRecoveryGuide({status:'failed',error:'other'})`), false);
+});
+
+test('selecting other points reuses the same list and never triggers preview', async () => {
+  const {element, run} = app();
+  for (const id of ['recoveryDialog', 'checkpointDialog']) {
+    const dialog = element(id);
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+  }
+  await run(`const actions=[]; state.selected='sample';state.detail={name:'sample',status:'failed',
+    recovery:{code:'archived_failure'}};
+    post=async(path,body)=>{actions.push(body.action);return {candidates:[],checkpoints:[
+      {source_run_id:'id',checkpoint_id:'round:2',completed_round:2}]}};
+    resumeSelected()`);
+  element('recoveryOther').listeners.get('click')();
+  assert.equal(element('checkpointDialog').open, true);
+  assert.equal(element('checkpointPoint').disabled, false);
+  assert.equal(element('checkpointPoint').options[0].label, '第 2 轮');
+  assert.equal(run('actions.join()'), 'list');
 });
 
 test('checkpoint preview shows carry-over and invalidates after an input change', async () => {
@@ -1707,13 +2101,13 @@ test('pair comparison preserves B minus A, percentage points, ties and a minimiz
 
 test('overview labels retained-version score and pending measurement separately', () => {
   const {run, element} = app();
-  run(`renderRecentRuns([{name:'parallel',status:'running',config:{},selected_version:'kept',score:60,
+  run(`showSummaries([{name:'parallel',status:'running',config:{},selected_version:'kept',score:60,
     trend:{split:'val',metric:'score',values:[40,60]}}])`);
-  assert.match(element('recentRuns').innerHTML, /当前保留版本评分 60/);
-  assert.match(element('recentRuns').innerHTML, /保留版本 ·/);
-  run(`renderRecentRuns([{name:'parallel',status:'running',config:{},selected_version:'pending',score:null,score_pending:true}])`);
-  assert.match(element('recentRuns').innerHTML, /当前保留版本待测评/);
-  assert.doesNotMatch(element('recentRuns').innerHTML, /评分 60/);
+  assert.match(element('runList').innerHTML, /当前保留版本评分 60/);
+  assert.match(element('runList').innerHTML, /保留版本 ·/);
+  run(`showSummaries([{name:'parallel',status:'running',config:{},selected_version:'pending',score:null,score_pending:true}])`);
+  assert.match(element('runList').innerHTML, /当前保留版本待测评/);
+  assert.doesNotMatch(element('runList').innerHTML, /评分 60/);
 });
 
 
@@ -2024,6 +2418,9 @@ test('case cards require fresh Docker evidence before planning', async t => {
   assert.equal(run('model.guide.label'), '待复查');
   await run(`check = {...row.preflight,missing_environment:['MODEL_NAME']}; act('case-refresh')`);
   assert.match(run('model.guide.issues.join()'), /MODEL_NAME/);
+  await run(`check = {...row.preflight,broker_error:'max_calls 超过 Broker 上限'}; act('case-refresh')`);
+  assert.match(run('model.guide.issues.join()'), /max_calls/);
+  assert.ok(!run('model.guide.ready'));
   await run(`check = row.preflight; act('case-refresh')`);
   assert.equal(run('model.guide.ready'), true);
   assert.equal(run('requests.length'), 0);
@@ -2053,6 +2450,59 @@ test('recommendations rank ready templates first and deduplicate benchmark varia
   ]; window.rsiAgent.enter(state.root, '', true)`);
   assert.equal(run("model.caseChecks.map(c => c.path).join(',')"), 's,a2,custom,artifact:cannbench');
   assert.equal(run('requests.length'), 0);
+});
+
+test('home cases distinguish GEPA epochs, fixed plans and legacy attempt caps', t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`const template={...state.catalog.experiments[0],origin:'example',backend:'liteagent',method:'gepa',
+    max_attempts:100,round_limit:null};
+    state.catalog.experiments=[
+      {...template,benchmark:'searchqa',path:'large',rounds_per_epoch:12},
+      {...template,benchmark:'searchqa',path:'small',rounds_per_epoch:2,counts:{train:6,val:3,test:3}},
+      {...template,benchmark:'aime',path:'aime',rounds_per_epoch:5,counts:{train:15,val:5,test:10}}];
+    window.rsiAgent.enter(state.root,'',true)`);
+  assert.equal(run("model.caseChecks.find(c=>c.path==='small').strategy"), '每周期 2 轮 · 共 12 题');
+  assert.equal(run("model.caseChecks.find(c=>c.path==='aime').strategy"), '每周期 5 轮 · 共 30 题');
+  run(`state.catalog.experiments=[{...template,path:'fixed',benchmark:'searchqa',round_limit:4},
+    {...template,path:'legacy',benchmark:'aime',round_limit:undefined}];
+    window.rsiAgent.enter(state.root,'',true)`);
+  assert.match(run("model.caseChecks.find(c=>c.path==='fixed').strategy"), /最多 4 轮/);
+  assert.doesNotMatch(run("model.caseChecks.find(c=>c.path==='legacy').strategy"), /100 轮/);
+});
+
+test('home cases keep stable titles, size and lightweight defaults across catalog refreshes', t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`const sample={...state.catalog.experiments[0],origin:'example',backend:'liteagent',method:'component',
+      counts:{train:8,val:4,test:4},scope:{rules:[{component:'skill'}]},max_attempts:1};
+    const rows=['gpqa','mbpp'].flatMap(benchmark=>[
+      {...sample,benchmark,path:benchmark+'-full',max_attempts:25},
+      {...sample,benchmark,path:benchmark+'-small',name:benchmark+'-skill-tsi'}]);
+    const showCases=()=>{state.catalog.experiments=rows;window.rsiAgent.enter(state.root,'',true)};
+    showCases()`);
+  assert.equal(run('model.caseChecks.map(c=>c.title).join()'), 'MBPP 代码生成,GPQA 科学推理');
+  assert.equal(run('model.caseChecks[0].meta'), 'LiteAgent · 单技能优化');
+  assert.equal(run('model.caseChecks[0].strategy'), '最多 1 轮 · 共 16 题');
+  assert.equal(run('model.caseChecks.map(c=>c.path).join()'), 'mbpp-small,gpqa-small');
+  run("rows.reverse();showCases()");
+  assert.equal(run('model.caseChecks.map(c=>c.path).join()'), 'mbpp-small,gpqa-small');
+  run("rows.find(r=>r.path==='mbpp-small').missing=['docker'];showCases()");
+  assert.equal(run('model.caseChecks[0].path'), 'mbpp-full');
+  assert.match(run('model.caseChecks[0].strategy'), /25 轮/);
+  assert.equal(run('requests.length'), 0);
+});
+
+test('unregistered case labels use the scenario or benchmark without leaking recipe names or partial counts', t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`const item={...state.catalog.experiments[0],name:'assistant-generated-123',counts:{train:8}};
+    state.catalog.experiments=[
+      {...item,benchmark:'new_task',path:'new',scenario_label:'new-task-skill-tsi'},
+      {...item,benchmark:'paper_refinement',path:'paper',scenario_label:'LaTeX 论文修订'}];
+    window.rsiAgent.enter(state.root,'',true)`);
+  assert.equal(run('model.caseChecks.map(c=>c.title).join()'), 'New task,LaTeX 论文修订');
+  assert.doesNotMatch(run('model.caseChecks[0].strategy'), /题/);
 });
 
 test('case refresh cannot silently substitute another recipe for the selected benchmark', async t => {
@@ -2086,6 +2536,83 @@ test('orbit separates baseline from current round and hides evolution for evalua
   await run(`detail.optimization_flow='evaluation'; act('monitor-refresh')`);
   assert.equal(run('model.monitor.orbit.enabled'), false);
   assert.equal(run('requests.length'), 0);
+});
+
+test('Agent separates failed round, selected version and final audit, including replay and bounded evidence', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`const reason='InvalidOperatorOutput: Invalid structured diagnosis: Invalid task_ids references';
+    const selected='04151a8d8ca8abcdef';
+    detail={...detail, source_checkpoint:'round:1',selected_version:selected,
+      config:{primary_metric:'correct', metric_definitions:{correct:{format:'percent'}},
+        operators:{diagnose:'Diagnosis', optimize:'Optimize',filter:'Filter',gate:'Gate'}},
+      attempts:[{attempt_id:'a',status:'promoted',candidate_snapshot_id:selected},
+        {attempt_id:'b',status:'rejected_gate'}, {attempt_id:'c',status:'failed',reason}],
+      calls:[{stage:'diagnose',attempt_id:'a',status:'completed',finished_at:1},
+        {stage:'diagnose',attempt_id:'c',call_id:'c:diagnose',status:'failed',reason,finished_at:3,details_available:true}],
+      round_progress:{rounds:['a','b','c'].map((id,i)=>({round:i+2,committed:true,
+        branches:[{attempt_id:id,finished:true}]}))},
+      evaluation_progress:[{evaluation_id:'test-audit',split:'test',snapshot_id:selected,
+        question_count:32,evaluated_questions:10,reported:false}]};
+    const reads=[];
+    api=async url=>{reads.push(url);return url.startsWith('/api/run?') ? detail : {text:'record'}};
+    window.rsiAgent.enter(state.root,'',true,detail.name)`);
+  await settle();
+  assert.equal(run('model.runStatus'), '最终评测中');
+  assert.equal(run('model.monitor.orbit.history.tabs.map(t=>t.status).join()'), '已继承,已晋级,未晋级,异常,进行中');
+  assert.match(run('model.monitor.orbit.history.notice'), /第 4 轮异常.*第 2 轮晋级.*无需干预/);
+  assert.equal(run('model.stages.map(s=>s.caption).join()'), '输出校验失败,已跳过,已跳过,已跳过');
+  assert.match(run('model.monitor.orbit.panels.diagnose.issue.text'), /任务编号/);
+  assert.match(run('model.monitor.orbit.panels.diagnose.issue.impact'), /未生成/);
+  assert.equal(run('model.metrics.find(m=>m.copy).copy'), '04151a8d8ca8abcdef');
+  run("act('round',2)");
+  await run("act('monitor-refresh')");
+  assert.equal(run('model.monitor.orbit.history.key'), 2);
+  assert.equal(run('model.monitor.orbit.progress'), '');
+  assert.equal(run('model.monitor.orbit.panels.diagnose.issue'), undefined);
+  assert.equal(run('model.stages[0].tone'), 'done');
+  assert.equal(run('model.canStop'), true);
+  assert.equal(run('model.messages.filter(m=>m.highlight).length'), 3);
+  assert.ok(run("reads.every(url=>url.startsWith('/api/run?'))"));
+  run("act('round',null)");
+  await run("act('record',{callId:'c:diagnose',part:'result',offset:42})");
+  assert.match(run('reads.at(-1)'), /call-record.*name=run-1.*call_id=c%3Adiagnose.*part=result.*offset=42/);
+  await run(`detail.status='failed'; detail.execution={status:'interrupted',source:'container'};
+    Object.assign(detail.evaluation_progress[0],{complete:true,coverage:1,evaluated_questions:32});
+    detail.metrics={test:{correct:0.8125}};
+    detail.evaluations=[{...detail.evaluation_progress[0],metrics:detail.metrics.test}];
+    act('monitor-refresh')`);
+  assert.equal(run('model.runStatus'), '失败');
+  assert.match(run('model.stage'), /容器.*中断.*最终评测记录/);
+  assert.equal(run('model.monitor.orbit.history.tabs.at(-1).status'), '已完成');
+  assert.match(run('model.messages.at(-1).text'), /最终评测已完成.*正确率/);
+  assert.equal(run('model.metrics.at(-1).label'), '测试集正确率');
+  assert.equal(run('model.canStop || model.canResume'), false);
+  await run(`detail.execution={status:'exited',source:'job'};
+    detail.status_detail='最终评测覆盖率为 0%，请核对 Broker 策略';
+    Object.assign(detail.evaluation_progress[0],{coverage:0,evaluated_questions:0,failed_samples:32});
+    detail.calls.at(-1).reason='InvalidOperatorOutput: Broker create failed (HTTP 400)';
+    act('monitor-refresh')`);
+  assert.equal(run('model.monitor.orbit.history.tabs.at(-1).status'), '执行失败');
+  assert.match(run('model.stage'), /覆盖率为 0%/);
+  assert.equal(run('model.stages[0].caption'), '任务创建失败');
+  assert.equal(run('requests.length'), 0);
+});
+
+test('parallel rounds wait for commit, preserve raw failures and avoid inferring skipped siblings', async t => {
+  const run = agent();
+  t.after(() => run('window.rsiAgent.leave()'));
+  run(`detail.round_progress={mode:'parallel',rounds:[{round:1,committed:false,branches:[
+      {attempt_id:'a',finished:true,status:'failed'}, {attempt_id:'b',finished:true,status:'promoted'}]}]};
+    detail.config.operators.diagnose='Diagnosis';
+    detail.calls=[{attempt_id:'a',stage:'diagnose',status:'failed',finished_at:1,reason:'unclassified'}];
+    window.rsiAgent.enter(state.root,'',true,detail.name)`);
+  await settle();
+  assert.equal(run('model.monitor.orbit.history.tabs[0].status'), '进行中');
+  await run("detail.round_progress.rounds[0].committed=true; act('monitor-refresh')");
+  assert.equal(run('model.monitor.orbit.history.tabs[0].status'), '部分异常');
+  assert.match(run('model.monitor.orbit.panels.diagnose.issue.text'), /unclassified/);
+  assert.equal(run('model.stages.some(s=>s.caption==="已跳过")'), false);
 });
 
 test('independent orbit panels keep stage events and worker tasks out of unrelated views', async t => {

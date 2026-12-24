@@ -74,7 +74,7 @@ def lab(tmp_path, monkeypatch):
     def request(verb, **payload):
         return api.dispatch(verb, ENDPOINT, body=payload, default_root=str(root))
 
-    def agent_returns(plan, previous=None):
+    def agent_returns(plan, previous=None, **options):
         def native(directory, port, *, action="run"):
             assert port == 19000
             workspace = directory / "workspace"
@@ -98,7 +98,7 @@ def lab(tmp_path, monkeypatch):
 
         monkeypatch.setattr(api._dataset_module(), "launch_native_chat", native)
         initial = (
-            request("POST", action="plan", prompt="测试请求：计划跑一轮。")
+            request("POST", action="plan", prompt="测试请求：计划跑一轮。", **options)
             if previous is None
             else request(
                 "POST",
@@ -119,6 +119,25 @@ def lab(tmp_path, monkeypatch):
         pytest.fail("assistant did not finish planning")
 
     return root, launches, request, agent_returns
+
+
+def test_template_card_inherits_operators_only_on_first_turn(lab):
+    _, launches, _, agent_returns = lab
+    base = "examples/swebench/pilot.yaml"
+    plan = {"base": base, "max_attempts": 3, "operators": {"gate": "wrong.GEPAPopulationAdmissionGate"}}
+    reviewed = agent_returns(plan, template_path=base)
+    assert reviewed["status"] == "review", reviewed
+    assert "wrong." not in reviewed["preview"]
+    revised = agent_returns(plan, previous=reviewed)
+    assert revised["status"] == "failed" and "未知算子" in revised["message"]
+    assert not launches
+
+
+def test_template_card_rejects_substitution(lab):
+    _, launches, _, agent_returns = lab
+    result = agent_returns({"base": "artifact:paper", "max_attempts": 1}, template_path="examples/swebench/pilot.yaml")
+    assert result["status"] == "failed" and "模板" in result["message"]
+    assert not launches
 
 
 def test_hosted_assistant_does_not_accept_standalone_planner_options(lab):

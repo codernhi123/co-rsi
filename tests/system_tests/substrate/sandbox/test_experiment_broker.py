@@ -456,7 +456,7 @@ def test_public_gepa_baseline_evolution_frozen_transfer_with_real_broker(tmp_pat
     monkeypatch.syspath_prepend(str(fixture))
     dataset["dataset_cache"] = cache
 
-    def run_experiment(output, *, evaluate_only=False, config=None, resume=False, audit_final=False):
+    def run_experiment(output, *, evaluate_only=False, config=None, resume=False, audit_final=False, transfer=None):
         command = [
             sys.executable,
             "-m",
@@ -471,6 +471,8 @@ def test_public_gepa_baseline_evolution_frozen_transfer_with_real_broker(tmp_pat
         command += ["--resume"] if resume else ["--config", str(config)]
         if audit_final:
             command += ["--audit-final"]
+        if transfer:
+            command += ["--from-run", transfer["from"], "--resources", ",".join(transfer["resources"])]
         if not resume:
             command += ["--dataset-cache", str(cache)]
         result = subprocess.run(
@@ -478,7 +480,8 @@ def test_public_gepa_baseline_evolution_frozen_transfer_with_real_broker(tmp_pat
             cwd=tmp_path,
             capture_output=True,
             text=True,
-            timeout=90,
+            # Allow the configured evaluation deadline and container teardown on Docker Desktop.
+            timeout=options["evaluation"]["total_timeout"] + 30,
             env=dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, sys.path))),
         )
         assert result.returncode == 0, result.stderr or result.stdout
