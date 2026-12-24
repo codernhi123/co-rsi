@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from corsi.adapters.benchmark.evalplus import benchmark as shared
 from corsi.adapters.benchmark.humanevalplus import benchmark as mod
 from corsi.adapters.benchmark.humanevalplus.official import ScoringError, interpret
 from corsi.contracts.benchmark import AdapterError, Task
@@ -54,7 +55,7 @@ def test_invalid_native_result_is_not_a_wrong_answer(field, value):
 def prepare(tmp_path, monkeypatch):
     path = tmp_path / "data.jsonl"
     path.write_text(json.dumps(row()) + "\n")
-    monkeypatch.setattr(mod, "image_identity", lambda _: "sha256:pinned")
+    monkeypatch.setattr(shared, "image_identity", lambda _: "sha256:pinned")
     config = mod.HumanEvalPlus.resolve_config(
         dict(dataset=str(path), image="local", task_ids=["HumanEval/0"]), base_dir=tmp_path
     )
@@ -95,7 +96,7 @@ def test_preparation_grade_archive_hidden_tests_and_digest(tmp_path, monkeypatch
     raw = (tmp_path / ref["path"]).read_bytes()
     assert hashlib.sha256(raw).hexdigest() == ref["sha256"]
     assert json.loads(raw)["context"]["snapshot_id"] == "candidate"
-    assert calls[0][2] == dict(image="sha256:pinned", timeout=10)
+    assert calls[0][2] == dict(image="sha256:pinned", timeout=10, runner_bytes=mod.RUNNER.read_bytes())
     (tmp_path / "data.jsonl").write_text("changed external source")
     assert b.context.read_artifact(b.grading["dataset"])
 
@@ -121,7 +122,8 @@ def test_environment_error_produces_no_score(tmp_path, monkeypatch):
 
 def test_changed_runner_rejected_on_restore(tmp_path, monkeypatch):
     b, t, r, p = prepare(tmp_path, monkeypatch)
-    monkeypatch.setattr(mod, "runner_digest", lambda: "new-code")
+    monkeypatch.setattr(mod, "RUNNER", tmp_path / "changed.py")
+    mod.RUNNER.write_bytes(b"new-code")
     with pytest.raises(ValueError):
         mod.HumanEvalPlus.create(p, b.context)
 
@@ -165,16 +167,18 @@ def test_model_review_reuses_structured_common_judge():
 
 
 def test_container_cleanup_uncertainty_is_not_a_wrong_answer(monkeypatch):
+    from corsi.adapters.benchmark.evalplus import official as shared_runner
     from corsi.adapters.benchmark.humanevalplus import official
     from corsi.substrate.process.supervision import ExecutionUncertain
 
-    monkeypatch.setattr(official, "run_supervised", lambda *a, **k: json.dumps(report()))
-    monkeypatch.setattr(official, "run", lambda *a, **k: dict(code=0, timed_out=False, stdout="still-present"))
+    monkeypatch.setattr(shared_runner, "run_supervised", lambda *a, **k: json.dumps(report()))
+    monkeypatch.setattr(shared_runner, "run", lambda *a, **k: dict(code=0, timed_out=False, stdout="still-present"))
     with pytest.raises(ExecutionUncertain):
         official.evaluate_solution(row(), "def f(x): return x", image="local", timeout=30)
 
 
 def test_execution_error_still_checks_cleanup(monkeypatch):
+    from corsi.adapters.benchmark.evalplus import official as shared_runner
     from corsi.adapters.benchmark.humanevalplus import official
 
     calls = []
@@ -186,8 +190,8 @@ def test_execution_error_still_checks_cleanup(monkeypatch):
         calls.append(args)
         return dict(code=0, timed_out=False, stdout="")
 
-    monkeypatch.setattr(official, "run_supervised", broken)
-    monkeypatch.setattr(official, "run", docker)
+    monkeypatch.setattr(shared_runner, "run_supervised", broken)
+    monkeypatch.setattr(shared_runner, "run", docker)
     with pytest.raises(ScoringError):
         official.evaluate_solution(row(), "while True: pass", image="local", timeout=30)
     assert [x[1] for x in calls] == ["rm", "ps"]
@@ -215,7 +219,7 @@ def test_disjoint_task_splits_are_frozen_without_exposing_tests(tmp_path, monkey
     path = tmp_path / "data.jsonl"
     path.write_text("\n".join(json.dumps(r) for r in rows))
     splits = dict(zip([r["task_id"] for r in rows], ["train", "val", "test"], strict=True))
-    monkeypatch.setattr(mod, "image_identity", lambda _: "sha256:pinned")
+    monkeypatch.setattr(shared, "image_identity", lambda _: "sha256:pinned")
     config = mod.HumanEvalPlus.resolve_config(
         dict(dataset=str(path), image="local", task_ids=list(splits), task_splits=splits), base_dir=tmp_path
     )
@@ -226,3 +230,36 @@ def test_disjoint_task_splits_are_frozen_without_exposing_tests(tmp_path, monkey
     context = ScoringContext(prepared, config, directory=tmp_path, run_id="test-run", root_id="root")
     private = json.loads(context.read_artifact(prepared["private_artifacts"][0]))
     assert {k: v["split"] for k, v in private.items()} == splits
+
+
+def test_grade_mounts_snapshot_after_runner_changes(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from corsi.adapters.benchmark.evalplus import official as executor
+    from corsi.adapters.benchmark.humanevalplus import official
+
+    path = tmp_path / "runner.py"
+    original = mod.RUNNER.read_bytes()
+    path.write_bytes(original)
+    monkeypatch.setattr(mod, "RUNNER", path)
+    monkeypatch.setattr(official, "RUNNER", path)
+    adapter, task, result, prepared = prepare(tmp_path, monkeypatch)
+    path.write_bytes(b"changed after create")
+    mounted = []
+
+    def simulate(command, *, data, timeout):
+        mount = command[command.index("--mount") + 1]
+        root = Path(mount.split("src=", 1)[1].split(",dst=", 1)[0])
+        mounted.append((root / "runner.py").read_bytes())
+        assert "--interactive" in command
+        assert not (root / "request.json").exists()
+        assert json.loads(data) == dict(row=row(), solution=result["answer"])
+        return json.dumps(report())
+
+    monkeypatch.setattr(executor, "run_supervised", simulate)
+    monkeypatch.setattr(executor, "run", lambda *a, **kw: dict(code=0, timed_out=False, stdout=""))
+    assert adapter.grade(task, result, timeout=60)["scores"]["correct"] == 1
+    assert mounted == [original]
+    assert hashlib.sha256(mounted[0]).hexdigest() == prepared["conditions"]["grading"]["runner_sha256"]
+    with pytest.raises(ValueError, match="grading conditions changed"):
+        mod.HumanEvalPlus.create(prepared, adapter.context)

@@ -6,6 +6,8 @@ author: sun_yuqi
 author_email: sunyuqi4@huawei.com
 modules: [benchmark-integration, evaluation]
 files:
+- corsi/adapters/benchmark/evalplus/benchmark.py
+- corsi/adapters/benchmark/evalplus/official.py
 - corsi/adapters/benchmark/humanevalplus/benchmark.py
 - corsi/adapters/benchmark/humanevalplus/official.py
 - corsi/adapters/benchmark/humanevalplus/runner.py
@@ -19,6 +21,8 @@ files:
 # HumanEval+ 原生评估与代码裁判规约
 
 归属 [Benchmark 接入](../designs/D-20261105-benchmark-integration/design.md)，补充 [公共裁判](S-39-configured-judge.md)。通过 Recipe 的 module/name 引用接入，不改变 Evaluator、版本管理或论文量表。
+
+HumanEval+ 与 MBPP+ 分别继承 `corsi/adapters/benchmark/evalplus/benchmark.py` 中的 `EvalPlusBenchmark`。公共层负责准备任务、校验判分脚本快照、调度 Docker 和归档结果。两套适配器各自定义数据范围、容器脚本和报告格式。MBPP+ 的空增强测试例外仅由其适配器声明，HumanEval+ 仍要求两套测试均非空。
 
 ## 固定输入与私有边界
 
@@ -36,7 +40,7 @@ EvalPlus 0.3.1 的 trusted_exec 计算官方参考输出，untrusted_check 按�
 
 ## 执行与恢复
 
-本地镜像必须已经存在，评分禁用自动拉取。候选代码不在宿主运行；Docker 无网络、只读根、受限 CPU/内存/PID/临时空间。可信入口读取 owner-only 输入文件后清除补充组并降权，再调用 EvalPlus；候选无法重新读取该私有挂载文件。此措施不等于完成 EvalPlus 同进程防作弊评估。
+本地镜像必须已经存在，评分禁用自动拉取。候选代码不在宿主运行；Docker 无网络、只读根、受限 CPU/内存/PID/临时空间。可信入口从标准输入读取私有请求并关闭输入，清除补充组并降权后调用 EvalPlus。只挂载判分脚本，不挂载私有请求文件。此措施不等于完成 EvalPlus 同进程防作弊评估。
 
 复用 run_supervised 限制进程输出和执行范围，保留 12 秒清理预算。退出路径删除本次容器并复查；无法确认时 ExecutionUncertain。retry_safe=False，未完成评分不自动重试。已完成报告沿既有框架恢复复用。尚未提供或验证宿主强杀评分中途的容器接管恢复，不将完成后恢复测试当作该保证。
 

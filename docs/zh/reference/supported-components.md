@@ -39,6 +39,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | AIME（`aime`） | 数学题整数答案评分 | 固定 AIME 题池或对应缓存 | [AIME 案例](../../../examples/aime/README.md) |
 | HotpotQA（`hotpotqa`） | 多跳问答，答案 EM/F1 | HotpotQA JSONL | [实验配置](experiment-config.md) |
 | MBPP（`mbpp`） | Python 函数合成与私有测试 | 原始 MBPP 与本地 Docker 镜像 | [MBPP](../../../examples/mbpp/README.md) |
+| MBPP+ | 冻结源码配对评测 | EvalPlus 0.3.1、Docker | [MBPP+](../../../examples/mbpp/README.md) |
 | GPQA（`gpqa`） | 四选一科学问答（Diamond 留出测试） | 固定版本 GPQA 压缩包 | [GPQA](../../../examples/gpqa/README.md) |
 | SWE-bench（`swebench`） | 仓库修复，官方补丁评分 | Lite 固定实例、Verified 固定版本与本地划分，或带摘要的本地清单；Linux 与 Docker | [SWE-bench 配方](../../../examples/swebench/README.md) · [Verified 单 Skill](../../../examples/swebench/VERIFIED.md) |
 | Terminal-Bench 2.0（`terminal_bench_2`） | 终端任务，按 Harbor 官方验证器的二值奖励评分 | 固定版本的任务清单、可信 Harbor 桥接程序，以及 Docker 或受支持的沙箱 | [单 Skill TSI](../../../examples/terminal_bench/README.md) |

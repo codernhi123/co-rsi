@@ -39,6 +39,7 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | AIME (`aime`) | Integer-answer scoring for math problems | Pinned AIME problem pool or matching cache | [AIME example](../../../examples/aime/README.md) |
 | HotpotQA (`hotpotqa`) | Multi-hop QA, answer EM/F1 | HotpotQA JSONL | [Experiment configuration](experiment-config.md) |
 | MBPP (`mbpp`) | Python function synthesis with private tests | Original MBPP and a local Docker image | [MBPP](../../../examples/mbpp/README.en.md) |
+| MBPP+ | Paired evaluation of frozen solutions | EvalPlus 0.3.1, Docker | [MBPP+](../../../examples/mbpp/README.en.md) |
 | GPQA (`gpqa`) | Four-way science questions, Diamond held out | Pinned GPQA archive | [GPQA](../../../examples/gpqa/README.en.md) |
 | SWE-bench (`swebench`) | Repository repair, official patch scoring | Pinned Lite instances, a pinned Verified dataset with local splits, or a local manifest with digests. Linux and Docker | [Recipes](../../../examples/swebench/README.md) · [Verified single-Skill TSI](../../../examples/swebench/VERIFIED.md) |
 | Terminal-Bench 2.0 (`terminal_bench_2`) | Terminal tasks with binary rewards from Harbor's verifier | Pinned task manifest, a trusted Harbor bridge, and Docker or a supported sandbox | [Single-Skill TSI](../../../examples/terminal_bench/README.md) |

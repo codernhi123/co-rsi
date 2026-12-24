@@ -12,10 +12,9 @@ def main():
     from evalplus.eval import untrusted_check
     from evalplus.gen.util import trusted_exec
 
-    with open("/input/request.json") as stream:
-        payload = json.load(stream)
-    # Read the private payload before dropping privileges. Candidate processes
-    # cannot reopen its owner-only host file through the read-only mount.
+    # Consume the request before dropping privileges. Only the runner is mounted.
+    payload = json.load(sys.stdin.buffer)
+    sys.stdin.close()
     os.setgroups([])
     os.setgid(65534)
     os.setuid(65534)

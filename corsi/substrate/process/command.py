@@ -67,7 +67,7 @@ def _text(data):
     return (data or b"").decode(sys.getfilesystemencoding() or "utf-8", "replace")
 
 
-def run_supervised(arguments, *, cancelled=lambda: False, timeout=600):
+def run_supervised(arguments, *, cancelled=lambda: False, timeout=600, data=b""):
     """Run a cancellable command with bounded output and confirmed process cleanup."""
     from corsi.substrate.process.supervision import ProcessRun
 
@@ -76,7 +76,7 @@ def run_supervised(arguments, *, cancelled=lambda: False, timeout=600):
         task = asyncio.create_task(
             process_run.execute(
                 [str(value) for value in arguments],
-                b"",
+                data,
                 cwd=Path.cwd(),
                 env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
                 timeout=timeout,

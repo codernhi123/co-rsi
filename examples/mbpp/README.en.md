@@ -24,3 +24,34 @@ Before preparation, start local Docker and provision the platform-specific Pytho
 
 - ARM64 `python@sha256:d85015f061f0c189e6cc615135bf107d344b9eedcfaaf9d13c45aca0377c6a35`
 - AMD64 `python@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217`
+
+## MBPP+ after skill selection
+
+With the unified package, use `python -m corsi.adapters.benchmark.mbppplus` for the CLI. Update older scripts and Recipe module paths before starting a new run.
+
+Freeze the skill before generating answers to the [EvalPlus v0.2.0](https://github.com/evalplus/mbppplus_release/releases/tag/v0.2.0) prompts.
+The default `mbpp_test` scope selects 224 IDs from the original Test range. Three entry points differ, so do not simply relabel old answers.
+Use `--scope full` for a separate 378-task run. It shares 107 Train and 39 Val IDs with the original recipe. Keep both commands on the same scope.
+
+```sh
+curl -fL https://github.com/evalplus/mbppplus_release/releases/download/v0.2.0/MbppPlus.jsonl.gz -o MbppPlus.jsonl.gz &&
+gzip -dc MbppPlus.jsonl.gz > MbppPlus.jsonl &&
+python -m corsi.adapters.benchmark.mbppplus --dataset MbppPlus.jsonl --export-prompts --output prompts.jsonl
+```
+
+Expose only prompts.jsonl to the generator. Official public examples remain in the prompt. Keep the source dataset private.
+Generate one JSON object per line with task_id and solution (complete Python source including imports, no Markdown).
+Each solution is limited to 1 MiB of UTF-8 source. The CLI checks all answers before starting Docker or creating the report and identifies oversized lines. Each batch uses one runner snapshot whose digest appears in the summary.
+
+MBPP+ and HumanEval+ pass private requests to the container through stdin. The CLI still reads answers from `--solutions`. To resume an older run, keep the original runner and image. If the runner digest changed, prepare a new run in a separate directory.
+Use a local Linux Docker image with Python, GNU timeout and evalplus==0.3.1 with dependencies. It must support dropping to UID/GID 65534.
+Use only for controlled model outputs.
+
+```sh
+python -m corsi.adapters.benchmark.mbppplus --dataset MbppPlus.jsonl --image corsi-evalplus:0.3.1 --solutions answers.jsonl --output scores.jsonl
+```
+
+Each solution is checked against both suites. Report base_pass (EvalPlus base), plus_pass (additional only) and correct (both) separately from Google MBPP.
+Mbpp/793 follows EvalPlus empty-suite semantics. The final summary reports coverage and means over scored tasks.
+Partial coverage exits with code 2. Infrastructure failures abort without a summary. Existing files are never overwritten.
+For a test-only Recipe use module `corsi.adapters.benchmark.mbppplus.benchmark`, name `MBPPPlus` and config fields dataset, image and scope.

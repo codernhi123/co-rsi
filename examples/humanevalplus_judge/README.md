@@ -48,9 +48,21 @@ report = judge_solution(candidate_id, public_prompt, candidate_source,
 
 需要本机预先准备带 Python、NumPy、EvalPlus 测试内核依赖及 GNU timeout 的镜像；不自动拉镜像。服务器已准备 `corsi-evalplus:0.3.1`，prepare 固定实际 image ID、选题数据私有摘要和 runner 摘要。源码或固定条件改变后创建新运行，不覆盖旧报告。
 
-候选最多 1 MiB；容器 1 CPU、1 GiB 内存、64 PID、256 MiB 临时空间、无网络、只读根目录。可信入口读取 owner-only 私有输入后降权到 65534，再执行测试；不挂载凭据或 Docker socket。复用受限输出的进程执行器，退出后强制删除并复查容器。总评分时限须大于 12 秒，预留清理时间。缺镜像、整个任务超时、损坏报告等返回评估异常，不伪造正确性零分；原生测试明确报告的候选超时计未通过。
+候选最多 1 MiB；容器 1 CPU、1 GiB 内存、64 PID、256 MiB 临时空间、无网络、只读根目录。可信入口从标准输入读完私有请求，关闭输入后降权到 65534，再执行测试；不挂载私有请求文件、凭据或 Docker socket。复用受限输出的进程执行器，退出后强制删除并复查容器。总评分时限须大于 12 秒，预留清理时间。缺镜像、整个任务超时、损坏报告等返回评估异常，不伪造正确性零分；原生测试明确报告的候选超时计未通过。
 
-不将 Python/EvalPlus 内核宣称为已通过对抗验证的防作弊隔离。异常中断后的未完成调用不自动重试（retry_safe=False）；清理无法确认则 ExecutionUncertain 并停止。已归档完成结果可正常恢复复用；宿主强杀中途的跨进程容器回收尚未验收。
+不将 Python/EvalPlus 内核宣称为已通过对抗验证的防作弊隔离。异常中断后的未完成调用不自动重试（retry_safe=False）；清理无法确认则 ExecutionUncertain 并停止。判分条件一致时可恢复已归档的完成结果；宿主强杀中途的跨进程容器回收尚未验收。
+
+## 从文件挂载版升级
+
+HumanEval+ 和 MBPP+ 统一通过标准输入（stdin）传递私有请求。调用方无需手动提供 stdin。
+
+从旧包布局迁移时，HumanEval+ Recipe 的 `module` 请使用 `corsi.adapters.benchmark.humanevalplus.benchmark`。MBPP+ 的模块引用和 CLI 命令见 [MBPP+ 示例](../mbpp/README.md)。
+
+旧版 HumanEval+ 从容器内的 `/input/request.json` 读取请求。改用 stdin 后，判分脚本的 SHA-256 已变化。新版加载文件挂载版的准备记录时会报 `HumanEval+ grading conditions changed`。旧报告仍可查阅。
+
+- 继续原实验时，使用原代码版本、原镜像和原运行目录。
+- 使用新版时，保留原目录，在新运行目录重新准备数据并评测。不要修改归档中的 `runner_sha256` 或混合不同判分条件下的成绩。
+- 已使用同一版 stdin 判分脚本的准备记录，在其他冻结条件一致时可继续使用。公共模块拆分本身没有改变脚本摘要。
 
 ## 验证
 
