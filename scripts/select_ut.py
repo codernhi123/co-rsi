@@ -36,7 +36,7 @@ DOC_FILES = {
     "corsi/harness/CLAUDE.md",
 }
 CODE_ROOTS = ("corsi/", "examples/", "plugins/")
-PYTEST = ("-m", "pytest", "-v", "-n", "2", "--dist=worksteal")
+PYTEST_CI = ("-m", "pytest", "-v", "-n", "2", "--dist=worksteal")
 RULE_FAILURE = 7
 HUB_FANOUT_LIMIT = 15
 
@@ -501,10 +501,60 @@ def add_changed_rule_targets(plan, previous, current, paths):
         plan.unmatched.remove(RULES)
 
 
-def print_plan(plan, targets):
-    for target, reasons in sorted(plan.reasons.items()):
-        for reason in sorted(reasons):
-            PLAN_LOG.info("  %r <- %s", target, reason)
+def _is_verbosity_flag(opt):
+    if opt in {"--verbose", "--quiet"} or opt.startswith("--verbosity"):
+        return True
+    if opt.startswith("-") and not opt.startswith("--"):
+        return set(opt[1:]) in ({"v"}, {"q"})
+    return False
+
+
+def _has_verbosity_option(pytest_options):
+    return any(_is_verbosity_flag(opt) for opt in pytest_options)
+
+
+def _is_xdist_flag(opt):
+    if opt in {"-n", "--numprocesses"} or opt.startswith("--numprocesses="):
+        return True
+    if opt.startswith("-n") and len(opt) > 2:
+        suffix = opt[2:]
+        return suffix.isdigit() or suffix in {"auto", "logical"}
+    return False
+
+
+def _has_xdist_option(pytest_options):
+    return any(_is_xdist_flag(opt) for opt in pytest_options)
+
+
+def _resolve_local_jobs(targets, jobs):
+    if jobs is not None:
+        return jobs
+    default_jobs = selection_common.default_local_jobs()
+    if targets and all("::" in target for target in targets):
+        return min(default_jobs, len(targets))
+    return default_jobs
+
+
+def build_pytest_command(targets, *, ci_run, pytest_options=(), jobs=None, verbose=False):
+    """Build the pytest argv for CI (--ci-run) or local (--run) execution."""
+    if ci_run:
+        return [sys.executable, *PYTEST_CI, *pytest_options, "--", *targets]
+    cmd = [sys.executable, "-m", "pytest"]
+    if not _has_verbosity_option(pytest_options):
+        cmd.append("-v" if verbose else "-q")
+    if not _has_xdist_option(pytest_options):
+        worker_count = _resolve_local_jobs(targets, jobs)
+        if worker_count > 1 and selection_common.has_xdist():
+            cmd.extend(["-n", str(worker_count), "--dist=worksteal"])
+    cmd.extend([*pytest_options, "--", *targets])
+    return cmd
+
+
+def print_plan(plan, targets, *, verbose=True):
+    if verbose:
+        for target, reasons in sorted(plan.reasons.items()):
+            for reason in sorted(reasons):
+                PLAN_LOG.info("  %r <- %s", target, reason)
     PLAN_LOG.info("Candidate UT: %r", plan.candidate)
     for path in plan.unmatched:
         PLAN_LOG.info("No UT association: %s", path)
@@ -564,21 +614,40 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--preview", action="store_true")
     modes.add_argument("--ci-run", action="store_true", help="execute CI targets with pytest options after --")
-    modes.add_argument("--run", action="store_true")
+    modes.add_argument("--run", action="store_true", help="execute local targets with pytest options after --")
     modes.add_argument("--ci-plan", type=Path, metavar="FILE", help="write a CI plan without collecting tests")
     modes.add_argument("--check-rules", action="store_true")
     parser.add_argument("--light", action="store_true", help="check rule schema and paths only")
     parser.add_argument("--base", help="comparison baseline commit")
     parser.add_argument("--head", help="commit under test")
     parser.add_argument("--replay", action="store_true", help="preview a historical head using the current rules")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="pytest-xdist worker count for --run (default: min(8, cpu_count); 1 for serial)",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="show per-target selection reasons and run pytest with -v in --run mode",
+    )
     argv = list(sys.argv[1:] if argv is None else argv)
     pytest_options = []
     if "--" in argv:
         split = argv.index("--")
         pytest_options, argv = argv[split + 1:], argv[:split]
     args = parser.parse_args(argv)
-    if pytest_options and not args.ci_run:
-        parser.error("pytest options require --ci-run")
+    if pytest_options and not (args.ci_run or args.run):
+        parser.error("pytest options require --run or --ci-run")
+    if args.jobs is not None:
+        if not args.run:
+            parser.error("--jobs requires --run")
+        if args.jobs < 1:
+            parser.error("--jobs must be >= 1")
+    if args.verbose and not args.run:
+        parser.error("--verbose requires --run")
     if args.ci_plan or args.ci_run:
         if not args.head:
             parser.error("CI modes require --head")
@@ -649,7 +718,7 @@ def main(argv=None):
         logging.getLogger(__name__).error("Rule validation failed: %s", exc)
         return RULE_FAILURE
     targets = deduplicate([*plan.targets, *plan.system]) if args.run else plan.targets
-    print_plan(plan, targets)
+    print_plan(plan, targets, verbose=not args.run or args.verbose)
     PLAN_LOG.info("Selection: %.3fs", perf_counter() - started)
     if plan.rule_error and not args.ci_plan:
         return RULE_FAILURE
@@ -675,9 +744,14 @@ def main(argv=None):
         return 77
     if (args.run or args.ci_run) and targets:
         pytest_started = perf_counter()
-        status = subprocess.run(
-            [sys.executable, *PYTEST, *pytest_options, "--", *targets], cwd=ROOT, check=False
-        ).returncode
+        pytest_cmd = build_pytest_command(
+            targets,
+            ci_run=args.ci_run,
+            pytest_options=pytest_options,
+            jobs=args.jobs,
+            verbose=args.verbose,
+        )
+        status = subprocess.run(pytest_cmd, cwd=ROOT, check=False).returncode
         PLAN_LOG.info(
             "pytest exit=%s, pytest=%.3fs, total=%.3fs",
             status,

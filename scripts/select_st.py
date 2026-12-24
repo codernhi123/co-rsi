@@ -9,7 +9,6 @@ import ast
 import fnmatch
 import hashlib
 import html as html_lib
-import importlib.util
 import json
 import logging
 import os
@@ -636,12 +635,8 @@ def parse_junit_xml(xml_path: Path) -> tuple[int, int, int, int]:
     return passed, failures, errors, skipped
 
 
-def _default_local_jobs() -> int:
-    return min(8, os.cpu_count() or 1)
-
-
-def _has_xdist() -> bool:
-    return importlib.util.find_spec("xdist") is not None
+_default_local_jobs = selection_common.default_local_jobs
+_has_xdist = selection_common.has_xdist
 
 
 def _log_batch_failure(

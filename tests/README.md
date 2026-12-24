@@ -108,7 +108,7 @@ uv run --all-extras python scripts/select_ut.py --preview --base "$PR_BASE_SHA" 
 uv run --all-extras python scripts/select_ut.py --check-rules
 ```
 
-`Candidate UT` 列出合并后的候选，前面的明细保留逐文件入选理由。`Execution targets` 是实际门禁范围。触发全量 UT 时，日志列出文件和回退原因。`Local ST` 列出本地需运行的变更 ST。CI 执行 UT，本地 `--run` 同时执行选中的 UT 和变更 ST。工作区规则校验会在规则或已登记目标受影响时定向收集。历史预览读取指定提交的文件和规则。回放早于选例器上线的 PR 时，在提交模式追加 `--replay`，用当前规则分析旧提交的文件。要验证登记的测试文件能否收集到用例，在历史检出目录放入用于回放的入口和规则，再运行 `--check-rules`。
+`Candidate UT` 列出合并后的候选，前面的明细保留逐文件入选理由。`Execution targets` 是实际门禁范围。触发全量 UT 时，日志列出文件和回退原因。`Local ST` 列出本地需运行的变更 ST。CI 执行 UT，本地 `--run` 同时执行选中的 UT 和变更 ST；本地 `--run` 默认使用 `-q` 与 `min(8, cpu_count)` 个 xdist worker（并隐藏逐条选例理由），支持 `--jobs`、`-v`/`--verbose` 与 `-- <pytest_options>`，而 `--ci-run` 保持 CI 固定的 `-v -n 2 --dist=worksteal`。工作区规则校验会在规则或已登记目标受影响时定向收集。历史预览读取指定提交的文件和规则。回放早于选例器上线的 PR 时，在提交模式追加 `--replay`，用当前规则分析旧提交的文件。要验证登记的测试文件能否收集到用例，在历史检出目录放入用于回放的入口和规则，再运行 `--check-rules`。
 
 仓库中的规则组为正式配方、注册加载、随包资源及子进程入口补充候选依据。普通 Python 依赖由选例器按镜像路径和导入关系分析。具体适配器位于 `adapters/`，公共绑定与派发位于 `corsi/adapters/`，两者对应的 UT 均位于 `tests/unit_tests/adapters/`。迁移实现时，按实际加载路径更新动态规则。镜像构建、前端交互及真实后端行为仍按各自的验证入口检查。基础用例节点和功能组以[选例规则](../scripts/ut_selection.json)为准。
 

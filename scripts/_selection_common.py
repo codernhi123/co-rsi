@@ -4,11 +4,14 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path, PurePosixPath
+
+DEFAULT_LOCAL_JOBS_CAP = 8
 
 
 def git_executable() -> str:
@@ -63,6 +66,16 @@ def is_test_file(path: str, prefix: str) -> bool:
     name = PurePosixPath(path).name
     is_test_name = name.startswith("test_") or name.endswith("_test.py")
     return path.startswith(prefix) and name.endswith(".py") and is_test_name
+
+
+def default_local_jobs() -> int:
+    """Return the default local pytest-xdist worker count."""
+    return min(DEFAULT_LOCAL_JOBS_CAP, os.cpu_count() or 1)
+
+
+def has_xdist() -> bool:
+    """Return True when pytest-xdist is importable."""
+    return importlib.util.find_spec("xdist") is not None
 
 
 def atomic_write_text(path: Path, content: str) -> None:

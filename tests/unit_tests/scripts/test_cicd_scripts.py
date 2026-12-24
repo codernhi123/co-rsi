@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -776,8 +777,46 @@ def test_pr_size_ignore_patterns_and_unpaginated_end_to_end(
         data = json.loads(result_path.read_text(encoding="utf-8"))
         assert data["status"] == "0"
         assert data["files"] == 5
-        assert data["lines"] == 60
+        assert data["lines"] == 50
+        assert data["additions"] == 50
+        assert data["deletions"] == 10
         assert "ignored=115" in data["message"]
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_pr_size_compares_additions_only_against_max_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    common_mod, pr_size_mod = _load_cicd_modules(monkeypatch)
+    monkeypatch.setenv("PR_MAX_LINES", "100")
+    repo = common_mod.RepoContext(
+        pr_id=42,
+        owner="demo-org",
+        name="demo-repo",
+        api_base="https://api.example.invalid/api/v5",
+        token="demo-token",
+    )
+
+    monkeypatch.setattr(
+        common_mod.GitCodeClient,
+        "list_pr_files",
+        lambda self: [
+            {"filename": "src/a.py", "additions": 80, "deletions": 500},
+            {"filename": "docs/guide.md", "additions": 200, "deletions": 50},
+        ],
+    )
+    ok_result = pr_size_mod.PrSizeCheck().execute(repo, argparse.Namespace(), None)
+    assert ok_result.passed is True
+    assert ok_result.payload["lines"] == 80
+    assert ok_result.payload["additions"] == 80
+    assert ok_result.payload["deletions"] == 500
+    assert "additions=80/100" in ok_result.summary
+
+    monkeypatch.setattr(
+        common_mod.GitCodeClient,
+        "list_pr_files",
+        lambda self: [{"filename": "src/a.py", "additions": 101, "deletions": 0}],
+    )
+    fail_result = pr_size_mod.PrSizeCheck().execute(repo, argparse.Namespace(), None)
+    assert fail_result.passed is False
+    assert fail_result.payload["lines"] == 101

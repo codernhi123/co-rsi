@@ -773,3 +773,130 @@ def test_readme_exempt_does_not_bypass_runtime_markdown():
         rules,
     )
     assert runtime_plan.product
+
+
+def test_build_pytest_command_ci_stays_fixed(monkeypatch):
+    monkeypatch.setattr(selection.selection_common, "default_local_jobs", lambda: 8)
+    monkeypatch.setattr(selection.selection_common, "has_xdist", lambda: False)
+    cmd = selection.build_pytest_command(
+        [selection.UT + "test_a.py"],
+        ci_run=True,
+        pytest_options=["--cov=corsi", "--timeout=60"],
+        jobs=6,
+        verbose=False,
+    )
+    assert cmd == [
+        selection.sys.executable,
+        "-m",
+        "pytest",
+        "-v",
+        "-n",
+        "2",
+        "--dist=worksteal",
+        "--cov=corsi",
+        "--timeout=60",
+        "--",
+        selection.UT + "test_a.py",
+    ]
+
+
+def test_build_pytest_command_local_defaults_and_overrides(monkeypatch):
+    monkeypatch.setattr(selection.selection_common, "default_local_jobs", lambda: 6)
+    monkeypatch.setattr(selection.selection_common, "has_xdist", lambda: True)
+    py = selection.sys.executable
+    file_target = selection.UT + "test_a.py"
+    node_a = file_target + "::test_one"
+    node_b = file_target + "::test_two"
+
+    assert selection.build_pytest_command([file_target], ci_run=False) == [
+        py, "-m", "pytest", "-q", "-n", "6", "--dist=worksteal", "--", file_target,
+    ]
+    assert selection.build_pytest_command([selection.UT], ci_run=False) == [
+        py, "-m", "pytest", "-q", "-n", "6", "--dist=worksteal", "--", selection.UT,
+    ]
+    assert selection.build_pytest_command([node_a], ci_run=False) == [
+        py, "-m", "pytest", "-q", "--", node_a,
+    ]
+    assert selection.build_pytest_command([node_a, node_b], ci_run=False) == [
+        py, "-m", "pytest", "-q", "-n", "2", "--dist=worksteal", "--", node_a, node_b,
+    ]
+    assert selection.build_pytest_command([file_target], ci_run=False, jobs=1) == [
+        py, "-m", "pytest", "-q", "--", file_target,
+    ]
+    assert selection.build_pytest_command([file_target], ci_run=False, jobs=4, verbose=True) == [
+        py, "-m", "pytest", "-v", "-n", "4", "--dist=worksteal", "--", file_target,
+    ]
+    assert selection.build_pytest_command([file_target], ci_run=False, pytest_options=["-x", "--lf"]) == [
+        py, "-m", "pytest", "-q", "-n", "6", "--dist=worksteal", "-x", "--lf", "--", file_target,
+    ]
+    assert selection.build_pytest_command([file_target], ci_run=False, pytest_options=["-v", "-n", "0"]) == [
+        py, "-m", "pytest", "-v", "-n", "0", "--", file_target,
+    ]
+    assert selection.build_pytest_command(
+        [file_target], ci_run=False, pytest_options=["--verbose", "--numprocesses=2"]
+    ) == [
+        py, "-m", "pytest", "--verbose", "--numprocesses=2", "--", file_target,
+    ]
+    assert selection.build_pytest_command([file_target], ci_run=False, pytest_options=["-nauto"]) == [
+        py, "-m", "pytest", "-q", "-nauto", "--", file_target,
+    ]
+
+    monkeypatch.setattr(selection.selection_common, "has_xdist", lambda: False)
+    assert selection.build_pytest_command([file_target], ci_run=False, jobs=4) == [
+        py, "-m", "pytest", "-q", "--", file_target,
+    ]
+
+
+def test_main_local_run_flags_and_logging(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=selection.PLAN_LOG.name)
+    source = "corsi/change.py"
+    ut = selection.UT + "test_change.py"
+    write(tmp_path, source, "VALUE = 1\n")
+    write(tmp_path, ut, "import corsi.change\ndef test_change(): pass\n")
+    write(tmp_path, selection.RULES, json.dumps({"base": [], "groups": {}}))
+    monkeypatch.setattr(selection, "ROOT", tmp_path)
+    monkeypatch.setattr(selection, "changes_for", lambda *_: [("M", source)])
+    monkeypatch.setattr(selection, "inventory", lambda *_: {source, ut, selection.RULES})
+    monkeypatch.setattr(selection, "check_collection", lambda *_: None)
+    monkeypatch.setattr(selection.selection_common, "default_local_jobs", lambda: 5)
+    monkeypatch.setattr(selection.selection_common, "has_xdist", lambda: True)
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(selection.subprocess, "run", fake_run)
+
+    caplog.clear()
+    assert selection.main(["--run"]) == 0
+    assert calls[-1] == [selection.sys.executable, "-m", "pytest", "-q", "-n", "5", "--dist=worksteal", "--", ut]
+    assert "<- " not in caplog.text
+    assert f"Execution targets: {[ut]!r}" in caplog.text
+
+    caplog.clear()
+    assert selection.main(["--run", "-v"]) == 0
+    assert calls[-1] == [selection.sys.executable, "-m", "pytest", "-v", "-n", "5", "--dist=worksteal", "--", ut]
+    assert f"{ut!r} <- {source}: direct import" in caplog.text
+
+    assert selection.main(["--run", "--jobs", "3", "--", "-x"]) == 0
+    assert calls[-1] == [
+        selection.sys.executable, "-m", "pytest", "-q", "-n", "3", "--dist=worksteal", "-x", "--", ut,
+    ]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--run", "--jobs", "0"],
+        ["--ci-run", "--head", "HEAD", "--jobs", "2"],
+        ["--preview", "--jobs", "2"],
+        ["--preview", "-v"],
+        ["--preview", "--", "-x"],
+    ],
+)
+def test_main_rejects_invalid_run_option_combinations(argv):
+    with pytest.raises(SystemExit) as exc:
+        selection.main(argv)
+    assert exc.value.code == 2

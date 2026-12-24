@@ -4,7 +4,7 @@
 
 主要流程：
 1. PrSizeCheck 获取 PR 改动文件列表，排除 lock 文件及 docs/**、.agents/agent-docs/**；
-2. 汇总有效文件数与增删总行数，对比 PR_MAX_FILES 与 PR_MAX_LINES；
+2. 汇总有效文件数与新增行数，对比 PR_MAX_FILES 与 PR_MAX_LINES；
 3. 由 BaseCheck 基类生成 pr_size.json 上传至 OBS，并返回 0（通过）或 1（超限/失败）。
 
 环境变量：
@@ -37,7 +37,7 @@ DEFAULT_IGNORE_GLOBS = (
 
 
 class PrSizeCheck(common.BaseCheck):
-    """统计 PR 变更文件数与代码行数，默认排除 lock 文件及 docs/、.agents/agent-docs/ 后校验阈值。"""
+    """统计 PR 变更文件数与新增代码行数，默认排除 lock 文件及 docs/、.agents/agent-docs/ 后校验阈值。"""
 
     obs_type = "pr_size"
     result_filename = "pr_size.json"
@@ -90,11 +90,10 @@ class PrSizeCheck(common.BaseCheck):
         file_count = len(counted)
         additions = sum(int(item.get("additions") or 0) for item in counted)
         deletions = sum(int(item.get("deletions") or 0) for item in counted)
-        total_lines = additions + deletions
-        passed = file_count <= max_files and total_lines <= max_lines
+        passed = file_count <= max_files and additions <= max_lines
         message = (
-            f"files={file_count}/{max_files}, lines={total_lines}/{max_lines} "
-            f"(+{additions}/-{deletions}, ignored={len(files) - file_count})"
+            f"files={file_count}/{max_files}, additions={additions}/{max_lines} "
+            f"(-{deletions}, ignored={len(files) - file_count})"
         )
         return common.CheckResult(
             passed=passed,
@@ -103,7 +102,7 @@ class PrSizeCheck(common.BaseCheck):
                 "files": file_count,
                 "additions": additions,
                 "deletions": deletions,
-                "lines": total_lines,
+                "lines": additions,
                 "max_files": max_files,
                 "max_lines": max_lines,
                 "message": message,
