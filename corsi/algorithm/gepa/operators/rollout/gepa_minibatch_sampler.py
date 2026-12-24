@@ -21,22 +21,29 @@ class GEPAMinibatchSampler(FullOrRandomSampler):
     @staticmethod
     def plan_rollout(parent, train_tasks, cached_results, ctx):
         config = json.loads(ctx.config["population"])
-        size = min(config["reflection_minibatch_size"], len(train_tasks))
+        count = len(train_tasks)
+        size = min(config["reflection_minibatch_size"], count)
         rng, counts = random.Random(config.get("seed", ctx.config.get("seed", 0))), Counter()
         target, step = ctx.config.get("component_step", ctx.config["step"]), 0
         while True:
-            indices = list(range(len(train_tasks)))
+            indices = list(range(count))
             rng.shuffle(indices)
             counts.update(indices)
-            for _ in range(size - len(train_tasks) % size):
-                index = counts.most_common()[-1][0]
-                indices.append(index)
-                counts[index] += 1
+            # Pad only a partial final batch. Draw padding from tasks outside that
+            # batch so each plan keeps `size` unique task IDs.
+            padding = (-count) % size
+            if padding:
+                tail = set(indices[-(count % size):])
+                position = {index: offset for offset, index in enumerate(indices)}
+                available = [index for index in range(count) if index not in tail]
+                for _ in range(padding):
+                    index = min(available, key=lambda i: (counts[i], position[i]))
+                    indices.append(index)
+                    available.remove(index)
+                    counts[index] += 1
             for start in range(0, len(indices), size):
                 if step == target:
-                    # RolloutPlan requires unique task IDs. Preserve the
-                    # upstream schedule, de-duplicating a padded repeated task.
                     return RolloutPlan(
-                        tuple(dict.fromkeys(train_tasks[i].task_id for i in indices[start:start + size]))
+                        tuple(train_tasks[i].task_id for i in indices[start:start + size])
                     )
                 step += 1

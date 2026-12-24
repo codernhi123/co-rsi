@@ -89,3 +89,24 @@ def test_full_pool_iterations_follow_epochs_and_reject_max_iterations():
         normalize_population(dict(max_iterations=3))
     config = normalize_population(dict(num_epochs=1))
     assert budget(config, 10, 20) == (124, 26, 4)
+
+
+def test_minibatch_schedule_pads_without_extra_or_short_batches():
+    config = normalize_population(dict(num_epochs=1, reflection_minibatch_size=3))
+    for count in (1, 2, 5, 6, 7, 8, 9, 10, 12):
+        size = min(3, count)
+        assert budget(config, count, 2)[2] == (count + size - 1) // size
+        tasks = tuple(TrainTask(str(i), "") for i in range(count))
+        plans = [
+            GEPAMinibatchSampler()
+            .plan_rollout(
+                None,
+                tasks,
+                (),
+                OperatorContext(call_id="a", config=dict(population=json.dumps(config), step=i)),
+            )
+            .task_ids
+            for i in range((count + size - 1) // size)
+        ]
+        assert all(len(plan) == size and len(set(plan)) == size for plan in plans)
+        assert set().union(*plans) == {str(i) for i in range(count)}

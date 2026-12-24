@@ -46,7 +46,7 @@ def budget(config, train_size, dev_size, repetitions=1):
     size = min(config["reflection_minibatch_size"], train_size)
     cost = (2 * size + dev_size) * repetitions
     baseline = dev_size * repetitions
-    epoch_batches = (train_size + size - train_size % size) // size
+    epoch_batches = (train_size + size - 1) // size
     iterations = None if config["num_epochs"] is None else config["num_epochs"] * epoch_batches
     limit = config["max_metric_calls"]
     if limit is None:
