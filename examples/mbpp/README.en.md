@@ -44,8 +44,7 @@ Generate one JSON object per line with task_id and solution (complete Python sou
 Each solution is limited to 1 MiB of UTF-8 source. The CLI checks all answers before starting Docker or creating the report and identifies oversized lines. Each batch uses one runner snapshot whose digest appears in the summary.
 
 MBPP+ and HumanEval+ pass private requests to the container through stdin. The CLI still reads answers from `--solutions`. To resume an older run, keep the original runner and image. If the runner digest changed, prepare a new run in a separate directory.
-Use a local Linux Docker image with Python, GNU timeout and evalplus==0.3.1 with dependencies. It must support dropping to UID/GID 65534.
-Use only for controlled model outputs.
+Use a local Linux Docker image with Python, GNU timeout and evalplus==0.3.1 with dependencies. The supervisor runs as container UID 0 with SETUID, SETGID and KILL for cross-UID timeout cleanup. Use trusted reference code only, as it runs under the supervisor UID. OpenBLAS and OpenMP each use one thread. Each spawned worker drops supplementary groups and switches to UID/GID 65534. A failed identity, capability or NoNewPrivs check stops grading before the candidate runs. The runner digest covers both the entry point and the shared worker. Prepare a new run when upgrading from either version of the single-file runner. EvalPlus still compares expected values in the candidate process. Use only for controlled model outputs.
 
 ```sh
 python -m corsi.adapters.benchmark.mbppplus --dataset MbppPlus.jsonl --image corsi-evalplus:0.3.1 --solutions answers.jsonl --output scores.jsonl

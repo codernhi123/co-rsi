@@ -41,8 +41,8 @@ python -m corsi.adapters.benchmark.mbppplus --dataset MbppPlus.jsonl --export-pr
 每题输出一行 JSON，字段为 `task_id`（如 `Mbpp/11`）和 `solution`（含导入的完整 Python 源码，无 Markdown 围栏）。
 每题源码按 UTF-8 编码后最多 1 MiB。CLI 会在启动 Docker 和创建输出文件前检查全部答案，超限时报告行号并退出。每批评分固定使用同一份判分脚本，摘要写入 summary。
 
-MBPP+ 和 HumanEval+ 共用标准输入（stdin）传递私有请求，CLI 仍从 `--solutions` 指定的文件读取答案。恢复旧实验前，请核对[判分脚本兼容性](../humanevalplus_judge/README.md#从文件挂载版升级)。
-准备本地 Linux Docker 镜像，含 Python、GNU timeout 和 evalplus==0.3.1 及其依赖，允许降权至 UID/GID 65534。仅用于受控模型输出。
+MBPP+ 和 HumanEval+ 共用标准输入（stdin）传递私有请求，CLI 仍从 `--solutions` 指定的文件读取答案。恢复旧实验前，请核对[判分脚本兼容性](../humanevalplus_judge/README.md#从旧版判分脚本升级)。
+准备本地 Linux Docker 镜像，含 Python、GNU timeout 和 evalplus==0.3.1 及其依赖，允许 SETUID、SETGID 和清理跨 UID 超时进程所需的 KILL。容器将 OpenBLAS 和 OpenMP 线程数设为 1。仅使用校验过的可信数据集，参考代码以容器 UID 0 运行。作答进程通过 spawn 启动，降权至 UID/GID 65534 并通过身份、能力与 NoNewPrivs 检查后才运行作答。降权失败会中止判分。判分入口和共享降权模块共同纳入脚本摘要。EvalPlus 仍在作答进程内比较期望输出，仅用于受控模型输出。
 
 ```sh
 python -m corsi.adapters.benchmark.mbppplus --dataset MbppPlus.jsonl --image corsi-evalplus:0.3.1 --solutions answers.jsonl --output scores.jsonl

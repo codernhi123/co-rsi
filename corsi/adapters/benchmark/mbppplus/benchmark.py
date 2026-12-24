@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from corsi.adapters.benchmark.evalplus.benchmark import EvalPlusBenchmark
-from corsi.adapters.benchmark.evalplus.official import evaluate_solution
+from corsi.adapters.benchmark.evalplus.official import evaluate_solution, runner_bundle
 from corsi.adapters.benchmark.mbpp.data import ROLES
 from corsi.contracts.benchmark import metric
 from corsi.substrate.configuration import fields, text
@@ -54,7 +54,7 @@ class MBPPPlus(EvalPlusBenchmark):
 
     @staticmethod
     def runner_source():
-        return RUNNER.read_bytes()
+        return runner_bundle(RUNNER)
 
     @classmethod
     def evaluate(cls, row, solution, *, runner_bytes=None, **kwargs):

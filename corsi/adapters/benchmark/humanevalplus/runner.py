@@ -1,7 +1,6 @@
 """Image-side EvalPlus 0.3.1 test kernel; never import on the host to run code."""
 
 import json
-import os
 import sys
 from importlib.metadata import version
 
@@ -9,15 +8,12 @@ from importlib.metadata import version
 def main():
     if version("evalplus") != "0.3.1":
         raise RuntimeError("Expected EvalPlus 0.3.1")
-    from evalplus.eval import untrusted_check
     from evalplus.gen.util import trusted_exec
+    from isolated_worker import isolated_check, prepare_supervisor
 
-    # Consume the request before dropping privileges. Only the runner is mounted.
+    prepare_supervisor()
     payload = json.load(sys.stdin.buffer)
     sys.stdin.close()
-    os.setgroups([])
-    os.setgid(65534)
-    os.setuid(65534)
     row, solution = payload["row"], payload["solution"]
     outcomes = {}
     for suite in ("base", "plus"):
@@ -25,7 +21,7 @@ def main():
         expected, times = trusted_exec(
             row["prompt"] + row["canonical_solution"], inputs, row["entry_point"], record_time=True
         )
-        status, details = untrusted_check(
+        status, details = isolated_check(
             "humaneval",
             solution,
             inputs,

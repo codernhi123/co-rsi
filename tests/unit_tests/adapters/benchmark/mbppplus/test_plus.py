@@ -70,7 +70,7 @@ def test_prepare_restore_and_grade(config, tmp_path, monkeypatch):
 
     def evaluate(row, solution, **kwargs):
         assert row["plus_input"] == [[math.inf]]
-        assert kwargs["schema"] == SCHEMA and kwargs["runner_bytes"] == mod.RUNNER.read_bytes()
+        assert kwargs["schema"] == SCHEMA and kwargs["runner_bytes"] == MBPPPlus.runner_source()
         assert solution == result["answer"]
         return dict(scores=dict(base_pass=1, plus_pass=0, correct=0))
 
@@ -215,6 +215,7 @@ def test_cli_pins_actual_container_script(config, tmp_path, monkeypatch):
     runner = tmp_path / "runner.py"
     runner.write_bytes(b"v1")
     monkeypatch.setattr(mod, "RUNNER", runner)
+    frozen = MBPPPlus.runner_source()
     seen = []
 
     def simulate(command, **kwargs):
@@ -223,7 +224,7 @@ def test_cli_pins_actual_container_script(config, tmp_path, monkeypatch):
         assert "--interactive" in command
         assert not (root / "request.json").exists()
         row = json.loads(kwargs["data"])["row"]
-        seen.append((root / "runner.py").read_bytes())
+        seen.append((root / "runner.pyz").read_bytes())
         runner.write_bytes(b"v2")
         suite = dict(status="pass", passed=1, total=1)
         return json.dumps(
@@ -235,8 +236,8 @@ def test_cli_pins_actual_container_script(config, tmp_path, monkeypatch):
     answers = tmp_path / "answers"
     answers.write_text("\n".join(json.dumps(dict(task_id=f"Mbpp/{i}", solution="pass")) for i in (11, 404)))
     summary = cli.score(config, answers, tmp_path / "out")
-    assert seen == [b"v1", b"v1"]
-    assert summary["runner_sha256"] == hashlib.sha256(b"v1").hexdigest()
+    assert seen == [frozen, frozen]
+    assert summary["runner_sha256"] == hashlib.sha256(frozen).hexdigest()
 
 
 def test_preflight_size_in_utf8(config, tmp_path, monkeypatch):
@@ -268,8 +269,9 @@ def test_recipe_runner_drift(config, tmp_path, monkeypatch):
     prepared = MBPPPlus.prepare(config, PreparationContext(tmp_path, "run", "prepare", None))
     context = ScoringContext(prepared, config, directory=tmp_path, run_id="run", root_id="root")
     instance = MBPPPlus.create(prepared, context)
+    frozen = MBPPPlus.runner_source()
     runner.write_bytes(b"changed")
     with pytest.raises(ValueError, match="grading conditions changed"):
         MBPPPlus.create(prepared, context)
     monkeypatch.setattr(mod, "evaluate_solution", lambda *a, **kw: kw["runner_bytes"])
-    assert instance.evaluate_prepared({}, "pass") == b"original"
+    assert instance.evaluate_prepared({}, "pass") == frozen

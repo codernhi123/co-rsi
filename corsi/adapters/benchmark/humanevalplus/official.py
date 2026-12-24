@@ -21,7 +21,7 @@ SCHEMA = "humanevalplus.native.v1"
 
 
 def runner_digest():
-    return hashlib.sha256(RUNNER.read_bytes()).hexdigest()
+    return hashlib.sha256(official.runner_bundle(RUNNER)).hexdigest()
 
 
 def interpret(report, row):
@@ -35,5 +35,5 @@ def evaluate_solution(row, solution, *, image, timeout, runner_bytes=None):
         image=image,
         timeout=timeout,
         schema=SCHEMA,
-        runner_bytes=RUNNER.read_bytes() if runner_bytes is None else runner_bytes,
+        runner_bytes=official.runner_bundle(RUNNER) if runner_bytes is None else runner_bytes,
     )

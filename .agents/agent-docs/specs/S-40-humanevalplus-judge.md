@@ -8,6 +8,7 @@ modules: [benchmark-integration, evaluation]
 files:
 - corsi/adapters/benchmark/evalplus/benchmark.py
 - corsi/adapters/benchmark/evalplus/official.py
+- corsi/adapters/benchmark/evalplus/isolated_worker.py
 - corsi/adapters/benchmark/humanevalplus/benchmark.py
 - corsi/adapters/benchmark/humanevalplus/official.py
 - corsi/adapters/benchmark/humanevalplus/runner.py
@@ -40,7 +41,7 @@ EvalPlus 0.3.1 的 trusted_exec 计算官方参考输出，untrusted_check 按�
 
 ## 执行与恢复
 
-本地镜像必须已经存在，评分禁用自动拉取。候选代码不在宿主运行；Docker 无网络、只读根、受限 CPU/内存/PID/临时空间。可信入口从标准输入读取私有请求并关闭输入，清除补充组并降权后调用 EvalPlus。只挂载判分脚本，不挂载私有请求文件。此措施不等于完成 EvalPlus 同进程防作弊评估。
+本地镜像必须已经存在，评分禁用自动拉取。候选代码不在宿主运行；Docker 无网络、只读根、受限 CPU/内存/PID/临时空间。可信评测进程从标准输入读取私有请求并关闭输入，只接受可信题面和参考实现，以容器 UID 0 计算参考输出。限制 OpenBLAS 和 OpenMP 各用一个线程。评测进程和作答进程均须通过 NoNewPrivs 检查。每套测试用 spawn 新建作答进程，先清空补充组、切换至 UID/GID 65534，再校验身份与 Linux 能力。降权或初始化失败按设施异常处理。评测进程保留 SETUID、SETGID 和跨 UID 清理超时进程所需的 KILL。只读挂载的 runner.pyz 包含判分入口和共享降权模块，两者共同参与摘要计算。旧版单脚本的准备记录需用原环境恢复。EvalPlus 仍在作答进程内比较期望输出，使用范围限于受控模型输出。
 
 复用 run_supervised 限制进程输出和执行范围，保留 12 秒清理预算。退出路径删除本次容器并复查；无法确认时 ExecutionUncertain。retry_safe=False，未完成评分不自动重试。已完成报告沿既有框架恢复复用。尚未提供或验证宿主强杀评分中途的容器接管恢复，不将完成后恢复测试当作该保证。
 

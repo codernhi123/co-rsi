@@ -1,7 +1,6 @@
 """Image-side EvalPlus 0.3.1 test kernel; never import on the host to run code."""
 
 import json
-import os
 import sys
 from importlib.metadata import version
 
@@ -10,16 +9,13 @@ def main():
     if version("evalplus") != "0.3.1":
         raise RuntimeError("Expected EvalPlus 0.3.1")
     from evalplus.data.mbpp import mbpp_deserialize_inputs
-    from evalplus.eval import untrusted_check
     from evalplus.eval._special_oracle import MBPP_OUTPUT_NOT_NONE_TASKS
     from evalplus.gen.util import trusted_exec
+    from isolated_worker import isolated_check, prepare_supervisor
 
-    # Consume the request before dropping privileges. Only the runner is mounted.
+    prepare_supervisor()
     payload = json.load(sys.stdin.buffer)
     sys.stdin.close()
-    os.setgroups([])
-    os.setgid(65534)
-    os.setuid(65534)
     row, solution = payload["row"], payload["solution"]
     outcomes = {}
     for suite in ("base", "plus"):
@@ -31,7 +27,7 @@ def main():
             record_time=True,
             output_not_none=row["entry_point"] in MBPP_OUTPUT_NOT_NONE_TASKS,
         )
-        status, details = untrusted_check(
+        status, details = isolated_check(
             "mbpp",
             solution,
             inputs,

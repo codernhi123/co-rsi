@@ -48,21 +48,27 @@ report = judge_solution(candidate_id, public_prompt, candidate_source,
 
 需要本机预先准备带 Python、NumPy、EvalPlus 测试内核依赖及 GNU timeout 的镜像；不自动拉镜像。服务器已准备 `corsi-evalplus:0.3.1`，prepare 固定实际 image ID、选题数据私有摘要和 runner 摘要。源码或固定条件改变后创建新运行，不覆盖旧报告。
 
-候选最多 1 MiB；容器 1 CPU、1 GiB 内存、64 PID、256 MiB 临时空间、无网络、只读根目录。可信入口从标准输入读完私有请求，关闭输入后降权到 65534，再执行测试；不挂载私有请求文件、凭据或 Docker socket。复用受限输出的进程执行器，退出后强制删除并复查容器。总评分时限须大于 12 秒，预留清理时间。缺镜像、整个任务超时、损坏报告等返回评估异常，不伪造正确性零分；原生测试明确报告的候选超时计未通过。
+候选最多 1 MiB。容器限制为 1 CPU、1 GiB 内存、64 PID、256 MiB 临时空间，无网络，根目录只读。OpenBLAS 和 OpenMP 的线程数均设为 1。只读挂载的 `runner.pyz` 只包含判分代码。私有请求通过标准输入传递，不挂载凭据或 Docker socket。
+
+**只使用可信数据集。** 与旧版不同，可信评测进程以容器 UID 0 运行题面和参考实现。HumanEval+ 接受本地 JSONL，准备阶段固定内容摘要，无法用该摘要确认数据来源。请在准备前核实题面和参考实现。评测器启动时检查 `NoNewPrivs` 及 SETUID、SETGID、KILL 三项有效能力，其中 KILL 用于清理跨 UID 的超时进程。
+
+每套测试通过 `spawn` 新建作答进程。执行候选前先清空补充组、降至 UID/GID 65534，校验身份、`NoNewPrivs` 和能力集。仅在初始化期间保留标准错误诊断。EvalPlus 仍在作答进程内比较期望输出，仅用于受控模型输出。
+
+总评分时限须大于 12 秒，预留 12 秒作清理和复查。短预算下按剩余时长缩短容器内超时宽限期。缺镜像、初始化失败、整个任务超时或报告损坏按评测异常处理。原生测试明确报告的候选超时计未通过。
 
 不将 Python/EvalPlus 内核宣称为已通过对抗验证的防作弊隔离。异常中断后的未完成调用不自动重试（retry_safe=False）；清理无法确认则 ExecutionUncertain 并停止。判分条件一致时可恢复已归档的完成结果；宿主强杀中途的跨进程容器回收尚未验收。
 
-## 从文件挂载版升级
+## 从旧版判分脚本升级
 
 HumanEval+ 和 MBPP+ 统一通过标准输入（stdin）传递私有请求。调用方无需手动提供 stdin。
 
 从旧包布局迁移时，HumanEval+ Recipe 的 `module` 请使用 `corsi.adapters.benchmark.humanevalplus.benchmark`。MBPP+ 的模块引用和 CLI 命令见 [MBPP+ 示例](../mbpp/README.md)。
 
-旧版 HumanEval+ 从容器内的 `/input/request.json` 读取请求。改用 stdin 后，判分脚本的 SHA-256 已变化。新版加载文件挂载版的准备记录时会报 `HumanEval+ grading conditions changed`。旧报告仍可查阅。
+此前挂载 `request.json` 的版本和通过 stdin 传参的单文件 `runner.py` 版本，摘要均与新版 `runner.pyz` 不同。新版加载旧准备记录会报 `grading conditions changed`。旧报告仍可查阅。
 
 - 继续原实验时，使用原代码版本、原镜像和原运行目录。
-- 使用新版时，保留原目录，在新运行目录重新准备数据并评测。不要修改归档中的 `runner_sha256` 或混合不同判分条件下的成绩。
-- 已使用同一版 stdin 判分脚本的准备记录，在其他冻结条件一致时可继续使用。公共模块拆分本身没有改变脚本摘要。
+- 使用新版时，保留原目录，在新运行目录重新准备数据并评测。新版 `runner_sha256` 同时覆盖判分入口和共享降权模块。不要修改归档中的 `runner_sha256` 或混合不同判分条件下的成绩。
+- 仅在 `runner.pyz` 摘要和其他冻结条件全部一致时，才能直接恢复准备记录。
 
 ## 验证
 

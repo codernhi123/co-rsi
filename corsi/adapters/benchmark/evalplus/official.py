@@ -1,10 +1,12 @@
 """Bounded Docker execution of the official EvalPlus testing primitives."""
 
 import hashlib
+import io
 import json
 import math
 import tempfile
 import uuid
+import zipfile
 from pathlib import Path
 
 from corsi.substrate.process.command import run, run_supervised
@@ -15,6 +17,16 @@ MAX_SOLUTION_BYTES = 1024 * 1024
 
 class ScoringError(RuntimeError):
     pass
+
+
+def runner_bundle(entry):
+    """Freeze both modules in one reproducible, executable Python archive."""
+    buffer = io.BytesIO()
+    worker = Path(__file__).with_name("isolated_worker.py")
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr(zipfile.ZipInfo("__main__.py"), entry.read_bytes())
+        bundle.writestr(zipfile.ZipInfo(worker.name), worker.read_bytes())
+    return buffer.getvalue()
 
 
 def image_identity(image):
@@ -61,12 +73,19 @@ def evaluate_solution(row, solution, *, image, timeout, runner_bytes, schema, em
         or timeout <= 12
     ):
         raise ScoringError("Execution budget must exceed the 12-second cleanup reserve")
+    # Leave time for GNU timeout to escalate and Docker to return before
+    # the host deadline. Keep the final 12 seconds for confirmed cleanup.
+    budget = timeout - 12
+    grace = min(1.0, budget / 4)
+    duration = budget - 2 * grace
     name = "corsi-evalplus-" + uuid.uuid4().hex
     with tempfile.TemporaryDirectory(prefix="corsi-evalplus-") as directory:
         root = Path(directory)
         root.chmod(0o755)
         payload = json.dumps(dict(row=row, solution=solution)).encode()
-        (root / "runner.py").write_bytes(runner_bytes)
+        archive = root / "runner.pyz"
+        archive.write_bytes(runner_bytes)
+        archive.chmod(0o644)
         command = [
             "docker",
             "run",
@@ -84,10 +103,17 @@ def evaluate_solution(row, solution, *, image, timeout, runner_bytes, schema, em
             "SETUID",
             "--cap-add",
             "SETGID",
+            # EvalPlus must be able to stop a timed-out worker with a different UID.
+            "--cap-add",
+            "KILL",
             "--security-opt",
             "no-new-privileges",
             "--user",
             "0:0",
+            "--env",
+            "OPENBLAS_NUM_THREADS=1",
+            "--env",
+            "OMP_NUM_THREADS=1",
             "--pids-limit",
             "64",
             "--memory",
@@ -100,14 +126,14 @@ def evaluate_solution(row, solution, *, image, timeout, runner_bytes, schema, em
             f"type=bind,src={root},dst=/input,readonly",
             image,
             "timeout",
-            "--kill-after=2",
-            str(max(1, timeout - 14)),
+            f"--kill-after={grace}",
+            str(duration),
             "python",
-            "/input/runner.py",
+            "/input/runner.pyz",
         ]
         try:
             try:
-                output = run_supervised(command, timeout=timeout - 12, data=payload)
+                output = run_supervised(command, timeout=budget, data=payload)
             except ExecutionUncertain:
                 raise
             except (RuntimeError, OSError) as exc:

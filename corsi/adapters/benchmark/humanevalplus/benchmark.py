@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from corsi.adapters.benchmark.evalplus.benchmark import EvalPlusBenchmark
+from corsi.adapters.benchmark.evalplus.official import runner_bundle
 from corsi.contracts.benchmark import metric
 from corsi.substrate.configuration import fields, text
 from corsi.substrate.json_io import load_json_strict
@@ -55,7 +56,7 @@ class HumanEvalPlus(EvalPlusBenchmark):
 
     @staticmethod
     def runner_source():
-        return RUNNER.read_bytes()
+        return runner_bundle(RUNNER)
 
     @staticmethod
     def evaluate(row, solution, **kwargs):

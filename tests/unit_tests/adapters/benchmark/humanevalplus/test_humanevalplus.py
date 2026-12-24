@@ -96,7 +96,7 @@ def test_preparation_grade_archive_hidden_tests_and_digest(tmp_path, monkeypatch
     raw = (tmp_path / ref["path"]).read_bytes()
     assert hashlib.sha256(raw).hexdigest() == ref["sha256"]
     assert json.loads(raw)["context"]["snapshot_id"] == "candidate"
-    assert calls[0][2] == dict(image="sha256:pinned", timeout=10, runner_bytes=mod.RUNNER.read_bytes())
+    assert calls[0][2] == dict(image="sha256:pinned", timeout=10, runner_bytes=mod.HumanEvalPlus.runner_source())
     (tmp_path / "data.jsonl").write_text("changed external source")
     assert b.context.read_artifact(b.grading["dataset"])
 
@@ -241,6 +241,7 @@ def test_grade_mounts_snapshot_after_runner_changes(tmp_path, monkeypatch):
     path = tmp_path / "runner.py"
     original = mod.RUNNER.read_bytes()
     path.write_bytes(original)
+    frozen = mod.HumanEvalPlus.runner_source()
     monkeypatch.setattr(mod, "RUNNER", path)
     monkeypatch.setattr(official, "RUNNER", path)
     adapter, task, result, prepared = prepare(tmp_path, monkeypatch)
@@ -250,7 +251,7 @@ def test_grade_mounts_snapshot_after_runner_changes(tmp_path, monkeypatch):
     def simulate(command, *, data, timeout):
         mount = command[command.index("--mount") + 1]
         root = Path(mount.split("src=", 1)[1].split(",dst=", 1)[0])
-        mounted.append((root / "runner.py").read_bytes())
+        mounted.append((root / "runner.pyz").read_bytes())
         assert "--interactive" in command
         assert not (root / "request.json").exists()
         assert json.loads(data) == dict(row=row(), solution=result["answer"])
@@ -259,7 +260,7 @@ def test_grade_mounts_snapshot_after_runner_changes(tmp_path, monkeypatch):
     monkeypatch.setattr(executor, "run_supervised", simulate)
     monkeypatch.setattr(executor, "run", lambda *a, **kw: dict(code=0, timed_out=False, stdout=""))
     assert adapter.grade(task, result, timeout=60)["scores"]["correct"] == 1
-    assert mounted == [original]
+    assert mounted == [frozen]
     assert hashlib.sha256(mounted[0]).hexdigest() == prepared["conditions"]["grading"]["runner_sha256"]
     with pytest.raises(ValueError, match="grading conditions changed"):
         mod.HumanEvalPlus.create(prepared, adapter.context)
