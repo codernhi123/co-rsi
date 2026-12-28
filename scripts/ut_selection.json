@@ -28,6 +28,22 @@
     "tests/unit_tests/substrate/test_snapshot_store.py::test_load_validates_file_content_even_when_json_is_well_formed"
   ],
   "groups": {
+    "workbuddy-office": {
+      "sources": [
+        "corsi/adapters/benchmark/registry.py",
+        "examples/workbuddy/pairs.jsonl",
+        "examples/workbuddy/replay.py",
+        "corsi/adapters/benchmark/workbuddy/dataset.py",
+        "corsi/adapters/benchmark/workbuddy/benchmark.py",
+        "corsi/adapters/benchmark/workbuddy/rule.py",
+        "corsi/adapters/benchmark/workbuddy/composite.py",
+        "corsi/adapters/benchmark/workbuddy/worker.py",
+        "corsi/adapters/benchmark/workbuddy/handoff.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmark/workbuddy/"
+      ]
+    },
     "reference-score-subprocess": {
       "sources": [
         "corsi/adapters/benchmark/reference_scores.py"

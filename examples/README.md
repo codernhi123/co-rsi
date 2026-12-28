@@ -42,6 +42,7 @@
 - [Mind2Web 离线逐步动作预测](mind2web/README.md)（仅使用官方 Train 自划开发和验证）
 - [本地命令与外部 Target](target_bridge/README.md)
 - [配置型裁判与准入规则](configured_judge/README.md)
+- [WorkBuddy Office官方评分与奖励诊断](workbuddy/README.md)
 - [HumanEval+ 代码裁判](humanevalplus_judge/README.md)
 - [PPT-Eval 原生评估](ppteval/README.md)
 

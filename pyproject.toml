@@ -40,6 +40,7 @@ corsi = "corsi.cli:main"
 corsi-lab = "corsi.lab.server:main"
 
 [project.optional-dependencies]
+workbuddy = ["httpx>=0.27,<1"]
 openjiuwen = ["openjiuwen>=0.1.20.post1,<0.2"]
 cannbench = ["paramiko>=5.0.0,<6"]
 spreadsheetbench = ["openpyxl>=3.1,<4"]

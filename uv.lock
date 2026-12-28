@@ -679,6 +679,9 @@ openjiuwen = [
 spreadsheetbench = [
     { name = "openpyxl" },
 ]
+workbuddy = [
+    { name = "httpx" },
+]
 
 [package.dev-dependencies]
 codecheck = [
@@ -696,6 +699,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "filelock", specifier = ">=3.30,<4" },
+    { name = "httpx", marker = "extra == 'workbuddy'", specifier = ">=0.27,<1" },
     { name = "mcp", specifier = ">=1.28,<2" },
     { name = "openai", specifier = ">=3.45.0,<4" },
     { name = "openjiuwen", marker = "extra == 'openjiuwen'", specifier = ">=0.1.20.post1,<0.2" },
@@ -705,7 +709,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1,<2" },
     { name = "pyyaml", specifier = ">=6,<7" },
 ]
-provides-extras = ["cannbench", "openjiuwen", "spreadsheetbench"]
+provides-extras = ["cannbench", "openjiuwen", "spreadsheetbench", "workbuddy"]
 
 [package.metadata.requires-dev]
 codecheck = [{ name = "pylint", specifier = ">=3" }]
