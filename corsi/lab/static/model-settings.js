@@ -113,6 +113,7 @@
         roles,
         ready,
         reasons,
+        plannerEnvironment: typeof item.planner_environment === "string" ? item.planner_environment : null,
         guide: typeof item.guide === "string" ? item.guide.trim() : "",
         profile: typeof item.profile === "string" ? item.profile.trim() : ""
       });
@@ -145,16 +146,7 @@
     const tSrc = src.target && typeof src.target === "object" ? src.target : {};
     const wSrc = src.worker && typeof src.worker === "object" ? src.worker : {};
     let plannerBackend = typeof pSrc.backend === "string" && pSrc.backend.trim() ? pSrc.backend.trim() : "";
-    if (!plannerBackend) {
-      if (!harnessState) {
-        plannerBackend = "liteagent";
-      } else {
-        const readyLite = harnessState.items.some(
-          (h) => h.id === "liteagent" && h.connected && h.roles.includes("planner") && h.ready.includes("planner")
-        );
-        plannerBackend = readyLite ? "liteagent" : "";
-      }
-    }
+    if (!plannerBackend && !harnessState) plannerBackend = "liteagent";
     const plannerProfile = hasPlanner && isPlannerCliBackend(plannerBackend) ? "" : typeof pSrc.profile === "string" ? pSrc.profile.trim() : "";
     const targetBackend = typeof tSrc.backend === "string" ? tSrc.backend.trim() : "";
     const targetProfile = typeof tSrc.profile === "string" ? tSrc.profile.trim() : "";
@@ -256,16 +248,7 @@
       return null;
     }
     const backend = roles[roleKey].backend;
-    if (!backend) {
-      if (roleKey === "planner" && validHarnessesForRole(harnessState, "planner").length > 0) {
-        return {
-          kind: "empty",
-          message: "尚未选择规划助手后端，请选择一个已接入且就绪的 Harness。",
-          harnessId: ""
-        };
-      }
-      return null;
-    }
+    if (!backend) return null;
     const item = findHarnessById(harnessState, backend);
     if (!item) {
       return {
@@ -717,6 +700,8 @@
       defaultId = draftId;
     }
     let harnessState = hasHarnesses ? normalizeHarnesses(options.harnesses) : { revision: "", items: [] };
+    let swarmDirectory = harnessState.items.find((item) => item.id === "jiuwenswarm")?.plannerEnvironment;
+    let checkedDirectory = null;
     const harnessDraftProfiles = /* @__PURE__ */ new Map();
     for (const item of harnessState.items) {
       harnessDraftProfiles.set(item.id, item.profile);
@@ -1077,6 +1062,10 @@
       }
       highlightedHarnessId = highlightHarness || "";
       renderTabs();
+      if (nextTab === "models" && !editorCol.children.length) {
+        renderProfileList();
+        renderEditor();
+      }
       if (nextTab === "harness") {
         renderHarnesses();
       }
@@ -1318,6 +1307,7 @@
       setAlert(null);
       confirmDisconnectId = "";
       harnessBusy = true;
+      if (id === "jiuwenswarm" && action === "check") checkedDirectory = null;
       harnessBusyAction = action;
       harnessBusyId = id || "__all__";
       renderHarnesses();
@@ -1327,6 +1317,7 @@
             action,
             id,
             ...action === "install" ? { confirm: true } : {},
+            ...id === "jiuwenswarm" && swarmDirectory != null && action !== "disconnect" ? { planner_environment: swarmDirectory.trim() } : {},
             revision: harnessState.revision,
             profile
           })
@@ -1349,6 +1340,16 @@
               harnessDraftProfiles.set(item.id, item.profile);
             }
           }
+        }
+        if (id === "jiuwenswarm" && swarmDirectory != null && nextHarnesses) {
+          if (action === "check" && nextHarnesses.checked_environment != null) {
+            swarmDirectory = nextHarnesses.checked_environment;
+            checkedDirectory = swarmDirectory;
+            setAlert("规划助手环境检测通过。请点击「接入」或「保存接入设置」使更改生效。", "ok");
+            return;
+          }
+          swarmDirectory = findHarness(id)?.plannerEnvironment;
+          checkedDirectory = null;
         }
         const targetItem = id ? findHarness(id) : null;
         const label = targetItem ? targetItem.label : id;
@@ -1404,11 +1405,24 @@
       }
     }
     function buildHarnessItemCard(item, { isCatalog = false } = {}) {
+      const isSwarm = item.id === "jiuwenswarm" && item.plannerEnvironment != null;
+      const directoryChanged = () => isSwarm && swarmDirectory.trim() !== item.plannerEnvironment;
+      const directoryChecked = () => isSwarm && checkedDirectory === swarmDirectory.trim();
+      const environmentChanged = directoryChanged();
+      const environmentChecked = directoryChecked();
+      if (environmentChecked && !item.ready.includes("planner")) {
+        item = { ...item, ready: [...item.ready, "planner"] };
+      }
       const usable = usableRolesForHarness(item);
       const isBusyThis = harnessBusy && harnessBusyId === item.id;
       const isBusyAll = harnessBusy && harnessBusyId === "__all__";
       const busyLocked = harnessBusy;
       const draftProfile = harnessDraftProfiles.has(item.id) ? harnessDraftProfiles.get(item.id) : item.profile;
+      function canSaveHarness() {
+        if (busyLocked) return false;
+        if (directoryChanged()) return directoryChecked();
+        return item.connected ? draftProfile !== item.profile : usable.length > 0;
+      }
       const card = el("article", isCatalog ? "ms-harness-item is-catalog" : "ms-harness-item");
       card.dataset.harnessId = item.id;
       if (highlightedHarnessId && highlightedHarnessId === item.id) {
@@ -1425,7 +1439,9 @@
         nameRow.appendChild(el("span", "ms-badge ms-badge-default", "内置"));
       }
       const statusRow = el("div", "ms-harness-status-row");
-      if (item.connected) {
+      if (environmentChecked && environmentChanged) {
+        statusRow.appendChild(el("span", "ms-badge ms-badge-info", "规划环境已通过检测 · 待保存"));
+      } else if (item.connected) {
         if (item.roles.length > 0 && usable.length === item.roles.length) {
           statusRow.appendChild(el("span", "ms-badge ms-badge-ok", "已接入 · 全角色就绪"));
         } else if (usable.length > 0) {
@@ -1493,6 +1509,50 @@
         guideDetails.append(summary, guideBody);
         card.appendChild(guideDetails);
       }
+      if (isSwarm) {
+        const field = el("div", "ms-field ms-harness-model-field");
+        const label = el("label", "ms-field-label", "规划助手环境目录（Lab 主机）");
+        const input = el("input", "ms-input is-mono");
+        input.id = "msSwarmDirectory_" + uid;
+        label.setAttribute("for", input.id);
+        input.type = "text";
+        input.value = swarmDirectory;
+        input.placeholder = "留空使用 PATH，或填写已有环境根目录";
+        input.disabled = busyLocked;
+        input.addEventListener("input", () => {
+          swarmDirectory = input.value;
+          if (directoryChecked()) return;
+          checkedDirectory = null;
+          setAlert(directoryChanged() ? "请重检变更后的规划助手目录，再保存接入设置。" : null, "warn");
+          if (environmentChecked) {
+            const cursor = input.selectionStart;
+            renderHarnesses();
+            const replacement = document.getElementById(input.id);
+            replacement?.focus();
+            replacement?.setSelectionRange(cursor, cursor);
+            return;
+          }
+          for (const button of actions.querySelectorAll("[data-save-harness]")) button.disabled = !canSaveHarness();
+        });
+        const useDefault = el("button", "ms-btn ms-btn-ghost ms-btn-sm", "使用受管目录");
+        useDefault.type = "button";
+        useDefault.disabled = busyLocked;
+        useDefault.addEventListener("click", () => {
+          swarmDirectory = "~/.local/share/corsi/jiuwenswarm";
+          if (!directoryChecked()) {
+            checkedDirectory = null;
+            setAlert(directoryChanged() ? "已填入受管目录。请点击「重检」核对规划环境。" : null, "warn");
+          }
+          renderHarnesses();
+        });
+        field.append(
+          label,
+          input,
+          useDefault,
+          el("p", "ms-field-hint", "仅影响新助手会话。可填受管目录或可信虚拟环境根目录。首次准备请展开下方安装说明。")
+        );
+        card.appendChild(field);
+      }
       const modelField = el("div", "ms-field ms-harness-model-field");
       const selectId = `msHarnessModel_${uid}_${isCatalog ? "cat" : "conn"}_${item.id}`;
       const modelLabel = el("label", "ms-field-label", "默认模型连接（仅可选已保存模型）");
@@ -1513,7 +1573,7 @@
           el("p", "ms-field-error", `当前绑定的模型「${draftProfile}」已不存在，请重新选择并更新。`)
         );
       }
-      if (item.connected || usable.length) {
+      if (item.connected || usable.length || environmentChecked) {
         card.appendChild(modelField);
       }
       const actions = el("div", "ms-harness-actions");
@@ -1526,7 +1586,7 @@
         runHarnessAction("check", item.id, draftProfile);
       });
       actions.appendChild(checkBtn);
-      if (item.id === "jiuwenswarm" && !item.ready.includes("planner") && window.rsiLabHost?.capabilities?.assistant) {
+      if (window.rsiLabHost?.runtime !== "standalone" && item.id === "jiuwenswarm" && !item.ready.includes("planner") && window.rsiLabHost?.capabilities?.assistant) {
         const install = el(
           "button",
           "ms-btn ms-btn-soft ms-btn-sm",
@@ -1543,8 +1603,9 @@
           draftProfile !== item.profile ? "ms-btn ms-btn-soft ms-btn-sm" : "ms-btn ms-btn-ghost ms-btn-sm"
         );
         updateBtn.type = "button";
-        updateBtn.disabled = busyLocked || draftProfile === item.profile;
-        updateBtn.textContent = isBusyThis && harnessBusyAction === "update" ? "更新中…" : "更新默认模型";
+        updateBtn.dataset.saveHarness = "";
+        updateBtn.disabled = !canSaveHarness();
+        updateBtn.textContent = isBusyThis && harnessBusyAction === "update" ? "更新中…" : isSwarm ? "保存接入设置" : "更新默认模型";
         updateBtn.addEventListener("click", () => {
           runHarnessAction("update", item.id, draftProfile);
         });
@@ -1568,8 +1629,8 @@
       } else {
         const connectBtn = el("button", "ms-btn ms-btn-primary ms-btn-sm");
         connectBtn.type = "button";
-        const canConnect = usable.length > 0 && !busyLocked;
-        connectBtn.disabled = !canConnect;
+        connectBtn.dataset.saveHarness = "";
+        connectBtn.disabled = !canSaveHarness();
         if (usable.length === 0) {
           connectBtn.title = "需至少一个角色通过环境检测后方可接入";
         }
@@ -1729,14 +1790,10 @@
           const inheritOpt = el("option", null, "跟随配方");
           inheritOpt.value = "";
           backendOpts.push(inheritOpt);
-        } else if (curBackend === "") {
-          const placeholderOpt = el(
-            "option",
-            null,
-            validHarnesses.length > 0 ? "请选择已就绪后端…" : "暂无可用后端（请先接入并检测）"
-          );
-          placeholderOpt.value = "";
-          backendOpts.push(placeholderOpt);
+        } else {
+          const auto = el("option", null, "自动选择（优先 JiuwenSwarm）");
+          auto.value = "";
+          backendOpts.push(auto);
         }
         for (const h of validHarnesses) {
           const ver = h.version ? ` (${formatVersionTag(h.version)})` : "";
@@ -2168,12 +2225,12 @@
       onCancel();
     });
     renderAlert();
-    renderProfileList();
-    renderEditor();
-    if (hasHarnesses) {
-      renderHarnesses();
+    if (!hasHarnesses || activeTab === "models") {
+      renderProfileList();
+      renderEditor();
     }
-    renderRoles();
+    if (hasHarnesses && activeTab === "harness") renderHarnesses();
+    if (!hasHarnesses || activeTab === "roles") renderRoles();
     renderTabs();
     updateDirtyUI();
     return {

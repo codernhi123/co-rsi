@@ -114,7 +114,10 @@ docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
 - 「高级选项 · 编辑 YAML」可以在启动前核对或调整生成的配置。 [SearchQA 的训练和尝试模式](../../../../examples/searchqa/README.md#固定数据和配置)
 - 「新建实验」还可导入 YAML、选择方法模板或收窄可编辑范围。算子并发上限和活跃 Worker 上限留空时继承模板。实际值见详情中的归档配置。
 - 点击「停止」后，等待「停止中」变成「已停止」。想继续时，回到详情页点击「恢复」。如果页面提示无法恢复，按详情给出的原因排查。 [中断后的恢复条件](../../explanation/execution-and-recovery.md#中断发生在哪一步)
-- 打开 `#/agent` 会通过统一 `/api/experiment-assistant` 接口（独立版配合 `/api/experiment-assistant/stream` SSE 流式推送）按需启动内置 LiteAgent ACP 助手。点「模型设置」保存支持工具调用的 Chat Completions 服务信息即可规划，无需 Codex，也可按需通过 `--agent-command` 切换到外部 ACP 命令（如 `codex-acp`）。发送需求即会调用规划模型，确认执行前请核对生成的 `recipe.yaml` 与预算。
+- 独立版的 Agent 首页和「新建实验」浮窗共用当前会话。浮窗里可以继续修改方案，启动后输入「进度」会直接读取运行记录。需要规划另一个实验时，到主页选择「新对话」。如果浮窗无法恢复会话，可点「重试加载会话」，或点「新建对话」解除当前会话绑定。已有实验会保留。
+- 在「环境配置」中保存支持工具调用的 Chat Completions 连接。未指定规划助手时，系统优先使用已接入且就绪的 JiuwenSwarm，否则使用 LiteAgent。接入状态变化后，尚未发送首条消息的自动选择会随之更新。主页和浮窗共用本次选择的规划助手、模型连接和模型名。已有会话沿用原选择，切换助手请新建对话。模板的 Target 和 Worker 保持不变。
+- 接入 JiuwenSwarm 时，在「环境配置」的 Harness 目录中填写 Lab 主机上的受管环境目录或已有虚拟环境根目录。可用绝对路径或 `~/` 开头的路径。留空时检查 Lab 进程的 PATH。点击「重检」确认能找到 `jiuwenswarm-app` 和 `jiuwenswarm-acp`，再点「接入」或「保存接入设置」。重检不会保存配置。
+- 首页 SearchQA 快捷卡片直接生成可核对的方案，默认设 `num_epochs: 1`。按随附小样本计算，最多优化 2 轮，`max_attempts: 100` 是保护上限。直接使用原始配方时沿用原值。确认执行前请核对 YAML 和预算。
 
 ## 运行论文修订
 

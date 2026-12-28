@@ -30,12 +30,15 @@ def load_api():
 
 
 def capabilities(server, snapshot=None):
+    if server.planners and snapshot is None:
+        snapshot = server.registry.view()
     planners = server.planners
     if planners:
-        items = (snapshot or server.registry.view())["items"]
+        items = snapshot["items"]
         ready = {item["id"] for item in items if item["connected"] and "planner" in item["ready"]}
+        fallback = planners["default"] if planners["default"] in ready else "liteagent"
         planners = {
-            "default": planners["default"] if planners["default"] in ready else "liteagent",
+            "default": "jiuwenswarm" if "jiuwenswarm" in ready else fallback,
             "runtimes": [item for item in planners["runtimes"] if item["id"] in ready],
         }
     dataset = server.planner_driver is None and (
@@ -184,9 +187,9 @@ def make_server(root, port=8080, *, launcher=None, agent_enabled=True, agent_com
         raise
     server.planner_driver = planner_driver
 
-    def planner_status(probe):
+    def planner_status(environment):
         if server.planner_driver is not None:
-            server.planners = server.planner_driver.planners(probe=probe)
+            server.planners = server.planner_driver.planners(environment=environment)
         return server.planners
 
     server.registry = Registry(root, api.load_core(), planner_status)

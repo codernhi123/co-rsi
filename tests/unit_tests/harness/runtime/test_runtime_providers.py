@@ -28,7 +28,9 @@ def _write_exec_script(path: Path, body: str) -> Path:
     return path
 
 
-def _make_fake_init(path: Path, *, record_stdin_path: Path | None = None) -> Path:
+def _make_fake_init(
+    path: Path, *, record_stdin_path: Path | None = None, nested: bool = False, force: bool = True
+) -> Path:
     record_snippet = (
         f"Path({str(record_stdin_path)!r}).write_text(data, encoding='utf-8')\n" if record_stdin_path else ""
     )
@@ -39,9 +41,13 @@ import os
 import sys
 from pathlib import Path
 
+if sys.argv[1:] != {["-f"] if force else []!r}:
+    sys.exit("Unexpected initialization flags: " + repr(sys.argv[1:]))
 data = sys.stdin.read()
 {record_snippet}
 home = Path(os.environ["JIUWENSWARM_HOME"])
+if {nested}:
+    home = home / ".jiuwenswarm"
 cfg_dir = home / "config"
 cfg_dir.mkdir(parents=True, exist_ok=True)
 (cfg_dir / "config.yaml").write_text(
@@ -169,12 +175,18 @@ def test_direct_cli_provider_preserves_caller_home_and_cleans_on_error(tmp_path)
 
 
 @pytest.mark.unit
-def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path):
+@pytest.mark.parametrize(
+    "selected_directory,nested,force",
+    [(False, False, True), (False, True, True), (False, True, False), (True, False, False), (True, True, False)],
+)
+def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path, selected_directory, nested, force):
     stdin_record = tmp_path / "init_stdin.txt"
     pid_file = tmp_path / "app.pid"
-    init_bin = _make_fake_init(tmp_path / "bin" / "jiuwenswarm-init", record_stdin_path=stdin_record)
+    init_bin = _make_fake_init(
+        tmp_path / "bin" / "jiuwenswarm-init", record_stdin_path=stdin_record, nested=nested, force=force
+    )
     app_bin = _make_fake_app(tmp_path / "bin" / "jiuwenswarm-app", pid_file=pid_file)
-    acp_dir = tmp_path / "acp_bin"
+    acp_dir = app_bin.parent if selected_directory else tmp_path / "acp_bin"
     acp_bin = _write_exec_script(acp_dir / "jiuwenswarm-acp", "pass")
 
     candidate_dir = tmp_path / "candidate"
@@ -187,16 +199,18 @@ def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path):
     )
 
     provider = JiuwenSwarmRuntimeProvider(
-        app_bin=app_bin,
-        init_bin=init_bin,
-        acp_bin=acp_bin,
+        app_bin=None if selected_directory else app_bin,
+        init_bin=None if selected_directory else init_bin,
+        acp_bin=None if selected_directory else acp_bin,
         work_mode="auto",
         ready_timeout_sec=5.0,
         stop_timeout_sec=2.0,
+        **({} if force else {"force_init": False}),
     )
 
     handle = asyncio.run(
         provider.start(
+            bin_dir=app_bin.parent if selected_directory else None,
             candidate_dir=candidate_dir,
             model_env={
                 "OPENAI_BASE_URL": "http://127.0.0.1:19999/v1",
@@ -225,21 +239,22 @@ def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path):
         }
         assert len(ports) == 3
 
-        # config.yaml disables cross-session memory plugin even after candidate override.
-        cfg = yaml.safe_load((owned_home / "config" / "config.yaml").read_text(encoding="utf-8"))
+        # Newer initializers use HOME/.jiuwenswarm even when DATA_DIR is specified.
+        workspace = owned_home / ".jiuwenswarm" if nested and not force else owned_home
+        cfg = yaml.safe_load((workspace / "config" / "config.yaml").read_text(encoding="utf-8"))
         assert cfg["memory"]["plugin"]["default_enabled"] is False
         assert cfg["work_mode"] == "auto"
         assert cfg["candidate_key"] is True
-        assert (owned_home / "skills" / "demo.md").read_text(encoding="utf-8") == "# Demo skill\n"
+        assert (workspace / "skills" / "demo.md").read_text(encoding="utf-8") == "# Demo skill\n"
 
         # All three dotenv files exist with mode 0o600 and mapped EgressGateway values.
         for rel in ("isolated.env", "config/.env", "infra/config/.env"):
-            env_path = owned_home / rel
+            env_path = (owned_home if rel == "isolated.env" else workspace) / rel
             assert env_path.is_file()
             mode = stat.S_IMODE(env_path.stat().st_mode)
             assert mode == 0o600
             vals = dotenv_values(env_path)
-            assert vals["JIUWENSWARM_DATA_DIR"] == str(owned_home)
+            assert vals["JIUWENSWARM_DATA_DIR"] == str(workspace)
             assert vals["JIUWENSWARM_HOME"] == str(owned_home)
             assert vals["API_BASE"] == "http://127.0.0.1:19999/v1"
             assert vals["API_KEY"] == "sk-egress-test"

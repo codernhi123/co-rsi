@@ -227,6 +227,7 @@ class JiuwenSwarmRuntimeProvider:
         adapter_command: Sequence[str] = (),
         model_env: Mapping[str, str] | None = None,
         work_mode: str | None = None,
+        force_init: bool = True,
         ready_timeout_sec: float = 30.0,
         stop_timeout_sec: float = 5.0,
     ) -> None:
@@ -238,6 +239,7 @@ class JiuwenSwarmRuntimeProvider:
         self._adapter_command = tuple(adapter_command)
         self._model_env = dict(model_env) if model_env else {}
         self._work_mode = work_mode
+        self._force_init = force_init
         self._ready_timeout_sec = ready_timeout_sec
         self._stop_timeout_sec = stop_timeout_sec
 
@@ -245,6 +247,7 @@ class JiuwenSwarmRuntimeProvider:
         self,
         *,
         working_dir: Path | None = None,
+        bin_dir: Path | None = None,
         home_dir: Path | None = None,
         model_env: Mapping[str, str] | None = None,
         candidate_dir: Path | None = None,
@@ -252,9 +255,17 @@ class JiuwenSwarmRuntimeProvider:
         adapter_command: Sequence[str] = (),
     ) -> RuntimeHandle:
         """Initialize an isolated home, launch jiuwenswarm-app, and wait for gateway readiness."""
-        resolved_app = _resolve_executable(self._app_bin, "jiuwenswarm-app", required=True)
-        resolved_init = _resolve_executable(self._init_bin, "jiuwenswarm-init", required=False)
-        resolved_acp = _resolve_executable(self._acp_bin, "jiuwenswarm-acp", required=False)
+        if bin_dir is None:
+            resolved_app = _resolve_executable(self._app_bin, "jiuwenswarm-app", required=True)
+            resolved_init = _resolve_executable(self._init_bin, "jiuwenswarm-init", required=False)
+            resolved_acp = _resolve_executable(self._acp_bin, "jiuwenswarm-acp", required=False)
+        else:
+            # Never mix an explicitly selected environment with another installation on PATH.
+            resolved_app = _resolve_executable(bin_dir / "jiuwenswarm-app", "jiuwenswarm-app", required=True)
+            resolved_acp = _resolve_executable(bin_dir / "jiuwenswarm-acp", "jiuwenswarm-acp", required=True)
+            resolved_init = bin_dir / "jiuwenswarm-init"
+            if not resolved_init.is_file() or not os.access(resolved_init, os.X_OK):
+                resolved_init = None
 
         supplied_home = home_dir if home_dir is not None else self._home_dir
         owns_home_dir = supplied_home is None
@@ -270,8 +281,13 @@ class JiuwenSwarmRuntimeProvider:
             if model_env:
                 merged_env.update({str(k): str(v) for k, v in model_env.items()})
 
+            workspace = resolved_home
             if resolved_init is not None:
                 await self._run_init(resolved_init, resolved_home, merged_env)
+                # Some releases initialize HOME/.jiuwenswarm regardless of JIUWENSWARM_DATA_DIR.
+                nested = resolved_home / ".jiuwenswarm"
+                if not self._force_init and (nested / "config" / "config.yaml").is_file():
+                    workspace = nested
             else:
                 (resolved_home / "config").mkdir(parents=True, exist_ok=True)
                 (resolved_home / "infra" / "config").mkdir(parents=True, exist_ok=True)
@@ -279,9 +295,9 @@ class JiuwenSwarmRuntimeProvider:
             if candidate_dir is not None:
                 candidate_path = Path(candidate_dir).resolve()
                 if candidate_path.is_dir():
-                    shutil.copytree(candidate_path, resolved_home, dirs_exist_ok=True)
+                    shutil.copytree(candidate_path, workspace, dirs_exist_ok=True)
 
-            config_path = resolved_home / "config" / "config.yaml"
+            config_path = workspace / "config" / "config.yaml"
             _enforce_isolated_config(config_path, work_mode=self._work_mode)
 
             base_path = merged_env.get("PATH") or os.environ.get("PATH") or "/usr/bin:/bin"
@@ -305,13 +321,14 @@ class JiuwenSwarmRuntimeProvider:
                 dotenv_values = self._build_dotenv_values(
                     resolved_home,
                     merged_env,
+                    workspace=workspace,
                     agent_port=agent_port,
                     gateway_port=gateway_port,
                     web_port=web_port,
                 )
                 _write_dotenv_file(isolated_env_path, dotenv_values)
-                _write_dotenv_file(resolved_home / "config" / ".env", dotenv_values)
-                _write_dotenv_file(resolved_home / "infra" / "config" / ".env", dotenv_values)
+                _write_dotenv_file(workspace / "config" / ".env", dotenv_values)
+                _write_dotenv_file(workspace / "infra" / "config" / ".env", dotenv_values)
                 attempt_env = dict(app_env)
                 attempt_env.update(dotenv_values)
 
@@ -364,7 +381,7 @@ class JiuwenSwarmRuntimeProvider:
                 effective_cmd: Sequence[str] = tuple(adapter_command)
             elif self._adapter_command:
                 effective_cmd = self._adapter_command
-            elif self._acp_bin is not None and resolved_acp is not None:
+            elif (bin_dir is not None or self._acp_bin is not None) and resolved_acp is not None:
                 effective_cmd = (str(resolved_acp), "--gateway-url", gateway_url)
             else:
                 effective_cmd = ()
@@ -418,15 +435,17 @@ class JiuwenSwarmRuntimeProvider:
             shutil.rmtree(handle.home_dir, ignore_errors=True)
 
     async def _run_init(self, init_bin: Path, home_dir: Path, merged_env: Mapping[str, str]) -> None:
-        """Run jiuwenswarm-init -f non-interactively against the isolated home."""
+        """Keep forced initialization by default. Fresh homes can avoid the shared port check."""
         init_env = dict(merged_env)
         init_env["HOME"] = str(home_dir)
         init_env["JIUWENSWARM_DATA_DIR"] = str(home_dir)
         init_env["JIUWENSWARM_HOME"] = str(home_dir)
         init_env.setdefault("PATH", os.environ.get("PATH") or "/usr/bin:/bin")
+        command = [str(init_bin)]
+        if self._force_init:
+            command.append("-f")
         process = await asyncio.create_subprocess_exec(
-            str(init_bin),
-            "-f",
+            *command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -441,7 +460,7 @@ class JiuwenSwarmRuntimeProvider:
         except TimeoutError:
             process.kill()
             await process.wait()
-            raise TimeoutError(f"Timed out running {init_bin} -f in {home_dir}") from None
+            raise TimeoutError(f"Timed out running {' '.join(command)} in {home_dir}") from None
         except BaseException:
             if process.returncode is None:
                 process.kill()
@@ -457,6 +476,7 @@ class JiuwenSwarmRuntimeProvider:
         home_dir: Path,
         merged_env: Mapping[str, str],
         *,
+        workspace: Path,
         agent_port: int,
         gateway_port: int,
         web_port: int,
@@ -467,7 +487,7 @@ class JiuwenSwarmRuntimeProvider:
         model_name = merged_env.get("MODEL_NAME") or merged_env.get("OPENAI_MODEL") or ""
         model_provider = merged_env.get("MODEL_PROVIDER") or "OpenAI"
         return {
-            "JIUWENSWARM_DATA_DIR": str(home_dir),
+            "JIUWENSWARM_DATA_DIR": str(workspace),
             "JIUWENSWARM_HOME": str(home_dir),
             "API_BASE": api_base,
             "API_KEY": api_key,

@@ -163,6 +163,7 @@ window.rsiLabApp = {
   connect: (...args) => hooks.connect(...args),
   currentRoute: (...args) => hooks.currentRoute(...args),
   assistantEnabled: (...args) => hooks.assistantEnabled(...args),
+  applyAssistantPlan: newExperiment.applyAssistantPlan,
   assistantJobKey: (...args) => hooks.assistantJobKey(...args),
   runRoute: (...args) => hooks.runRoute(...args),
   updateRunContext: (...args) => hooks.updateRunContext(...args),

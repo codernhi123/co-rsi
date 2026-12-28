@@ -161,6 +161,21 @@ export function initWiring() {
         }
         return;
       }
+      if (state.yamlSource?.assistant && target.id !== "expName") {
+        const source = state.yamlSource;
+        if (source.scopeIdentity !== hooks.scopeIdentity()) {
+          state.yamlSource = null;
+        } else {
+          // Keep reviewed overrides until the user edits the corresponding control.
+          delete source.content;
+          if (target.closest("#operatorFields") && target.dataset.stage) {
+            if (target.value) source.operators[target.dataset.stage] = target.value;
+            else delete source.operators[target.dataset.stage];
+          }
+          if (target.closest("#scopePaths")) delete source.editablePaths;
+        }
+        hooks.updateYamlStatus();
+      }
       markGalleryDraft(Boolean(target.closest(".advanced-only, #cannParallelFields")));
     });
   }

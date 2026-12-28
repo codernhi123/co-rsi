@@ -10,10 +10,10 @@
     />
     <link rel="stylesheet" href="./fonts.css?v=20261116-startup" />
     <link rel="stylesheet" href="./tokens.css?v=20261225-unified" />
-    <link rel="stylesheet" href="./experiment-assistant.css?v=20261118-mingshi-bee" />
+    <link rel="stylesheet" href="./experiment-assistant.css?v=20261118-mingshi-bee-merge1" />
     <script src="./theme.js?v=20261223-sync"></script>
     <link rel="stylesheet" href="./styles.css?v=20261223-retry" />
-    <link rel="stylesheet" href="./model-settings.css?v=20261217-harness" />
+    <link rel="stylesheet" href="./model-settings.css?v=20261217-harness-merge1" />
   </head>
   <body class="booting">
     <section class="startup" aria-label="正在打开 CO-RSI">
@@ -589,6 +589,7 @@
       <header class="experiment-assistant-header">
         <img src="./bee-static.png?v=20261118-mingshi" alt="" width="34" height="34" />
         <h2 id="experimentAssistantTitle">实验助手</h2>
+        <span class="meta" id="assistantHarness"></span>
         <a class="btn ghost small" id="assistantOpenHome" href="#/agent" hidden>在 Agent 首页打开</a>
         <button type="button" class="btn ghost small" id="assistantClose" aria-label="关闭实验助手">×</button>
       </header>
@@ -597,7 +598,7 @@
       </section>
       <form id="assistantForm">
         <label class="field" for="assistantPrompt">
-          <span>任务需求</span>
+          <span>发送给 Co-RSI Agent</span>
           <textarea id="assistantPrompt" rows="4" maxlength="6000" required
             placeholder="例如：用 SearchQA 优化 JiuwenSwarm 的 Harness，用 GEPA 跑一轮。"></textarea>
         </label>
@@ -618,7 +619,9 @@
           <button class="btn ghost small" id="assistantRevise" type="button">按意见修改</button>
         </div>
         <footer class="experiment-assistant-actions">
+          <button class="btn ghost" id="assistantNew" type="button" hidden>新建对话</button>
           <button class="btn primary" id="assistantPlan" type="submit">生成方案</button>
+          <button class="btn ghost" id="assistantApply" type="button" hidden>应用到新建实验</button>
           <button class="btn primary" id="assistantRun" type="button" hidden>确认运行</button>
         </footer>
       </form>
@@ -640,11 +643,11 @@
     </div>
     <div id="toast" class="toast" hidden></div>
     <script src="./host-bridge.js?v=20261225-unified"></script>
-    <script src="./model-settings.js?v=20261217-harness"></script>
-    <script src="./assistant-store.js?v=20261225-unified"></script>
-    <script src="./agent-view.js?v=20261224-epochs"></script>
-    <script src="./agent.js?v=20261225-unified"></script>
-    <script src="./app.js?v=20261224-recovery"></script>
-    <script src="./experiment-assistant.js?v=20261225-unified"></script>
+    <script src="./model-settings.js?v=20261228-directory"></script>
+    <script src="./assistant-store.js?v=20261228-history"></script>
+    <script src="./agent-view.js?v=20261226-keep-view"></script>
+    <script src="./agent.js?v=20261228-harness"></script>
+    <script src="./app.js?v=20261226-reviewed-plan"></script>
+    <script src="./experiment-assistant.js?v=20261228-reopen"></script>
   </body>
 </html>

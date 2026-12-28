@@ -21,6 +21,7 @@
   const reviseButton = $("assistantRevise");
   const planButton = $("assistantPlan");
   const runButton = $("assistantRun");
+  const newButton = $("assistantNew");
   const openHomeLink = $("assistantOpenHome");
   const conversation = $("assistantConversation");
   const messagesList = $("assistantMessages");
@@ -31,6 +32,8 @@
   let job;
   let timer;
   let pending = false;
+  let restoring = false;
+  let retryId = "";
   let activeRoot = "";
   let revision = 0;
 
@@ -110,20 +113,43 @@
     status.dataset.invalid = String(invalid);
   }
 
+  function standalone() {
+    return Boolean(store()?.isStandalone?.());
+  }
+
   function updateButtons() {
-    const planning = job?.status === "planning";
+    const planning = restoring || job?.status === "planning";
     const reviewed = job?.status === "review";
     planButton.disabled = pending || planning;
+    if (newButton) newButton.hidden = !retryId || pending || restoring;
     runButton.disabled = pending;
     runButton.hidden = !reviewed;
+    const apply = $("assistantApply");
+    if (apply) {
+      apply.hidden = !standalone() || !reviewed || !job?.form || currentRoute().page !== "new";
+      apply.disabled = pending;
+    }
     review.hidden = !reviewed;
-    $("assistantRevision").hidden = !job?.can_revise;
+    $("assistantRevision").hidden = standalone() || !job?.can_revise;
+    if (standalone()) {
+      planButton.textContent = retryId ? "重试加载会话" : "发送";
+      prompt.placeholder = job?.run_name ? "输入「进度」或「我能说什么」…" : "描述任务需求，或继续补充修改意见…";
+      const backend =
+        job?.planner_runtime ||
+        window.rsiAgent?.plannerOptions?.(activeRoot)?.planner_runtime ||
+        rt().state.modelConfig?.roles?.planner?.backend ||
+        window.rsiLabHost?.capabilities?.planners?.default;
+      $("assistantHarness").textContent =
+        { jiuwenswarm: "JiuwenSwarm", liteagent: "LiteAgent" }[backend] || backend || "";
+    }
     feedback.disabled = pending || planning;
     reviseButton.disabled = pending || !feedback.value.trim();
-    prompt.disabled = pending || planning;
+    prompt.disabled = pending || planning || Boolean(retryId);
     if (openHomeLink) {
+      if (standalone()) openHomeLink.textContent = job?.run_name ? "查看实验进度 ↗" : "进入 Co-RSI Agent ↗";
       openHomeLink.hidden = !assistantEnabled();
-      openHomeLink.href = job?.id ? `#/agent/${job.id}` : "#/agent";
+      const id = job?.id || retryId;
+      openHomeLink.href = id ? `#/agent/${id}` : "#/agent";
     }
   }
 
@@ -183,11 +209,11 @@
       if (Array.isArray(result.events) && result.events.length > 0) {
         const eventText = result.events
           .map((ev) => String(ev ?? "").trim())
-          .filter(Boolean)
+          .filter((label) => label && !/^(message|thought|status|usage)(?: · |$)/.test(label))
           .join("\n");
         if (eventText) entries.push({ role: "assistant", text: eventText });
       }
-      const bodyText = String(result.stream?.text || result.reply || result.message || "").trim();
+      const bodyText = String(result.reply || result.stream?.reply || result.message || "").trim();
       if (bodyText && !entries.some((item) => item.text === bodyText)) {
         entries.push({ role: "assistant", text: bodyText });
       }
@@ -197,7 +223,7 @@
       item.className = `assistant-msg assistant-msg-${entry.role}`;
       const roleNode = document.createElement("div");
       roleNode.className = "assistant-msg-role";
-      roleNode.textContent = entry.role === "user" ? "你" : "入口助手";
+      roleNode.textContent = entry.role === "user" ? "你" : standalone() ? "Co-RSI Agent" : "入口助手";
       const textNode = document.createElement("p");
       textNode.className = "assistant-msg-text";
       textNode.textContent = entry.text;
@@ -207,6 +233,7 @@
     });
     messagesList.replaceChildren(...items);
     conversation.hidden = items.length === 0;
+    conversation.scrollTop = conversation.scrollHeight;
   }
 
   function renderJob(result, cachedMessages) {
@@ -216,7 +243,12 @@
       result,
       Array.isArray(cachedMessages) ? cachedMessages : shared?.getConversation?.(activeRoot, result?.id),
     );
-    setStatus(result.message, result.status === "failed");
+    setStatus(
+      standalone() && result.history?.length && result.status !== "planning" && result.status !== "failed"
+        ? ""
+        : result.message,
+      result.status === "failed",
+    );
     if (result.status === "review") {
       if (result.summary) renderSummary(result.summary);
       $("assistantYaml").textContent = result.preview || "";
@@ -236,34 +268,55 @@
       const result = shared
         ? await shared.fetchStatus(root, id, "bee")
         : await api("/api/experiment-assistant?" + new URLSearchParams({ root, id }));
-      if (request === revision && dialog.open && root === rt().state.root) {
-        shared?.commitJob?.(root, result, "bee", { remember: true });
-        renderJob(result);
-      }
+      if (request !== revision || !dialog.open || root !== rt().state.root) return;
+      if (standalone() && result.id !== id) throw new Error("返回的会话与当前任务不一致。");
+      restoring = false;
+      shared?.commitJob?.(root, result, "bee", { remember: true });
+      renderJob(result);
     } catch (error) {
-      if (request !== revision || !dialog.open) return;
+      if (request !== revision || !dialog.open || root !== rt().state.root) return;
+      restoring = false;
       job = null;
-      setStatus(error.message, true);
+      retryId = standalone() ? id : "";
+      setStatus(retryId ? `会话加载失败，请重试。${error.message}` : error.message, true);
       updateButtons();
     }
   }
 
+  function resetConversation() {
+    clearTimeout(timer);
+    revision++;
+    pending = false;
+    restoring = false;
+    retryId = "";
+    job = null;
+    feedback.value = "";
+    $("assistantSummary").replaceChildren();
+    $("assistantYaml").textContent = "";
+    clearConversation();
+    setStatus("");
+    updateButtons();
+  }
+
+  newButton?.addEventListener("click", () => {
+    if (!retryId || pending || activeRoot !== rt().state.root) return;
+    store().clearJob(activeRoot, "bee");
+    resetConversation();
+    prompt.focus();
+  });
+
   store()?.subscribe?.(({ root, job: updated, source, cleared, messages }) => {
     if (source === "bee" || root !== activeRoot) return;
     if (cleared) {
-      clearTimeout(timer);
-      revision++;
-      job = null;
-      feedback.value = "";
-      $("assistantSummary").replaceChildren();
-      $("assistantYaml").textContent = "";
-      clearConversation();
-      setStatus("");
-      updateButtons();
+      resetConversation();
       return;
     }
     if (!updated?.id || !dialog.open) return;
     if (job && job.id !== updated.id) return;
+    // A shared update supersedes any status read started before it, including a reopen of the same job.
+    if (!pending) revision++;
+    restoring = false;
+    retryId = "";
     renderJob(updated, messages || store()?.getConversation?.(activeRoot, updated.id));
   });
 
@@ -282,14 +335,17 @@
     }
     if (activeRoot !== rt().state.root) {
       activeRoot = rt().state.root;
-      job = null;
       prompt.value = "";
-      feedback.value = "";
-      clearConversation();
-      setStatus("");
+      resetConversation();
+    } else if (pending) {
+      // Closing the dialog does not cancel a submitted plan, revision or launch.
+      dialog.showModal();
+      return;
     }
     const shared = store();
     const id = shared ? shared.storedJobId(activeRoot) : rt().labStorage.getItem(assistantJobKey(activeRoot));
+    retryId = "";
+    restoring = Boolean(standalone() && id && job?.id !== id);
     if (!id) {
       job = null;
       feedback.value = "";
@@ -309,29 +365,92 @@
 
   $("assistantClose").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
+    if (dialog.open) return;
     clearTimeout(timer);
     if (!pending) revision++;
     if (!bee.hidden) bee.focus();
   });
 
   prompt.addEventListener("input", () => {
-    if (!job || job.status === "planning") return;
-    job = null;
-    feedback.value = "";
-    revision++;
+    if (standalone() || !job || job.status === "planning") return;
     const shared = store();
     if (shared) shared.clearJob(activeRoot, "bee");
     else rt().labStorage.removeItem(assistantJobKey(activeRoot));
-    clearConversation();
-    setStatus("");
-    updateButtons();
+    resetConversation();
   });
+
+  function finishRequest(request) {
+    if (request !== revision) return;
+    pending = false;
+    updateButtons();
+  }
+
+  async function sendStandalone(text, root) {
+    const shared = store();
+    const request = ++revision;
+    const current = job;
+    const id = current?.id || "";
+    const name = current?.run_name;
+    const agent = window.rsiAgent;
+    const before = shared.getConversation(root, id);
+    pending = true;
+    updateButtons();
+    try {
+      const intent = agent?.conversationIntent(text, current) || { answer: shared.helpText(text, current) };
+      let answer = intent.answer;
+      if (intent.action) {
+        answer = "请点「查看实验进度」，在实验页确认停止或恢复。当前实验未变更。";
+      } else if (intent.progress) {
+        setStatus("正在读取实验记录…");
+        answer = name + " · " + (await agent.readProgress(root, name));
+      }
+      if (request !== revision || root !== rt().state.root) return;
+      if (answer) {
+        const messages = [...before, { role: "user", text }, { role: "assistant", text: answer }];
+        shared.setConversation(root, id, messages);
+        renderConversation(current, messages);
+        setStatus("");
+      } else {
+        const payload = { root, prompt: text };
+        if (current?.can_revise) Object.assign(payload, { id, revision: current.revision });
+        else Object.assign(payload, agent?.plannerOptions?.(root));
+        setStatus("正在提交需求…");
+        const result = await shared.submitPlan(payload, "bee");
+        if (request !== revision || root !== rt().state.root) return;
+        const messages = [...(result.id === id || !id ? before : []), { role: "user", text }];
+        if (result.status !== "planning") messages.push({ role: "assistant", text: result.reply || result.message });
+        shared.commitJob(root, result, "bee", { messages });
+        renderJob(result, messages);
+        rt().state.lastViewedRun = null;
+        $("agentLink").href = "#/agent";
+      }
+      if (prompt.value.trim() === text) prompt.value = "";
+    } catch (error) {
+      if (request === revision && root === rt().state.root) setStatus(error.message, true);
+    } finally {
+      finishRequest(request);
+    }
+  }
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (activeRoot !== rt().state.root || restoring || pending) return;
+    if (retryId) {
+      const id = retryId;
+      retryId = "";
+      restoring = true;
+      setStatus("正在加载会话…");
+      updateButtons();
+      await refresh(id);
+      return;
+    }
     const description = prompt.value.trim();
-    if (!description || pending || job?.status === "planning") return;
+    if (!description || job?.status === "planning") return;
     const root = activeRoot;
+    if (standalone()) {
+      await sendStandalone(description, root);
+      return;
+    }
     pending = true;
     revision++;
     const request = revision;
@@ -355,8 +474,7 @@
     } catch (error) {
       if (request === revision) setStatus(error.message, true);
     } finally {
-      pending = false;
-      updateButtons();
+      finishRequest(request);
     }
   });
 
@@ -393,13 +511,38 @@
     } catch (error) {
       if (request === revision) setStatus(error.message, true);
     } finally {
-      pending = false;
-      updateButtons();
+      finishRequest(request);
+    }
+  });
+
+  $("assistantApply")?.addEventListener("click", async () => {
+    if (pending || !job?.form || job.status !== "review" || activeRoot !== rt().state.root) return;
+    const chosen = job;
+    const request = ++revision;
+    pending = true;
+    updateButtons();
+    try {
+      const latest = await store().fetchStatus(activeRoot, chosen.id);
+      if (!dialog.open || activeRoot !== rt().state.root || job !== chosen) return;
+      if (latest.id !== chosen.id || latest.revision !== chosen.revision || latest.status !== "review") {
+        throw new Error("方案已变化，请重新核对。");
+      }
+      if (!window.confirm("用这份方案替换新建实验表单？应用后不会启动实验。")) return;
+      rt().applyAssistantPlan(latest);
+      dialog.close();
+      toast("已应用到表单，尚未启动实验。", "ok");
+    } catch (error) {
+      if (request === revision) setStatus(error.message, true);
+    } finally {
+      finishRequest(request);
     }
   });
 
   runButton.addEventListener("click", async () => {
     if (pending || job?.status !== "review" || activeRoot !== rt().state.root) return;
+    if (standalone() && !window.confirm("确认按当前方案启动实验？运行会使用已配置的模型和预算。")) return;
+    const root = activeRoot;
+    const request = ++revision;
     pending = true;
     updateButtons();
     setStatus("正在启动已确认的实验…");
@@ -414,15 +557,15 @@
             revision: job.revision,
             confirm: true,
           });
-      shared?.commitJob?.(activeRoot, result, "bee", { remember: true });
+      if (request !== revision || root !== rt().state.root || result.id !== job?.id) return;
+      shared?.commitJob?.(root, result, "bee", { remember: true });
       renderJob(result);
       if (dialog.open) dialog.close();
-      location.hash = runRoute(result.run_name);
+      location.hash = standalone() ? `#/agent/${result.id}` : runRoute(result.run_name);
     } catch (error) {
-      setStatus(error.message, true);
+      if (request === revision) setStatus(error.message, true);
     } finally {
-      pending = false;
-      updateButtons();
+      finishRequest(request);
     }
   });
 })();

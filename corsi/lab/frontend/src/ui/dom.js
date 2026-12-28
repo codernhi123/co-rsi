@@ -34,6 +34,7 @@ export function toast(message, kind) {
 export function animateRoute(panel) {
   if (
     !panel ||
+    panel.id === "agentPage" ||
     document.body.classList.contains("booting") ||
     window.matchMedia("(prefers-reduced-motion: reduce)").matches
   ) {

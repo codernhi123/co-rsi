@@ -216,7 +216,7 @@
     }, 4200);
   }
   function animateRoute(panel) {
-    if (!panel || document.body.classList.contains("booting") || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!panel || panel.id === "agentPage" || document.body.classList.contains("booting") || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       return;
     }
     panel.animate?.(
@@ -1590,6 +1590,7 @@
     BUNDLED_METHOD_TEMPLATES: () => BUNDLED_METHOD_TEMPLATES,
     DEFAULT_FULL_POOL: () => DEFAULT_FULL_POOL,
     activeYaml: () => activeYaml,
+    applyAssistantPlan: () => applyAssistantPlan,
     applyBaseDefaults: () => applyBaseDefaults,
     applyDatasetJob: () => applyDatasetJob,
     applyMethod: () => applyMethod,
@@ -2155,6 +2156,14 @@
       }
     }
     displayScope(selection);
+    const source = state.yamlSource;
+    if (source?.assistant && source.scopeIdentity === identity) {
+      if (source.editablePaths) {
+        for (const input of $("scopePaths").querySelectorAll("input"))
+          input.checked = source.editablePaths.includes(input.value);
+      }
+      source.template = yamlTemplateSelection();
+    }
     renderOperatorFields();
     updateYamlStatus();
     if (state.gallery) {
@@ -2183,6 +2192,7 @@
     const artifact = isFileRecipe(base);
     const resolved = state.scopeSelection?.identity === scopeIdentity() ? state.scopeSelection : null;
     const effective = resolved?.operators || method?.operators || inherited;
+    const overrides = assistantSource()?.operators || {};
     const fixed = resolved?.fixed_operator_stages || method?.fixed_operator_stages || base?.fixed_operator_stages || [];
     let editable = false;
     container.innerHTML = stages.filter(({ stage }) => method || base?.method ? Object.hasOwn(effective, stage) && effective[stage] : true).map((stage) => {
@@ -2190,7 +2200,7 @@
       const isLocked = method && !artifact || fixed.includes(stage.stage) || base?.locked_operator_stages?.includes(stage.stage) || artifact && !artifactOptions.length;
       if (isLocked) {
         const fixedSuffix = fixed.includes(stage.stage) ? "（固定）" : "";
-        const label = escapeHtml((effective[stage.stage] || "—") + fixedSuffix);
+        const label = escapeHtml((overrides[stage.stage] || effective[stage.stage] || "—") + fixedSuffix);
         return `<label class="operator-row"><span><i class="dot set"></i>${escapeHtml(stage.label)}</span><select data-stage="${escapeHtml(stage.stage)}" disabled><option>${label}</option></select></label>`;
       }
       editable = true;
@@ -2230,11 +2240,13 @@
       $("resetOperators").addEventListener("click", () => {
         editableSelects.forEach((select) => {
           select.value = "";
-          select.dispatchEvent(new Event("change"));
+          select.dispatchEvent(new Event("change", { bubbles: true }));
         });
       });
     }
     editableSelects.forEach((select) => {
+      const selected = overrides[select.dataset.stage];
+      if (selected && Array.from(select.options).some((option) => option.value === selected)) select.value = selected;
       const dot = select.closest(".operator-row").querySelector(".dot");
       const sync = () => dot.classList.toggle("set", Boolean(select.value));
       select.addEventListener("change", sync);
@@ -2258,7 +2270,7 @@
       throw new Error("请重新启动 Lab 服务以加载新版接口，再使用新的运行规模。");
     }
     const base = currentBase();
-    const operators = {};
+    const operators = { ...assistantSource()?.operators };
     document.querySelectorAll("#operatorFields select").forEach((select) => {
       if (!select.disabled && select.value) {
         operators[select.dataset.stage] = select.value;
@@ -2340,6 +2352,8 @@
         throw new Error("请填写有效的最大尝试次数");
       }
     }
+    const epochs = assistantEpochs();
+    if (epochs) payload.num_epochs = epochs;
     const tokenLimit = $("tokenLimit").value.trim();
     payload.token_limit = tokenLimit ? Number(tokenLimit) : null;
     if (state.catalog.scope_control && payload.optimization_object === "harness") {
@@ -2406,14 +2420,72 @@
       selectedScope().map((input) => input.value)
     ]);
   }
+  function applyAssistantPlan({ form, summary, preview }) {
+    const base = state.catalog?.experiments?.find((row) => row.path === form.base && templateAvailable(row));
+    if (!base || !preview) throw new Error("模板不可用，请刷新并检查 Harness 接入状态。");
+    if ((form.connection_revision || "") !== (state.modelConfig?.revision || "") || (form.harness_revision || "") !== (state.harnesses?.revision || "")) {
+      throw new Error("模型或 Harness 配置已变化，请刷新并重新生成。");
+    }
+    state.yamlSource = null;
+    state.gallery = null;
+    $("confirmRun").checked = false;
+    $("commandPreview").hidden = true;
+    $("optimizationObject").value = form.optimization_object;
+    $("benchmarkSelect").value = base.benchmark;
+    renderBaseOptions(form.base);
+    if (currentBase()?.path !== form.base) throw new Error("模板无法加载，请重新选择。");
+    $("expName").value = form.name;
+    if (form.method) {
+      $("methodSelect").value = form.method;
+      applyMethod();
+    }
+    $("maxAttempts").value = String(form.max_attempts);
+    $("tokenLimit").value = String(summary.token_limit ?? "");
+    applyTemplateImage(summary.image || null);
+    if (!isFileRecipe(base)) {
+      const counts = summary.counts || {};
+      const splits = [counts.train, counts.val, counts.test];
+      $("counts").value = splits.every(Number.isInteger) ? splits.join("/") : "";
+      state.yamlSource = {
+        root: state.root,
+        template: yamlTemplateSelection(),
+        content: preview,
+        assistant: true,
+        numEpochs: summary.num_epochs,
+        operators: { ...form.operators },
+        scopeIdentity: scopeIdentity(),
+        editablePaths: form.editable_paths
+      };
+    } else if (form.editable_paths) {
+      for (const input of $("scopePaths").querySelectorAll("input"))
+        input.checked = form.editable_paths.includes(input.value);
+    }
+    renderOperatorFields();
+    hooks.markGalleryDraft(true);
+    hooks.renderGalleryMode();
+    updateYamlStatus();
+  }
   function activeYaml() {
     const source = state.yamlSource;
-    return source?.root === state.root && source.template === yamlTemplateSelection() ? source : null;
+    return source?.content && source.root === state.root && source.template === yamlTemplateSelection() ? source : null;
+  }
+  function assistantSource() {
+    const source = state.yamlSource;
+    return source?.assistant && source.scopeIdentity === scopeIdentity() ? source : null;
+  }
+  function assistantEpochs() {
+    const epochs = assistantSource()?.numEpochs;
+    return epochs && String($("maxAttempts").value).trim() !== "0" ? epochs : null;
   }
   function updateYamlStatus() {
     const source = activeYaml();
     const status = $("yamlActive");
-    status.hidden = !source;
+    const epochs = assistantEpochs();
+    status.hidden = !source && !epochs;
+    if (epochs) {
+      status.textContent = `已应用助手方案 · 训练 ${epochs} 个周期，${source ? "使用已确认的 YAML" : "按当前表单生成配置"}。`;
+      return;
+    }
     if (source) {
       const editable = source.surface?.editable;
       status.textContent = Array.isArray(editable) ? `已应用高级 YAML · 实际可编辑：${editable.join("、") || "无"}` : "已应用高级 YAML，生成和运行将使用编辑后的配置。";
@@ -2662,7 +2734,7 @@
       const payload = experimentPayload();
       const connection_revision = state.modelConfig?.revision || "";
       const base = currentBase();
-      const runPreset = !connection_revision && usesPresetDefaults(base) && !activeYaml() && !payload.method && !payload.counts_mode && payload.max_attempts === void 0 && payload.token_limit === void 0 && payload.max_operator_calls === void 0 && payload.max_active_workers === void 0 && !Object.keys(payload.operators).length && (base.operators?.optimize !== "agentic_mutator" || !["codex", "workswarm"].includes(payload.agent_backend));
+      const runPreset = !connection_revision && usesPresetDefaults(base) && !activeYaml() && !payload.method && !payload.counts_mode && payload.max_attempts === void 0 && payload.num_epochs === void 0 && payload.token_limit === void 0 && payload.max_operator_calls === void 0 && payload.max_active_workers === void 0 && !Object.keys(payload.operators).length && (base.operators?.optimize !== "agentic_mutator" || !["codex", "workswarm"].includes(payload.agent_backend));
       const experiment = runPreset ? { path: payload.base } : await hooks.post("/api/experiment", payload);
       if (cancelled()) {
         return;
@@ -5264,9 +5336,9 @@ ${command.display}`).join("\n\n");
     if (page === "detail") {
       state.lastViewedRun = name;
     }
-    $("agentLink").href = agentRouteForRun(page === "detail" ? name : page === "runs" ? state.lastViewedRun : runName);
+    $("agentLink").href = agentRouteForRun(page === "detail" ? name : page === "agent" ? runName : state.lastViewedRun);
     if (page !== "agent") {
-      window.rsiAgent?.leave(page === "settings");
+      window.rsiAgent?.leave(true);
     }
     const request = Symbol(page);
     state.routeRequest = request;
@@ -5539,6 +5611,20 @@ ${command.display}`).join("\n\n");
             hooks.updateGalleryRunButton();
           }
           return;
+        }
+        if (state.yamlSource?.assistant && target.id !== "expName") {
+          const source = state.yamlSource;
+          if (source.scopeIdentity !== hooks.scopeIdentity()) {
+            state.yamlSource = null;
+          } else {
+            delete source.content;
+            if (target.closest("#operatorFields") && target.dataset.stage) {
+              if (target.value) source.operators[target.dataset.stage] = target.value;
+              else delete source.operators[target.dataset.stage];
+            }
+            if (target.closest("#scopePaths")) delete source.editablePaths;
+          }
+          hooks.updateYamlStatus();
         }
         markGalleryDraft(Boolean(target.closest(".advanced-only, #cannParallelFields")));
       });
@@ -5944,6 +6030,7 @@ ${command.display}`).join("\n\n");
     connect: (...args) => hooks.connect(...args),
     currentRoute: (...args) => hooks.currentRoute(...args),
     assistantEnabled: (...args) => hooks.assistantEnabled(...args),
+    applyAssistantPlan,
     assistantJobKey: (...args) => hooks.assistantJobKey(...args),
     runRoute: (...args) => hooks.runRoute(...args),
     updateRunContext: (...args) => hooks.updateRunContext(...args),

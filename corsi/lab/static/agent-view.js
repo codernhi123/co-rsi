@@ -290,6 +290,7 @@
     let isDark = false;
     let mode = "ambient"; // "ambient" | "active" | "static"
     let destroyed = false;
+    let paused = false;
 
     function circle(x, y, r, fill) {
       ctx.beginPath();
@@ -396,7 +397,7 @@
     }
 
     function update() {
-      if (!ctx || destroyed) return;
+      if (!ctx || destroyed || paused) return;
       stopRaf();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const size = Math.round((canvas.clientWidth || 0) * dpr);
@@ -428,12 +429,18 @@
 
     return {
       setState(nextDark, nextMode) {
+        paused = false;
         const changed = isDark !== nextDark || mode !== nextMode;
         isDark = nextDark;
         mode = nextMode;
         if (changed) update();
       },
       resize: update,
+      pause() {
+        paused = true;
+        stopRaf();
+        cancelAnimationFrame(resizeFrame);
+      },
       destroy() {
         destroyed = true;
         stopRaf();
@@ -1581,10 +1588,33 @@
     roleBackdrop.append(roleModal);
 
     shell.append(sprite, main, footer, roleBackdrop, guide, monitor);
-    shadow.append(stylesheet, shell);
+    // Avoid exposing unstyled controls and SVGs while the shadow stylesheet is in flight.
+    shell.hidden = true;
+    const loading = document.createElement("p");
+    loading.setAttribute("role", "status");
+    loading.textContent = "正在加载 Co-RSI Agent…";
+    loading.style.textAlign = "center";
+    const styleRetry = document.createElement("button");
+    styleRetry.hidden = true;
+    styleRetry.textContent = "样式加载失败，点击重试";
+    styleRetry.addEventListener("click", () => {
+      styleRetry.hidden = true;
+      loading.hidden = false;
+      stylesheet.href = "./agent-view.css?v=20261223-layout&retry=" + Date.now();
+    });
+    stylesheet.addEventListener("error", () => {
+      loading.hidden = true;
+      styleRetry.hidden = false;
+    });
 
     const ring = createRingController(ringCanvas);
-    stylesheet.addEventListener("load", () => ring.resize());
+    stylesheet.addEventListener("load", () => {
+      loading.hidden = true;
+      shell.hidden = false;
+      styleRetry.hidden = true;
+      ring.resize();
+    });
+    shadow.append(stylesheet, loading, shell, styleRetry);
 
     let currentModel = {
       dark: false,
@@ -2773,12 +2803,20 @@
       ring.resize();
     }
 
+    function suspend() {
+      ring.pause();
+      setPlannerOpen(false);
+      closeRoleModal(false);
+      if (monitor.open) monitor.close();
+      if (guide.open) guide.close();
+    }
+
     function destroy() {
       destroyed = true;
-      closeRoleModal(false);
+      suspend();
       ring.destroy();
     }
 
-    return { render, destroy };
+    return { render, suspend, destroy };
   };
 })();

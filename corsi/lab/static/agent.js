@@ -342,11 +342,10 @@ window.rsiAgent = (() => {
     s.harnesses = harnesses;
 
     if (!harnesses) {
-      if (!s.id && !s.pending && configChanged) {
+      if (!s.id && !s.pending && !s.runtimePicked) {
         const next = fresh(s.root);
         s.runtimes = next.runtimes;
         s.runtime = next.runtime;
-        s.plannerProfile = next.plannerProfile;
       }
       return;
     }
@@ -363,7 +362,7 @@ window.rsiAgent = (() => {
 
     const readyRuntimes = buildPlannerRuntimes(harnesses);
     s.runtimes = readyRuntimes;
-    if (configChanged && !s.runtimePicked) {
+    if (!s.runtimePicked) {
       const next = fresh(s.root);
       s.runtime = next.runtime;
       s.staleRuntime = next.staleRuntime;
@@ -1047,9 +1046,13 @@ window.rsiAgent = (() => {
     const metrics = [];
     const attempt = phase.attempts_started;
     if (attempt != null) {
-      const limit = detail.config?.round_limit === undefined ? phase.max_attempts : detail.config.round_limit;
+      const planned = detail.config?.round_limit;
+      const attemptCap = phase.max_attempts ?? detail.config?.max_attempts;
+      const showCap = planned === null && ["gepa", "population"].includes(detail.config?.method) && attemptCap > 0;
+      const limit = showCap || planned === undefined ? attemptCap : planned;
+      const rounds = planned > 0 || detail.round_progress || phase.round_progress;
       metrics.push({
-        label: detail.round_progress || phase.round_progress ? "轮次" : "尝试次数",
+        label: showCap ? "尝试次数 / 上限" : rounds ? "轮次" : "尝试次数",
         value: limit > 0 && attempt <= limit ? `${attempt} / ${limit}` : String(attempt),
       });
     }
@@ -1129,14 +1132,14 @@ window.rsiAgent = (() => {
   }
 
   function render(s) {
-    if (!view || s !== session) return;
+    if (suspended || !view || s !== session) return;
     syncEnvironment(s);
     const { job, detail, error } = s;
     const disabled = !s.root || !rt().state.catalog || s.root !== rt().state.root;
     const history = detail ? roundHistory(detail, s.round) : null;
     const live = progress(detail, history);
     const summary = runSummary(detail, job);
-    if (rt().state.page === "agent" && !suspended) updateRunContext(job?.run_name, summary?.dataset);
+    if (rt().state.page === "agent") updateRunContext(job?.run_name, summary?.dataset);
     const legacy =
       detail?.checkpoint_available &&
       !Object.hasOwn(detail, "source_checkpoint") &&
@@ -1260,8 +1263,37 @@ window.rsiAgent = (() => {
     }
   }
 
+  function fromHistory(entry) {
+    return { user: entry.role === "user", text: entry.text, steps: entry.steps || [] };
+  }
+
+  function restoreMessages(s, entries) {
+    s.messages = entries.map(fromHistory);
+    if (entries.at(-1)?.status === "streaming") {
+      s.liveMessage = s.messages.at(-1);
+      s.liveMessage.streaming = true;
+    }
+  }
+
+  function isStaleUpdate(current, incoming) {
+    if (!current || incoming.revision == null || current.revision == null) return false;
+    if (incoming.revision !== current.revision) return incoming.revision < current.revision;
+    if (current.run_name && !incoming.run_name) return true;
+    if (incoming.status !== "planning") return false;
+    if (current.status !== "planning") return true;
+    // A late polling response can predate SSE, even if it carries no history.
+    return (incoming.stream?.seq ?? 0) < (current.stream?.seq ?? 0);
+  }
+
   function accept(s, job, options = {}) {
     if (s.id && s.id !== job.id) throw new Error("实验助手返回的任务与当前会话不一致。");
+    if (isStaleUpdate(s.job, job)) {
+      if (options.messages) syncConversation(s);
+      return;
+    }
+    if (options.messages?.length && !s.pending && !s.liveMessage) {
+      restoreMessages(s, options.messages);
+    }
     const changed = job.status !== s.job?.status || job.revision !== s.job?.revision;
     s.id = job.id;
     s.job = job;
@@ -1270,6 +1302,9 @@ window.rsiAgent = (() => {
     s.plannerProfile = job.planner_profile ?? s.plannerProfile;
     const harnesses = getHarnessesState();
     if (harnesses) s.runtimes = buildPlannerRuntimes(harnesses, s.runtime);
+    if (!s.messages.length && job.history?.length) {
+      s.messages = job.history.slice(0, job.status === "planning" ? undefined : -1).map(fromHistory);
+    }
     const steps = normalizeJobSteps(job);
     const stream = job.stream && typeof job.stream === "object" ? job.stream : {};
     const reasoning = String(stream.reasoning || "");
@@ -1294,7 +1329,7 @@ window.rsiAgent = (() => {
       closeStream(s);
       if (changed || s.liveMessage) {
         const replyText = String(job.reply || stream.reply || "").trim();
-        let finalText = job.message || "";
+        let finalText = (job.status === "started" && job.history?.at(-1)?.text) || job.message || "";
         if (job.status === "review") {
           finalText = replyText || clean.text || job.message || "方案已生成，请核对后确认运行。";
         } else if (job.status === "clarify") {
@@ -1313,7 +1348,7 @@ window.rsiAgent = (() => {
           s.liveMessage.reasoning = reasoning;
           s.liveMessage.streaming = false;
           s.liveMessage.statusHint = "";
-        } else if (changed) {
+        } else if (changed && (s.messages.at(-1)?.user || s.messages.at(-1)?.text !== finalText)) {
           message(
             s,
             finalText,
@@ -1356,8 +1391,73 @@ window.rsiAgent = (() => {
     }
   }
 
+  function progressText(detail, history) {
+    const live = progress(detail, history);
+    return [
+      live.runStatus,
+      live.stage === live.runStatus ? "" : live.stage,
+      ...live.metrics.map((m) => `${m.label} ${m.value}`),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  // Match whole questions only. A request to plan or revise an experiment may
+  // mention results or progress without asking for the current run's metrics.
+  function isProgressQuery(text, runName) {
+    const question = text
+      .replace(/\s/g, "")
+      .replace(/[？?。！!]+$/, "")
+      .replace(/^(?:请帮我|请|帮我)?(?:查询|查看|看看|刷新|检查|查一下|看一下)?/, "")
+      .replace(/^(?:当前|现在|目前)?的?(?:这个实验|实验|任务|运行)?的?/, "");
+    if (/^(?:进度|进展|状态|跑到哪了|跑到哪一步了)(?:如何|怎么样|到哪了|是多少|呢|了|吗)?$/.test(question)) return true;
+    return (
+      Boolean(runName) &&
+      (/^(?:有什么问题|有问题吗|有没有问题|有报错吗|为什么失败了?|失败原因|怎么了)$/.test(question) ||
+        /^(?:结果|得分|用量|token用量|正确率|轮次|版本)(?:如何|怎么样|是多少|呢)?$/i.test(question) ||
+        /^(?:跑了|用了|消耗了|完成了)?多少(?:轮|次|题|个?token)(?:了)?$/i.test(question))
+    );
+  }
+
+  function runCommand(text) {
+    const command = text.replace(/[。！!]+$/, "").trim();
+    if (/^(?:请|帮我)?停止(?:当前)?(?:实验|任务|运行)?$/.test(command)) return "stop";
+    if (/^(?:请|帮我)?(?:恢复|继续)(?:当前)?(?:实验|任务|运行)?$/.test(command)) return "resume";
+  }
+
+  function noRunMessage(review) {
+    return review ? "当前方案尚未启动。" : "当前对话没有关联实验，请从实验记录选择。";
+  }
+
+  function conversationIntent(text, job) {
+    const help = assistantStore()?.helpText?.(text, job);
+    if (help) return { answer: help };
+    const command = text.replace(/[。！!]+$/, "").trim();
+    if (job?.run_name) {
+      const action = runCommand(command);
+      if (action) return { action };
+      if (/暂停/.test(command)) return { answer: "当前不支持原地暂停。停止后能否恢复取决于实验的检查点。" };
+      if (isProgressQuery(command, job.run_name)) return { progress: true };
+      return { answer: "可以查询进展、停止或恢复当前实验。要改用其他方案，请新建对话。" };
+    }
+    if (assistantStore()?.isStandalone?.() && isProgressQuery(command))
+      return { answer: noRunMessage(job?.status === "review") };
+    if (job?.status === "review" && /^(?:请|确认)?(?:开始|启动|运行|执行)(?:实验|任务|演进)?$/.test(command))
+      return { answer: "请先核对方案和用量上限，再点击确认按钮启动真实实验。" };
+    if (job?.id && !job.can_revise) return { answer: "当前会话无法修订，请刷新状态或新建对话。" };
+    return {};
+  }
+
+  async function readProgress(root, name) {
+    const params = new URLSearchParams({ root, name });
+    const signal = typeof AbortSignal !== "undefined" ? AbortSignal.timeout?.(20000) : undefined;
+    const detail = await api(`/api/run?${params}`, { signal });
+    if (root !== rt().state.root || detail.name !== name) throw new Error("实验已切换，请重新查询。");
+    return progressText(detail, roundHistory(detail));
+  }
+
   async function refresh(s, answer = false) {
-    if ((!s.id && !s.job?.run_name) || s.pending || session !== s || s.root !== rt().state.root) return;
+    if (suspended || (!s.id && !s.job?.run_name) || s.pending || session !== s || s.root !== rt().state.root) return;
     clearTimeout(timer);
     const request = Symbol();
     s.reading = request;
@@ -1385,17 +1485,8 @@ window.rsiAgent = (() => {
           }
         }
         if (answer) {
-          const live = progress(result, timeline);
-          message(
-            s,
-            [
-              live.runStatus,
-              live.stage === live.runStatus ? "" : live.stage,
-              ...live.metrics.map((m) => `${m.label} ${m.value}`),
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          );
+          message(s, progressText(result, timeline));
+          remember(s, true);
         }
       } else {
         accept(s, result);
@@ -1412,6 +1503,29 @@ window.rsiAgent = (() => {
     }
   }
 
+  // Both entry points use the same unbound conversation, including unsaved model overrides.
+  function plannerOptions(root) {
+    if (root !== rt().state.root) return {};
+    const s = session?.root === root && !session.id && !session.job ? session : fresh(root);
+    syncEnvironment(s);
+    const runtime = s.runtime || s.staleRuntime;
+    if (!runtime) return {};
+    const options = { planner_runtime: runtime };
+    if (runtime !== "liteagent" && runtime !== "jiuwenswarm") return options;
+    const config = rt().state.modelConfig;
+    const harness = getHarnessesState()?.items.find((item) => item?.id === runtime);
+    const profile = resolveProfileSelection({
+      override: s.plannerProfile,
+      roleProfile: config?.roles?.planner?.profile,
+      harnessProfile: harness?.profile,
+      defaultId: config?.default_id,
+      profiles: config?.profiles,
+    });
+    if (profile.id) options.planner_profile = profile.id;
+    if (s.plannerModel) options.planner_model = s.plannerModel;
+    return options;
+  }
+
   async function submit(s, action, prompt, templatePath) {
     clearTimeout(timer);
     s.reading = null;
@@ -1420,7 +1534,6 @@ window.rsiAgent = (() => {
     const job = s.job;
     const control = action === "stop" || action === "resume";
     const harnesses = getHarnessesState();
-    const profiles = rt().state.modelConfig?.profiles || [];
     s.pending = {
       plan: "正在提交需求…",
       role: "正在校验角色与模板…",
@@ -1441,23 +1554,7 @@ window.rsiAgent = (() => {
         const body = { root: s.root, action };
         if (!job && action === "plan" && templatePath) body.template_path = templatePath;
         if (job) Object.assign(body, { id: job.id, revision: job.revision });
-        else if (action === "plan" && s.runtime) {
-          body.planner_runtime = s.runtime;
-          const activeHarness = harnesses?.items?.find((item) => item && item.id === s.runtime) || null;
-          const resolvedPlanner = resolveProfileSelection({
-            override: s.plannerProfile,
-            roleProfile: rt().state.modelConfig?.roles?.planner?.profile || "",
-            harnessProfile: activeHarness?.profile || "",
-            defaultId: rt().state.modelConfig?.default_id || "",
-            profiles,
-          });
-          if (["liteagent", "jiuwenswarm"].includes(s.runtime) && resolvedPlanner.id) {
-            body.planner_profile = resolvedPlanner.id;
-          }
-          if (["liteagent", "jiuwenswarm"].includes(s.runtime) && s.plannerModel) {
-            body.planner_model = s.plannerModel;
-          }
-        }
+        else if (action === "plan") Object.assign(body, plannerOptions(s.root));
         if (action === "start") body.confirm = true;
         else if (action === "role") {
           // An empty override lets the server resolve role, Harness and workspace defaults.
@@ -1535,19 +1632,14 @@ window.rsiAgent = (() => {
     syncEnvironment(s);
     s.draft = "";
     message(s, text, true);
-    const command = text.replace(/[。！!]+$/, "").trim();
     const harnesses = getHarnessesState();
-    if (s.job?.run_name) {
-      // Only unambiguous commands may open a control confirmation. A question
-      // about stopping or a negated instruction is never a stop request.
-      if (/^(?:请|帮我)?停止(?:当前)?(?:实验|任务|运行)?$/.test(command)) controlRun(s, "stop");
-      else if (/^(?:请|帮我)?(?:恢复|继续)(?:当前)?(?:实验|任务|运行)?$/.test(command)) controlRun(s, "resume");
-      else if (/暂停/.test(command)) message(s, "当前不支持原地暂停。停止后能否恢复取决于实验的检查点。");
-      else if (/进度|进展|状态|用量|多少|到哪|怎么样|结果|版本|得分|token/i.test(command)) refresh(s, true);
-      else message(s, "可以查询进展、停止或恢复当前实验。要改用其他方案，请新建对话。");
-    } else if (s.job?.status === "review" && /^(?:请|确认)?(?:开始|启动|运行|执行)(?:实验|任务|演进)?$/.test(command)) {
-      message(s, "请先核对方案和用量上限，再点击确认按钮启动真实实验。");
-    } else if (s.id && !s.job?.can_revise) {
+    const intent = templatePath ? {} : conversationIntent(text, s.job);
+    if (intent.answer) {
+      message(s, intent.answer);
+      if (!s.id && !s.job) assistantStore()?.setConversation?.(s.root, "", snapshotMessages(s));
+    } else if (intent.action) controlRun(s, intent.action);
+    else if (intent.progress) refresh(s, true);
+    else if (s.id && !s.job?.can_revise) {
       message(s, "当前会话无法修订，请刷新状态或新建对话。");
     } else {
       const unconnected = detectUnconnectedHarnessIntent(text, harnesses);
@@ -1586,6 +1678,7 @@ window.rsiAgent = (() => {
         submit(s, "plan", text, templatePath);
       }
     }
+    if (s.id && !s.pending && !s.liveMessage) remember(s);
     render(s);
     return true;
   }
@@ -1624,7 +1717,11 @@ window.rsiAgent = (() => {
     const limit = caseRoundLimit(row);
     const rounds =
       limit > 0 ? `最多 ${limit} 轮` : row.rounds_per_epoch > 0 ? `每周期 ${row.rounds_per_epoch} 轮` : "沿用模板设置";
-    const strategy = [rounds, size ? `共 ${size} 题` : ""].filter(Boolean).join(" · ");
+    const quick = window.rsiLabHost?.runtime === "standalone" && row.quick_num_epochs && row.rounds_per_epoch;
+    const budget = quick
+      ? `${row.quick_num_epochs} 个周期，最多优化 ${Math.min(row.max_attempts, row.quick_num_epochs * row.rounds_per_epoch)} 轮（尝试保护上限 ${row.max_attempts} 次）`
+      : rounds;
+    const strategy = [budget, size ? `共 ${size} 题` : ""].filter(Boolean).join(" · ");
     return { path: row.path, benchmark, title, meta, strategy };
   }
 
@@ -1682,7 +1779,10 @@ window.rsiAgent = (() => {
   }
 
   function checkDependencies(s, row) {
-    const harnesses = s.caseCatalog.harnesses || getHarnessesState();
+    if (window.rsiLabHost?.runtime === "standalone" && row.quick_error) {
+      return { label: "快捷预算不可用", issues: [row.quick_error], action: "manual" };
+    }
+    const harnesses = getHarnessesState() || s.caseCatalog.harnesses;
     const check = row.preflight;
     if (
       !check ||
@@ -1765,6 +1865,7 @@ window.rsiAgent = (() => {
   async function refreshCases(s, selected = null) {
     const request = (s.caseRequest = Symbol());
     const generation = rt().state.catalogReady;
+    const before = getHarnessesState();
     s.pending = "正在检查案例依赖…";
     render(s);
     let catalog;
@@ -1779,6 +1880,12 @@ window.rsiAgent = (() => {
     if (s !== session || s.root !== rt().state.root || suspended || !view || s.id) return;
     if (generation !== rt().state.catalogReady) return render(s);
     s.caseCatalog = catalog || {};
+    // An explicit recheck can discover a changed installation. Never revert a newer settings update.
+    if (catalog?.harnesses && getHarnessesState() === before) {
+      rt().state.harnesses = catalog.harnesses;
+      if (catalog.capabilities && window.rsiLabHost) window.rsiLabHost.capabilities = catalog.capabilities;
+      syncEnvironment(s);
+    }
     if (selected) {
       if (inspectCase(s, selected).ready) {
         s.guideCase = null;
@@ -1896,6 +2003,7 @@ window.rsiAgent = (() => {
       const store = assistantStore();
       if (store?.clearJob) store.clearJob(s.root, "agent");
       else rt().labStorage.removeItem(assistantJobKey(s.root));
+      rt().state.lastViewedRun = null;
       session = fresh(s.root);
       loadCases(session);
       clearTimeout(timer);
@@ -1916,7 +2024,7 @@ window.rsiAgent = (() => {
     else if (action === "stop" || action === "resume") controlRun(s, action);
   }
 
-  function leave(keepDraft = false) {
+  function leave(keepView = false) {
     clearTimeout(timer);
     closeStream(session);
     suspended = true;
@@ -1925,13 +2033,19 @@ window.rsiAgent = (() => {
       session.pending = false;
     }
     if (session) session.guideCase = null;
-    if (keepDraft) return;
+    if (keepView) {
+      view?.suspend();
+      return;
+    }
     view?.destroy();
     view = null;
+    $("agentPage").replaceChildren();
   }
 
   function loadCases(s) {
     const generation = rt().state.catalogReady;
+    if (s.caseGeneration === generation && s.caseCatalog) return;
+    s.caseGeneration = generation;
     s.caseCatalog = generation ? null : rt().state.catalog;
     if (!generation) return;
     Promise.resolve(generation)
@@ -1940,7 +2054,7 @@ window.rsiAgent = (() => {
         if (s !== session || suspended || generation !== rt().state.catalogReady || s.caseCatalog || s.caseRequest)
           return;
         if (catalog?.catalog_refreshing && !s.pending && !s.id && !s.messages.length) return refreshCases(s);
-        s.caseCatalog = catalog ? { ...catalog, harnesses: getHarnessesState() } : {};
+        s.caseCatalog = catalog || {};
         render(s);
       });
   }
@@ -1968,6 +2082,10 @@ window.rsiAgent = (() => {
         message(session, `已打开实验 ${runName}。`, false, { runIntro: true });
       }
     }
+    const cached = (!runName || session.id) && store?.getConversation?.(root, session.id || "");
+    if (cached?.length && !session.pending && !session.liveMessage && cached.length > session.messages.length) {
+      restoreMessages(session, cached);
+    }
     if (!session.pending) syncEnvironment(session);
     if (!view) {
       const host = document.createElement("div");
@@ -1988,7 +2106,7 @@ window.rsiAgent = (() => {
     return caseNames.get(String(value).toLowerCase()) || value;
   }
 
-  assistantStore()?.subscribe?.(({ root, job, source, cleared }) => {
+  assistantStore()?.subscribe?.(({ root, job, source, cleared, messages }) => {
     if (source === "agent" || !session || session.root !== root) return;
     if (session.job?.run_name) return;
     if (cleared) {
@@ -2004,10 +2122,11 @@ window.rsiAgent = (() => {
       return;
     }
     if (!job?.id) return;
-    if (!session.id && !suspended) return;
+    // A first submission can finish after the user follows the bee's link to Agent Home.
+    if (!session.id && (session.pending || assistantStore()?.storedJobId(root) !== job.id)) return;
     if (session.id && session.id !== job.id) return;
     try {
-      accept(session, job, { publish: false });
+      accept(session, job, { publish: false, messages });
       if (!suspended && view) {
         render(session);
         if (job.status === "planning") schedule(session);
@@ -2017,5 +2136,14 @@ window.rsiAgent = (() => {
     }
   });
 
-  return { enter, leave, activeRun, refreshTheme, benchmarkLabel };
+  return {
+    enter,
+    leave,
+    activeRun,
+    plannerOptions,
+    refreshTheme,
+    benchmarkLabel,
+    conversationIntent,
+    readProgress,
+  };
 })();

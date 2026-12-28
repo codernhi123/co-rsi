@@ -192,9 +192,13 @@ function agent() {
     ]};
     document.documentElement = {dataset:{theme:'light'}};
     location.hash = '#/agent';
-    window.createAgentView = (_, callback) => {
+    window.createAgentView = (host, callback) => {
       act = callback;
-      return { render(value) { model = value; }, destroy() {} };
+      return {
+        render(value) { host.paused = false; model = value; },
+        suspend() { host.paused = true; },
+        destroy() { host.destroyed = true; },
+      };
     };
     history = { replaceState(a,b,url) { location.hash = url; }, pushState(a,b,url) { location.hash = url; } };
     requests = [];
@@ -206,6 +210,7 @@ function agent() {
     post = async (path, body) => {
       requests.push({path,body});
       if (body.action === 'plan') return {...review,revision:(body.revision || 0)+1};
+      started = {...started, revision:body.revision};
       return started;
     };
     api = async path => path.startsWith('/api/bootstrap?') ? state.catalog : path.startsWith('/api/run?') ? detail : started;
@@ -215,6 +220,41 @@ function agent() {
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("returning from runs keeps the Agent host and shows it without a page fade", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`
+    const panel = $('agentPage');
+    const originalHost = panel.options[0];
+    let fades = 0;
+    panel.id = 'agentPage';
+    panel.animate = () => { fades++; };
+    document.body.classList.contains = () => false;
+    window.matchMedia = () => ({ matches: false });
+    window.scrollTo = () => {};
+    document.querySelector = selector => selector === '[data-page="agent"]' ? panel : $('runsPage');
+    document.querySelectorAll = selector => selector === '[data-page]' ? [panel, $('runsPage')] : [];
+    state.runsScope = '0';
+    state.runsLoading = state.overviewLoading = Promise.resolve();
+    act('draft', '保留我的需求');
+  `);
+  for (let i = 0; i < 3; i++) {
+    await run("location.hash = '#/runs'; showRoute()");
+    assert.equal(run("panel.hidden"), true);
+    assert.equal(run("originalHost.paused"), true);
+    await run("location.hash = '#/agent'; showRoute()");
+    assert.equal(run("panel.hidden"), false);
+    assert.equal(run("panel.options[0] === originalHost"), true);
+    assert.equal(run("originalHost.paused"), false);
+    assert.equal(run("model.draft"), "保留我的需求");
+    assert.equal(run("fades"), 0);
+  }
+  run("window.rsiAgent.leave(); state.root = '/other'; window.rsiAgent.enter(state.root, '', true)");
+  assert.equal(run("originalHost.destroyed"), true);
+  assert.equal(run("panel.options[0] === originalHost"), false);
+  assert.equal(run("model.draft"), "");
+});
 
 test("Harness management deep link and manual experiment choices use per-role registrations", () => {
   const { run, element } = app();
@@ -248,6 +288,33 @@ test("an installed but disconnected planner cannot be selected until connected",
     window.rsiAgent.enter(state.root,'',true); act('runtime','jiuwenswarm'); act('send','帮我规划一轮')`);
   await settle();
   assert.equal(run("requests[0].body.planner_runtime"), "jiuwenswarm");
+});
+
+test("a harness-only change refreshes the automatic planner but respects an explicit choice", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`
+    const lite = {id:'liteagent',connected:true,ready:['planner']};
+    const swarm = {id:'jiuwenswarm',connected:true,ready:['planner']};
+    state.modelConfig = {roles:{}};
+    function reconnect(items, backend) {
+      window.rsiAgent.leave(true);
+      state.harnesses = {items};
+      window.rsiLabHost.capabilities.planners = {default:backend};
+      window.rsiAgent.enter(state.root, '', true);
+    }
+    reconnect([lite], 'liteagent');
+    act('draft', '保留草稿');
+    reconnect([lite,swarm], 'jiuwenswarm');
+  `);
+  assert.equal(run("model.runtime"), "jiuwenswarm");
+  assert.equal(run("model.draft"), "保留草稿");
+  assert.equal(run("reconnect([lite], 'liteagent'); model.runtime"), "liteagent");
+  run("reconnect([lite,swarm], 'jiuwenswarm'); act('send','规划一轮')");
+  await settle();
+  assert.equal(run("requests[0].body.planner_runtime"), "jiuwenswarm");
+  run("act('new'); act('runtime','liteagent'); reconnect([lite,swarm], 'jiuwenswarm')");
+  assert.equal(run("model.runtime"), "liteagent");
 });
 
 test("adding a Target preserves the prompt and planner; SDK alone does not authorize a Target", async (t) => {
@@ -372,6 +439,7 @@ test("standalone streams steps, reasoning and reply into an inline live message 
       { id: 'model-1', kind: 'model', label: 'LiteAgent · 第 1 次模型调用', status: 'running' }
     ],
     stream: {
+      seq: 5,
       reasoning: '先确认模板参数。',
       text: '我将选用 SearchQA 模板。\\n\`\`\`json\\n{"base":"examples/search.yaml"}'
     }
@@ -381,6 +449,24 @@ test("standalone streams steps, reasoning and reply into an inline live message 
   assert.equal(run("model.messages.at(-1).reasoning"), "先确认模板参数。");
   assert.equal(run("model.messages.at(-1).statusHint"), "正在整理实验配置…");
   assert.equal(run("model.messages.at(-1).steps.length"), 2);
+
+  run(`const broadcast = (revision, seq, text, messages) => window.rsiAssistantStore.commitJob(
+    state.root, {id:'a'.repeat(32), revision, status:'planning', stream:{seq,text}}, 'bee', {messages}
+  );
+  const oldMessages = [{role:'user', text:'更早的需求'}];
+  broadcast(1, 3, '旧快照', oldMessages);
+  broadcast(1, 2, '旧轮询');
+  MockEventSource.instances[0].emit('state', {
+    id:'a'.repeat(32), status:'planning', revision:1, stream:{seq:4, text:'延迟的事件'}
+  })`);
+  assert.equal(run("model.messages.at(-1).text"), "我将选用 SearchQA 模板。");
+  assert.equal(
+    run("window.rsiAssistantStore.getConversation(state.root, 'a'.repeat(32)).at(-1).text"),
+    "我将选用 SearchQA 模板。",
+  );
+  run("broadcast(1, 6, '最新片段', oldMessages)");
+  assert.equal(run("model.messages.at(-1).text"), "最新片段");
+  assert.equal(run("model.messages.at(-2).text"), "流式规划 SearchQA");
 
   run(`MockEventSource.instances[0].emit('done', {
     id: 'a'.repeat(32),
@@ -396,9 +482,12 @@ test("standalone streams steps, reasoning and reply into an inline live message 
     stream: { reasoning: '先确认模板参数。', text: '我将选用 SearchQA 模板运行 2 轮。' }
   })`);
   assert.equal(run("MockEventSource.instances[0].closed"), true);
+  run("broadcast(1, 7, '迟到的规划状态', oldMessages)");
   assert.equal(run("model.messages.at(-1).streaming"), false);
   assert.equal(run("model.messages.at(-1).text"), "我将选用 SearchQA 模板运行 2 轮。");
   assert.equal(run("model.messages.at(-1).steps[1].status"), "done");
+  run("broadcast(2, 1, '第二次规划'); broadcast(1, 9, '第一版的旧数据', oldMessages)");
+  assert.equal(run("model.messages.at(-1).text"), "第二次规划");
   assert.equal(run("model.messages.at(-1).statusHint"), "");
 });
 
@@ -622,6 +711,10 @@ test("Agent controls use the bound run, require confirmation and do not map paus
   run(`act('send','查询进展')`);
   await settle();
   assert.match(run("model.messages.at(-1).text"), /验证.*2 [/] 3.*1,000/);
+  assert.equal(
+    run("window.rsiAssistantStore.getConversation(state.root, started.id).at(-1).text"),
+    run("model.messages.at(-1).text"),
+  );
   run(`window.confirm = () => false; act('stop'); window.confirm = () => true;
     act('send','不要停止'); act('send','暂停'); act('resume')`);
   assert.equal(run("requests.length"), 0);
@@ -1660,6 +1753,57 @@ test("scope rendering consumes the fixed path and ignores responses from the pre
   assert.deepEqual(Array.from(payload.editable_paths), ["skills/team/rank/SKILL.md"]);
 });
 
+test("editing a reviewed budget preserves operators and epochs only for the same template", () => {
+  const { element, run } = app();
+  run(`
+    state.root = "/platform";
+    state.catalog = {scale_defaults: {max_attempts: 100}, method_templates: [], experiments: [
+      {path: "first.yaml", benchmark: "searchqa", method: "gepa", max_attempts: 100},
+      {path: "second.yaml", benchmark: "searchqa", method: "gepa", max_attempts: 100}
+    ]};
+    applyAssistantPlan({
+      form: {base: "first.yaml", optimization_object: "harness", name: "sample", max_attempts: 100,
+        operators: {optimize: "custom", gate: "reviewed_gate"}},
+      summary: {num_epochs: 1, counts: {train: 6, val: 3, test: 3}},
+      preview: "name: sample"
+    });
+  `);
+  const edit = (id, value) => {
+    const target = element(id);
+    target.value = value;
+    element("configFields").listeners.get("input")({ target: { id, closest: () => null } });
+  };
+  edit("expName", "renamed");
+  assert.equal(run("activeYaml().content"), "name: sample");
+  edit("tokenLimit", "50000");
+  assert.equal(run("activeYaml()"), null);
+  assert.equal(run("collectForm().num_epochs"), 1);
+  assert.equal(run("collectForm().token_limit"), 50000);
+  assert.equal(run("collectForm().operators.optimize"), "custom");
+  const change = element("configFields").listeners.get("change");
+  const target = { dataset: { stage: "optimize" }, value: "updated", closest: (id) => id === "#operatorFields" };
+  change({ target });
+  assert.equal(run("collectForm().operators.optimize"), "updated");
+  target.value = "";
+  change({ target });
+  assert.equal(run("collectForm().operators.optimize"), undefined);
+  assert.equal(run("collectForm().operators.gate"), "reviewed_gate");
+  edit("maxAttempts", "0");
+  assert.equal(run("collectForm().num_epochs"), undefined);
+  edit("maxAttempts", "100");
+  // The scope check must work even before the form's change event bubbles.
+  element("methodSelect").value = "opro";
+  assert.equal(run("collectForm().num_epochs"), undefined);
+  assert.equal(run("collectForm().operators.gate"), undefined);
+  element("methodSelect").value = "";
+  assert.equal(run("collectForm().operators.gate"), "reviewed_gate");
+  edit("baseSelect", "second.yaml");
+  assert.equal(run("collectForm().operators.gate"), undefined);
+  assert.equal(run("collectForm().num_epochs"), undefined);
+  edit("baseSelect", "first.yaml");
+  assert.equal(run("collectForm().num_epochs"), undefined);
+});
+
 test("method options use backend availability and explain disabled methods", () => {
   const { element, run } = app();
   element("optimizationObject").value = "harness";
@@ -1914,18 +2058,18 @@ test("each new root edge gets its own point color even in a later round", () => 
   assert.notEqual(fills[4], fills[1]);
   assert.notEqual(fills[4], fills[2]);
   const shipped = fs.readFileSync(path.join(__dirname, "../../../corsi/lab/static/index.html"), "utf8");
-  assert.match(shipped, /app\.js\?v=20261224-recovery/);
+  assert.match(shipped, /app\.js\?v=20261226-reviewed-plan/);
   assert.match(shipped, /host-bridge\.js\?v=20261225-unified/);
-  assert.match(shipped, /assistant-store\.js\?v=20261225-unified/);
-  assert.match(shipped, /agent\.js\?v=20261225-unified/);
-  assert.match(shipped, /agent-view\.js\?v=20261224-epochs/);
-  assert.match(shipped, /experiment-assistant\.js\?v=20261225-unified/);
+  assert.match(shipped, /assistant-store\.js\?v=20261228-history/);
+  assert.match(shipped, /agent\.js\?v=20261228-harness/);
+  assert.match(shipped, /agent-view\.js\?v=20261226-keep-view/);
+  assert.match(shipped, /experiment-assistant\.js\?v=20261228-reopen/);
   assert.match(shipped, /styles\.css\?v=20261223-retry/);
   assert.doesNotMatch(shipped, /data-(nav|page)="overview"|id="recentRuns"/);
   assert.equal(shipped.match(/data-nav="runs"/g).length, 1);
   const ids = Array.from(shipped.matchAll(/\sid="([^"]+)"/g), (match) => match[1]);
   assert.equal(new Set(ids).size, ids.length, "shared navigation must not reuse detail panel IDs");
-  assert.match(shipped, /model-settings\.js\?v=20261217-harness/);
+  assert.match(shipped, /model-settings\.js\?v=20261228-directory/);
 });
 
 test("custom node inspector opens on hover, escapes content and stays within viewport", () => {
@@ -2755,6 +2899,39 @@ test("standalone without an Agent hides the new experiment assistant", () => {
   assert.equal(element("experimentBee").hidden, true);
 });
 
+test("cached Agent cards follow Harness changes without reloading templates", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`
+    const setConnection = connected => {
+      state.harnesses = {items:[
+        {id:'liteagent',connected:true,ready:['planner']},
+        {id:'jiuwenswarm',connected,ready:['target']}
+      ]};
+      window.rsiAgent.enter(state.root,'',true);
+    };
+    state.catalog.experiments[0] = {...state.catalog.experiments[0],path:'examples/searchqa/recipe.yaml',
+      benchmark:'searchqa',optimization_objects:['harness'],backend:'jiuwenswarm'};
+    state.catalogReady = Promise.resolve(state.catalog);
+    let reads = 0;
+    api = async () => { reads++; return state.catalog; };
+    setConnection(false);
+  `);
+  await settle();
+  assert.match(run("model.caseChecks[0].label"), /缺 1 项/);
+  run("window.rsiAgent.leave(true); setConnection(true)");
+  assert.equal(run("model.caseChecks[0].ready"), true);
+  run("window.rsiAgent.leave(true); setConnection(false)");
+  assert.match(run("model.caseChecks[0].label"), /缺 1 项/);
+  assert.equal(run("reads"), 0);
+  run(`setConnection(true);
+    api = async () => ({ ...state.catalog, harnesses: {items:state.harnesses.items.slice(0,1)} });
+    act("case", "examples/searchqa/recipe.yaml")`);
+  await settle();
+  assert.match(run("model.caseChecks[0].label"), /缺 1 项/);
+  assert.equal(run("requests.length"), 0);
+});
+
 test("case preflight blocks stale ready cards and never plans when rechecking", async (t) => {
   const run = agent();
   t.after(() => run("window.rsiAgent.leave()"));
@@ -2815,6 +2992,21 @@ test("recommendations rank ready templates first and deduplicate benchmark varia
   ]; window.rsiAgent.enter(state.root, '', true)`);
   assert.equal(run("model.caseChecks.map(c => c.path).join(',')"), "s,a2,custom,artifact:cannbench");
   assert.equal(run("requests.length"), 0);
+});
+
+test("standalone cards show the reviewed epoch budget and block missing shortcut settings", (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`window.rsiLabHost.runtime = 'standalone';
+    const template = {...state.catalog.experiments[0], origin:'example', backend:'liteagent', method:'gepa',
+      path:'quick', benchmark:'searchqa', rounds_per_epoch:2, max_attempts:100, round_limit:null};
+    state.catalog.experiments = [{...template, quick_num_epochs:1}];
+    window.rsiAgent.enter(state.root, '', true)`);
+  assert.match(run("model.caseChecks[0].strategy"), /1 个周期，最多优化 2 轮.*100 次/);
+  run(`state.catalog.experiments = [{...template, quick_error:'无法读取预算'}];
+    window.rsiAgent.enter(state.root, '', true)`);
+  assert.ok(!run("model.caseChecks[0].ready"));
+  assert.equal(run("model.caseChecks[0].issues[0]"), "无法读取预算");
 });
 
 test("home cases distinguish GEPA epochs, fixed plans and legacy attempt caps", (t) => {
@@ -3280,6 +3472,33 @@ test("WorkSwarm plugin #/new shows the bee and shares assistant-store for plan, 
   assert.equal(makeEl("experimentAssistant").open, false);
 });
 
+test("the standalone bee uses the home planner overrides only on the first message", async (t) => {
+  const home = agent();
+  t.after(() => home("window.rsiAgent.leave()"));
+  home(`
+    state.harnesses = {items:[{id:'jiuwenswarm', connected:true, ready:['planner']}]};
+    state.modelConfig = {profiles:[{id:'main'},{id:'other'}], default_id:'main'};
+    act('new'); act('runtime','jiuwenswarm'); act('planner-profile','other'); act('model','override');
+    window.rsiAgent.leave(true);
+  `);
+  const { context, makeEl, calls } = beeHarness({ runtime: "standalone" });
+  context.window.rsiAgent = home("window.rsiAgent");
+  makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+  assert.equal(makeEl("assistantHarness").textContent, "JiuwenSwarm");
+  for (const text of ["规划一个实验", "改为两轮"]) {
+    makeEl("assistantPrompt").value = text;
+    await makeEl("assistantForm").listeners.get("submit")({ preventDefault() {} });
+  }
+  assert.equal(calls[0].body.planner_runtime, "jiuwenswarm");
+  assert.equal(calls[0].body.planner_profile, "other");
+  assert.equal(calls[0].body.planner_model, "override");
+  assert.equal(calls[1].body.revision, 1);
+  assert.equal(
+    Object.keys(calls[1].body).some((key) => key.startsWith("planner_")),
+    false,
+  );
+});
+
 test("assistant-store synchronizes updates between agent.js and experiment-assistant.js", async () => {
   const { makeEl, run } = beeHarness({ runtime: "plugin", assistant: true });
   makeEl("experimentBee").listeners.get("click")({ detail: 0 });
@@ -3378,4 +3597,214 @@ test("act(new) in agent.js clears #experimentBee in the same workspace", async (
   assert.deepEqual(clearedEvents, [{ root: "/project", source: "agent" }]);
   assert.equal(makeEl("assistantRun").hidden, true);
   assert.equal(makeEl("assistantYaml").textContent, "");
+});
+
+test("Agent Home receives a bee submission that finishes after navigation", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`window.rsiAgent.leave(true);
+    window.rsiAgent.enter(state.root,'',true);
+    window.rsiAssistantStore.commitJob(state.root,review,'bee',{messages:[{role:'user',text:'需求'}]})`);
+  assert.equal(run("model.preview"), "name: sample");
+  assert.equal(run("location.hash"), "#/agent/" + "a".repeat(32));
+  assert.equal(run("requests.length"), 0);
+});
+
+test("restoring streamed text replaces the partial reply in the Agent and the bee cache", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`const partial = [{role:'user',text:'需求'}, {role:'assistant',status:'streaming',text:'半句'}];
+    const completed = {...review,reply:'完整回答',history:[partial[0],{role:'assistant',text:'完整回答'}]};
+    const store = window.rsiAssistantStore;
+    store.setConversation(state.root,review.id,partial);
+    api = async () => completed;
+    window.rsiAgent.enter(state.root,review.id,true)`);
+  await settle();
+  assert.equal(run("model.messages.map(m=>m.text).join('/')"), "需求/完整回答");
+  run(`store.setConversation(state.root,review.id,partial);
+    store.commitJob(state.root,completed,'bee')`);
+  assert.equal(run("store.getConversation(state.root,review.id).map(m=>m.text).join('/')"), "需求/完整回答");
+});
+
+test("a late status read cannot restore confirmation after a shared launch", async () => {
+  const { context, makeEl, run, reviewJob } = beeHarness({ runtime: "standalone" });
+  const open = () => makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+  run('window.rsiAssistantStore.rememberJob("/project","b".repeat(32))');
+  open();
+  await settle();
+  makeEl("assistantClose").listeners.get("click")();
+  let finish;
+  context.api = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  open();
+  run(`window.rsiAssistantStore.commitJob("/project",{
+    id:"b".repeat(32),revision:1,status:"started",run_name:"active"},"agent")`);
+  finish(reviewJob);
+  await settle();
+  assert.equal(makeEl("assistantRun").hidden, true);
+  assert.match(makeEl("assistantOpenHome").textContent, /查看实验进度/);
+});
+
+test("reopening the bee while submitting keeps the pending job and does not submit twice", async () => {
+  const { context, makeEl, run, reviewJob } = beeHarness({ runtime: "standalone" });
+  const open = () => makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+  const submit = () => makeEl("assistantForm").listeners.get("submit")({ preventDefault() {} });
+  let resolve;
+  let submissions = 0;
+  context.post = () => {
+    submissions++;
+    return new Promise((finish) => {
+      resolve = finish;
+    });
+  };
+  open();
+  makeEl("assistantPrompt").value = "用 SearchQA 生成方案";
+  const pending = submit();
+  makeEl("assistantClose").listeners.get("click")();
+  open();
+  assert.equal(makeEl("assistantPrompt").disabled, true);
+  await submit();
+  assert.equal(submissions, 1);
+  resolve(reviewJob);
+  await pending;
+  assert.equal(run('window.rsiAssistantStore.storedJobId("/project")'), reviewJob.id);
+  assert.equal(makeEl("assistantYaml").textContent, reviewJob.preview);
+  assert.equal(makeEl("assistantPrompt").disabled, false);
+});
+
+test("a late bee response cannot unlock a pending request in another workspace", async () => {
+  const { context, makeEl, run, reviewJob } = beeHarness({ runtime: "standalone" });
+  const responses = [];
+  context.post = () => new Promise((resolve) => responses.push(resolve));
+  const submit = () => {
+    makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+    makeEl("assistantPrompt").value = "生成方案";
+    return makeEl("assistantForm").listeners.get("submit")({ preventDefault() {} });
+  };
+  const first = submit();
+  makeEl("assistantClose").listeners.get("click")();
+  run('state.root = "/other"');
+  const second = submit();
+  responses[0](reviewJob);
+  await first;
+  assert.equal(makeEl("assistantPrompt").disabled, true);
+  assert.equal(run('window.rsiAssistantStore.storedJobId("/other")'), "");
+  responses[1]({ ...reviewJob, id: "c".repeat(32) });
+  await second;
+  assert.equal(makeEl("assistantPrompt").disabled, false);
+  assert.equal(run('window.rsiAssistantStore.storedJobId("/other")'), "c".repeat(32));
+});
+
+test("a missing standalone session can be detached without deleting the experiment", async () => {
+  const { context, makeEl, calls, run } = beeHarness({ runtime: "standalone" });
+  run('window.rsiAssistantStore.rememberJob("/project", "d".repeat(32))');
+  context.api = async () => {
+    throw new Error("找不到这条实验助手任务");
+  };
+  makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+  await settle();
+  assert.equal(makeEl("assistantNew").hidden, false);
+  makeEl("assistantNew").listeners.get("click")();
+  assert.equal(run('window.rsiAssistantStore.storedJobId("/project")'), "");
+  assert.equal(makeEl("assistantNew").hidden, true);
+  assert.equal(makeEl("assistantPrompt").disabled, false);
+  makeEl("assistantPrompt").value = "使用 SearchQA";
+  await makeEl("assistantForm").listeners.get("submit")({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.action, "plan");
+  assert.equal(calls[0].body.id, undefined);
+});
+
+test("standalone bee retries a failed restore before sending a revision to the same job", async () => {
+  const { context, makeEl, calls, run, reviewJob } = beeHarness({ runtime: "standalone" });
+  run('window.rsiAssistantStore.rememberJob("/project", "b".repeat(32))');
+  const fetch = context.api;
+  context.api = async () => {
+    throw new Error("timeout");
+  };
+  makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+  await settle();
+  const prompt = makeEl("assistantPrompt");
+  const submit = () => makeEl("assistantForm").listeners.get("submit")({ preventDefault() {} });
+  assert.equal(prompt.disabled, true);
+  assert.match(makeEl("assistantStatus").textContent, /timeout/);
+  assert.equal(makeEl("assistantOpenHome").href, "#/agent/" + reviewJob.id);
+  prompt.value = "改成两轮";
+  await submit();
+  assert.equal(calls.length, 0);
+  context.api = fetch;
+  await submit();
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ["GET"],
+  );
+  assert.equal(prompt.disabled, false);
+  assert.equal(prompt.value, "改成两轮");
+  await submit();
+  assert.equal(calls[1].body.id, reviewJob.id);
+  assert.equal(calls[1].body.revision, reviewJob.revision);
+});
+
+test("standalone bee handles help locally and revises the shared job through one input", async () => {
+  const { makeEl, calls, run } = beeHarness({ runtime: "standalone" });
+  makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+  const submit = async (text) => {
+    makeEl("assistantPrompt").value = text;
+    await makeEl("assistantForm").listeners.get("submit")({ preventDefault() {} });
+  };
+  await submit("我能说什么？");
+  assert.equal(calls.length, 0);
+  assert.equal(makeEl("assistantMessages").children.length, 2);
+  await submit("用 SearchQA 跑一轮演进");
+  assert.equal(makeEl("assistantRevision").hidden, true);
+  assert.equal(calls[0].body.action, "plan");
+  await submit("改成两轮");
+  assert.equal(calls[1].body.id, "b".repeat(32));
+  assert.equal(calls[1].body.revision, 1);
+  assert.equal(run('window.rsiAssistantStore.getConversation("/project","b".repeat(32)).length'), 6);
+});
+
+test("shipped Agent view parses as a browser script", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../../../corsi/lab/static/agent-view.js"), "utf8");
+  assert.doesNotThrow(() => new vm.Script(source));
+});
+
+test("standalone bee ignores a previously viewed run and asks for confirmation on a reviewed plan", async () => {
+  const { makeEl, run, calls } = beeHarness({ runtime: "standalone" });
+  run(fs.readFileSync(path.join(__dirname, "../../../corsi/lab/static/agent.js"), "utf8"));
+  run('state.lastViewedRun = "other-run"');
+  makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+  const submit = async (text) => {
+    makeEl("assistantPrompt").value = text;
+    await makeEl("assistantForm").listeners.get("submit")({ preventDefault() {} });
+  };
+  await submit("进度");
+  assert.equal(calls.length, 0);
+  assert.match(run('window.rsiAssistantStore.getConversation("/project", "").at(-1).text'), /没有关联实验/);
+  await submit("用 SearchQA 跑一轮演进");
+  await submit("启动实验");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.action, "plan");
+  assert.match(run('window.rsiAssistantStore.getConversation("/project","b".repeat(32)).at(-1).text'), /确认按钮/);
+});
+
+test("standalone bee keeps the running experiment bound when asking for progress or help", async () => {
+  const { makeEl, run, calls, reviewJob } = beeHarness({ runtime: "standalone" });
+  run(fs.readFileSync(path.join(__dirname, "../../../corsi/lab/static/agent.js"), "utf8"));
+  Object.assign(reviewJob, { status: "started", run_name: "assistant-run-1", can_revise: false });
+  run('window.rsiAssistantStore.rememberJob("/project", "b".repeat(32))');
+  makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+  assert.equal(makeEl("assistantPrompt").disabled, true);
+  await settle();
+  run('window.rsiAgent.readProgress = async (root, name) => name === "assistant-run-1" ? "运行中" : "错误"');
+  for (const text of ["进度", "我能说什么", "停止", "帮我改成三轮"]) {
+    makeEl("assistantPrompt").value = text;
+    await makeEl("assistantForm").listeners.get("submit")({ preventDefault() {} });
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "GET");
+  assert.match(run('window.rsiAssistantStore.getConversation("/project","b".repeat(32))[1].text'), /运行中/);
+  assert.equal(makeEl("assistantOpenHome").href, "#/agent/" + "b".repeat(32));
 });

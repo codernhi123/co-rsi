@@ -8,6 +8,7 @@ modules:
 - rsi-lab
 files:
 - corsi/lab/tools/rsi_lab_core.py
+- corsi/lab/config/shortcuts.yaml
 - corsi/lab/tools/rsi_lab_api.py
 - corsi/lab/tools/rsi_lab_local_model.py
 - corsi/lab/tools/rsi_lab_records.py
@@ -179,7 +180,15 @@ corsi/report/records.py  # 框架公共运行记录投影
 
 独立网页启用助手时默认打开 Co-RSI Agent 首页（`#/agent`），与工作台（`#/lab`）共用同源服务与任务契约。页面直接展示服务端记录：案例匹配当前模板清单，不以模拟任务替代实验；首页环和进展条反映服务端规划状态与已有归档。在助手页确认启动后记录回执中的 `run_name`，跳转到工作台的同一条详情，离开首页即停止首页轮询。首页不部署第二个服务、不维护实验运行副本。未启用助手时仍默认显示概览，工作台旧路由保持不变。
 
-独立版在规划任务目录上绑定后端与模型覆盖值。默认通过单进程 `AcpPlannerDriver` 复用 `InteractiveHost` 与只读 `planner_mcp.py`（零 `openjiuwen`），不加载可执行候选代码、环境 Shell 或任意文件/写入工具，权限处理器默认拒绝所有请求。模板索引与技能来自当前任务快照，模型连接在服务端解析。工具只查技能、模板与方案兼容性；界面通过 SSE `/api/experiment-assistant/stream` 与任务回执展示调用进度。可选 JiuwenSwarm 使用同一规划输入和结果协议，Codex 保留 ACP CLI 语义。更换后端须新建对话。实验预览、用户确认、版本复核与启动始终由 Lab 控制，不能由规划工具代办。
+独立版主页和浮窗从同一个未绑定会话读取规划助手、模型连接与模型名。优先采用本次显式选择，其次采用工作区的规划角色配置。自动模式随接入状态更新，优先选用已接入且就绪的 JiuwenSwarm，否则使用 LiteAgent。首条规划请求将选择绑定到任务，后续修订沿用该绑定。
+
+独立版首页从当前 Lab 安装包的 `corsi/lab/config/shortcuts.yaml` 读取 GEPA 周期数，按工作区官方案例标识匹配配方，仅在生成快捷方案时应用。文件缺失或预算格式无效时，首页提示错误并阻止依赖该预算的快捷规划。手动新建实验仍沿用原配方。
+
+切换页面保留当前工作区的 Agent 视图，暂停轮询和主环动画，返回时刷新状态。切换工作区时销毁旧视图。首页复用模板列表，按当前工作区的 Harness 状态判断依赖。关闭再打开浮窗会保留同一工作区内正在提交的请求。独立版恢复失败时保留任务标识，用户可重试加载原会话或选择「新建对话」解除绑定，已有实验不受影响。将方案应用到新建实验表单后，调整 Token 预算会保留同一模板和方法下的训练周期及算子选择。
+
+JiuwenSwarm 规划会话使用临时主目录，显式关闭强制初始化，并识别初始化程序创建的 `.jiuwenswarm` 数据目录。环境目录仅用于解析规划助手的命令。实验 Target 和 Worker 仍沿用各自的环境与原有初始化方式。
+
+默认通过单进程 `AcpPlannerDriver` 复用 `InteractiveHost` 与只读 `planner_mcp.py`（零 `openjiuwen`），不加载可执行候选代码、环境 Shell 或任意文件/写入工具，权限处理器默认拒绝所有请求。模板索引与技能来自当前任务快照，模型连接在服务端解析。工具只查技能、模板与方案兼容性；界面通过 SSE `/api/experiment-assistant/stream` 与任务回执展示调用进度。可选 JiuwenSwarm 使用同一规划输入和结果协议，Codex 保留 ACP CLI 语义。更换后端须新建对话。实验预览、用户确认、版本复核与启动始终由 Lab 控制，不能由规划工具代办。
 
 用户也可从新建页打开助手并描述实验。插件用当前连接的宿主身份经注入的 Agent 客户端创建原生项目和持久会话，保存宿主返回的两份 ID。相同任务的后续反馈复用这些 ID，并通过原生 Gateway 提交聊天。选择宿主持久会话让桌面端可以按原 ID 找到同一规划任务，并沿原交互通道处理审批、取消或续接。
 
@@ -311,4 +320,4 @@ Lab 启动时保存运行名、配置引用和可控制的执行身份。外部�
 
 ## 统一交互契约收敛（2026-12-25）
 
-以原独立版 Agent 首页（`agent-view.{js,css}` + `agent.js`）为唯一前端产品基线，抽出共享 `assistant-store.js` 统一管理 `/api/experiment-assistant`、独立版 SSE `/api/experiment-assistant/stream` 与插件轮询/状态同步；新建页悬浮小蜜蜂（`experiment-assistant.js`）仅在 WorkSwarm 插件 `#/new` 显示，在独立版 `#/new` 隐藏，并与 `#/agent` 共享同一会话状态。后端统一收敛到 `corsi/lab/tools/rsi_lab_experiment_assistant.py`（零 `import corsi`）：独立版由单进程 `AcpPlannerDriver`（复用 `InteractiveHost` + 只读 `planner_mcp.py`，零 `openjiuwen`，无需独立 8081 守护进程）驱动；WorkSwarm 插件在 Gateway 侧复用 `NativeSessions` 与 `rsi_lab_native.cjs` 对接同一契约，已移除平行 `/api/interactive/*` 壳与 `rsi_lab_native_interactive.py`。
+以原独立版 Agent 首页（`agent-view.{js,css}` + `agent.js`）为唯一前端产品基线，抽出共享 `assistant-store.js` 统一管理 `/api/experiment-assistant`、独立版 SSE `/api/experiment-assistant/stream` 与插件轮询/状态同步；新建页悬浮小蜜蜂（`experiment-assistant.js`）在启用助手的独立版和 WorkSwarm 插件 `#/new` 显示，并与 `#/agent` 共享同一会话状态。后端统一收敛到 `corsi/lab/tools/rsi_lab_experiment_assistant.py`（零 `import corsi`）：独立版由单进程 `AcpPlannerDriver`（复用 `InteractiveHost` + 只读 `planner_mcp.py`，零 `openjiuwen`，无需独立 8081 守护进程）驱动；WorkSwarm 插件在 Gateway 侧复用 `NativeSessions` 与 `rsi_lab_native.cjs` 对接同一契约，已移除平行 `/api/interactive/*` 壳与 `rsi_lab_native_interactive.py`。

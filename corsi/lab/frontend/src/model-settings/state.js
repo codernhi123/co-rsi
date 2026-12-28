@@ -86,6 +86,7 @@ export function normalizeHarnesses(rawHarnesses) {
       roles,
       ready,
       reasons,
+      plannerEnvironment: typeof item.planner_environment === "string" ? item.planner_environment : null,
       guide: typeof item.guide === "string" ? item.guide.trim() : "",
       profile: typeof item.profile === "string" ? item.profile.trim() : "",
     });
@@ -122,16 +123,7 @@ export function normalizeRoles(rawRoles, hasPlanner, harnessState = null) {
   const wSrc = src.worker && typeof src.worker === "object" ? src.worker : {};
 
   let plannerBackend = typeof pSrc.backend === "string" && pSrc.backend.trim() ? pSrc.backend.trim() : "";
-  if (!plannerBackend) {
-    if (!harnessState) {
-      plannerBackend = "liteagent";
-    } else {
-      const readyLite = harnessState.items.some(
-        (h) => h.id === "liteagent" && h.connected && h.roles.includes("planner") && h.ready.includes("planner"),
-      );
-      plannerBackend = readyLite ? "liteagent" : "";
-    }
-  }
+  if (!plannerBackend && !harnessState) plannerBackend = "liteagent";
 
   const plannerProfile =
     hasPlanner && isPlannerCliBackend(plannerBackend)
@@ -269,17 +261,7 @@ export function getRoleBackendIssue(roleKey, { roles, harnessState, hasHarnesses
     return null;
   }
   const backend = roles[roleKey].backend;
-  if (!backend) {
-    if (roleKey === "planner" && validHarnessesForRole(harnessState, "planner").length > 0) {
-      return {
-        kind: "empty",
-        message: "尚未选择规划助手后端，请选择一个已接入且就绪的 Harness。",
-        harnessId: "",
-      };
-    }
-    return null;
-  }
-
+  if (!backend) return null;
   const item = findHarnessById(harnessState, backend);
   if (!item) {
     return {

@@ -285,6 +285,7 @@ test("cold boot serves all core assets with 200 and keeps app globals clean", as
   for (const assetPath of CORE_ASSETS) {
     const response = await fetch(`${baseUrl}${assetPath}`);
     assert.equal(response.status, 200, `Expected HTTP 200 for ${assetPath}, got ${response.status}`);
+    assert.ok((await response.arrayBuffer()).byteLength > 0, `Empty asset: ${assetPath}`);
   }
 
   const context = await browser.newContext();
@@ -347,6 +348,54 @@ test("standalone #/new shows #experimentBee and opens unified assistant dialog",
   }
 });
 
+test("editing a reviewed plan preserves the selected operator until reset", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(() => {
+      globalThis.__RSI_LAB_TEST__ = true;
+    });
+    await page.goto(`${baseUrl}/#/new`, { waitUntil: "networkidle" });
+    const result = await page.evaluate(() => {
+      const { state, applyAssistantPlan } = window.rsiLabApp;
+      const base = { path: "preview.yaml", benchmark: "searchqa", operators: { optimize: "original" } };
+      state.catalog = {
+        experiments: [base],
+        scale_defaults: { max_attempts: 100 },
+        method_templates: [],
+        stages: [{ stage: "optimize", label: "优化" }],
+        operators: [{ stage: "optimize", name: "reviewed", registered: true }],
+      };
+      applyAssistantPlan({
+        form: {
+          base: base.path,
+          name: "sample",
+          optimization_object: "harness",
+          max_attempts: 100,
+          operators: { optimize: "reviewed" },
+          connection_revision: state.modelConfig?.revision,
+          harness_revision: state.harnesses?.revision,
+        },
+        summary: { num_epochs: 1, counts: { train: 6, val: 3, test: 3 } },
+        preview: "name: sample",
+      });
+      const selected = document.querySelector("#operatorFields select").value;
+      const input = document.getElementById("tokenLimit");
+      input.value = "50000";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      const edited = window.experimentPayload();
+      document.getElementById("resetOperators").click();
+      return { selected, edited, reset: window.experimentPayload() };
+    });
+    assert.equal(result.selected, "reviewed");
+    assert.equal(result.edited.token_limit, 50000);
+    assert.deepEqual(result.edited.operators, { optimize: "reviewed" });
+    assert.deepEqual(result.reset.operators, {});
+    assert.equal(result.reset.num_epochs, 1);
+  } finally {
+    await page.close();
+  }
+});
+
 test("route switching toggles [data-page] visibility without JS errors", async () => {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -384,6 +433,21 @@ test("route switching toggles [data-page] visibility without JS errors", async (
         }
       }
     }
+    const shell = page.locator("#agentPage .shell");
+    await shell.waitFor({ state: "visible" });
+    const original = await shell.elementHandle();
+    const reloads = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/agent-view.css") reloads.push(request.url());
+    });
+    for (const target of ["runs", "new", "settings"]) {
+      await page.click(`[data-nav="${target}"]`);
+      await page.locator(`[data-page="${target}"]:not([hidden])`).waitFor();
+      await page.click("#agentLink");
+      await shell.waitFor({ state: "visible" });
+      assert.ok(await original.isVisible(), "Agent navigation should reuse the styled shadow root");
+    }
+    assert.deepEqual(reloads, []);
     assert.deepEqual(pageErrors, [], `Unexpected pageerror(s): ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console.error(s): ${consoleErrors.join("; ")}`);
   } finally {
@@ -500,6 +564,46 @@ test("WorkSwarm Origin: null sandbox iframe loads classic IIFE bundles without C
   } finally {
     await context.close();
     await closeHttpServer(fixture.server);
+  }
+});
+
+test("reverting the JiuwenSwarm directory restores the save and connect conditions", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${baseUrl}/#/settings`, { waitUntil: "networkidle" });
+    for (const connected of [true, false]) {
+      await page.evaluate((connected) => {
+        const host = document.getElementById("modelSettingsPage");
+        const item = {
+          id: "jiuwenswarm",
+          roles: ["planner"],
+          ready: ["planner"],
+          connected,
+          planner_environment: "/original",
+        };
+        window.rsiModelSettings.mount(host, {
+          tab: "harness",
+          harnesses: { items: [item] },
+          config: { profiles: [{ id: "p1", name: "Example", model: "sample" }] },
+        });
+      }, connected);
+      const host = page.locator("#modelSettingsPage");
+      if (!connected) await host.getByText("展开支持目录并接入").click();
+      const card = host.locator('[data-harness-id="jiuwenswarm"]');
+      const directory = card.locator('input[id^="msSwarmDirectory"]');
+      const save = card.locator("[data-save-harness]");
+      assert.equal(await save.isDisabled(), connected);
+      if (connected) await card.locator("select").selectOption("p1");
+      assert.equal(await save.isEnabled(), true);
+      await directory.fill("/changed");
+      assert.equal(await save.isDisabled(), true);
+      assert.equal(await host.locator(".ms-alert").isVisible(), true);
+      await directory.fill("/original");
+      assert.equal(await save.isEnabled(), true);
+      assert.equal(await host.locator(".ms-alert").isVisible(), false);
+    }
+  } finally {
+    await page.close();
   }
 });
 

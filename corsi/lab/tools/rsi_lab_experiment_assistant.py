@@ -17,9 +17,21 @@ _ACTIVE = set()
 _LOCK = threading.RLock()
 _STREAM_CV = threading.Condition(_LOCK)
 _LIVE_STREAMS = {}
+_PUBLIC_FORM_FIELDS = (
+    "base",
+    "name",
+    "optimization_object",
+    "method",
+    "max_attempts",
+    "editable_paths",
+    "operators",
+    "connection_revision",
+    "harness_revision",
+)
 _PLAN_FIELDS = {
     "base",
     "max_attempts",
+    "num_epochs",
     "method",
     "token_limit",
     "counts",
@@ -91,7 +103,7 @@ def _public(core, directory, state):
     live_match = isinstance(live, dict) and live.get("revision") == result["revision"]
     if native.get("provider") == "standalone":
         result.setdefault("planner_runtime", native.get("planner_runtime", "codex"))
-        if native.get("revision", 1) == result["revision"]:
+        if state["status"] != "started" and native.get("revision", 1) == result["revision"]:
             result["events"] = native.get("events", [])
             if isinstance(native.get("steps"), list):
                 result["steps"] = native["steps"]
@@ -106,8 +118,14 @@ def _public(core, directory, state):
             result["stream"] = dict(live["stream"])
     if isinstance(state.get("stream"), dict) and "stream" not in result:
         result["stream"] = state["stream"]
+    if state.get("planner_runtime") and state["status"] == "review":
+        form = state["form"]
+        result["form"] = {key: value for key, value in form.items() if key in _PUBLIC_FORM_FIELDS}
+    if state.get("history"):
+        result["history"] = state["history"]
     result["can_revise"] = bool(
-        state["status"] in ("review", "clarify", "failed") and native.get("project_id") and native.get("session_id")
+        state["status"] in ("review", "clarify", "failed")
+        and (state.get("local_preview") or (native.get("project_id") and native.get("session_id")))
     )
     if state["status"] == "planning":
         progress = result["events"][-1] if result.get("events") else native.get("progress")
@@ -156,7 +174,7 @@ def status(core, root, job_id, *, launcher=None, gateway_port=0):
         return _public(core, directory, state)
 
 
-def _catalog(core, root):
+def _catalog(core, root, *, shortcut_path=""):
     artifacts, _ = core.list_artifact_templates(root)
     rows = core.list_experiments(root) + artifacts
     keys = (
@@ -193,6 +211,11 @@ def _catalog(core, root):
             continue
         if row.get("backend") or "artifact" in row.get("optimization_objects", ()):
             selected[row["path"]] = {key: row[key] for key in keys if key in row}
+            if shortcut_path == row["path"]:
+                if row.get("quick_error"):
+                    raise ValueError(row["quick_error"])
+                if row.get("quick_num_epochs"):
+                    selected[row["path"]]["quick_num_epochs"] = row["quick_num_epochs"]
             if row.get("operators"):
                 selected[row["path"]]["operators"] = {
                     stage: aliases.get((stage, value), value) for stage, value in row["operators"].items()
@@ -230,6 +253,12 @@ def validate_plan(plan, catalog, method_ids, job_id):
     }
     if method:
         form["method"] = method
+    if "num_epochs" in plan:
+        epochs = plan["num_epochs"]
+        is_gepa = attempts and not artifact and (method or row.get("method")) == "gepa"
+        if type(epochs) is not int or epochs < 1 or not is_gepa:
+            raise ValueError("仅 GEPA 优化方案可指定正整数训练周期。")
+        form["num_epochs"] = epochs
     if "token_limit" in plan:
         limit = plan["token_limit"]
         if limit is not None and (type(limit) is not int or limit < 0):
@@ -332,6 +361,8 @@ def _summarize(core, preview, form, row, image, model):
         **_preview_bindings(core, config, attempts, row),
     }
     summary.update(core.round_plan(summary, config))
+    if form.get("num_epochs"):
+        summary["num_epochs"] = form["num_epochs"]
     return summary
 
 
@@ -414,8 +445,9 @@ def _worker_role(core, saved, overrides, config, cli):
     return None
 
 
-def _review(core, root, state, plan):
-    catalog = _catalog(core, root)
+def _review(core, root, state, plan, *, catalog=None):
+    if catalog is None:
+        catalog = _catalog(core, root)
     if state.get("template_path") and state["revision"] == 1 and isinstance(plan, dict):
         if plan.get("base") != state["template_path"]:
             raise ValueError("规划助手选择的模板与所选卡片不一致，请重新选择模板。")
@@ -424,6 +456,13 @@ def _review(core, root, state, plan):
         plan.pop("operators", None)
     methods = {item["id"] for item in core.list_method_templates(root)}
     form, row = validate_plan(plan, catalog, methods, state["id"])
+    # Keep the reviewed epoch limit when a follow-up only changes other fields.
+    prior = state.get("form") or {}
+    if state.get("planner_runtime") and prior.get("num_epochs") and "num_epochs" not in form:
+        same_budget = form["base"] == prior["base"] and form["max_attempts"] == prior["max_attempts"]
+        if same_budget and form.get("method", row.get("method")) == "gepa":
+            plan = dict(plan, num_epochs=prior["num_epochs"])
+            form["num_epochs"] = plan["num_epochs"]
     saved = core.models.read(root)
     registry = core.models.registry.get()
     overrides = state.get("overrides", {})
@@ -486,6 +525,14 @@ def _review(core, root, state, plan):
     )
 
 
+def _record_action(state, message):
+    # A local action supersedes the last model response without starting a new planning turn.
+    for key in ("reply", "steps", "stream"):
+        state.pop(key, None)
+    if state.get("history"):
+        state["history"].append({"role": "assistant", "text": message})
+
+
 def change_role(core, root, job_id, params):
     directory = _directory(core, root, job_id)
     with _LOCK:
@@ -506,6 +553,7 @@ def change_role(core, root, job_id, params):
         state["revision"] += 1
         _review(core, root, state, state["plan"])
         state["message"] = f"已更新 {name.title()}，请核对第 {state['revision']} 版方案。"
+        _record_action(state, state["message"])
         _save(core, directory, state)
         return _public(core, directory, state)
 
@@ -530,22 +578,33 @@ def _run(core, launch_native, root, directory, gateway_port):
         if state.get("planner_runtime"):
             options.update(runtime=state["planner_runtime"], model=state["planner_model"], revision=revision)
         if _accepts_on_update(launch_native):
+
             def on_update(session_state):
                 _update_live_stream(job_id, revision, session_state)
 
             options["on_update"] = on_update
         code = launch_native(directory, gateway_port, **options)
+        session_receipt = core.read_managed_json(directory / "agent-session.json") or {}
         if code:
-            session_receipt = core.read_managed_json(directory / "agent-session.json") or {}
             detail = str(session_receipt.get("progress") or "").strip()
             if session_receipt.get("provider") == "standalone" and detail:
                 raise ValueError(detail)
             raise ValueError("Agent 未完成规划，请查看对应任务日志。")
-        plan_path = workspace / ("plan.json" if revision == 1 else f"plan-v{revision}.json")
-        if not plan_path.is_file() or plan_path.is_symlink() or plan_path.stat().st_size > 32768:
-            raise ValueError("Agent 没有生成可用的实验方案。")
-        plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
-        session_receipt = core.read_managed_json(directory / "agent-session.json") or {}
+        if state.get("planner_runtime") and session_receipt.get("revision") != revision:
+            session_receipt = {}
+        if (
+            state.get("planner_runtime")
+            and session_receipt.get("provider") == "standalone"
+            and session_receipt.get("result_kind") == "answer"
+        ):
+            stream = session_receipt.get("stream")
+            plan = {"answer": stream.get("reply") if isinstance(stream, dict) else None}
+        else:
+            # External ACP clients and older planners deliver their result via the versioned file.
+            plan_path = workspace / ("plan.json" if revision == 1 else f"plan-v{revision}.json")
+            if not plan_path.is_file() or plan_path.is_symlink() or plan_path.stat().st_size > 32768:
+                raise ValueError("Agent 没有生成可用的实验方案。")
+            plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
         with _LOCK:
             live = _LIVE_STREAMS.get(job_id)
             live_snapshot = dict(live) if isinstance(live, dict) and live.get("revision") == revision else {}
@@ -570,7 +629,17 @@ def _run(core, launch_native, root, directory, gateway_port):
                 "steps": list(steps),
             }
         question = plan.get("question") if isinstance(plan, dict) and plan.keys() == {"question"} else None
-        if isinstance(question, str) and question.strip():
+        answer = None
+        if state.get("planner_runtime") and isinstance(plan, dict) and plan.keys() == {"answer"}:
+            answer = plan.get("answer")
+        previous = state.pop("prior_review", None)
+        if isinstance(answer, str) and answer.strip():
+            if previous:
+                state.update(previous)
+            state.update(
+                status="review" if previous else "clarify", message=answer.strip()[:16000], reply=answer.strip()[:16000]
+            )
+        elif isinstance(question, str) and question.strip():
             state.update(status="clarify", message=question.strip()[:500])
             if reply:
                 state["reply"] = reply[:16000]
@@ -579,8 +648,11 @@ def _run(core, launch_native, root, directory, gateway_port):
             if reply:
                 state["reply"] = reply[:16000]
     except Exception as error:
+        state.pop("prior_review", None)
         state.update(status="failed", message=str(error) or "无法生成实验方案。")
     finally:
+        if state.get("planner_runtime") and state.get("history"):
+            state["history"].append({"role": "assistant", "text": state.get("reply") or state["message"]})
         with _LOCK:
             _save(core, directory, state)
             _ACTIVE.discard(directory)
@@ -682,6 +754,12 @@ def plan_experiment(
                 existing["turns"] = turns
                 request = _native_request(turns, next_revision, previous)
             (directory / "request.txt").write_text(request, encoding="utf-8")
+            if existing.get("planner_runtime"):
+                existing.setdefault("history", []).append({"role": "user", "text": prompt})
+                if existing["status"] == "review":
+                    existing["prior_review"] = {
+                        key: existing[key] for key in ("preview", "summary", "roles") if key in existing
+                    }
             existing.pop("experiment", None)
             existing.pop("preview", None)
             existing.pop("summary", None)
@@ -689,7 +767,7 @@ def plan_experiment(
             existing.update(revision=next_revision, status="planning", message="Agent 正在修改实验方案。")
             return _start_planning(core, launch_native, root, directory, existing, gateway_port)
     binding = core.models.planner_binding(root, planner_runtime, planner_profile)
-    catalog = _catalog(core, root)
+    catalog = _catalog(core, root, shortcut_path=template_path if planner_runtime else "")
     if not catalog:
         raise ValueError("当前平台没有可用于规划的任务模板。")
     if not isinstance(template_path, str) or (template_path and template_path not in catalog):
@@ -707,6 +785,8 @@ def plan_experiment(
     for name in ("corsi-experiment", "corsi-adapter"):
         shutil.copytree(skills / name, workspace / ".agents" / "skills" / name, symlinks=native)
     methods = [item["id"] for item in core.list_method_templates(root)]
+    # Shortcut defaults apply to the initial local preview only, never to the planner's template list.
+    epochs = catalog[template_path].pop("quick_num_epochs", None) if template_path else None
     core.write_managed_json(workspace / "catalog.json", {"templates": list(catalog.values()), "methods": methods})
     request = (
         "这是 RSI Lab 的实验规划任务。先读 .agents/skills/corsi-experiment/SKILL.md 及其引用，"
@@ -737,11 +817,40 @@ def plan_experiment(
             planner_model=planner_model or binding.get("planner_default", ""),
             **binding,
         )
+        state["history"] = [{"role": "user", "text": prompt}]
     if native:
         state["turns"] = [{"user": prompt}]
         request = _native_request(state["turns"], 1, {})
     (directory / "request.txt").write_text(request, encoding="utf-8")
+    if template_path and planner_runtime:
+        # A standalone card already identifies the exact template. No ACP call or
+        # session is needed until the first natural-language revision.
+        row = catalog[template_path]
+        plan = {"base": template_path, "max_attempts": row.get("max_attempts")}
+        if epochs:
+            plan["num_epochs"] = epochs
+        _review(core, root, state, plan, catalog=catalog)
+        state["local_preview"] = True
+        summary = state.get("summary") or {}
+        dataset = summary.get("dataset")
+        num_epochs = summary.get("num_epochs")
+        round_limit = summary.get("round_limit")
+        if dataset and num_epochs and round_limit:
+            state["message"] = (
+                f"已生成 {dataset} 方案，训练 {num_epochs} 个周期，"
+                f"最多优化 {round_limit} 轮。请核对预算，尚未启动实验。"
+            )
+        state["history"].append({"role": "assistant", "text": state["message"]})
+        _save(core, directory, state)
+        return _public(core, directory, state)
     return _start_planning(core, launch_native, root, directory, state, gateway_port)
+
+
+def _mark_started(core, directory, state, run_name):
+    state.update(status="started", run_name=run_name, message="实验已启动。")
+    _record_action(state, f"实验 {run_name} 已启动。")
+    _save(core, directory, state)
+    return _public(core, directory, state)
 
 
 def start_experiment(core, root, job_id, confirm, revision=None):
@@ -761,9 +870,7 @@ def start_experiment(core, root, job_id, confirm, revision=None):
         form = state["form"]
         run_name = form["name"]
         if run_name in core.read_jobs(root)["jobs"] and state.get("experiment"):
-            state.update(status="started", run_name=run_name)
-            _save(core, directory, state)
-            return _public(core, directory, state)
+            return _mark_started(core, directory, state, run_name)
         if form.get("connection_revision", "") != core.models.read(root)["revision"]:
             raise ValueError("模型设置已变更，请重新核对方案后再运行")
         registry = core.models.registry.get()
@@ -792,6 +899,4 @@ def start_experiment(core, root, job_id, confirm, revision=None):
                 "confirm": True,
             },
         )
-        state.update(status="started", run_name=run_name, message="实验已启动。")
-        _save(core, directory, state)
-        return _public(core, directory, state)
+        return _mark_started(core, directory, state, run_name)

@@ -44,7 +44,7 @@
   }
 
   function setConversation(root, id, messages) {
-    if (!root || !id || !Array.isArray(messages)) return;
+    if (!root || !Array.isArray(messages)) return;
     const normalized = [];
     for (const entry of messages) {
       if (!entry || typeof entry !== "object") continue;
@@ -65,7 +65,7 @@
   }
 
   function getConversation(root, id) {
-    if (!root || !id) return [];
+    if (!root) return [];
     return conversations.get(`${root}:${id}`) || [];
   }
 
@@ -94,10 +94,53 @@
     }
   }
 
+  function helpText(text, job) {
+    if (!isStandalone()) return "";
+    const question = text
+      .trim()
+      .replace(/[？?。！!]+$/, "")
+      .trim()
+      .toLowerCase();
+    if (
+      ![
+        "我能说什么",
+        "我可以说什么",
+        "我能问什么",
+        "我可以问什么",
+        "你能做什么",
+        "你能做什么呢",
+        "你能干什么",
+        "你可以做什么",
+        "怎么用",
+        "帮助",
+        "help",
+        "/help",
+      ].includes(question)
+    )
+      return "";
+    if (job?.run_name)
+      return "可以问「进度」「目前有什么问题」「Token 用量」。停止和恢复需要在实验页确认。新建对话可以规划其他实验。";
+    if (job?.status === "review")
+      return "当前方案尚未启动。你可以问「这个方案怎么评估」，或说「把 Token 预算改为 50000」。核对后再确认运行。";
+    return "可以问「有哪些模板」「GEPA 是怎么工作的」，也可以说「帮我设计一个 SearchQA 实验」。确认方案后才会启动实验。";
+  }
+
   function commitJob(root, job, source = "", options = {}) {
     if (!root || !job?.id) return;
     if (options.remember !== false) rememberJob(root, job.id);
-    publish(root, job, source, false, options.messages);
+    const cached = getConversation(root, job.id);
+    let messages = options.messages;
+    if (!messages && job.history?.length) {
+      const last = job.history.at(-1);
+      if (job.history.length > cached.length) messages = job.history;
+      else if (job.status !== "planning" && cached.at(-1)?.status === "streaming" && last.role === "assistant") {
+        messages = [...cached.slice(0, -1), last];
+      } else if (job.status !== "planning" && cached.at(-1)?.role === "user" && last.role === "assistant") {
+        // Local help and progress replies only exist in the browser.
+        messages = [...cached, last];
+      }
+    }
+    publish(root, job, source, false, messages);
   }
 
   function subscribe(listener) {
@@ -176,6 +219,7 @@
     endpoint,
     isStandalone,
     beeEnabled,
+    helpText,
     storedJobId,
     rememberJob,
     clearJob,

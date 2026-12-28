@@ -175,6 +175,9 @@ def test_acp_planner_driver_streams_events_reuses_session_and_rejects_execute_ru
 
         async def send_message(self, text, *, on_event=None, max_turns=None, timeout_sec=None):
             self.prompts.append(text)
+            if "如何评估" in text:
+                answer = '{"answer":"按正确率评估。"}'
+                return TurnResult(output_text=answer, stop_reason="end_turn", events=()), False, None
             if on_event is not None:
                 on_event(AgentEvent(kind="tool_call", payload={"title": "list_templates"}, timestamp=0.0, step_id="s1"))
                 on_event(
@@ -232,7 +235,21 @@ def test_acp_planner_driver_streams_events_reuses_session_and_rejects_execute_ru
         assert rc2 == 0
         assert len(created_hosts) == 1
         assert len(created_hosts[0].prompts) == 2
-        assert (job_dir / "workspace" / "plan-v2.json").is_file()
+        last_plan = job_dir / "workspace" / "plan-v2.json"
+        original = last_plan.read_bytes()
+
+        # A conversational turn must reach the shared job without creating a new plan.
+        (job_dir / "request.txt").write_text("如何评估？", encoding="utf-8")
+        state = core.read_managed_json(job_dir / "status.json")
+        state.update(revision=3, planner_model="", status="planning", prior_review={"preview": "name: sample"})
+        core.write_managed_json(job_dir / "status.json", state)
+        api.load_experiment_assistant()._run(core, driver.launch, root, job_dir, 0)
+        result = core.read_managed_json(job_dir / "status.json")
+        assert result["status"] == "review", result["message"]
+        assert result["reply"] == "按正确率评估。"
+        assert result["preview"] == "name: sample"
+        assert not (job_dir / "workspace" / "plan-v3.json").exists()
+        assert last_plan.read_bytes() == original
     finally:
         driver.close()
     assert created_hosts[0].closed is True

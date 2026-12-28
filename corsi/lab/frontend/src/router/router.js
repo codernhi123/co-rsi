@@ -348,9 +348,10 @@ export async function showRoute() {
   if (page === "detail") {
     state.lastViewedRun = name;
   }
-  $("agentLink").href = agentRouteForRun(page === "detail" ? name : page === "runs" ? state.lastViewedRun : runName);
+  $("agentLink").href = agentRouteForRun(page === "detail" ? name : page === "agent" ? runName : state.lastViewedRun);
   if (page !== "agent") {
-    window.rsiAgent?.leave(page === "settings");
+    // Keep the shadow root and its stylesheet mounted until the workspace changes.
+    window.rsiAgent?.leave(true);
   }
   const request = Symbol(page);
   state.routeRequest = request;

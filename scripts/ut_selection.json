@@ -312,6 +312,7 @@
     },
     "lab-assistant-backend": {
       "sources": [
+        "corsi/lab/config/shortcuts.yaml",
         "corsi/lab/acp_planner.py",
         "corsi/lab/planner_mcp.py",
         "corsi/lab/http.py",
@@ -325,6 +326,7 @@
       ],
       "tests": [
         "tests/unit_tests/plugins/rsi_lab/test_acp_planner.py",
+        "tests/unit_tests/plugins/rsi_lab/test_lab_planning.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab_experiment_assistant.py"
       ]
     },
@@ -374,6 +376,7 @@
         "tests/unit_tests/plugins/rsi_lab/test_case_preflight.py",
         "tests/unit_tests/plugins/rsi_lab/test_external_run_control.py",
         "tests/unit_tests/plugins/rsi_lab/test_game_catalog.py",
+        "tests/unit_tests/plugins/rsi_lab/test_lab_planning.py",
         "tests/unit_tests/plugins/rsi_lab/test_local_model_runner.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab_harness.py",
