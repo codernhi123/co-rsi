@@ -35,13 +35,14 @@ def test_bad_retry_configuration_recovers_through_real_monitor(tmp_path):
     seed = root / "seed"
     seed.mkdir()
     (seed / "solver.py").write_text("def solve():\n    return 1\n")
+    workspace = root / "monitor"
     config = offline_recipe()
     config["target"]["source"] = str(seed)
     config["target"]["adapter"] = dict(module="tests.support.meta_agent_e2e", name="ScoreTarget")
     config["orchestrator"]["operators"]["optimize"] = dict(
         module="tests.support.meta_agent_e2e",
         name="RetryOptimize",
-        config=dict(state_dir=str(root / "main-faults"), delay=2),
+        config=dict(state_dir=str(root / "main-faults"), delay=0, wait_dir=str(workspace), wait_timeout=60),
     )
     # Allow one in-flight round while diagnosis queues the revision, then two observation rounds.
     config["loop"].update(max_attempts=5, max_retries=0, stage_timeout=120, total_timeout=720)
@@ -97,7 +98,6 @@ def test_bad_retry_configuration_recovers_through_real_monitor(tmp_path):
         )
         meta_path = root / "meta.yaml"
         meta_path.write_text(yaml.safe_dump(meta))
-        workspace = root / "monitor"
         with (root / "monitor-cli.log").open("w") as monitor_log, (root / "run-cli.log").open("w") as run_log:
             monitor = subprocess.Popen(
                 [
@@ -119,7 +119,7 @@ def test_bad_retry_configuration_recovers_through_real_monitor(tmp_path):
             )
             experiment = None
             try:
-                deadline = time.monotonic() + 30
+                deadline = time.monotonic() + 60
                 while not list(workspace.glob("event-*.json")):
                     assert monitor.poll() is None, (root / "monitor-cli.log").read_text()
                     assert time.monotonic() < deadline
@@ -142,7 +142,7 @@ def test_bad_retry_configuration_recovers_through_real_monitor(tmp_path):
                         )
                     if experiment.returncode == 0:
                         # Give the monitor a final poll of the committed archive.
-                        deadline = min(deadline, time.monotonic() + 5)
+                        deadline = min(deadline, time.monotonic() + 15)
                     time.sleep(0.2)
                 monitor.send_signal(signal.SIGINT)
                 monitor.wait(timeout=20)

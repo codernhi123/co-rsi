@@ -19,8 +19,13 @@ def test_rejected_round_is_visible_next_round_and_survives_resume(tmp_path, mode
     assert result["reason"] == "attempt_limit"
     log = [json.loads(x) for x in (tmp_path / "history-input.jsonl").read_text().splitlines()]
     assert log[0] == []
-    assert len(log[1]) == 1 and log[1][0]["attempt_id"] == "attempt-0"
-    assert log[1][0]["status"] == "rejected_gate"
+    assert len(log[1]) == 1
+    assert log[1][0]["kind"] == "pitfall"
+    assert "attempt-0" in log[1][0]["summary"] and "rejected_gate" in log[1][0]["summary"]
+    assert root.snapshot_id in log[1][0]["evidence_ids"]
+    assert "not visible" not in log[1][0]["summary"]
+    assert "parent-val" not in log[1][0]["summary"]
+    assert "candidate-val" not in log[1][0]["summary"]
     records = kernel.archive.query(kind="experience_recorded")
     assert len(records) == 2
     text = (kernel.archive.directory / "experience/HISTORY.md").read_text()
@@ -32,9 +37,11 @@ def test_rejected_round_is_visible_next_round_and_survives_resume(tmp_path, mode
     (kernel.archive.directory / "experience/HISTORY.md").unlink()
     kernel.run(root)
     assert len(kernel.archive.query(kind="experience_recorded")) == 2
+    assert len(kernel.run_state.insights()) == 2
     assert (kernel.archive.directory / "experience/HISTORY.md").read_text() == text
     assert len((tmp_path / "history-input.jsonl").read_text().splitlines()) == 2
     if mode == "model":
         assert len((tmp_path / "summary-model.jsonl").read_text().splitlines()) == 2
         assert "本轮调整" in text
+        assert "本轮调整" in log[1][0]["summary"]
         assert kernel.meter.summary(purpose="experience")["known_calls"] == 2
