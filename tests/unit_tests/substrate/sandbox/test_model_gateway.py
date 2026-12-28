@@ -1,6 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """External request authority, independent of candidate traces and preferences."""
 
+import hashlib
 import http.client
 import json
 import urllib.request
@@ -88,7 +89,7 @@ def test_transport_diagnostics_are_safe_and_usage_remains_unknown(
                 model_name="fixed",
                 max_tokens=512,
                 api_key=secret,
-                base_url="http://unused.invalid/v1",
+                base_url=f"http://user:{secret}@unused.invalid:8080/v1/?token={secret}",
             ),
             max_calls=3,
             timeout=10,
@@ -98,6 +99,8 @@ def test_transport_diagnostics_are_safe_and_usage_remains_unknown(
     status, response = gateway.invoke(body())
     record = gateway.audit["records"][0]
     assert status == 502 and gateway.audit["stopped"]
+    route = b"http://unused.invalid:8080/v1/chat/completions"
+    assert record["request_audit"]["upstream_endpoint_sha256"] == hashlib.sha256(route).hexdigest()
     assert record["usage"] is None and record["error_kind"] == kind and record["error_stage"] == stage
     assert record["elapsed_ms"] >= 0
     assert record.get("network_error_type") == network_error
@@ -111,12 +114,57 @@ def test_transport_diagnostics_are_safe_and_usage_remains_unknown(
     assert len(gateway.audit["records"]) == 1
 
 
+@pytest.mark.parametrize("interactive,budget,statuses", [(True, 2, [429, 200]), (False, 2, [429]), (True, 1, [429])])
+def test_local_rate_limit_retry_requires_tools_and_budget(tmp_path, interactive, budget, statuses):
+    import asyncio
+
+    import httpx
+
+    from corsi.substrate.sandbox.gateways.local import run_chat_task
+
+    async def execute(*args, model_address, task_token, settle_model):
+        async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
+            response = await client.post(
+                model_address + "/chat/completions",
+                headers={"Authorization": f"Bearer {task_token}"},
+                json=body(),
+            )
+        assert response.status_code == statuses[-1]
+        audit, cancelled = await settle_model()
+        assert cancelled is None and audit["settlement_complete"] and not audit["violations"]
+        return audit["records"]
+
+    with _chat_replay(tmp_path, count=2, statuses=(429, 200)) as upstream:
+        config = dict(llm=upstream.llm_config(), max_calls=budget, runtime_tools={} if interactive else None)
+        records = asyncio.run(run_chat_task(execute, tmp_path, "fixture", tmp_path, config))
+        assert [record["status_code"] for record in records] == statuses
+        assert len(upstream.requests) == len(statuses)
+        assert upstream.requests[0]["body"] == upstream.requests[-1]["body"]
+
+
+@pytest.mark.parametrize("base_url", ["http:///v1", "file://invalid/v1"])
+def test_invalid_route_rejected_before_connect(tmp_path, monkeypatch, base_url):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid route reached the network")
+
+    monkeypatch.setattr(http.client, "HTTPConnection", unexpected)
+    with server(tmp_path, dict(api_key="fixture", base_url=base_url)) as (gateway, _):
+        assert gateway.invoke(body())[0] == 502
+        record = gateway.audit["records"][0]
+        assert record["error_kind"] == "invalid_response"
+        assert "upstream_endpoint_sha256" not in record["request_audit"]
+
+
 def test_gateway_forces_model_options_meters_and_caps_requests(tmp_path):
     with _chat_replay(tmp_path) as upstream, server(tmp_path, upstream.llm_config()) as (gateway, url):
         llm = upstream.llm_config()
         call(url, body())
         assert len(upstream.requests) == 1
         sent = upstream.requests[0]["body"]
+        audit = gateway.audit["records"][0]["request_audit"]
+        endpoint = llm["base_url"].rstrip("/") + "/chat/completions"
+        assert audit["upstream_endpoint_sha256"] == hashlib.sha256(endpoint.encode()).hexdigest()
+        assert llm["base_url"] not in json.dumps(gateway.audit)
         assert sent["model"] == "fixed-task" and sent["max_tokens"] == 512
         assert sent["reasoning_effort"] == "high"
         with pytest.raises(urllib.error.HTTPError) as error:
@@ -202,9 +250,57 @@ def test_jiuwen_native_retry_after_rate_limit(tmp_path, budget, enabled, expecte
         target = SimpleNamespace(config={"backend": "jiuwenswarm"})
         trace = [dict(type="trusted_model_gateway", records=records, violations=[])]
         assert LocalTarget._recovered_gateway_rate_limit(target, trace, usage)
+        local = SimpleNamespace(config={"backend": "liteagent"})
+        assert not LocalTarget._recovered_gateway_rate_limit(local, trace, usage)
+        assert LocalTarget._recovered_gateway_rate_limit(local, trace, usage, interactive=True)
+        audit = records[-1]["request_audit"]
+        original = audit["upstream_endpoint_sha256"]
+        audit["upstream_endpoint_sha256"] = "different"
+        assert not LocalTarget._recovered_gateway_rate_limit(local, trace, usage, interactive=True)
+        audit["upstream_endpoint_sha256"] = original
         records[-1]["request_audit"]["messages_sha256"] = "different"
         assert not recovered_rate_limits(records)
         assert not LocalTarget._recovered_gateway_rate_limit(target, trace, usage)
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "valid"),
+    [
+        (None, None, False),
+        (None, "a" * 64, False),
+        ("a" * 64, None, False),
+        ("", "", False),
+        ("a" * 63, "a" * 63, False),
+        ("g" * 64, "g" * 64, False),
+        (42, 42, False),
+        ("a" * 64, "b" * 64, False),
+        ("a" * 64, "a" * 64, True),
+    ],
+)
+def test_interactive_retry_requires_matching_endpoint_digests(first, last, valid):
+    from types import SimpleNamespace
+
+    from corsi.adapters.target.local import LocalTarget
+    from corsi.substrate.metering.external_usage import collect_usage
+    from corsi.substrate.sandbox.audit import recovered_rate_limits
+
+    records = [
+        dict(status_code=429, error="Model HTTP 429", retryable_rate_limit=True, usage=None),
+        dict(status_code=200, finish_reason="stop", usage=dict(prompt_tokens=1, completion_tokens=1, total_tokens=2)),
+    ]
+    for row, endpoint in zip(records, (first, last), strict=True):
+        request = dict(messages_sha256="d" * 64, tool_count=1)
+        if endpoint is not None:
+            request["upstream_endpoint_sha256"] = endpoint
+        row.update(model="m", request_audit=request)
+    trace = [dict(type="trusted_model_gateway", records=records, violations=[])]
+    usage = collect_usage(records)
+    local = SimpleNamespace(config={"backend": "liteagent"})
+    assert LocalTarget._recovered_gateway_rate_limit(local, trace, usage, interactive=True) is valid
+    if first is None and last is None:
+        legacy = SimpleNamespace(config={"backend": "jiuwenswarm"})
+        assert LocalTarget._recovered_gateway_rate_limit(legacy, trace, usage)
+    assert recovered_rate_limits(records, require_endpoint=True) == ({0} if valid else set())
 
 
 def test_provider_failure_stops_even_if_candidate_ignores_it(tmp_path):
@@ -289,6 +385,78 @@ def test_c_gateway_preserves_strict_unknown_usage_policy(tmp_path):
         with pytest.raises(urllib.error.HTTPError):
             call(url, body())
         assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "spent,delay,oversleep,expected",
+    [(6, 0, 0, 200), (6, 2, 0, 200), (6, 2, 2, 429), (9, 1, 0, 429), (11, 0, 0, 429)],
+)
+def test_rate_limit_retry_shares_request_deadline(tmp_path, monkeypatch, spent, delay, oversleep, expected):
+    from types import SimpleNamespace
+
+    from corsi.substrate.sandbox.gateways import chat
+
+    now = 100
+    timeouts = []
+    waits = []
+
+    def wait(seconds):
+        nonlocal now
+        waits.append(seconds)
+        now += seconds + oversleep
+        return False
+
+    class TimedConnection(http.client.HTTPConnection):
+        def getresponse(self):
+            nonlocal now
+            timeouts.append(self.timeout)
+            response = super().getresponse()
+            if response.status == 429:
+                now += spent
+            return response
+
+    with (
+        _chat_replay(tmp_path, count=2, statuses=(429, 200)) as upstream,
+        server(tmp_path, upstream.llm_config(), max_calls=2) as (gateway, _),
+    ):
+        monkeypatch.setattr(chat, "time", SimpleNamespace(monotonic=lambda: now))
+        monkeypatch.setattr(gateway._stop_event, "wait", wait)
+        monkeypatch.setattr(http.client, "HTTPConnection", TimedConnection)
+        gateway.config.update(allow_rate_limit_retry=True, rate_limit_backoff=(delay,), timeout=10)
+        assert gateway.invoke(body())[0] == expected
+        assert waits == ([delay] if spent + delay < 10 else [])
+        assert timeouts == ([10, 10 - spent - delay] if expected == 200 else [10])
+        assert len(gateway.audit["records"]) == len(upstream.requests) == len(timeouts)
+        assert not gateway.audit["violations"]
+
+
+def test_rate_limit_stop_wakes_backoff_without_redispatch(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    waiting = threading.Event()
+    with (
+        _chat_replay(tmp_path, count=2, statuses=(429, 200)) as upstream,
+        server(tmp_path, upstream.llm_config(), max_calls=2) as (gateway, _),
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        gateway.config.update(allow_rate_limit_retry=True, rate_limit_backoff=(16,), timeout=60)
+        wait = gateway._stop_event.wait
+
+        def signal_backoff(seconds):
+            waiting.set()
+            return wait(seconds)
+
+        monkeypatch.setattr(gateway._stop_event, "wait", signal_backoff)
+        result = pool.submit(gateway.invoke, body())
+        try:
+            assert waiting.wait(5)
+        finally:
+            audit = gateway.settle(1)
+        assert result.result(timeout=2)[0] == 429
+        assert audit["settlement_complete"] and not audit["violations"]
+        assert len(upstream.requests) == len(audit["records"]) == 1
+        assert audit["records"][0]["status_code"] == 429
 
 
 @pytest.mark.parametrize("budget", [2, 3])

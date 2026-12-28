@@ -931,6 +931,16 @@
         "tests/unit_tests/adapters/benchmark/spreadsheetbench/test_spreadsheetbench.py"
       ]
     },
+    "webarena-verified-experiment-binding": {
+      "sources": [
+        "corsi/adapters/benchmark/registry.py",
+        "corsi/adapters/benchmark/webarena_verified/requirements.txt",
+        "examples/webarena_verified/experiment.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmark/webarena_verified/test_benchmark.py"
+      ]
+    },
     "alfworld-experiment-binding": {
       "sources": [
         "corsi/adapters/benchmark/registry.py",

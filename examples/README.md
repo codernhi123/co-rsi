@@ -38,6 +38,7 @@
 
 以下目录提供可复用的实现、配置片段或独立评估命令。使用方式见各自的说明。
 
+- [WebArena-Verified Shopping Admin 交互评估](webarena_verified/README.md)（[English](webarena_verified/README.en.md)，仅限指定的非 Hard 任务）
 - [Mind2Web 离线逐步动作预测](mind2web/README.md)（仅使用官方 Train 自划开发和验证）
 - [本地命令与外部 Target](target_bridge/README.md)
 - [配置型裁判与准入规则](configured_judge/README.md)

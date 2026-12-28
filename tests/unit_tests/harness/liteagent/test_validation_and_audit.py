@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import pytest
+
 from corsi.adapters.shared.backends import create_target
 from corsi.harness.liteagent import LiteAgent, materialize
 from corsi.harness.liteagent.resources.runtime.workspace import WorkspaceBundle
@@ -47,6 +49,65 @@ class ValidationTests(unittest.TestCase):
         for field, value in (("messages", "invalid"), ("turns", True), ("stop_reason", None)):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Invalid LiteAgent result protocol"):
                 _terminal({**terminal, field: value})
+
+
+@pytest.mark.parametrize(
+    ("interactive", "rejected", "retried", "expected"),
+    [
+        pytest.param(True, None, None, "error", id="missing-digests"),
+        pytest.param(True, "bad", "bad", "error", id="malformed-digests"),
+        pytest.param(True, "a" * 64, "b" * 64, "error", id="different-routes"),
+        pytest.param(True, "a" * 64, "a" * 64, "finished", id="same-route"),
+        pytest.param(False, "a" * 64, "a" * 64, "error", id="non-interactive"),
+    ],
+)
+def test_execute_candidate_metered_rate_limit(tmp_path, interactive, rejected, retried, expected):
+    from corsi.harness.liteagent.runtime.process import execute_candidate
+    from corsi.substrate.metering.external_usage import collect_usage, usage_is_complete
+
+    source = materialize(tmp_path / "candidate")
+    (source / "runtime/agent.py").write_text(
+        "async def run(emit, **request):\n"
+        "    emit({'kind': 'run_end'})\n"
+        "    return dict(stop_reason='completed', answer='done', messages=[], turns=1)\n",
+        encoding="utf-8",
+    )
+    working = tmp_path / "task"
+    working.mkdir()
+
+    # With both receipts present, the target skips its missing-usage recovery check.
+    def record(endpoint, **fields):
+        request = dict(messages_sha256="d" * 64, tool_count=1)
+        if endpoint is not None:
+            request["upstream_endpoint_sha256"] = endpoint
+        usage = dict(prompt_tokens=1, completion_tokens=1, total_tokens=2)
+        return dict(model="m", request_audit=request, usage=usage, **fields)
+
+    async def settle():
+        records = [
+            record(rejected, status_code=429, error="Model HTTP 429", retryable_rate_limit=True),
+            record(retried, status_code=200, finish_reason="stop"),
+        ]
+        return dict(records=records, violations=[]), None
+
+    result = asyncio.run(
+        execute_candidate(
+            source,
+            "audit",
+            working,
+            {"runtime_tools": {"browser": {}} if interactive else None},
+            model_address="http://localhost",
+            task_token="test-token",
+            settle_model=settle,
+        )
+    )
+    assert result.output == "done"
+    assert usage_is_complete(collect_usage(result.usage["model_calls"]))
+    assert result.status == expected
+    if expected == "error":
+        assert "Model HTTP 429" in result.error_message
+    else:
+        assert result.error_message is None
 
 
 class AuditTests(unittest.IsolatedAsyncioTestCase):

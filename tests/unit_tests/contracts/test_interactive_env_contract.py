@@ -278,6 +278,8 @@ def test_env_tools_raises_channel_error_on_500_and_connection_failure(monkeypatc
             return httpx.Response(500, json={"error": "boom"})
 
     monkeypatch.setattr(httpx, "AsyncClient", Fail500Client)
+    with pytest.raises(ValueError):
+        asyncio.run(registered["step"]({"data": [float("nan")]}, None))
     with pytest.raises(EnvironmentChannelError, match="500"):
         asyncio.run(registered["step"]({}, None))
 

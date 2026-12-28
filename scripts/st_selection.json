@@ -221,6 +221,16 @@
       ],
       "live_env": []
     },
+    "adapters-benchmarks-webarena-verified": {
+      "sources": [
+        "corsi/adapters/benchmark/webarena_verified/",
+        "examples/webarena_verified/"
+      ],
+      "replay_e2e": [],
+      "live_env": [
+        "tests/system_tests/adapters/benchmark/webarena_verified/test_browser.py"
+      ]
+    },
     "adapters-benchmarks-alfworld": {
       "sources": [
         "corsi/adapters/benchmark/alfworld/",

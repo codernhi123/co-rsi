@@ -555,12 +555,12 @@ class LocalTarget(Target):
     def allows_incomplete_usage(evidence):
         return evidence.get("recovered_gateway_timeout") is True or evidence.get("recovered_gateway_rate_limit") is True
 
-    def _recovered_gateway_rate_limit(self, trace, usage):
+    def _recovered_gateway_rate_limit(self, trace, usage, *, interactive=False):
         from corsi.substrate.sandbox.audit import verified_rate_limit_recovery
 
-        return self.config["backend"] in {"jiuwenswarm", "jiuwenswarm-source"} and verified_rate_limit_recovery(
-            trace, asdict(usage)
-        )
+        backend = self.config["backend"]
+        enabled = backend in {"jiuwenswarm", "jiuwenswarm-source"} or (interactive and backend == "liteagent")
+        return enabled and verified_rate_limit_recovery(trace, asdict(usage), require_endpoint=backend == "liteagent")
 
     def _recovered_gateway_timeout(self, answer, trace, usage):
         if self.config["backend"] != "liteagent" or not answer.strip():
@@ -728,7 +728,7 @@ class LocalTarget(Target):
             if cancelled is None and not error and not complete:
                 if self._recovered_gateway_timeout(answer, trace, usage):
                     evidence["recovered_gateway_timeout"] = True
-                elif self._recovered_gateway_rate_limit(trace, usage):
+                elif self._recovered_gateway_rate_limit(trace, usage, interactive=env_mode):
                     evidence["recovered_gateway_rate_limit"] = True
             output_id = uuid.uuid4().hex
             artifact = archive.write_json_artifact(f"agent-outputs/{output_id}.json", evidence)

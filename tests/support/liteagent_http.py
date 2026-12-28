@@ -13,6 +13,7 @@ def provider(
     editing=False,
     shell_command=None,
     failures=0,
+    failure_at=None,
     failure_status=500,
     failure_code=None,
     transform=None,
@@ -45,7 +46,7 @@ def provider(
             observe_request(body)
         if observe_headers is not None:
             observe_headers(req.raw_headers)
-        if len(requests) <= failures:
+        if len(requests) <= failures or len(requests) == failure_at:
             return {
                 "status": failure_status,
                 "headers": {"content-type": "application/json"},

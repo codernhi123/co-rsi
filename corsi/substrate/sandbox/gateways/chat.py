@@ -260,10 +260,15 @@ class Gateway:
         self.idle.set()
         self.connections = set()
         self.response_sockets = set()
-        self.closing = self.finalized = False
+        self._stop_event = threading.Event()
+        self.finalized = False
         self.audit = dict(records=[], violations=[], stopped=False, max_calls=config["max_calls"])
         self._session_prefixes = {}
         self.save()
+
+    @property
+    def closing(self):
+        return self._stop_event.is_set()
 
     @property
     def config(self):
@@ -370,7 +375,7 @@ class Gateway:
 
     def stop_dispatch(self):
         with self.lock:
-            self.closing = True
+            self._stop_event.set()
 
     def settle(self, timeout):
         """Stop new dispatch and freeze audit after bounded in-flight billing."""
@@ -490,25 +495,34 @@ class Gateway:
             options = dict(start_stream=start_stream, observe_chunk=observe_chunk)
             if session_id is not None:
                 options["session_id"] = session_id
-            result = self._invoke(request, **options)
-            for delay in self.config.get("rate_limit_backoff", ()):
-                if result[0] != 429:
-                    break
-                with self.lock:
-                    records = self.audit["records"]
-                    if self.closing or not records or not records[-1].get("retryable_rate_limit"):
-                        break
-                    if self.audit["stopped"] or len(records) >= self._base_config["max_calls"]:
-                        break
-                time.sleep(delay)
-                with self.lock:
-                    if self.closing:
-                        break
-                    self.check_quota()
-                result = self._invoke(request, **options)
-            return result
+            return self._invoke(request, **options)
 
     def _invoke(self, request, *, start_stream, observe_chunk, session_id=None):
+        # All physical attempts of one chat completion share the role's timeout.
+        deadline = time.monotonic() + self.config["timeout"]
+        options = dict(start_stream=start_stream, observe_chunk=observe_chunk, session_id=session_id)
+        result = self._attempt(request, deadline, **options)
+        for delay in self.config.get("rate_limit_backoff", ()):
+            if result[0] != 429:
+                break
+            with self.lock:
+                records = self.audit["records"]
+                if self.closing or not records or not records[-1].get("retryable_rate_limit"):
+                    break
+                if self.audit["stopped"] or len(records) >= self._base_config["max_calls"]:
+                    break
+            # Preserve the original rejection if no retry can fit. Settlement
+            # must be able to wake this wait without acquiring request_lock.
+            if delay >= deadline - time.monotonic() or self._stop_event.wait(delay):
+                break
+            with self.lock:
+                if self.closing or time.monotonic() >= deadline:
+                    break
+                self.check_quota()
+            result = self._attempt(request, deadline, **options)
+        return result
+
+    def _attempt(self, request, deadline, *, start_stream, observe_chunk, session_id):
         with self.lock:
             if self.closing:
                 raise ValueError("Trusted model request budget exhausted or gateway stopped")
@@ -615,11 +629,22 @@ class Gateway:
         # Serial requests preserve reservation/count ordering, while settlement
         # can observe active requests without waiting on the network lock.
         started, phase, connection, response_socket = time.monotonic(), "request", None, None
-        deadline = started + self.config["timeout"]
         try:
             parsed = urlsplit(self.config["llm"]["base_url"])
+            hostname = parsed.hostname
+            if not hostname or parsed.scheme not in ("http", "https"):
+                raise ValueError("Expected an HTTP model endpoint with a hostname")
             cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
-            connection = cls(parsed.hostname, parsed.port, timeout=self.config["timeout"])
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Model request deadline exceeded before connection")
+            connection = cls(hostname, parsed.port, timeout=remaining)
+            path = posixpath.join(parsed.path.rstrip("/") or "/", "chat/completions")
+            # Bind the audit to the selected route without retaining credentials,
+            # query strings or the raw provider URL in the task archive.
+            host = f"[{hostname}]" if ":" in hostname else hostname
+            authority = host if parsed.port is None else f"{host}:{parsed.port}"
+            endpoint = f"{parsed.scheme}://{authority}{path}"
             # Connect explicitly below, then never let request()/send() reopen a
             # socket closed by settlement after the last dispatch guard. The
             # standard HTTPConnection default otherwise silently reconnects.
@@ -627,9 +652,9 @@ class Gateway:
             with self.lock:
                 if self.closing:
                     raise TimeoutError("Worker stopped before model dispatch")
+                observed["upstream_endpoint_sha256"] = hashlib.sha256(endpoint.encode()).hexdigest()
                 self.connections.add(connection)
             try:
-                path = posixpath.join(parsed.path.rstrip("/") or "/", "chat/completions")
                 if hasattr(connection, "connect"):
                     connection.connect()
                 with self.lock:

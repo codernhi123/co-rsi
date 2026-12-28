@@ -1,0 +1,48 @@
+name: webarena-verified-shopping-admin
+target:
+  kind: agent
+  backend: liteagent
+  resources: resources
+  components:
+    prompt:
+    - prompts/**
+    skill:
+    - skills/**
+  system_prompt: Use the browser tool to solve the task and the submit tool to report the result.
+  runtime:
+    model_api: chat_completions
+    max_tokens: 2048
+    max_turns: 45
+    max_calls: 45
+    timeout: 900
+    failure_policy: stop
+orchestrator:
+  use: evaluation
+  operators: {}
+loop:
+  scheduling:
+    parallelism: 1
+  max_attempts: 0
+  run_seed: 42
+  stage_timeout: 1200
+  max_retries: 0
+  budget: {}
+evaluation:
+  benchmark:
+    use: webarena_verified
+    config:
+      task_ids: [107]
+      webarena_python: ../../.venvs/webarena/bin/python
+      site_url: http://localhost:7780/admin
+      reset_url: http://localhost:17881/reset
+      auth_file: ../../.venvs/webarena-admin.txt
+      max_steps: 40
+  repetitions: 1
+  # For multiple tasks, remove total_timeout and loop.stage_timeout to infer both.
+  total_timeout: 1080
+  execution_timeout: 960
+  grading_timeout: 60
+  recovery:
+    max_retries: 0
+    initial_delay: 1
+    max_delay: 10

@@ -578,6 +578,7 @@ def test_docker_default_level_dev_mounts_standalone_bind_and_experiment_run_wiri
 
     import yaml
 
+    import corsi.adapters.target.lifecycle as lifecycle
     import corsi.application.experiment_run as experiment_run
     import corsi.kernel.state.run as run_format
     import corsi.substrate.sandbox as sandbox_mod
@@ -694,7 +695,8 @@ def test_docker_default_level_dev_mounts_standalone_bind_and_experiment_run_wiri
     monkeypatch.setattr("corsi.application.doctor.environment_checks", lambda *_args, **_kwargs: [])
     monkeypatch.setattr("corsi.kernel.dispatch.preflight.environment_checks", lambda *_args, **_kwargs: [])
     monkeypatch.setattr("corsi.adapters.benchmark.swebench.reference.broker_readiness", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr("corsi.adapters.target.games.finish.selected_game", lambda *_args, **_kwargs: False)
+    # The fake run creates no snapshots. Lifecycle hooks already captured their predicates at import.
+    monkeypatch.setattr(lifecycle, "requires_final_audit", lambda directory, result: False)
 
     out_dir = tmp_path / "exp-run-dir"
     _view, rc = experiment_run.execute(out_dir, config=exp_path, offline=True)
