@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -58,12 +59,15 @@ def _run(client, doc="x" * 500, cache=None, families=("general", "experiment")):
 
 def test_prompts_and_defaults_match_upstream():
     d = os.path.join(os.path.dirname(rubric.__file__), "prompts")
-    for name, prefix in (
-        ("paper_scoring_rubric.md", "487d6a63"),
-        ("paper_scoring_experiment_rigor.md", "4ba81dd6"),
-    ):
-        with open(os.path.join(d, name), "rb") as f:
-            assert hashlib.sha256(f.read()).hexdigest().startswith(prefix), name
+    expected_prefixes = {
+        "paper_scoring_rubric.md": "487d6a63",
+        "paper_scoring_experiment_rigor.md": "4ba81dd6",
+    }
+    actual_prefixes = {
+        name: hashlib.sha256((Path(d) / name).read_bytes()).hexdigest()[:8]
+        for name in expected_prefixes
+    }
+    assert actual_prefixes == expected_prefixes
     s = DEFAULT_SETTINGS
     assert (s["rubric_samples"], s["temperature"], s["max_validation_retries"]) == (5, 0.1, 3)
     assert (s["dispersion_range"], s["dispersion_mad"]) == (3, 1.0)
@@ -106,12 +110,16 @@ def test_parse_strict(bad):
         parse_review(json.dumps(bad), "general")
 
 
-def test_parse_missing_dimension_and_free_text():
-    missing = _good()
-    del missing["overall"]
-    for text in (json.dumps(missing), "the paper deserves a 7"):
-        with pytest.raises(JudgeOutputError):
-            parse_review(text, "general")
+@pytest.mark.parametrize("kind", ["missing_dimension", "free_text"])
+def test_parse_missing_dimension_and_free_text(kind):
+    if kind == "missing_dimension":
+        missing = _good()
+        del missing["overall"]
+        text = json.dumps(missing)
+    else:
+        text = "the paper deserves a 7"
+    with pytest.raises(JudgeOutputError):
+        parse_review(text, "general")
 
 
 # ---------------------------------------------------------------- score

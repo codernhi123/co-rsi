@@ -227,7 +227,7 @@ def test_visible_binary_files_are_explicitly_omitted_without_allowing_text_rewri
     assert workspace.files["reference.bin"] == b"\xff\xfe\x00"
 
 
-def test_patch_and_critic_bind_manifest_to_actual_candidate():
+def _prepared_rrsi_critic_candidate():
     workspace = Workspace()
     parent = ScopeView("parent", workspace.files)
     feedback = dict(edit_budget=1, components={"prompt": ["prompts/**"]}, untried=["prompt"])
@@ -249,7 +249,6 @@ def test_patch_and_critic_bind_manifest_to_actual_candidate():
         record=artifacts.__setitem__,
     )
     RRSIPatch("improve reliability").optimize(workspace, DiagnosisReport("parent", "train only"), ctx)
-    assert workspace.files["prompts/system.md"] == b"improved instruction"
     candidate = ScopeView("child", workspace.files)
     mutation_metadata = artifacts.get("mutation-metadata")
     assert isinstance(mutation_metadata, dict), "Missing mutation-metadata record"
@@ -257,9 +256,15 @@ def test_patch_and_critic_bind_manifest_to_actual_candidate():
         rrsi_feedback=json.dumps(feedback),
         mutation_metadata=json.dumps(mutation_metadata),
     )
+    diff = (FileChange("prompts/system.md", "modified"),)
+    return workspace, parent, candidate, diff, options, artifacts
+
+
+def test_patch_and_critic_bind_manifest_to_actual_candidate():
+    workspace, parent, candidate, diff, options, artifacts = _prepared_rrsi_critic_candidate()
+    assert workspace.files["prompts/system.md"] == b"improved instruction"
     verdict = json.dumps(dict(accept=True, reason="one general mechanism", components=["prompt"]))
     guard = OperatorContext(call_id="attempt", config=options, llm=Model(verdict), record=artifacts.__setitem__)
-    diff = (FileChange("prompts/system.md", "modified"),)
     assert RRSICritic().check(parent, candidate, diff, {}, guard).accepted
     filter_metadata = artifacts.get("filter-metadata")
     assert isinstance(filter_metadata, dict), "Missing filter-metadata record"
@@ -267,10 +272,20 @@ def test_patch_and_critic_bind_manifest_to_actual_candidate():
     hidden = ScopeView("other", {"prompts/system.md": b"undeclared instruction"})
     with pytest.raises(ValueError, match="differs"):
         RRSICritic().check(parent, hidden, diff, {}, guard)
-    for invalid in ("partial JSON", RuntimeError("provider disconnected")):
-        guard = OperatorContext(call_id="attempt", config=options, llm=Model(invalid), record=artifacts.__setitem__)
-        with pytest.raises((ValueError, RuntimeError)):
-            RRSICritic().check(parent, candidate, diff, {}, guard)
+
+
+@pytest.mark.parametrize(
+    ("invalid", "expected_exc"),
+    [
+        ("partial JSON", ValueError),
+        (RuntimeError("provider disconnected"), RuntimeError),
+    ],
+)
+def test_critic_rejects_invalid_model_responses(invalid, expected_exc):
+    _, parent, candidate, diff, options, artifacts = _prepared_rrsi_critic_candidate()
+    guard = OperatorContext(call_id="attempt", config=options, llm=Model(invalid), record=artifacts.__setitem__)
+    with pytest.raises(expected_exc):
+        RRSICritic().check(parent, candidate, diff, {}, guard)
 
 
 def test_complete_review_limit_and_reserved_slots_are_enforced_before_calls():

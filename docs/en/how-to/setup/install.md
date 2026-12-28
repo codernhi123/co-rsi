@@ -49,7 +49,7 @@ corsi doctor
 Notes:
 
 - `corsi doctor` follows a **check-only, never build** contract: it inspects Python, Docker/Buildx, CPU architecture (Linux `x86_64` or Apple Silicon `arm64`), local image cache, and `.env` credential hints.
-- Default runs execute over zero-image unified ACP without building container images. An optional slim `liteagent` OCI image (`docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .`, or `make image-liteagent` with `CONTAINER_CLI=docker|podman|nerdctl`) is provided for containerized isolation; legacy per-harness fat images (`framework`, `corsi-codex`, `corsi-claude`, `corsi-dsh`, `corsi-pi`, `corsi-jiuwenswarm`, `corsi-corsi`) are retired. In restricted networks or behind domestic mirrors, pass `--build-arg UV_DEFAULT_INDEX=...`, `--build-arg UV_INDEX_URL=...`, and `--build-arg HTTPS_PROXY=...`.
+- Default runs execute over zero-image unified ACP without building container images. An optional slim `liteagent` OCI image (`docker`/`podman`/`nerdctl build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .`) is provided for containerized isolation; legacy per-harness fat images (`framework`, `corsi-codex`, `corsi-claude`, `corsi-dsh`, `corsi-pi`, `corsi-jiuwenswarm`, `corsi-corsi`) are retired. In restricted networks or behind domestic mirrors, pass `--build-arg UV_DEFAULT_INDEX=...`, `--build-arg UV_INDEX_URL=...`, and `--build-arg HTTPS_PROXY=...`.
 - Initialize an editable workspace with `corsi init --dir demo`, or fetch an official example on demand with `corsi example fetch <name> --dest DIR` (`SHA-256` verified).
 
 ## Configure models and check the environment

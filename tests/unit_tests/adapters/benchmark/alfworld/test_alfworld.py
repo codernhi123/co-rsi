@@ -33,9 +33,15 @@ def test_release_is_ordered_and_independent():
     names, paths, games = zip(*data.pins(), strict=True)
     assert names == tuple(f"{s}:{i:04d}" for s, n in {"train": 39, "val": 18, "test": 134}.items() for i in range(n))
     assert len(set(games)) == len(set(paths)) == 191
-    for invalid in (dict(train=39, val=18, test=140), dict(train=57, val=0, test=134), dict(train=2, val=True, test=1)):
-        with pytest.raises(ValueError, match="39/18/134"):
-            data.DATASET.validate_sampling(dict(archive="games.zip", counts=invalid, seed=42))
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [dict(train=39, val=18, test=140), dict(train=57, val=0, test=134), dict(train=2, val=True, test=1)],
+)
+def test_release_rejects_invalid_sampling_counts(invalid):
+    with pytest.raises(ValueError, match="39/18/134"):
+        data.DATASET.validate_sampling(dict(archive="games.zip", counts=invalid, seed=42))
 
 
 @pytest.mark.parametrize("actions", [None, "look", [None], [" "], ["look\nlook"], ["a" * 513], ["look"] * 51])
@@ -54,9 +60,20 @@ def test_only_bound_action_receipts_are_accepted():
     expected = identity(Task("train:0000", "abc", "train", {}), "snapshot")
     report = dict(identity=expected, actions=["look"] * 50)
     assert len(receipt(encode(report), expected)) == 50
-    for invalid in (dict(report, won=True), dict(report, identity=dict(expected, snapshot_id="other")), {}):
-        with pytest.raises(ValueError):
-            receipt(encode(invalid), expected)
+
+
+@pytest.mark.parametrize("mutation", ["extra_field", "wrong_snapshot", "empty"])
+def test_unbound_action_receipts_are_rejected(mutation):
+    expected = identity(Task("train:0000", "abc", "train", {}), "snapshot")
+    report = dict(identity=expected, actions=["look"] * 50)
+    if mutation == "extra_field":
+        invalid = dict(report, won=True)
+    elif mutation == "wrong_snapshot":
+        invalid = dict(report, identity=dict(expected, snapshot_id="other"))
+    else:
+        invalid = {}
+    with pytest.raises(ValueError):
+        receipt(encode(invalid), expected)
 
 
 @pytest.fixture
@@ -241,13 +258,16 @@ def test_session_preserves_failure_priority(tmp_path, monkeypatch, failure):
             exited.set()
             raise failure("simulator stopped")
 
-        monkeypatch.setattr(process, "run_simulator", simulate)
-        expected = ExecutionUncertain if failure is ExecutionUncertain else ValueError
-        with pytest.raises(expected) as error:
+        async def run_session():
             async with process.session(sys.executable, {}, tmp_path, 60):
                 release.set()
                 await exited.wait()
                 raise ValueError("target failed")
+
+        monkeypatch.setattr(process, "run_simulator", simulate)
+        expected = ExecutionUncertain if failure is ExecutionUncertain else ValueError
+        with pytest.raises(expected) as error:
+            await run_session()
         if expected is ValueError:
             assert "RuntimeError" in error.value.__notes__[0]
         else:

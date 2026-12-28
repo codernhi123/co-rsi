@@ -40,7 +40,7 @@ corsi plan --config demo/recipe.yaml
 docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
 ```
 
-Default runs use zero-image unified ACP without building any container image. Pass `--build-arg UV_DEFAULT_INDEX=...` and `--build-arg HTTPS_PROXY=...` when behind mirrors or proxies (`podman` / `nerdctl` work identically, or run `make image-liteagent`).
+Default runs use zero-image unified ACP without building any container image. Pass `--build-arg UV_DEFAULT_INDEX=...` and `--build-arg HTTPS_PROXY=...` when behind mirrors or proxies (`podman` / `nerdctl` work identically).
 
 ### 3. Launch evolution and inspect reports
 
@@ -61,7 +61,7 @@ Inspect `./runs/searchqa-gepa/README.md`, `changes.md`, and `reports/report.json
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `corsi plan` rejects component/Scope pairing | Selected method requirements (such as `skillopt`) are missing | Follow the diagnostic emitted by `corsi plan --format json` to add assets or switch presets |
-| Image build stalls or times out | Slow access to upstream container registry or PyPI | Pass `--build-arg UV_DEFAULT_INDEX=...` and `--build-arg HTTPS_PROXY=...` to `docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .` (or `podman` / `nerdctl` / `make image-liteagent`) |
+| Image build stalls or times out | Slow access to upstream container registry or PyPI | Pass `--build-arg UV_DEFAULT_INDEX=...` and `--build-arg HTTPS_PROXY=...` to `docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .` (or `podman` / `nerdctl`) |
 
 ## Related Reference
 

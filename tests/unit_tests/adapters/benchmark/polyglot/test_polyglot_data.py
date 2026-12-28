@@ -11,9 +11,21 @@ def test_dgm_exact_overlap_and_order():
     small, medium = ids[:10], [*ids[10:41], ids[0], *ids[41:59]]
     result = data.partition(set(ids), small, medium)
     assert result == dict(train=small, val=ids[10:59], test=sorted(ids[59:]))
-    for bad in (medium[:-1], [ids[2], *medium[1:]], ["unknown", *medium[1:]], [ids[0]] * 50, ids[10:60]):
-        with pytest.raises(ValueError):
-            data.partition(set(ids), small, bad)
+
+
+@pytest.mark.parametrize("kind", ["short", "missing_overlap", "unknown", "duplicate", "wrong_len"])
+def test_dgm_rejects_invalid_medium_partition(kind):
+    ids = ["python__dominoes", *(f"go__item{i}" for i in range(224))]
+    small, medium = ids[:10], [*ids[10:41], ids[0], *ids[41:59]]
+    invalid = {
+        "short": medium[:-1],
+        "missing_overlap": [ids[2], *medium[1:]],
+        "unknown": ["unknown", *medium[1:]],
+        "duplicate": [ids[0]] * 50,
+        "wrong_len": ids[10:60],
+    }[kind]
+    with pytest.raises(ValueError):
+        data.partition(set(ids), small, invalid)
 
 
 def test_local_sources_are_checked(tmp_path):

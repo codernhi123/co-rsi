@@ -116,14 +116,14 @@ def test_prepare_inputs_from_committed_selection(tmp_path, monkeypatch, local_co
     transfer = {"from": str(run), "resources": sorted(resources)}
     prepared = prepare_experiment(transfer_config, candidate / "input", offline=True, transfer=transfer)
     assert json.loads((prepared.parent / "transfer-provenance.json").read_bytes()) == provenance
-    for name, state in {**files, **changes}.items():
+    for name, state in {**files, **changes}.items():  # test-lint: allow-loop (verify files from single transfer prepare)
         path = prepared.parent / "source" / name
         assert path.read_bytes() == state.content
         assert bool(path.stat().st_mode & 0o111) == state.executable
     recipe = yaml.safe_load(prepared.read_bytes())
     assert recipe["worker"] is None
     assert recipe["orchestrator"] == dict(use="evaluation", config={}, operators={})
-    for split in ("train", "val", "test"):
+    for split in ("train", "val", "test"):  # test-lint: allow-loop (verify splits from single transfer prepare)
         path = f"dataset/{split}.jsonl"
         assert (prepared.parent / path).read_bytes() == (baseline.parent / path).read_bytes()
 

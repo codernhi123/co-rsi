@@ -68,14 +68,6 @@ def test_usage_meter_accounting_and_cache_skips():
     assert t2["usage"]["input_tokens"] == 150 and t2["call_count"] == 3
     single = add_usage(empty_usage(), attempt_usage(10, 1, 0))
     assert billed_usage([{"usage": single, "cache_hit": True}, {"usage": single, "cache_hit": False}]) == single
-    for bad in (
-        {**empty_usage(), "input_tokens": -1},
-        {**empty_usage(), "input_tokens": "unknown"},
-        {**empty_usage(), "n_unknown": 1},
-        {"input_tokens": 0},
-    ):
-        with pytest.raises(ValueError):
-            validate_usage(bad)
 
 
 class _Scripted:
@@ -203,15 +195,18 @@ def test_request_and_usage(server_url, monkeypatch):
     assert parse_judgment(text)[0] == "B"
 
 
-def test_validate_usage_rejects_bad_counts():
-    for bad in (
+@pytest.mark.parametrize(
+    "bad",
+    [
         {**empty_usage(), "input_tokens": -1},
         {**empty_usage(), "input_tokens": "unknown"},
         {**empty_usage(), "n_unknown": 1},
         {"input_tokens": 0},
-    ):
-        with pytest.raises(ValueError):
-            validate_usage(bad)
+    ],
+)
+def test_validate_usage_rejects_bad_counts(bad):
+    with pytest.raises(ValueError):
+        validate_usage(bad)
 
 
 def test_429_retried_and_exhausted_is_transport_error(server_url):

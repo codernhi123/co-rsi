@@ -81,14 +81,13 @@ def test_orthogonal_minibatch_stops_cleanly_on_budget_exhaustion(tmp_path):
     rt = OrchestrationRuntime(kernel)
     rt.rollout("s0:parent-train", root.snapshot_id)
     with pytest.raises(BudgetExhausted, match="budget_exhausted"):
-        new_snap, _receipt = rt.edit(
+        rt.edit(
             "s0:edit",
             root.snapshot_id,
             _StaticEditor(),
             request=EditTask(instruction="improve"),
             origin_parent_id=root.snapshot_id,
         )
-        rt.rollout("s0:cand-train", new_snap.snapshot_id)
     assert kernel.meter.summary(purpose="target_usage")["known_tokens"] == 5
     # Verify legacy probe module is completely removed.
     with pytest.raises(ImportError):

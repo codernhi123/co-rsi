@@ -534,8 +534,16 @@ def test_ahe_selects_committed_candidate_on_validation(
 
 
 @pytest.mark.usefixtures("direct_evaluation")
-@pytest.mark.parametrize("changes", [[], [{"path": "other.py"}]])
-@pytest.mark.parametrize("source_guard", [True, False])
+@pytest.mark.parametrize(
+    "changes,source_guard",
+    [
+        ([], True),
+        ([{"path": "other.py"}], True),
+        ([], False),
+        ([{"path": "other.py"}], False),
+    ],
+    ids=["empty-source-guard", "wrong-path-source-guard", "empty-resource-guard", "wrong-path-resource-guard"],
+)
 def test_ahe_rejects_manifest_mismatch_before_candidate_train(recipe_config, tmp_path, changes, source_guard):
     overlay = yaml.safe_load((PROJECT / "corsi/algorithm/ahe/recipe.yaml").read_text())
     recipe_config["orchestrator"] = orchestrator = overlay["orchestrator"]
@@ -721,12 +729,11 @@ def test_ahe_does_not_select_when_recovered_validation_stays_incomplete(tmp_path
         ),
     )
     with pytest.raises(RuntimeError, match="AHE Validation recovery is incomplete"):
-        selected = _select_on_validation(
+        _select_on_validation(
             OrchestrationRuntime(kernel),
             [root.snapshot_id, candidate.snapshot_id],
             "score",
         )
-        kernel.evaluate("test-audit", selected, "test")
     restored = EvaluationRecorder(kernel.archive).load(destination)[-1]["report"]
     assert not restored["complete"] and restored["items"][1]["failure_kind"] == "retry_exhausted"
     assert restored["items"][0] == original["items"][0]

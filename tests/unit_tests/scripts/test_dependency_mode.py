@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import shutil
-import tomllib
 
 import pytest
+import tomllib
 
 from corsi import __version__, get_version
 from corsi.cli import main as cli_main

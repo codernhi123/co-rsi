@@ -78,7 +78,8 @@ def implementation_identity():
 
 
 class Orchestrator:
-    def recover(self, ctx):
+    @staticmethod
+    def recover(ctx):
         # Stable per-slot keys and round plans replace the serial recovery policy.
         pass
 

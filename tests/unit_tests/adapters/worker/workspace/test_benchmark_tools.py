@@ -364,19 +364,36 @@ def test_workswarm_tools_model_connection_env_validation(monkeypatch):
     with pytest.raises(SystemExit):
         parser.parse_args([*base, "--unknown-flag", "1"])
 
-    bad_cases = [
-        ([*base, "--api-base", "https://gateway.example/v1", "--api-key-env", "K"], {"K": "v"}),
-        ([*base, "--model", "m", "--api-base", "https://gateway.example/v1"], {"K": "v"}),
-        ([*base, "--model", "m", "--model-provider", "OpenAI"], {}),
-        ([*base, "--model", "m", "--api-base", "https://user:pass@gateway.example/v1", "--api-key-env", "K"], {"K": "v"}),
-        ([*base, "--model", "m", "--api-base", "https://gateway.example/v1", "--api-key-env", "NOT-VALID"], {}),
-        ([*base, "--model", "m", "--api-base", "https://gateway.example/v1", "--api-key-env", "MISSING_KEY"], {}),
-        ([*base, "--model", "m", "--api-base", "https://gateway.example/v1", "--api-key-env", "K"], {"K": "a\nb"}),
+
+@pytest.mark.parametrize(
+    ("extra_args", "env"),
+    [
+        (["--api-base", "https://gateway.example/v1", "--api-key-env", "K"], {"K": "v"}),
+        (["--model", "m", "--api-base", "https://gateway.example/v1"], {"K": "v"}),
+        (["--model", "m", "--model-provider", "OpenAI"], {}),
+        (["--model", "m", "--api-base", "https://user:pass@gateway.example/v1", "--api-key-env", "K"], {"K": "v"}),
+        (["--model", "m", "--api-base", "https://gateway.example/v1", "--api-key-env", "NOT-VALID"], {}),
+        (["--model", "m", "--api-base", "https://gateway.example/v1", "--api-key-env", "MISSING_KEY"], {}),
+        (["--model", "m", "--api-base", "https://gateway.example/v1", "--api-key-env", "K"], {"K": "a\nb"}),
+    ],
+)
+def test_workswarm_tools_model_connection_env_rejects_invalid(extra_args, env):
+    from corsi.adapters.worker.agentic import workswarm_tools
+
+    parser = workswarm_tools.build_parser()
+    base = [
+        "/tmp/sock",
+        "30",
+        "--_prompt-file",
+        "/tmp/TASK.md",
+        "--cwd",
+        "/tmp",
+        "--project-dir",
+        "/tmp/project",
     ]
-    for argv, env in bad_cases:
-        parsed = parser.parse_args(argv)
-        with pytest.raises(ValueError):
-            workswarm_tools._model_connection_env(parsed, base_env=env)
+    parsed = parser.parse_args([*base, *extra_args])
+    with pytest.raises(ValueError):
+        workswarm_tools._model_connection_env(parsed, base_env=env)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Unix domain stage tool socket requires POSIX")

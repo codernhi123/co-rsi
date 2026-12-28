@@ -101,18 +101,24 @@ def test_parse_ok_fenced_and_strict():
     assert "untrusted" in m[0]["content"] and "<document_A>\ndoc a\n</document_A>" in m[1]["content"]
     assert parse_judgment(json.dumps(_good()))[0] == "A"
     assert parse_judgment("```json\n" + json.dumps(_good("B")) + "\n```")[0] == "B"
-    for bad in (
-        "A is better",
-        "Winner: " + json.dumps(_good()),
-        json.dumps({"winner": "A"}),
-        json.dumps({**_good(), "winner": "C"}),
-    ):
-        with pytest.raises(JudgeOutputError):
-            parse_judgment(bad)
     g = _good()
     del g["dimensions"]["clarity"]
     with pytest.raises(JudgeOutputError):
         parse_judgment(json.dumps(g))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "A is better",
+        "Winner: " + json.dumps(_good()),
+        json.dumps({"winner": "A"}),
+        json.dumps({**_good(), "winner": "C"}),
+    ],
+)
+def test_parse_rejects_invalid_output(bad):
+    with pytest.raises(JudgeOutputError):
+        parse_judgment(bad)
 
 
 # ---------------------------------------------------------------- normalization
@@ -268,7 +274,7 @@ def _run(client, parent, cand, seed=0, cache=None, **kw):
 
 def test_v05_clear_improvement_and_same_document():
     seen = set()
-    for seed in (0, 3):
+    for seed in (0, 3):  # test-lint: allow-loop (accumulates assignments across seeds to assert both orders appear)
         seen.add(assign("t|p|c", seed)["X"])
         assert _run(FakePairwiseJudge("longer"), "short", "much longer text", seed)["outcome"] == "candidate_win"
     assert seen == {"parent", "candidate"}

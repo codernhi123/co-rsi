@@ -9,12 +9,12 @@ import json
 import subprocess
 import sys
 import threading
-import tomllib
 import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
 
 import pytest
+import tomllib
 import yaml
 
 import corsi
@@ -168,10 +168,15 @@ def test_suite3_dockerfiles_have_no_legacy_paths_and_stay_outside_corsi() -> Non
     assert not (PROJECT / "compose.yaml").exists()
     assert not (PROJECT / "corsi" / "substrate" / "container").exists()
     assert not list((PROJECT / "corsi").rglob("*Dockerfile*"))
+    hits = []
     for path in candidates:
         content = path.read_text(encoding="utf-8")
-        for marker in forbidden_markers:
-            assert marker not in content, f"{path.relative_to(PROJECT)} still references removed layout marker {marker!r}"
+        hits.extend(
+            (str(path.relative_to(PROJECT)), marker)
+            for marker in forbidden_markers
+            if marker in content
+        )
+    assert not hits, f"Removed layout markers still referenced: {hits}"
 
 
 # ---------------------------------------------------------------------------

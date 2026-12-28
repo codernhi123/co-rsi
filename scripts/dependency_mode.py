@@ -11,9 +11,9 @@ import logging
 import re
 import sys
 from pathlib import Path
-from tomllib import loads as load_toml
 
 from packaging.requirements import InvalidRequirement, Requirement
+from tomllib import loads as load_toml
 
 ROOT = Path(__file__).resolve().parents[1]
 HARDCODED_PIN_RE = re.compile(r"\b(openjiuwen|openai)==[0-9A-Za-z._+-]+")

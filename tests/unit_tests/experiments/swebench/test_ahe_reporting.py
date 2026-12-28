@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from corsi.algorithm.ahe.swebench.trace import evaluation_observations
 from corsi.report import evolution_evidence, swebench_evidence
 from corsi.report.swebench_reading import _dsh_sources, _trace_checks
@@ -172,7 +174,7 @@ def test_swebench_evidence_joins_change_hypotheses_to_the_cited_train_items(tmp_
     assert evolution_evidence.collect_evolution_evidence(Archive(), report) == {}
 
 
-def test_unrelated_recipe_ignores_private_evidence():
-    for grader in ("swebench:official", "other:fixture"):
-        report = dict(recipe=dict(orchestrator="population", grader=grader))
-        assert evolution_evidence.collect_evolution_evidence(None, report) == {}
+@pytest.mark.parametrize("grader", ["swebench:official", "other:fixture"])
+def test_unrelated_recipe_ignores_private_evidence(grader):
+    report = dict(recipe=dict(orchestrator="population", grader=grader))
+    assert evolution_evidence.collect_evolution_evidence(None, report) == {}

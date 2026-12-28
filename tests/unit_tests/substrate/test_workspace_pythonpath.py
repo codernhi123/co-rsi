@@ -105,10 +105,13 @@ def test_workspace_import_scope_isolates_same_name_packages_nesting_and_exceptio
         assert importlib.import_module("dup_ws_pkg").ORIGIN == "A"
 
         # Exception inside inner scope still restores outer state.
-        with pytest.raises(RuntimeError, match="boom"):
+        def _raise_in_inner_scope():
             with WorkspaceImportScope([ws_c]):
                 assert importlib.import_module("only_c_mod").ORIGIN == "only_C"
                 raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            _raise_in_inner_scope()
         assert active_pythonpath() == (str(ws_a.resolve()),)
         assert "only_c_mod" not in sys.modules
         assert str(ws_c.resolve()) not in sys.path

@@ -93,7 +93,20 @@ def test_evaluator_reports_judged_mean_score_without_coercing_no_verdict() -> No
     validate_report(legacy_report)
 
 
-def test_validate_report_rejects_invalid_optional_verdict_summary_fields() -> None:
+@pytest.mark.parametrize(
+    ("bad_field", "bad_value"),
+    [
+        ("judged_mean_score", float("nan")),
+        ("judged_mean_score", True),
+        ("judged_mean_score", "0.5"),
+        ("no_verdict_count", -1),
+        ("no_verdict_count", True),
+        ("no_verdict_count", 1.5),
+        ("guardrail_rejected_count", -1),
+        ("guardrail_rejected_count", False),
+    ],
+)
+def test_validate_report_rejects_invalid_optional_verdict_summary_fields(bad_field: str, bad_value: object) -> None:
     tasks = (Task("t1", "c1", "val", {"prompt": "one"}),)
     benchmark = _AccuracyBenchmark()
     evaluator = Evaluator(
@@ -115,20 +128,10 @@ def test_validate_report_rejects_invalid_optional_verdict_summary_fields() -> No
     none_mean["judged_mean_score"] = None
     validate_report(none_mean)
 
-    for bad_field, bad_value in (
-        ("judged_mean_score", float("nan")),
-        ("judged_mean_score", True),
-        ("judged_mean_score", "0.5"),
-        ("no_verdict_count", -1),
-        ("no_verdict_count", True),
-        ("no_verdict_count", 1.5),
-        ("guardrail_rejected_count", -1),
-        ("guardrail_rejected_count", False),
-    ):
-        broken = copy.deepcopy(base_report)
-        broken[bad_field] = bad_value
-        with pytest.raises(ValueError):
-            validate_report(broken)
+    broken = copy.deepcopy(base_report)
+    broken[bad_field] = bad_value
+    with pytest.raises(ValueError):
+        validate_report(broken)
 
 
 def test_outcome_from_task_eval_result_and_all_no_verdict_summary() -> None:

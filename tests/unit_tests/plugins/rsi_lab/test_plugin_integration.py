@@ -25,7 +25,7 @@ def test_api_and_chat_tools_share_only_their_own_installed_core(tmp_path, monkey
         spec.loader.exec_module(module)
         return module
 
-    for installation in ("first", "second"):
+    for installation in ("first", "second"):  # test-lint: allow-loop (installs two instances to verify cross-instance isolation)
         directory = tmp_path / installation
         directory.mkdir()
         for name in (

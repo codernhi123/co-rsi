@@ -480,7 +480,7 @@ class BadFixedInvalidModuleOrch:
         assert "corsi.substrate" in reasons
         assert "corsi.kernel" in reasons
 
-        for cls_name in (
+        for cls_name in (  # test-lint: allow-loop (validate error classes from shared generated fixture module)
             "BadSigOrch",
             "ExtraArgOrch",
             "BadInitOrch",
@@ -911,12 +911,6 @@ class SubOrch:
 """,
     )
     with WorkspaceImportScope([tmp_path]):
-        for forbidden in ("composite", "evaluation"):
-            with pytest.raises(ConfigurationError, match="cannot be used as a composite sub_orchestrator"):
-                composite.normalize_config(
-                    {"stages": [{"id": "bad", "sub_orchestrator": forbidden, "operators": {}}]}
-                )
-
         cfg = composite.normalize_config(
             {
                 "stages": [
@@ -946,3 +940,11 @@ class SubOrch:
         }
         with pytest.raises(ConfigurationError, match="fixed"):
             composite.extract_stage_operators(conflict_cfg)
+
+
+@pytest.mark.parametrize("forbidden", ["composite", "evaluation"])
+def test_composite_rejects_builtin_recursion(forbidden: str):
+    from corsi.orchestration.orchestrator import composite
+
+    with pytest.raises(ConfigurationError, match="cannot be used as a composite sub_orchestrator"):
+        composite.normalize_config({"stages": [{"id": "bad", "sub_orchestrator": forbidden, "operators": {}}]})

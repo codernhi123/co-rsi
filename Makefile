@@ -1,16 +1,15 @@
-.PHONY: help lint test st image-liteagent
+.PHONY: help lint test test-pr test-st
 
 PYTHON ?= uv run --no-sync python
 BASE ?= HEAD
-ST_BASE ?= upstream/develop
-CONTAINER_CLI ?= docker
+PR_BASE ?= upstream/develop
 
 help:
 	@echo "Targets:"
-	@echo "  make lint            Run diff-aware CodeCheck (Python + JS/Biome, BASE=$(BASE)), arch checks, and selection rules"
-	@echo "  make test            Run scoped unit tests (Python UT + frontend JS) via select_ut.py and select_fe.py"
-	@echo "  make st              Run scoped local system tests with xdist & content cache (ST_BASE=$(ST_BASE), ST_ARGS=--no-cache)"
-	@echo "  make image-liteagent Build optional OCI sandbox image corsi-liteagent:latest (CONTAINER_CLI=$(CONTAINER_CLI))"
+	@echo "  make lint      Run diff-aware CodeCheck (Python + JS/Biome, BASE=$(BASE)), arch checks, and selection rules"
+	@echo "  make test      Run scoped unit tests (Python UT + frontend JS) for local changes (ARGS=...)"
+	@echo "  make test-pr   Run scoped unit tests for branch + workspace from merge-base (PR_BASE=$(PR_BASE), ARGS=...)"
+	@echo "  make test-st   Run scoped local system tests with xdist & content cache (PR_BASE=$(PR_BASE), ARGS=--no-cache)"
 
 lint:
 	$(PYTHON) scripts/agent_lint/python_rules.py --base $(BASE)
@@ -21,11 +20,11 @@ lint:
 	$(PYTHON) scripts/select_fe.py --check-rules
 
 test:
-	$(PYTHON) scripts/select_ut.py --run $(UT_ARGS)
+	$(PYTHON) scripts/select_ut.py --run $(ARGS)
 	$(PYTHON) scripts/select_fe.py --run $(FE_ARGS)
 
-st:
-	$(PYTHON) scripts/select_st.py --run-local --base $(ST_BASE) --head HEAD $(ST_ARGS)
+test-pr:
+	$(PYTHON) scripts/select_ut.py --run --base $(PR_BASE) --head HEAD $(ARGS)
 
-image-liteagent:
-	$(CONTAINER_CLI) build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
+test-st:
+	$(PYTHON) scripts/select_st.py --run-local --base $(PR_BASE) --head HEAD $(ARGS)

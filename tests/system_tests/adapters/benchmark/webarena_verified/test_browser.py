@@ -464,29 +464,42 @@ def test_site_exclusion_and_control_channel(tmp_path):
 @pytest.mark.parametrize(
     "case",
     [
+        "loading",
+        "admin-loading",
+        "stuck-mask",
+        "form-after-click",
+        "grid-after-click",
+        "viewport",
+        "paged",
+        "controls",
+        "actions",
+        "popup",
+    ],
+)
+def test_capture_page_and_interaction_boundaries(tmp_path, case, monkeypatch):
+    _run_capture_boundary_case(tmp_path, case, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
         "blocked",
         "late",
         "poll",
         "redirect",
         "foreign-redirect",
-        "viewport",
-        "loading",
-        "admin-loading",
-        "form-after-click",
-        "grid-after-click",
-        "stuck-mask",
         "pending",
-        "paged",
-        "controls",
-        "popup",
         "submit-post",
         "limit-post",
         "bad-submit",
-        "actions",
         "scope",
     ],
 )
-def test_capture_boundaries(tmp_path, case, monkeypatch):
+def test_capture_network_and_lifecycle_boundaries(tmp_path, case, monkeypatch):
+    _run_capture_boundary_case(tmp_path, case, monkeypatch)
+
+
+def _run_capture_boundary_case(tmp_path, case, monkeypatch):
     pytest.importorskip("playwright")
     login = "fake:fixture"
     auth = tmp_path / "auth"
@@ -698,7 +711,7 @@ def test_public_demo_evaluate_and_resume_on_loopback(tmp_path, failures):
             MODEL_NAME=llm["model_name"],
             NO_PROXY="127.0.0.1,localhost",
         )
-        for args in (["--config", str(recipe), "--offline"], ["--resume"]):
+        for args in (["--config", str(recipe), "--offline"], ["--resume"]):  # test-lint: allow-loop
             result = subprocess.run(
                 [sys.executable, "-m", "corsi", "evaluate", "--output", str(output), *args],
                 cwd=PROJECT,

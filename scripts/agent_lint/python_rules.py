@@ -49,22 +49,26 @@ import tokenize
 from pathlib import Path
 
 RULE_SOURCES = {
-    "G.FMT.02": "ruff:E501",
+    "G.FMT.02": "ruff:E501 + ast:type_ignore_line_length(diff)",
     "G.FMT.03": "ruff:E302,E306",
     "G.FMT.07": "ruff:I + ast:py311_stdlib_import_order(diff)",
-    "G.NAM.01": "ruff:N802 + ast:module_const,func_name(diff)",
+    "G.FMT.08": "ast:single_line_def",
+    "G.NAM.01": "ruff:N802 + ast:module_const,self_attr,func_name(diff)",
     "G.NAM.04": "ruff:A002 + ast:builtin_arg_name(diff)",
     "G.SER.03": "ast:yaml_load",
     "G.PSL.03": "ast:sys_path_insert_zero",
     "G.TES.01": "ruff:S101",
     "G.ERR.07": "ruff:S110,S112",
+    "G.ERR.11": "ast:sys_exit_in_func(diff)",
     "G.ERR.13": "ruff:TRY203 + ast:bare_reraise",
-    "G.CLS.11": "ruff:SLF001 + ast:nested_private_attr(diff)",
-    "G.LOG.02": "ruff:T201",
-    "G.CLS.07": "ruff:PLR6301(diff)",
+    "G.CLS.11": "ruff:SLF001 + ast:nested_private_attr,upstream_noqa(diff)",
+    "G.LOG.02": "ruff:T201,TID251",
+    "G.CLS.07": "ruff:PLR6301(diff) + ast:stub_method(diff)",
     "G.FNM.01": "pylint:W0102",
     "G.FNM.03": "ast:too_many_args(diff)",
-    "G.VAR.03": "pylint:W0621",
+    "G.FNM.05": "ast:too_many_return_values(diff)",
+    "G.FIO.01": "ast:os_open_mode(diff)",
+    "G.VAR.03": "pylint:W0621 + ast:local_import_shadow(diff)",
     "G.EXP.05": "pylint:W0640",
     "G.ERR.09": "pylint:W0705 + ast:tuple_subclass",
     "G.TYP.05": "pylint:W0109",
@@ -77,6 +81,10 @@ RULE_SOURCES = {
     "G.FMT.04": "ast:slice_colon_space",
     "G.TYP.08": "ast:type_check_with_exemptions(diff)",
     "G.FIO.05": "ast:path_sep_concat(diff)",
+    "G.EXP.03": "ruff:E731 + ast:upstream_noqa(diff)",
+    "T.PRM.01": "ast:test_loop_parametrize(diff)",
+    "T.PRM.02": "ast:test_cartesian_parametrize(diff)",
+    "T.PRM.03": "ast:test_large_parametrize(diff)",
 }
 
 PYLINT_RULE_MAP = {
@@ -96,10 +104,44 @@ _BUILTIN_EXCEPTIONS = {
     for name, obj in vars(builtins).items()
     if isinstance(obj, type) and issubclass(obj, BaseException)
 }
+_DOTTED_STDLIB_EXCEPTIONS: dict[str, tuple[type[BaseException], ...]] = {}
+
+
+def _load_dotted_exceptions() -> dict[str, tuple[type[BaseException], ...]]:
+    import asyncio
+    import json
+    import re as _re
+    import socket
+    import ssl
+    import subprocess as _subprocess
+    import urllib.error
+
+    return {
+        "json.JSONDecodeError": (json.JSONDecodeError,),
+        "asyncio.CancelledError": (asyncio.CancelledError,),
+        "asyncio.TimeoutError": (asyncio.TimeoutError,),
+        "socket.timeout": (socket.timeout,),
+        "socket.error": (socket.error,),
+        "ssl.SSLError": (ssl.SSLError,),
+        "urllib.error.HTTPError": (urllib.error.HTTPError,),
+        "urllib.error.URLError": (urllib.error.URLError,),
+        "subprocess.TimeoutExpired": (_subprocess.TimeoutExpired,),
+        "subprocess.CalledProcessError": (_subprocess.CalledProcessError,),
+        "subprocess.SubprocessError": (_subprocess.SubprocessError,),
+        "re.error": (_re.error,),
+    }
+
+
+_DOTTED_STDLIB_EXCEPTIONS = _load_dotted_exceptions()
+_UPSTREAM_IGNORED_NOQA = re.compile(r"#\s*noqa:\s*[^#\n]*\b(SLF001|E731)\b", re.IGNORECASE)
+_TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore\b")
+_MAX_LINE_LENGTH = 120
+_MAX_RETURN_TUPLE = 5
 _TYPE_COMPARE_OPS = (ast.Is, ast.IsNot, ast.Eq, ast.NotEq, ast.In, ast.NotIn)
 _EXACT_NUMERIC_TYPES = frozenset({"int", "float"})
 _BUILTIN_ARG_NAMES = frozenset(n for n in vars(builtins) if not (n.startswith("__") and n.endswith("__")))
 _PY311_COMPAT_THIRD_PARTY = frozenset({"tomllib"})
+_EXCLUDED_ROOTS = frozenset({"examples"})
 _PRE_PY311_STDLIB = frozenset(sys.stdlib_module_names) - _PY311_COMPAT_THIRD_PARTY
 _KEY_ERROR_GUARDS = frozenset({"KeyError", "LookupError", "Exception", "BaseException"})
 _MAX_FUNCTION_ARGS = 10
@@ -211,6 +253,8 @@ def changed_lines(root: Path, rel: Path, *, base: str = "HEAD") -> set[int] | No
 def _is_valid_python_rel(root: Path, rel: Path) -> bool:
     if rel.suffix != ".py":
         return False
+    if rel.parts and rel.parts[0] in _EXCLUDED_ROOTS:
+        return False
     full = root / rel
     return full.is_file() and not full.is_symlink()
 
@@ -284,20 +328,34 @@ def _is_single_arg_type_call(expr: ast.AST) -> bool:
     )
 
 
+def _resolve_exception_classes(expr: ast.AST | None) -> list[tuple[str, type[BaseException]]]:
+    if expr is None:
+        return []
+    elts = expr.elts if isinstance(expr, ast.Tuple) else [expr]
+    resolved: list[tuple[str, type[BaseException]]] = []
+    for elt in elts:
+        if isinstance(elt, ast.Name) and elt.id in _BUILTIN_EXCEPTIONS:
+            resolved.append((elt.id, _BUILTIN_EXCEPTIONS[elt.id]))
+        elif isinstance(elt, ast.Attribute):
+            dotted = ast.unparse(elt)
+            if dotted in _DOTTED_STDLIB_EXCEPTIONS:
+                for cls in _DOTTED_STDLIB_EXCEPTIONS[dotted]:
+                    resolved.append((dotted, cls))
+    return resolved
+
+
 def _check_err_09(tree: ast.AST, rel_str: str, source_lines: list[str]) -> list[str]:
     issues: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.ExceptHandler) or not isinstance(node.type, ast.Tuple):
             continue
-        classes = [
-            (elt.id, _BUILTIN_EXCEPTIONS[elt.id])
-            for elt in node.type.elts
-            if isinstance(elt, ast.Name) and elt.id in _BUILTIN_EXCEPTIONS
-        ]
+        classes = _resolve_exception_classes(node.type)
         found_pair: tuple[str, str] | None = None
         for idx, (name_a, cls_a) in enumerate(classes):
             next_idx = idx + 1
             for name_b, cls_b in classes[next_idx:]:
+                if cls_a is cls_b:
+                    continue
                 if issubclass(cls_a, cls_b):
                     found_pair = (name_a, name_b)
                     break
@@ -503,6 +561,7 @@ def _check_fmt_07_compat(
 ) -> list[str]:
     issues: list[str] = []
     seen_compat_mod: str | None = None
+    seen_compat_stmt: ast.stmt | None = None
     for stmt in tree.body:
         roots = _top_level_import_roots(stmt)
         if not roots:
@@ -510,13 +569,17 @@ def _check_fmt_07_compat(
         compat_root = next((root for root in roots if root in _PY311_COMPAT_THIRD_PARTY), None)
         if compat_root is not None:
             seen_compat_mod = compat_root
+            seen_compat_stmt = stmt
             continue
         if seen_compat_mod is None:
             continue
         stdlib_root = next((root for root in roots if root in _PRE_PY311_STDLIB), None)
-        if stdlib_root is None or not _line_intersects(stmt, lines):
+        if stdlib_root is None:
             continue
-        if _is_suppressed(source_lines, stmt.lineno, "G.FMT.07"):
+        touched = _line_intersects(stmt, lines) or (
+            seen_compat_stmt is not None and _line_intersects(seen_compat_stmt, lines)
+        )
+        if not touched or _is_suppressed(source_lines, stmt.lineno, "G.FMT.07"):
             continue
         issues.append(
             f"{rel_str}:{stmt.lineno}: G.FMT.07 标准库导入 '{stdlib_root}' 不应位于 '{seen_compat_mod}' 之后"
@@ -591,14 +654,41 @@ def _walk_scope_nodes(body: list[ast.stmt]):
         stack.extend(reversed(children))
 
 
-def _handler_catches_builtin_base(handler: ast.ExceptHandler) -> bool:
-    if handler.type is None:
+def _later_catches_strict_superclass(
+    handler: ast.ExceptHandler,
+    later: list[ast.ExceptHandler],
+) -> bool:
+    if not later:
+        return False
+    if any(other.type is None for other in later):
         return True
-    if isinstance(handler.type, ast.Name):
-        return handler.type.id in _BUILTIN_EXCEPTIONS
+    later_resolved = _resolve_exception_classes_many(later)
+    later_classes = [cls for _, cls in later_resolved]
+    if BaseException in later_classes:
+        return True
     if isinstance(handler.type, ast.Tuple):
-        return any(isinstance(elt, ast.Name) and elt.id in _BUILTIN_EXCEPTIONS for elt in handler.type.elts)
-    return False
+        current_elts = handler.type.elts
+    else:
+        current_elts = [handler.type] if handler.type else []
+    if not current_elts:
+        return False
+    current_resolved = _resolve_exception_classes(handler.type)
+    if len(current_resolved) < len(current_elts):
+        # Project-defined exception: exempt when a later handler catches a broad parent.
+        return any(cls in (Exception, RuntimeError, ValueError) for cls in later_classes)
+    if not later_classes:
+        return False
+    return all(
+        any(later_cls is not cur_cls and issubclass(cur_cls, later_cls) for later_cls in later_classes)
+        for _, cur_cls in current_resolved
+    )
+
+
+def _resolve_exception_classes_many(handlers: list[ast.ExceptHandler]) -> list[tuple[str, type[BaseException]]]:
+    items: list[tuple[str, type[BaseException]]] = []
+    for other in handlers:
+        items.extend(_resolve_exception_classes(other.type))
+    return items
 
 
 def _is_bare_reraise_handler(handler: ast.ExceptHandler) -> bool:
@@ -615,7 +705,7 @@ def _check_err_13(tree: ast.AST, rel_str: str, source_lines: list[str]) -> list[
                 continue
             next_idx = idx + 1
             later = node.handlers[next_idx:]
-            if any(_handler_catches_builtin_base(other) for other in later):
+            if _later_catches_strict_superclass(handler, later):
                 continue
             if _is_suppressed(source_lines, handler.lineno, "G.ERR.13"):
                 continue
@@ -846,10 +936,274 @@ def _check_fio_05(tree: ast.AST, rel_str: str, source_lines: list[str], lines: s
     return issues
 
 
+def _check_fmt_08(tree: ast.AST, rel_str: str, source_lines: list[str]) -> list[str]:
+    issues: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if len(node.body) != 1 or node.body[0].lineno != node.lineno:
+            continue
+        if _is_suppressed(source_lines, node.lineno, "G.FMT.08"):
+            continue
+        issues.append(
+            f"{rel_str}:{node.lineno}: G.FMT.08 函数/方法体不应与 def 写在同一行（Protocol 存根也须换行）"
+        )
+    return issues
+
+
+def _check_fmt_02_type_ignore_length(rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
+    issues: list[str] = []
+    for idx, line in enumerate(source_lines, 1):
+        if lines is not None and idx not in lines:
+            continue
+        if len(line) <= _MAX_LINE_LENGTH or not _TYPE_IGNORE_RE.search(line):
+            continue
+        if _is_suppressed(source_lines, idx, "G.FMT.02"):
+            continue
+        issues.append(
+            f"{rel_str}:{idx}: G.FMT.02 含 '# type: ignore' 的物理行过长（{len(line)}/{_MAX_LINE_LENGTH}），"
+            "Ruff E501 默认豁免但上游 CodeCheck 仍会报错"
+        )
+    return issues
+
+
+def _check_fnm_05(tree: ast.AST, rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
+    issues: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Return) or not isinstance(node.value, ast.Tuple):
+            continue
+        if len(node.value.elts) <= _MAX_RETURN_TUPLE or not _line_intersects(node, lines):
+            continue
+        if _is_suppressed(source_lines, node.lineno, "G.FNM.05"):
+            continue
+        issues.append(
+            f"{rel_str}:{node.lineno}: G.FNM.05 单条 return 返回值过多（{len(node.value.elts)}/{_MAX_RETURN_TUPLE}），"
+            "请改用 dataclass 或 namedtuple 封装"
+        )
+    return issues
+
+
+def _is_sys_exit_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    target = node.func.value
+    return node.func.attr == "exit" and isinstance(target, ast.Name) and target.id == "sys"
+
+
+def _is_system_exit_raise(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Raise) or node.exc is None:
+        return False
+    exc = node.exc
+    if isinstance(exc, ast.Name):
+        return exc.id == "SystemExit"
+    return isinstance(exc, ast.Call) and isinstance(exc.func, ast.Name) and exc.func.id == "SystemExit"
+
+
+def _check_err_11(tree: ast.AST, rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
+    issues: list[str] = []
+    seen: set[int] = set()
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in _walk_scope_nodes(fn.body):
+            lineno = getattr(node, "lineno", 0)
+            if lineno in seen or (lines is not None and lineno not in lines):
+                continue
+            flagged = _is_sys_exit_call(node) or _is_system_exit_raise(node)
+            if not flagged and isinstance(node, ast.ExceptHandler) and node.type is not None:
+                flagged = any(isinstance(sub, ast.Name) and sub.id == "SystemExit" for sub in ast.walk(node.type))
+            if not flagged or _is_suppressed(source_lines, lineno, "G.ERR.11"):
+                continue
+            seen.add(lineno)
+            issues.append(
+                f"{rel_str}:{lineno}: G.ERR.11 函数内避免调用 sys.exit()、raise/捕获 SystemExit"
+                "（请返回退出码并在顶层 __main__ 中退出）"
+            )
+    return issues
+
+
+def _check_fio_01(tree: ast.AST, rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
+    issues: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _line_intersects(node, lines):
+            continue
+        if not (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "open"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "os"
+        ):
+            continue
+        has_mode = len(node.args) >= 3 or any(kw.arg == "mode" for kw in node.keywords)
+        if has_mode or _is_suppressed(source_lines, node.lineno, "G.FIO.01"):
+            continue
+        issues.append(f"{rel_str}:{node.lineno}: G.FIO.01 os.open() 必须显式传入 mode 参数（如 mode=0o600）")
+    return issues
+
+
+def _check_nam_01_attr(tree: ast.AST, rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
+    issues: list[str] = []
+    for node in ast.walk(tree):
+        targets: list[ast.AST] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        for target in targets:
+            if not isinstance(target, ast.Attribute):
+                continue
+            if not isinstance(target.value, ast.Name) or target.value.id != "self":
+                continue
+            if _SNAKE_FUNC_RE.match(target.attr):
+                continue
+            if lines is not None and target.lineno not in lines:
+                continue
+            if _is_suppressed(source_lines, target.lineno, "G.NAM.01"):
+                continue
+            issues.append(f"{rel_str}:{target.lineno}: G.NAM.01 实例属性 'self.{target.attr}' 应使用 snake_case 命名")
+    return issues
+
+
+def _check_upstream_noqa(rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
+    issues: list[str] = []
+    for idx, line in enumerate(source_lines, 1):
+        if lines is not None and idx not in lines:
+            continue
+        match = _UPSTREAM_IGNORED_NOQA.search(line)
+        if not match:
+            continue
+        code = match.group(1).upper()
+        issues.append(
+            f"{rel_str}:{idx}: G.CLS.11/G.EXP.03 上游 CodeCheck 不识别 '# noqa: {code}'，请修复根因而非抑制"
+        )
+    return issues
+
+
+def _collect_top_level_bindings(tree: ast.Module) -> set[str]:
+    names: set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(stmt.name)
+        elif isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                names.add(alias.asname or alias.name.split(".", 1)[0])
+        elif isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                if alias.name != "*":
+                    names.add(alias.asname or alias.name)
+        elif isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            names.add(stmt.target.id)
+    return names
+
+
+def _check_var_03_local_import(
+    tree: ast.Module,
+    rel_str: str,
+    source_lines: list[str],
+    lines: set[int] | None,
+) -> list[str]:
+    top_names = _collect_top_level_bindings(tree)
+    if not top_names:
+        return []
+    issues: list[str] = []
+    seen: set[tuple[int, str]] = set()
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in _walk_scope_nodes(fn.body):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)) or not _line_intersects(node, lines):
+                continue
+            bound: list[str] = []
+            if isinstance(node, ast.Import):
+                bound = [alias.asname or alias.name.split(".", 1)[0] for alias in node.names]
+            else:
+                bound = [alias.asname or alias.name for alias in node.names if alias.name != "*"]
+            for name in bound:
+                if name not in top_names or (node.lineno, name) in seen:
+                    continue
+                if _is_suppressed(source_lines, node.lineno, ("G.VAR.03", "W0621", "redefined-outer-name")):
+                    continue
+                seen.add((node.lineno, name))
+                issues.append(
+                    f"{rel_str}:{node.lineno}: G.VAR.03 函数内导入 '{name}' 遮蔽了外层同名符号"
+                    "（请改用别名或复用模块级导入）"
+                )
+    return issues
+
+
+def _is_protocol_or_subclass(cls_node: ast.ClassDef) -> bool:
+    return bool(cls_node.bases)
+
+
+def _is_docstring_stmt(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Constant):
+        return False
+    return isinstance(stmt.value.value, str)
+
+
+def _is_stub_or_del_only_method(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for dec in fn.decorator_list:
+        dec_name = dec.id if isinstance(dec, ast.Name) else (dec.attr if isinstance(dec, ast.Attribute) else "")
+        if dec_name in {"staticmethod", "classmethod", "abstractmethod", "property", "override"}:
+            return False
+    if fn.name.startswith("__") and fn.name.endswith("__"):
+        return False
+    all_args = _iter_function_args(fn.args)
+    if not all_args or all_args[0].arg != "self":
+        return False
+    body = fn.body
+    idx = 1 if body and _is_docstring_stmt(body[0]) else 0
+    remaining = body[idx:]
+    if not remaining:
+        return True
+    if len(remaining) == 1:
+        stmt = remaining[0]
+        if isinstance(stmt, ast.Pass):
+            return True
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis:
+            return True
+        if isinstance(stmt, ast.Delete) and all(
+            isinstance(t, ast.Name) and t.id != "self" for t in stmt.targets
+        ):
+            return True
+    return False
+
+
+def _check_cls_07_stub(tree: ast.AST, rel_str: str, source_lines: list[str], lines: set[int] | None) -> list[str]:
+    issues: list[str] = []
+    for cls_node in ast.walk(tree):
+        if not isinstance(cls_node, ast.ClassDef) or _is_protocol_or_subclass(cls_node):
+            continue
+        for stmt in cls_node.body:
+            if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if lines is not None and stmt.lineno not in lines:
+                continue
+            if not _is_stub_or_del_only_method(stmt):
+                continue
+            if _is_suppressed(source_lines, stmt.lineno, ("G.CLS.07", "PLR6301")):
+                continue
+            issues.append(
+                f"{rel_str}:{stmt.lineno}: G.CLS.07 方法 '{stmt.name}' 未使用 self，建议改为 @staticmethod/@classmethod"
+            )
+    return issues
+
+
 def check_file(root: Path, rel: Path, *, diff_only: bool = False, base: str = "HEAD") -> list[str]:
     """Run custom AST CodeCheck rules on one Python file relative to root."""
-    if rel.parts and rel.parts[0] == "tests":
+    if rel.parts and rel.parts[0] in _EXCLUDED_ROOTS:
         return []
+    if rel.parts and rel.parts[0] == "tests":
+        try:
+            import test_rules
+        except ModuleNotFoundError:
+            from scripts.agent_lint import test_rules
+
+        return test_rules.check_test_file(root, rel, diff_only=diff_only, base=base)
     full_path = root / rel
     if not full_path.is_file() or full_path.is_symlink():
         return []
@@ -862,21 +1216,30 @@ def check_file(root: Path, rel: Path, *, diff_only: bool = False, base: str = "H
     rel_str = rel.as_posix()
     lines = changed_lines(root, rel, base=base) if diff_only else None
     issues = _check_err_09(tree, rel_str, source_lines)
+    issues.extend(_check_err_11(tree, rel_str, source_lines, lines))
     issues.extend(_check_err_13(tree, rel_str, source_lines))
     issues.extend(_check_opr_04(tree, rel_str, source_lines))
     issues.extend(_check_ser_03(tree, rel_str, source_lines))
     issues.extend(_check_psl_03(tree, rel_str, source_lines, lines))
+    issues.extend(_check_fmt_02_type_ignore_length(rel_str, source_lines, lines))
     issues.extend(_check_fmt_04(tree, rel_str, source_text, source_lines))
     issues.extend(_check_fmt_07_compat(tree, rel_str, source_lines, lines))
+    issues.extend(_check_fmt_08(tree, rel_str, source_lines))
     issues.extend(_check_fnm_03(tree, rel_str, source_lines, lines))
+    issues.extend(_check_fnm_05(tree, rel_str, source_lines, lines))
+    issues.extend(_check_fio_01(tree, rel_str, source_lines, lines))
     issues.extend(_check_typ_07(tree, rel_str, source_lines, lines))
     issues.extend(_check_typ_08(tree, rel_str, source_lines, lines))
     issues.extend(_check_exp_04(tree, rel_str, source_lines, lines))
     issues.extend(_check_nam_01_const(tree, rel_str, source_lines, lines))
+    issues.extend(_check_nam_01_attr(tree, rel_str, source_lines, lines))
     issues.extend(_check_nam_01_func(tree, rel_str, source_lines, lines))
     issues.extend(_check_nam_04_args(tree, rel_str, source_lines, lines))
+    issues.extend(_check_cls_07_stub(tree, rel_str, source_lines, lines))
     issues.extend(_check_cls_11_nested(tree, rel_str, source_lines, lines))
     issues.extend(_check_fio_05(tree, rel_str, source_lines, lines))
+    issues.extend(_check_var_03_local_import(tree, rel_str, source_lines, lines))
+    issues.extend(_check_upstream_noqa(rel_str, source_lines, lines))
     return issues
 
 

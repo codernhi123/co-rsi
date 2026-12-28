@@ -54,7 +54,15 @@ def test_native_method_discards_inherited_default_stages_but_checks_local_ones(t
         load_experiment(native)
 
 
-def test_jiuwen_and_current_liteagent_method_assembly_coexist(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("method", "benchmark", "flow"),
+    [
+        ("component", "hotpotqa", "default"),
+        ("opro", "searchqa", "opro"),
+        ("ahe", "searchqa", "ahe"),
+    ],
+)
+def test_jiuwen_and_current_liteagent_method_assembly_coexist(tmp_path, monkeypatch, method, benchmark, flow):
     from corsi.application.experiment import plan_experiment
 
     metadata = dict(
@@ -63,45 +71,47 @@ def test_jiuwen_and_current_liteagent_method_assembly_coexist(tmp_path, monkeypa
         python_executable=str(tmp_path / "native/venv/bin/python"),
     )
     monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.load_environment", lambda directory: metadata)
-    for method, benchmark, flow in (
-        ("component", "hotpotqa", "default"),
-        ("opro", "searchqa", "opro"),
-        ("ahe", "searchqa", "ahe"),
-    ):
-        jiuwen = plan_experiment(
-            write_config(
-                tmp_path / ("jiuwen-" + method + ".yaml"),
-                method=method,
-                benchmark=benchmark,
-                harness="jiuwenswarm",
-                dataset="sampled",
-            ),
-            tmp_path / ("jiuwen-" + method),
-        )["recipe"]
-        assert jiuwen["orchestrator"]["use"] == flow
-        target, worker = jiuwen["target"]["adapter"], jiuwen["worker"]["client"]
-        assert target["name"] == "LocalTarget" and target["config"]["backend"] == "jiuwenswarm"
-        assert (worker["module"], worker["name"]) == (
-            "corsi.adapters.worker.client",
-            "AgentClient",
+    jiuwen = plan_experiment(
+        write_config(
+            tmp_path / ("jiuwen-" + method + ".yaml"),
+            method=method,
+            benchmark=benchmark,
+            harness="jiuwenswarm",
+            dataset="sampled",
+        ),
+        tmp_path / ("jiuwen-" + method),
+    )["recipe"]
+    assert jiuwen["orchestrator"]["use"] == flow
+    target, worker = jiuwen["target"]["adapter"], jiuwen["worker"]["client"]
+    assert target["name"] == "LocalTarget" and target["config"]["backend"] == "jiuwenswarm"
+    assert (worker["module"], worker["name"]) == (
+        "corsi.adapters.worker.client",
+        "AgentClient",
+    )
+    if method == "component":
+        assert jiuwen["scope"] == dict(
+            editable=["agent.yaml", "prompts/system.md", "skills/strict_output/SKILL.md"],
+            readonly=[],
+            no_access=["config/**", "components.yaml"],
         )
-        if method == "component":
-            assert jiuwen["scope"] == dict(
-                editable=["agent.yaml", "prompts/system.md", "skills/strict_output/SKILL.md"],
-                readonly=[],
-                no_access=["config/**", "components.yaml"],
-            )
 
-    for method, flow in (("component", "default"), ("ace", "ace"), ("opro", "opro"), ("ahe", "ahe")):
-        mini = plan_experiment(
-            write_config(
-                tmp_path / ("mini-" + method + ".yaml"),
-                method=method,
-            ),
-            tmp_path / ("mini-" + method),
-        )["recipe"]
-        assert mini["orchestrator"]["use"] == flow
-        assert "container_image" not in mini["target"]["adapter"]["config"]
-        assert "container_image" not in mini["worker"]["client"]["config"]
-        assert mini["target"]["adapter"]["config"]["backend"] == "liteagent"
-        assert mini["worker"]["client"]["config"]["backend"] == "liteagent"
+
+@pytest.mark.parametrize(
+    ("method", "flow"),
+    [("component", "default"), ("ace", "ace"), ("opro", "opro"), ("ahe", "ahe")],
+)
+def test_current_liteagent_method_assembly(tmp_path, method, flow):
+    from corsi.application.experiment import plan_experiment
+
+    mini = plan_experiment(
+        write_config(
+            tmp_path / ("mini-" + method + ".yaml"),
+            method=method,
+        ),
+        tmp_path / ("mini-" + method),
+    )["recipe"]
+    assert mini["orchestrator"]["use"] == flow
+    assert "container_image" not in mini["target"]["adapter"]["config"]
+    assert "container_image" not in mini["worker"]["client"]["config"]
+    assert mini["target"]["adapter"]["config"]["backend"] == "liteagent"
+    assert mini["worker"]["client"]["config"]["backend"] == "liteagent"

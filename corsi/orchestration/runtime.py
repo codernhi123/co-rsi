@@ -39,6 +39,11 @@ class OrchestrationRuntime(RuntimeLifecycleMixin):
         self.operators = MappingProxyType(kernel.operators)
 
     @property
+    def kernel(self):
+        """Return the underlying Kernel instance for same-layer scoped views."""
+        return self._kernel
+
+    @property
     def open_streams(self):
         """Return the shared set of currently open WorkStream names."""
         return self._searches

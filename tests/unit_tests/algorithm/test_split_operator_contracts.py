@@ -85,7 +85,7 @@ _SPLIT_LLM_READONLY_OPERATORS = (
 )
 
 
-@pytest.mark.parametrize("operator_cls", _SPLIT_LLM_READONLY_OPERATORS)
+@pytest.mark.parametrize("operator_cls", _SPLIT_LLM_READONLY_OPERATORS)  # test-lint: allow-large-table (completeness sweep over all built-in split LLM readonly operators)
 def test_split_llm_readonly_operators_use_subprocess_mode(operator_cls):
     assert operator_cls.permission == "readonly"
     assert operator_cls.execution_mode == "subprocess"

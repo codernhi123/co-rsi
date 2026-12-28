@@ -148,15 +148,16 @@ def test_third_party_notice_clean_and_synced() -> None:
     assert "Third_Party_Open_Source_Software_Notice.txt" not in force_include
 
 
-def test_cli_reference_matches_live_parser() -> None:
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_cli_reference_matches_live_parser(lang: str) -> None:
     cli_mod = importlib.import_module("corsi.cli.main")
     parser = cli_mod._parser()
     subparsers_action = next(
         action for action in parser._actions if getattr(action, "choices", None) is not None
     )
     live_commands = set(subparsers_action.choices)
-    for lang in ("zh", "en"):
-        cli_doc = (PROJECT / "docs" / lang / "reference" / "cli.md").read_text(encoding="utf-8")
-        for command in CLI_DOCUMENTED_COMMANDS:
-            assert f"`corsi {command}`" in cli_doc, f"Missing `corsi {command}` in {lang}/reference/cli.md"
-            assert command in live_commands, f"Documented command {command!r} missing from live CLI parser"
+    cli_doc = (PROJECT / "docs" / lang / "reference" / "cli.md").read_text(encoding="utf-8")
+    missing_from_doc = [cmd for cmd in CLI_DOCUMENTED_COMMANDS if f"`corsi {cmd}`" not in cli_doc]
+    missing_from_parser = [cmd for cmd in CLI_DOCUMENTED_COMMANDS if cmd not in live_commands]
+    assert not missing_from_doc, f"Missing in {lang}/reference/cli.md: {missing_from_doc}"
+    assert not missing_from_parser, f"Missing from live CLI parser: {missing_from_parser}"

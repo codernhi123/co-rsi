@@ -64,7 +64,7 @@ def test_scoring_training_and_showcase_retention(tmp_path, game_id, module_name,
     target = module.Target(rules, tmp_path / "run")
     plugin = reader()
     scores = []
-    for split, purpose in [
+    for split, purpose in [  # test-lint: allow-loop (compares scores and retention across splits on one run dir)
         ("val", "evaluation"),
         ("test", "evaluation"),
         ("train", "evaluation"),
@@ -222,7 +222,7 @@ def test_compressed_replay_integrity_and_summary_transport(tmp_path):
         assert not any(n.endswith("replay.html") for n in names)
     raw = tmp_path / "legacy.json"
     raw.write_text(json.dumps(payload))
-    for source in [raw, manifest.with_name("replay.json.gz")]:
+    for source in [raw, manifest.with_name("replay.json.gz")]:  # test-lint: allow-loop (renders both formats of one replay)
         destination = tmp_path / (source.name + ".html")
         subprocess.run(
             [sys.executable, "-m", "examples.tank_arena.cli", "render", str(source), "--output", str(destination)],
@@ -296,7 +296,7 @@ def test_kitchen_capture_modes_and_formal_fragment_guard(tmp_path):
     with pytest.raises(ValueError, match="complete shift"):
         Target({}, tmp_path / "run").execute("unused", task, timeout=10)
     standings = []
-    for mode in ("result", "training", "replay"):
+    for mode in ("result", "training", "replay"):  # test-lint: allow-loop (compares standings across capture modes)
         evidence = tmp_path / mode
         result = KitchenGame().run(workspace, evidence, dict(inputs, _game_capture=mode), {}, timeout=30)
         assert result["complete"] and result["duration_ticks"] == 10

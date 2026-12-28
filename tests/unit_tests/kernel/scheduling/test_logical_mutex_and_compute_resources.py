@@ -72,19 +72,24 @@ def _make_scope(run_id: str = "run-logical", *, slots: int = 4, frontier: int = 
     return build_run_quota_scope(run_id, cfg)
 
 
-def test_logical_mutex_check_feasible_validation() -> None:
-    pool = LogicalMutexPool()
-
-    for bad_req in (
+@pytest.mark.parametrize(
+    "bad_req",
+    [
         ResourceRequest(domain="eval_db", count=0),
         ResourceRequest(domain="eval_db", count=-2),
         ResourceRequest(domain="eval_db", count=True),  # type: ignore[arg-type]
         ResourceRequest(domain="eval_db", count=2, allowed_ids=("slot-a",)),
         ResourceRequest(domain="eval_db", count=2, allowed_ids=("slot-a", "slot-a")),
-    ):
-        with pytest.raises(InfeasibleRequestError):
-            pool.check_feasible(bad_req)
+    ],
+)
+def test_logical_mutex_check_feasible_rejects_invalid_requests(bad_req: ResourceRequest) -> None:
+    pool = LogicalMutexPool()
+    with pytest.raises(InfeasibleRequestError):
+        pool.check_feasible(bad_req)
 
+
+def test_logical_mutex_check_feasible_validation() -> None:
+    pool = LogicalMutexPool()
     pool.check_feasible(ResourceRequest(domain="eval_db", count=1))
     pool.check_feasible(ResourceRequest(domain="eval_db", count=1, allowed_ids=()))
     pool.check_feasible(ResourceRequest(domain="eval_db", count=2, allowed_ids=("slot-a", "slot-b")))

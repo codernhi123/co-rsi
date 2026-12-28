@@ -85,7 +85,7 @@ def test_verified_sampling_is_repeatable_and_private(tmp_path, monkeypatch):
         prepared_dependencies.append([row["instance_id"] for row in rows])
 
     monkeypatch.setattr(official, "prepare_dependencies", freeze_dependencies)
-    for name in ("first", "second"):
+    for name in ("first", "second"):  # test-lint: allow-loop (compares two consecutive materializations for repeatability)
         root = tmp_path / name
         root.mkdir()
         SWEBENCH.materialize_dataset(
@@ -133,8 +133,8 @@ def test_verified_explicit_membership_and_invalid_requests(tmp_path, monkeypatch
     verified.prepare(destination, tmp_path, instances, counts, 1, offline=True, cancelled=lambda: False)
     entries = load_json_strict((destination / "manifest.json").read_bytes())
     assert [entry["instance"]["instance_id"] for entry in entries] == ["demo__repo-4", "demo__repo-2"]
+    duplicate = {"train": ["demo__repo-2"], "val": [], "test": ["demo__repo-2"]}
     with pytest.raises(ValueError, match="distinct"):
-        duplicate = {"train": ["demo__repo-2"], "val": [], "test": ["demo__repo-2"]}
         SWEBENCH.validate_sampling({**config, "instances": duplicate})
     with pytest.raises(ValueError, match="only 500"):
         SWEBENCH.validate_sampling({**config, "counts": {"train": 500, "val": 0, "test": 1}, "instances": None})

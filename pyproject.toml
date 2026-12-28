@@ -104,6 +104,7 @@ select = [
     "E306",     # G.FMT.03: blank line before nested def/class (preview)
     "N802",     # G.NAM.01: lowercase function/method name
     "PLR0916",  # too many boolean expressions
+    "PT012",    # pytest.raises() block should contain a single simple statement
     "S101",     # G.TES.01: forbid assert in production code
     "S110",     # G.ERR.07: try-except-pass
     "S112",     # G.ERR.07: try-except-continue
@@ -125,19 +126,20 @@ explicit-preview-rules = true
     "N802",
     "PLR0916",
     "S101",
-    "S110",
-    "S112",
     "S607",
     "SLF001",
     "T201",
     "TID251",
-    "TRY203",
     "UP",
 ]
 ".agents/skills/**" = ["T201"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "sys.stdout.write".msg = "Use logging for diagnostics. Preserve stdout for explicit output protocols."
+"sys.stderr.write".msg = "Use logging for diagnostics (G.LOG.02). Preserve stderr for explicit output protocols."
+
+[tool.ruff.lint.isort]
+known-third-party = ["tomllib"]
 
 [tool.ruff.lint.pylint]
 max-bool-expr = 3

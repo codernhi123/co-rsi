@@ -34,14 +34,17 @@ pytestmark = pytest.mark.unit
 
 
 def test_cross_role_operators_do_not_inherit_optimize_operator():
-    for cls in (AgenticDiagnoser, ArtifactAgentDiagnoser, JointArtifactAgentDiagnoser):
-        op = cls()
-        assert isinstance(op, DiagnoseOperator)
-        assert not isinstance(op, OptimizeOperator)
     selector = AgentTreeSelector(count=2)
     assert isinstance(selector, SelectOperator)
     assert not isinstance(selector, OptimizeOperator)
     assert isinstance(AgenticMutator(), OptimizeOperator)
+
+
+@pytest.mark.parametrize("cls", [AgenticDiagnoser, ArtifactAgentDiagnoser, JointArtifactAgentDiagnoser])
+def test_diagnose_operators_do_not_inherit_optimize_operator(cls):
+    op = cls()
+    assert isinstance(op, DiagnoseOperator)
+    assert not isinstance(op, OptimizeOperator)
 
 
 def test_agent_client_adapter_edit_matches_invoke_contract(tmp_path: Path):

@@ -263,7 +263,7 @@ def test_single_session_isolates_concurrent_roles_and_reuses_their_turns(tmp_pat
         return records["session-continuity"]["sequence"]
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        for turn in (0, 1):
+        for turn in (0, 1):  # test-lint: allow-loop (sequential turns share session state to verify turn reuse)
             calls = [executor.submit(optimize, role, turn) for role in ("alpha", "beta")]
             assert [call.result() for call in calls] == [turn + 1] * 2
     for role in ("alpha", "beta"):

@@ -262,14 +262,15 @@ def _main():
     if action == "run" and len(args) == 2:
         mode, rounds = args
         if mode in ("run", "resume") and rounds.isdigit():
-            raise SystemExit(run(mode, rounds))
+            return run(mode, rounds)
     if action == "export" and len(args) == 2:
         export(*args)
-    elif action == "project" and not args:
+        return 0
+    if action == "project" and not args:
         _publish()
-    else:
-        raise SystemExit("Invalid CANNBench action")
+        return 0
+    return "Invalid CANNBench action"
 
 
 if __name__ == "__main__":
-    _main()
+    raise SystemExit(_main())

@@ -630,7 +630,7 @@ def test_diagnoser_and_gate_operators_across_three_modes(tmp_path):
             }
         ],
     }
-    for diag_mode in ("official", "self", "hybrid"):
+    for diag_mode in ("official", "self", "hybrid"):  # test-lint: allow-loop (verifies leak filtering across all 3 modes on shared integrated rollout)
         summary_str = HybridCoPlayDiagnoser(mode=diag_mode).diagnose(parent, rollout_with_leak, ctx).summary
         assert "NL_ASSERTIONS" not in summary_str
         parsed_diag = json.loads(summary_str)
@@ -791,7 +791,7 @@ def test_equal_budget_excerpt_retains_middle_key_calls_and_receipts() -> None:
     }
 
     excerpts = {}
-    for mode in ("official", "self", "hybrid"):
+    for mode in ("official", "self", "hybrid"):  # test-lint: allow-loop (collects excerpts across all 3 modes to assert cross-mode equality)
         summary = json.loads(HybridCoPlayDiagnoser(mode=mode).diagnose(parent, rollout, ctx).summary)
         ex = summary["items"][0]["trajectory_excerpt"]
         excerpts[mode] = ex

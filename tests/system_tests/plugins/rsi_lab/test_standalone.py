@@ -76,7 +76,7 @@ def test_http_reads_existing_plugin_records_without_conversion(root, monkeypatch
     legacy = load("legacy_parity", PLUGIN / "tools/rsi_lab_api.py")
     assert legacy.load_core() is core
     with serving(server) as base:
-        for path, query in (
+        for path, query in (  # test-lint: allow-loop (sweeps read-only API endpoints on one live server)
             ("/api/runs", {}),
             ("/api/run", {"name": "old-plugin"}),
             ("/api/events", {"name": "old-plugin"}),
@@ -98,7 +98,7 @@ def test_http_reads_existing_plugin_records_without_conversion(root, monkeypatch
         assert detail["execution"]["status"] == "stopped"
         assert request(base + "/")[1] == (PROJECT / "corsi/lab/static/index.html").read_bytes()
         assert b"native fetch" in request(base + "/host-bridge.js")[1]
-        for asset in (
+        for asset in (  # test-lint: allow-loop (checks assets on one live server)
             "/agent-view.js",
             "/agent-view.css",
             "/assistant-store.js",
@@ -106,7 +106,7 @@ def test_http_reads_existing_plugin_records_without_conversion(root, monkeypatch
             "/experiment-assistant.js",
         ):
             assert request(base + asset)[0] == 200
-        for game in ("tank", "kitchen", "tetris", "werewolf"):
+        for game in ("tank", "kitchen", "tetris", "werewolf"):  # test-lint: allow-loop (checks assets on one live server)
             assert request(base + f"/games/{game}.html")[0] == 200
         assert request(base + "/games/player.js")[0] == 200
         assert request(base + "/api/meta")[1]["capabilities"]["assistant"] is True
@@ -223,7 +223,7 @@ def test_plugin_package_contains_shared_sources_and_installs_idempotently(tmp_pa
     assert (destination / "frontend/dist/app.js").read_bytes() == (
         PROJECT / "corsi/lab/static/app.js"
     ).read_bytes()
-    for asset in ("agent-view.js", "agent-view.css", "assistant-store.js", "agent.js", "experiment-assistant.js"):
+    for asset in ("agent-view.js", "agent-view.css", "assistant-store.js", "agent.js", "experiment-assistant.js"):  # test-lint: allow-loop (checks installed assets in one destination dir)
         assert (destination / f"frontend/dist/{asset}").read_bytes() == (
             PROJECT / f"corsi/lab/static/{asset}"
         ).read_bytes()

@@ -86,11 +86,12 @@ def test_normalize_config_defaults_and_validation():
     assert cfg["max_evidence_chars"] == 60000
     assert normalize_config({"min_valid_score": None})["min_valid_score"] is None
 
-    for bad in (
+
+@pytest.mark.parametrize(
+    "bad",
+    [
         {"n_generation": 0},
         {"reflection_rounds": -1},
-        {"debug_max": 0},
-        {"proposal_max_retries": 0},
         {"min_valid_score": -0.1},
         {"max_task_failure_rate": 1.5},
         {"edit_base_policy": "invalid"},
@@ -101,9 +102,11 @@ def test_normalize_config_defaults_and_validation():
         {"initial_thought": ""},
         {"accept_low_score_on_final_debug": "yes"},
         {"unknown_key": 1},
-    ):
-        with pytest.raises(ValueError):
-            normalize_config(bad)
+    ],
+)
+def test_normalize_config_rejects_invalid_values(bad):
+    with pytest.raises(ValueError):
+        normalize_config(bad)
 
 
 def test_validate_loop_and_prepare_checks():

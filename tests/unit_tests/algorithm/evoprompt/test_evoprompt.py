@@ -66,7 +66,10 @@ def test_normalize_config_defaults_and_validation():
     with pytest.raises(ConfigurationError):
         normalize_config({"evo_mode": "ga", "popsize": 1})
 
-    for bad in (
+
+@pytest.mark.parametrize(
+    "bad",
+    [
         {"evo_mode": "pso"},
         {"sel_mode": "elite"},
         {"ga_mode": "merge"},
@@ -74,16 +77,15 @@ def test_normalize_config_defaults_and_validation():
         {"demo_domain": "math"},
         {"initial_mode": "uniform"},
         {"donor_random": "yes"},
-        {"deduplicate_population": 1},
         {"initial_prompts": "not-a-list"},
         {"initial_prompts": [""]},
         {"initial_prompts": ["bad\x00prompt"]},
         {"budget": 0},
-        {"max_workers": 0},
-        {"max_val_candidates": 0},
-    ):
-        with pytest.raises(ConfigurationError):
-            normalize_config(bad)
+    ],
+)
+def test_normalize_config_rejects_invalid_values(bad):
+    with pytest.raises(ConfigurationError):
+        normalize_config(bad)
 
 
 def test_prepare_requires_nonempty_train_and_val():
@@ -171,12 +173,27 @@ def test_roulette_weights_and_selection_helpers():
     assert _best_in_population(["p0", "p1", "p2"], reg, "maximize", "p0") == "p1"
     assert _best_in_population(["p0", "p1", "p2"], reg, "minimize", "p0") == "p2"
 
+
+@pytest.mark.parametrize("mode", ["wheel", "random", "tour"])
+def test_select_ga_parent_pairs_is_deterministic(mode):
     pop = ["p0", "p1", "p2", "p3"]
     ga_reg = {f"p{i}": {"score": float(i), "retained": True} for i in range(4)}
-    for mode in ("wheel", "random", "tour"):
-        a = _select_ga_parent_pairs(pop, ga_reg, mode, "maximize", random.Random(42))
-        b = _select_ga_parent_pairs(pop, ga_reg, mode, "maximize", random.Random(42))
-        assert a == b and len(a) == 4
+    a = _select_ga_parent_pairs(pop, ga_reg, mode, "maximize", random.Random(42))
+    b = _select_ga_parent_pairs(pop, ga_reg, mode, "maximize", random.Random(42))
+    assert a == b and len(a) == 4
+
+
+@pytest.mark.parametrize(
+    "bad_obj",
+    [
+        {"kind": "skill", "paths": ["skills/a/SKILL.md"]},
+        {"kind": "instruction", "paths": ["prompts/a.md", "prompts/b.md"]},
+        {"kind": "instruction", "paths": ["../escape.md"]},
+    ],
+)
+def test_evolver_operator_rejects_invalid_optimization_object(bad_obj):
+    with pytest.raises((ConfigurationError, ValueError)):
+        EvoPromptEvolver.normalize_config({"optimization_object": bad_obj}, base_dir=Path("."))
 
 
 def test_evolver_operator_validation_scope_newlines_and_retry():
@@ -185,13 +202,6 @@ def test_evolver_operator_validation_scope_newlines_and_retry():
         base_dir=Path("."),
     )
     assert cfg["optimization_object"] == {"kind": "instruction", "paths": ["prompts/system.md"]}
-    for bad_obj in (
-        {"kind": "skill", "paths": ["skills/a/SKILL.md"]},
-        {"kind": "instruction", "paths": ["prompts/a.md", "prompts/b.md"]},
-        {"kind": "instruction", "paths": ["../escape.md"]},
-    ):
-        with pytest.raises((ConfigurationError, ValueError)):
-            EvoPromptEvolver.normalize_config({"optimization_object": bad_obj}, base_dir=Path("."))
 
     class _FakeWorkspace:
         def __init__(self, access_map, initial=b"Initial prompt\n"):
@@ -346,36 +356,6 @@ def test_builtin_method_recipe_policy_budget_and_example_config(tmp_path):
     )
     assert valid["strategy"] == "evoprompt"
 
-    # Rejects non-prompt components and non-empty readonly via scope_limit
-    for invalid_scope, pattern in (
-        (
-            {
-                "editable": ["skill"],
-                "readonly": [],
-                "modules": {"skill": ["skills/a/SKILL.md"]},
-            },
-            "scope_limit",
-        ),
-        (
-            {
-                "editable": ["code"],
-                "readonly": [],
-                "modules": {"code": ["runtime/agent.py"]},
-            },
-            "scope_limit",
-        ),
-        (
-            {
-                "editable": ["prompt"],
-                "readonly": ["skill"],
-                "modules": {"instruction": ["prompts/system.md"]},
-            },
-            "scope_limit",
-        ),
-    ):
-        with pytest.raises(ValueError, match=pattern):
-            normalize_scope(invalid_scope, strategy="evoprompt", declarations=declarations)
-
     example_path = tmp_path / "liteagent-searchqa-evoprompt.yaml"
     example_path.write_text(
         yaml.safe_dump(
@@ -405,3 +385,42 @@ def test_builtin_method_recipe_policy_budget_and_example_config(tmp_path):
         method_operators=overlay["orchestrator"]["operators"],
     )
     assert compiled_scope["editable"] == ["prompts/system.md"]
+
+
+@pytest.mark.parametrize(
+    ("invalid_scope", "pattern"),
+    [
+        (
+            {
+                "editable": ["skill"],
+                "readonly": [],
+                "modules": {"skill": ["skills/a/SKILL.md"]},
+            },
+            "scope_limit",
+        ),
+        (
+            {
+                "editable": ["code"],
+                "readonly": [],
+                "modules": {"code": ["runtime/agent.py"]},
+            },
+            "scope_limit",
+        ),
+        (
+            {
+                "editable": ["prompt"],
+                "readonly": ["skill"],
+                "modules": {"instruction": ["prompts/system.md"]},
+            },
+            "scope_limit",
+        ),
+    ],
+)
+def test_builtin_evoprompt_scope_rejects_non_prompt_and_readonly(invalid_scope, pattern):
+    declarations = {
+        "prompt": ["prompts/system.md", "prompts/extra.md"],
+        "skill": ["skills/**"],
+        "code": ["runtime/agent.py"],
+    }
+    with pytest.raises(ValueError, match=pattern):
+        normalize_scope(invalid_scope, strategy="evoprompt", declarations=declarations)

@@ -222,7 +222,7 @@ def test_generated_experiment_public_cli_run_audit_refresh_and_resume(
         assert restored["metrics"] == result["metrics"] and len(requests) == unaudited_requests + 1
         cli("run", "--output", root, "--resume", "--config", synthetic_evolution_config, code=2)
         assert len(requests) == unaudited_requests + 1
-        for folder in (root / "reports", root / "logs"):
+        for folder in (root / "reports", root / "logs"):  # test-lint: allow-loop (scans one run's output dirs for secrets)
             for path in folder.iterdir():
                 if path.is_file():
                     assert "local-test-key" not in path.read_text()
@@ -293,7 +293,7 @@ def test_independent_evaluate_only_calls_test(tmp_path, synthetic_config, monkey
             monkeypatch.setenv(key, value)
         restored = cli("run", "--output", root, "--resume")
         assert restored["metrics"] == report["evaluations"][0]["metrics"] and len(requests) == 1
-        for folder in (root / "reports", root / "logs"):
+        for folder in (root / "reports", root / "logs"):  # test-lint: allow-loop (scans one run's output dirs for secrets)
             for path in folder.iterdir():
                 if path.is_file():
                     assert "local-test-key" not in path.read_text()

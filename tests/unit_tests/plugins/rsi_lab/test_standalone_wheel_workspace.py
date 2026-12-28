@@ -26,7 +26,7 @@ def test_standalone_server_serves_empty_workspace(tmp_path: Path) -> None:
     thread.start()
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}"
-        for route in ("/", "/host-bridge.js"):
+        for route in ("/", "/host-bridge.js"):  # test-lint: allow-loop (checks static routes served by single live server)
             with urllib.request.urlopen(base + route, timeout=10) as resp:
                 assert resp.status == 200
                 assert resp.read()

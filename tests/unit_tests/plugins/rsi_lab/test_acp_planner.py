@@ -315,14 +315,21 @@ def test_standalone_server_sse_and_no_agent_flag(tmp_path: Path, monkeypatch) ->
 
 
 @pytest.mark.unit
-def test_deny_all_permission_handler_denies_all_side_effects() -> None:
+@pytest.mark.parametrize(
+    "effect",
+    [ToolSideEffect.READ_ONLY, ToolSideEffect.WRITE_CONFIG, ToolSideEffect.EXECUTE_RUN],
+)
+def test_deny_all_permission_handler_denies_side_effect(effect: ToolSideEffect) -> None:
     import asyncio
 
     handler = _DenyAllPermissionHandler()
-    for effect in (ToolSideEffect.READ_ONLY, ToolSideEffect.WRITE_CONFIG, ToolSideEffect.EXECUTE_RUN):
-        decision = asyncio.run(handler.decide(PermissionRequest("s1", 1, "tool_x", side_effect=effect)))
-        assert decision.outcome == "cancelled"
-        assert "tool_x" in (decision.reason or "")
+    decision = asyncio.run(handler.decide(PermissionRequest("s1", 1, "tool_x", side_effect=effect)))
+    assert decision.outcome == "cancelled"
+    assert "tool_x" in (decision.reason or "")
+
+
+@pytest.mark.unit
+def test_deny_all_permission_handler_denies_all_side_effects() -> None:
     host = _default_planner_host(_reject_execute_run)
     assert isinstance(host._permission_handler, _DenyAllPermissionHandler)
 

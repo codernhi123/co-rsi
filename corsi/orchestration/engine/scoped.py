@@ -49,7 +49,7 @@ class ScopedRuntime:
         step_index: int | None = None,
     ):
         self._base = base_runtime
-        self._kernel = base_runtime._kernel  # noqa: SLF001 - same-module scoped view
+        self._kernel = base_runtime.kernel
         self.stage_id = stage_id
         self.cycle_index = cycle_index
         self.phase = phase

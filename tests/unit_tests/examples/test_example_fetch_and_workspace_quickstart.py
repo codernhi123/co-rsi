@@ -66,12 +66,12 @@ class _MemoryRunContext:
         return {"path": path, "sha256": hashlib.sha256(value).hexdigest()}
 
 
-def test_standalone_examples_place_dockerfiles_under_docker_subdirectory():
-    for case in ("kitchen_coop", "tank_arena", "tetris_group", "werewolf_arena"):
-        case_dir = PROJECT / "examples" / case
-        assert (case_dir / "docker" / "Dockerfile").is_file()
-        assert not (case_dir / "plugin-runtime.Dockerfile").exists()
-        assert not (case_dir / "Dockerfile").exists()
+@pytest.mark.parametrize("case", ["kitchen_coop", "tank_arena", "tetris_group", "werewolf_arena"])
+def test_standalone_examples_place_dockerfiles_under_docker_subdirectory(case):
+    case_dir = PROJECT / "examples" / case
+    assert (case_dir / "docker" / "Dockerfile").is_file()
+    assert not (case_dir / "plugin-runtime.Dockerfile").exists()
+    assert not (case_dir / "Dockerfile").exists()
 
 
 def test_build_example_archives_check_and_reproducibility(tmp_path):

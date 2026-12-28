@@ -53,11 +53,11 @@ def test_mutation_batch_isolates_workspaces_and_reuses_partial_results(tmp_path)
     results = runtime.map_ops(f"{attempt}:proposals", specs)
     assert [result.key for result in results] == keys
     assert [result.failed for result in results] == [False, True, False, False]
-    for index in (0, 2, 3):
-        snapshot = kernel.snapshots.load(results[index].value[0].snapshot_id)
-        assert snapshot.files["main.py"].content == (
-            root.files["main.py"].content + f"# proposal {slots[index]}\n".encode()
-        )
+    base = root.files["main.py"].content
+    assert {
+        index: kernel.snapshots.load(results[index].value[0].snapshot_id).files["main.py"].content
+        for index in (0, 2, 3)
+    } == {index: base + f"# proposal {slots[index]}\n".encode() for index in (0, 2, 3)}
     assert results[0].value[0].snapshot_id == results[3].value[0].snapshot_id
     assert results[0].value[0].snapshot_id != results[2].value[0].snapshot_id
 

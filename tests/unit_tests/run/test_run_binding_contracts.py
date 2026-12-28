@@ -14,19 +14,19 @@ from tests.unit_tests.run.experiment_configurations import entry, write_single_c
 from tests.unit_tests.run.experiment_profiles import write_experiment_profile
 
 
-@pytest.mark.parametrize("counts", [dict(train=12, val=4, test=16)])
-def test_custom_size_is_inherited_by_baseline(tmp_path, counts):
-    for mode in ("baseline", "evolution"):
-        value = entry("searchqa", mode=mode, dataset="sampled")
-        value["overrides"] = dict(
-            evaluation=dict(benchmark=dict(config=dict(counts=counts))),
-            orchestrator=dict(operators=dict(rollout=dict(use="epoch_batch_sampler", config=dict(batch_size=8)))),
-        )
-        path = tmp_path / (mode + ".yaml")
-        write_single_config(path, value)
-        config = load_experiment(path)["config"]
-        assert config["evaluation"]["benchmark"]["config"]["counts"] == counts
-        assert config["loop"]["max_attempts"] == (0 if mode == "baseline" else (counts["train"] + 7) // 8)
+@pytest.mark.parametrize("mode", ["baseline", "evolution"])
+def test_custom_size_is_inherited_by_baseline(tmp_path, mode):
+    counts = dict(train=12, val=4, test=16)
+    value = entry("searchqa", mode=mode, dataset="sampled")
+    value["overrides"] = dict(
+        evaluation=dict(benchmark=dict(config=dict(counts=counts))),
+        orchestrator=dict(operators=dict(rollout=dict(use="epoch_batch_sampler", config=dict(batch_size=8)))),
+    )
+    path = tmp_path / (mode + ".yaml")
+    write_single_config(path, value)
+    config = load_experiment(path)["config"]
+    assert config["evaluation"]["benchmark"]["config"]["counts"] == counts
+    assert config["loop"]["max_attempts"] == (0 if mode == "baseline" else (counts["train"] + 7) // 8)
 
 
 @pytest.mark.parametrize(

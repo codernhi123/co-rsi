@@ -85,7 +85,7 @@ def test_real_train_episode_replay_and_step_limit(tmp_path, monkeypatch, local_c
 
     monkeypatch.setattr(LiteAgentAdapter, "run_host", scripted)
     base = (source / SKILL).read_text()
-    for marker, expected in (("solve", 1), ("exhaust", 0)):
+    for marker, expected in (("solve", 1), ("exhaust", 0)):  # test-lint: allow-loop (sequential solve/exhaust episodes sharing prepared run and observed order)
         (source / SKILL).write_text(base + marker + "\n")
         paths = [p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()]
         snapshot = store.capture(source, paths)
@@ -108,8 +108,8 @@ def test_real_train_episode_replay_and_step_limit(tmp_path, monkeypatch, local_c
                 grader.grade(task, dict(execution, **changed), timeout=60)
             assert error.value.fatal
     assert observed == ["solve", "exhaust"]
+    context.config["alfworld_python"] = "other"
     with pytest.raises(ValueError, match="interpreter changed"):
-        context.config["alfworld_python"] = "other"
         ALFWorldBenchmark.create(prepared, context)
     with pytest.raises(TimeoutError):
         asyncio.run(process.run_simulator(options["alfworld_python"], {}, run, 0.001))

@@ -443,6 +443,25 @@ def test_light_policy_filter_enforces_size_cap_leak_guard_and_task_function_bind
     assert light_policy_filter is not None
 
 
+@pytest.mark.parametrize("unsafe_path", ["/etc/hosts", "../secret.md", "../../.env", "sub/../escape.md"])
+def test_personamem_policy_normalize_rejects_traversal_paths(tmp_path, unsafe_path):
+    with pytest.raises(ValueError, match="Invalid relative file path"):
+        PersonaMemTarget.normalize_config({"policy_file": unsafe_path}, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize("unsafe_path", ["/etc/hosts", "../../secret.md"])
+def test_personamem_policy_read_rejects_traversal_paths(tmp_path, unsafe_path):
+    store = SnapshotStore(tmp_path / "run_sec", FileRules(lambda _: True, "sec"))
+    snap = store.save(build_snapshot({"policy.md": FileState(b"Safe policy.")}))
+    valid_cfg = PersonaMemTarget.normalize_config({}, base_dir=tmp_path)
+    bypassed_target = PersonaMemTarget(
+        dict(valid_cfg, policy_file=unsafe_path),
+        {"directory": str(tmp_path / "run_sec"), "run_id": "r-sec", "conditions": {}},
+    )
+    with pytest.raises(AdapterError, match="Invalid PersonaMem policy file"):
+        bypassed_target._read_policy(snap.snapshot_id)
+
+
 def test_personamem_policy_path_traversal_guard_and_single_prepare_threads(tmp_path, monkeypatch):
     from tests.acceptance.hybrid_reward.prepare_personamem_ablation import write_mock_personamem_dataset
     from tests.acceptance.hybrid_reward.run_personamem_ablation import (
@@ -450,21 +469,6 @@ def test_personamem_policy_path_traversal_guard_and_single_prepare_threads(tmp_p
         SplitEvalSpec,
         evaluate_repeated_split,
     )
-
-    for unsafe_path in ("/etc/hosts", "../secret.md", "../../.env", "sub/../escape.md"):
-        with pytest.raises(ValueError, match="Invalid relative file path"):
-            PersonaMemTarget.normalize_config({"policy_file": unsafe_path}, base_dir=tmp_path)
-
-    store = SnapshotStore(tmp_path / "run_sec", FileRules(lambda _: True, "sec"))
-    snap = store.save(build_snapshot({"policy.md": FileState(b"Safe policy.")}))
-    valid_cfg = PersonaMemTarget.normalize_config({}, base_dir=tmp_path)
-    for unsafe_path in ("/etc/hosts", "../../secret.md"):
-        bypassed_target = PersonaMemTarget(
-            dict(valid_cfg, policy_file=unsafe_path),
-            {"directory": str(tmp_path / "run_sec"), "run_id": "r-sec", "conditions": {}},
-        )
-        with pytest.raises(AdapterError, match="Invalid PersonaMem policy file"):
-            bypassed_target._read_policy(snap.snapshot_id)
 
     ds_path = write_mock_personamem_dataset(tmp_path / "study/assets/mock.json")
     yard_dir = tmp_path / "study/eval_3x/yardstick"

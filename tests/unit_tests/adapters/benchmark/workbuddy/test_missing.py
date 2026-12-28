@@ -12,12 +12,7 @@ from corsi.adapters.benchmark.workbuddy.benchmark import WorkBuddyOffice
 from corsi.contracts.benchmark import AdapterError
 
 
-@pytest.mark.parametrize("case", [
-    "missing", "submitted", "other_exit", "wrong_path", "mixed", "empty", "bad_manifest",
-    "no_manifest", "bad_status", "errors", "count_drift", "partial", "bad_score", "no_xml",
-    "invalid_xml", "bool_rate", "no_reward", "normal",
-])
-def test_office_missing_delivery(monkeypatch, case):
+def _run_missing_delivery_case(monkeypatch, case):
     key = "health-quote-L2-003"
     expected = rule.SAMPLE[key]
     monkeypatch.setattr(rule, "ARCHIVE_SHA", hashlib.sha256(b"archive").hexdigest())
@@ -66,6 +61,15 @@ def test_office_missing_delivery(monkeypatch, case):
     result = dict(vars(task), status="completed")
     if case in ("submitted", "normal"):
         result.update(result_artifacts={"deliverable": {}})
+    return grade, task, result, artifacts
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["normal", "missing", "submitted", "other_exit", "wrong_path", "mixed", "empty", "bad_manifest", "no_manifest"],
+)
+def test_office_missing_delivery_manifest_guards(monkeypatch, case):
+    grade, task, result, artifacts = _run_missing_delivery_case(monkeypatch, case)
     if case in ("missing", "normal"):
         scores = grade(task, result, timeout=30)["scores"]
         assert scores == {"reward": 0.5 if case == "normal" else 0, "success": 0}
@@ -74,3 +78,14 @@ def test_office_missing_delivery(monkeypatch, case):
         with pytest.raises(AdapterError):
             grade(task, result, timeout=30)
         assert not artifacts
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["bad_status", "errors", "count_drift", "partial", "bad_score", "no_xml", "invalid_xml", "bool_rate", "no_reward"],
+)
+def test_office_missing_delivery_score_and_xml_guards(monkeypatch, case):
+    grade, task, result, artifacts = _run_missing_delivery_case(monkeypatch, case)
+    with pytest.raises(AdapterError):
+        grade(task, result, timeout=30)
+    assert not artifacts

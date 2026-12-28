@@ -8,10 +8,10 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from tomllib import TOMLDecodeError
-from tomllib import loads as load_toml
 
 import yaml
+from tomllib import TOMLDecodeError
+from tomllib import loads as load_toml
 
 from corsi.kernel.evaluation.bundles import (
     ArtifactManifest,

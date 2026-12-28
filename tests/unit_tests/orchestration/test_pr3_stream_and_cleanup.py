@@ -91,10 +91,10 @@ def test_work_stream_is_business_stateless_and_lives_in_kernel(tmp_path: Path):
     assert seen["eval-1"]["complete"] is True
 
 
-def test_deprecated_search_stream_and_probe_modules_are_deleted():
-    for module_name in ("corsi.orchestration.search_stream", "corsi.kernel.evaluation.probe"):
-        with pytest.raises(ImportError):
-            importlib.import_module(module_name)
+@pytest.mark.parametrize("module_name", ["corsi.orchestration.search_stream", "corsi.kernel.evaluation.probe"])
+def test_deprecated_search_stream_and_probe_modules_are_deleted(module_name):
+    with pytest.raises(ImportError):
+        importlib.import_module(module_name)
 
 
 def test_cross_algorithm_raw_passthrough_and_opro_text_normalize(tmp_path: Path):

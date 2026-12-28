@@ -27,19 +27,31 @@ def test_selected_multiple_skill_resources_are_frozen_and_readable(skill_data):
     second.parent.mkdir()
     second.write_text("PUBLIC_REASONING")
     manifest = dict(data_dir=str(data), skill_files=skill_identity(data))
-    for path in (skill, second):
-        assert checked_skill(manifest, dict(file_path=str(path)))["relative"].startswith("skills/")
-    for path in (
-        "../private",
-        "skills/format_rules/SKILL.md",
-        str(data / "private"),
-        str(skill.parent / "../format_rules/SKILL.md"),
-    ):
-        with pytest.raises((ValueError, OSError)):
-            checked_skill(manifest, dict(file_path=path))
+    assert checked_skill(manifest, dict(file_path=str(skill)))["relative"].startswith("skills/")
+    assert checked_skill(manifest, dict(file_path=str(second)))["relative"].startswith("skills/")
     second.write_text("CHANGED")
     with pytest.raises(ValueError, match="identity"):
         checked_skill(manifest, dict(file_path=str(skill)))
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "../private",
+        "skills/format_rules/SKILL.md",
+        "{data}/private",
+        "{skill_parent}/../format_rules/SKILL.md",
+    ],
+)
+def test_checked_skill_rejects_invalid_paths(skill_data, bad_path):
+    data, skill = skill_data
+    second = skill.parents[1] / "reasoning_notes/reference.txt"
+    second.parent.mkdir()
+    second.write_text("PUBLIC_REASONING")
+    manifest = dict(data_dir=str(data), skill_files=skill_identity(data))
+    resolved = bad_path.format(data=data, skill_parent=skill.parent)
+    with pytest.raises((ValueError, OSError)):
+        checked_skill(manifest, dict(file_path=resolved))
 
 
 def test_skill_symlink_is_rejected(skill_data):

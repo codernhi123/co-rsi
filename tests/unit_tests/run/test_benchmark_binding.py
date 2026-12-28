@@ -136,7 +136,7 @@ def test_experiment_materializes_the_selected_provider_without_rebinding(tmp_pat
     )
     assert "environment" not in plan["resolved"]["config"]["target"]
     assert prepared["target"]["adapter"] == plan["recipe"]["target"]["adapter"]
-    for split in ("train", "val"):
+    for split in ("train", "val"):  # test-lint: allow-loop (verify splits from single prepare_validated_experiment call)
         assert (staging / "fixture" / f"{split}.jsonl").read_bytes() == (tmp_path / f"{split}.jsonl").read_bytes()
 
 

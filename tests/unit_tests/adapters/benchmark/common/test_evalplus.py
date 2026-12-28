@@ -25,7 +25,11 @@ if sys.argv[1] == "mbppplus":
         assert b"--export-prompts" in result.stdout and b"--solutions" in result.stdout
 
 
-def test_native_adapters_reject_each_others_artifacts(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("adapter_name", "peer_name"),
+    [("humanevalplus", "mbppplus"), ("mbppplus", "humanevalplus")],
+)
+def test_native_adapters_reject_each_others_artifacts(tmp_path, monkeypatch, adapter_name, peer_name):
     import json
 
     from corsi.adapters.benchmark.evalplus import benchmark as shared
@@ -33,6 +37,8 @@ def test_native_adapters_reject_each_others_artifacts(tmp_path, monkeypatch):
     from corsi.adapters.benchmark.mbppplus.benchmark import MBPPPlus
     from corsi.substrate.preparation import PreparationContext
 
+    adapters = {"humanevalplus": HumanEvalPlus, "mbppplus": MBPPPlus}
+    adapter, peer = adapters[adapter_name], adapters[peer_name]
     assert not issubclass(MBPPPlus, HumanEvalPlus)
     assert not issubclass(HumanEvalPlus, MBPPPlus)
     monkeypatch.setattr(shared, "image_identity", lambda _: "sha256:fixture")
@@ -46,16 +52,15 @@ def test_native_adapters_reject_each_others_artifacts(tmp_path, monkeypatch):
         atol=0,
     )
     config = dict(image="local", split="test")
-    for adapter, peer in ((HumanEvalPlus, MBPPPlus), (MBPPPlus, HumanEvalPlus)):
-        monkeypatch.setattr(adapter, "read_records", staticmethod(lambda _: ({"shared": row}, ["shared"])))
-        ctx = PreparationContext(tmp_path, "test-run", adapter.namespace, None)
-        prepared = adapter.prepare(config, ctx)
-        grading = prepared["conditions"]["grading"]
-        assert grading["dataset"]["path"].endswith(f"private/{adapter.namespace}.json")
-        assert grading["runner_sha256"] == adapter.kernel_digest() != peer.kernel_digest()
-        assert "canonical_solution" not in json.dumps(prepared["tasks"])
-        with pytest.raises(ValueError, match="grading conditions changed"):
-            peer.create(prepared, None)
+    monkeypatch.setattr(adapter, "read_records", staticmethod(lambda _: ({"shared": row}, ["shared"])))
+    ctx = PreparationContext(tmp_path, "test-run", adapter.namespace, None)
+    prepared = adapter.prepare(config, ctx)
+    grading = prepared["conditions"]["grading"]
+    assert grading["dataset"]["path"].endswith(f"private/{adapter.namespace}.json")
+    assert grading["runner_sha256"] == adapter.kernel_digest() != peer.kernel_digest()
+    assert "canonical_solution" not in json.dumps(prepared["tasks"])
+    with pytest.raises(ValueError, match="grading conditions changed"):
+        peer.create(prepared, None)
 
 
 @pytest.mark.parametrize("target", ["humanevalplus", "mbppplus"])
@@ -121,15 +126,26 @@ def test_native_dispatch_uses_own_runner_and_report_schema(target, monkeypatch):
         assert evaluate(row, "pass", image="local", timeout=60)["scores"]["correct"] == 1
 
 
-@pytest.mark.parametrize("field", ["CapPrm", "CapEff", "CapInh", "CapAmb"])
-def test_worker_rejects_retained_or_unknown_capabilities(field):
+@pytest.mark.parametrize(
+    ("field", "replacement"),
+    [
+        ("CapPrm", ""),
+        ("CapPrm", "CapPrm: 20"),
+        ("CapEff", ""),
+        ("CapEff", "CapEff: 20"),
+        ("CapInh", ""),
+        ("CapInh", "CapInh: 20"),
+        ("CapAmb", ""),
+        ("CapAmb", "CapAmb: 20"),
+    ],
+)
+def test_worker_rejects_retained_or_unknown_capabilities(field, replacement):
     from corsi.adapters.benchmark.evalplus.isolated_worker import _check_capabilities
 
     clean = "Name: python\nCapPrm: 0\nCapEff: 0\nCapInh: 0\nCapAmb: 0\nCapBnd: e0\nNoNewPrivs: 1\n"
     _check_capabilities(clean)
-    for replacement in ("", field + ": 20"):
-        with pytest.raises(PermissionError):
-            _check_capabilities(clean.replace(field + ": 0", replacement))
+    with pytest.raises(PermissionError):
+        _check_capabilities(clean.replace(field + ": 0", replacement))
 
 
 @pytest.mark.parametrize("flag", ["", "NoNewPrivs: 0"])
@@ -157,23 +173,24 @@ def test_inner_timeout_leaves_room_for_cleanup(monkeypatch, budget):
         official.evaluate_solution({}, "", image="test", timeout=budget, runner_bytes=b"test", schema="test")
 
 
-def test_bundle_reproducible_and_rejects_worker_drift(tmp_path, monkeypatch):
+@pytest.mark.parametrize("adapter_name", ["mbppplus", "humanevalplus"])
+def test_bundle_reproducible_and_rejects_worker_drift(tmp_path, monkeypatch, adapter_name):
     import hashlib
 
     from corsi.adapters.benchmark.evalplus import official
     from corsi.adapters.benchmark.humanevalplus.benchmark import HumanEvalPlus
     from corsi.adapters.benchmark.mbppplus.benchmark import MBPPPlus
 
+    adapter = MBPPPlus if adapter_name == "mbppplus" else HumanEvalPlus
     worker = tmp_path / "isolated_worker.py"
     monkeypatch.setattr(official, "__file__", str(tmp_path / "official.py"))
-    for adapter in (MBPPPlus, HumanEvalPlus):
-        worker.write_bytes(b"first")
-        frozen = adapter.runner_source()
-        assert adapter.runner_source() == frozen
-        worker.write_bytes(b"second")
-        assert adapter.runner_source() != frozen
-        with pytest.raises(ValueError, match="grading conditions changed"):
-            adapter(None, {"runner_sha256": hashlib.sha256(frozen).hexdigest()})
+    worker.write_bytes(b"first")
+    frozen = adapter.runner_source()
+    assert adapter.runner_source() == frozen
+    worker.write_bytes(b"second")
+    assert adapter.runner_source() != frozen
+    with pytest.raises(ValueError, match="grading conditions changed"):
+        adapter(None, {"runner_sha256": hashlib.sha256(frozen).hexdigest()})
 
 
 @pytest.mark.parametrize("method,uid", [("fork", 0), ("spawn", 65534)])

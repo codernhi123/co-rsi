@@ -124,10 +124,17 @@ def test_shared_publication_rejects_unsafe_paths(path):
         validate_files({path: "eA=="}, max_bytes=100, max_files=10)
 
 
-def test_shared_file_limits_and_file_directory_conflicts():
-    for files in ({"a": "eHg="}, {"a": "eA==", "a/b": "eA=="}, {"a": "not base64"}):
-        with pytest.raises(ValueError):
-            validate_files(files, max_bytes=1, max_files=2)
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({"a": "eHg="}, id="exceeds-max-bytes"),
+        pytest.param({"a": "eA==", "a/b": "eA=="}, id="file-dir-conflict"),
+        pytest.param({"a": "not base64"}, id="invalid-base64"),
+    ],
+)
+def test_shared_file_limits_and_file_directory_conflicts(files):
+    with pytest.raises(ValueError):
+        validate_files(files, max_bytes=1, max_files=2)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Sandboxed Windows does not permit hardlink creation")

@@ -52,6 +52,11 @@ def _factual_insight_summary(row: dict) -> str:
     return _truncate_insight(f"{base}: train {'; '.join(segments)}")
 
 
+def _operator_evidence(evidence: ExperienceInput) -> ExperienceInput:
+    train_only = tuple(ev for ev in evidence.evaluations if isinstance(ev, dict) and ev.get("split") == "train")
+    return dataclasses.replace(evidence, evaluations=train_only)
+
+
 def _insight_summary(row: dict) -> tuple[str, bool]:
     attempt_id = str(row.get("attempt_id") or "")
     status = str(row.get("status") or "")
@@ -201,6 +206,7 @@ def record_terminal(kernel, event, *, parent_val_evaluation=None, respect_run_st
         return
     kernel.checkpoint("experience:before")
     evidence = evidence_for(kernel, event, parent_val_evaluation=parent_val_evaluation)
+    operator_evidence = _operator_evidence(evidence)
     source, failure = "operator", None
     summary = None
     execution_id = f"{event['attempt_id']}:experience:0"
@@ -231,7 +237,7 @@ def record_terminal(kernel, event, *, parent_val_evaluation=None, respect_run_st
                 execution_id,
                 spec,
                 "summarize",
-                [evidence, OperatorContext(call_id=execution_id)],
+                [operator_evidence, OperatorContext(call_id=execution_id)],
                 timeout=kernel.experience["timeout"],
                 model=model,
                 **stop_options,
@@ -270,7 +276,7 @@ def record_terminal(kernel, event, *, parent_val_evaluation=None, respect_run_st
     except (BudgetExhausted, ValueError, TypeError) as exc:
         source, failure = "facts_only_fallback", type(exc).__name__
     if summary is None:
-        summary = ExperienceSummary(fact_summary(evidence))
+        summary = ExperienceSummary(fact_summary(operator_evidence))
     raw = dataclasses.asdict(evidence)
     # Large diffs live in immutable artifacts; history contains compact factual refs.
     artifact = kernel.archive.write_artifact(

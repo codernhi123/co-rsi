@@ -116,7 +116,8 @@ def _complete(report):
 
 
 class Orchestrator:
-    def recover(self, ctx):
+    @staticmethod
+    def recover(ctx):
         # Round plans and runtime.map receipts are the recovery authority.
         # Do not run the default single-candidate recovery policy on group attempts.
         pass

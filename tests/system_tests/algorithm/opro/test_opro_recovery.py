@@ -33,7 +33,7 @@ def test_opro_resume_reuses_model_filter_and_train_evidence(recipe_config, tmp_p
 
     opening = create_run(recipe, run_dir=directory)
     boundaries = (("optimize:committed", False, False), ("opro:filtered", True, False), ("opro:scored", True, True))
-    for boundary, screened, scored in boundaries:
+    for boundary, screened, scored in boundaries:  # test-lint: allow-loop (sequential crash-resume chain on one run dir)
         with opening as run:
             initial = run.root_id
             kernel = run._kernel

@@ -153,7 +153,7 @@ def test_private_preparation_and_grading(tmp_path, monkeypatch):
         read_artifact=lambda ref: (tmp_path / ref["path"]).read_bytes(),
         write_artifact=lambda path, data: dict(path=path),
     )
-    for missing in prep["private_artifacts"]:
+    for missing in prep["private_artifacts"]:  # test-lint: allow-loop (checks removing each dynamically prepared private artifact)
         remaining = [ref for ref in prep["private_artifacts"] if ref != missing]
         with pytest.raises(ValueError, match="private"):
             SpreadsheetBench.create(dict(prep, private_artifacts=remaining), context)
@@ -166,7 +166,7 @@ def test_private_preparation_and_grading(tmp_path, monkeypatch):
         status="completed",
     )
     assert grader.grade(task, result, timeout=75)["scores"] == {"hard": 1}
-    for mismatch in ({"task_id": "wrong"}, {"content_id": "other"}, {"repetition": 1}):
+    for mismatch in ({"task_id": "wrong"}, {"content_id": "other"}, {"repetition": 1}):  # test-lint: allow-loop (reuses prepared grader/task fixture across identity mismatch fields)
         with pytest.raises(AdapterError, match="identity"):
             grader.grade(task, dict(result, **mismatch), timeout=75)
     with pytest.raises(AdapterError, match="public task"):
@@ -253,9 +253,18 @@ def test_resources_profile_allows_narrowing_and_rejects_code():
     assert resource_declaration(selected, narrowed, profile=profile) == narrowed
     with pytest.raises(ValueError, match="Unknown liteagent resource profile"):
         resource_declaration(selected, profile="spreadsheetbench")
-    for expanded in ({"code": ["runtime/**"]}, {"tool": ["tools/**"]}, {"config": ["agent.yaml"]}):
-        with pytest.raises(ValueError, match="prompt and skill"):
-            resource_declaration(selected, expanded, profile=profile)
+
+
+@pytest.mark.parametrize(
+    "expanded",
+    [{"code": ["runtime/**"]}, {"tool": ["tools/**"]}, {"config": ["agent.yaml"]}],
+)
+def test_resources_profile_rejects_code_tool_config(expanded):
+    from corsi.application.harness import resource_declaration
+    from corsi.harness.registry import harness
+
+    with pytest.raises(ValueError, match="prompt and skill"):
+        resource_declaration(harness("liteagent"), expanded, profile="resources")
 
 
 @pytest.mark.parametrize("position", ["B2:4", "B:B", "'Sheet'!$B$2:$B$4"])

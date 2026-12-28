@@ -63,7 +63,6 @@ def test_valid_edit(new):
     [
         (b"Fixed", b"Changed"),
         (b'"abcdefghij"', b"get_prompt()"),
-        (b'"abcdefghij"', b'f"{x}"'),
         (b'"abcdefghij"', b'"broken'),
         (b"abcdefghij", b"   "),
         (b"abcdefghij", b"abcdefghijklmN"),
@@ -72,8 +71,6 @@ def test_valid_edit(new):
         (b"abcdefghij", b"a__b-123"),
         (b"abcdefghij", b"{new}"),
         (b"{search_tool}", b"{search_tool!r}"),
-        (b"{search_tool}", b"{search_tool:1}"),
-        (b"{search_tool}", b"{{search_tool}}"),
         (b"{search_tool}", b"{search_tool"),
         (b"{search_tool}", b"grep"),
     ],

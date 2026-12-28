@@ -4,7 +4,7 @@
 
 主要流程：
 1. 若开启 OBS 或 --local-dir 同步，先清理上次残留的 ruff_codecheck.md；
-2. 对测试代码（F821,F823）与生产代码（F821,F823,TID251）分别执行 ruff check；
+2. 对测试代码（F821,F823,F811,F401,B,S110,S112,TRY203,PT012）与生产代码（F821,F823,TID251）分别执行 ruff check；
 3. 全通过则不产出报告并返回 0；若存在违例或工具错误，写 Markdown 报告并上传至 OBS 后返回 1/2。
 
 环境变量：
@@ -28,9 +28,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 try:
-    import common
-except ModuleNotFoundError:
     from scripts.cicd import common
+except ModuleNotFoundError:
+    import common
 
 LOG = common.LOG
 OUT_LOG = common.OUT_LOG
@@ -42,7 +42,7 @@ REPORT_FILENAME = "ruff_codecheck.md"
 PROD_PATHS = ("corsi", "plugins", "scripts")
 PROD_RULES = ("F821", "F823", "TID251")
 TEST_PATHS = ("tests/unit_tests", "tests/system_tests", "tests/support")
-TEST_RULES = ("F821", "F823")
+TEST_RULES = ("F821", "F823", "F811", "F401", "B", "S110", "S112", "TRY203", "PT012")
 _CONCISE_RE = re.compile(r"^.+?:\d+:\d+:\s+.+$")
 
 
@@ -96,8 +96,8 @@ class RuffCheck:
             f"检测到 {total} 处违例（测试规则：`{','.join(TEST_RULES)}`；生产规则：`{','.join(PROD_RULES)}`）。",
         ]
         sections = (
-            ("Tests (`F821,F823`)", test_issues),
-            ("Production (`F821,F823,TID251`)", prod_issues),
+            (f"Tests (`{','.join(TEST_RULES)}`)", test_issues),
+            (f"Production (`{','.join(PROD_RULES)}`)", prod_issues),
             ("Tool Errors", errors),
         )
         for title, items in sections:

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -161,6 +162,29 @@ def _mapped_fe_hint(root: Path) -> str:
     )
 
 
+def _resolve_root(hook_event, default_root: Path) -> Path:
+    raw_cwd = hook_event.get("cwd")
+    if not raw_cwd:
+        return default_root
+    cwd = Path(raw_cwd)
+    if not cwd.is_dir():
+        return default_root
+    git_bin = shutil.which("git")
+    if git_bin is None:
+        return default_root
+    proc = subprocess.run(
+        [git_bin, "-C", str(cwd), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return default_root
+    toplevel = Path(proc.stdout.strip()).resolve()
+    if (toplevel / "scripts/agent_lint/check.py").is_file():
+        return toplevel
+    return default_root
+
+
 def handle(event):
     if event.get("stop_hook_active") or event.get("continuationActive"):
         return {}
@@ -169,8 +193,9 @@ def handle(event):
         return {}
     from check import ROOT, changed
 
+    root = _resolve_root(event, ROOT)
     paths = changed(
-        ROOT,
+        root,
         "*.md",
         "*.py",
         "*.js",
@@ -183,20 +208,20 @@ def handle(event):
         "scripts/fe_selection.json",
         "tests/system_tests/",
     )
-    messages = _rule_diagnostics(ROOT, paths)
+    messages = _rule_diagnostics(root, paths)
     session = event.get("conversationId") or event["session_id"]
-    messages.extend(document_and_example_diagnostics(session, {p for p in paths if p.suffix == ".md"}))
-    diagnostic = python_diagnostic(ROOT, paths)
+    messages.extend(document_and_example_diagnostics(session, {p for p in paths if p.suffix == ".md"}, root=root))
+    diagnostic = python_diagnostic(root, paths)
     if diagnostic:
         messages.append(diagnostic)
-    fe_diagnostic = js_diagnostic(ROOT, paths)
+    fe_diagnostic = js_diagnostic(root, paths)
     if fe_diagnostic:
         messages.append(fe_diagnostic)
-    tests = _direct_st_files(ROOT, paths)
-    st_hint = _mapped_st_hint(ROOT, tests)
+    tests = _direct_st_files(root, paths)
+    st_hint = _mapped_st_hint(root, tests)
     if st_hint and st_hint not in messages:
         messages.append(st_hint)
-    fe_hint = _mapped_fe_hint(ROOT)
+    fe_hint = _mapped_fe_hint(root)
     if fe_hint and fe_hint not in messages:
         messages.append(fe_hint)
     if tests:
@@ -231,7 +256,7 @@ def managed_document_diagnostics(root, paths):
     return [output] if output else ["受管文档元数据校验失败。"]
 
 
-def document_and_example_diagnostics(session_id, paths):
+def document_and_example_diagnostics(session_id, paths, *, root=None):
     from check import (
         ROOT,
         diagnostics,
@@ -240,7 +265,8 @@ def document_and_example_diagnostics(session_id, paths):
         reference_diagnostics,
     )
 
-    session = hashlib.sha256(f"{ROOT}:{session_id}".encode()).hexdigest()
+    active_root = root or ROOT
+    session = hashlib.sha256(f"{active_root}:{session_id}".encode()).hexdigest()
     cache = Path(tempfile.gettempdir()) / f"corsi-agent-lint-{os.getuid()}"
     cache.mkdir(mode=0o700, exist_ok=True)
     state = cache / session
@@ -253,7 +279,7 @@ def document_and_example_diagnostics(session_id, paths):
                 continue
             cand = issue.split(":", 1)[0]
             if "/" in cand or cand.endswith(".md"):
-                paths.add(ROOT / cand)
+                paths.add(active_root / cand)
         # A checker update invalidates entries across working-tree revisions.
         from check import __file__ as checker
 
@@ -266,11 +292,11 @@ def document_and_example_diagnostics(session_id, paths):
             previous_payload = ""
             saved = {}
         parsed = saved.get("entries", {}) if saved.get("version") == version else {}
-        issues = diagnostics(ROOT, paths, parsed) if paths else []
-        issues.extend(reference_diagnostics(ROOT, paths or None))
-        issues.extend(instruction_diagnostics(ROOT))
-        issues.extend(managed_document_diagnostics(ROOT, paths))
-        issues.extend(example_diagnostics(ROOT))
+        issues = diagnostics(active_root, paths, parsed) if paths else []
+        issues.extend(reference_diagnostics(active_root, paths or None))
+        issues.extend(instruction_diagnostics(active_root))
+        issues.extend(managed_document_diagnostics(active_root, paths))
+        issues.extend(example_diagnostics(active_root))
         payload = json.dumps({"version": version, "entries": parsed})
         if previous_payload != payload:
             with tempfile.NamedTemporaryFile(mode="w", dir=cache, delete=False) as f:
@@ -287,10 +313,14 @@ def document_and_example_diagnostics(session_id, paths):
     return [issue for issue in issues if issue not in old]
 
 
-if __name__ == "__main__":
-    event = json.load(sys.stdin)
+def main():
+    payload = json.load(sys.stdin)
     try:
-        result = handle(event)
+        output = handle(payload)
     except Exception as exc:
-        result = stop_reply(event, f"Stop 检查未完成：{exc}")
-    json.dump(result, sys.stdout, ensure_ascii=False)
+        output = stop_reply(payload, f"Stop 检查未完成：{exc}")
+    json.dump(output, sys.stdout, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()

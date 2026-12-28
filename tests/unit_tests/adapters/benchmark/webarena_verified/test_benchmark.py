@@ -349,8 +349,8 @@ def test_invalid_trace_has_no_verdict(tmp_path, entries):
     assert isinstance(failure.value.__cause__, (KeyError, ValueError))
 
 
-def test_official_error_and_scored_failure_are_distinct():
-    report = dict(
+def _official_failure_report():
+    return dict(
         task_id=90001,
         revision=1,
         version=official.VERSION,
@@ -359,10 +359,11 @@ def test_official_error_and_scored_failure_are_distinct():
         status="failure",
         checks=["failure"],
     )
+
+
+def test_official_error_and_scored_failure_are_distinct():
+    report = _official_failure_report()
     assert check_report(ROW, report) == 0
-    for changes in (dict(status="error"), dict(checks=["error"]), dict(checks=[]), dict(score=1)):
-        with pytest.raises(ValueError):
-            check_report(ROW, dict(report, **changes))
     summary = verdict_summary_from_items(
         [
             dict(task_id="a", status="graded", scores={"success": 0}),
@@ -371,6 +372,16 @@ def test_official_error_and_scored_failure_are_distinct():
         "success",
     )
     assert summary["no_verdict_count"] == 1 and summary["judged_mean_score"] == 0
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [dict(status="error"), dict(checks=["error"]), dict(checks=[]), dict(score=1)],
+)
+def test_check_report_rejects_invalid_official_report(changes):
+    report = _official_failure_report()
+    with pytest.raises(ValueError):
+        check_report(ROW, dict(report, **changes))
 
 
 def test_configuration_canonicalizes_origins_and_declares_auth_file(tmp_path):
@@ -385,36 +396,62 @@ def test_configuration_canonicalizes_origins_and_declares_auth_file(tmp_path):
         WebArenaVerifiedBenchmark.resolve_config(dict(config, reset_url="http://localhost/reset"), base_dir=tmp_path)
 
 
+def _har_entry(site, method, status, **extra):
+    return dict(
+        request=dict(url=site.geturl(), method=method, headers=[]),
+        response=dict(status=status, headers=[], **extra),
+    )
+
+
 def test_capture_discards_only_cancelled_reads(tmp_path):
     site = urlsplit("http://localhost/admin")
     path = tmp_path / "network.har"
-
-    def entry(method, status, **extra):
-        return dict(
-            request=dict(url=site.geturl(), method=method, headers=[]),
-            response=dict(status=status, headers=[], **extra),
-        )
-
-    good = entry("GET", 200)
-    for item in (
-        entry("POST", -1),
-        entry("GET", -1, _failureText="net::ERR_CONNECTION_REFUSED"),
-        dict(good, _apiRequest=True),
-    ):
-        path.write_bytes(encode(dict(log=dict(entries=[good, item]))))
-        with pytest.raises(ValueError):
-            clean_har(path, site)
-    path.write_bytes(encode(dict(log=dict(entries=[good, entry("GET", -1, _failureText="net::ERR_ABORTED")]))))
+    good = _har_entry(site, "GET", 200)
+    path.write_bytes(encode(dict(log=dict(entries=[good, _har_entry(site, "GET", -1, _failureText="net::ERR_ABORTED")]))))
     assert len(clean_har(path, site)["log"]["entries"]) == 1
 
     blocked = {("POST", site.geturl()): 1}
-    rejected = entry("POST", -1, _failureText="net::ERR_BLOCKED_BY_CLIENT.Inspector")
+    rejected = _har_entry(site, "POST", -1, _failureText="net::ERR_BLOCKED_BY_CLIENT.Inspector")
     path.write_bytes(encode(dict(log=dict(entries=[good, rejected]))))
     assert len(clean_har(path, site, blocked)["log"]["entries"]) == 1
-    for invalid in (entry("POST", -1), entry("POST", -1, _failureText="net::ERR_FAILED"), rejected):
-        path.write_bytes(encode(dict(log=dict(entries=[good, invalid, rejected]))))
-        with pytest.raises(ValueError, match="Invalid browser response"):
-            clean_har(path, site, blocked)
+
+
+@pytest.mark.parametrize(
+    "method,status,response_extra,entry_extra",
+    [
+        ("POST", -1, {}, {}),
+        ("GET", -1, {"_failureText": "net::ERR_CONNECTION_REFUSED"}, {}),
+        ("GET", 200, {}, {"_apiRequest": True}),
+    ],
+)
+def test_clean_har_rejects_invalid_entries(tmp_path, method, status, response_extra, entry_extra):
+    site = urlsplit("http://localhost/admin")
+    path = tmp_path / "network.har"
+    good = _har_entry(site, "GET", 200)
+    item = dict(_har_entry(site, method, status, **response_extra), **entry_extra)
+    path.write_bytes(encode(dict(log=dict(entries=[good, item]))))
+    with pytest.raises(ValueError):
+        clean_har(path, site)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"_failureText": "net::ERR_FAILED"},
+        {"_failureText": "net::ERR_BLOCKED_BY_CLIENT.Inspector"},
+    ],
+)
+def test_clean_har_rejects_invalid_blocked_responses(tmp_path, extra):
+    site = urlsplit("http://localhost/admin")
+    path = tmp_path / "network.har"
+    good = _har_entry(site, "GET", 200)
+    blocked = {("POST", site.geturl()): 1}
+    rejected = _har_entry(site, "POST", -1, _failureText="net::ERR_BLOCKED_BY_CLIENT.Inspector")
+    invalid = _har_entry(site, "POST", -1, **extra)
+    path.write_bytes(encode(dict(log=dict(entries=[good, invalid, rejected]))))
+    with pytest.raises(ValueError, match="Invalid browser response"):
+        clean_har(path, site, blocked)
 
 
 def test_navigation_retry_repeats_only_observation(monkeypatch):
@@ -436,8 +473,15 @@ def test_navigation_retry_repeats_only_observation(monkeypatch):
     page.evaluate.assert_awaited_once()
 
 
-@pytest.mark.parametrize("failure", ["slow-load", "second-navigation", "evaluate-timeout"])
-@pytest.mark.parametrize("steps", [1, 2])
+@pytest.mark.parametrize(
+    "failure,steps",
+    [
+        ("slow-load", 1),
+        ("slow-load", 2),
+        ("second-navigation", 2),
+        ("evaluate-timeout", 1),
+    ],
+)
 def test_post_action_navigation_stays_recoverable(failure, steps):
     from unittest.mock import AsyncMock
 

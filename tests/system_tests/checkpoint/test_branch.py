@@ -208,7 +208,11 @@ def test_same_binding_reuse_regrade_and_reject_changes_on_reopen(recipe_config, 
     assert len(pool) == 2
     point = dict(source_run_id=listed["source_run_id"], checkpoint_id="round:1")
     before = contents(source)
-    for revision in ("compatible-upgrade", "changed-target", "changed-conditions"):
+    for revision in (  # test-lint: allow-loop (branches one source run across sequential revisions sharing prepare.log)
+        "compatible-upgrade",
+        "changed-target",
+        "changed-conditions",
+    ):
         monkeypatch.setenv("CORSI_TEST_GRADER_REVISION", revision)
         output = tmp_path / revision
         created = branch.create(source, output, selection=point, overrides={"loop": {"max_attempts": 2}})

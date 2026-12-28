@@ -212,41 +212,44 @@ def test_recipe_comparison_arm_forwards_external_normal_endings():
     assert ctx["metrics"] == {"score": 1.0}
 
 
-def test_records_optimization_flow_handles_external_and_builtin(tmp_path: Path):
-    from corsi.report import records
-
-    for name, orch, expected in (
+@pytest.mark.parametrize(
+    ("name", "orch", "expected"),
+    [
         ("builtin", {"use": "population", "operators": {}}, "population"),
         (
             "external",
             {"module": _MISSING_MOD, "name": "MyOrch", "operators": {}},
             f"{_MISSING_MOD}:MyOrch",
         ),
-    ):
-        run_dir = tmp_path / name
-        run_dir.mkdir()
-        identity = {
-            "run_id": f"run-{name}",
-            "config": {"orchestrator": orch, "loop": {"max_attempts": 1}},
+    ],
+)
+def test_records_optimization_flow_handles_external_and_builtin(tmp_path: Path, name: str, orch: dict, expected: str):
+    from corsi.report import records
+
+    run_dir = tmp_path / name
+    run_dir.mkdir()
+    identity = {
+        "run_id": f"run-{name}",
+        "config": {"orchestrator": orch, "loop": {"max_attempts": 1}},
+    }
+    id_ref = _write_json_artifact(run_dir, "runtime/identity.json", identity)
+    fake_events = [
+        {
+            "record_id": "evt-1",
+            "kind": "runtime_recorded",
+            "metadata": {"key": "recipe:identity"},
+            "artifacts": [id_ref],
         }
-        id_ref = _write_json_artifact(run_dir, "runtime/identity.json", identity)
-        fake_events = [
-            {
-                "record_id": "evt-1",
-                "kind": "runtime_recorded",
-                "metadata": {"key": "recipe:identity"},
-                "artifacts": [id_ref],
-            }
-        ]
-        with (
-            patch.object(records, "_run_id", return_value=f"run-{name}"),
-            patch.object(records, "events", return_value=fake_events),
-            patch.object(records, "overview", return_value={"selected_version": None}),
-            patch.object(records, "evaluation_progress", return_value=[]),
-        ):
-            payload = records.summary(run_dir)
-        assert _MISSING_MOD not in sys.modules
-        assert payload["optimization_flow"] == expected
+    ]
+    with (
+        patch.object(records, "_run_id", return_value=f"run-{name}"),
+        patch.object(records, "events", return_value=fake_events),
+        patch.object(records, "overview", return_value={"selected_version": None}),
+        patch.object(records, "evaluation_progress", return_value=[]),
+    ):
+        payload = records.summary(run_dir)
+    assert _MISSING_MOD not in sys.modules
+    assert payload["optimization_flow"] == expected
 
 
 def test_rsi_lab_core_round_plan_handles_external_orchestrator_without_import():

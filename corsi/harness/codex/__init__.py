@@ -4,6 +4,7 @@
 import json
 import shutil
 from pathlib import Path
+
 from tomllib import loads as load_toml
 
 SEED = Path(__file__).with_name("seed")

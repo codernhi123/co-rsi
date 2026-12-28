@@ -357,10 +357,15 @@ def test_harbor_reward_parsing_and_selection() -> None:
     assert score_json == 0.8
     assert rewards_json == {"pass_rate": 0.8, "tests_passed": 4.0}
 
-    for invalid in ({}, {"reward": True}, {"reward": float("nan")}, {"reward": float("inf")}):
-        with pytest.raises(HarborRewardError) as invalid_exc:
-            select_reward(invalid)
-        assert invalid_exc.value.kind in ("missing_reward", "invalid_reward")
+
+@pytest.mark.parametrize(
+    "invalid",
+    [{}, {"reward": True}, {"reward": float("nan")}, {"reward": float("inf")}],
+)
+def test_select_reward_rejects_missing_or_invalid_values(invalid) -> None:
+    with pytest.raises(HarborRewardError) as invalid_exc:
+        select_reward(invalid)
+    assert invalid_exc.value.kind in ("missing_reward", "invalid_reward")
 
 
 def test_harbor_docker_cli_image_builder_and_prepare(tmp_path: Path) -> None:

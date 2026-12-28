@@ -14,8 +14,11 @@ def test_harness_task_declares_two_workers_per_framework_and_only_own_product():
     value = recipe(SEED)
     agents = value["orchestrator"]["operators"]["optimize"]["config"]["role_agents"]
     assert len(agents) == 6
-    for backend in ("jiuwenswarm", "liteagent", "codex"):
-        assert sum(agent["args"][agent["args"].index("--backend") + 1] == backend for agent in agents.values()) == 2
+    counts = {
+        backend: sum(agent["args"][agent["args"].index("--backend") + 1] == backend for agent in agents.values())
+        for backend in ("jiuwenswarm", "liteagent", "codex")
+    }
+    assert counts == {"jiuwenswarm": 2, "liteagent": 2, "codex": 2}
     entries = json.loads((SEED / "context/task.json").read_text())["agents"]
     for entry in entries:
         assert entry["editable"] == [f"agents/{entry['id']}/harness.json"]

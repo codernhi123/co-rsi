@@ -40,14 +40,17 @@ def test_hook_rejects_invalid_entrypoint(entrypoint):
         run_sandbox_hook({entrypoint: b""}, entrypoint, {})
 
 
-def test_hook_rejects_unsafe_snapshot_files():
-    for files in (
+@pytest.mark.parametrize(
+    "files",
+    [
         {"hook.py": b"", "../unmanaged": b""},
         {"hook.py": Path("link.py")},
         {"hook.py": b"", "hook-result.json": b"0"},
-    ):
-        with pytest.raises(SandboxHookError):
-            run_sandbox_hook(files, "hook.py", {})
+    ],
+)
+def test_hook_rejects_unsafe_snapshot_files(files):
+    with pytest.raises(SandboxHookError):
+        run_sandbox_hook(files, "hook.py", {})
 
 
 def test_hook_rejects_non_json_payload():

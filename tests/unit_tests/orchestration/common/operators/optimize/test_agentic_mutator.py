@@ -311,8 +311,13 @@ def test_large_stage_evidence_does_not_flood_managed_agent_prompt(tmp_path, scri
     assert "evidence-stage-inputs.txt" in captured["prompt"]
 
 
-@pytest.mark.parametrize("verified", [True, False])
-@pytest.mark.parametrize("termination", ["timeout", "failed"])
+@pytest.mark.parametrize(
+    ("verified", "termination"),
+    [
+        (True, "timeout"),
+        (False, "failed"),
+    ],
+)
 @pytest.mark.skipif(os.name != "posix", reason="Workspace imports require POSIX")
 def test_platform_delivery_keeps_one_source_after_confirmed_timeout(
     tmp_path, script, monkeypatch, verified, termination

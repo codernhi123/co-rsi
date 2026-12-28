@@ -48,8 +48,9 @@ def _run_read(kernel, key, slot, *, args_req=None, timeout_s=None):
     )[0]
 
 
-def test_recipe_rejects_invalid_overrides(recipe_config, tmp_path):
-    for value, path in (
+@pytest.mark.parametrize(
+    ("value", "path"),
+    [
         (None, "stage_overrides"),
         ({"unknown": {"timeout": 1}}, "unknown"),
         ({"optimize": {}}, "optimize.timeout"),
@@ -57,10 +58,12 @@ def test_recipe_rejects_invalid_overrides(recipe_config, tmp_path):
         ({"optimize": {"timeout": 0}}, "optimize.timeout"),
         ({"optimize": {"timeout": float("inf")}}, "optimize.timeout"),
         ({"optimize": {"timeout": 1, "retry": 2}}, "optimize.retry"),
-    ):
-        recipe_config["loop"]["stage_overrides"] = value
-        with pytest.raises(RecipeError, match=path):
-            resolve(recipe_config, tmp_path)
+    ],
+)
+def test_recipe_rejects_invalid_overrides(recipe_config, tmp_path, value, path):
+    recipe_config["loop"]["stage_overrides"] = value
+    with pytest.raises(RecipeError, match=path):
+        resolve(recipe_config, tmp_path)
     assert not (tmp_path / "prepare.log").exists()
 
 
@@ -73,24 +76,24 @@ def test_equivalent_override_identity(recipe_config, tmp_path):
     assert resolve(recipe_config, tmp_path).config["loop"]["stage_overrides"] == {"optimize": {"timeout": 123}}
 
 
-def test_retry_preserves_deadline_and_requires_safe(tmp_path):
-    for idx, (safe, count) in enumerate(((True, 3), (False, 1))):
-        kernel, _ = make_kernel(tmp_path / f"retry-{idx}", stage_overrides={"select": {"timeout": 15}})
-        kernel.operators["select"]["retry_safe"] = safe
-        calls = []
+@pytest.mark.parametrize(("safe", "count"), [(True, 3), (False, 1)])
+def test_retry_preserves_deadline_and_requires_safe(tmp_path, safe, count):
+    kernel, _ = make_kernel(tmp_path, stage_overrides={"select": {"timeout": 15}})
+    kernel.operators["select"]["retry_safe"] = safe
+    calls = []
 
-        def execute(*args, _kernel=kernel, _calls=calls, **kwargs):
-            timing = _kernel.journal.get("attempt:select:deadline")
-            assert timing["effective_timeout"] == 15
-            assert kwargs["timeout"] == 15
-            assert kwargs["deadline"] == timing["deadline"]
-            _calls.append(kwargs["deadline"])
-            return dict(status="failed", retryable=True, reason="temporary")
+    def execute(*args, **kwargs):
+        timing = kernel.journal.get("attempt:select:deadline")
+        assert timing["effective_timeout"] == 15
+        assert kwargs["timeout"] == 15
+        assert kwargs["deadline"] == timing["deadline"]
+        calls.append(kwargs["deadline"])
+        return dict(status="failed", retryable=True, reason="temporary")
 
-        intercept_dispatch(kernel, execute)
-        with pytest.raises(ExecutionFailed):
-            _run_read(kernel, "attempt:select", "select")
-        assert len(calls) == count and len(set(calls)) == 1
+    intercept_dispatch(kernel, execute)
+    with pytest.raises(ExecutionFailed):
+        _run_read(kernel, "attempt:select", "select")
+    assert len(calls) == count and len(set(calls)) == 1
 
 
 def test_expired_stage_does_not_dispatch_or_refresh(tmp_path):
@@ -136,21 +139,21 @@ def test_timeout_never_retries(tmp_path):
     assert len(calls) == 1
 
 
-def test_all_stages_persist_timing_before_dispatch(tmp_path):
-    for stage in ("select", "rollout", "diagnose", "filter", "gate"):
-        kernel, _root = make_kernel(tmp_path / stage, stage_timeout=30, stage_overrides={stage: {"timeout": 20}})
-        kernel.deadline = time.time() + 10
+@pytest.mark.parametrize("stage", ["select", "rollout", "diagnose", "filter", "gate"])
+def test_all_stages_persist_timing_before_dispatch(tmp_path, stage):
+    kernel, _root = make_kernel(tmp_path / stage, stage_timeout=30, stage_overrides={stage: {"timeout": 20}})
+    kernel.deadline = time.time() + 10
 
-        def execute(*args, _kernel=kernel, _stage=stage, **kwargs):
-            timing = _kernel.journal.get(f"attempt:{_stage}:deadline")
-            assert timing["effective_timeout"] == 20
-            assert timing["deadline"] == _kernel.deadline == kwargs["deadline"]
-            return dict(status="timeout", reason="timeout", retryable=False)
+    def execute(*args, **kwargs):
+        timing = kernel.journal.get(f"attempt:{stage}:deadline")
+        assert timing["effective_timeout"] == 20
+        assert timing["deadline"] == kernel.deadline == kwargs["deadline"]
+        return dict(status="timeout", reason="timeout", retryable=False)
 
-        intercept_dispatch(kernel, execute)
-        req = ScopeView("candidate", {}) if stage == "filter" else None
-        with pytest.raises(TimeoutError):
-            _run_read(kernel, f"attempt:{stage}", stage, args_req=req)
+    intercept_dispatch(kernel, execute)
+    req = ScopeView("candidate", {}) if stage == "filter" else None
+    with pytest.raises(TimeoutError):
+        _run_read(kernel, f"attempt:{stage}", stage, args_req=req)
 
 
 def test_timing_write_failure_prevents_execution(tmp_path):

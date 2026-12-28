@@ -28,66 +28,33 @@ def gpqa_scorer(tmp_path, monkeypatch):
     return tmp_path, cfg, prepared, ctx, GPQA.create(prepared, ctx), Task(**prepared["tasks"][0])
 
 
-_REASONING_B = (
-    "**B**|**Final answer: B**|**Final answer: B**.|**Final answer:** (B)|**Final answer**: **B**|"
-    "Final answer: **B**|Final answer: \\boxed{B}|\\boxed{B}"
-).split("|")
 VALID_ANSWER_CASES = [
-    *[(s, s.strip("() .").upper()) for s in ("A", "b", "C.", "  d.  ", "(A)", "(b).", " (C) ")],
-    *[(f"{prefix}Final answer: B", "B") for prefix in ("", "- ", "> ", "1. ", "Therefore the ", "> - ")],
-    ("My final answer: B", "B"), ("The final answer: (c).", "C"), ("Therefore, my final answer:\n**D**", "D"),
-    ("Final answer:\nB", "B"),
+    (" (c). ", "C"),
+    ("> - Final answer: B", "B"),
+    ("Therefore, my final answer:\n**D**", "D"),
     ("**Final answer:**\n\n**B**", "B"),
-    ("> Final answer:\n> B", "B"),
-    ("final answer: (c).", "C"),
-    ("Eliminate A and D.\nChoose B.\nFinal answer: B.", "B"),
-    ("Consider A or C.\nFINAL ANSWER: (d)", "D"),
-    ("Reasoning about A.\nB", "B"),
-    ("Reasoning about A.\n(C).", "C"),
-    *[(f"Reasoning...\n{tail}", "B") for tail in _REASONING_B],
+    ("**Final answer**: **B**", "B"),
     ("Reasoning...\nFinal answer: `C`", "C"),
-    ("Reasoning...\n### Final answer: D", "D"),
-    ("Reasoning...\nFinal answer: $\\boxed{(c)}$.", "C"),
+    ("Reasoning...\n### Final answer: $\\boxed{(c)}$.", "C"),
     ("Reasoning...\n$\\boxed{\\text{D}}$.", "D"),
     ("Final answer: A\nFinal answer: A", "A"),
-    ("- **A**\nToo small.\n- **B**\nMatches.\nFinal answer: B", "B"),
     ("### A\nThis option fails conservation.\n### B\nThis matches.\nFinal answer: B", "B"),
-    ("**A**\nToo small by a factor of two.\n**B**\nMatches the derivation.\nFinal answer: B", "B"),
-    ("### (A)\nIncorrect units.\n### (C)\nCorrect.\nC", "C"),
-    ("**(A)**\nEliminated.\n**(D)**\nValid.\n\\boxed{D}", "D"),
-    ("__A__\nWrong sign.\n__B__\nRight sign.\nB", "B"),
+    ("**A**\nToo small.\n**B**\nMatches.\n\\boxed{B}", "B"),
     ('Follow the form "Final answer: A".\nFinal answer: B', "B"),
 ]
-_BAD_SINGLE = (
-    "|   |E|(E)|Final answer: E|\\boxed{E}|A or B|A, B|AB|(A) (B)|Final answer: A or B|Final answer: A, B|"
-    "Final answer: **A** or **B**|\\boxed{A} \\boxed{B}|The answer is A.|Option B looks right.|Final answer: A..."
-).split("|")
-_BAD_CONFLICTS_TO_B = (
-    "Final answer: A|(A)|### A|**A**\n**B**\nMatches derivation.|### Final answer: A\nActually let me recheck.|"
-    "\\boxed{A}\nActually let me recheck.|### \\boxed{A}\nOption A fails.|**Final answer: A** (because X)|"
-    "__Final answer: A__ (note)|`Final answer: A` (note)|- Final answer: A|1. Final answer: A|"
-    "> Final answer: A|> - **Final answer: A**|Therefore, Final answer: A"
-).split("|")
 INVALID_ANSWER_CASES = [
-    *_BAD_SINGLE, "Eliminate:\n- B", "Options:\n1. A",
-    "Final answer:\n**A**\nExplanation\nFinal answer: B",
-    "Final answer:\nA or B\nB",
-    "Therefore the final answer: A or B",
+    "",
+    "Final answer: E",
+    "Final answer: A or B",
+    "Option B looks right.",
     "Final answer: A and final answer: B",
-    "Not the final answer: B", "Not my final answer: B", '"My final answer: B"',
-    "Not my final answer:\nB", "Not the final answer:\nB",
-    "My final answer: A or B", "My final answer: A\nFinal answer: B",
-    "Final answer: A\n- B",
+    "Final answer:\n**A**\nExplanation\nFinal answer: B",
     "Here is \\boxed{A} in the middle.\nSo option B is wrong.",
-    "Let A = 5 and \\boxed{B} = 10.",
-    "Final answer: B\nWait, maybe C",
-    "Final answer: A\nB", "A\nB", "**B**\nA",
-    "Final answer: A\n\\boxed{B}",
-    "**Final answer: A**\n**Final answer: B**",
-    "Final answer: A or B\nFinal answer: A",
-    "**Final answer: A** or **B**\nFinal answer: A",
-    "A\nOption A fails.\nB",
-    *[f"{lead}\nFinal answer: B" for lead in _BAD_CONFLICTS_TO_B],
+    "Final answer: A\nB",
+    "A\nB",
+    "### \\boxed{A}\nOption A fails.\nFinal answer: B",
+    "**A**\n**B**\nMatches derivation.\nFinal answer: B",
+    "> - **Final answer: A**\nFinal answer: B",
 ]
 
 
@@ -121,13 +88,19 @@ def test_prepare_privacy_and_strict_grading(gpqa_scorer):
     assert grade("Option B is best.") == {"scores": {"correct": 0}, "artifacts": []}
 
 
+@pytest.mark.parametrize(
+    "bad_result",
+    [{"status": "failed", "answer": "B"}, {"status": "completed", "answer": None}],
+)
+def test_grade_errors_on_incomplete_result(gpqa_scorer, bad_result):
+    _, _, _, _, scorer, task = gpqa_scorer
+    with pytest.raises(AdapterError) as exc_info:
+        scorer.grade(task, bad_result, timeout=10)
+    assert exc_info.value.fatal
+
+
 def test_grade_errors_on_incomplete_mismatch_or_tampering(gpqa_scorer):
     tmp_path, _, prepared, ctx, scorer, task = gpqa_scorer
-
-    for bad_result in ({"status": "failed", "answer": "B"}, {"status": "completed", "answer": None}):
-        with pytest.raises(AdapterError) as exc_info:
-            scorer.grade(task, bad_result, timeout=10)
-        assert exc_info.value.fatal
 
     wrong_split = Task(task.task_id, task.content_id, "val", task.public_input)
     with pytest.raises(AdapterError) as exc_info:

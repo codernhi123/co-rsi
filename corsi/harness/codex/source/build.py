@@ -14,6 +14,7 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
 from tomllib import loads as load_toml
 
 from corsi.contracts.evaluation import ExecutionUncertain

@@ -166,9 +166,10 @@ def _main():
                 request["separator"],
             )
     except (ImportError, KeyError, OSError, ValueError) as exc:
-        raise SystemExit(str(exc)) from exc
+        return str(exc)
     json.dump(result, sys.stdout)
+    return 0
 
 
 if __name__ == "__main__":
-    _main()
+    raise SystemExit(_main())

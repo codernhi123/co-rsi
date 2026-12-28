@@ -35,7 +35,7 @@ DOC_FILES = {
     "corsi/harness/AGENTS.md",
     "corsi/harness/CLAUDE.md",
 }
-CODE_ROOTS = ("corsi/", "examples/", "plugins/")
+CODE_ROOTS = ("corsi/", "examples/", "plugins/", "scripts/")
 PYTEST_CI = ("-m", "pytest", "-v", "-n", "2", "--dist=worksteal")
 RULE_FAILURE = 7
 HUB_FANOUT_LIMIT = 15
@@ -76,13 +76,21 @@ def diff(root, *revisions):
     yield from selection_common.parse_name_status_records(raw, keep_copy_source=True)
 
 
+def merge_base(root, base, head):
+    resolved = resolve(root, base)
+    try:
+        return git(root, "merge-base", resolved, head).decode().strip()
+    except subprocess.CalledProcessError:
+        return resolved
+
+
 def changes_for(root, base, head):
     if head is None:
         changes = list(diff(root, "HEAD"))
         changes.extend(("A", path) for path in names(git(root, "ls-files", "-z", "--others", "--exclude-standard")))
         return changes
     try:
-        return list(diff(root, resolve(root, base), head))
+        return list(diff(root, merge_base(root, base, head), head))
     except subprocess.CalledProcessError:
         return None
 
@@ -295,6 +303,8 @@ def mirror(path):
     for root in CODE_ROOTS:
         if path.startswith(root):
             relative = PurePosixPath(path.removeprefix(root) if root == "corsi/" else path)
+            if root == "plugins/":
+                relative = PurePosixPath(*(part.replace("-", "_") for part in relative.parts))
             return UT + str(relative.with_name("test_" + relative.name))
     return None
 
@@ -338,6 +348,7 @@ def shared(path):
     return path in {
         SELECTOR,
         COMMON_SELECTOR,
+        "pyproject.toml",
         "pytest.ini",
         ".pytest.ini",
         "setup.cfg",
@@ -381,6 +392,49 @@ def automatic_matches(path, paths, python_changes, reverse):
                 if test_file(test, UT):
                     found[test].add(f"two-hop import via {importer}")
     return found
+
+
+def unmatched_code_files(root, paths, rules, *, roots=("corsi/", "plugins/", "scripts/")):
+    """Return non-__init__ Python files under roots with no automatic or group UT association."""
+    prod_py = set()
+    for path in paths:
+        if not path.endswith(".py") or not path.startswith(roots):
+            continue
+        if not shared(path) and PurePosixPath(path).name != "__init__.py":
+            prod_py.add(path)
+    reverse = reverse_imports(root, paths, prod_py)
+    unmatched = []
+    for path in sorted(prod_py):
+        if automatic_matches(path, paths, prod_py, reverse):
+            continue
+        if any(
+            matches(path, item)
+            for group in rules["groups"].values()
+            for item in (*group["sources"], *group["tests"])
+        ):
+            continue
+        unmatched.append(path)
+    return unmatched
+
+
+def orphan_ut_files(root, paths, rules):
+    """Return UT files that cannot be selected by changing any production source file."""
+    prod_py = set()
+    for path in paths:
+        if path.endswith(".py") and path.startswith(CODE_ROOTS) and not shared(path):
+            prod_py.add(path)
+    reverse = reverse_imports(root, paths, prod_py)
+    reachable = {UT + "scripts/test_select_ut.py"}
+    for path in sorted(prod_py):
+        reachable.update(automatic_matches(path, paths, prod_py, reverse))
+    for group in rules["groups"].values():
+        reachable.update(group["tests"])
+    ut_files = sorted(path for path in paths if test_file(path, UT))
+    return [
+        path
+        for path in ut_files
+        if not any(targets_overlap(target, path) for target in reachable)
+    ]
 
 
 def check_group_overlap(root, paths, groups):
@@ -557,7 +611,10 @@ def print_plan(plan, targets, *, verbose=True):
                 PLAN_LOG.info("  %r <- %s", target, reason)
     PLAN_LOG.info("Candidate UT: %r", plan.candidate)
     for path in plan.unmatched:
-        PLAN_LOG.info("No UT association: %s", path)
+        if path.endswith(".py") and path.startswith(CODE_ROOTS):
+            PLAN_LOG.warning("No UT association (unmatched code): %s", path)
+        else:
+            PLAN_LOG.info("No UT association: %s", path)
     for reason in plan.fallback:
         PLAN_LOG.info("Full UT: %s", reason)
     if plan.rule_error:
@@ -683,6 +740,9 @@ def main(argv=None):
                 by_path.update((path, status) for status, path in workspace)
                 changes = [(status, path) for path, status in by_path.items()]
         if changes == []:
+            if args.run:
+                PLAN_LOG.info("No local changes detected; nothing to run")
+                return 0
             parser.error("empty Git diff")
         check_rules = changes is None or any(path in {RULES, SELECTOR, COMMON_SELECTOR} for _, path in changes)
         use_workspace = head is None or requires_checkout
@@ -692,7 +752,13 @@ def main(argv=None):
         if changes and any(path == RULES for _, path in changes):
             previous = {}
             if ("A", RULES) not in changes:
-                old_ref = args.base if head is not None else "HEAD"
+                if head is not None:
+                    try:
+                        old_ref = merge_base(ROOT, args.base, head)
+                    except subprocess.CalledProcessError:
+                        old_ref = args.base
+                else:
+                    old_ref = "HEAD"
                 try:
                     previous = parse_rules(git(ROOT, "show", f"{old_ref}:{RULES}"))
                 except ValueError as exc:

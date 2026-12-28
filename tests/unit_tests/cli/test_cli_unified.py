@@ -12,7 +12,7 @@ from corsi.cli import main as cli_main
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize(
+@pytest.mark.parametrize(  # test-lint: allow-large-table (CLI command help completeness sweep)
     "argv",
     [
         ["--help"],
@@ -46,9 +46,11 @@ def test_experimental_commands_are_explicitly_labeled_in_help(capsys):
     root_help = capsys.readouterr().out
     assert "[Experimental]" in root_help
 
-    for cmd in ("hotfix", "meta-agent"):
-        assert cli_main([cmd, "--help"]) == 0
-        assert "[Experimental]" in capsys.readouterr().out
+
+@pytest.mark.parametrize("cmd", ["hotfix", "meta-agent"])
+def test_experimental_subcommands_are_explicitly_labeled_in_help(cmd, capsys):
+    assert cli_main([cmd, "--help"]) == 0
+    assert "[Experimental]" in capsys.readouterr().out
 
 
 def test_four_step_blank_directory_onboarding_with_init_and_plan(tmp_path, capsys):

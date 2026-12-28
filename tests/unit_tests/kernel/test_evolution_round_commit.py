@@ -96,34 +96,37 @@ def test_commit_validates_all_then_publishes_once_and_can_replay():
     assert rt.commit_evolution_round("r0", rows, attempts=[r["attempt"] for r in rows], selected="child1") == value
 
 
-def test_invalid_second_branch_never_publishes_first():
-    for fault in ("filter", "mutation", "gate", "selected", "unfinished", "round", "evidence"):
-        rt, kernel, rows, facts, records, calls = runtime()
-        attempt = rows[1]["attempt"]
-        selected = "child1"
-        attempts = [r["attempt"] for r in rows]
-        if fault == "filter":
-            facts[f"{attempt}:filter"]["value"] = encode(Decision(False, "bad"))
-        if fault == "mutation":
-            facts[f"{attempt}:optimize"]["value"] = encode({"snapshot_id": "other"})
-        if fault == "gate":
-            facts[f"{attempt}:gate"]["value"] = encode(Decision(False, "bad"))
-        if fault == "selected":
-            selected = "unretained"
-        if fault == "unfinished":
-            rows = rows[:1]
-        if fault == "round":
+@pytest.mark.parametrize(
+    "fault",
+    ["filter", "mutation", "gate", "selected", "unfinished", "round", "evidence"],
+)
+def test_invalid_second_branch_never_publishes_first(fault):
+    rt, kernel, rows, facts, records, calls = runtime()
+    attempt = rows[1]["attempt"]
+    selected = "child1"
+    attempts = [r["attempt"] for r in rows]
+    if fault == "filter":
+        facts[f"{attempt}:filter"]["value"] = encode(Decision(False, "bad"))
+    if fault == "mutation":
+        facts[f"{attempt}:optimize"]["value"] = encode({"snapshot_id": "other"})
+    if fault == "gate":
+        facts[f"{attempt}:gate"]["value"] = encode(Decision(False, "bad"))
+    if fault == "selected":
+        selected = "unretained"
+    if fault == "unfinished":
+        rows = rows[:1]
+    if fault == "round":
 
-            def conflicting_round(_):
-                return {"event": {"metadata": {"evolution_round": "wrong"}}}
+        def conflicting_round(_):
+            return {"event": {"metadata": {"evolution_round": "wrong"}}}
 
-            kernel.archive.get = conflicting_round
-        if fault == "evidence":
-            rows = copy.deepcopy(rows)
-            rows[1]["reports"][1]["evaluation_id"] = "unrecorded"
-        with pytest.raises(ValueError):
-            rt.commit_evolution_round("r0", rows, attempts=attempts, selected=selected)
-        assert calls == [] and records == {}
+        kernel.archive.get = conflicting_round
+    if fault == "evidence":
+        rows = copy.deepcopy(rows)
+        rows[1]["reports"][1]["evaluation_id"] = "unrecorded"
+    with pytest.raises(ValueError):
+        rt.commit_evolution_round("r0", rows, attempts=attempts, selected=selected)
+    assert calls == [] and records == {}
 
 
 def test_interrupted_terminal_publication_can_resume():

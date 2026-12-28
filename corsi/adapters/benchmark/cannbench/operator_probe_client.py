@@ -95,10 +95,11 @@ def main():
     deadline = float((root / "deadline").read_text())
     while not response.exists():
         if time.time() >= deadline:
-            raise SystemExit("Platform probe stage deadline expired")
+            return "Platform probe stage deadline expired"
         time.sleep(0.05)
     json.dump(json.loads(response.read_text()), sys.stdout)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

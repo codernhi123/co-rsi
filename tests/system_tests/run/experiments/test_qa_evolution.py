@@ -99,7 +99,7 @@ def test_private_qa_worker_and_frozen_transfer(tmp_path, monkeypatch):
             if diagnosis or any(tool["function"]["name"] == "write_file" for tool in request.get("tools", [])):
                 workers.append(request)
         assert workers
-        for split in ("val", "test"):
+        for split in ("val", "test"):  # test-lint: allow-loop (checks val/test did not leak into one run's logs)
             rows = [json.loads(line) for line in (source.parent / f"dataset/{split}.jsonl").read_text().splitlines()]
             assert all(row["task_id"] not in str(workers) and row["prompt"] not in str(workers) for row in rows)
         config = tmp_path / "transfer.yaml"

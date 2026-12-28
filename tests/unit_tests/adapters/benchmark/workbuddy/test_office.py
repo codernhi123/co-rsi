@@ -95,17 +95,30 @@ def test_registry_preparation_and_binding(office_archive):
     assert prep["public_artifacts"][0]["sha256"] == hashlib.sha256(b"input").hexdigest()
     spec = execution_spec(prep["conditions"]["execution"])
     assert validate_execution_input(spec, task.execution_input)["image"] == IMAGE
-    for record, name, invalid in [(prep, "private_artifacts", []), (prep["conditions"], "metrics", {}),
-                                  (prep["conditions"], "primary_metric", "hacked")]:
-        original = record[name]
-        record[name] = invalid
-        with pytest.raises(ValueError, match="changed"):
-            cls.create(prep, ctx)
-        record[name] = original
     instance = create_instance(cls, prep, ctx)
     with pytest.raises(AdapterError, match="identity"):
         instance.grade(task, {}, timeout=1)
-    prep["conditions"]["grading"]["image"] = "latest"
+
+
+@pytest.mark.parametrize(
+    "path,invalid",
+    [
+        (("private_artifacts",), []),
+        (("conditions", "metrics"), {}),
+        (("conditions", "primary_metric"), "hacked"),
+        (("conditions", "grading", "image"), "latest"),
+    ],
+)
+def test_office_create_rejects_tampered_preparation(office_archive, path, invalid):
+    tmp_path = office_archive.parent
+    cls = resolve_type(dict(use="workbuddy_rule"))
+    ctx = SimpleNamespace(write_bytes=lambda p, data: dict(path="preparation/" + p, sha256=hashlib.sha256(data).hexdigest()))
+    cfg = cls.resolve_config(dict(CONFIG, include_inputs=True, splits={KEY: "val"}), base_dir=tmp_path)
+    prep = cls.prepare(cfg, ctx)
+    target = prep
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = invalid
     with pytest.raises(ValueError, match="changed"):
         cls.create(prep, ctx)
 
@@ -140,20 +153,26 @@ def test_grade_scores_and_usage(monkeypatch, submitted):
         grade(SimpleNamespace(**key), result, timeout=10)
 
 
-def test_evidence_path_and_digest(tmp_path):
+def _write_evidence_manifest(tmp_path, text_path):
     text = tmp_path / "artifact_text"
-    text.mkdir()
+    text.mkdir(exist_ok=True)
     (text / "a.txt").write_text("data")
-    record = dict(source_path=rule.SAMPLE[KEY], text_path="artifact_text/a.txt", sha256="x", extract_status="ok")
-    path = tmp_path / "artifact_manifest.json"
-    path.write_text(json.dumps(dict(artifacts=[record])))
+    record = dict(source_path=rule.SAMPLE[KEY], text_path=text_path, sha256="x", extract_status="ok")
+    (tmp_path / "artifact_manifest.json").write_text(json.dumps(dict(artifacts=[record])))
+
+
+def test_evidence_path_and_digest(tmp_path):
+    _write_evidence_manifest(tmp_path, "artifact_text/a.txt")
     composite.evidence(tmp_path, KEY, "x")
     with pytest.raises(ValueError):
         composite.evidence(tmp_path, KEY, "y")
-    for unsafe in ("../a.txt", "/etc/passwd", "artifact_text/../a.txt"):
-        path.write_text(json.dumps(dict(artifacts=[dict(record, text_path=unsafe)])))
-        with pytest.raises(ValueError):
-            composite.evidence(tmp_path, KEY, "x")
+
+
+@pytest.mark.parametrize("unsafe", ["../a.txt", "/etc/passwd", "artifact_text/../a.txt"])
+def test_evidence_rejects_unsafe_text_path(tmp_path, unsafe):
+    _write_evidence_manifest(tmp_path, unsafe)
+    with pytest.raises(ValueError):
+        composite.evidence(tmp_path, KEY, "x")
 
 
 def test_rubric_cache_and_errors(tmp_path, monkeypatch):

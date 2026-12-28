@@ -18,9 +18,6 @@ The build context is always the **repository root**:
 docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
 podman build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
 nerdctl build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
-
-# Shortcut via Makefile (override CONTAINER_CLI=podman|nerdctl|buildah)
-make image-liteagent
 ```
 
 For cross-architecture builds or private mirrors/proxies, pass standard OCI flags:

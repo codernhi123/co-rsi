@@ -24,49 +24,76 @@ from corsi.substrate.process.supervision import ExecutionUncertain
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 
+_INTERACTIVE_ENV_SPEC = {
+    "workspace": {
+        "kind": "interactive_env",
+        "provider": "pkg.mod:Env",
+        "config": {"k": 1},
+    },
+    "result": {"kind": "env_artifacts", "artifact_name": "env_state"},
+}
+
+_TOOL_SCHEMA = {
+    "name": "do_step",
+    "description": "Perform one step.",
+    "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}},
+}
+
 
 def test_execution_spec_validates_interactive_env_pairing():
-    spec = execution_spec(
-        {
-            "workspace": {
-                "kind": "interactive_env",
-                "provider": "pkg.mod:Env",
-                "config": {"k": 1},
-            },
-            "result": {"kind": "env_artifacts", "artifact_name": "env_state"},
-        }
-    )
+    spec = execution_spec(_INTERACTIVE_ENV_SPEC)
     assert spec["workspace"]["provider"] == "pkg.mod:Env"
     assert spec["result"]["artifact_name"] == "env_state"
     assert validate_execution_input(spec, {"environment": {"id": 1}}) == {"id": 1}
 
-    for bad_input in (None, {}, {"environment": "nope"}, {"workspace": {}}):
-        with pytest.raises(ValueError):
-            validate_execution_input(spec, bad_input)
 
-    for bad_conditions in (
+@pytest.mark.parametrize("bad_input", [None, {}, {"environment": "nope"}, {"workspace": {}}])
+def test_execution_spec_rejects_invalid_input(bad_input):
+    spec = execution_spec(_INTERACTIVE_ENV_SPEC)
+    with pytest.raises(ValueError):
+        validate_execution_input(spec, bad_input)
+
+
+@pytest.mark.parametrize(
+    "bad_conditions",
+    [
         {"workspace": {"kind": "interactive_env", "provider": "pkg.mod:Env"}},
         {"result": {"kind": "env_artifacts", "artifact_name": "env_state"}},
-        {"workspace": {"kind": "interactive_env", "provider": "no_colon"}, "result": {"kind": "env_artifacts", "artifact_name": "a"}},
-        {"workspace": {"kind": "interactive_env", "provider": "a:B"}, "result": {"kind": "env_artifacts", "artifact_name": "../bad"}},
+        {
+            "workspace": {"kind": "interactive_env", "provider": "no_colon"},
+            "result": {"kind": "env_artifacts", "artifact_name": "a"},
+        },
+        {
+            "workspace": {"kind": "interactive_env", "provider": "a:B"},
+            "result": {"kind": "env_artifacts", "artifact_name": "../bad"},
+        },
         {"workspace": {"kind": "git"}, "result": {"kind": "env_artifacts", "artifact_name": "a"}},
-    ):
-        with pytest.raises(ValueError):
-            execution_spec(bad_conditions)
+    ],
+)
+def test_execution_spec_rejects_invalid_conditions(bad_conditions):
+    with pytest.raises(ValueError):
+        execution_spec(bad_conditions)
 
 
 def test_tool_schema_and_endpoint_validation():
-    schema = {
-        "name": "do_step",
-        "description": "Perform one step.",
-        "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}},
-    }
-    assert validate_tool_schemas([schema]) == (schema,)
-    for invalid in ([], [{}], [schema, schema], [dict(schema, name="1bad")], [dict(schema, parameters={"type": "string"})]):
-        with pytest.raises(ValueError):
-            validate_tool_schemas(invalid)
+    assert validate_tool_schemas([_TOOL_SCHEMA]) == (_TOOL_SCHEMA,)
     with pytest.raises(ValueError, match="loopback"):
-        ToolCallEndpoint(url="https://example.invalid/call", token="t", timeout=5.0, tools=(schema,))
+        ToolCallEndpoint(url="https://example.invalid/call", token="t", timeout=5.0, tools=(_TOOL_SCHEMA,))
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        [],
+        [{}],
+        [_TOOL_SCHEMA, _TOOL_SCHEMA],
+        [dict(_TOOL_SCHEMA, name="1bad")],
+        [dict(_TOOL_SCHEMA, parameters={"type": "string"})],
+    ],
+)
+def test_validate_tool_schemas_rejects_invalid(invalid):
+    with pytest.raises(ValueError):
+        validate_tool_schemas(invalid)
 
 
 def test_attach_liteagent_tools_registers_without_overwriting_reserved():
@@ -235,12 +262,12 @@ def test_local_target_rejects_interactive_env_in_container():
         )
 
 
-def test_retired_interactive_harness_names_give_migration_error():
+@pytest.mark.parametrize("name", ["alfworld", "appworld"])
+def test_retired_interactive_harness_names_give_migration_error(name):
     from corsi.harness.registry import harness
 
-    for name in ("alfworld", "appworld"):
-        with pytest.raises(ValueError, match="interactive_env"):
-            harness(name)
+    with pytest.raises(ValueError, match="interactive_env"):
+        harness(name)
 
 
 def test_env_tools_raises_channel_error_on_500_and_connection_failure(monkeypatch):

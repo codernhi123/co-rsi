@@ -62,31 +62,31 @@ def test_evoprompt_de_full_loop_improves_and_isolates_test(recipe_config, tmp_pa
 
 
 @pytest.mark.usefixtures("direct_evaluation")
-def test_evoprompt_ga_wheel_and_tour_modes(recipe_config, tmp_path):
-    for sel_mode, ga_mode in (("wheel", "topk"), ("tour", "std")):
-        sub = tmp_path / f"ga-{sel_mode}-{ga_mode}"
-        config = recipe(
-            recipe_config,
-            sub,
-            evo_mode="ga",
-            popsize=4,
-            budget=2,
-            sel_mode=sel_mode,
-            ga_mode=ga_mode,
-            demo_domain="cls",
-        )
-        directory = sub / "run"
-        with create_run(normalize_recipe(config, base_dir=sub), run_dir=directory) as run:
-            result = run.run()
-            assert result["evoprompt_mode"] == "ga"
-            selected = result["selected_version"]
-            store = SnapshotStore(directory, FileRules(lambda _: True, "evoprompt-check"))
-            prompt = store.load(selected).files[SEED_PROMPT].content.decode("utf-8")
-            assert "GA evolved prompt" in prompt
-        report = read_report(directory)
-        assert report["reason"] == "max_generations"
-        eval_scores = {row["evaluation_id"]: row["metrics"]["score"] for row in report["evaluations"]}
-        assert eval_scores[report["selected_evaluation"]["evaluation_id"]] > 10.0
+@pytest.mark.parametrize("sel_mode,ga_mode", [("wheel", "topk"), ("tour", "std")])
+def test_evoprompt_ga_wheel_and_tour_modes(recipe_config, tmp_path, sel_mode, ga_mode):
+    sub = tmp_path / f"ga-{sel_mode}-{ga_mode}"
+    config = recipe(
+        recipe_config,
+        sub,
+        evo_mode="ga",
+        popsize=4,
+        budget=2,
+        sel_mode=sel_mode,
+        ga_mode=ga_mode,
+        demo_domain="cls",
+    )
+    directory = sub / "run"
+    with create_run(normalize_recipe(config, base_dir=sub), run_dir=directory) as run:
+        result = run.run()
+        assert result["evoprompt_mode"] == "ga"
+        selected = result["selected_version"]
+        store = SnapshotStore(directory, FileRules(lambda _: True, "evoprompt-check"))
+        prompt = store.load(selected).files[SEED_PROMPT].content.decode("utf-8")
+        assert "GA evolved prompt" in prompt
+    report = read_report(directory)
+    assert report["reason"] == "max_generations"
+    eval_scores = {row["evaluation_id"]: row["metrics"]["score"] for row in report["evaluations"]}
+    assert eval_scores[report["selected_evaluation"]["evaluation_id"]] > 10.0
 
 
 @pytest.mark.usefixtures("direct_evaluation")

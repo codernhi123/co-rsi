@@ -40,14 +40,9 @@ def test_swebench_first_prepare_after_resume_uses_frozen_workspace(recipe_config
     )
     recipe_config["orchestrator"] = dict(use="evaluation", operators={})
     recipe_config["target"]["adapter"] = dict(
-        module="corsi.adapters.target.local",
-        name="LocalTarget",
-        config=dict(
-            backend="jiuwenswarm",
-            container_image="fixture:jiuwen",
-            model_only_network=True,
-            trusted_model_gateway=True,
-        ),
+        module="tests.support.recipe_components",
+        name="GitWorkspaceTarget",
+        config={},
     )
     recipe_config["worker"] = None
     recipe_config["loop"]["max_attempts"] = 0
@@ -262,7 +257,10 @@ def test_resume_rejects_invalid_format_without_editing_identity(recipe_config, t
     archive = directory / "archive.jsonl"
     archive_before = archive.read_bytes()
     preparation = (tmp_path / "prepare.log").read_bytes()
-    for field, actual in (("record_format", "unknown"), ("schema_version", 999)):
+    for field, actual in (  # test-lint: allow-loop (corrupts and restores one run dir before final resume)
+        ("record_format", "unknown"),
+        ("schema_version", 999),
+    ):
         data = json.loads(format_bytes)
         data[field] = actual
         marker.write_text(json.dumps(data))

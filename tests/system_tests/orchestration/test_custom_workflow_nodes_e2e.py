@@ -444,7 +444,7 @@ def test_custom_workflow_nodes_parallel_mutex_and_receipt_resume_e2e(
     store = SnapshotStore(run_dir, FileRules(lambda _: True, "all"), run_id=run_id)
     archive = Archive(run_dir, run_id, snapshots={run_id: store}, read_only=True)
     journal = Journal(archive)
-    for slot in ("compile", "simulate", "measure", "profile"):
+    for slot in ("compile", "simulate", "measure", "profile"):  # test-lint: allow-loop (checks 4 node terminals in one archive)
         term = journal.get(f"call:node:{slot}:terminal")
         assert isinstance(term, dict), f"Missing terminal record for custom node {slot}"
         assert term.get("status") == "completed"

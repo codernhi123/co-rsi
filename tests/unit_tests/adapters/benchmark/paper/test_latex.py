@@ -46,13 +46,12 @@ def src(tmp_path):
 
 def test_docker_argv_is_sandboxed(tmp_path):
     argv = latex.docker_argv("img", tmp_path, "main.tex", user="1000:1000")
-    for flag in (
-        ["--network", "none"],
-        ["--cap-drop", "ALL"],
-        ["--security-opt", "no-new-privileges"],
-    ):
-        i = argv.index(flag[0])
-        assert argv[i : i + 2] == flag
+    expected_flags = {
+        "--network": "none",
+        "--cap-drop": "ALL",
+        "--security-opt": "no-new-privileges",
+    }
+    assert {flag: argv[argv.index(flag) + 1] for flag in expected_flags} == expected_flags
     assert "-no-shell-escape" in argv[-1] and "--rm" in argv
     assert argv[argv.index("--user") + 1] == "1000:1000"
 

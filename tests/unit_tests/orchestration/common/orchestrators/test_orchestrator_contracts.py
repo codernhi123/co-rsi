@@ -67,7 +67,7 @@ def test_fixed_group_evaluation_plan_across_rounds():
             raise StopAtEvaluation
 
     config = normalize_config(dict(evaluation_seed=17))
-    for index in (0, 7):
+    for index in (0, 7):  # test-lint: allow-loop (compares recorded plans from two rounds in one Runtime)
         with pytest.raises(StopAtEvaluation):
             Orchestrator().round(
                 Runtime(), f"round-{index}", index, "parent", [dict(id=r) for r in ROLES], {}, config, previous=None

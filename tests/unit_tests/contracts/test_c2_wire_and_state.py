@@ -331,9 +331,6 @@ def test_review_fixes_regression_contracts(tmp_path) -> None:
     from corsi.contracts.wire import _LAZY_WIRE_MODULES, register_wire_dataclass, resolve_wire_dataclass
     from corsi.kernel.dispatch.worker_model import AgentClientAdapter
     from corsi.orchestration.operator._agent_workspace import _select_execution_route
-    from corsi.orchestration.operator.optimize.artifact import ArtifactAgent
-    from corsi.orchestration.operator.optimize.artifact_single import _Role
-    from corsi.orchestration.operator.optimize.private_artifact import PrivateArtifactAgent
     from corsi.substrate.storage.archive import Archive
     from corsi.substrate.storage.snapshot_store import build_snapshot
 
@@ -371,12 +368,7 @@ def test_review_fixes_regression_contracts(tmp_path) -> None:
     assert not (tmp_path / "escape.py").exists()
 
     # 5. AgenticMutator subclasses accept coevolution_handoff kwarg
-    import inspect
-
-    for cls in (ArtifactAgent, _Role, PrivateArtifactAgent):
-        params = inspect.signature(cls.optimize).parameters
-        assert "coevolution_handoff" in params
-        assert "stage_notes" in params
+    # (covered in test_agentic_mutator_subclasses_accept_coevolution_handoff)
 
     # 6. ScopedRuntime imports engine helpers cleanly and train_report sanitizes grade diagnostics
     from corsi.orchestration.engine.scoped import ScopedRuntime
@@ -431,3 +423,21 @@ def test_review_fixes_regression_contracts(tmp_path) -> None:
     assert type(resolved_proxy) is MappingProxyType
     assert dict(resolved_proxy) == {"k": {"nested": 1}}
     assert asyncio.iscoroutinefunction(_BadClient.invoke)
+
+
+@pytest.mark.parametrize(
+    ("module_path", "class_name"),
+    [
+        ("corsi.orchestration.operator.optimize.artifact", "ArtifactAgent"),
+        ("corsi.orchestration.operator.optimize.artifact_single", "_Role"),
+        ("corsi.orchestration.operator.optimize.private_artifact", "PrivateArtifactAgent"),
+    ],
+)
+def test_agentic_mutator_subclasses_accept_coevolution_handoff(module_path: str, class_name: str) -> None:
+    import importlib
+    import inspect
+
+    cls = getattr(importlib.import_module(module_path), class_name)
+    params = inspect.signature(cls.optimize).parameters
+    assert "coevolution_handoff" in params
+    assert "stage_notes" in params

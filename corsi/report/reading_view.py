@@ -33,7 +33,12 @@ class _Source:
         key = "/".join(parts)
         if key not in self.fds:
             parent = self.directory(parts[:-1])
-            descriptor = os.open(parts[-1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            descriptor = os.open(
+                parts[-1],
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                mode=0o700,
+                dir_fd=parent,
+            )
             try:
                 if len(self.fds) >= 128:
                     old = next(k for k in self.fds if k)
@@ -51,6 +56,7 @@ class _Source:
         descriptor = os.open(
             parts[-1],
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            mode=0o600,
             dir_fd=self.directory(parts[:-1]),
         )
         with os.fdopen(descriptor, "rb") as stream:

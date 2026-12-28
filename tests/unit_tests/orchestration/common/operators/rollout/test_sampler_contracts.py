@@ -46,9 +46,12 @@ def test_sampler_is_local_deterministic_and_bounded():
     assert FullOrRandomSampler(100).plan_rollout(None, tasks, (), ctx) == full
     with pytest.raises(ValueError):
         FullOrRandomSampler().plan_rollout(None, (), (), ctx)
-    for value in (0, -1, True, 1.5):
-        with pytest.raises(ValueError):
-            FullOrRandomSampler(value)
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_sampler_rejects_invalid_sample_sizes(value):
+    with pytest.raises(ValueError):
+        FullOrRandomSampler(value)
 
 
 def test_sampler_reuses_only_the_same_parent_and_exact_requested_members():

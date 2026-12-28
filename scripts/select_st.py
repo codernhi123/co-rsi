@@ -506,8 +506,7 @@ def build_st_plan(
     replay_set: set[str] = set()
     live_set: set[str] = set()
 
-    for path in sorted(deduped):
-        entry = deduped[path]
+    for path, entry in sorted(deduped.items()):
         if _is_exempt(path, rules) or (path.startswith(ST_PREFIX) and path.endswith("/__init__.py")):
             exempt.append(path)
             continue

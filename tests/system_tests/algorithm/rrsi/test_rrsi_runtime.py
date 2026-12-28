@@ -272,7 +272,7 @@ def test_critic_rejection_feedback_survives_into_next_round(tmp_path):
 
     initial, sibling, resumed = proposals(tmp_path)
     # Under P0-8c, RRSIPatch reads only redacted StateView records and never receives raw val evaluations.
-    for request in (initial, sibling, resumed):
+    for request in (initial, sibling, resumed):  # test-lint: allow-loop (asserts redaction across one run's payloads)
         history = request.get("experience_history")
         if history is not None:
             assert all("evaluations" not in rec for rec in history["records"])

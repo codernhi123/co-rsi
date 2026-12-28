@@ -189,13 +189,20 @@ def test_removal_transport_error_blocks_scoring(monkeypatch):
     assert error.value.__cause__ is failure
 
 
-def test_bad_context_never_launches(monkeypatch):
+@pytest.mark.parametrize(
+    ("update", "timeout"),
+    [
+        (dict(language="missing"), 50),
+        (dict(tests=[]), 50),
+        (dict(files={"../x": "y"}), 50),
+        (dict(files=FILES), 50),
+        ({}, 0),
+    ],
+)
+def test_bad_context_never_launches(monkeypatch, update, timeout):
     calls = docker_replies(monkeypatch)
-    for update in (dict(language="missing"), dict(tests=[]), dict(files={"../x": "y"}), dict(files=FILES)):
-        with pytest.raises(AdapterError):
-            scoring.run_tests({**FIXTURE, **update}, FILES, timeout=50)
     with pytest.raises(AdapterError):
-        scoring.run_tests(FIXTURE, FILES, timeout=0)
+        scoring.run_tests({**FIXTURE, **update}, FILES, timeout=timeout)
     assert not calls
 
 
@@ -228,15 +235,30 @@ def test_benchmark_identity_and_feedback_boundary(tmp_path, monkeypatch):
     bad = grader.grade(task, dict(result, answer="bad"), timeout=30)
     assert bad["scores"] == {"pass_at_1": 0}
     assert bad["public_feedback"] == {"outcome": "invalid_submission"}
-    for update in (dict(task_id="other"), dict(status="failed"), dict(repetition=1)):
-        with pytest.raises(AdapterError):
-            grader.grade(task, {**result, **update}, timeout=30)
     with pytest.raises(AdapterError):
         grader.grade(replace(task, split="test"), result, timeout=30)
     (tmp_path / ready["private_artifacts"][0]["path"]).write_text("tampered")
     with pytest.raises(AdapterError, match="artifact"):
         grader.grade(task, result, timeout=30)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("update", [dict(task_id="other"), dict(status="failed"), dict(repetition=1)])
+def test_benchmark_rejects_mismatched_result_identity(tmp_path, monkeypatch, update):
+    manifest = {"members": {"train": ["python__foo"], "val": [], "test": []}}
+    monkeypatch.setattr(data, "verified_exercises", lambda _: (manifest, {"python__foo": {}}))
+    monkeypatch.setattr(data, "exercise", lambda *_: ({"prompt": "task"}, dict(FIXTURE)))
+    config = {"manifest": "fake"}
+    ready = PolyglotBenchmark.prepare(config, PreparationContext(tmp_path, "r", "e", None))
+    context = ScoringContext(ready, config, directory=tmp_path, run_id="r", root_id="r")
+    grader = PolyglotBenchmark.create(ready, context)
+    task = Task(**ready["tasks"][0])
+    result = dict(
+        task_id=task.task_id, content_id=task.content_id, status="completed", repetition=0, answer=json.dumps(FILES)
+    )
+    docker_replies(monkeypatch)
+    with pytest.raises(AdapterError):
+        grader.grade(task, {**result, **update}, timeout=30)
 
 
 @pytest.mark.parametrize(

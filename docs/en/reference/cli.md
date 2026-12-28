@@ -32,7 +32,7 @@ All user-facing commands run through `corsi` (or `uv run corsi` from a source ch
 - `corsi example {list,show,fetch}`: list official examples in the catalog, inspect metadata, or download verified (`SHA-256`) example archives.
 - `corsi harness {list,setup}`: list registered Harness backends, maturity tiers (`GA` / `Experimental`), and managed setup entry points.
 
-Optional OCI sandbox image builds use standard OCI CLIs directly against `containers/liteagent.Dockerfile` (or `make image-liteagent`).
+Optional OCI sandbox image builds use standard OCI CLIs directly against `containers/liteagent.Dockerfile`.
 
 ### `corsi agent`
 

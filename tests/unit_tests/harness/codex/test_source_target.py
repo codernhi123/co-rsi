@@ -177,7 +177,7 @@ def test_uncertain_cleanup_retains_build_and_blocks_next_build(source_environmen
         lambda: {"builder": identity["builder"], "platform": identity["platform"]},
     )
     monkeypatch.setattr(build, "_build_source", build_fixture)
-    for payload in (b"candidate", b"another candidate"):
+    for payload in (b"candidate", b"another candidate"):  # test-lint: allow-loop (first uncertain build blocks the second)
         with pytest.raises(ExecutionUncertain, match="fixture container status unknown"):
             asyncio.run(build.candidate_artifact(root, identity, CORE_FILE, payload, timeout=5))
     assert len(list(root.glob("build-*/source"))) == 1

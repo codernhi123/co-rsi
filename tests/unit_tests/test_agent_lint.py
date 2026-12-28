@@ -349,11 +349,11 @@ def test_stop_rechecks_edited_yaml_and_deleted_recipe(project):
     assert "artifacts.demo" in harness.notify(project, stop)["reason"]
 
 
-def test_antigravity_stop_ignores_non_normal_termination_reasons(project):
+@pytest.mark.parametrize("reason", ["USER_CANCELED", "TERMINAL_STEP_TYPE"])
+def test_antigravity_stop_ignores_non_normal_termination_reasons(project, reason):
     (project / "AGENTS.md").unlink()
     base = ANTIGRAVITY.make_stop(False)
-    for reason in ("USER_CANCELED", "TERMINAL_STEP_TYPE"):
-        assert ANTIGRAVITY.notify(project, {**base, "terminationReason": reason}) == {}
+    assert ANTIGRAVITY.notify(project, {**base, "terminationReason": reason}) == {}
 
 
 def test_fragmentless_link_doc_ref_claude_import_and_skill_meta(project):
@@ -478,7 +478,11 @@ def test_stop_reports_new_ruff_codecheck_rules(project):
         "print",
     ):
         assert slug in reason
-    assert "tests/test_demo.py" not in reason
+    assert "tests/test_demo.py:8:13: try-except-continue" in reason
+    assert "tests/test_demo.py:12:9: useless-try-except" in reason
+    assert "tests/test_demo.py:1:18: builtin-argument-shadowing" not in reason
+    assert "tests/test_demo.py:2:12: private-member-access" not in reason
+    assert "tests/test_demo.py:3:5: print" not in reason
 
 
 def test_stop_reports_ast_codecheck_rules_and_diff_scoped_plr6301(project):
@@ -1485,7 +1489,7 @@ def test_codecheck_rules_catch_ser03_psl03_nam04_and_fmt07_compat(tmp_path):
     assert "pkg/bad_fmt_imp.py:2: G.FMT.07 标准库导入 'urllib' 不应位于 'tomllib' 之后" in fmt_imp_issues[0]
 
     good_fmt = tmp_path / "pkg/good_fmt.py"
-    good_fmt.write_text("from pathlib import Path\nfrom tomllib import loads as load_toml\n", encoding="utf-8")
+    good_fmt.write_text("from pathlib import Path\n\nfrom tomllib import loads as load_toml\n", encoding="utf-8")
     assert python_rules.check_file(tmp_path, Path("pkg/good_fmt.py")) == []
 
 
@@ -1545,4 +1549,147 @@ def test_stop_hook_runs_js_rules_and_frontend_hints(project, tmp_path):
     assert bad_rules_reply["decision"] == "block"
     assert "FE rule validation failed" in bad_rules_reply["reason"] or "前端选例规则校验失败" in bad_rules_reply["reason"]
 
+
+def test_feedback_resolve_root_uses_worktree_cwd(tmp_path):
+    from scripts.agent_lint import feedback
+
+    default_root = tmp_path / "main"
+    worktree = tmp_path / "wt"
+    (default_root / "scripts/agent_lint").mkdir(parents=True)
+    (default_root / "scripts/agent_lint/check.py").write_text("", encoding="utf-8")
+    (worktree / "scripts/agent_lint").mkdir(parents=True)
+    (worktree / "scripts/agent_lint/check.py").write_text("", encoding="utf-8")
+    subprocess.run([git_executable(), "init", "-q", str(worktree)], check=True)
+    assert feedback._resolve_root({"cwd": str(worktree)}, default_root) == worktree.resolve()
+    assert feedback._resolve_root({}, default_root) == default_root
+
+
+def test_new_codecheck_rules_cover_gap_batch(tmp_path):
+    from scripts.agent_lint import python_rules
+
+    sample = tmp_path / "pkg/gaps.py"
+    sample.parent.mkdir(parents=True, exist_ok=True)
+    long_ignore = "x = 1  # " + ("a" * 105) + "  # type: ignore[assignment]\n"
+    sample.write_text(
+        "import asyncio\n"
+        "import json\n"
+        "import os\n"
+        "import sys\n"
+        + "def inline(): ...\n"
+        + long_ignore
+        + "class Worker:\n"
+        "    def __init__(self):\n"
+        "        self.BadAttr = 1\n"
+        "    def recover(self, item):\n"
+        '        """Stub."""\n'
+        "        del item\n"
+        "def run(path, obj):\n"
+        "    os.open(path, os.O_CREAT | os.O_WRONLY)\n"
+        "    _ = obj._priv  # noqa: SLF001\n"
+        "    fn = lambda x: x  # noqa: E731\n"
+        "    import json\n"
+        "    try:\n"
+        "        json.loads('{}')\n"
+        "    except (json.JSONDecodeError, Exception):\n"
+        "        pass\n"
+        "    try:\n"
+        "        json.loads('{}')\n"
+        "    except asyncio.CancelledError:\n"
+        "        raise\n"
+        "    except BaseException:\n"
+        "        pass\n"
+        "    sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    issues = python_rules.check_file(tmp_path, Path("pkg/gaps.py"))
+    codes = {rule for rule in ("G.FMT.08", "G.FMT.02", "G.NAM.01", "G.CLS.07", "G.FIO.01", "G.VAR.03", "G.ERR.09", "G.ERR.11") if any(rule in i for i in issues)}
+    assert {"G.FMT.08", "G.FMT.02", "G.NAM.01", "G.CLS.07", "G.FIO.01", "G.VAR.03", "G.ERR.09", "G.ERR.11"}.issubset(codes)
+    assert any("SLF001" in i for i in issues)
+    assert any("E731" in i for i in issues)
+    assert not any("G.ERR.13" in i for i in issues)
+
+
+def test_test_lint_rules_and_exemptions(tmp_path):
+    from scripts.agent_lint import test_rules
+
+    bad = tmp_path / "tests/unit_tests/test_sample.py"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text(
+        "import itertools\n"
+        "import pytest\n\n"
+        "def test_loop_raises():\n"
+        "    for x in (1, 2):\n"
+        "        with pytest.raises(ValueError):\n"
+        "            int(x)\n\n"
+        "@pytest.mark.parametrize('a', [1, 2])\n"
+        "@pytest.mark.parametrize('b', [3, 4])\n"
+        "def test_stacked(a, b):\n"
+        "    assert a < b\n\n"
+        "@pytest.mark.parametrize('p', list(itertools.product([1, 2], [3, 4])))\n"
+        "def test_product(p):\n"
+        "    assert p\n\n"
+        "@pytest.mark.parametrize('v', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])\n"
+        "def test_boundary_table(v):\n"
+        "    assert v >= 0\n\n"
+        "@pytest.mark.parametrize('v', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])\n"
+        "def test_large(v):\n"
+        "    assert v >= 0\n\n"
+        "def test_exempt_loop():\n"
+        "    for x in (1, 2):  # test-lint: allow-loop\n"
+        "        with pytest.raises(ValueError):\n"
+        "            int(x)\n\n"
+        "@pytest.mark.parametrize('a', [1, 2])  # test-lint: allow-cartesian\n"
+        "@pytest.mark.parametrize('b', [3, 4])\n"
+        "def test_exempt_cartesian(a, b):\n"
+        "    assert a < b\n\n"
+        "@pytest.mark.parametrize('v', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])"
+        "  # test-lint: allow-large-table\n"
+        "def test_exempt_large(v):\n"
+        "    assert v >= 0\n",
+        encoding="utf-8",
+    )
+    issues = test_rules.check_test_file(tmp_path, Path("tests/unit_tests/test_sample.py"))
+    assert len([i for i in issues if "T.PRM.01" in i]) == 1
+    assert len([i for i in issues if "T.PRM.02" in i]) == 2
+    assert len([i for i in issues if "T.PRM.03" in i]) == 1
+
+
+def test_python_rules_excludes_examples_and_aligns_tomllib_with_ruff(tmp_path):
+    from scripts.agent_lint import python_rules
+
+    example_file = tmp_path / "examples/demo/replay.py"
+    example_file.parent.mkdir(parents=True)
+    example_file.write_text(
+        "def f(): return 1\n"
+        "\n"
+        "def g(row, sha):\n"
+        "    tasks = {}\n"
+        '    return tasks[row["id"]], "target-outputs/" + sha\n',
+        encoding="utf-8",
+    )
+    rel_example = Path("examples/demo/replay.py")
+    assert python_rules.check_file(tmp_path, rel_example) == []
+    assert python_rules.run_all_checks(tmp_path, [rel_example], diff_only=False, include_pylint=False) == []
+
+    pyproject_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    ruff_start = pyproject_text.index("[tool.ruff]")
+    ruff_end = pyproject_text.index("[tool.uv]")
+    (tmp_path / "pyproject.toml").write_text(pyproject_text[ruff_start:ruff_end], encoding="utf-8")
+
+    pkg_file = tmp_path / "pkg/rule.py"
+    pkg_file.parent.mkdir(parents=True)
+    pkg_file.write_text(
+        "from pathlib import Path\n"
+        "from xml.etree import ElementTree\n"
+        "\n"
+        "from tomllib import loads as load_toml\n"
+        "\n"
+        "USED = (Path, ElementTree, load_toml)\n",
+        encoding="utf-8",
+    )
+    rel_pkg = Path("pkg/rule.py")
+    ruff = python_rules.find_ruff()
+    assert ruff is not None
+    assert python_rules.check_file(tmp_path, rel_pkg) == []
+    assert python_rules.ruff_diagnostics(tmp_path, ruff, [rel_pkg]) == []
 

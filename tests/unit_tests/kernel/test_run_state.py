@@ -114,14 +114,9 @@ def test_role_scoped_val_score_and_artifacts_guard(tmp_path: Path):
     )
     state.record_val_score("eval-val-1", val_row)
 
-    for allowed_role in ("select", "gate", "orchestrator"):
+    for allowed_role in ("select", "gate", "orchestrator"):  # test-lint: allow-loop (verify allowed roles on single seeded RunState)
         view = state.view_for(allowed_role)
         assert view.val_score(root_id) == val_row
-
-    for forbidden_role in ("diagnose", "optimize", "filter", "rollout", "distiller"):
-        view = state.view_for(forbidden_role)
-        with pytest.raises(StatePermissionError):
-            view.val_score(root_id)
 
     # Seed valid evaluation facts and verify artifacts() rejects val/test splits.
     import json
@@ -230,14 +225,6 @@ def test_insights_four_locks_and_supersedes(tmp_path: Path):
             writer_allowed=True,
         )
 
-    for json_payload in ('{"key": "value"}', "[1, 2, 3]", 'note:\n```json\n{"a": 1}\n```'):
-        with pytest.raises(InvalidInsightError):
-            state.append_insights(
-                f"ins-json-{abs(hash(json_payload))}",
-                (Insight(kind="pattern", summary=json_payload, evidence_ids=(root_id,)),),
-                writer_allowed=True,
-            )
-
     committed = state.append_insights("ins-1", (insight,), writer_allowed=True)
     assert len(committed) == 1
     assert committed[0].insight_id != "ignored-caller-key"
@@ -323,3 +310,37 @@ def test_slot_state_isolation_and_resume_replay(tmp_path: Path):
     assert reopened_state.seen_diff_fingerprints() == frozenset({"fp-resume"})
     assert reopened_state.view(root_snap.snapshot_id).files["prompts/main.md"] == b"hello\n"
     assert reopened_state.top_retained_ids(3) == (root_snap.snapshot_id,)
+
+
+@pytest.mark.parametrize("forbidden_role", ["diagnose", "optimize", "filter", "rollout", "distiller"])
+def test_role_scoped_val_score_forbidden_for_role(tmp_path: Path, forbidden_role: str):
+    _, _, _, _, _, state = _setup_state(tmp_path)
+    root_id = hashlib.sha256(b"root").hexdigest()
+    state.register_root(root_id)
+    val_row = ValScore(
+        snapshot_id=root_id,
+        evaluation_id="eval-val-1",
+        conditions_id="cond-1",
+        metrics={"score": 0.85},
+        per_task_scores={"v1": 1.0},
+    )
+    state.record_val_score("eval-val-1", val_row)
+    view = state.view_for(forbidden_role)
+    with pytest.raises(StatePermissionError):
+        view.val_score(root_id)
+
+
+@pytest.mark.parametrize(
+    "json_payload",
+    ['{"key": "value"}', "[1, 2, 3]", 'note:\n```json\n{"a": 1}\n```'],
+)
+def test_insights_reject_json_summary(tmp_path: Path, json_payload: str):
+    _, _, _, _, _, state = _setup_state(tmp_path)
+    root_id = hashlib.sha256(b"root").hexdigest()
+    state.register_root(root_id)
+    with pytest.raises(InvalidInsightError):
+        state.append_insights(
+            f"ins-json-{abs(hash(json_payload))}",
+            (Insight(kind="pattern", summary=json_payload, evidence_ids=(root_id,)),),
+            writer_allowed=True,
+        )

@@ -23,11 +23,14 @@ def test_event_context_isolated_across_scopes_and_execution_contexts(tmp_path):
         with event_scope(service, outer):
             outer["call_id"] = "changed outside the scope"
             assert event_context.get() == {"call_id": "outer"}
-            with pytest.raises(RuntimeError, match="nested failure"):
+            def _raise_in_nested_scope():
                 with event_scope(service):
                     event_context.get()["call_id"] = "inner"
                     assert second.run(event_context.get) == {}
                     raise RuntimeError("nested failure")
+
+            with pytest.raises(RuntimeError, match="nested failure"):
+                _raise_in_nested_scope()
             assert event_context.get() == {"call_id": "outer"}
 
     first.run(run_first)
@@ -99,36 +102,42 @@ def test_pages_resume_from_persisted_cursor_without_history_copy(tmp_path, monke
     assert end.sequence == 5
 
 
-def test_invalid_cursor(tmp_path):
-    service = RunEvents(Archive(tmp_path, "run"))
-    for cursor in (
+@pytest.mark.parametrize(
+    "cursor",
+    [
         EventCursor("other"),
         EventCursor("run", "telemetry"),
         EventCursor("run", sequence=-1),
         EventCursor("run", sequence=True),
-    ):
-        with pytest.raises((ValueError, EventValidationError)):
-            service.read_events(cursor)
-
-
-def test_invalid_page_limit(tmp_path):
+    ],
+)
+def test_invalid_cursor(tmp_path, cursor):
     service = RunEvents(Archive(tmp_path, "run"))
-    for limit in (0, -1, True, 1.5):
-        with pytest.raises(EventValidationError):
-            service.read_events(limit=limit)
+    with pytest.raises((ValueError, EventValidationError)):
+        service.read_events(cursor)
 
 
-def test_invalid_envelope(tmp_path):
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_invalid_page_limit(tmp_path, limit):
     service = RunEvents(Archive(tmp_path, "run"))
-    for fields in (
+    with pytest.raises(EventValidationError):
+        service.read_events(limit=limit)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
         dict(schema_version=True),
         dict(schema_version=2),
         dict(source=""),
         dict(observed_at="2026-11-17T00:00:00"),
         dict(call_id=""),
-    ):
-        with pytest.raises(EventValidationError):
-            service.append_fact(dict(fact(), **fields))
+    ],
+)
+def test_invalid_envelope(tmp_path, fields):
+    service = RunEvents(Archive(tmp_path, "run"))
+    with pytest.raises(EventValidationError):
+        service.append_fact(dict(fact(), **fields))
 
 
 def test_journal_frozen_event_recovers_after_commit_failure(tmp_path, monkeypatch):

@@ -68,46 +68,77 @@ def _validation(*scores):
 
 def test_gate_rejects_duplicate_keys_regardless_of_order():
     parent = _validation({"reward": 0})
-    for values in ((0, 1), (1, 0)):
-        candidate = _validation(*[{"reward": v} for v in values])
-        with pytest.raises(ValueError, match="Duplicate"):
-            admit_dataset(candidate, parent, mode="official", primary_metric="reward")
+    candidate = _validation({"reward": 0}, {"reward": 1})
     parent["items"].append(dict(parent["items"][0], repetition=1))
     candidate["items"][1]["repetition"] = 1
     assert admit_dataset(candidate, parent, mode="official", primary_metric="reward").accepted
 
 
-def test_gate_rejects_missing_or_nonfinite_scores_in_all_modes():
-    for mode in ("self", "official", "hybrid"):
-        for scores in ({}, {"reward": False}, {"reward": float("nan")}):
-            with pytest.raises(ValueError, match="decision metric"):
-                admit_dataset(_validation({"reward": 1}), _validation(scores), mode=mode, primary_metric="reward")
+@pytest.mark.parametrize("values", [(0, 1), (1, 0)])
+def test_gate_rejects_duplicate_keys_for_order(values):
+    parent = _validation({"reward": 0})
+    candidate = _validation(*[{"reward": v} for v in values])
+    with pytest.raises(ValueError, match="Duplicate"):
+        admit_dataset(candidate, parent, mode="official", primary_metric="reward")
+
+
+@pytest.mark.parametrize(
+    ("mode", "scores"),
+    [
+        ("self", {}),
+        ("self", {"reward": False}),
+        ("self", {"reward": float("nan")}),
+        ("official", {}),
+        ("official", {"reward": False}),
+        ("official", {"reward": float("nan")}),
+        ("hybrid", {}),
+        ("hybrid", {"reward": False}),
+        ("hybrid", {"reward": float("nan")}),
+    ],
+)
+def test_gate_rejects_missing_or_nonfinite_scores_in_all_modes(mode, scores):
+    with pytest.raises(ValueError, match="decision metric"):
+        admit_dataset(_validation({"reward": 1}), _validation(scores), mode=mode, primary_metric="reward")
+
+
+@pytest.mark.parametrize("mode", ["official", "self", "hybrid"])
+def test_preset_reward_mode_expansion(tmp_path, mode):
+    from corsi.kernel.recipe import normalize_recipe
+
+    source = offline_recipe()
+    recipe = deepcopy(source)
+    recipe["reward"] = dict(mode=mode, manifest="plan.json")
+    normalized = normalize_recipe(recipe, base_dir=tmp_path, components=False)
+    assert "reward" not in normalized.config
+    assert "run_official_eval" not in normalized.config["target"]["adapter"].get("config", {})
+    assert normalized.config["orchestrator"]["operators"]["gate"]["config"]["mode"] == mode
+    if mode == "official":
+        assert normalized.config["evaluation"]["benchmark"] == source["evaluation"]["benchmark"]
+    if mode == "hybrid":
+        assert normalized.config["evaluation"]["benchmark"]["config"]["preserve_native_input"]
+
+    opt_in_recipe = deepcopy(source)
+    opt_in_recipe["target"]["adapter"]["config"] = {"run_official_eval": True}
+    opt_in_recipe["reward"] = dict(mode=mode, manifest="plan.json", mechanism_check_ids=["m_chk"])
+    expand_reward(opt_in_recipe)
+    assert opt_in_recipe["target"]["adapter"]["config"]["run_official_eval"] == (mode != "self")
+    if mode == "hybrid":
+        assert opt_in_recipe["evaluation"]["benchmark"]["config"]["mechanism_check_ids"] == ["m_chk"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"mode": "self"}, {"mode": "invalid"}, {"mode": "hybrid", "unknown": True}],
+)
+def test_expand_reward_rejects_invalid_options(options):
+    with pytest.raises(ValueError):
+        expand_reward(dict(offline_recipe(), reward=options))
 
 
 def test_preset_disables_official_scoring_only_for_self(tmp_path):
     from corsi.kernel.recipe import normalize_recipe
 
     source = offline_recipe()
-    for mode in ("official", "self", "hybrid"):
-        recipe = deepcopy(source)
-        recipe["reward"] = dict(mode=mode, manifest="plan.json")
-        normalized = normalize_recipe(recipe, base_dir=tmp_path, components=False)
-        assert "reward" not in normalized.config
-        assert "run_official_eval" not in normalized.config["target"]["adapter"].get("config", {})
-        assert normalized.config["orchestrator"]["operators"]["gate"]["config"]["mode"] == mode
-        if mode == "official":
-            assert normalized.config["evaluation"]["benchmark"] == source["evaluation"]["benchmark"]
-        if mode == "hybrid":
-            assert normalized.config["evaluation"]["benchmark"]["config"]["preserve_native_input"]
-
-        opt_in_recipe = deepcopy(source)
-        opt_in_recipe["target"]["adapter"]["config"] = {"run_official_eval": True}
-        opt_in_recipe["reward"] = dict(mode=mode, manifest="plan.json", mechanism_check_ids=["m_chk"])
-        expand_reward(opt_in_recipe)
-        assert opt_in_recipe["target"]["adapter"]["config"]["run_official_eval"] == (mode != "self")
-        if mode == "hybrid":
-            assert opt_in_recipe["evaluation"]["benchmark"]["config"]["mechanism_check_ids"] == ["m_chk"]
-
     pm_recipe = deepcopy(source)
     pm_recipe["target"]["adapter"] = {"module": "corsi.adapters.target.personamem", "name": "PersonaMemTarget"}
     pm_recipe["evaluation"]["benchmark"] = {"use": "personamem", "config": {"dataset_path": "pm2.json"}}
@@ -128,10 +159,6 @@ def test_preset_disables_official_scoring_only_for_self(tmp_path):
         "name": "PersonaMemBenchmark",
         "config": {"dataset_path": "pm2.json"},
     }
-
-    for options in ({"mode": "self"}, {"mode": "invalid"}, {"mode": "hybrid", "unknown": True}):
-        with pytest.raises(ValueError):
-            expand_reward(dict(source, reward=options))
 
 
 def _examples():
@@ -161,20 +188,23 @@ def test_validation_cases_are_frozen_without_sample_contents():
         freeze_batch(batch, expected_id=batch["batch_id"], reviewer="review")
 
 
-def test_bad_labels_unknowns_and_missed_row_swap_block_freezing():
-    for category, sample, outcome in [
+@pytest.mark.parametrize(
+    ("category", "sample", "outcome"),
+    [
         ("negative", {"csv": "id,amount\nA,20\nB,10"}, "false_accept"),
         ("positive", {"csv": "other\nB"}, "false_reject"),
         ("equivalent", {}, "unknown"),
         ("negative", {"csv": {"base64": "/w=="}}, "error"),
-    ]:
-        cases = _examples()
-        cases["a"]["valid"][category] = [sample]
-        batch = _verified(cases)
-        outcome_counts = batch["validation"]["a"]["checks"]["valid"]["counts"]
-        assert outcome_counts[outcome] == 1
-        with pytest.raises(ValueError, match="validation failed"):
-            freeze_batch(batch, expected_id=batch["batch_id"], reviewer="review")
+    ],
+)
+def test_bad_labels_unknowns_and_missed_row_swap_block_freezing(category, sample, outcome):
+    cases = _examples()
+    cases["a"]["valid"][category] = [sample]
+    batch = _verified(cases)
+    outcome_counts = batch["validation"]["a"]["checks"]["valid"]["counts"]
+    assert outcome_counts[outcome] == 1
+    with pytest.raises(ValueError, match="validation failed"):
+        freeze_batch(batch, expected_id=batch["batch_id"], reviewer="review")
 
 
 def test_validation_suite_coverage():
@@ -191,7 +221,8 @@ def test_validation_suite_coverage():
         freeze_batch(batch, expected_id=batch["batch_id"], reviewer="review", require_validation=True)
 
 
-def test_probe_invalid_late_and_failed_verdicts(monkeypatch):
+@pytest.mark.parametrize("kind", ["crash", "invalid"])
+def test_probe_handles_crash_and_invalid_verdicts(kind):
     import time
     from dataclasses import replace
 
@@ -206,10 +237,19 @@ def test_probe_invalid_late_and_failed_verdicts(monkeypatch):
     def invalid(*args):
         return dict(criterion_id="other", status="pass", score=1)
 
-    for func in (crash, invalid):
-        report = replace(probe, run=func).execute(item, {}, [], deadline=time.monotonic() + 30)
-        assert report["status"] == "error" and report["score"] is None
-        assert "private" not in report["reason"]
+    func = crash if kind == "crash" else invalid
+    report = replace(probe, run=func).execute(item, {}, [], deadline=time.monotonic() + 30)
+    assert report["status"] == "error" and report["score"] is None
+    assert "private" not in report["reason"]
+
+
+def test_probe_invalid_late_and_failed_verdicts(monkeypatch):
+    import time
+
+    from corsi.adapters.benchmark.judge.probe_registry import PROBES
+
+    probe = PROBES["csv_schema_conservation"]
+    item = _match()["row"]["plan"]["checks"][0]
     clock = iter([0.0, 2.0])
     monkeypatch.setattr(time, "monotonic", lambda: next(clock))
     result = probe.execute(item, item["params"], ["id\nA"], deadline=1.0)
@@ -247,33 +287,39 @@ def test_matching_but_incomplete_reports_cannot_hide_missing_repetitions():
         admit_dataset(child, parent, mode="official", primary_metric="reward")
 
 
-def test_reward_preset_accepts_native_success_metric():
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [("official", "correct"), ("hybrid", "native.correct"), ("self", "quality_lower_bound")],
+)
+def test_reward_preset_accepts_native_success_metric(mode, expected):
     judge_model = {"name": "gpt-4.1", "base_url_env": "JUDGE_BASE", "api_key_env": "JUDGE_KEY"}
-    for mode, expected in (("official", "correct"), ("hybrid", "native.correct"), ("self", "quality_lower_bound")):
-        recipe = offline_recipe()
-        recipe["reward"] = dict(
-            mode=mode,
-            native_metric="correct",
-            manifest="plan.json",
-            model=judge_model,
-            mechanism_check_ids=["mech_formula"],
-            lessons_log_path="lessons.jsonl",
-        )
+    recipe = offline_recipe()
+    recipe["reward"] = dict(
+        mode=mode,
+        native_metric="correct",
+        manifest="plan.json",
+        model=judge_model,
+        mechanism_check_ids=["mech_formula"],
+        lessons_log_path="lessons.jsonl",
+    )
+    expand_reward(recipe)
+    assert recipe["evaluation"]["primary_metric"] == expected
+    if mode == "self":
+        assert recipe["evaluation"]["benchmark"]["config"]["model"] == judge_model
+        assert recipe["orchestrator"]["operators"]["diagnose"]["config"]["mechanism_check_ids"] == ["mech_formula"]
+    if mode == "hybrid":
+        assert recipe["evaluation"]["benchmark"]["config"]["native_requirements"] == {"correct": 1.0}
+        assert recipe["evaluation"]["benchmark"]["config"]["checks"]["model"] == judge_model
+        assert recipe["orchestrator"]["operators"]["diagnose"]["config"]["mechanism_check_ids"] == ["mech_formula"]
+        assert recipe["orchestrator"]["operators"]["diagnose"]["config"]["lessons_log_path"] == "lessons.jsonl"
+
+
+@pytest.mark.parametrize("invalid", [True, None, " ", " correct"])
+def test_reward_preset_rejects_invalid_native_metric(invalid):
+    recipe = offline_recipe()
+    recipe["reward"] = dict(mode="official", native_metric=invalid)
+    with pytest.raises(ValueError, match="native_metric"):
         expand_reward(recipe)
-        assert recipe["evaluation"]["primary_metric"] == expected
-        if mode == "self":
-            assert recipe["evaluation"]["benchmark"]["config"]["model"] == judge_model
-            assert recipe["orchestrator"]["operators"]["diagnose"]["config"]["mechanism_check_ids"] == ["mech_formula"]
-        if mode == "hybrid":
-            assert recipe["evaluation"]["benchmark"]["config"]["native_requirements"] == {"correct": 1.0}
-            assert recipe["evaluation"]["benchmark"]["config"]["checks"]["model"] == judge_model
-            assert recipe["orchestrator"]["operators"]["diagnose"]["config"]["mechanism_check_ids"] == ["mech_formula"]
-            assert recipe["orchestrator"]["operators"]["diagnose"]["config"]["lessons_log_path"] == "lessons.jsonl"
-    for invalid in (True, None, " ", " correct"):
-        recipe = offline_recipe()
-        recipe["reward"] = dict(mode="official", native_metric=invalid)
-        with pytest.raises(ValueError, match="native_metric"):
-            expand_reward(recipe)
 
 
 def test_prepare_and_freeze_batch_allows_disabling_paradigm_priors():

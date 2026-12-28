@@ -66,13 +66,13 @@ def test_fixed_and_missing_model(tmp_path):
     assert catalog(tmp_path).get(("other", "tiered-model")) is None
 
 
-def test_request_tier_uses_whole_request_rates(tmp_path):
+@pytest.mark.parametrize(("incoming", "expected", "upper"), [(32000, "0.03204", 32000), (32001, "0.064082", None)])
+def test_request_tier_uses_whole_request_rates(tmp_path, incoming, expected, upper):
     prices = catalog(tmp_path)
-    for incoming, expected, upper in ((32000, "0.03204", 32000), (32001, "0.064082", None)):
-        result = cost(prices, usage(incoming))
-        assert Decimal(result["amount"]) == Decimal(expected)
-        assert result["complete"]
-        assert result["basis"]["up_to_input_tokens"] == upper
+    result = cost(prices, usage(incoming))
+    assert Decimal(result["amount"]) == Decimal(expected)
+    assert result["complete"]
+    assert result["basis"]["up_to_input_tokens"] == upper
 
 
 def test_cache_counts_choose_tier_without_double_charging(tmp_path):
@@ -107,51 +107,54 @@ def test_snapshot_is_loaded_once(tmp_path):
     assert cost(PriceCatalog(prices.path))["amount"] != before["amount"]
 
 
-def test_invalid_rate(tmp_path):
-    for bad in ("-1", "NaN", "Infinity", True, 1):
-        data = example()
-        pricing(data)["tiers"][0]["rates"]["input"] = bad
-        with pytest.raises(ValueError, match="price"):
-            catalog(tmp_path, data).get(("example", "tiered-model"))
+@pytest.mark.parametrize("bad", ["-1", "NaN", "Infinity", True, 1])
+def test_invalid_rate(tmp_path, bad):
+    data = example()
+    pricing(data)["tiers"][0]["rates"]["input"] = bad
+    with pytest.raises(ValueError, match="price"):
+        catalog(tmp_path, data).get(("example", "tiered-model"))
 
 
-def test_invalid_tiers(tmp_path):
-    for bounds in ([0], [True], [10, 10], [20, 10], [None, 10], []):
-        data = example()
-        row = pricing(data)["tiers"][0]
-        pricing(data)["tiers"] = [dict(copy.deepcopy(row), up_to_input_tokens=b) for b in bounds]
-        with pytest.raises(ValueError):
-            catalog(tmp_path, data).get(("example", "tiered-model"))
+@pytest.mark.parametrize("bounds", [[0], [True], [10, 10], [20, 10], [None, 10], []])
+def test_invalid_tiers(tmp_path, bounds):
+    data = example()
+    row = pricing(data)["tiers"][0]
+    pricing(data)["tiers"] = [dict(copy.deepcopy(row), up_to_input_tokens=b) for b in bounds]
+    with pytest.raises(ValueError):
+        catalog(tmp_path, data).get(("example", "tiered-model"))
 
 
-def test_invalid_nested_configuration(tmp_path):
-    for change in ("mode", "currency", "missing_rate", "unknown_field", "unit"):
-        data = example()
-        if change == "mode":
-            pricing(data)["mode"] = "progressive"
-        elif change == "currency":
-            data["providers"]["example"]["models"]["tiered-model"]["currency"] = "yuan"
-        elif change == "missing_rate":
-            del pricing(data)["tiers"][0]["rates"]["cache_write"]
-        elif change == "unknown_field":
-            pricing(data)["extra"] = 1
-        else:
-            data["unit"] = "per_token"
-        with pytest.raises(ValueError):
-            catalog(tmp_path, data).get(("example", "tiered-model"))
+@pytest.mark.parametrize("change", ["mode", "currency", "missing_rate", "unknown_field", "unit"])
+def test_invalid_nested_configuration(tmp_path, change):
+    data = example()
+    if change == "mode":
+        pricing(data)["mode"] = "progressive"
+    elif change == "currency":
+        data["providers"]["example"]["models"]["tiered-model"]["currency"] = "yuan"
+    elif change == "missing_rate":
+        del pricing(data)["tiers"][0]["rates"]["cache_write"]
+    elif change == "unknown_field":
+        pricing(data)["extra"] = 1
+    else:
+        data["unit"] = "per_token"
+    with pytest.raises(ValueError):
+        catalog(tmp_path, data).get(("example", "tiered-model"))
 
 
-def test_invalid_yaml(tmp_path):
-    path = tmp_path / "prices.yaml"
-    for content in (
+@pytest.mark.parametrize(
+    "content",
+    [
         "unit: a\nunit: b",
         "providers: {x: {}, x: {}}",
         "!!python/object/apply:os.system ['false']",
         "[a, b]",
-    ):
-        path.write_text(content)
-        with pytest.raises(ValueError):
-            PriceCatalog(path).get(("x", "y"))
+    ],
+)
+def test_invalid_yaml(tmp_path, content):
+    path = tmp_path / "prices.yaml"
+    path.write_text(content)
+    with pytest.raises(ValueError):
+        PriceCatalog(path).get(("x", "y"))
 
 
 def test_removed_formats_and_plans_are_rejected(tmp_path):

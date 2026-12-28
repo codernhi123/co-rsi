@@ -19,37 +19,48 @@ SINGLE_SKILL_EXAMPLES.extend(
 )
 ROOT = PROJECT / "examples/swebench"
 SWARM_RSI = PROJECT / "examples/swarm_rsi"
+PUBLIC_RESEARCH_RECIPES = (
+    sorted(ROOT.glob("*.yaml"))
+    + sorted(SWARM_RSI.glob("*.yaml"))
+    + [PROJECT / "examples" / name for name in SINGLE_SKILL_EXAMPLES]
+)
 
 
-def test_public_research_recipes_load_and_freeze_without_references(tmp_path, monkeypatch):
-    monkeypatch.setattr(source, "load_environment", lambda _: {"files_sha256": "fixture"})
-    monkeypatch.setattr(build, "baseline_files", lambda *_: {path: {} for path in source.declared_behavior_sources()})
+def test_swebench_recipes_have_no_nested_yaml_files():
     assert not list(ROOT.glob("*/*.yaml"))
+
+
+@pytest.mark.parametrize(  # test-lint: allow-large-table (published research recipe completeness sweep)
+    "path",
+    PUBLIC_RESEARCH_RECIPES,
+    ids=lambda path: path.relative_to(PROJECT).as_posix(),
+)
+def test_public_research_recipes_load_and_freeze_without_references(path, tmp_path, monkeypatch):
+    monkeypatch.setattr(source, "load_environment", lambda _: {"files_sha256": "fixture"})
+    monkeypatch.setattr(build, "baseline_files", lambda *_: {item: {} for item in source.declared_behavior_sources()})
     frozen_path = tmp_path / "frozen.yaml"
-    examples = [PROJECT / "examples" / name for name in SINGLE_SKILL_EXAMPLES]
-    for path in sorted(ROOT.glob("*.yaml")) + sorted(SWARM_RSI.glob("*.yaml")) + examples:
-        content = None
-        if path.name == "jiuwenswarm-hotpotqa-subtrees-ahe.yaml":
-            config = yaml.safe_load(path.read_text())
-            benchmark = config["evaluation"]["benchmark"]["config"]
-            for split, count in benchmark["counts"].items():
-                source_file = tmp_path / f"{split}.jsonl"
-                records = [
-                    dict(
-                        id=f"{split}-{index}",
-                        question=f"What is {split} {index}?",
-                        answer="example",
-                        context=[["Title", ["Example supporting text."]]],
-                    )
-                    for index in range(count)
-                ]
-                source_file.write_text("".join(json.dumps(row) + "\n" for row in records))
-                benchmark["splits"][split] = str(source_file)
-            content = yaml.safe_dump(config).encode()
-        resolved = load_experiment(path, content=content)
-        assert [source["path"] for source in resolved["sources"]] == [str(path)], path
-        frozen_path.write_text(yaml.safe_dump(resolved["config"]))
-        assert load_experiment(frozen_path)["sha256"] == resolved["sha256"], path
+    content = None
+    if path.name == "jiuwenswarm-hotpotqa-subtrees-ahe.yaml":
+        config = yaml.safe_load(path.read_text())
+        benchmark = config["evaluation"]["benchmark"]["config"]
+        for split, count in benchmark["counts"].items():
+            source_file = tmp_path / f"{split}.jsonl"
+            records = [
+                dict(
+                    id=f"{split}-{index}",
+                    question=f"What is {split} {index}?",
+                    answer="example",
+                    context=[["Title", ["Example supporting text."]]],
+                )
+                for index in range(count)
+            ]
+            source_file.write_text("".join(json.dumps(row) + "\n" for row in records))
+            benchmark["splits"][split] = str(source_file)
+        content = yaml.safe_dump(config).encode()
+    resolved = load_experiment(path, content=content)
+    assert [entry["path"] for entry in resolved["sources"]] == [str(path)], path
+    frozen_path.write_text(yaml.safe_dump(resolved["config"]))
+    assert load_experiment(frozen_path)["sha256"] == resolved["sha256"], path
 
 
 def test_formal_swebench_recipes_share_test_conditions_and_source_seed():
@@ -93,25 +104,6 @@ def test_dsh_baseline_evaluates_the_formal_held_out_test(tmp_path):
     assert baseline_bench["config"]["counts"] == {"train": 0, "val": 0, "test": 24}
     instances = baseline_bench["config"]["instances"]
     assert instances["train"] == instances["val"] == []
-    for name in ("jiuwenswarm-trace-comparison.yaml", "jiuwenswarm-dsh-ahe-formal.yaml"):
-        paired = yaml.safe_load((recipes / name).read_text())
-        paired_bench = paired["evaluation"]["benchmark"]
-        reference = paired["trace_reference"]
-        assert baseline["target"] == {
-            "kind": "agent",
-            "backend": "dsh",
-            "system_prompt": reference["system_prompt"],
-            "runtime": reference["target"],
-        }
-        assert {k: v for k, v in baseline["evaluation"].items() if k != "benchmark"} == {
-            k: v for k, v in paired["evaluation"].items() if k != "benchmark"
-        }
-        assert baseline["broker"]["max_calls"] == paired["broker"]["max_calls"]
-        assert "artifact_stores" not in baseline["broker"]
-        assert instances["test"] == paired_bench["config"]["instances"]["test"]
-        assert baseline_bench["use"] == paired_bench["use"]
-        for key in ("source", "seed"):
-            assert baseline_bench["config"][key] == paired_bench["config"][key]
 
     dataset = plan_experiment(path, tmp_path / "input")["data_plan"]
     assert dataset["kind"] == "swebench_lite"
@@ -121,13 +113,38 @@ def test_dsh_baseline_evaluates_the_formal_held_out_test(tmp_path):
     assert parquet["sha256"] == "438e281d80587aa7be470896ce410557002fde02d2ceee3e099331d308f62dd3"
 
 
-def test_formal_swebench_component_recipes_schedule_three_full_train_rounds():
-    for name in ("jiuwenswarm-component.yaml", "jiuwenswarm-trace-comparison.yaml"):
-        config = load_experiment(ROOT / name)["config"]
-        assert config["loop"]["max_attempts"] == 3
-        rollout_cfg = config["orchestrator"]["operators"]["rollout"]["config"]
-        assert rollout_cfg == {"batch_size": 24, "num_epochs": 3}
-        assert config["evaluation"]["benchmark"]["config"]["counts"]["train"] == rollout_cfg["batch_size"]
+@pytest.mark.parametrize("name", ["jiuwenswarm-trace-comparison.yaml", "jiuwenswarm-dsh-ahe-formal.yaml"])
+def test_dsh_baseline_matches_paired_recipe_contract(name):
+    baseline = yaml.safe_load((ROOT / "dsh-baseline.yaml").read_text())
+    baseline_bench = baseline["evaluation"]["benchmark"]
+    paired = yaml.safe_load((ROOT / name).read_text())
+    paired_bench = paired["evaluation"]["benchmark"]
+    reference = paired["trace_reference"]
+    assert baseline["target"] == {
+        "kind": "agent",
+        "backend": "dsh",
+        "system_prompt": reference["system_prompt"],
+        "runtime": reference["target"],
+    }
+    assert {k: v for k, v in baseline["evaluation"].items() if k != "benchmark"} == {
+        k: v for k, v in paired["evaluation"].items() if k != "benchmark"
+    }
+    assert baseline["broker"]["max_calls"] == paired["broker"]["max_calls"]
+    assert "artifact_stores" not in baseline["broker"]
+    assert baseline_bench["config"]["instances"]["test"] == paired_bench["config"]["instances"]["test"]
+    assert baseline_bench["use"] == paired_bench["use"]
+    assert {key: baseline_bench["config"][key] for key in ("source", "seed")} == {
+        key: paired_bench["config"][key] for key in ("source", "seed")
+    }
+
+
+@pytest.mark.parametrize("name", ["jiuwenswarm-component.yaml", "jiuwenswarm-trace-comparison.yaml"])
+def test_formal_swebench_component_recipes_schedule_three_full_train_rounds(name):
+    config = load_experiment(ROOT / name)["config"]
+    assert config["loop"]["max_attempts"] == 3
+    rollout_cfg = config["orchestrator"]["operators"]["rollout"]["config"]
+    assert rollout_cfg == {"batch_size": 24, "num_epochs": 3}
+    assert config["evaluation"]["benchmark"]["config"]["counts"]["train"] == rollout_cfg["batch_size"]
 
 
 def test_terminal_bench_recipe_template_roundtrips(tmp_path):
@@ -168,5 +185,6 @@ def test_single_skill_recipes_scope_edits_to_declared_skill(name):
     assert scope["editable"] == declared
     guard = ScopeGuard(ScopeSpec(scope["editable"], scope["readonly"], scope["no_access"]))
     assert guard.resolve(declared[0]) == "editable"
-    for protected in ("prompts/system.md", "skills/other/SKILL.md", "tools/custom.py", "agent.yaml"):
-        assert guard.resolve(protected) != "editable"
+    protected = ("prompts/system.md", "skills/other/SKILL.md", "tools/custom.py", "agent.yaml")
+    statuses = {rel: guard.resolve(rel) for rel in protected}
+    assert all(status != "editable" for status in statuses.values()), statuses

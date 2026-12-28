@@ -328,15 +328,15 @@ def test_runtime_port_matches_orchestration_runtime_without_legacy_attempt_metho
     assert empty_ctx.save_receipt is None
 
 
-def test_runtime_compute_and_submit_compute_accept_resource_request_kwarg() -> None:
+@pytest.mark.parametrize("method_name", ("compute", "submit_compute"))
+def test_runtime_compute_and_submit_compute_accept_resource_request_kwarg(method_name: str) -> None:
     """OrchestrationRuntime compute/submit_compute match RuntimePort's resource_request parameter."""
-    for method_name in ("compute", "submit_compute"):
-        port_sig = inspect.signature(getattr(RuntimePort, method_name))
-        rt_sig = inspect.signature(getattr(OrchestrationRuntime, method_name))
-        assert "resource_request" in port_sig.parameters
-        assert "resource_request" in rt_sig.parameters, (
-            f"OrchestrationRuntime.{method_name} missing resource_request keyword parameter"
-        )
+    port_sig = inspect.signature(getattr(RuntimePort, method_name))
+    rt_sig = inspect.signature(getattr(OrchestrationRuntime, method_name))
+    assert "resource_request" in port_sig.parameters
+    assert "resource_request" in rt_sig.parameters, (
+        f"OrchestrationRuntime.{method_name} missing resource_request keyword parameter"
+    )
 
 
 def test_custom_read_operator_slots_and_stage_overrides(

@@ -44,7 +44,7 @@ def _rule_codes(issues: list[str]) -> list[str]:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
+@pytest.mark.parametrize(  # test-lint: allow-large-table (JS rule catalog completeness sweep)
     ("code", "expected_rule"),
     [
         ("\tconst x = 1;\n", "JS.FMT.2.1"),

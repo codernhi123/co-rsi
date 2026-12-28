@@ -41,7 +41,7 @@ def test_formal_loader_names_legacy_fields_before_reading_them(tmp_path, field):
         load_experiment(tmp_path / "new.yaml", content=yaml.safe_dump(document).encode())
 
 
-def test_lab_cli_and_recipe_share_anchor_semantics(tmp_path, recipe_config, monkeypatch):
+def _load_lab_module(monkeypatch):
     import importlib.util
 
     tool = PROJECT / "plugins/rsi-lab/tools/rsi_lab_core.py"
@@ -49,10 +49,12 @@ def test_lab_cli_and_recipe_share_anchor_semantics(tmp_path, recipe_config, monk
     lab = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lab)
     monkeypatch.setattr(lab, "_framework_python", lambda _root: sys.executable)
+    return lab
 
+
+def _anchored_ace_yaml():
     raw = _ace_yaml_text()
     config = yaml.safe_load(raw)
-    flow = config["orchestrator"]
     stage_timeout = config["loop"]["stage_timeout"]
     exec_timeout = config["evaluation"]["execution_timeout"]
     if raw.index(f"  stage_timeout: {stage_timeout}") < raw.index(f"  execution_timeout: {exec_timeout}"):
@@ -65,7 +67,13 @@ def test_lab_cli_and_recipe_share_anchor_semantics(tmp_path, recipe_config, monk
         raw = raw.replace("    runtime:\n", "    runtime:\n      <<: &options {upstream_stream: false}\n", 1)
     else:
         raw = raw.replace("  runtime:\n", "  runtime:\n    <<: &options {upstream_stream: false}\n", 1)
-    raw = raw.replace("\nworker:\n", "\nworker:\n  <<: [*options, {max_turns: 15}]\n", 1)
+    return raw.replace("\nworker:\n", "\nworker:\n  <<: [*options, {max_turns: 15}]\n", 1), config
+
+
+def test_lab_cli_and_recipe_share_anchor_semantics(tmp_path, recipe_config, monkeypatch):
+    lab = _load_lab_module(monkeypatch)
+    raw, config = _anchored_ace_yaml()
+    flow = config["orchestrator"]
     path = tmp_path / "experiment.yaml"
     path.write_text(raw)
     cli = json.loads(
@@ -106,14 +114,25 @@ def test_lab_cli_and_recipe_share_anchor_semantics(tmp_path, recipe_config, monk
         load_recipe(recipe_path, components=False).config["loop"]["max_attempts"]
         == recipe_config["loop"]["max_attempts"]
     )
-    for invalid in (
-        raw.replace("\nworker:\n", "\nworker:\n  max_turns: 2\n", 1),
-        raw.replace("{max_turns: 15}", "{max_turns: 15, max_turns: 10}"),
-    ):
-        with pytest.raises(ExperimentError, match="unique strings"):
-            load_experiment(path, content=invalid.encode())
-        with pytest.raises(lab.LabError, match="unique strings"):
-            lab._check_yaml_schema(PROJECT, path, content=invalid)
     recipe_path.write_text(recipe.replace("<<: {max_attempts: 12}", "<<: {max_attempts: 12, max_attempts: 3}"))
     with pytest.raises(RecipeError):
         load_recipe(recipe_path, components=False)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("\nworker:\n", "\nworker:\n  max_turns: 2\n"),
+        ("{max_turns: 15}", "{max_turns: 15, max_turns: 10}"),
+    ],
+)
+def test_lab_cli_and_recipe_reject_duplicate_yaml_keys(tmp_path, monkeypatch, old, new):
+    lab = _load_lab_module(monkeypatch)
+    raw, _ = _anchored_ace_yaml()
+    path = tmp_path / "experiment.yaml"
+    path.write_text(raw)
+    invalid = raw.replace(old, new, 1)
+    with pytest.raises(ExperimentError, match="unique strings"):
+        load_experiment(path, content=invalid.encode())
+    with pytest.raises(lab.LabError, match="unique strings"):
+        lab._check_yaml_schema(PROJECT, path, content=invalid)

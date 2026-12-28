@@ -248,20 +248,20 @@ def test_liteagent_core_cancels_inflight_completion():
 
 
 @pytest.mark.unit
-def test_claude_runner_options_build_command_with_real_sdk():
+@pytest.mark.parametrize("tools_enabled", [True, False])
+def test_claude_runner_options_build_command_with_real_sdk(tools_enabled):
     claude_sdk = pytest.importorskip("claude_agent_sdk")
     from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
-    for tools_enabled in (True, False):
-        opts = claude_sdk.ClaudeAgentOptions(
-            cli_path="/bin/echo",
-            tools=None if tools_enabled else [],
-            allowed_tools=[],
-            permission_mode="bypassPermissions" if tools_enabled else "dontAsk",
-        )
-        argv = SubprocessCLITransport(prompt="hi", options=opts)._build_command()
-        assert "/bin/echo" in argv
-        assert ("bypassPermissions" if tools_enabled else "dontAsk") in argv
+    opts = claude_sdk.ClaudeAgentOptions(
+        cli_path="/bin/echo",
+        tools=None if tools_enabled else [],
+        allowed_tools=[],
+        permission_mode="bypassPermissions" if tools_enabled else "dontAsk",
+    )
+    argv = SubprocessCLITransport(prompt="hi", options=opts)._build_command()
+    assert "/bin/echo" in argv
+    assert ("bypassPermissions" if tools_enabled else "dontAsk") in argv
 
 
 @pytest.mark.unit

@@ -27,9 +27,9 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 try:
-    import common
-except ModuleNotFoundError:
     from scripts.cicd import common
+except ModuleNotFoundError:
+    import common
 
 LOG = common.LOG
 

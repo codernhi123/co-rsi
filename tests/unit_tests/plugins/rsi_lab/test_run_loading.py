@@ -103,9 +103,10 @@ def test_windows_catalog_uses_local_reader_but_keeps_component_work_isolated(lab
 
     monkeypatch.setattr(core, "framework_json", local_reader)
     assert core._checkpoint_query(root, "list", directory, {})["result"]["checkpoints"] == []
-    for action in ("preview", "create"):
-        with pytest.raises(core.LabError, match="Docker"):
-            core._checkpoint_query(root, action, directory, {})
+    with pytest.raises(core.LabError, match="Docker"):
+        core._checkpoint_query(root, "preview", directory, {})
+    with pytest.raises(core.LabError, match="Docker"):
+        core._checkpoint_query(root, "create", directory, {})
     assert queries == [(root, "list", directory)]
 
 
@@ -181,10 +182,13 @@ def test_imported_snapshot_labels_agree_and_expire_when_archive_changes(lab, sta
     if status == "completed":
         run.runtime("run:finished", dict(reason="attempt_limit"))
     mark_archive_copy(run, status)
-    for light in (True, False):
+    def _assert_discovered(light):
         (row,) = core.discover_runs(root, overview_only=light)
         assert row["status"] == status and row["live"] is False
         assert row["execution"]["source"] == "archive_copy"
+
+    _assert_discovered(True)
+    _assert_discovered(False)
     assert core.describe_run(root, "imports/old")["status"] == status
     assert not core._terminal_display_path(root, "imports/old").exists()
     run.fact("attempt_started", attempt_id="new-attempt")

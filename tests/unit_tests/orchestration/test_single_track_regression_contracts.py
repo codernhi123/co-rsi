@@ -191,7 +191,7 @@ def test_scoped_runtime_qualifies_rollout_and_injects_phase_and_handoff():
 
     kernel = SimpleNamespace(operators={"diagnose": {"module": "m", "name": "D"}}, scope=None, events=None)
     base_rt = BaseRuntime()
-    base_rt._kernel = kernel
+    base_rt.kernel = kernel
     scoped = ScopedRuntime(
         base_rt,
         stage_id="stage_harness",

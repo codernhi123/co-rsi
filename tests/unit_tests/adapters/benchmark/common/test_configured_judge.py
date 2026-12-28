@@ -118,11 +118,17 @@ def test_plan_is_immutable_and_rejects_unsourced_or_unknown_checks():
     cfg = p.config
     cfg["checks"][0]["params"]["absolute_tolerance"] = 100
     assert p.config["checks"][0]["params"]["absolute_tolerance"] == 0.01
-    for field, value in [("source", "Invented requirement"), ("method", "run_shell"), ("weight", float("inf"))]:
-        c = check()
-        c[field] = value
-        with pytest.raises(ValueError):
-            plan(c)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("source", "Invented requirement"), ("method", "run_shell"), ("weight", float("inf"))],
+)
+def test_plan_rejects_unsourced_or_unknown_checks(field, value):
+    c = check()
+    c[field] = value
+    with pytest.raises(ValueError):
+        plan(c)
 
 
 def test_full_declared_csv_range_and_units_are_checked():

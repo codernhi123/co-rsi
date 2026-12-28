@@ -301,7 +301,7 @@ def test_acp_unified_harness_contract_allows_valid_registry_and_specs(tmp_path: 
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("rel_path", RETIRED_BROKER_PATHS)
+@pytest.mark.parametrize("rel_path", RETIRED_BROKER_PATHS)  # test-lint: allow-large-table (all 17 retired broker paths must be flagged)
 def test_retired_broker_paths_flags_filesystem_presence(tmp_path: Path, rel_path: str) -> None:
     target = tmp_path / rel_path
     if rel_path.endswith((".py", ".yaml")):

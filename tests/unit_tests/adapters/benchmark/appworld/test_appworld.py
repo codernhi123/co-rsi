@@ -224,22 +224,25 @@ def test_tool_endpoint_cannot_grade_and_keeps_state(tmp_path):
     assert server.failed is False
 
 
-def test_create_rejects_tampered_workspace_config(tmp_path):
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_interactions", 99999),
+        ("appworld_python", "/evil/python"),
+        ("shared", dict(path="other.tar.gz", sha256="0" * 64)),
+    ],
+)
+def test_create_rejects_tampered_workspace_config(tmp_path, field, value):
     _, path = prepared_data(tmp_path)
     run = tmp_path / "run"
     prepared = AppWorldBenchmark.prepare(
         dict(manifest=str(path), max_interactions=50),
         PreparationContext(run, "r", "p", None),
     )
-    for field, value in (
-        ("max_interactions", 99999),
-        ("appworld_python", "/evil/python"),
-        ("shared", dict(path="other.tar.gz", sha256="0" * 64)),
-    ):
-        tampered = deepcopy(prepared)
-        tampered["conditions"]["execution"]["workspace"]["config"][field] = value
-        with pytest.raises(ValueError, match="changed"):
-            AppWorldBenchmark.create(tampered, object())
+    tampered = deepcopy(prepared)
+    tampered["conditions"]["execution"]["workspace"]["config"][field] = value
+    with pytest.raises(ValueError, match="changed"):
+        AppWorldBenchmark.create(tampered, object())
 
 
 def test_grader_checks_identity_state_and_official_counts(tmp_path, monkeypatch):
@@ -325,5 +328,6 @@ def test_public_experiment_prepares_registered_target_and_dataset(
     scope = recipe["scope"]
     guard = ScopeGuard(ScopeSpec(scope["editable"], scope["readonly"], scope["no_access"]))
     assert guard.resolve("prompts/system.md") == "editable"
-    for fixed in ("runtime/run_agent.py", "agent.yaml", "components.yaml"):
-        assert guard.resolve(fixed) in ("no_access", "hidden")
+    assert {
+        guard.resolve(fixed) for fixed in ("runtime/run_agent.py", "agent.yaml", "components.yaml")
+    } <= {"no_access", "hidden"}

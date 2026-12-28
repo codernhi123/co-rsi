@@ -77,7 +77,7 @@ def test_harness_jev_benchmark_parses_official_harness_and_data_records(tmp_path
     assert private_ref["path"] == "preparation/private/jevbench/private_answers.json"
     answers = json.loads(context.read_artifact(private_ref))
     scorer = HarnessAndDataJevBenchmark.create(prepared, context)
-    for task_id in ("hjb-1", "djb-1"):
+    for task_id in ("hjb-1", "djb-1"):  # test-lint: allow-loop (grades two distinct task kinds against the same prepared benchmark)
         assert answers[task_id]["gold_index"] == 1
         row = tasks_by_id[task_id]
         assert {"gold_index", "target_probs"}.isdisjoint(row["public_input"])

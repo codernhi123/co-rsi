@@ -226,16 +226,19 @@ def test_historical_replay_reads_head_files_and_current_rules(tmp_path, rules):
     assert replay.reasons[test] == {f"{source}: mirror"}
 
 
-def test_light_validation_reports_field_and_path(tmp_path, rules):
-    for replacement, message in (
+@pytest.mark.parametrize(
+    ("replacement", "message"),
+    [
         ('["../escape"]', "invalid repository path"),
         ('["corsi/typo/"]', "no matching file"),
         ('["corsi/", "corsi/"]', "duplicate entry"),
-    ):
-        rules["groups"]["sample"] = {"sources": json.loads(replacement), "tests": []}
-        write(tmp_path, selection.RULES, json.dumps(rules))
-        with pytest.raises(selection.RuleError, match=rf"groups\.sample\.sources: .*{message}"):
-            selection.load_rules(tmp_path, {"corsi/sample.py"})
+    ],
+)
+def test_light_validation_reports_field_and_path(tmp_path, rules, replacement, message):
+    rules["groups"]["sample"] = {"sources": json.loads(replacement), "tests": []}
+    write(tmp_path, selection.RULES, json.dumps(rules))
+    with pytest.raises(selection.RuleError, match=rf"groups\.sample\.sources: .*{message}"):
+        selection.load_rules(tmp_path, {"corsi/sample.py"})
 
 
 def test_duplicate_group_names_fail(tmp_path):
@@ -396,11 +399,16 @@ def test_base_registers_node_ids_only(tmp_path, rules):
     rules["base"] = [node]
     write(tmp_path, selection.RULES, json.dumps(rules))
     assert selection.load_rules(tmp_path, paths)["base"] == [node]
-    for bad_target in (folder + "test_sample.py", folder):
-        rules["base"] = [bad_target]
-        write(tmp_path, selection.RULES, json.dumps(rules))
-        with pytest.raises(selection.RuleError, match="base:"):
-            selection.load_rules(tmp_path, paths)
+
+
+@pytest.mark.parametrize("suffix", ["test_sample.py", ""])
+def test_base_rejects_non_node_ids(tmp_path, rules, suffix):
+    folder = selection.UT + "demo/"
+    paths = {folder + "test_sample.py", "corsi/source.py"}
+    rules["base"] = [folder + suffix]
+    write(tmp_path, selection.RULES, json.dumps(rules))
+    with pytest.raises(selection.RuleError, match="base:"):
+        selection.load_rules(tmp_path, paths)
 
 
 def test_ci_plan_uses_tested_commit_without_pytest(tmp_path, rules, monkeypatch):
@@ -419,7 +427,7 @@ def test_ci_plan_uses_tested_commit_without_pytest(tmp_path, rules, monkeypatch)
     git("commit", "-qm", "base")
     monkeypatch.setattr(selection, "ROOT", root)
     monkeypatch.setattr(selection, "check_collection", lambda *_: pytest.fail("unexpected collection"))
-    for path, expected in [
+    for path, expected in [  # test-lint: allow-loop (sequential git commits in shared repo)
         ("docs/readme.md", [selection.DOCUMENT_UT]),
         (selection.ST + "test_changed.py", []),
     ]:
@@ -434,20 +442,23 @@ def test_ci_plan_uses_tested_commit_without_pytest(tmp_path, rules, monkeypatch)
     assert json.loads(output.read_text())["targets"] == [selection.UT]
 
 
-def test_non_product_changes_include_base(tmp_path, rules):
-    base = selection.UT + "test_common.py"
-    rules["base"] = [base]
-    for change, extra in (
+@pytest.mark.parametrize(
+    ("change", "extra"),
+    [
         (("M", "docs/testing.md"), [selection.DOCUMENT_UT]),
         (("M", "corsi/harness/AGENTS.md"), [selection.DOCUMENT_UT]),
         (("M", ".agents/skills/corsi-dev/SKILL.md"), [selection.DOCUMENT_UT]),
         (("M", "plugins/rsi-lab/skills/rsi-lab/SKILL.md"), [selection.DOCUMENT_UT]),
         (("M", ".agents/skills/tool/run.py"), []),
         (("D", selection.ST + "test_removed.py"), []),
-    ):
-        plan = selection.select(tmp_path, {base}, [change], rules)
-        assert plan.targets == sorted([base, *extra])
-        assert plan.reasons[base] == {"base"}
+    ],
+)
+def test_non_product_changes_include_base(tmp_path, rules, change, extra):
+    base = selection.UT + "test_common.py"
+    rules["base"] = [base]
+    plan = selection.select(tmp_path, {base}, [change], rules)
+    assert plan.targets == sorted([base, *extra])
+    assert plan.reasons[base] == {"base"}
 
 
 def test_ci_uses_only_pr_changes(tmp_path, rules, monkeypatch, capsys, caplog):
@@ -526,10 +537,13 @@ def test_local_conftest_and_unmapped_dependencies(tmp_path, rules):
     paths = {local + "conftest.py", local + "test_example.py", base, "uv.lock", "pyproject.toml"}
     for path in paths:
         write(tmp_path, path)
-    changes = [("M", path) for path in (local + "conftest.py", "uv.lock", "pyproject.toml")]
-    plan = selection.select(tmp_path, paths, changes, rules)
-    assert plan.targets == sorted([local, base])
-    assert sorted(plan.unmatched) == ["pyproject.toml", "uv.lock"]
+    plan_unmapped = selection.select(tmp_path, paths, [("M", local + "conftest.py"), ("M", "uv.lock")], rules)
+    assert plan_unmapped.targets == sorted([local, base])
+    assert plan_unmapped.unmatched == ["uv.lock"]
+
+    plan_shared = selection.select(tmp_path, paths, [("M", "pyproject.toml")], rules)
+    assert plan_shared.targets == [selection.UT]
+    assert plan_shared.fallback
 
 
 @pytest.mark.parametrize("old_rules", [[], {"base": [], "groups": {"broken": 1}}])
@@ -623,22 +637,35 @@ def test_base_and_groups_cannot_overlap(tmp_path, rules):
         base_file + "::test_param[b]"
     ]
 
-    overlap_cases = [
-        ([base_file + "::test_invariant"], base_file),
-        ([base_file + "::test_invariant"], folder),
-        ([base_file + "::test_invariant"], base_file + "::test_invariant"),
-        ([base_file + "::test_param"], base_file + "::test_param[a]"),
-        ([base_file + "::test_param[a]"], base_file + "::test_param"),
-        ([base_file + "::TestSuite"], base_file + "::TestSuite::test_case"),
-        ([base_file + "::TestSuite::test_case"], base_file + "::TestSuite"),
-        ([base_file + "::test_first", base_file + "::test_second"], base_file + "::test_second"),
-    ]
-    for base_nodes, overlapping_target in overlap_cases:
-        rules["base"] = base_nodes
-        rules["groups"] = {"overlap": {"sources": [source], "tests": [overlapping_target]}}
-        write(tmp_path, selection.RULES, json.dumps(rules))
-        with pytest.raises(selection.RuleError, match=r"groups\.overlap\.tests.*overlaps with base target"):
-            selection.load_rules(tmp_path, paths)
+
+@pytest.mark.parametrize(
+    ("base_suffixes", "overlap_suffix"),
+    [
+        (["::test_invariant"], ""),
+        (["::test_invariant"], "/"),
+        (["::test_invariant"], "::test_invariant"),
+        (["::test_param"], "::test_param[a]"),
+        (["::test_param[a]"], "::test_param"),
+        (["::TestSuite"], "::TestSuite::test_case"),
+        (["::TestSuite::test_case"], "::TestSuite"),
+        (["::test_first", "::test_second"], "::test_second"),
+    ],
+)
+def test_base_and_groups_reject_overlap(tmp_path, rules, base_suffixes, overlap_suffix):
+    folder = selection.UT + "demo/"
+    base_file = folder + "test_shared.py"
+    other_file = selection.UT + "other/test_other.py"
+    source = "corsi/source.py"
+    paths = {base_file, other_file, source}
+    write(tmp_path, source)
+    write(tmp_path, base_file)
+    write(tmp_path, other_file)
+    rules["base"] = [base_file + suffix for suffix in base_suffixes]
+    overlapping_target = folder if overlap_suffix == "/" else base_file + overlap_suffix
+    rules["groups"] = {"overlap": {"sources": [source], "tests": [overlapping_target]}}
+    write(tmp_path, selection.RULES, json.dumps(rules))
+    with pytest.raises(selection.RuleError, match=r"groups\.overlap\.tests.*overlaps with base target"):
+        selection.load_rules(tmp_path, paths)
 
 
 def test_group_rejects_node_in_sources_or_directory(tmp_path, rules):
@@ -894,4 +921,71 @@ def test_main_local_run_flags_and_logging(tmp_path, monkeypatch, caplog):
 def test_main_rejects_invalid_run_option_combinations(argv):
     with pytest.raises(SystemExit) as exc:
         selection.main(argv)
+    assert exc.value.code == 2
+
+
+def test_scripts_root_and_plugin_hyphen_mirror():
+    assert "scripts/" in selection.CODE_ROOTS
+    assert selection.shared("pyproject.toml")
+    assert selection.mirror("plugins/rsi-lab/server.py") == (
+        "tests/unit_tests/plugins/rsi_lab/test_server.py"
+    )
+    assert selection.mirror("scripts/foo/bar.py") == (
+        "tests/unit_tests/scripts/foo/test_bar.py"
+    )
+
+
+def test_repo_has_no_unmatched_core_code_or_orphan_uts():
+    root = selection.ROOT
+    paths = selection.inventory(root)
+    rules = selection.load_rules(root, paths)
+    assert selection.unmatched_code_files(root, paths, rules, roots=("corsi/", "plugins/", "scripts/")) == []
+    assert selection.orphan_ut_files(root, paths, rules) == []
+
+
+def test_changes_for_uses_merge_base_when_base_branch_advances(tmp_path):
+    def git(*args):
+        return selection.git(tmp_path, *args)
+
+    git("init", "-q")
+    git("config", "user.email", "tests@example.invalid")
+    git("config", "user.name", "selection test")
+    write(tmp_path, "corsi/other.py", "value = 1\n")
+    write(tmp_path, "corsi/mine.py", "value = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "common")
+    common = selection.resolve(tmp_path, "HEAD")
+
+    git("checkout", "-qb", "base-branch")
+    write(tmp_path, "corsi/other.py", "value = 2\n")
+    git("commit", "-qam", "upstream advance")
+    base_sha = selection.resolve(tmp_path, "HEAD")
+
+    git("checkout", "-qb", "feature-branch", common)
+    write(tmp_path, "corsi/mine.py", "value = 2\n")
+    git("commit", "-qam", "feature edit")
+    feature_sha = selection.resolve(tmp_path, "HEAD")
+
+    assert selection.changes_for(tmp_path, base_sha, feature_sha) == [("M", "corsi/mine.py")]
+
+
+def test_local_run_returns_zero_on_empty_diff_while_ci_still_errors(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=selection.PLAN_LOG.name)
+
+    def git(*args):
+        return selection.git(tmp_path, *args)
+
+    git("init", "-q")
+    git("config", "user.email", "tests@example.invalid")
+    git("config", "user.name", "selection test")
+    write(tmp_path, selection.RULES, json.dumps({"base": [], "groups": {}}))
+    git("add", ".")
+    git("commit", "-qm", "clean base")
+
+    monkeypatch.setattr(selection, "ROOT", tmp_path)
+    assert selection.main(["--run"]) == 0
+    assert "No local changes detected" in caplog.text
+
+    with pytest.raises(SystemExit) as exc:
+        selection.main(["--ci-plan", str(tmp_path / "plan.json"), "--base", "HEAD", "--head", "HEAD"])
     assert exc.value.code == 2

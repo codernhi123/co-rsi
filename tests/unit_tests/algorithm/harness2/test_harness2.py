@@ -765,88 +765,93 @@ def test_alignment_audit_regressions_p0_p1_p2():
         normalize_config({"work_description": "Optimize for the hidden grader rubric."})
 
 
-def test_harness2_review_regressions_interrupt_drain_and_prompt_budget():
-    # 1) Interrupt/crash during edit stage does NOT prematurely close attempts; BudgetExhausted DOES close them.
-    def _make_stage_runtime(exc_to_raise: BaseException, *, async_mode: bool = False):
-        terminals: dict[str, dict[str, object]] = {}
-        cancelled: list[object] = []
+@pytest.mark.parametrize(
+    ("workers", "exc_to_raise", "closes_attempts"),
+    [
+        (1, KeyboardInterrupt("ctrl-c"), False),
+        (2, KeyboardInterrupt("ctrl-c"), False),
+        (1, BudgetExhausted("token cap"), True),
+        (2, BudgetExhausted("token cap"), True),
+    ],
+)
+def test_harness2_edit_stage_interrupt_and_budget_exhaustion(workers, exc_to_raise, closes_attempts):
+    terminals: dict[str, dict[str, object]] = {}
+    cancelled: list[object] = []
 
-        class _FakeHandle:
-            def __init__(self, exc: BaseException):
-                self._exc = exc
+    class _FakeHandle:
+        def __init__(self, exc: BaseException):
+            self._exc = exc
 
-            def result(self):
-                raise self._exc
+        def result(self):
+            raise self._exc
 
-        class _FakeRuntime:
-            operators = SimpleNamespace(diagnose="diag", optimize="opt", filter="flt")
-            scope_spec = SimpleNamespace(
-                editable_globs=("prompts/**",),
-                readonly_globs=(),
-                no_access_globs=(),
-            )
+    class _FakeRuntime:
+        operators = SimpleNamespace(diagnose="diag", optimize="opt", filter="flt")
+        scope_spec = SimpleNamespace(
+            editable_globs=("prompts/**",),
+            readonly_globs=(),
+            no_access_globs=(),
+        )
 
-            @staticmethod
-            def view(_snap):
-                return SimpleNamespace(files={"prompts/system.md": b"Base\n"})
+        @staticmethod
+        def view(_snap):
+            return SimpleNamespace(files={"prompts/system.md": b"Base\n"})
 
-            @staticmethod
-            def file_access(path: str) -> str:
-                return "editable" if path == "prompts/system.md" else "readonly"
+        @staticmethod
+        def file_access(path: str) -> str:
+            return "editable" if path == "prompts/system.md" else "readonly"
 
-            @staticmethod
-            def start(_att, *, parent):
-                del parent
+        @staticmethod
+        def start(_att, *, parent):
+            del parent
 
-            @staticmethod
-            def context(att, *, baseline):
-                from dataclasses import dataclass
+        @staticmethod
+        def context(att, *, baseline):
+            from dataclasses import dataclass
 
-                @dataclass
-                class _Ctx:
-                    attempt: str
-                    baseline: object
-                    inputs: dict
+            @dataclass
+            class _Ctx:
+                attempt: str
+                baseline: object
+                inputs: dict
 
-                return _Ctx(attempt=att, baseline=baseline, inputs={})
+            return _Ctx(attempt=att, baseline=baseline, inputs={})
 
-            @staticmethod
-            def operator_spec(slot):
-                return {"diagnose": "diag_op", "optimize": "opt_op", "filter": "flt_op"}.get(slot)
+        @staticmethod
+        def operator_spec(slot):
+            return {"diagnose": "diag_op", "optimize": "opt_op", "filter": "flt_op"}.get(slot)
 
-            @staticmethod
-            def compute(_key, _op, **_kw):
-                raise exc_to_raise
+        @staticmethod
+        def compute(_key, _op, **_kw):
+            raise exc_to_raise
 
-            @staticmethod
-            def submit_compute(_key, _op, **_kw):
-                return _FakeHandle(exc_to_raise)
+        @staticmethod
+        def submit_compute(_key, _op, **_kw):
+            return _FakeHandle(exc_to_raise)
 
-            @staticmethod
-            def cancel(handle):
-                cancelled.append(handle)
+        @staticmethod
+        def cancel(handle):
+            cancelled.append(handle)
 
-            @staticmethod
-            def wait_any(pending):
-                return next(iter(pending))
+        @staticmethod
+        def wait_any(pending):
+            return next(iter(pending))
 
-            @staticmethod
-            def terminal(att):
-                return terminals.get(att)
+        @staticmethod
+        def terminal(att):
+            return terminals.get(att)
 
-            @staticmethod
-            def validation_report(_snap):
-                return {"complete": True}
+        @staticmethod
+        def validation_report(_snap):
+            return {"complete": True}
 
-            @staticmethod
-            def finish_attempt(att, status, reason, **_kw):
-                terminals[att] = {"status": status, "reason": reason}
+        @staticmethod
+        def finish_attempt(att, status, reason, **_kw):
+            terminals[att] = {"status": status, "reason": reason}
 
-            @staticmethod
-            def fail(att, reason, **_kw):
-                terminals[att] = {"status": "failed", "reason": reason}
-
-        return _FakeRuntime(), terminals, cancelled
+        @staticmethod
+        def fail(att, reason, **_kw):
+            terminals[att] = {"status": "failed", "reason": reason}
 
     specs = [
         {"label": "inv", "dim": "INVARIANT", "attempt_prefix": "t0-inv", "parent_snapshot_id": "s0", "session": {}},
@@ -854,37 +859,25 @@ def test_harness2_review_regressions_interrupt_drain_and_prompt_budget():
     ]
     cfg = normalize_config({"stage_attempts": 1})
 
-    # Serial & parallel interrupt must leave attempts open for clean --resume
-    for workers in (1, 2):
-        rt_int, terms_int, _ = _make_stage_runtime(KeyboardInterrupt("ctrl-c"))
-        with pytest.raises(KeyboardInterrupt):
-            run_edit_stage_batch(
-                rt_int,
-                specs,
-                config=cfg,
-                base_report={"snapshot_id": "s0"},
-                base_eval_id="t0:base1",
-                reference_eval_ids=(),
-                workers=workers,
-            )
-        assert terms_int == {}
+    with pytest.raises(type(exc_to_raise)):
+        run_edit_stage_batch(
+            _FakeRuntime(),
+            specs,
+            config=cfg,
+            base_report={"snapshot_id": "s0"},
+            base_eval_id="t0:base1",
+            reference_eval_ids=(),
+            workers=workers,
+        )
+    if closes_attempts:
+        assert set(terminals) == {"t0-inv-a1", "t0-dom-a1"}
+        assert all(row["status"] == "no_change" for row in terminals.values())
+    else:
+        assert terminals == {}
 
-    # BudgetExhausted closes started attempts so finished runs have zero orphan attempts
-    for workers in (1, 2):
-        rt_bud, terms_bud, _ = _make_stage_runtime(BudgetExhausted("token cap"))
-        with pytest.raises(BudgetExhausted):
-            run_edit_stage_batch(
-                rt_bud,
-                specs,
-                config=cfg,
-                base_report={"snapshot_id": "s0"},
-                base_eval_id="t0:base1",
-                reference_eval_ids=(),
-                workers=workers,
-            )
-        assert set(terms_bud) == {"t0-inv-a1", "t0-dom-a1"}
-        assert all(row["status"] == "no_change" for row in terms_bud.values())
 
+def test_harness2_review_regressions_interrupt_drain_and_prompt_budget():
+    cfg = normalize_config({"stage_attempts": 1})
     # _materialize_and_validate refuses to return an unretained snapshot if attempt already closed as non-retained
     class _StaleTerminalRuntime:
         state = SimpleNamespace(diff=lambda _cand, *, against: SimpleNamespace(files=()))

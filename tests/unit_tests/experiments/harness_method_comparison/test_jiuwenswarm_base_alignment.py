@@ -87,13 +87,13 @@ def test_aligned_task_limits_keep_harness_specific_permissions_and_api(tmp_path)
     assert evolved["scope"]["editable"] == ["prompt", "skill", "config"]
 
 
-def test_search_hard_protocol_is_shared_only_for_sampled_skillopt_source(tmp_path):
-    for backend in ("liteagent", "jiuwenswarm"):
-        sampled = selected(tmp_path, backend, "searchqa")
-        fixed = selected(tmp_path, backend, "searchqa", source="local")
-        sampled_bench = sampled["evaluation"]["benchmark"]
-        fixed_bench = fixed["evaluation"]["benchmark"]
-        assert sampled_bench["config"]["source"] == "skillopt2000"
-        assert sampled_bench["variant"] == "skillopt-hard-f1"
-        assert fixed_bench["config"]["source"] == "local"
-        assert fixed_bench["variant"] == "text-em-f1"
+@pytest.mark.parametrize("backend", ["liteagent", "jiuwenswarm"])
+def test_search_hard_protocol_is_shared_only_for_sampled_skillopt_source(tmp_path, backend):
+    sampled = selected(tmp_path, backend, "searchqa")
+    fixed = selected(tmp_path, backend, "searchqa", source="local")
+    sampled_bench = sampled["evaluation"]["benchmark"]
+    fixed_bench = fixed["evaluation"]["benchmark"]
+    assert sampled_bench["config"]["source"] == "skillopt2000"
+    assert sampled_bench["variant"] == "skillopt-hard-f1"
+    assert fixed_bench["config"]["source"] == "local"
+    assert fixed_bench["variant"] == "text-em-f1"

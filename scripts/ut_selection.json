@@ -79,7 +79,10 @@
       "sources": [
         "corsi/algorithm/ace/recipe.yaml",
         "corsi/algorithm/ace/operators/diagnose/ace_playbook_reflector.py",
-        "corsi/algorithm/ace/operators/optimize/ace_playbook_updater.py"
+        "corsi/algorithm/ace/operators/optimize/ace_playbook_updater.py",
+        "corsi/algorithm/ace/manifest.py",
+        "corsi/algorithm/ace/operators/filter/ace_playbook_guard.py",
+        "corsi/algorithm/ace/operators/rollout/ace_task_stream_sampler.py"
       ],
       "tests": [
         "tests/unit_tests/orchestration/test_recipe_stages.py"
@@ -89,7 +92,9 @@
       "sources": [
         "corsi/algorithm/ahe/recipe.yaml",
         "corsi/algorithm/ahe/operators/diagnose/ahe_debugger.py",
-        "corsi/algorithm/ahe/operators/optimize/ahe_agentic_mutator.py"
+        "corsi/algorithm/ahe/operators/optimize/ahe_agentic_mutator.py",
+        "corsi/algorithm/ahe/manifest.py",
+        "corsi/algorithm/ahe/operators/select/ahe_current_selector.py"
       ],
       "tests": [
         "tests/unit_tests/orchestration/test_recipe_stages.py"
@@ -200,7 +205,8 @@
       "sources": [
         "corsi/algorithm/gepa/recipe.yaml",
         "corsi/algorithm/gepa/operators/diagnose/gepa_reflection_diagnoser.py",
-        "corsi/algorithm/gepa/operators/optimize/gepa_instruction_mutator.py"
+        "corsi/algorithm/gepa/operators/optimize/gepa_instruction_mutator.py",
+        "corsi/algorithm/gepa/manifest.py"
       ],
       "tests": [
         "tests/unit_tests/orchestration/test_recipe_stages.py"
@@ -385,7 +391,10 @@
       "sources": [
         "plugins/rsi-lab/tools/rsi_lab_core.py",
         "corsi/lab/tools/rsi_lab_core.py",
-        "corsi/lab/tools/rsi_lab_models.py"
+        "corsi/lab/tools/rsi_lab_models.py",
+        "corsi/lab/tools/rsi_lab_ownership.py",
+        "corsi/lab/tools/rsi_lab_snapshot_export.py",
+        "plugins/rsi-lab/tools/rsi_lab_snapshot_export.py"
       ],
       "tests": [
         "tests/unit_tests/plugins/rsi_lab/test_cannbench_launch.py",
@@ -415,7 +424,8 @@
         "plugins/rsi-lab/tools/rsi_lab_dataset.py",
         "corsi/lab/tools/rsi_lab_dataset.py",
         "corsi/lab/tools/rsi_lab_dataset_structured.py",
-        "corsi/lab/config/liteagent_baseline.yaml"
+        "corsi/lab/config/liteagent_baseline.yaml",
+        "plugins/rsi-lab/tools/rsi_lab_dataset_structured.py"
       ],
       "tests": [
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py",
@@ -557,7 +567,8 @@
       "sources": [
         "corsi/algorithm/opro/recipe.yaml",
         "corsi/algorithm/opro/operators/diagnose/opro_history_diagnoser.py",
-        "corsi/algorithm/opro/operators/optimize/opro_text.py"
+        "corsi/algorithm/opro/operators/optimize/opro_text.py",
+        "corsi/algorithm/opro/manifest.py"
       ],
       "tests": [
         "tests/unit_tests/orchestration/test_recipe_stages.py"
@@ -733,7 +744,9 @@
     },
     "skillopt-recipe-and-experiment": {
       "sources": [
-        "corsi/algorithm/skillopt/recipe.yaml"
+        "corsi/algorithm/skillopt/recipe.yaml",
+        "corsi/algorithm/skillopt/manifest.py",
+        "corsi/algorithm/skillopt/orchestrator.py"
       ],
       "tests": [
         "tests/unit_tests/algorithm/skillopt/test_skillopt.py"
@@ -741,7 +754,8 @@
     },
     "evo-harness-recipe-and-experiment": {
       "sources": [
-        "corsi/algorithm/evo_harness/recipe.yaml"
+        "corsi/algorithm/evo_harness/recipe.yaml",
+        "corsi/algorithm/evo_harness/manifest.py"
       ],
       "tests": [
         "tests/unit_tests/algorithm/evo_harness/test_evo_harness.py"
@@ -749,7 +763,8 @@
     },
     "dgm-recipe-and-experiment": {
       "sources": [
-        "corsi/algorithm/dgm/recipe.yaml"
+        "corsi/algorithm/dgm/recipe.yaml",
+        "corsi/algorithm/dgm/manifest.py"
       ],
       "tests": [
         "tests/unit_tests/algorithm/dgm/test_dgm.py"
@@ -757,7 +772,8 @@
     },
     "hyperagents-recipe-and-experiment": {
       "sources": [
-        "corsi/algorithm/hyperagents/recipe.yaml"
+        "corsi/algorithm/hyperagents/recipe.yaml",
+        "corsi/algorithm/hyperagents/manifest.py"
       ],
       "tests": [
         "tests/unit_tests/algorithm/hyperagents/test_hyperagents.py"
@@ -796,7 +812,8 @@
     },
     "meta-harness-recipe-and-experiment": {
       "sources": [
-        "corsi/algorithm/meta_harness/recipe.yaml"
+        "corsi/algorithm/meta_harness/recipe.yaml",
+        "corsi/algorithm/meta_harness/manifest.py"
       ],
       "tests": [
         "tests/unit_tests/algorithm/meta_harness/test_meta_harness.py"
@@ -804,7 +821,8 @@
     },
     "hgm-recipe-layout": {
       "sources": [
-        "corsi/algorithm/hgm/recipe.yaml"
+        "corsi/algorithm/hgm/recipe.yaml",
+        "corsi/algorithm/hgm/manifest.py"
       ],
       "tests": [
         "tests/unit_tests/orchestration/common/test_operator_layout.py"
@@ -859,7 +877,8 @@
     "arbor-recipe-and-experiment": {
       "sources": [
         "corsi/algorithm/arbor/recipe.yaml",
-        "corsi/algorithm/arbor/manifest.py"
+        "corsi/algorithm/arbor/manifest.py",
+        "corsi/algorithm/arbor/operators/optimize/arbor_executor.py"
       ],
       "tests": [
         "tests/unit_tests/algorithm/arbor/test_arbor.py"
@@ -1165,6 +1184,219 @@
         "tests/unit_tests/orchestration/test_phase3_algorithm_migration.py",
         "tests/unit_tests/orchestration/test_six_stage_create_run_e2e.py",
         "tests/unit_tests/orchestration/test_pr3_stream_and_cleanup.py"
+      ]
+    },
+    "cli-entrypoint-and-progress": {
+      "sources": [
+        "corsi/__main__.py",
+        "corsi/cli/progress.py"
+      ],
+      "tests": [
+        "tests/unit_tests/cli/test_cli_unified.py",
+        "tests/unit_tests/cli/test_command_parser.py"
+      ]
+    },
+    "rrsi-recipe-manifest": {
+      "sources": [
+        "corsi/algorithm/rrsi/manifest.py"
+      ],
+      "tests": [
+        "tests/unit_tests/orchestration/common/test_operator_layout.py"
+      ]
+    },
+    "model-harness-rsi-manifest-and-gate": {
+      "sources": [
+        "corsi/algorithm/model_harness_rsi/manifest.py",
+        "corsi/algorithm/model_harness_rsi/operators/gate/retention_cost_gate.py"
+      ],
+      "tests": [
+        "tests/unit_tests/orchestration/common/test_operator_layout.py"
+      ]
+    },
+    "cannbench-probe-and-measurements": {
+      "sources": [
+        "corsi/adapters/benchmark/cannbench/measurements/collection.py",
+        "corsi/adapters/benchmark/cannbench/operator_probe_client.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmark/cannbench/test_operator_probe.py"
+      ]
+    },
+    "cannbench-docker-assets": {
+      "sources": [
+        "examples/cannbench/docker/prepare_evaluation_profile.py",
+        "examples/cannbench/docker/launch.py",
+        "examples/cannbench/docker/pack_cannbot_index.py",
+        "examples/cannbench/docker/prepare_cannbot.py",
+        "examples/cannbench/docker/stage_cannbot_skills.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmark/cannbench/test_evaluation_profile.py",
+        "tests/unit_tests/adapters/benchmark/cannbench/test_runtime_model_config.py",
+        "tests/unit_tests/examples/cannbench/test_cannbot_assets.py"
+      ]
+    },
+    "game-arena-context-and-client": {
+      "sources": [
+        "corsi/adapters/benchmark/games/kitchen/context/match.py",
+        "corsi/adapters/benchmark/games/tank/context/match.py",
+        "corsi/adapters/benchmark/games/tank/context/probe.py",
+        "corsi/adapters/benchmark/games/tetris/context/probe.py",
+        "corsi/adapters/benchmark/games/tetris/context/tools/tetris_arena/match_rules.py",
+        "corsi/adapters/target/games/client.py",
+        "plugins/rsi-lab/build_game_players.py"
+      ],
+      "tests": [
+        "tests/unit_tests/examples/games/test_game_presets.py",
+        "tests/unit_tests/adapters/target/games/test_game_contract.py"
+      ]
+    },
+    "benchmark-isolated-runners-and-lifecycle": {
+      "sources": [
+        "corsi/adapters/benchmark/hotpotqa/data.py",
+        "corsi/adapters/benchmark/humanevalplus/runner.py",
+        "corsi/adapters/benchmark/mbppplus/runner.py",
+        "corsi/adapters/benchmark/lifecycle.py",
+        "corsi/adapters/benchmark/judge/recalculate.py",
+        "corsi/adapters/benchmark/paper/judge/calibration/build_version_pairs.py",
+        "corsi/adapters/benchmark/ppteval/benchmark.py",
+        "corsi/adapters/benchmark/ppteval/launcher.py",
+        "corsi/adapters/benchmark/ppteval/runner.py",
+        "corsi/adapters/benchmark/swebench/reports/pilot.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmark/common/test_evalplus.py",
+        "tests/unit_tests/run/test_benchmark_binding.py",
+        "tests/unit_tests/adapters/benchmark/harness/test_registered_task_delivery.py",
+        "tests/unit_tests/adapters/benchmark/common/test_configured_judge.py",
+        "tests/unit_tests/adapters/benchmark/paper/judge/test_judge_rubric.py",
+        "tests/unit_tests/adapters/benchmark/test_swebench_scoring.py"
+      ]
+    },
+    "target-model-adapters": {
+      "sources": [
+        "corsi/adapters/target/causal_lm/serving.py",
+        "corsi/adapters/target/causal_lm/target.py",
+        "corsi/adapters/target/jev_model/target.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/target/test_local_target.py",
+        "tests/unit_tests/acceptance/test_jev_4b_smoke_recipe.py"
+      ]
+    },
+    "worker-and-shared-task-entry": {
+      "sources": [
+        "corsi/adapters/shared/task_entry.py",
+        "corsi/adapters/worker/candidate_source.py",
+        "corsi/adapters/worker/jiuwenswarm/prompts.py",
+        "corsi/adapters/worker/liteagent/session.py",
+        "corsi/harness/codex/runtime/assembly.py",
+        "corsi/harness/dsh/failures.py",
+        "corsi/harness/jiuwenswarm/source/task.py",
+        "corsi/harness/worker_options.py",
+        "corsi/substrate/sandbox/task_entry.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/worker/test_agent_worker.py",
+        "tests/unit_tests/adapters/shared/test_backend_contracts.py",
+        "tests/unit_tests/harness/liteagent/test_liteagent_runtime_contracts.py",
+        "tests/unit_tests/harness/codex/test_codex_harness.py",
+        "tests/unit_tests/harness/jiuwenswarm/test_source_target.py"
+      ]
+    },
+    "liteagent-resources-and-sdk": {
+      "sources": [
+        "corsi/harness/liteagent/resources/middleware/jev_gate.py",
+        "corsi/harness/liteagent/resources/rails/jev_gate.py",
+        "corsi/harness/liteagent/resources/rails/skills.py",
+        "corsi/harness/liteagent/resources/rails/subagents.py",
+        "corsi/harness/liteagent/resources/tools/web.py",
+        "corsi/harness/liteagent/sdk.py"
+      ],
+      "tests": [
+        "tests/unit_tests/harness/liteagent/test_liteagent_runtime_contracts.py",
+        "tests/unit_tests/harness/test_liteagent_acp.py"
+      ]
+    },
+    "contracts-cross-subsystem-core": {
+      "sources": [
+        "corsi/contracts/evaluation_artifacts.py",
+        "corsi/contracts/records.py",
+        "corsi/contracts/storage.py"
+      ],
+      "tests": [
+        "tests/unit_tests/contracts/test_c2_wire_and_state.py",
+        "tests/unit_tests/contracts/test_interfaces.py"
+      ]
+    },
+    "kernel-checkpoint-and-evaluation-helpers": {
+      "sources": [
+        "corsi/kernel/checkpoint/publish.py",
+        "corsi/kernel/checkpoint/session.py",
+        "corsi/kernel/component_identity.py",
+        "corsi/kernel/evaluation/admission.py",
+        "corsi/kernel/evaluation/showcase.py"
+      ],
+      "tests": [
+        "tests/unit_tests/kernel/test_durable_concurrency_recovery.py",
+        "tests/unit_tests/kernel/evaluation/test_dispatch_plan.py",
+        "tests/unit_tests/orchestration/common/orchestrators/test_orchestrator_contracts.py"
+      ]
+    },
+    "orchestration-recipe-and-builtin-operators": {
+      "sources": [
+        "corsi/orchestration/recipe.py",
+        "corsi/orchestration/experience/summary.py",
+        "corsi/orchestration/operator/gate/group_lexicographic.py",
+        "corsi/orchestration/operator/optimize/_method.py",
+        "corsi/orchestration/operator/select/latest_accepted.py",
+        "corsi/orchestration/orchestrator/evaluation.py"
+      ],
+      "tests": [
+        "tests/unit_tests/kernel/test_recipe_scope_and_fields.py",
+        "tests/unit_tests/orchestration/common/orchestrators/test_builtin_orchestrator_contracts.py",
+        "tests/unit_tests/orchestration/common/experience/test_experience_contracts.py"
+      ]
+    },
+    "substrate-cross-subsystem-helpers": {
+      "sources": [
+        "corsi/substrate/diagnostics.py",
+        "corsi/substrate/model/config.py",
+        "corsi/substrate/sandbox/execution_artifacts.py",
+        "corsi/substrate/sandbox/gateways/local.py",
+        "corsi/substrate/sandbox/workspace_paths.py",
+        "corsi/substrate/storage/component_rules.py",
+        "corsi/substrate/storage/experience.py",
+        "corsi/substrate/yaml_config.py"
+      ],
+      "tests": [
+        "tests/unit_tests/substrate/sandbox/test_backends_protocol.py",
+        "tests/unit_tests/kernel/scheduling/test_quotas_and_config.py",
+        "tests/unit_tests/kernel/test_kernel_stage_and_state_contracts.py"
+      ]
+    },
+    "release-preflight-script": {
+      "sources": [
+        "scripts/release_preflight.py"
+      ],
+      "tests": [
+        "tests/unit_tests/release/test_v0_1_0_acceptance.py"
+      ]
+    },
+    "hybrid-coevolution-acceptance-fixtures": {
+      "sources": [
+        "tests/acceptance/hybrid_coevolution/"
+      ],
+      "tests": [
+        "tests/unit_tests/acceptance/test_hybrid_coevolution_recipes.py"
+      ]
+    },
+    "contribute-skill-pr-validation": {
+      "sources": [
+        ".agents/skills/corsi-contribute/scripts/gitcode.py"
+      ],
+      "tests": [
+        "tests/unit_tests/contrib/test_pr_validation.py"
       ]
     }
   }

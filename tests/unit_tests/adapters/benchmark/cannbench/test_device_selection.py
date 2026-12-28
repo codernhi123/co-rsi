@@ -162,9 +162,12 @@ def test_policy_is_frozen_and_legacy_config_unchanged():
         ),
     )
     assert _grading_identity(dict(mode="official", eval=dynamic))["device_selection"]["devices"] == ["0", "1"]
-    for devices in ([], [1, 1], [True], ["../0"]):
-        with pytest.raises(ValueError):
-            normalize(dict(policy="least_busy", devices=devices))
+
+
+@pytest.mark.parametrize("devices", [[], [1, 1], [True], ["../0"]])
+def test_normalize_rejects_invalid_devices(devices):
+    with pytest.raises(ValueError):
+        normalize(dict(policy="least_busy", devices=devices))
 
 
 def test_opp_installations_use_independent_vendor_directories(tmp_path):
@@ -176,7 +179,7 @@ def test_opp_installations_use_independent_vendor_directories(tmp_path):
     (sdk / "vendors/original").write_text("unchanged")
     env = dict(os.environ, ASCEND_OPP_PATH=str(sdk))
     first, second = tmp_path / "job-a", tmp_path / "job-b"
-    for path in (first, second):
+    for path in (first, second):  # test-lint: allow-loop (provisions two directories then checks cross-directory isolation)
         subprocess.run([sys.executable, "-c", _OPP_SETUP, str(path)], env=env, check=True, capture_output=True)
         assert (path / "version.info").read_text() == "sdk-version"
         assert not (path / "vendors").is_symlink()

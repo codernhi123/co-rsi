@@ -197,18 +197,27 @@ def test_source_candidate_rejects_extra_files_and_empty_code(tmp_path):
     from corsi.harness.jiuwenswarm.source import validate_container_resources
 
     validate_candidate({CORE_FILE: SimpleNamespace(content=b"print('candidate')")}, {})
-    for files in (
-        {CORE_FILE: SimpleNamespace(content=b" ")},
-        {CORE_FILE: SimpleNamespace(content=b"ok"), "outside.py": b"bad"},
-    ):
-        with pytest.raises(ValueError):
-            validate_candidate(files, {})
     legacy = materialize_benchmark(tmp_path / "legacy")
     validate_container_resources(legacy)
     resources = materialize_benchmark(tmp_path / "resources", profile="resources")
     validate_container_resources(resources)
     with pytest.raises(ValueError, match="tool"):
         validate_container_resources(resources, prompt_profile="qa_text_v1")
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {CORE_FILE: b" "},
+        {CORE_FILE: b"ok", "outside.py": b"bad"},
+    ],
+)
+def test_source_candidate_rejects_invalid_files(files):
+    from types import SimpleNamespace
+
+    wrapped = {path: SimpleNamespace(content=data) if path == CORE_FILE else data for path, data in files.items()}
+    with pytest.raises(ValueError):
+        validate_candidate(wrapped, {})
 
 
 def test_source_configuration_freezes_image_and_environment(tmp_path, monkeypatch):
@@ -231,12 +240,6 @@ def test_source_configuration_freezes_image_and_environment(tmp_path, monkeypatc
     assert frozen["runtime_identity"] == release_identity()
     with pytest.raises(ValueError, match="swebench_source"):
         normalize_native(dict(config, workspace_transport="agentos"), tmp_path)
-    for mode in ("normal", "code"):
-        workspace = normalize_native(
-            dict(config, source_resources="swebench_source", workspace_transport="agentos", workspace_mode=mode),
-            tmp_path,
-        )
-        assert normalize_native(workspace, tmp_path) == workspace
     drifted = dict(release_identity(), runtime_version="3")
     with pytest.raises(ValueError, match="Frozen JiuwenSwarm runtime identity changed"):
         normalize_native(dict(frozen, runtime_identity=drifted), tmp_path)
@@ -253,6 +256,26 @@ def test_source_configuration_freezes_image_and_environment(tmp_path, monkeypatc
     frozen["container_image"] = "fixture:changed"
     with pytest.raises(ValueError, match="Frozen jiuwenswarm-source build identity"):
         normalize_native(frozen, tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["normal", "code"])
+def test_source_configuration_freezes_swebench_workspace_modes(tmp_path, monkeypatch, mode):
+    from corsi.harness.harness_options import normalize_native
+    from corsi.harness.jiuwenswarm import source
+
+    monkeypatch.setattr(source, "load_environment", lambda _: dict(files_sha256="fixed-baseline"))
+    config = dict(
+        backend="jiuwenswarm-source",
+        source_environment=str(tmp_path),
+        container_image="fixture:jiuwen",
+        model_only_network=True,
+        trusted_model_gateway=True,
+    )
+    workspace = normalize_native(
+        dict(config, source_resources="swebench_source", workspace_transport="agentos", workspace_mode=mode),
+        tmp_path,
+    )
+    assert normalize_native(workspace, tmp_path) == workspace
 
 
 @pytest.mark.parametrize("profile", ["qa_text_v1", "qa_skill_v1"])
@@ -292,8 +315,12 @@ def test_fixed_layout_ahe_compiles_combined_editable_scope(tmp_path, fixed_layou
     assert "resources" not in plan["resolved"]["config"]["target"]
     scope = plan["recipe"]["scope"]
     guard = ScopeGuard(ScopeSpec(scope["editable"], scope["readonly"], scope["no_access"]))
-    for resource in (CORE_FILE, IO_FILE, "prompts/system.md", "skills/new_skill/SKILL.md"):
-        assert guard.resolve(resource) == "editable"
+    non_editable = [
+        resource
+        for resource in (CORE_FILE, IO_FILE, "prompts/system.md", "skills/new_skill/SKILL.md")
+        if guard.resolve(resource) != "editable"
+    ]
+    assert not non_editable
     assert guard.resolve("agent.yaml") != "editable"
     assert guard.resolve("sources/jiuwenswarm/elsewhere.py") != "editable"
     from corsi.application.recipe.scope import query_experiment_scope
@@ -392,22 +419,22 @@ def test_explicit_source_only_profile_does_not_silently_switch(tmp_path, fixed_l
         plan_experiment(path, tmp_path / "prepared")
 
 
-def test_archive_recovery_checks_exact_content_and_members(tmp_path):
+@pytest.mark.parametrize("member", ["expected.py", "../outside.py"])
+def test_archive_recovery_checks_exact_content_and_members(tmp_path, member):
     expected = {"expected.py": dict(sha256=hashlib.sha256(b"code").hexdigest(), executable=False)}
-    for member in ("expected.py", "../outside.py"):
-        archive = tmp_path / (member.replace("/", "_") + ".tar.gz")
-        with tarfile.open(archive, "w:gz") as stream:
-            entry = tarfile.TarInfo(member)
-            entry.mode = 0o644
-            entry.size = 4
-            stream.addfile(entry, io.BytesIO(b"code"))
-        if member == "expected.py":
+    archive = tmp_path / (member.replace("/", "_") + ".tar.gz")
+    with tarfile.open(archive, "w:gz") as stream:
+        entry = tarfile.TarInfo(member)
+        entry.mode = 0o644
+        entry.size = 4
+        stream.addfile(entry, io.BytesIO(b"code"))
+    if member == "expected.py":
+        build.verify_archive(archive, expected)
+        with pytest.raises(ValueError, match="differs"):
+            build.verify_archive(archive, {"expected.py": dict(sha256="changed", executable=False)})
+    else:
+        with pytest.raises(ValueError, match="member"):
             build.verify_archive(archive, expected)
-            with pytest.raises(ValueError, match="differs"):
-                build.verify_archive(archive, {"expected.py": dict(sha256="changed", executable=False)})
-        else:
-            with pytest.raises(ValueError, match="member"):
-                build.verify_archive(archive, expected)
 
 
 @pytest.fixture
@@ -460,9 +487,10 @@ def test_native_harness_publishes_only_selected_product_source(source_environmen
         source_build_identity=native_options(frozen)["source_build_identity"],
     )
     assert not (candidate / "prompts").exists() and not (candidate / "skills").exists()
-    for invalid in (dict(workspace_transport="cli"), dict(source_resources="swebench_source")):
-        with pytest.raises(ValueError, match="Native Jiuwen"):
-            normalize_native(dict(config, **invalid), root)
+    with pytest.raises(ValueError, match="Native Jiuwen"):
+        normalize_native(dict(config, workspace_transport="cli"), root)
+    with pytest.raises(ValueError, match="Native Jiuwen"):
+        normalize_native(dict(config, source_resources="swebench_source"), root)
     if mode == "normal":
         import yaml
 
@@ -636,8 +664,15 @@ def test_swebench_source_joint_ahe_still_requires_explicit_modules():
         validate_experiment_profile(SWEBENCH_SOURCE_PROFILE, "repository_patch", policy)
 
 
-@pytest.mark.parametrize("arm,diagnose", [("dsh-ahe", "SwebenchAHEDebugger"), ("ahe-control", "SwebenchPatchDebugger")])
-@pytest.mark.parametrize("scale", ["smoke", "formal"])
+@pytest.mark.parametrize(
+    ("arm", "diagnose", "scale"),
+    [
+        ("dsh-ahe", "SwebenchAHEDebugger", "smoke"),
+        ("dsh-ahe", "SwebenchAHEDebugger", "formal"),
+        ("ahe-control", "SwebenchPatchDebugger", "smoke"),
+        ("ahe-control", "SwebenchPatchDebugger", "formal"),
+    ],
+)
 def test_swebench_source_uses_ahe(source_environment, arm, diagnose, scale):
     import yaml
 
@@ -676,8 +711,8 @@ def test_swebench_source_uses_ahe(source_environment, arm, diagnose, scale):
     assert load_experiment(frozen)["sha256"] == resolved["sha256"]
     recipe = plan_experiment(frozen, root / "prepare")["recipe"]
     guard = ScopeGuard(ScopeSpec(**{key + "_globs": value for key, value in recipe["scope"].items()}))
-    for path in (prompt, skill, CORE_FILE, IO_FILE):
-        assert guard.resolve(path) == "editable"
+    non_editable = [p for p in (prompt, skill, CORE_FILE, IO_FILE) if guard.resolve(p) != "editable"]
+    assert not non_editable
     assert guard.resolve("components.yaml") == "no_access"
     assert recipe["orchestrator"]["use"] == "ahe"
     operators = recipe["orchestrator"]["operators"]
@@ -823,7 +858,7 @@ def test_subtree_experiment_and_artifact_roundtrip(source_environment):
 
     a = {CORE_FILE: b"baseline", IO_FILE: b"baseline io", initial: b"original"}
     b = {CORE_FILE: b"modified", IO_FILE: b"baseline io", created: b""}
-    for candidate in (a, b):
+    for candidate in (a, b):  # test-lint: allow-loop (roundtrip shares fixture root and built artifacts)
         files = {name: SimpleNamespace(content=data) for name, data in candidate.items()}
         files["prompts/system.md"] = SimpleNamespace(content=b"prompt")
         source.validate_candidate(files, target)
@@ -831,7 +866,7 @@ def test_subtree_experiment_and_artifact_roundtrip(source_environment):
             source.validate_candidate(dict(files, **{excluded: SimpleNamespace(content=b"bad")}), target)
     first = asyncio.run(build.candidate_artifact(root, identity, a, 30))
     second = asyncio.run(build.candidate_artifact(root, identity, b, 30))
-    for denied in (excluded, alias):
+    for denied in (excluded, alias):  # test-lint: allow-loop (roundtrip shares fixture root and built artifacts)
         with pytest.raises(ValueError, match="frozen subtree layout"):
             asyncio.run(build.candidate_artifact(root, identity, dict(b, **{denied: b"bad"}), 30))
     with pytest.raises(ValueError, match="frozen subtree layout"):

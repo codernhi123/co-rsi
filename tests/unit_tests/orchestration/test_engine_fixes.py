@@ -167,8 +167,8 @@ def test_run_edit_and_steps_run_cleanup_callbacks_on_non_deterministic_error(mon
     assert cleaned == ["failing", "ok"]
 
     cleaned.clear()
+    gen = run_edit_steps(kernel, "k2", "s0", _SubprocessEditor(), request=req)
     with pytest.raises(BudgetExhausted):
-        gen = run_edit_steps(kernel, "k2", "s0", _SubprocessEditor(), request=req)
         next(gen)
     assert cleaned == ["failing", "ok"]
 
@@ -211,8 +211,8 @@ def test_run_edit_steps_preserves_cleanup_callbacks_on_mid_finalize_interrupt(mo
     )
     req = EditTask(instruction="edit", focus_paths=("src/a.py",))
 
+    gen = run_edit_steps(kernel, "k-int", "s0", _SubprocessEditor(), request=req)
     with pytest.raises(RuntimeError, match="interrupted"):
-        gen = run_edit_steps(kernel, "k-int", "s0", _SubprocessEditor(), request=req)
         next(gen)
     assert cleaned == []
 
@@ -251,7 +251,7 @@ def test_subprocess_edit_forwards_guardrail_globs(tmp_path: Path):
 def test_scoped_runtime_inherits_and_unions_guardrail_globs():
     parent_guard = ScopeGuard(ScopeSpec(("src/**",)), guardrail_globs=("guard/a/**",))
     kernel = _make_kernel(scope=parent_guard, operators={"optimize": {"module": "m", "name": "C"}})
-    base = SimpleNamespace(_kernel=kernel, scope_spec=parent_guard.spec, open_streams=set())
+    base = SimpleNamespace(kernel=kernel, scope_spec=parent_guard.spec, open_streams=set())
 
     scoped_map = ScopedRuntime(
         base,

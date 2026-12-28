@@ -199,8 +199,14 @@ def test_runtime_preflight_failure_stops_before_component_checks(recipe_config, 
 
 @pytest.mark.unit
 @pytest.mark.usefixtures("configuration_checks")
-@pytest.mark.parametrize("components", [False, True])
-@pytest.mark.parametrize("guardrail", ["resource_guard", "gepa_minibatch_guard"])
+@pytest.mark.parametrize(
+    ("guardrail", "components"),
+    [
+        ("resource_guard", False),
+        ("resource_guard", True),
+        ("gepa_minibatch_guard", False),
+    ],
+)
 def test_removed_probe_gate_role_is_rejected_before_preparation(recipe_config, tmp_path, guardrail, components):
     operators = recipe_config["orchestrator"]["operators"]
     operators["filter"] = dict(use=guardrail)

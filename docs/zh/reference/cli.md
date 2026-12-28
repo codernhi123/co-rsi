@@ -32,7 +32,7 @@
 - `corsi example {list,show,fetch}`：列出官方发布目录、查看案例说明或拉取案例压缩包并校验 `SHA-256`。
 - `corsi harness {list,setup}`：列出各 Harness 的能力边界、成熟度等级（`GA` / `Experimental`）与受管准备入口。
 
-可选 OCI 隔离镜像直接通过标准容器命令构建 `containers/liteagent.Dockerfile`（或 `make image-liteagent`）。
+可选 OCI 隔离镜像直接通过标准容器命令构建 `containers/liteagent.Dockerfile`。
 
 ### `corsi agent`
 

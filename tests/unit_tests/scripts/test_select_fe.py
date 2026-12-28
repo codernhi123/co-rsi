@@ -32,7 +32,11 @@ def test_real_fe_selection_rules_are_valid() -> None:
     assert "rsi-lab-browser-smoke" in rules["groups"]
     assert "rsi-lab-cli" in rules["groups"]
 
-    for asset in (
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "asset",
+    [
         "corsi/lab/static/agent-view.js",
         "corsi/lab/static/agent-view.css",
         "corsi/lab/static/agent.js",
@@ -40,10 +44,14 @@ def test_real_fe_selection_rules_are_valid() -> None:
         "corsi/lab/static/experiment-assistant.js",
         "corsi/lab/static/experiment-assistant.css",
         "corsi/lab/static/tokens.css",
-    ):
-        plan = select_fe.plan_fe_tests([("M", asset)], rules)
-        assert "tests/frontend/unit/rsi_lab_frontend.cjs" in plan.targets, asset
-        assert "tests/frontend/browser/smoke.test.mjs" in plan.targets, asset
+    ],
+)
+def test_real_fe_selection_maps_static_assets(asset: str) -> None:
+    paths = select_fe.repo_inventory(ROOT)
+    rules = select_fe.load_fe_rules(ROOT, paths)
+    plan = select_fe.plan_fe_tests([("M", asset)], rules)
+    assert "tests/frontend/unit/rsi_lab_frontend.cjs" in plan.targets, asset
+    assert "tests/frontend/browser/smoke.test.mjs" in plan.targets, asset
 
 
 @pytest.mark.unit

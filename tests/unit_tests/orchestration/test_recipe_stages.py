@@ -88,10 +88,13 @@ def test_algorithm_recipe_resolves_its_own_stages(recipe_config, tmp_path, metho
     recipe = normalize_recipe(recipe_config, base_dir=tmp_path, components=False).config
     operators = recipe["orchestrator"]["operators"]
     assert {stage: operators[stage]["name"] for stage in bindings} == bindings
-    for stage in ("diagnose", "optimize"):
+    def _check_stage(stage: str) -> None:
         binding = operators[stage]
         assert "method" not in binding["config"]
         operator_class(binding).normalize_config(binding["config"], base_dir=tmp_path)
+
+    _check_stage("diagnose")
+    _check_stage("optimize")
     if method == "opro":
         assert operators.keys() == bindings.keys()
         assert recipe["loop"]["max_attempts"] > 0

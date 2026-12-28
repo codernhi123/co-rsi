@@ -7,7 +7,7 @@ Co-RSI `v0.1.0` defines release commitments orthogonally across **Maturity (`GA`
 | Capability / Component | Maturity | Distribution | Dependencies | Platform & Release Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **Core CLI workflow** (`doctor`, `init`, `plan`, `prepare`, `evaluate`, `run`, `report`) | **GA** | Built-in | Core | Unified `--config` entrypoint and JSON/text output; works in empty dirs |
-| **Optional LiteAgent OCI image** (`containers/liteagent.Dockerfile`) | **GA** | Built-in template | Optional + OCI CLI | Built on demand via `docker`/`podman`/`nerdctl` or `make image-liteagent`; default zero-image ACP needs no image |
+| **Optional LiteAgent OCI image** (`containers/liteagent.Dockerfile`) | **GA** | Built-in template | Optional + OCI CLI | Built on demand via `docker`/`podman`/`nerdctl`; default zero-image ACP needs no image |
 | **Standalone workbench** (`corsi-lab`) | **GA** | Built-in | Core | Runs in any workspace directory (including empty dirs) with bundled static UI and `/api/experiment-assistant` ACP planner |
 | **Built-in `init` scaffold** (`SearchQA smoke` + `LiteAgent` + `GEPA`) | **GA** | Built-in | Core | `corsi init --dir <dir>` creates an offline-ready starter workspace with zero example archive dependency |
 | **GA examples** (`hello_world`, `searchqa`, `aime`, `workspace_quickstart`) | **GA** | Fetch (`SHA-256`) | Core | All 21 official examples are fetched and digest-verified on demand via `corsi example fetch` |

@@ -139,6 +139,22 @@ def test_record_terminal_bridges_experience_into_run_state_insights_without_val_
     if mode == "facts":
         assert "{" not in item.summary and "}" not in item.summary
 
+    (recorded,) = kernel.archive.query(kind="experience_recorded")
+    assert any(
+        ev.get("evaluation_id") == "attempt-0:candidate-val" and ev.get("split") == "val"
+        for ev in recorded["event"]["experience"]["evaluations"]
+    )
+    if mode == "model":
+        prompt_messages = [json.loads(line) for line in (tmp_path / "summary-model.jsonl").read_text().splitlines()]
+        assert len(prompt_messages) == 1
+        user_content = prompt_messages[0][-1]["content"]
+        payload = json.loads(user_content)
+        assert [ev["evaluation_id"] for ev in payload["evaluations"]] == ["attempt-0:train"]
+        assert "0.25" in user_content
+        assert "candidate-val" not in user_content
+        assert "0.9876" not in user_content
+        assert '"split": "val"' not in user_content
+
     reopened_archive = Archive(
         kernel.archive.directory, kernel.archive.run_id, snapshots={kernel.archive.run_id: kernel.snapshots}
     )

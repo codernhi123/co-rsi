@@ -151,7 +151,11 @@ def test_multi_candidate_uses_current_consumer_conditions_after_same_binding_upg
     ]
     point = dict(source_run_id=listed["source_run_id"], checkpoint_id="round:1")
     overrides = {"loop": {"max_attempts": 2}}
-    for revision in ("compatible-upgrade", "changed-target", "changed-conditions"):
+    for revision in (  # test-lint: allow-loop (branches one source run across sequential revisions sharing prepare.log)
+        "compatible-upgrade",
+        "changed-target",
+        "changed-conditions",
+    ):
         monkeypatch.setenv("CORSI_TEST_GRADER_REVISION", revision)
         output = tmp_path / revision
         preview = branch.preview(source, selection=point, overrides=overrides)

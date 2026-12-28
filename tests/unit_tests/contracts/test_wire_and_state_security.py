@@ -49,7 +49,7 @@ def test_wire_codec_supports_sets_path_enum_and_dataclass_type():
     assert encode(_DemoWirePayload) is _DemoWirePayload
 
 
-def test_role_state_view_redacts_gate_summary_reason_for_non_val_roles(tmp_path: Path):
+def _state_with_gate_decision(tmp_path: Path) -> RunState:
     run_dir = tmp_path / "run"
     snapshots = SnapshotStore(run_dir, FileRules(lambda _: True, "test"), run_id="r1")
     archive = Archive(run_dir, "r1", snapshots={"r1": snapshots})
@@ -69,18 +69,26 @@ def test_role_state_view_redacts_gate_summary_reason_for_non_val_roles(tmp_path:
         "cand",
         DecisionSummary(slot="gate", accepted=True, action="accept", reason="val=0.92 delta=+0.15"),
     )
+    return state
 
+
+def test_role_state_view_redacts_gate_summary_reason_for_non_val_roles(tmp_path: Path):
+    state = _state_with_gate_decision(tmp_path)
     assert state.view_for("gate").record("cand").gate_summary.reason == "val=0.92 delta=+0.15"
     assert state.view_for("select").record("cand").gate_summary.reason == "val=0.92 delta=+0.15"
     assert state.view_for("orchestrator").record("cand").gate_summary.reason == "val=0.92 delta=+0.15"
-    for role in ("diagnose", "optimize", "filter", "distiller"):
-        projected = state.view_for(role).record("cand")
-        assert projected.gate_summary is not None
-        assert projected.gate_summary.accepted is True
-        assert projected.gate_summary.reason == ""
-        listed = state.view_for(role).records()
-        cand_row = next(r for r in listed if r.snapshot_id == "cand")
-        assert cand_row.gate_summary.reason == ""
+
+
+@pytest.mark.parametrize("role", ["diagnose", "optimize", "filter", "distiller"])
+def test_role_state_view_redacts_gate_summary_reason_for_role(tmp_path: Path, role: str):
+    state = _state_with_gate_decision(tmp_path)
+    projected = state.view_for(role).record("cand")
+    assert projected.gate_summary is not None
+    assert projected.gate_summary.accepted is True
+    assert projected.gate_summary.reason == ""
+    listed = state.view_for(role).records()
+    cand_row = next(r for r in listed if r.snapshot_id == "cand")
+    assert cand_row.gate_summary.reason == ""
 
 
 def test_insight_summary_rejects_embedded_json_objects():

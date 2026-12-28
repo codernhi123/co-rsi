@@ -79,18 +79,28 @@ def test_nested_holdouts_are_deterministic_and_disjoint():
         "d": ("y", "one", "click"),
         "e": ("z", "two", "click"),
     }
-    for mode, key in (("cross_task", 2), ("cross_website", 0), ("cross_domain", 1)):
-        result = partition(rows, mode, 17)
-        assert result == partition(dict(reversed(list(rows.items()))), mode, 17)
-        assert result["a"] == result["c"]
-        dev, val = [{row[key] for name, row in rows.items() if result[name] == split} for split in ("train", "val")]
-        assert dev and val and dev.isdisjoint(val)
-        if mode == "cross_task":
-            assert result["d"] == result["e"] == "train"
-        elif mode == "cross_website":
-            assert result["e"] == "train" and result["d"] != result["a"]
     with pytest.raises(ValueError, match="Insufficient"):
         partition({"a": rows["a"], "e": rows["e"]}, "cross_website", 17)
+
+
+@pytest.mark.parametrize(("mode", "key"), [("cross_task", 2), ("cross_website", 0), ("cross_domain", 1)])
+def test_nested_holdout_modes_are_deterministic_and_disjoint(mode, key):
+    rows = {
+        "a": ("x", "one", "book"),
+        "b": ("x", "one", "buy"),
+        "c": ("x", "one", "book"),
+        "d": ("y", "one", "click"),
+        "e": ("z", "two", "click"),
+    }
+    result = partition(rows, mode, 17)
+    assert result == partition(dict(reversed(list(rows.items()))), mode, 17)
+    assert result["a"] == result["c"]
+    dev, val = [{row[key] for name, row in rows.items() if result[name] == split} for split in ("train", "val")]
+    assert dev and val and dev.isdisjoint(val)
+    if mode == "cross_task":
+        assert result["d"] == result["e"] == "train"
+    elif mode == "cross_website":
+        assert result["e"] == "train" and result["d"] != result["a"]
 
 
 @pytest.mark.parametrize("bad", ["duplicate", "action_id", "history", "candidate", "overlap", "op", "dom", "empty"])
@@ -179,7 +189,7 @@ def test_frozen_grading_and_failed_execution(tmp_path):
     result = _execution_result(receipt, task, "s", object)
     graded = benchmark.grade(task, result, timeout=1)
     assert graded == dict(scores=dict(step_sr=1, element_acc=1, op_f1=1), artifacts=[])
-    for mismatch in [dict(status="failed"), dict(task_id="wrong"), dict(repetition=1), dict(answer=None)]:
+    for mismatch in [dict(status="failed"), dict(task_id="wrong"), dict(repetition=1), dict(answer=None)]:  # test-lint: allow-loop (reuses prepared grader/task fixture across mismatch fields)
         with pytest.raises(AdapterError):
             benchmark.grade(task, dict(result, **mismatch), timeout=1)
     (tmp_path / prepared["private_artifacts"][0]["path"]).write_text("{}")
@@ -201,7 +211,8 @@ def test_trajectory_macro_counts_repetitions_and_withholds_incomplete_metrics():
     assert aggregate(partial) == dict(trajectories=dict(planned=4, graded=3), macro=None, trajectory_sr=None)
 
 
-def test_projection_detects_lost_trajectory_and_changed_content(tmp_path):
+@pytest.mark.parametrize("tamper", ["truncated", "modified"])
+def test_projection_detects_lost_trajectory_and_changed_content(tmp_path, tamper):
     rows = [trajectory(key) for key in ("one", "two", "three")]
     path = tmp_path / "train.jsonl"
     data.write_projection(path, {"10": data.SHARDS[10]}, rows)
@@ -209,10 +220,10 @@ def test_projection_detects_lost_trajectory_and_changed_content(tmp_path):
     tasks, _, header = prepare_steps(config)
     lines = path.read_bytes().splitlines(keepends=True)
     assert len(tasks) == 3 and header["sha256"] == hashlib.sha256(b"".join(lines[1:])).hexdigest()
-    for changed in (b"".join(lines[:-1]), b"".join(lines).replace(b"Find one", b"Find any")):
-        path.write_bytes(changed)
-        with pytest.raises(ValueError, match="digest changed"):
-            prepare_steps(config)
+    changed = b"".join(lines[:-1]) if tamper == "truncated" else b"".join(lines).replace(b"Find one", b"Find any")
+    path.write_bytes(changed)
+    with pytest.raises(ValueError, match="digest changed"):
+        prepare_steps(config)
 
 
 def test_reject_identical_steps_across_held_out_sites(tmp_path):

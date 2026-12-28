@@ -637,7 +637,7 @@ def test_repeated_interruptions_consume_persisted_retry_allowance(tmp_path):
     kernel, root = make_kernel(tmp_path)
     runner, target, benchmark = NoLaunch(), Target(), Benchmark()
     options = dict(recovery=Recovery(max_retries=2, initial_delay=0, max_delay=0))
-    for _ in range(3):
+    for _ in range(3):  # test-lint: allow-loop (consumes persisted retry allowance across restarts)
         recorder = InterruptRecorder(kernel.archive, lambda f: f["kind"] == "call_started")
         with pytest.raises(Crash):
             evaluate(
@@ -722,8 +722,12 @@ def test_grading_evidence_survives_resume_and_stays_out_of_feedback(tmp_path, bo
     assert refs.count(artifact) == 1
     for item in report["items"]:
         assert item["calls"][-1]["result"]["artifacts"] == [artifact]
-    for split in ("train", "val", "test"):
-        assert "reference.json" not in str(operator_feedback(dict(report, split=split)))
+    leaked = [
+        split
+        for split in ("train", "val", "test")
+        if "reference.json" in str(operator_feedback(dict(report, split=split)))
+    ]
+    assert not leaked
     before = kernel.archive.history()
     reopened = make_evaluator(kernel.archive, target, benchmark)
     assert evaluate(reopened, root) == report
@@ -735,29 +739,29 @@ def test_grading_evidence_survives_resume_and_stays_out_of_feedback(tmp_path, bo
         assert kernel.archive.history() == before
 
 
-def test_grading_artifact_integrity_blocks_formal_report(tmp_path):
-    for damage in ("changed", "missing", "wrong_digest"):
-        kernel, root = make_kernel(tmp_path / damage)
-        artifact = kernel.archive.write_json_artifact("reference.json", dict(answer="private"))
-        path = kernel.archive.directory / artifact["path"]
-        original = path.read_bytes()
-        target, benchmark = Target(), EvidenceBenchmark(artifact)
-        if damage == "changed":
-            path.write_bytes(b"changed")
-        elif damage == "missing":
-            path.unlink()
-        else:
-            artifact["sha256"] = "0" * 64
-        recorder = EvaluationRecorder(kernel.archive)
-        with pytest.raises(EventValidationError, match="Artifact|artifact"):
-            evaluate(make_evaluator(kernel.archive, target, benchmark, recorder), root)
-        assert kernel.archive.evaluation("eval") is None
+@pytest.mark.parametrize("damage", ["changed", "missing", "wrong_digest"])
+def test_grading_artifact_integrity_blocks_formal_report(tmp_path, damage):
+    kernel, root = make_kernel(tmp_path / damage)
+    artifact = kernel.archive.write_json_artifact("reference.json", dict(answer="private"))
+    path = kernel.archive.directory / artifact["path"]
+    original = path.read_bytes()
+    target, benchmark = Target(), EvidenceBenchmark(artifact)
+    if damage == "changed":
+        path.write_bytes(b"changed")
+    elif damage == "missing":
+        path.unlink()
+    else:
+        artifact["sha256"] = "0" * 64
+    recorder = EvaluationRecorder(kernel.archive)
+    with pytest.raises(EventValidationError, match="Artifact|artifact"):
+        evaluate(make_evaluator(kernel.archive, target, benchmark, recorder), root)
+    assert kernel.archive.evaluation("eval") is None
+    assert target.calls == ["a", "b"] and benchmark.calls == 2
+    if damage != "wrong_digest":
+        path.write_bytes(original)
+        recorder.retry_pending()
+        assert kernel.archive.evaluation("eval") is not None
         assert target.calls == ["a", "b"] and benchmark.calls == 2
-        if damage != "wrong_digest":
-            path.write_bytes(original)
-            recorder.retry_pending()
-            assert kernel.archive.evaluation("eval") is not None
-            assert target.calls == ["a", "b"] and benchmark.calls == 2
 
 
 def test_malformed_grading_reference_is_failure_scored_before_report(tmp_path):

@@ -39,20 +39,26 @@ class FakeDriver(SessionDriver):
     sys.modules.pop(path.stem, None)
 
 
-def test_all_acp_worker_harnesses_use_unified_acp_session_driver():
+@pytest.mark.parametrize("backend", ["liteagent", "codex", "claude", "pi", "dsh", "jiuwenswarm"])
+def test_all_acp_worker_harnesses_use_unified_acp_session_driver(backend):
     expected = {
         "module": "corsi.adapters.worker.continuous_session.acp_driver",
         "name": "AcpSessionDriver",
     }
-    for backend in ("liteagent", "codex", "claude", "pi", "dsh", "jiuwenswarm"):
-        assert builtin_driver(backend) == expected
-        driver, adapter = resolve_driver(backend)
-        assert adapter == expected
-        assert driver.backend == backend
-    for backend in ("codex-source", "jiuwenswarm-source", "dsh-source", "pi-source", "command", "unknown"):
-        assert builtin_driver(backend) is None
-        with pytest.raises(ValueError, match="No session adapter is enabled"):
-            resolve_driver(backend)
+    assert builtin_driver(backend) == expected
+    driver, adapter = resolve_driver(backend)
+    assert adapter == expected
+    assert driver.backend == backend
+
+
+@pytest.mark.parametrize(
+    "backend",
+    ["codex-source", "jiuwenswarm-source", "dsh-source", "pi-source", "command", "unknown"],
+)
+def test_non_acp_worker_harnesses_have_no_builtin_session_driver(backend):
+    assert builtin_driver(backend) is None
+    with pytest.raises(ValueError, match="No session adapter is enabled"):
+        resolve_driver(backend)
 
 
 def test_extension_can_resume_two_turns_without_core_backend_branch(tmp_path, extension):

@@ -207,28 +207,32 @@ def test_orchestrator_seed_retirement_and_frozen_exception(tmp_path):
     frozen = normalize_recipe(doc, base_dir=tmp_path, components=False, frozen=True)
     assert frozen.config["orchestrator"]["config"]["seed"] == 42
 
-    # Valid unified Experiment -> plan_experiment -> normalize_recipe must remain idempotent
+
+@pytest.mark.parametrize(
+    "method",
+    ["arbor", "evoprompt", "adas", "modular_rsi", "darwinx", "autosaddler", "harness2"],
+)
+def test_unified_experiment_plan_and_normalize_idempotent(tmp_path, method):
     from corsi.application.experiment import plan_experiment
 
-    for method in ("arbor", "evoprompt", "adas", "modular_rsi", "darwinx", "autosaddler", "harness2"):
-        cfg_doc = {
-            "name": f"searchqa-{method}",
-            "target": {"kind": "agent", "backend": "liteagent", "runtime": {"trusted_model_gateway": True}},
-            "orchestrator": {"preset": method},
-            "evaluation": {"benchmark": {"use": "searchqa", "profile": "smoke"}},
+    cfg_doc = {
+        "name": f"searchqa-{method}",
+        "target": {"kind": "agent", "backend": "liteagent", "runtime": {"trusted_model_gateway": True}},
+        "orchestrator": {"preset": method},
+        "evaluation": {"benchmark": {"use": "searchqa", "profile": "smoke"}},
+    }
+    if method in {"adas", "modular_rsi", "darwinx", "autosaddler", "harness2"}:
+        cfg_doc["scope"] = {
+            "editable": ["prompt", "code"],
+            "readonly": [],
+            "modules": {"instruction": ["prompts/system.md"], "core": ["runtime/agent.py"]},
         }
-        if method in {"adas", "modular_rsi", "darwinx", "autosaddler", "harness2"}:
-            cfg_doc["scope"] = {
-                "editable": ["prompt", "code"],
-                "readonly": [],
-                "modules": {"instruction": ["prompts/system.md"], "core": ["runtime/agent.py"]},
-            }
-        cfg_path = tmp_path / f"{method}.yaml"
-        cfg_path.write_text(yaml.safe_dump(cfg_doc, sort_keys=False), encoding="utf-8")
-        plan_dir = tmp_path / f"plan-{method}"
-        planned = plan_experiment(cfg_path, plan_dir)
-        assert "seed" not in planned["recipe"]["orchestrator"]["config"]
-        normalize_recipe(planned["recipe"], base_dir=plan_dir, components=False)
+    cfg_path = tmp_path / f"{method}.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg_doc, sort_keys=False), encoding="utf-8")
+    plan_dir = tmp_path / f"plan-{method}"
+    planned = plan_experiment(cfg_path, plan_dir)
+    assert "seed" not in planned["recipe"]["orchestrator"]["config"]
+    normalize_recipe(planned["recipe"], base_dir=plan_dir, components=False)
 
 
 def test_artifact_group_three_stages_and_legacy_six_stages(tmp_path):

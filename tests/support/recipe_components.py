@@ -36,6 +36,14 @@ class Target:
         return dict(status="completed", output=1, elapsed=0.01)
 
 
+class GitWorkspaceTarget(Target):
+    @classmethod
+    def validate_execution_spec(cls, config, spec):
+        del config
+        if spec.get("workspace") != {"kind": "git"} or spec.get("result") != {"kind": "git_patch"}:
+            raise ValueError("GitWorkspaceTarget requires git workspace and git_patch result")
+
+
 class Benchmark:
     grading_timeout = 5
     retry_safe = True

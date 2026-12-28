@@ -119,7 +119,7 @@ def scan_live(root, max_bytes):
                         raise InvalidOperatorOutput("Shared readonly resource changed")
                 else:
                     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                    with os.fdopen(os.open(name, flags, dir_fd=descriptor), "rb") as stream:
+                    with os.fdopen(os.open(name, flags, mode=0o600, dir_fd=descriptor), "rb") as stream:
                         info = os.fstat(stream.fileno())
                         readonly_hardlink = info.st_nlink > 1 and (info.st_mode & 0o222) == 0
                         if not stat.S_ISREG(info.st_mode) or (info.st_nlink != 1 and not readonly_hardlink):

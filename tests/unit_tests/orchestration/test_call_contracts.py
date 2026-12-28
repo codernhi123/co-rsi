@@ -116,21 +116,27 @@ def test_guardrail_cannot_supply_formal_adoption_evidence(tmp_path):
     assert kernel.archive.accepted_versions() == []
 
 
-def test_unretained_candidate_cannot_be_activated_or_promoted(tmp_path):
+@pytest.mark.parametrize("action_name", ["activate", "promote"])
+def test_unretained_candidate_cannot_be_activated_or_promoted(tmp_path, action_name):
     kernel, _ = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
-    for action in (runtime.activate, runtime.promote):
-        with pytest.raises(ValueError, match="retention decision"):
-            action("unretained", key="candidate:decision")
+    with pytest.raises(ValueError, match="retention decision"):
+        getattr(runtime, action_name)("unretained", key="candidate:decision")
     assert kernel.archive.accepted_versions() == []
+
+
+@pytest.mark.parametrize("status", ["promoted", "admitted", "updated"])
+def test_finish_attempt_rejects_unretained_terminal_status(tmp_path, status):
+    kernel, _ = make_kernel(tmp_path)
+    runtime = OrchestrationRuntime(kernel)
+    with pytest.raises(ValueError, match="evidence check"):
+        runtime.finish_attempt("attempt-0", status, "unchecked", candidate="unretained")
+    assert runtime.terminal("attempt-0") is None
 
 
 def test_generic_terminal_and_final_selection_cannot_bypass_retention(tmp_path):
     kernel, _ = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
-    for status in ("promoted", "admitted", "updated"):
-        with pytest.raises(ValueError, match="evidence check"):
-            runtime.finish_attempt("attempt-0", status, "unchecked", candidate="unretained")
     with pytest.raises(ValueError, match="retention decision"):
         runtime.finish_selected("done", ["unretained"], "unretained")
     with pytest.raises(ValueError, match="recorded mutation"):

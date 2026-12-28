@@ -76,11 +76,11 @@ def test_target_none_usage_retained_without_budget_stop(source):
     assert summary["unmetered"] == (10 if source == "none" else 0)
 
 
-def test_recipe_rejects_invalid_metering(recipe_config, tmp_path):
-    for value in (None, "auto", True):
-        recipe_config["worker"]["client"]["metering"] = value
-        with pytest.raises(RecipeError, match="worker.client.metering"):
-            resolve(recipe_config, tmp_path)
+@pytest.mark.parametrize("value", [None, "auto", True])
+def test_recipe_rejects_invalid_metering(recipe_config, tmp_path, value):
+    recipe_config["worker"]["client"]["metering"] = value
+    with pytest.raises(RecipeError, match="worker.client.metering"):
+        resolve(recipe_config, tmp_path)
 
 
 @pytest.mark.usefixtures("local_component_checks")
@@ -114,7 +114,8 @@ def test_unpriced_cost_limit_is_durably_disabled(recipe_config, tmp_path):
         assert prepared.run() == result
 
 
-def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch):
+@pytest.mark.parametrize("required", [True, False])
+def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch, required):
     from types import SimpleNamespace
 
     from corsi.adapters.target import agent
@@ -138,18 +139,17 @@ def test_snapshot_harness_usage_requirement_is_independent(tmp_path, monkeypatch
     monkeypatch.setenv("MODEL_NAME", "fixture")
     task = Task("task", "content", "test", {"prompt": "question"})
 
-    for required in (True, False):
-        harness.requires_usage = required
-        if required:
-            with pytest.raises(AdapterError, match="usage incomplete") as failure:
-                harness.execute(snapshot.snapshot_id, task, timeout=5)
-            assert failure.value.facts["status"] == "failed"
-            assert failure.value.facts["token_usage"]["complete"] is False
-        else:
-            result = harness.execute(snapshot.snapshot_id, task, timeout=5)
-            assert result["status"] == "completed"
-            assert result["answer"] == "answer"
-            assert result["token_usage"]["complete"] is False
+    harness.requires_usage = required
+    if required:
+        with pytest.raises(AdapterError, match="usage incomplete") as failure:
+            harness.execute(snapshot.snapshot_id, task, timeout=5)
+        assert failure.value.facts["status"] == "failed"
+        assert failure.value.facts["token_usage"]["complete"] is False
+    else:
+        result = harness.execute(snapshot.snapshot_id, task, timeout=5)
+        assert result["status"] == "completed"
+        assert result["answer"] == "answer"
+        assert result["token_usage"]["complete"] is False
 
 
 @pytest.mark.parametrize("attempts,enabled", [(0, True), (1, False)])

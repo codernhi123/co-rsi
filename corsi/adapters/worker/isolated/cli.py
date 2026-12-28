@@ -230,19 +230,20 @@ def main():
     args = p.parse_args()
     if args.child:
         child(args)
-    elif args.relay_stage:
-        raise SystemExit(relay_stage(args))
-    else:
-        import fcntl
+        return 0
+    if args.relay_stage:
+        return relay_stage(args)
+    import fcntl
 
-        if os.getuid() != 0 or args.uid < 20000:
-            raise ValueError("A supervisor-owned private UID is required")
-        leases = Path("/run/corsi-private/uid-leases")
-        leases.mkdir(parents=True, mode=0o700, exist_ok=True)
-        with (leases / str(args.uid)).open("a") as lease:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            asyncio.run(supervise(args))
+    if os.getuid() != 0 or args.uid < 20000:
+        raise ValueError("A supervisor-owned private UID is required")
+    leases = Path("/run/corsi-private/uid-leases")
+    leases.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (leases / str(args.uid)).open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        asyncio.run(supervise(args))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

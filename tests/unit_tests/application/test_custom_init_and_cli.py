@@ -97,11 +97,14 @@ def test_init_project_custom_template_structure_sdk_plan_and_evaluator(tmp_path:
         assert token in readme_text
 
     # Only corsi.orchestration.sdk (and stdlib) may be imported by generated extension code.
-    for rel in ("my_exp_rsi/operators.py", "my_exp_rsi/orchestrator.py"):
-        mods = _imported_modules(dest / rel)
-        corsi_mods = {m for m in mods if m == "corsi" or m.startswith("corsi.")}
-        assert corsi_mods == {"corsi.orchestration.sdk"}, f"Unexpected imports in {rel}: {corsi_mods}"
-        assert not any(m.startswith(("corsi.kernel", "corsi.substrate")) for m in mods)
+    import_sets = {
+        rel: {m for m in _imported_modules(dest / rel) if m == "corsi" or m.startswith("corsi.")}
+        for rel in ("my_exp_rsi/operators.py", "my_exp_rsi/orchestrator.py")
+    }
+    assert import_sets == {
+        "my_exp_rsi/operators.py": {"corsi.orchestration.sdk"},
+        "my_exp_rsi/orchestrator.py": {"corsi.orchestration.sdk"},
+    }
 
     recipe_path = dest / "recipe.yaml"
     plan = build_plan(recipe_path)
@@ -358,29 +361,6 @@ def test_cli_init_template_and_pythonpath_flags():
     _validate_args(parser, eval_snapshot_args)
     assert eval_snapshot_args.pythonpath == ["./ext"]
 
-    for argv in (
-        ["plan", "--config", "r.yaml", "--pythonpath", "./ext"],
-        ["doctor", "--config", "r.yaml", "--pythonpath", "./ext"],
-        ["prepare", "--config", "r.yaml", "--output", "out", "--pythonpath", "./ext"],
-        ["agent", "plan", "--config", "r.yaml", "--pythonpath", "./ext"],
-    ):
-        with pytest.raises(_ArgumentExit) as exc_info:
-            parser.parse_args(argv)
-        assert exc_info.value.code == 2
-        assert "unrecognized arguments: --pythonpath" in exc_info.value.message
-
-    for argv in (
-        ["run", "--config", "r.yaml", "--output", "out", "--pythonpath", "./ext"],
-        ["run", "--recipe", "r.yaml", "--output", "out", "--pythonpath", "./ext"],
-        ["run", "--output", "out", "--pythonpath", "./ext"],
-        ["evaluate", "--config", "r.yaml", "--output", "out", "--pythonpath", "./ext"],
-    ):
-        parsed = parser.parse_args(argv)
-        with pytest.raises(_ArgumentExit) as exc_info:
-            _validate_args(parser, parsed)
-        assert exc_info.value.code == 2
-        assert "--pythonpath" in exc_info.value.message
-
     hotfix_args = parser.parse_args(["hotfix", "--output", "out", "--patch", "p.yaml", "--pythonpath", "./ext"])
     assert hotfix_args.pythonpath == ["./ext"]
 
@@ -608,3 +588,38 @@ class TrainOnlyOrch:
         "evaluation": {"benchmark": {"config": {"counts": {"train": 2, "val": 0, "test": 1}}}},
     }
     _validate_run_dataset(train_only_cfg, prepare_only=False, evaluate_only=False)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["plan", "--config", "r.yaml", "--pythonpath", "./ext"], id="plan"),
+        pytest.param(["doctor", "--config", "r.yaml", "--pythonpath", "./ext"], id="doctor"),
+        pytest.param(["prepare", "--config", "r.yaml", "--output", "out", "--pythonpath", "./ext"], id="prepare"),
+        pytest.param(["agent", "plan", "--config", "r.yaml", "--pythonpath", "./ext"], id="agent-plan"),
+    ],
+)
+def test_cli_rejects_pythonpath_flag_on_unsupported_commands(argv):
+    parser = _parser()
+    with pytest.raises(_ArgumentExit) as exc_info:
+        parser.parse_args(argv)
+    assert exc_info.value.code == 2
+    assert "unrecognized arguments: --pythonpath" in exc_info.value.message
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["run", "--config", "r.yaml", "--output", "out", "--pythonpath", "./ext"], id="run-config"),
+        pytest.param(["run", "--recipe", "r.yaml", "--output", "out", "--pythonpath", "./ext"], id="run-recipe"),
+        pytest.param(["run", "--output", "out", "--pythonpath", "./ext"], id="run-no-resume"),
+        pytest.param(["evaluate", "--config", "r.yaml", "--output", "out", "--pythonpath", "./ext"], id="eval-config"),
+    ],
+)
+def test_cli_rejects_pythonpath_without_resume_or_snapshot(argv):
+    parser = _parser()
+    parsed = parser.parse_args(argv)
+    with pytest.raises(_ArgumentExit) as exc_info:
+        _validate_args(parser, parsed)
+    assert exc_info.value.code == 2
+    assert "--pythonpath" in exc_info.value.message

@@ -122,7 +122,10 @@ def test_resume_round_projection_preserves_winners_and_gate_experience(tmp_path)
             assert [item["evaluation_id"] for item in row["evaluations"] if item["split"] == "val"] == gates
         with pytest.raises(ValueError, match="does not match"):
             evidence_for(kernel, first["event"], parent_val_evaluation="attempt-3:candidate-val")
-        for winner, parent_eval in (("attempt-1", "baseline"), ("attempt-2", "attempt-1:candidate-val")):
+        for winner, parent_eval in (  # test-lint: allow-loop (asserts chained winner refs from one run)
+            ("attempt-1", "baseline"),
+            ("attempt-2", "attempt-1:candidate-val"),
+        ):
             event = kernel.archive.get(winner + ":terminal")["event"]
             assert {ref["evaluation_id"] for ref in event["evaluation_refs"]} == {
                 parent_eval,

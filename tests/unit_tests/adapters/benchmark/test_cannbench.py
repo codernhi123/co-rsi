@@ -124,22 +124,28 @@ def test_config_validation_rejects_unknown_and_incomplete_values(dataset):
 
 
 def test_named_cannbench_requires_explicit_supported_variant(dataset):
-    from corsi.adapters.benchmark.binding import resolve_reference
-
-    for reference in (
-        {"use": "cannbench"},
-        {"use": "cannbench", "variant": "unknown"},
-        {"use": "cannbench-operators"},
-        {"use": "cannbench-product"},
-        {"use": "cannbench", "variant": "fixed-operator", "config": {"variant": "operator-split"}},
-    ):
-        with pytest.raises(ValueError):
-            resolve_reference(reference)
     with pytest.raises(ConfigurationError, match="train"):
         CannBench.resolve_config(
             dict(variant="fixed-operator", dataset_root=str(dataset), operator="level1/exp", train=True),
             base_dir=None,
         )
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"use": "cannbench"},
+        {"use": "cannbench", "variant": "unknown"},
+        {"use": "cannbench-operators"},
+        {"use": "cannbench-product"},
+        {"use": "cannbench", "variant": "fixed-operator", "config": {"variant": "operator-split"}},
+    ],
+)
+def test_named_cannbench_rejects_ambiguous_or_unknown_variant(reference):
+    from corsi.adapters.benchmark.binding import resolve_reference
+
+    with pytest.raises(ValueError):
+        resolve_reference(reference)
 
 
 def test_prepare_declares_conditions_and_split_tasks(dataset):

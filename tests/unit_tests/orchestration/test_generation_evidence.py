@@ -43,7 +43,7 @@ def test_generation_separates_base_sources_and_evidence_for_identical_candidates
     evidence = runtime.evaluate("reference-train", d.snapshot_id, "train")
     val = runtime.evaluate("reference-val", d.snapshot_id, "val")
     generations = {}
-    for attempt, source in (("C1", "B"), ("C2", "D")):
+    for attempt, source in (("C1", "B"), ("C2", "D")):  # test-lint: allow-loop (shared run compares C1 and C2 identical candidates)
         runtime.start(attempt, parent=a.snapshot_id)
         cand_snap, _receipt = runtime.edit(
             f"{attempt}:optimize",
@@ -79,7 +79,7 @@ def test_generation_separates_base_sources_and_evidence_for_identical_candidates
     assert generations["C1"] == generations["C2"]
     kernel.archive.reload()
     nodes = {n["node_id"]: n for n in CandidateTree(kernel.archive).summary()["nodes"]}
-    for attempt, source_id, source in (("C1", "B", b), ("C2", "D", d)):
+    for attempt, source_id, source in (("C1", "B", b), ("C2", "D", d)):  # test-lint: allow-loop (verifies tree metadata for shared C1/C2 run)
         assert nodes[attempt]["parent_node_id"] == "A"
         assert nodes[attempt]["generation"] == dict(
             edit_base=kernel.snapshot_reference(a.snapshot_id),
@@ -101,7 +101,7 @@ def test_formal_selection_rejects_wrong_snapshot_split_suite_and_aggregation(tmp
     invalid = dict(baseline, evaluation_id="forged-aggregate", metrics={"score": 123})
     EvaluationRecorder(kernel.archive)(dict(kind="report", report=invalid))
 
-    for evaluation_id, message in (
+    for evaluation_id, message in (  # test-lint: allow-loop (reuses expensive evaluated run and checks finish ignores all invalid reports)
         ("child-val", "Wrong snapshot"),
         ("root-train", "Formal selection|Incomparable conditions"),
         ("subset", "Incomparable conditions"),
@@ -229,7 +229,7 @@ def test_search_decision_rejects_unbound_sealed_and_forged_evidence(tmp_path):
     arguments = dict(
         candidate_id=candidate, status="specialist", reason="Useful for one case", candidate_evaluations=["triage"]
     )
-    for change, error, message in [
+    for change, error, message in [  # test-lint: allow-loop (reuses evaluated run and verifies rejected calls leave attempt open)
         (dict(candidate_id=parent), InvalidOperatorOutput, "committed Optimize"),
         (dict(candidate_evaluations=["base-train"]), EventValidationError, "different candidate"),
         (dict(candidate_evaluations=["synthetic-report"]), InvalidEvaluationResult, "facts and plan"),

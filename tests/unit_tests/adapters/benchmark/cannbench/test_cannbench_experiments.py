@@ -54,12 +54,6 @@ def run(device):
             [dict(passed=True, metrics={"baseline.total": float("nan"), "candidate.total": 1})] * 3,
             manifest,
         )
-    for request in (
-        dict(kind="experiment", experiment="../escape"),
-        dict(kind="experiment", experiment="ok", command="ssh"),
-    ):
-        with pytest.raises(ValueError):
-            validate_request(request, {})
     argv = sandbox_argv(
         "approved-image:local",
         "/nonce/project",
@@ -97,6 +91,18 @@ def run(device):
             "corsi-probe-test",
             devices=["/dev/davinci6", "/dev/davinci_manager", "/dev/mem"],
         )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        dict(kind="experiment", experiment="../escape"),
+        dict(kind="experiment", experiment="ok", command="ssh"),
+    ],
+)
+def test_validate_request_rejects_invalid_experiment_requests(payload):
+    with pytest.raises(ValueError):
+        validate_request(payload, {})
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Platform uses POSIX")

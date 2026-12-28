@@ -248,7 +248,7 @@ def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path, selected_di
         assert (workspace / "skills" / "demo.md").read_text(encoding="utf-8") == "# Demo skill\n"
 
         # All three dotenv files exist with mode 0o600 and mapped EgressGateway values.
-        for rel in ("isolated.env", "config/.env", "infra/config/.env"):
+        for rel in ("isolated.env", "config/.env", "infra/config/.env"):  # test-lint: allow-loop (verifies all three generated dotenv files from single lifecycle)
             env_path = (owned_home if rel == "isolated.env" else workspace) / rel
             assert env_path.is_file()
             mode = stat.S_IMODE(env_path.stat().st_mode)

@@ -69,7 +69,8 @@ def test_execution_record_valid_and_invalid_transitions() -> None:
 
 
 @pytest.mark.unit
-def test_cpu_quota_env_values_and_validation() -> None:
+@pytest.mark.parametrize("invalid", [0, -2, True, 1.5])
+def test_cpu_quota_env_values_and_validation(invalid: object) -> None:
     env = cpu_quota_env(4)
     assert env["GOMAXPROCS"] == "4"
     assert env["MAKEFLAGS"] == "-j4"
@@ -80,9 +81,35 @@ def test_cpu_quota_env_values_and_validation() -> None:
     assert env["OPENBLAS_NUM_THREADS"] == "4"
     assert env["MKL_NUM_THREADS"] == "4"
 
-    for invalid in (0, -2, True, 1.5):
-        with pytest.raises(ValueError):
-            cpu_quota_env(invalid)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        cpu_quota_env(invalid)  # type: ignore[arg-type]
+
+
+def _unsafe_tar_entries() -> list[tuple[tarfile.TarInfo, bytes | None]]:
+    sym = tarfile.TarInfo("link")
+    sym.type = tarfile.SYMTYPE
+    sym.linkname = "/etc/passwd"
+
+    hard = tarfile.TarInfo("hard")
+    hard.type = tarfile.LNKTYPE
+    hard.linkname = "other"
+
+    dev = tarfile.TarInfo("devnode")
+    dev.type = tarfile.CHRTYPE
+
+    traversal = tarfile.TarInfo("../escape.txt")
+    traversal.size = 2
+
+    nested_git = tarfile.TarInfo("sub/.git/config")
+    nested_git.size = 2
+
+    return [
+        (sym, None),
+        (hard, None),
+        (dev, None),
+        (traversal, b"hi"),
+        (nested_git, b"hi"),
+    ]
 
 
 @pytest.mark.unit
@@ -106,55 +133,26 @@ def test_sanitize_copy_out_tar_strips_suid_and_rejects_unsafe_entries() -> None:
     assert modes["bin/tool"] == 0o755
     assert modes["bin/sgid_tool"] == 0o750
 
-    # Unsafe entries must raise when collect_rejected=False
-    sym = tarfile.TarInfo("link")
-    sym.type = tarfile.SYMTYPE
-    sym.linkname = "/etc/passwd"
-
-    hard = tarfile.TarInfo("hard")
-    hard.type = tarfile.LNKTYPE
-    hard.linkname = "other"
-
-    dev = tarfile.TarInfo("devnode")
-    dev.type = tarfile.CHRTYPE
-
-    traversal = tarfile.TarInfo("../escape.txt")
-    traversal.size = 2
-
-    nested_git = tarfile.TarInfo("sub/.git/config")
-    nested_git.size = 2
-
-    for bad_info, bad_data in (
-        (sym, None),
-        (hard, None),
-        (dev, None),
-        (traversal, b"hi"),
-        (nested_git, b"hi"),
-    ):
-        bad_raw = _make_tar([(bad_info, bad_data)])
-        with pytest.raises(ValueError):
-            sanitize_copy_out_tar(bad_raw)
-
     # collect_rejected=True collects unsafe entries while keeping safe ones
     good = tarfile.TarInfo("ok.txt")
     good.size = 4
     good.mode = 0o644
-    mixed_raw = _make_tar(
-        [
-            (sym, None),
-            (hard, None),
-            (dev, None),
-            (traversal, b"hi"),
-            (nested_git, b"hi"),
-            (good, b"good"),
-        ]
-    )
+    mixed_raw = _make_tar([*_unsafe_tar_entries(), (good, b"good")])
     filtered_bytes, filtered_meta = sanitize_copy_out_tar(mixed_raw, collect_rejected=True)
     assert [f["path"] for f in filtered_meta["files"]] == ["ok.txt"]
     reasons = {r["reason"] for r in filtered_meta["rejected"]}
     assert {"link_forbidden", "special_file_forbidden", "path_escape", "nested_git_forbidden"} <= reasons
     with tarfile.open(fileobj=io.BytesIO(filtered_bytes), mode="r:*") as ft:
         assert ft.getnames() == ["ok.txt"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad_index", [0, 1, 2, 3, 4])
+def test_sanitize_copy_out_tar_rejects_unsafe_entry(bad_index: int) -> None:
+    bad_info, bad_data = _unsafe_tar_entries()[bad_index]
+    bad_raw = _make_tar([(bad_info, bad_data)])
+    with pytest.raises(ValueError):
+        sanitize_copy_out_tar(bad_raw)
 
 
 @pytest.mark.unit

@@ -25,7 +25,7 @@ def test_jsonl_encodings_freeze_the_same_musique_tasks(tmp_path):
         for task_id in ("z-last", "a-first")
     ]
     payloads_by_encoding = []
-    for encoding, ensure_ascii in (("literal", False), ("escaped", True)):
+    for encoding, ensure_ascii in (("literal", False), ("escaped", True)):  # test-lint: allow-loop (compares frozen payloads across two encodings for identity)
         source = tmp_path / f"{encoding}.jsonl"
         source.write_text(
             "".join(json.dumps(record, ensure_ascii=ensure_ascii) + "\n" for record in records),

@@ -47,11 +47,14 @@ def config(tmp_path, monkeypatch):
 
 
 def test_frozen_scope_and_pin(config, tmp_path):
-    for bad in ({"scope": "train"}, {"split": "val"}, {"task_splits": {}}):
-        with pytest.raises(ValueError):
-            MBPPPlus.resolve_config(config | bad, base_dir=tmp_path)
     with pytest.raises(ValueError, match="official"):
         MBPPPlus.read_records(config | {"dataset": __file__})
+
+
+@pytest.mark.parametrize("bad", [{"scope": "train"}, {"split": "val"}, {"task_splits": {}}])
+def test_frozen_scope_rejects_overrides(config, tmp_path, bad):
+    with pytest.raises(ValueError):
+        MBPPPlus.resolve_config(config | bad, base_dir=tmp_path)
 
 
 def test_prepare_restore_and_grade(config, tmp_path, monkeypatch):

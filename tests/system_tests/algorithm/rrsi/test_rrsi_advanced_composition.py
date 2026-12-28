@@ -134,7 +134,7 @@ def test_advanced_gate_and_kernel_rrsi_rules_both_apply(tmp_path):
         # The configured Gate accepts this gain, but the Kernel cost rule rejects it.
         saved_gate = run._kernel.journal.get("attempt-0:gate")
         assert decode(saved_gate["value"]).accepted is True
-        for attempt in ("attempt-2", "attempt-3"):
+        for attempt in ("attempt-2", "attempt-3"):  # test-lint: allow-loop (asserts multiple attempts from one run)
             event = run._kernel.archive.get(attempt + ":terminal")["event"]
             assert event["status"] == "rejected_gate"
             assert decode(run._kernel.journal.get(attempt + ":gate")["value"]).accepted is False

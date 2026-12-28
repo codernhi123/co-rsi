@@ -48,12 +48,19 @@ def test_invalid_score(bad):
         diagnose([pair(1, bad, 0)])
 
 
-def test_invalid_observations():
-    row = pair(1, 1, 1)
-    for rows in ([row, row], [dict(row, status="missing")], [dict(row, status="error")],
-                 [dict(row, task_id="")], [None]):
-        with pytest.raises(ValueError):
-            diagnose(rows)
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [pair(1, 1, 1), pair(1, 1, 1)],
+        [dict(pair(1, 1, 1), status="missing")],
+        [dict(pair(1, 1, 1), status="error")],
+        [dict(pair(1, 1, 1), task_id="")],
+        [None],
+    ],
+)
+def test_invalid_observations(rows):
+    with pytest.raises(ValueError):
+        diagnose(rows)
 
 
 def test_cli(tmp_path, monkeypatch, capsys):

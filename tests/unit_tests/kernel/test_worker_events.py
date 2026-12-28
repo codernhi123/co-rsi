@@ -103,15 +103,18 @@ def test_transport_restart_after_destination_flush_before_position_save(tmp_path
     assert len(list((events.archive.directory / "observability/imports").glob("*.json"))) == 1
 
 
-def test_worker_cannot_forge_identity_or_submit_formal_fact(tmp_path):
+@pytest.mark.parametrize(
+    "change",
+    [dict(execution_id="forged"), dict(kind="stage_result")],
+)
+def test_worker_cannot_forge_identity_or_submit_formal_fact(tmp_path, change):
     context = dict(run_id="run", call_id="call", execution_id="authorized-execution")
     events = RunEvents(Archive(tmp_path / "run", "run"))
-    for idx, change in enumerate((dict(execution_id="forged"), dict(kind="stage_result"))):
-        event = dict(context, record_id=f"forged-{idx}", kind="worker_ready")
-        event.update(change)
-        directory = source(tmp_path / f"src-{idx}", event)
-        with pytest.raises(ValueError, match="authorized-execution"):
-            collect_worker_events(events, directory, context)
+    event = dict(context, record_id="forged-0", kind="worker_ready")
+    event.update(change)
+    directory = source(tmp_path / "src-0", event)
+    with pytest.raises(ValueError, match="authorized-execution"):
+        collect_worker_events(events, directory, context)
     assert events.archive.history() == []
     assert events.query_events() == []
 

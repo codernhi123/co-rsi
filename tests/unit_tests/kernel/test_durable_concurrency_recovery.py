@@ -238,19 +238,6 @@ def test_evaluate_retry_blocks_terminal_flags_and_recognizes_timed_out(tmp_path)
 
     kernel, _root = make_kernel(tmp_path)
     spec = {"retry_safe": True}
-    for flag in ("fatal", "cancelled", "budget_exhausted"):
-        should_retry, reason, excluded = _evaluate_retry(
-            kernel,
-            {"status": "failed", flag: True, "retryable": True, "execution": {"termination_reason": "scheduler_exited"}},
-            spec,
-            slot="optimize",
-            role="optimize",
-            ordinal=0,
-            max_ordinal=3,
-            stage_deadline=None,
-        )
-        assert (should_retry, reason, excluded) == (False, "terminal_flag", True)
-
     should_retry, reason, excluded = _evaluate_retry(
         kernel,
         {"status": "timed_out", "retryable": True},
@@ -262,6 +249,24 @@ def test_evaluate_retry_blocks_terminal_flags_and_recognizes_timed_out(tmp_path)
         stage_deadline=None,
     )
     assert (should_retry, reason, excluded) == (False, "timeout", True)
+
+
+@pytest.mark.parametrize("flag", ["fatal", "cancelled", "budget_exhausted"])
+def test_evaluate_retry_blocks_terminal_flag(tmp_path, flag):
+    from corsi.orchestration.subprocess_exec import _evaluate_retry
+
+    kernel, _root = make_kernel(tmp_path)
+    should_retry, reason, excluded = _evaluate_retry(
+        kernel,
+        {"status": "failed", flag: True, "retryable": True, "execution": {"termination_reason": "scheduler_exited"}},
+        {"retry_safe": True},
+        slot="optimize",
+        role="optimize",
+        ordinal=0,
+        max_ordinal=3,
+        stage_deadline=None,
+    )
+    assert (should_retry, reason, excluded) == (False, "terminal_flag", True)
 
 
 def test_completed_edit_resume_without_workspace_raises_uncertain(tmp_path):

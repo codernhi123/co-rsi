@@ -66,7 +66,7 @@ def test_external_benchmark_public_entry_and_archived_metric(external_entry):
     assert evaluation["metrics"] == {"latency": 3}
     assert evaluation["denominator"] == 1
     assert result(entry(*args)) == evaluation
-    for stage in ("execute", "grade"):
+    for stage in ("execute", "grade"):  # test-lint: allow-loop (checks execute and grade logs from one evaluation)
         assert (directory / f"external-{stage}.log").read_text().splitlines() == ["probe"]
     report = result(entry("report", load_component=False))
     assert report["complete_read"]

@@ -150,8 +150,8 @@ def test_task_files_are_frozen_and_source_bundle_is_preserved(tmp_path):
     dataset, source, _ = inputs(tmp_path)
     bundle = resources(tmp_path / "bundle")
     seed = prepare_seed(source, tmp_path / "seed", dataset_root=dataset, operator="level1/exp", knowledge_dir=bundle)
-    for name in ("KNOWLEDGE.md", "task.json", "DIAGNOSIS.md", "IMPLEMENT.md"):
-        assert (seed / "context" / name).is_file()
+    missing = [name for name in ("KNOWLEDGE.md", "task.json", "DIAGNOSIS.md", "IMPLEMENT.md") if not (seed / "context" / name).is_file()]
+    assert not missing, f"missing context files: {missing}"
     assert (seed / "context/knowledge/ROUTING.md").read_bytes() == (bundle / "ROUTING.md").read_bytes()
     assert not (seed / "context/golden.py").exists()
     (bundle / "ROUTING.md").write_text("external change")

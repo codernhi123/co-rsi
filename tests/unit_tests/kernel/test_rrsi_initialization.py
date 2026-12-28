@@ -51,7 +51,7 @@ def test_rrsi_initialization_freezes_bindings_across_source_changes(tmp_path, mo
             assert "orchestrator_implementation" not in saved
             assert all("source_sha256" not in binding for binding in saved["implementations"].values())
 
-    for module_name in ("corsi.algorithm.rrsi.operators._rrsi", "corsi.algorithm.rrsi.orchestrator"):
+    for module_name in ("corsi.algorithm.rrsi.operators._rrsi", "corsi.algorithm.rrsi.orchestrator"):  # test-lint: allow-loop (sequential resume checks against single initialized run)
         with monkeypatch.context() as source_change:
             move_source(tmp_path, source_change, module_name)
             with resume_run(directory) as run:

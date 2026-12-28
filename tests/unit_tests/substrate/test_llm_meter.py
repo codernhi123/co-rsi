@@ -75,11 +75,11 @@ def test_cache_and_reasoning_not_double_counted():
     assert exclusive["ordinary_input"] == inclusive["ordinary_input"] == 600
 
 
-def test_bad_counts_remain_unknown():
-    for value in (-1, True, "3", 1.2):
-        usage = normalize_usage(dict(input_tokens=value, output_tokens=20))
-        assert usage["input_tokens"] is None and usage["known_tokens"] == 20
-        assert not usage["complete"] and usage["diagnostics"]
+@pytest.mark.parametrize("value", [-1, True, "3", 1.2])
+def test_bad_counts_remain_unknown(value):
+    usage = normalize_usage(dict(input_tokens=value, output_tokens=20))
+    assert usage["input_tokens"] is None and usage["known_tokens"] == 20
+    assert not usage["complete"] and usage["diagnostics"]
 
 
 def test_missing_external_and_automatic_usage_are_counted():
@@ -103,14 +103,14 @@ def test_exact_dedupe_and_actual_retries():
         record(meter, usage={"input_tokens": 500})
 
 
-def test_detail_supersedes_aggregate_in_either_order():
-    for reverse in (False, True):
-        meter = UsageMeter("run", lambda _: None)
-        operations = [("detail", {}), ("aggregate", dict(granularity="aggregate", call_count=None))]
-        for identity, options in reversed(operations) if reverse else operations:
-            record(meter, identity, scope_id="target-execution", **options)
-        assert meter.summary()["known_tokens"] == 120
-        assert meter.summary()["known_calls"] == 1
+@pytest.mark.parametrize("reverse", [False, True])
+def test_detail_supersedes_aggregate_in_either_order(reverse):
+    meter = UsageMeter("run", lambda _: None)
+    operations = [("detail", {}), ("aggregate", dict(granularity="aggregate", call_count=None))]
+    for identity, options in reversed(operations) if reverse else operations:
+        record(meter, identity, scope_id="target-execution", **options)
+    assert meter.summary()["known_tokens"] == 120
+    assert meter.summary()["known_calls"] == 1
 
 
 def test_cost_and_budget_do_not_add_provider_charge():
@@ -201,7 +201,8 @@ def test_agent_core_model_call_scope_and_default_usage_fields():
     assert len(facts[0]["call_id"]) == 32
 
 
-def test_stream_cumulative_usage_and_interruption():
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_stream_cumulative_usage_and_interruption(interrupt):
     pytest.importorskip("openjiuwen")
     from openjiuwen.core.foundation.llm.call_scope import LlmCallScope
     from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, UsageMetadata
@@ -223,20 +224,19 @@ def test_stream_cumulative_usage_and_interruption():
                 if kwargs.get("interrupt"):
                     raise ConnectionError("stream disconnected")
 
-    for interrupt in (False, True):
-        facts = []
-        wrapped = MeteredModel(StreamModel(), UsageMeter("run", facts.append), provider="test", model_name="test")
+    facts = []
+    wrapped = MeteredModel(StreamModel(), UsageMeter("run", facts.append), provider="test", model_name="test")
 
-        async def consume(wrapped=wrapped, interrupt=interrupt):
-            return [chunk async for chunk in wrapped.stream(CTX, interrupt=interrupt)]
+    async def consume():
+        return [chunk async for chunk in wrapped.stream(CTX, interrupt=interrupt)]
 
-        if interrupt:
-            with pytest.raises(ConnectionError):
-                asyncio.run(consume())
-        else:
-            assert len(asyncio.run(consume())) == 3
-        assert len(facts) == 1 and facts[0]["usage"]["known_tokens"] == 120
-        assert facts[0]["usage"]["complete"] is not interrupt
+    if interrupt:
+        with pytest.raises(ConnectionError):
+            asyncio.run(consume())
+    else:
+        assert len(asyncio.run(consume())) == 3
+    assert len(facts) == 1 and facts[0]["usage"]["known_tokens"] == 120
+    assert facts[0]["usage"]["complete"] is not interrupt
 
 
 def test_parallel_model_contexts_and_failed_persistence_keep_result():
@@ -354,7 +354,7 @@ def test_all_inflight_usage_survives_persistence_failure():
         raise OSError("disk unavailable")
 
     meter = UsageMeter("run", fail)
-    for identity in ("first", "second"):
+    for identity in ("first", "second"):  # test-lint: allow-loop (queues multiple pending records before retry)
         with pytest.raises(MeterPersistenceError):
             record(meter, identity)
     meter.save = facts.append
