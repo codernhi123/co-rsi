@@ -635,3 +635,72 @@ def test_task_database_concurrent_wal_writers_and_readers(tmp_path: Path) -> Non
             writer.close()
 
     asyncio.run(_run())
+
+
+def test_digester_propagates_budget_exhausted_without_swallowing(tmp_path: Path) -> None:
+    from corsi.algorithm.wallace.operators.diagnose.wallace_digester import WallaceDigester
+    from corsi.contracts.interfaces import DiagnoseContext, ScopeView
+    from corsi.substrate.metering.llm_meter import BudgetExhausted
+
+    async def _budget_chat(_messages: list[dict[str, str]]) -> str:
+        raise BudgetExhausted("Observed run budget exhausted")
+
+    async def _run_swarm() -> None:
+        db = TaskDatabase(tmp_path / "swarm_db")
+        try:
+            swarm = DigesterSwarm(chat=_budget_chat, db_conn=db, summary_chars=200)
+            run = CleanedRun(
+                outcome=RunOutcome(task_id="t1", resolved=False, score=0.0, reason="fail", result_type="answer"),
+                source="corsi_evaluation",
+                system_prompt="",
+                steps=(Step(step_id="S001", role="tool", tool="bash", command="ls", text="err", status="failed"),),
+                test_log=None,
+            )
+            with pytest.raises(BudgetExhausted):
+                await swarm.digest_one("n1", "t1", run)
+            with pytest.raises(BudgetExhausted):
+                await swarm.digest_episodes(node_id="n1", failed_runs={"t1": run})
+        finally:
+            db.close()
+
+    asyncio.run(_run_swarm())
+
+    class _BudgetModel:
+        async def invoke(self, **_kw):
+            raise BudgetExhausted("Observed run budget exhausted")
+
+    digester = WallaceDigester()
+    item = {
+        "task_id": "t1",
+        "status": "graded",
+        "scores": {"correct": 0.0},
+        "calls": [
+            {
+                "stage": "execute",
+                "result": {
+                    "output": {
+                        "answer": "wrong",
+                        "trace": [
+                            {
+                                "type": "message",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [{"id": "c1", "function": {"name": "bash", "arguments": "{}"}}],
+                                },
+                            },
+                            {"type": "message", "message": {"role": "tool", "tool_call_id": "c1", "content": "err"}},
+                        ],
+                    },
+                },
+            }
+        ],
+    }
+    ctx = DiagnoseContext(
+        call_id="d1",
+        config={"component_state_dir": str(tmp_path / "diag_state")},
+        inputs={"wallace_digest_batch": [{"node_id": "n1", "task_id": "t1", "passed_episode": "", "item": item}]},
+        model=_BudgetModel(),
+    )
+    with pytest.raises(BudgetExhausted):
+        digester.diagnose(ScopeView("s0", {}), {"snapshot_id": "s0"}, ctx)

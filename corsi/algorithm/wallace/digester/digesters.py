@@ -17,6 +17,7 @@ from .assemble import Reply, ReplyError, build_digest, number_record, parse_repl
 from .cleaner import CleanedRun, LogRules, Wrapper
 from .database import TaskDatabase, clip_text
 from .system_prompt import DIGEST_SUMMARY_PROMPT, DIGESTER_PROMPT, PASSED_DIGEST_SUMMARY_PROMPT
+from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 ChatCallable = Callable[[list[dict[str, str]]], Awaitable[str]]
 logger = logging.getLogger(__name__)
@@ -96,15 +97,23 @@ class DigesterSwarm:
         async def _safe_one(task_id: str, cleaned: CleanedRun, *, passed_episode: str = "") -> str | None:
             try:
                 return await self.digest_one(node_id, task_id, cleaned, passed_episode=passed_episode)
+            except BudgetExhausted:
+                raise
             except Exception:
                 return None
 
-        async with asyncio.TaskGroup() as group:
-            for task_id, cleaned in failed_runs.items():
-                tasks_map[task_id] = group.create_task(_safe_one(task_id, cleaned))
-            for task_id, pairs in passed_runs.items():
-                for episode_id, cleaned in list(pairs)[:_PASSED_EPISODES]:
-                    group.create_task(_safe_one(task_id, cleaned, passed_episode=episode_id))
+        try:
+            async with asyncio.TaskGroup() as group:
+                for task_id, cleaned in failed_runs.items():
+                    tasks_map[task_id] = group.create_task(_safe_one(task_id, cleaned))
+                for task_id, pairs in passed_runs.items():
+                    for episode_id, cleaned in list(pairs)[:_PASSED_EPISODES]:
+                        group.create_task(_safe_one(task_id, cleaned, passed_episode=episode_id))
+        except BaseExceptionGroup as group:
+            for sub in group.exceptions:
+                if isinstance(sub, BudgetExhausted):
+                    raise sub from group
+            raise
         results: dict[str, str] = {}
         for task_id, job in tasks_map.items():
             value = job.result()
@@ -144,6 +153,8 @@ class DigesterSwarm:
                 self._write_log_json(folder, "prompt.json", {"messages": messages})
                 try:
                     texts, reply = await self._cut_replies(messages)
+                except BudgetExhausted:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         "[DigesterSwarm] cut failed for node=%s task=%s episode=%s (%s: %s); skipping DB write",
@@ -187,6 +198,8 @@ class DigesterSwarm:
                 summary = await self._summarize(
                     digest, folder, passed=bool(passed_episode), harness_use=cleaned.harness_use
                 )
+            except BudgetExhausted:
+                raise
             except Exception as exc:
                 logger.warning(
                     "[DigesterSwarm] summary failed for node=%s task=%s episode=%s (%s: %s)",
@@ -250,6 +263,8 @@ class DigesterSwarm:
                     {"role": "assistant", "content": out},
                     {"role": "user", "content": _SUMMARY_TOO_LONG.format(chars=chars, limit=limit)},
                 ]
+        except BudgetExhausted:
+            raise
         except Exception as exc:
             logger.warning("[DigesterSwarm] summary call failed: %s", exc)
         if texts:

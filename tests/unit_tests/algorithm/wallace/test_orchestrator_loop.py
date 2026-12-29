@@ -1307,51 +1307,57 @@ def test_held_out_parallelism_clamped_to_managed_capacity(tmp_path: Path) -> Non
     assert runtime.records["wallace:selection"]["status"] == "completed"
 
 
-def test_budget_exhausted_drains_pending_and_retiring_handles() -> None:
-    """_drain_search cancels and drains both _pending and _retiring handles and clears _queued."""
-    from concurrent.futures import CancelledError
-
+def test_budget_exhausted_uses_public_search_cancel_and_finalizes_attempts(tmp_path: Path) -> None:
+    """_drain_search calls public cancel_pending/drain_cancelled, and BudgetExhausted finalizes dangling attempts."""
     from corsi.algorithm.wallace.orchestrator import _Run
 
-    class _Handle:
-        def __init__(self, name: str, exc: BaseException | None = None) -> None:
-            self.name = name
-            self.exc = exc
-            self.cancelled = False
-            self.waited = False
+    calls: list[str] = []
+    search_with_cancel = SimpleNamespace(cancel_pending=lambda: calls.append("cancel_pending"))
+    _Run._drain_search(search_with_cancel)
+    search_with_drain = SimpleNamespace(drain_cancelled=lambda: calls.append("drain_cancelled"))
+    _Run._drain_search(search_with_drain)
+    # Must never mutate private _queued/_pending/_retiring attributes.
+    private_only = SimpleNamespace(_queued={"q1": {}}, _pending={"p1": object()}, _retiring={object()})
+    _Run._drain_search(private_only)
+    assert calls == ["cancel_pending", "drain_cancelled"]
+    assert private_only._queued == {"q1": {}}
+    assert len(private_only._pending) == 1
+    assert len(private_only._retiring) == 1
 
-        def result(self) -> str:
-            self.waited = True
-            if self.exc is not None:
-                raise self.exc
-            return self.name
-
-    h_pending = _Handle("p1", BudgetExhausted("token_limit"))
-    h_retiring = _Handle("r1", CancelledError())
-    fake_search = SimpleNamespace(
-        _queued={"q1": {"kind": "evaluation"}},
-        _pending={"p1": h_pending},
-        _retiring={h_retiring},
+    # End-to-end orchestrator BudgetExhausted exits with reason='budget_exhausted' and finalizes open attempts.
+    runtime = _InProcessRuntime(
+        tmp_path=tmp_path / "budget",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (False, "fail", "0"),
+        proposer_scripts={},
+        max_attempts=1,
+        layout="liteagent",
     )
-    cancelled: list[_Handle] = []
+    orig_exec = runtime.execute_request
+    exhausted = {"done": False}
 
-    def _cancel(handle: _Handle) -> None:
-        handle.cancelled = True
-        cancelled.append(handle)
+    def _exhaust_on_optimize(req: dict[str, Any], managed_key: str) -> _ManagedResult:
+        if req["kind"] == "call" and req.get("operator") == "optimize" and not exhausted["done"]:
+            exhausted["done"] = True
+            raise BudgetExhausted("token_limit")
+        return orig_exec(req, managed_key)
 
-    def _wait_any(handles: set[_Handle]) -> _Handle:
-        return next(iter(handles))
+    runtime.execute_request = _exhaust_on_optimize  # type: ignore[method-assign]
+    finished_attempts: list[tuple[str, str, str]] = []
+    orig_finish = runtime.finish_attempt
 
-    run = object.__new__(_Run)
-    run.runtime = SimpleNamespace(cancel=_cancel, wait_any=_wait_any)
-    run._drain_search(fake_search)
+    def _track_finish(attempt_id: str, status: str, reason: str, **extra: Any) -> None:
+        finished_attempts.append((attempt_id, status, reason))
+        orig_finish(attempt_id, status, reason, **extra)
 
-    assert fake_search._queued == {}
-    assert fake_search._pending == {}
-    assert fake_search._retiring == set()
-    assert set(cancelled) == {h_pending, h_retiring}
-    assert h_pending.cancelled and h_pending.waited
-    assert h_retiring.cancelled and h_retiring.waited
+    runtime.finish_attempt = _track_finish  # type: ignore[method-assign]
+    ctx = SimpleNamespace(runtime=runtime, root=runtime.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    outcome = Orchestrator().run(ctx)
+    assert exhausted["done"] is True
+    assert outcome["reason"] == "budget_exhausted"
+    assert ("attempt-00000001", "stopped", "budget_exhausted") in finished_attempts
 
 
 def test_import_round_restores_tree_without_remeasuring_seed_and_publishes_after_commit(tmp_path: Path) -> None:

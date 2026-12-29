@@ -133,6 +133,7 @@ class _Run:
             checkpoint_index=0,
         )
         self._checkpoint_dirty = False
+        self._stop_reason: str | None = None
         imported_state = None
         import_round = getattr(self.runtime, "import_round", None)
         if callable(import_round):
@@ -167,48 +168,17 @@ class _Run:
         except (KeyError, ValueError, OSError, AttributeError):
             return ""
 
-    def _drain_search(self, search) -> None:
+    @staticmethod
+    def _drain_search(search) -> None:
         if search is None:
             return
         cancel_pending = getattr(search, "cancel_pending", None)
         if callable(cancel_pending):
             cancel_pending()
             return
-        queued = getattr(search, "_queued", None)
-        if isinstance(queued, dict):
-            queued.clear()
-        handles: list[Any] = []
-        pending_map = getattr(search, "_pending", None)
-        if isinstance(pending_map, dict):
-            handles.extend(pending_map.values())
-            pending_map.clear()
-        retiring = getattr(search, "_retiring", None)
-        if isinstance(retiring, set):
-            handles.extend(retiring)
-            retiring.clear()
-        if not handles:
-            return
-        runtime_cancel = getattr(self.runtime, "cancel", None)
-        for handle in handles:
-            if callable(runtime_cancel):
-                runtime_cancel(handle)
-            else:
-                handle_cancel = getattr(handle, "cancel", None)
-                if callable(handle_cancel):
-                    handle_cancel()
-        remaining = set(handles)
-        wait_any = getattr(self.runtime, "wait_any", None)
-        if callable(wait_any):
-            while remaining:
-                finished = wait_any(remaining)
-                remaining.discard(finished)
-                with contextlib.suppress(Exception):
-                    finished.result()
-        else:
-            for handle in list(remaining):
-                with contextlib.suppress(Exception):
-                    handle.result()
-                remaining.discard(handle)
+        drain_cancelled = getattr(search, "drain_cancelled", None)
+        if callable(drain_cancelled):
+            drain_cancelled()
 
     def run(self):
         ran_work = False
@@ -217,7 +187,9 @@ class _Run:
             while self.search.pending:
                 ran_work = True
                 successors = []
-                for result in self.search.wait_completed():
+                completed = self.search.wait_completed()
+                delivered_keys = {result.key for result in completed}
+                for result in completed:
                     work_item = self.state.get("work").pop(result.key)
                     stage, node_id, task, ordinal = work_item
                     if stage == "episode":
@@ -232,6 +204,15 @@ class _Run:
                         successors.extend(self._operator_done(result, node_id, stage))
                     if self.state.get("phase") == "train":
                         successors.extend(self._refill())
+                stop = self.runtime.stop_reason()
+                if stop:
+                    self._stop_reason = stop
+                    remaining = (set(self.search.pending) | set(getattr(self.search, "queued", ()))) - delivered_keys
+                    self.state["tree"] = self.tree.to_state()
+                    self.search.commit(state=self.state, successors=[], cancel=sorted(remaining))
+                    self.state = self.search.state
+                    self._drain_search(self.search)
+                    break
                 if self._should_start_held_out(successors):
                     successors.extend(self._start_held_out())
                 self.state["tree"] = self.tree.to_state()
@@ -283,6 +264,7 @@ class _Run:
                     self.state = rec_search.state
         except BudgetExhausted as exc:
             logger.info("[wallace] budget exhausted (%s); finalizing best candidate", exc)
+            self._stop_reason = self.runtime.stop_reason() or "budget_exhausted"
             for search in searches:
                 self._drain_search(search)
         for search in searches:
@@ -1266,9 +1248,24 @@ class _Run:
         return tallies
 
     def _finish(self):
+        finish_reason = getattr(self, "_stop_reason", None) or self.runtime.stop_reason() or "wallace_search_done"
+        placements = self.state.setdefault("placements", {})
+        committed = set(self.state.get("committed_decisions") or ())
+        for node_id, attempt in sorted((self.state.get("attempts") or {}).items()):
+            if node_id in placements or node_id in committed:
+                continue
+            draw_num = attempt.get("draw")
+            if draw_num is not None:
+                with contextlib.suppress(KeyError):
+                    self.tree.discard(draw_num)
+            placements[node_id] = dict(rejected=True, reason=finish_reason)
+            extra: dict[str, Any] = {}
+            if attempt.get("snapshot") is not None:
+                extra["candidate"] = attempt.get("snapshot")
+            self.runtime.finish_attempt(node_id, "stopped", finish_reason, **extra)
         seed = self.tree.node(SEED)
         if seed is None:
-            return self.runtime.finish_selected("wallace_search_done", [self.root], self.root)
+            return self.runtime.finish_selected(finish_reason, [self.root], self.root)
 
         retained = []
         evidence: dict[str, str] = {}
@@ -1326,13 +1323,13 @@ class _Run:
         if winner.node_id == SEED:
             seed_val = held_out_evals.get(SEED) or []
             return self.runtime.finish_selected(
-                "wallace_search_done",
+                finish_reason,
                 [self.root],
                 self.root,
                 selected_evaluation=seed_val[0] if seed_val else None,
             )
         return self.runtime.finish_candidate_search(
-            "wallace_search_done",
+            finish_reason,
             retained_attempts=retained,
             selected_attempt=winner.node_id,
             evaluation_id=evidence.get(winner.node_id),

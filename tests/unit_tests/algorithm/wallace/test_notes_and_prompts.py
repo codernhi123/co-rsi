@@ -398,3 +398,40 @@ def test_model_bridge_context_window_examples_comments_and_search_section() -> N
             call_chat_model(_insufficient_quota, [{"role": "user", "content": "hi"}], max_retries=4, retry_delay=0.001)
         )
     assert quota_attempts["n"] == 1
+
+
+def test_note_writer_propagates_budget_exhausted() -> None:
+    from types import SimpleNamespace
+
+    from corsi.algorithm.wallace.proposer.notes import NoteWriter
+    from corsi.substrate.metering.llm_meter import BudgetExhausted
+
+    async def _fail_budget(_messages, **_kw):
+        raise BudgetExhausted("Observed run budget exhausted")
+
+    writer = NoteWriter(call=_fail_budget)
+    empty_surfaces = SimpleNamespace(
+        prompt_sections=(), skills=(), tools=(), rails=(), items=lambda _s: (), names=lambda _s: ()
+    )
+    with pytest.raises(BudgetExhausted):
+        asyncio.run(
+            writer.hypothesis(
+                node_id="n1",
+                surfaces=empty_surfaces,
+                parent_results={"t1": {"passes": 0, "episodes": 1}},
+                focus_task_ids=["t1"],
+                digests={"t1": "failed trace"},
+            )
+        )
+    with pytest.raises(BudgetExhausted):
+        asyncio.run(
+            writer.explanation(
+                node_id="n1",
+                derived_from_id="seed",
+                surfaces=empty_surfaces,
+                diff_text="+ line",
+                hypothesis="- fix",
+                notes=(),
+                summaries=(),
+            )
+        )

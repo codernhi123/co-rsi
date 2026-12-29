@@ -19,7 +19,20 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRa
 from openjiuwen.harness.rails.context_engineer import ContextProcessorRail
 from openjiuwen.harness.rails.model_anomaly_detection_rail import ModelAnomalyDetectionRail
 
+from corsi.substrate.metering.llm_meter import BudgetExhausted
+
 from .model_bridge import error_message
+
+
+def _is_budget_exhausted(exc: BaseException | None) -> bool:
+    cause = exc
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, BudgetExhausted):
+            return True
+        cause = cause.__cause__ or getattr(cause, "cause", None) or cause.__context__
+    return False
 
 _TURN_KEY = "_wallace_model_turn"
 _ITERATION_KEY = "_wallace_model_turn_iteration"
@@ -196,6 +209,11 @@ class WallaceAnomalyRail(ModelAnomalyDetectionRail):
             base_delay_seconds=self.transient_base_delay_seconds,
             max_delay_seconds=self.max_delay_seconds,
         )
+
+    async def on_model_exception(self, ctx: AgentCallbackContext) -> None:
+        if _is_budget_exhausted(ctx.exception):
+            return
+        await super().on_model_exception(ctx)
 
     def _request_transient_retry(self, ctx: AgentCallbackContext, decision: Any) -> None:
         current = self.transient_retry_count

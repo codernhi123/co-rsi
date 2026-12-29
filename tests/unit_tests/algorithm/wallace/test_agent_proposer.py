@@ -808,3 +808,29 @@ def test_compaction_rail_attaches_preset_processors_to_real_react_agent(caplog) 
     assert agent.config.context_processors
     assert len(agent.config.context_processors) >= 1
     assert not any("has no context processors" in rec.message for rec in caplog.records)
+
+
+def test_proposer_rail_and_subagent_propagate_budget_exhausted() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from corsi.algorithm.wallace.proposer.rails import WallaceAnomalyRail
+    from corsi.algorithm.wallace.proposer.subagent import ResearchTaskTool
+    from corsi.substrate.metering.llm_meter import BudgetExhausted
+
+    rail = WallaceAnomalyRail(max_retries=2)
+    retried = {"called": False}
+    fake_ctx = SimpleNamespace(
+        exception=BudgetExhausted("Observed run budget exhausted"),
+        extra={},
+        request_retry=lambda **_kw: retried.__setitem__("called", True),
+    )
+    asyncio.run(rail.on_model_exception(fake_ctx))
+    assert retried["called"] is False
+
+    async def _budget_spawn():
+        raise BudgetExhausted("Observed run budget exhausted")
+
+    tool = ResearchTaskTool(spawn={"task_researcher": _budget_spawn}, description="test")
+    with pytest.raises(BudgetExhausted):
+        asyncio.run(tool.invoke({"subagent_type": "task_researcher", "task_description": "check"}))

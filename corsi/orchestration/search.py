@@ -5,6 +5,7 @@ from concurrent.futures import CancelledError
 from dataclasses import replace
 
 from corsi.kernel.dispatch.worker import decode
+from corsi.substrate.metering.llm_meter import BudgetExhausted
 from corsi.substrate.storage.run_events import event_operation
 
 from .runtime import BoundOperator, _check_search_split, _check_submission_key, _identity
@@ -115,6 +116,11 @@ class Search:
     def pending(self):
         """Logical request keys eligible for the next decision."""
         return tuple(self._pending)
+
+    @property
+    def queued(self):
+        """Logical request keys waiting to enter the frontier window."""
+        return tuple(self._queued)
 
     @property
     def champion_generation(self):
@@ -394,6 +400,21 @@ class Search:
                 self._parent_generations[key] = row["parent_generation"]
             self._queued[key] = row
         self._fill_window()
+
+    def cancel_pending(self):
+        """Clear queued requests, cancel all pending handles, and drain retiring work."""
+        self._queued.clear()
+        for key in list(self._pending):
+            handle = self._pending.pop(key)
+            self._runtime.cancel(handle)
+            self._retiring.add(handle)
+        while self._retiring:
+            handle = self._runtime.wait_any(self._retiring)
+            try:
+                handle.result()
+            except (CancelledError, BudgetExhausted):
+                pass
+            self._retiring.remove(handle)
 
     def drain_cancelled(self):
         """Settle abandoned work and surface any execution-ownership failure."""

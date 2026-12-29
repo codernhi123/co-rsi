@@ -35,6 +35,7 @@ from corsi.algorithm.wallace.surfaces import (
     package_files,
     read_surfaces,
 )
+from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 from .model_bridge import BoundOpenJiuwenModel, clip_marker
 from .prompt import render_skill
@@ -441,6 +442,8 @@ class ResearchTaskTool(Tool):
                 raise _failed(f"Subagent type '{subagent_type}' is not available through task_tool")
             agent = await spawner()
             result = await agent.invoke({"query": task, "conversation_id": session_id})
+        except BudgetExhausted:
+            raise
         except Exception as exc:
             logger.error("[ResearchTaskTool] Subagent %s failed: %s", subagent_type, exc)
             raise _failed(f"Subagent {subagent_type} execution failed: {exc}") from exc

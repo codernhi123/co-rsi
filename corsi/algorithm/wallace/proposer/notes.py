@@ -11,6 +11,7 @@ from typing import Any
 
 from corsi.algorithm.wallace.digester.cleaner import Wrapper
 from corsi.algorithm.wallace.surfaces import HarnessSurfaces
+from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 from .explanation import build_explanation_messages, parse_explanation
 from .hypothesis import build_hypothesis_messages, parse_hypothesis
@@ -78,6 +79,8 @@ class NoteWriter:
                 folder=folder,
                 entry=entry,
             )
+        except BudgetExhausted:
+            raise
         except Exception as exc:
             entry.update({"status": "failed", "error": error_message(exc)})
             return ""
@@ -126,6 +129,8 @@ class NoteWriter:
                     folder=folder,
                     entry=entry,
                 )
+            except BudgetExhausted:
+                raise
             except Exception as exc:
                 error = error_message(exc)
                 continue

@@ -363,7 +363,7 @@ def test_wallace_budget_exhausted_drains_handles_and_finalizes_cleanly(recipe_co
             result = run.run()
 
     assert triggered["done"] is True
-    assert result["reason"] == "wallace_search_done"
+    assert result["reason"] == "budget_exhausted"
     assert result["selected_version"] is not None
     report = read_report(directory)
     assert report["selected_version"] == result["selected_version"]

@@ -20,8 +20,20 @@ from corsi.algorithm.wallace.surfaces import LAYOUTS, SurfaceError, read_surface
 from corsi.contracts.interfaces import DiagnoseOperator
 from corsi.contracts.models import DiagnosisReport
 from corsi.substrate.configuration import ConfigurationError, fields, integer
+from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 logger = logging.getLogger(__name__)
+
+
+def _find_budget_exhausted(exc: BaseException) -> BudgetExhausted | None:
+    if isinstance(exc, BudgetExhausted):
+        return exc
+    if isinstance(exc, BaseExceptionGroup):
+        for sub in exc.exceptions:
+            found = _find_budget_exhausted(sub)
+            if found is not None:
+                return found
+    return None
 
 
 def normalize_digester_options(config: Mapping[str, Any]) -> dict[str, Any]:
@@ -234,6 +246,8 @@ class WallaceDigester(DiagnoseOperator):
                     )
                     await swarm.digest_one(node_id, task_id, cleaned, passed_episode=passed_episode)
                     succeeded.append({"node_id": node_id, "task_id": task_id, "passed_episode": passed_episode})
+                except BudgetExhausted:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         "[WallaceDigester] episode failed node=%s task=%s episode=%s (%s: %s); will re-queue",
@@ -252,9 +266,15 @@ class WallaceDigester(DiagnoseOperator):
                         }
                     )
 
-            async with asyncio.TaskGroup() as group:
-                for entry in batch:
-                    group.create_task(_digest_entry(entry))
+            try:
+                async with asyncio.TaskGroup() as group:
+                    for entry in batch:
+                        group.create_task(_digest_entry(entry))
+            except BaseExceptionGroup as group:
+                budget_exc = _find_budget_exhausted(group)
+                if budget_exc is not None:
+                    raise budget_exc from group
+                raise
 
             payload = {
                 "db_path": str(db.db_file),
