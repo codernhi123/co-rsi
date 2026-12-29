@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
 from typing import Any
 
-from corsi.contracts.models import DiagnosisReport, VersionSummary
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, VersionSummary
 from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.orchestration.context import runtime_seed
@@ -1021,6 +1021,7 @@ class _Run:
         node_snapshots = {node.node_id: node.snapshot_id for node in self.tree.nodes}
         focus = list(attempt.get("focus") or ())
         draw_num = int(attempt.get("draw"))
+        archived_digests = self._collect_archived_digests()
         context = replace(
             context,
             inputs=dict(
@@ -1047,14 +1048,35 @@ class _Run:
                     runtime=self.runtime,
                 ),
                 wallace_db_sync=self._build_db_sync(),
-                wallace_digests=self._collect_archived_digests(),
+                wallace_digests=archived_digests,
                 wallace_node_snapshots=node_snapshots,
                 wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
                 wallace_surface_history_nodes=int(surface_history_nodes),
                 wallace_run_seed=int(self.runtime.config.get("run_seed") or 0),
             ),
         )
-        diagnosis = DiagnosisReport(parent.snapshot_id, f"Improve the focus tasks: {', '.join(focus)}")
+        focus_set = set(focus)
+        diag_findings = tuple(
+            DiagnosticFinding(
+                observation=" ".join(str(row.get("digest_summary") or row.get("digest") or "").split())[:240]
+                or f"Failed episode digest for {row.get('task_id')}",
+                hypothesis=f"Address failure pattern on focus task {row.get('task_id')}.",
+                task_ids=(str(row.get("task_id")),),
+                paths=(),
+                components=(),
+                insufficient_evidence="",
+            )
+            for row in archived_digests
+            if row.get("node_id") == parent.node_id
+            and not row.get("passed_episode")
+            and str(row.get("task_id") or "") in focus_set
+        )
+        summary = (
+            f"Digested {len(diag_findings)} focus failure(s) for {parent.node_id}: {', '.join(focus)}"
+            if diag_findings
+            else f"Improve the focus tasks: {', '.join(focus)}"
+        )
+        diagnosis = DiagnosisReport(parent.snapshot_id, summary, findings=diag_findings)
         return self._call("optimize", node_id, parent=parent.snapshot_id, ctx=context, diagnosis=diagnosis, history=())
 
     def _refill(self) -> list[dict[str, Any]]:
@@ -1071,17 +1093,19 @@ class _Run:
                 break
             if stalled and self.state.get("stalled") >= stalled:
                 break
-            standings, seed_rate, weights, drawable = self.tree.standings_and_weights()
-            drawable = [
-                n for n in drawable if any(item.observed.evaluation_ids for item in n.evidence.values())
-            ]
-            if not drawable:
-                break
-            draw_number = self.tree.next_draw_number
-            node_id = draw_node_id(draw_number)
             operators = getattr(self.runtime, "operators", None)
             select_op = getattr(operators, "select", None)
             if select_op is not None and callable(getattr(self.search, "call_for_decision", None)):
+                standings, seed_rate, live_sorted = self.tree.standings()
+                drawable = [
+                    n
+                    for n in live_sorted
+                    if self.tree.failed_tasks(n) and any(item.observed.evaluation_ids for item in n.evidence.values())
+                ]
+                if not drawable:
+                    break
+                draw_number = self.tree.next_draw_number
+                node_id = draw_node_id(draw_number)
                 seed_node = self.tree.node(SEED)
                 seed_eval_id = next(
                     (ev.observed.evaluation_ids[0] for ev in seed_node.evidence.values() if ev.observed.evaluation_ids),
@@ -1112,17 +1136,19 @@ class _Run:
                 chosen_node_id = snapshot_nodes.get(selection.parent_id)
                 if chosen_node_id is None:
                     raise ValueError(f"WallaceWRSSelector returned unknown snapshot {selection.parent_id!r}")
-                draw = self.tree.record_draw(
-                    chosen_node_id,
-                    draw_number=draw_number,
-                    priority=weights.get(chosen_node_id, 0.0),
-                )
+                draw = self.tree.record_draw(chosen_node_id, draw_number=draw_number, priority=0.0)
                 parent = self.tree.node(draw.derived_from)
             else:
+                draw_number = self.tree.next_draw_number
+                node_id = draw_node_id(draw_number)
                 draw = self.tree.draw()
                 if draw is None:
                     break
                 parent = self.tree.node(draw.derived_from)
+                evidence = [receipt for item in parent.evidence.values() for receipt in item.observed.evaluation_ids]
+                if not evidence:
+                    self.tree.discard(draw.number)
+                    break
                 self.runtime.start(node_id, parent=parent.snapshot_id)
             evidence = [receipt for item in parent.evidence.values() for receipt in item.observed.evaluation_ids]
             if not evidence:

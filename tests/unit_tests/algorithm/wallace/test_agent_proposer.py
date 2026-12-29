@@ -917,3 +917,134 @@ for label, fn in (
 """
     proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+
+
+def test_a2_standard_diagnose_contract_findings_and_single_owner_wrs(monkeypatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from corsi.algorithm.wallace import orchestrator as orch_mod
+    from corsi.algorithm.wallace import tree as tree_mod
+    from corsi.algorithm.wallace.operators.select.wallace_wrs_selector import WallaceWRSSelector
+    from corsi.algorithm.wallace.tree import Observation, SearchTree, Tally
+    from corsi.contracts.validation import validate_diagnosis
+
+    # 1. Standard DiagnoseOperator.diagnose(ScopeView, rollout, ctx) without wallace_digest_batch/wallace_node_files.
+    cand_files = {
+        "agent.yaml": b"prompts:\n  system: prompts/system.md\ntools: []\nrails: []\n",
+        "prompts/system.md": b"Solve concisely.\n",
+    }
+    rollout = {
+        "snapshot_id": "snap-std",
+        "split": "train",
+        "items": [
+            {
+                "task_id": "t1",
+                "status": "graded",
+                "scores": {"resolved": 0},
+                "public_feedback": {"output": "wrong", "reason": "bad answer"},
+            }
+        ],
+    }
+    recorded: dict[str, Any] = {}
+    digester = WallaceDigester(layout="liteagent", digester_concurrency=1, max_transport_retries=0)
+    report = digester.diagnose(
+        ScopeView("snap-std", cand_files),
+        rollout,
+        DiagnoseContext(
+            call_id="std:diagnose",
+            config={"component_state_dir": str(tmp_path)},
+            inputs={"wallace_primary_metric": "resolved"},
+            model=_ScriptedWallaceModel(layout="liteagent"),
+            record=lambda name, val: recorded.__setitem__(name, val),
+        ),
+    )
+    validate_diagnosis(report, parent_id="snap-std", task_ids=("t1",))
+    assert len(report.findings) == 1
+    assert report.findings[0].task_ids == ("t1",)
+    assert len(recorded["wallace-digests"]["digests"]) == 1
+
+    # 2. _refill() with WallaceWRSSelector calls priorities() only once (inside the selector, not in orchestrator).
+    calls = {"count": 0}
+    orig_priorities = tree_mod.priorities
+    import corsi.algorithm.wallace.operators.select.wallace_wrs_selector as sel_mod
+
+    def _counting_priorities(*args, **kwargs):
+        calls["count"] += 1
+        return orig_priorities(*args, **kwargs)
+
+    monkeypatch.setattr(tree_mod, "priorities", _counting_priorities)
+    monkeypatch.setattr(sel_mod, "priorities", _counting_priorities)
+
+    run = object.__new__(orch_mod._Run)
+    run.root = "snap-seed"
+    run.tasks = ("t1",)
+    run.val_tasks = ()
+    run.metric = "resolved"
+    run.options = {
+        "proposal_concurrency": 1,
+        "episode_budget": 0,
+        "stall_draw_limit": 0,
+        "digester_concurrency": 2,
+        "search_tree_chars": 6000,
+    }
+    run.tree = SearchTree(("t1",))
+    run.tree.plant_seed("snap-seed", {"t1": Observation(Tally(4, 0), ("e-seed-t1",))})
+    run.search = SimpleNamespace(
+        call_for_decision=lambda _k, op, stage_input: op.select(
+            stage_input["versions"], stage_input["history"], stage_input["ctx"]
+        ),
+        managed_key=lambda k: k,
+    )
+    run.runtime = SimpleNamespace(
+        max_attempts=5,
+        stop_reason=lambda: None,
+        config={"run_seed": 1},
+        operators=SimpleNamespace(select=WallaceWRSSelector()),
+        start=lambda *_a, **_kw: None,
+        register_parent=lambda *_a, **_kw: None,
+        evaluation_report=lambda eid: {"evaluation_id": eid, "snapshot_id": "snap-seed", "split": "train", "items": []},
+        context=lambda aid, baseline=None: DiagnoseContext(call_id=aid, config={}, inputs={}),
+        artifact=lambda call_key, name: (
+            {
+                "digests": [
+                    {
+                        "node_id": "seed",
+                        "task_id": "t1",
+                        "passed_episode": "",
+                        "digest": "full digest",
+                        "digest_summary": "seed failed t1 due to missing check",
+                    }
+                ]
+            }
+            if name == "wallace-digests"
+            else None
+        ),
+    )
+    run.state = {
+        "attempts": {},
+        "placements": {},
+        "batches": {},
+        "work": {},
+        "episodes": 0,
+        "stalled": 0,
+        "digested": [],
+        "digest_records": {},
+        "digest_queue": [],
+        "digest_in_flight": {},
+        "digest_retries": {},
+        "digest_seq": 0,
+        "wrapper": {"prefix": [], "suffix": []},
+    }
+    run._refill()
+    assert calls["count"] == 1
+
+    # 3. _build_optimize_request populates DiagnosisReport findings from archived focus digests.
+    dkey = orch_mod._digest_key("seed", "t1", "")
+    run.state["digest_records"] = {dkey: "digest-00000001:diagnose"}
+    req = run._build_optimize_request(
+        "attempt-00000001",
+        {"draw": 1, "base": "seed", "focus": ["t1"], "ref": "e-seed-t1"},
+    )
+    diag = req["stage_input"]["diagnosis"]
+    assert len(diag.findings) == 1
+    assert "seed failed t1 due to missing check" in diag.findings[0].observation

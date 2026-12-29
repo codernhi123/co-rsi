@@ -16,7 +16,7 @@ from corsi.algorithm.wallace.digester.trace_adapter import clean_corsi_episode
 from corsi.algorithm.wallace.proposer.model_bridge import BoundChatModel, BoundOpenJiuwenModel, call_chat_model
 from corsi.algorithm.wallace.surfaces import LAYOUTS, SurfaceError, read_surfaces
 from corsi.contracts.interfaces import DiagnoseOperator
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding
 from corsi.substrate.configuration import ConfigurationError, fields, integer
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
@@ -107,9 +107,9 @@ class WallaceDigester(DiagnoseOperator):
             or (getattr(ctx, "inputs", None) or {}).get("wallace_parent_snapshot_id")
             or ""
         )
-        return asyncio.run(self._run_async(ctx, parent_id))
+        return asyncio.run(self._run_async(candidate, rollout, ctx, parent_id))
 
-    async def _run_async(self, ctx, parent_id: str) -> DiagnosisReport:
+    async def _run_async(self, candidate, rollout, ctx, parent_id: str) -> DiagnosisReport:
         inputs = dict(getattr(ctx, "inputs", None) or {})
         db = TaskDatabase(":memory:")
         try:
@@ -118,8 +118,46 @@ class WallaceDigester(DiagnoseOperator):
             if isinstance(sync_payload, Mapping):
                 await db.sync_from_payload(sync_payload)
 
-            node_files_map: Mapping[str, Any] = inputs.get("wallace_node_files") or {}
-            batch = list(inputs.get("wallace_digest_batch") or ())
+            node_files_map: dict[str, Any] = dict(inputs.get("wallace_node_files") or {})
+            candidate_files = getattr(candidate, "files", None)
+            if isinstance(candidate_files, Mapping) and candidate_files:
+                cand_node_id = str(parent_id or "")
+                if cand_node_id and cand_node_id not in node_files_map:
+                    node_files_map[cand_node_id] = candidate_files
+
+            allowed_rollout_tasks: set[str] = set()
+            if isinstance(rollout, Mapping) and isinstance(rollout.get("items"), Sequence):
+                for raw_item in rollout.get("items") or ():
+                    if isinstance(raw_item, Mapping) and raw_item.get("task_id"):
+                        allowed_rollout_tasks.add(str(raw_item["task_id"]))
+
+            raw_batch = inputs.get("wallace_digest_batch")
+            if raw_batch is not None:
+                batch = list(raw_batch)
+            elif isinstance(rollout, Mapping) and isinstance(rollout.get("items"), Sequence):
+                # Standard Co-RSI DiagnoseOperator call: derive batch directly from rollout["items"].
+                batch = []
+                default_node_id = str(parent_id or rollout.get("snapshot_id") or "")
+                for raw_item in rollout.get("items") or ():
+                    if not isinstance(raw_item, Mapping):
+                        continue
+                    tid = str(raw_item.get("task_id") or "")
+                    if not tid:
+                        continue
+                    batch.append(
+                        {
+                            "node_id": default_node_id,
+                            "task_id": tid,
+                            "passed_episode": "",
+                            "item": dict(raw_item),
+                            "artifacts": dict(raw_item.get("artifacts") or {})
+                            if isinstance(raw_item.get("artifacts"), Mapping)
+                            else {},
+                            "reference_answer": str(raw_item.get("reference_answer") or ""),
+                        }
+                    )
+            else:
+                batch = []
             if not batch:
                 payload = {"succeeded": [], "failed": []}
                 self._record(ctx, payload, [])
@@ -175,6 +213,8 @@ class WallaceDigester(DiagnoseOperator):
                 if node_id in surfaces_cache:
                     return surfaces_cache.get(node_id)
                 raw_files = node_files_map.get(node_id)
+                if not isinstance(raw_files, Mapping) and isinstance(candidate_files, Mapping) and candidate_files:
+                    raw_files = candidate_files
                 if not isinstance(raw_files, Mapping):
                     surfaces_cache[node_id] = None
                     return None
@@ -192,6 +232,7 @@ class WallaceDigester(DiagnoseOperator):
             succeeded: list[dict[str, str]] = []
             failed: list[dict[str, str]] = []
             digest_rows: list[dict[str, str]] = []
+            findings: list[DiagnosticFinding] = []
 
             async def _digest_entry(entry: Mapping[str, Any]) -> None:
                 node_id = str(entry.get("node_id") or "")
@@ -229,6 +270,18 @@ class WallaceDigester(DiagnoseOperator):
                             "digest_summary": summary_text,
                         }
                     )
+                    if not passed_episode and task_id in allowed_rollout_tasks:
+                        snippet = " ".join(summary_text.split())[:240]
+                        findings.append(
+                            DiagnosticFinding(
+                                observation=f"{node_id}/{task_id}: {snippet}",
+                                hypothesis=f"Episode failure on {task_id} indicates a harness gap to address.",
+                                task_ids=(task_id,),
+                                paths=(),
+                                components=(),
+                                insufficient_evidence="",
+                            )
+                        )
                 except BudgetExhausted:
                     raise
                 except Exception as exc:
@@ -264,7 +317,7 @@ class WallaceDigester(DiagnoseOperator):
             return DiagnosisReport(
                 parent_snapshot_id=parent_id or "wallace",
                 summary=f"digested {len(succeeded)}/{len(batch)} episodes",
-                findings=(),
+                findings=tuple(findings),
                 plan=json.dumps(payload, ensure_ascii=False),
             )
         finally:

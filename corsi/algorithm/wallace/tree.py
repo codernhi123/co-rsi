@@ -228,11 +228,11 @@ class SearchTree:
     def next_draw_number(self) -> int:
         return self._draws + 1
 
-    def standings_and_weights(self) -> tuple[list[NodeStanding], float, dict[str, float], list[Node]]:
-        """Compute WRS standings, seed pass rate, weights, and drawable nodes in deterministic node-id order."""
+    def standings(self) -> tuple[list[NodeStanding], float, list[Node]]:
+        """Compute WRS standings, seed pass rate, and live nodes without computing WRS weights."""
         live = self.live_nodes
         if not live:
-            return [], self._seed_pass_rate(), {}, []
+            return [], self._seed_pass_rate(), []
         holders: Counter[str] = Counter()
         for node in live:
             for task in node.passed_tasks:
@@ -264,12 +264,15 @@ class SearchTree:
                     failed_draws=failed_draws[node.node_id],
                 )
             )
+        return standings, seed_rate, sorted(live, key=lambda item: item.node_id)
+
+    def standings_and_weights(self) -> tuple[list[NodeStanding], float, dict[str, float], list[Node]]:
+        """Compute WRS standings, seed pass rate, weights, and drawable nodes in deterministic node-id order."""
+        standings, seed_rate, live_sorted = self.standings()
+        if not live_sorted:
+            return [], seed_rate, {}, []
         weights = priorities(standings, seed_pass_rate=seed_rate, rules=self.sampling)
-        drawable = [
-            node
-            for node in sorted(live, key=lambda item: item.node_id)
-            if weights.get(node.node_id, 0.0) > 0.0 and self.failed_tasks(node)
-        ]
+        drawable = [node for node in live_sorted if weights.get(node.node_id, 0.0) > 0.0 and self.failed_tasks(node)]
         return standings, seed_rate, weights, drawable
 
     def priorities(self) -> dict[str, float]:
