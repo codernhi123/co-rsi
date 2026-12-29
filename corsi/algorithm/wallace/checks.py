@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
+import functools
 import inspect
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
-import uuid
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -112,7 +113,6 @@ _UNSAFE_CALLS = frozenset(
         "delattr",
         "eval",
         "exec",
-        "getattr",
         "globals",
         "input",
         "locals",
@@ -217,11 +217,43 @@ _LITEAGENT_BUILTIN_CODE_FILES = frozenset(
         "rails/jev_gate.py",
     }
 )
-_LITEAGENT_RESERVED_RAILS = frozenset({"skills", "subagents", "jev_gate"})
+_LITEAGENT_RESERVED_RAILS = frozenset({"skills", "subagents"})
 _LITEAGENT_RESERVED_TOOLS = frozenset(
     {"list_files", "read_file", "write_file", "delete_file", "read_skill", "delegate"}
 )
+_RESOLVE_TIMEOUT_SECONDS = 10.0
 _TOOL_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+@functools.lru_cache(maxsize=1)
+def _liteagent_builtin_tool_names() -> frozenset[str]:
+    names = set(_LITEAGENT_RESERVED_TOOLS)
+    try:
+        from corsi.harness.liteagent import RESOURCES
+    except ImportError:
+        return frozenset(names)
+    tools_dir = Path(RESOURCES) / "tools"
+    if not tools_dir.is_dir():
+        return frozenset(names)
+    for py_file in sorted(tools_dir.glob("*.py")):
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=py_file.name)
+        except (OSError, UnicodeDecodeError, SyntaxError):
+            continue
+        for node in tree.body:
+            if not isinstance(node, ast.Assign):
+                continue
+            if not any(isinstance(t, ast.Name) and t.id == "TOOLS" for t in node.targets):
+                continue
+            try:
+                schemas = ast.literal_eval(node.value)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(schemas, list):
+                for entry in schemas:
+                    if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                        names.add(entry["name"])
+    return frozenset(names)
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +382,17 @@ def _unsafe_code(file: str, text: str) -> list[str]:
             if isinstance(func, ast.Name):
                 if func.id in _UNSAFE_CALLS:
                     errors.append(f"dangerous call '{func.id}' in {file}")
+                elif func.id == "getattr" and len(node.args) >= 2:
+                    attr_arg = node.args[1]
+                    if (
+                        isinstance(attr_arg, ast.Constant)
+                        and isinstance(attr_arg.value, str)
+                        and (
+                            attr_arg.value in _UNSAFE_DUNDER_ATTRS
+                            or (attr_arg.value.startswith("__") and attr_arg.value.endswith("__"))
+                        )
+                    ):
+                        errors.append(f"dangerous getattr access to '{attr_arg.value}' in {file}")
             elif isinstance(func, ast.Attribute):
                 if func.attr in _UNSAFE_ATTR_CALLS:
                     qname = _qualified_name(func) or func.attr
@@ -414,12 +457,20 @@ def _qualified_name(node: ast.AST) -> str:
 
 
 def _liteagent_checks(role: str, files: Mapping[str, bytes], surfaces: HarnessSurfaces) -> list[VerificationCheck]:
+    from corsi.harness.components import validate_agent
+
     failures: list[VerificationCheck] = []
     raw_cfg = files.get("agent.yaml", b"")
     try:
         cfg = yaml.safe_load(raw_cfg.decode("utf-8")) or {}
     except (UnicodeDecodeError, yaml.YAMLError) as exc:
         return [_failed(f"yaml_parse:{role}/agent.yaml", exc)]
+    try:
+        cfg = validate_agent(raw_cfg)
+    except (ValueError, yaml.YAMLError) as exc:
+        failures.append(_failed(f"agent_config:{role}", exc))
+        if not isinstance(cfg, dict):
+            cfg = {}
     prompts_cfg = cfg.get("prompts", {})
     if not isinstance(prompts_cfg, dict) or set(prompts_cfg) - {"system"}:
         failures.append(_failed(f"agent_config:{role}", "agent.yaml prompts may only select 'system'"))
@@ -436,6 +487,7 @@ def _liteagent_checks(role: str, files: Mapping[str, bytes], surfaces: HarnessSu
     if bad_tools:
         failures.append(_failed(f"agent_config:{role}", f"cannot select reserved LiteAgent tools: {bad_tools}"))
 
+    builtin_tool_names = _liteagent_builtin_tool_names()
     declared_tools: set[str] = set()
     for tool_item in surfaces.tools:
         if tool_item.name.startswith("_"):
@@ -445,8 +497,16 @@ def _liteagent_checks(role: str, files: Mapping[str, bytes], surfaces: HarnessSu
         tool_errs, names = _liteagent_tool_ast(tool_item.file, tool_item.text)
         for err in tool_errs:
             failures.append(_failed(f"tool_schema:{role}:{tool_item.name}", err))
+        is_builtin_file = tool_item.file in _LITEAGENT_BUILTIN_CODE_FILES
         for name in names:
-            if name in declared_tools:
+            if not is_builtin_file and name in builtin_tool_names:
+                failures.append(
+                    _failed(
+                        f"tool_schema:{role}:{tool_item.name}",
+                        f"duplicate tool name {name!r} collides with built-in LiteAgent tool",
+                    )
+                )
+            elif name in declared_tools:
                 failures.append(_failed(f"tool_schema:{role}:{tool_item.name}", f"duplicate tool name {name!r}"))
             declared_tools.add(name)
 
@@ -565,39 +625,70 @@ def _liteagent_rail_ast(file: str, text: str) -> str:
     return f"{file} must export a top-level class Rail(AgentRail)"
 
 
+_LITEAGENT_RESOLVE_SCRIPT = r"""
+import importlib.util, inspect, json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+items = json.loads(sys.argv[2])
+from runtime.rail_base import AgentRail as RuntimeAgentRail
+from corsi.harness.liteagent.resources.runtime.rail_base import AgentRail as NativeAgentRail
+bases = [RuntimeAgentRail] if RuntimeAgentRail is NativeAgentRail else [RuntimeAgentRail, NativeAgentRail]
+
+errors = []
+for idx, (kind, name, rel) in enumerate(items):
+    mod_name = f"_wallace_sub_{kind}_{idx}_{name}"
+    try:
+        spec = importlib.util.spec_from_file_location(mod_name, root / rel)
+        if spec is None or spec.loader is None:
+            errors.append([rel, "cannot create module spec"])
+            continue
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = module
+        spec.loader.exec_module(module)
+        if kind == "rail":
+            rail_cls = getattr(module, "Rail", None)
+            if not (isinstance(rail_cls, type) and any(issubclass(rail_cls, b) and rail_cls is not b for b in bases)):
+                errors.append([rel, "class Rail must inherit from AgentRail"])
+                continue
+            rail_cls()
+        else:
+            for entry in getattr(module, "TOOLS", ()):
+                if not isinstance(entry, dict) or not entry.get("name"):
+                    continue
+                fn_name = str(entry["name"])
+                if not inspect.iscoroutinefunction(getattr(module, fn_name, None)):
+                    errors.append([rel, f"tool {fn_name!r} must be an async def coroutine function"])
+    except BaseException as exc:
+        errors.append([rel, f"{type(exc).__name__}: {exc}"])
+    finally:
+        sys.modules.pop(mod_name, None)
+print(json.dumps(errors))
+"""
+
+
 def _liteagent_resolve_checks(
     role: str,
     files: Mapping[str, bytes],
     surfaces: HarnessSurfaces,
 ) -> list[VerificationCheck]:
-    """Load and instantiate safe LiteAgent rails/tools against native runtime.rail_base."""
+    """Load and instantiate safe LiteAgent rails/tools in an isolated subprocess with timeout."""
     from corsi.harness.liteagent import RESOURCES
-    from corsi.harness.liteagent.resources.runtime.rail_base import AgentRail as NativeAgentRail
 
-    items_to_check: list[tuple[str, Any]] = []
+    items_to_check: list[tuple[str, str, str]] = []
     for surface in CODE_SURFACES:
         for item in surfaces.items(surface):
             if item.file not in _LITEAGENT_BUILTIN_CODE_FILES:
-                items_to_check.append((surface, item))
+                items_to_check.append((surface, item.name, item.file))
     if not items_to_check:
         return []
 
-    failures: list[VerificationCheck] = []
-    loaded_names: list[str] = []
-    token = uuid.uuid4().hex
     res_dir = str(Path(RESOURCES).resolve())
-    added_sys_path = False
-    if res_dir not in sys.path:
-        sys.path.insert(0, res_dir)
-        added_sys_path = True
-    valid_bases: list[type] = [NativeAgentRail]
-    try:
-        from runtime.rail_base import AgentRail as RuntimeAgentRail  # type: ignore[import-not-found]
+    repo_root = str(Path(__file__).resolve().parents[3])
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    pp_parts = [res_dir, repo_root] + ([existing_pp] if existing_pp else [])
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(pp_parts))
 
-        if RuntimeAgentRail is not NativeAgentRail:
-            valid_bases.append(RuntimeAgentRail)
-    except ImportError:
-        pass
     with tempfile.TemporaryDirectory(prefix="wallace_lite_check_") as tmp:
         root = Path(tmp) / "pkg"
         for rel, content in files.items():
@@ -605,53 +696,30 @@ def _liteagent_resolve_checks(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         try:
-            for kind, item in items_to_check:
-                mod_name = f"_wallace_lite_{kind}_{token}_{item.name}"
-                try:
-                    spec = importlib.util.spec_from_file_location(mod_name, root / item.file)
-                    if spec is None or spec.loader is None:
-                        failures.append(_failed(f"harness_resolve:{role}:{item.file}", "cannot create module spec"))
-                        continue
-                    module = importlib.util.module_from_spec(spec)
-                    sys.modules[mod_name] = module
-                    loaded_names.append(mod_name)
-                    spec.loader.exec_module(module)
-                    if kind == "rail":
-                        rail_cls = getattr(module, "Rail", None)
-                        is_valid = isinstance(rail_cls, type) and any(
-                            issubclass(rail_cls, base) and rail_cls is not base for base in valid_bases
-                        )
-                        if not is_valid:
-                            failures.append(
-                                _failed(
-                                    f"harness_resolve:{role}:{item.file}",
-                                    "class Rail must inherit from AgentRail",
-                                )
-                            )
-                            continue
-                        rail_cls()
-                    else:
-                        tools_spec = getattr(module, "TOOLS", ())
-                        for entry in tools_spec:
-                            if not isinstance(entry, dict) or not entry.get("name"):
-                                continue
-                            fn_name = str(entry["name"])
-                            fn = getattr(module, fn_name, None)
-                            if not inspect.iscoroutinefunction(fn):
-                                failures.append(
-                                    _failed(
-                                        f"harness_resolve:{role}:{item.file}",
-                                        f"tool {fn_name!r} must be an async def coroutine function",
-                                    )
-                                )
-                except (Exception, SystemExit, KeyboardInterrupt) as exc:
-                    failures.append(_failed(f"harness_resolve:{role}:{item.file}", f"{type(exc).__name__}: {exc}"))
-        finally:
-            for mod_name in loaded_names:
-                sys.modules.pop(mod_name, None)
-            if added_sys_path and res_dir in sys.path:
-                sys.path.remove(res_dir)
-    return failures
+            proc = subprocess.run(
+                [sys.executable, "-c", _LITEAGENT_RESOLVE_SCRIPT, str(root), json.dumps(items_to_check)],
+                capture_output=True,
+                text=True,
+                timeout=_RESOLVE_TIMEOUT_SECONDS,
+                env=env,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return [
+                _failed(
+                    f"harness_resolve:{role}",
+                    f"candidate rail/tool resolution timed out after {_RESOLVE_TIMEOUT_SECONDS}s",
+                )
+            ]
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+            return [_failed(f"harness_resolve:{role}", f"subprocess failed: {detail[:500]}")]
+        last_line = (proc.stdout or "").strip().splitlines()[-1:] or [""]
+        try:
+            parsed = json.loads(last_line[0])
+        except ValueError:
+            return [_failed(f"harness_resolve:{role}", "invalid JSON output from resolve subprocess")]
+        return [_failed(f"harness_resolve:{role}:{rel}", msg) for rel, msg in parsed]
 
 
 def _deepagent_resolve_checks(role: str, files: Mapping[str, bytes]) -> list[VerificationCheck]:

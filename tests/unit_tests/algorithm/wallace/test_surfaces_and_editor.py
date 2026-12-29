@@ -246,7 +246,7 @@ def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
     cfg = yaml.safe_load(files["agent.yaml"].decode("utf-8"))
     cfg["rails"] = ["jev_gate"]
     raw_with_jev = dict(files, **{"agent.yaml": yaml.safe_dump(cfg).encode("utf-8")})
-    assert any("jev_gate" in chk.error for chk in package_checks("candidate", raw_with_jev, layout="liteagent"))
+    assert package_checks("candidate", raw_with_jev, layout="liteagent") == []
 
     # 2. Expanded unsafe imports/calls (posix, io.open, importlib, ctypes, http.client) & sibling helpers.
     for payload in (
@@ -583,7 +583,7 @@ def test_liteagent_resolve_checks_catch_runtime_import_and_constructor_errors() 
 
 def test_liteagent_prompt_only_scope_edits_system_md_directly() -> None:
     ed = CandidateEditor(
-        {"agent.yaml": b"name: lite\nmodel:\n  name: m\n", "prompts/system.md": b"old\n"},
+        {"agent.yaml": b"prompts:\n  system: prompts/system.md\n", "prompts/system.md": b"old\n"},
         layout="liteagent",
         editable_predicate=lambda p: p == "prompts/system.md",
     )
@@ -596,7 +596,7 @@ def test_liteagent_prompt_only_scope_edits_system_md_directly() -> None:
     assert "prompts/sections/system.md" not in ed.files
 
 
-def test_liteagent_native_rail_contract_and_api_reference(tmp_path: Path) -> None:
+def test_liteagent_native_rail_contract_and_api_reference(tmp_path: Path, monkeypatch) -> None:
     import shutil
 
     from corsi.algorithm.wallace.proposer.api_reference import api_table, lookup
@@ -632,5 +632,102 @@ def test_liteagent_native_rail_contract_and_api_reference(tmp_path: Path) -> Non
     (ws / "agent.yaml").write_bytes(base["agent.yaml"])
     (ws / "prompts/system.md").write_bytes(base["prompts/system.md"])
     (ws / "rails/native_r.py").write_bytes(short_rail)
+    monkeypatch.syspath_prepend(str(ws))
     bundle = load_liteagent(ws)
     assert len(bundle.rails) == 3  # skills + subagents + native_r
+
+
+def test_checks_getattr_builtin_tool_collision_subprocess_timeout_and_scope(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from corsi.algorithm.wallace import checks as checks_mod
+    from corsi.contracts.models import ScopeSpec
+
+    base = {
+        "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails: []\ntools: []\n",
+        "prompts/system.md": b"Solve.\n",
+    }
+
+    # 1. Safe getattr allowed; dunder getattr blocked.
+    safe_getattr_rail = (
+        "from runtime.rail_base import AgentRail\n"
+        "class Rail(AgentRail):\n"
+        "    async def before_model_call(self, ctx):\n"
+        "        _ = getattr(ctx, 'inputs', None)\n"
+        "        return None\n"
+    ).encode("utf-8")
+    assert (
+        package_checks(
+            "cand",
+            dict(
+                base,
+                **{
+                    "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - safe_r\ntools: []\n",
+                    "rails/safe_r.py": safe_getattr_rail,
+                },
+            ),
+            layout="liteagent",
+        )
+        == []
+    )
+    bad_getattr_rail = (
+        "from runtime.rail_base import AgentRail\n"
+        "class Rail(AgentRail):\n"
+        "    async def before_model_call(self, ctx):\n"
+        "        return getattr(ctx, '__subclasses__')\n"
+    ).encode("utf-8")
+    errs_dunder = package_checks(
+        "cand",
+        dict(
+            base,
+            **{
+                "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - bad_r\ntools: []\n",
+                "rails/bad_r.py": bad_getattr_rail,
+            },
+        ),
+        layout="liteagent",
+    )
+    assert any("dangerous getattr" in e.error for e in errs_dunder)
+
+    # 2. Duplicate built-in tool "shell" rejected by both package_checks and WallacePackageGuard.
+    dup_shell = dict(
+        base,
+        **{
+            "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails: []\ntools:\n  - shell\n",
+            "tools/custom.py": (
+                b'TOOLS = [{"name": "shell", "description": "dup", "parameters": {"type": "object", "properties": {}}}]\n'
+                b"async def shell(args, invocation):\n"
+                b"    return 'ok'\n"
+            ),
+        },
+    )
+    errs_shell = package_checks("cand", dup_shell, layout="liteagent")
+    assert any("duplicate tool name 'shell'" in e.error for e in errs_shell)
+    guard = WallacePackageGuard(layout="liteagent")
+    dec_shell = guard.check(ScopeView("p", base), ScopeView("c", dup_shell), (), None, SimpleNamespace(record=lambda *a: None))
+    assert dec_shell.accepted is False
+
+    # 3. Infinite loop during rail resolution times out cleanly in isolated subprocess.
+    monkeypatch.setattr(checks_mod, "_RESOLVE_TIMEOUT_SECONDS", 0.5)
+    hang_rail = dict(
+        base,
+        **{
+            "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - hang_r\ntools: []\n",
+            "rails/hang_r.py": (
+                b"from runtime.rail_base import AgentRail\n"
+                b"class Rail(AgentRail):\n"
+                b"    def __init__(self):\n"
+                b"        while True:\n"
+                b"            pass\n"
+            ),
+        },
+    )
+    errs_hang = package_checks("cand", hang_rail, layout="liteagent", policy="code")
+    assert any("timed out" in e.error for e in errs_hang)
+
+    # 4. WallacePackageGuard enforces ctx.scope.
+    edited = dict(base, **{"prompts/system.md": b"Changed.\n", "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - jev_gate\ntools: []\n"})
+    ctx_scoped = SimpleNamespace(scope=ScopeSpec(editable_globs=("prompts/**",)), record=lambda *a: None)
+    dec_scope = guard.check(ScopeView("p", base), ScopeView("c", edited), (), None, ctx_scoped)
+    assert dec_scope.accepted is False
+    assert "scope_violation" in dec_scope.reason

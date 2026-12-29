@@ -8,6 +8,7 @@ from corsi.algorithm.wallace.surfaces import LAYOUTS, SURFACE_NAMES, SurfaceErro
 from corsi.contracts.interfaces import FilterOperator
 from corsi.contracts.models import Decision
 from corsi.substrate.configuration import ConfigurationError, fields
+from corsi.substrate.storage.scope_guard import ScopeGuard
 
 POLICIES = ("declarative", "code")
 
@@ -48,6 +49,25 @@ class WallacePackageGuard(FilterOperator):
         self.role = role
 
     def check(self, parent, candidate, diff, rollout, ctx):
+        scope_spec = getattr(ctx, "scope", None)
+        if scope_spec is not None:
+            guard = ScopeGuard(scope_spec)
+            if isinstance(diff, (list, tuple)):
+                for violation in guard.violations(diff):
+                    reason = f"scope_violation: Scope forbids {violation.kind} of {violation.path}: {violation.access}"
+                    self._record(ctx, dict(accepted=False, stage="scope", reason=reason))
+                    return Decision(False, reason)
+            parent_files_for_scope = getattr(parent, "files", None)
+            if isinstance(parent_files_for_scope, dict) or hasattr(parent_files_for_scope, "get"):
+                for path in sorted(set(parent_files_for_scope) | set(candidate.files)):
+                    if parent_files_for_scope.get(path) == candidate.files.get(path):
+                        continue
+                    access = guard.resolve(path)
+                    if access != "editable":
+                        reason = f"scope_violation: Scope forbids modifying {path}: {access}"
+                        self._record(ctx, dict(accepted=False, stage="scope", reason=reason))
+                        return Decision(False, reason)
+
         try:
             surfaces = read_surfaces(candidate.files, package_root=self.package_root, layout=self.layout)
         except SurfaceError as exc:
