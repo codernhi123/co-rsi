@@ -141,7 +141,7 @@ def test_liteagent_surfaces_tools_rails_skills_and_guard():
 
     # Rail contract check catches unfilled ctx.extra key.
     bad_rail = (
-        "from openjiuwen.core.single_agent.rail.base import AgentRail\n"
+        "from runtime.rail_base import AgentRail\n"
         "class Rail(AgentRail):\n"
         "    async def before_model_call(self, ctx):\n"
         "        _ = ctx.extra.get('remaining_iterations')\n"
@@ -238,7 +238,7 @@ def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
             dict(
                 surface="rail",
                 name="jev_gate",
-                text="from openjiuwen.core.single_agent.rail.base import AgentRail\nclass Rail(AgentRail):\n    pass\n",
+                text="from runtime.rail_base import AgentRail\nclass Rail(AgentRail):\n    pass\n",
             )
         )
     )
@@ -361,7 +361,7 @@ def test_rail_contract_check_scoped_to_changed_rails_only() -> None:
     from corsi.algorithm.wallace.operators.filter.wallace_package_guard import WallacePackageGuard
 
     bad_rail = (
-        "from openjiuwen.core.single_agent.rail.base import AgentRail\n"
+        "from runtime.rail_base import AgentRail\n"
         "class Rail(AgentRail):\n"
         "    async def before_model_call(self, ctx):\n"
         "        _ = ctx.extra.get('remaining_iterations')\n"
@@ -478,7 +478,7 @@ def test_liteagent_rail_missing_agentrail_import_rejected() -> None:
     assert decision_bad.accepted is False
     assert "not imported or defined" in decision_bad.reason
 
-    good_rail = "from openjiuwen.core.single_agent.rail.base import AgentRail\n" + bad_rail
+    good_rail = "from runtime.rail_base import AgentRail\n" + bad_rail
     res_good = asyncio.run(editor.write(dict(surface="rail", name="valid_import", text=good_rail)))
     assert "all checks passed" in res_good
 
@@ -513,7 +513,7 @@ def test_liteagent_resolve_checks_catch_runtime_import_and_constructor_errors() 
 
     # 1. Unimported type annotation (no __future__ annotations) -> NameError
     ann_rail = (
-        "from openjiuwen.core.single_agent.rail.base import AgentRail\n"
+        "from runtime.rail_base import AgentRail\n"
         "class Rail(AgentRail):\n"
         "    async def before_model_call(self, ctx: AgentCallbackContext) -> None:\n"
         "        return None\n"
@@ -524,7 +524,7 @@ def test_liteagent_resolve_checks_catch_runtime_import_and_constructor_errors() 
     # 2. Nonexistent import -> ModuleNotFoundError
     imp_rail = (
         "import nonexistent_pkg_xyz_wallace\n"
-        "from openjiuwen.core.single_agent.rail.base import AgentRail\n"
+        "from runtime.rail_base import AgentRail\n"
         "class Rail(AgentRail):\n"
         "    pass\n"
     )
@@ -538,7 +538,7 @@ def test_liteagent_resolve_checks_catch_runtime_import_and_constructor_errors() 
 
     # 4. Broken constructor requiring argument -> TypeError
     ctor_rail = (
-        "from openjiuwen.core.single_agent.rail.base import AgentRail\n"
+        "from runtime.rail_base import AgentRail\n"
         "class Rail(AgentRail):\n"
         "    def __init__(self, required):\n"
         "        super().__init__()\n"
@@ -563,7 +563,7 @@ def test_liteagent_resolve_checks_catch_runtime_import_and_constructor_errors() 
         **{
             "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - ok_rail\ntools:\n  - ok_tool\n",
             "rails/ok_rail.py": (
-                "from openjiuwen.core.single_agent.rail import AgentCallbackContext, AgentRail\n"
+                "from runtime.rail_base import AgentCallbackContext, AgentRail\n"
                 "class Rail(AgentRail):\n"
                 "    def __init__(self) -> None:\n"
                 "        super().__init__()\n"
@@ -594,3 +594,43 @@ def test_liteagent_prompt_only_scope_edits_system_md_directly() -> None:
     assert ed.files["prompts/system.md"] == b"new"
     assert "prompts/sections.json" not in ed.files
     assert "prompts/sections/system.md" not in ed.files
+
+
+def test_liteagent_native_rail_contract_and_api_reference(tmp_path: Path) -> None:
+    import shutil
+
+    from corsi.algorithm.wallace.proposer.api_reference import api_table, lookup
+    from corsi.harness.liteagent import RESOURCES
+    from corsi.harness.liteagent.resources.runtime.workspace import load as load_liteagent
+
+    # 1. api_reference points to native LiteAgent rail_base (no openjiuwen .extra field).
+    assert api_table("liteagent")["AgentCallbackContext"] == "corsi.harness.liteagent.resources.runtime.rail_base"
+    ctx_src = lookup("AgentCallbackContext", layout="liteagent")
+    assert "self.inputs" in ctx_src and "self.extra" not in ctx_src
+
+    # 2. Candidate rails importing runtime.rail_base or full package path both pass package_checks.
+    base = {
+        "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - native_r\ntools: []\n",
+        "prompts/system.md": b"Solve.\n",
+    }
+    short_rail = (
+        "from runtime.rail_base import AgentCallbackContext, AgentRail\n"
+        "class Rail(AgentRail):\n"
+        "    async def before_model_call(self, ctx: AgentCallbackContext) -> None:\n"
+        "        return None\n"
+    ).encode("utf-8")
+    full_rail = short_rail.replace(
+        b"from runtime.rail_base import",
+        b"from corsi.harness.liteagent.resources.runtime.rail_base import",
+    )
+    assert package_checks("cand", dict(base, **{"rails/native_r.py": short_rail}), layout="liteagent") == []
+    assert package_checks("cand", dict(base, **{"rails/native_r.py": full_rail}), layout="liteagent") == []
+
+    # 3. Same candidate loads cleanly in real LiteAgent workspace.load().
+    ws = tmp_path / "ws"
+    shutil.copytree(RESOURCES, ws)
+    (ws / "agent.yaml").write_bytes(base["agent.yaml"])
+    (ws / "prompts/system.md").write_bytes(base["prompts/system.md"])
+    (ws / "rails/native_r.py").write_bytes(short_rail)
+    bundle = load_liteagent(ws)
+    assert len(bundle.rails) == 3  # skills + subagents + native_r

@@ -521,20 +521,30 @@ def _liteagent_rail_ast(file: str, text: str) -> str:
     except SyntaxError:
         return ""
     bound: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                if alias.name == "*":
-                    continue
-                bound.add(alias.asname or alias.name.split(".", 1)[0])
-        elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            bound.add(node.name)
-        elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    bound.add(target.id)
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            bound.add(node.target.id)
+
+    def _collect_bound(stmts: list[ast.stmt]) -> None:
+        for node in stmts:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    bound.add(alias.asname or alias.name.split(".", 1)[0])
+            elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                bound.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        bound.add(target.id)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                bound.add(node.target.id)
+            elif isinstance(node, ast.Try):
+                _collect_bound(node.body)
+                for handler in node.handlers:
+                    _collect_bound(handler.body)
+                _collect_bound(node.orelse)
+                _collect_bound(node.finalbody)
+
+    _collect_bound(tree.body)
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == "Rail":
             if not node.bases:
@@ -560,8 +570,9 @@ def _liteagent_resolve_checks(
     files: Mapping[str, bytes],
     surfaces: HarnessSurfaces,
 ) -> list[VerificationCheck]:
-    """Load and instantiate safe LiteAgent rails/tools in an isolated temp dir."""
-    from openjiuwen.core.single_agent.rail.base import AgentRail
+    """Load and instantiate safe LiteAgent rails/tools against native runtime.rail_base."""
+    from corsi.harness.liteagent import RESOURCES
+    from corsi.harness.liteagent.resources.runtime.rail_base import AgentRail as NativeAgentRail
 
     items_to_check: list[tuple[str, Any]] = []
     for surface in CODE_SURFACES:
@@ -574,6 +585,19 @@ def _liteagent_resolve_checks(
     failures: list[VerificationCheck] = []
     loaded_names: list[str] = []
     token = uuid.uuid4().hex
+    res_dir = str(Path(RESOURCES).resolve())
+    added_sys_path = False
+    if res_dir not in sys.path:
+        sys.path.insert(0, res_dir)
+        added_sys_path = True
+    valid_bases: list[type] = [NativeAgentRail]
+    try:
+        from runtime.rail_base import AgentRail as RuntimeAgentRail  # type: ignore[import-not-found]
+
+        if RuntimeAgentRail is not NativeAgentRail:
+            valid_bases.append(RuntimeAgentRail)
+    except ImportError:
+        pass
     with tempfile.TemporaryDirectory(prefix="wallace_lite_check_") as tmp:
         root = Path(tmp) / "pkg"
         for rel, content in files.items():
@@ -594,11 +618,10 @@ def _liteagent_resolve_checks(
                     spec.loader.exec_module(module)
                     if kind == "rail":
                         rail_cls = getattr(module, "Rail", None)
-                        if (
-                            not isinstance(rail_cls, type)
-                            or not issubclass(rail_cls, AgentRail)
-                            or rail_cls is AgentRail
-                        ):
+                        is_valid = isinstance(rail_cls, type) and any(
+                            issubclass(rail_cls, base) and rail_cls is not base for base in valid_bases
+                        )
+                        if not is_valid:
                             failures.append(
                                 _failed(
                                     f"harness_resolve:{role}:{item.file}",
@@ -626,6 +649,8 @@ def _liteagent_resolve_checks(
         finally:
             for mod_name in loaded_names:
                 sys.modules.pop(mod_name, None)
+            if added_sys_path and res_dir in sys.path:
+                sys.path.remove(res_dir)
     return failures
 
 

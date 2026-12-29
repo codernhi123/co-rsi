@@ -20,6 +20,7 @@ _TOOL = "openjiuwen.core.foundation.tool"
 _RAIL = "openjiuwen.core.single_agent.rail"
 _LLM = "openjiuwen.core.foundation.llm"
 _LITEAGENT = "corsi.harness.liteagent.resources.runtime.agent"
+_LITEAGENT_RAIL = "corsi.harness.liteagent.resources.runtime.rail_base"
 _FOLDERS = {"tool": "tools", "rail": "rails"}
 
 DEEPAGENT_API: dict[str, str] = {
@@ -38,14 +39,16 @@ DEEPAGENT_API: dict[str, str] = {
 }
 
 LITEAGENT_API: dict[str, str] = {
-    "AgentRail": _RAIL,
-    "AgentCallbackContext": _RAIL,
-    "AgentCallbackEvent": _RAIL,
-    "ModelCallInputs": _RAIL,
-    "ToolCallInputs": _RAIL,
-    "AssistantMessage": _LLM,
-    "ToolCall": _LLM,
-    "ToolMessage": _LLM,
+    "AgentRail": _LITEAGENT_RAIL,
+    "AgentCallbackContext": _LITEAGENT_RAIL,
+    "AgentCallbackEvent": _LITEAGENT_RAIL,
+    "ModelCallInputs": _LITEAGENT_RAIL,
+    "ToolCallInputs": _LITEAGENT_RAIL,
+    "AssistantResponse": _LITEAGENT_RAIL,
+    "BaseMessage": _LITEAGENT_RAIL,
+    "ToolCall": _LITEAGENT_RAIL,
+    "ToolInfo": _LITEAGENT_RAIL,
+    "ToolMessage": _LITEAGENT_RAIL,
     "ToolInvocation": _LITEAGENT,
     "Context": _LITEAGENT,
     "LiteAgent": _LITEAGENT,
@@ -94,7 +97,7 @@ def lookup(name: str, *, layout: str = "deepagent") -> str:
 def lookup_tool(*, layout: str = "deepagent") -> LocalFunction:
     """Build the layout-aware ``lookup_api`` LocalFunction tool for Wallace RSI's ReAct proposer."""
     table = api_table(layout)
-    runtime_label = "LiteAgent / openjiuwen" if layout == "liteagent" else "openjiuwen"
+    runtime_label = "LiteAgent" if layout == "liteagent" else "openjiuwen"
 
     @tool(
         name=LOOKUP_TOOL,

@@ -1,7 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Example rail: refuse a tool call the agent has already made, with the same arguments, too often."""
 
-from openjiuwen.core.single_agent.rail import AgentCallbackContext, AgentRail
+try:
+    from runtime.rail_base import AgentCallbackContext, AgentRail
+except ImportError:
+    from corsi.harness.liteagent.resources.runtime.rail_base import AgentCallbackContext, AgentRail
 
 MAX_REPEATS = 3
 

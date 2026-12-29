@@ -42,29 +42,32 @@ _LITEAGENT_CODE_RULES = """\
 8. A tool or rail is one whole Python file in tools/ or rails/, named by its lowercase module stem (for example \
 "json_check" for tools/json_check.py, or "repeated_call" for rails/repeated_call.py; never start a module name \
 with "_"). Each file stands alone: it cannot import any other file of the harness. It can import only the standard \
-library, openjiuwen and installed packages, except the names rule 9 bans.
+library, LiteAgent's runtime.rail_base, and installed packages, except the names rule 9 bans.
 9. Every tool and rail file does not read files, run processes or use the network. It must not import httpx, os, \
 pathlib, requests, shutil, socket, subprocess, sys or urllib, nor call __import__, compile, eval, exec, input or open. \
 A draft whose file does fails its checks.
 10. A LiteAgent tool module defines a single top-level static literal list named TOOLS (parsed with ast.literal_eval; \
 each entry a dict with "name", "description", and "parameters" JSON Schema of type "object") and a matching top-level \
 async def <name>(args: dict, invocation) -> str function for each declared tool (read parameters from args.get(...)). \
-Never reuse reserved tool names (list_files, read_file, write_file, delete_file, read_skill, delegate) or reserved \
-module stems (files, shell, web).
-11. A LiteAgent rail module exports a top-level zero-argument class Rail(AgentRail) (inheriting from \
-openjiuwen.core.single_agent.rail.AgentRail) and never uses reserved rail module names (skills, subagents, jev_gate). \
-Explicitly import AgentRail (and AgentCallbackContext if annotated) via \
-"from openjiuwen.core.single_agent.rail import AgentCallbackContext, AgentRail". \
+Never reuse built-in/reserved tool names (list_files, read_file, write_file, delete_file, read_skill, delegate, \
+shell, web_search, web_fetch) or reserved module stems (files, shell, web).
+11. A LiteAgent rail module exports a top-level zero-argument class Rail(AgentRail) (inheriting from LiteAgent's \
+native zero-openjiuwen runtime.rail_base.AgentRail) and never uses reserved built-in rail module names (skills, \
+subagents) or overwrites built-in rails/jev_gate.py. \
+Import AgentRail (and AgentCallbackContext if annotated) via: \
+"try:\\n    from runtime.rail_base import AgentCallbackContext, AgentRail\\nexcept ImportError:\\n    from \
+corsi.harness.liteagent.resources.runtime.rail_base import AgentCallbackContext, AgentRail". \
 LiteAgent fires only init(agent) (optional), before_model_call, after_model_call, before_tool_call, and \
 after_tool_call (never before_invoke, after_invoke, or on_*_exception). A hook that has nothing to do returns None. \
-Each episode gets a new Rail() instance; keep per-episode state on self in __init__. In before_model_call, \
+Each episode gets a new Rail() instance; keep per-episode state on self in __init__. LiteAgent's AgentCallbackContext \
+has only agent, config, session, and inputs (no ctx.extra). In before_model_call, \
 ctx.inputs.messages is a list of plain OpenAI-style dicts ({"role": ..., "content": ...}). To skip a tool call in \
-before_tool_call, set ctx.config["context"].state["_jev_skip_tool_result"] = value (never ctx.extra["_skip_tool"], \
-which LiteAgent ignores). To inject follow-up feedback when the model replies without tool calls, set \
-ctx.config["context"].state["_jev_continue_feedback"] = text. Read the model reply from ctx.inputs.response in \
-after_model_call, check response.tool_calls before calling ctx.request_force_finish({"output": text, \
-"result_type": "answer"}), never read nonexistent ctx.extra keys (task, remaining_iterations, answer_text), \
-never use before_task_iteration or ctx.push_steering, and never use _next_model_tool_choice. Keep the rail small."""
+before_tool_call, set ctx.config["context"].state["_jev_skip_tool_result"] = value. To inject follow-up feedback when \
+the model replies without tool calls, set ctx.config["context"].state["_jev_continue_feedback"] = text. Read the \
+model reply from ctx.inputs.response in after_model_call, check response.tool_calls before calling \
+ctx.request_force_finish({"output": text, "result_type": "answer"}), never read nonexistent ctx.extra keys (task, \
+remaining_iterations, answer_text), never use before_task_iteration or ctx.push_steering, and never use \
+_next_model_tool_choice. Keep the rail small."""
 
 _DEEPAGENT_ROLE_ITEMS = (
     "The harness is made of items, each one file: each prompt section, tool and rail is an item, and a skill is a "
