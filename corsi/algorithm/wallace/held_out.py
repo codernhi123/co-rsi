@@ -71,6 +71,7 @@ class _HeldOutMixin:
         held_out_map = self.state.setdefault("held_out", {})
         held_out_evals = self.state.setdefault("held_out_eval_ids", {})
         held_out_done = self.state.setdefault("held_out_done_ordinals", {})
+        imported_nodes = set(self.state.get("imported_nodes") or ())
         parallelism = self._held_out_parallelism()
         for node in entrants:
             held_out_map.setdefault(node.node_id, {task: [] for task in self.val_tasks})
@@ -91,7 +92,7 @@ class _HeldOutMixin:
                     split="val",
                     parallelism=parallelism,
                 )
-                if node.node_id != SEED:
+                if node.node_id != SEED and node.node_id not in imported_nodes:
                     request["attempt"] = node.node_id
                 requests.append(request)
                 self.state.get("work")[key] = ("held_out", node.node_id, None, ordinal)
@@ -106,6 +107,7 @@ class _HeldOutMixin:
         work: dict[str, Any] = {}
         seen: set[tuple[str, int]] = set()
         parallelism = self._held_out_parallelism()
+        imported_nodes = set(self.state.get("imported_nodes") or ())
         for entry in failures:
             node_id = str(entry.get("node_id") or "")
             ordinal = int(entry.get("ordinal") or 1)
@@ -123,7 +125,7 @@ class _HeldOutMixin:
                 split="val",
                 parallelism=parallelism,
             )
-            if node_id != SEED:
+            if node_id != SEED and node_id not in imported_nodes:
                 request["attempt"] = node_id
             requests.append(request)
             work[key] = ("held_out", node_id, None, ordinal)
@@ -158,7 +160,7 @@ class _HeldOutMixin:
                         split="val",
                         parallelism=self._held_out_parallelism(),
                     )
-                    if node_id != SEED:
+                    if node_id != SEED and node_id not in set(self.state.get("imported_nodes") or ()):
                         request["attempt"] = node_id
                     self.state.setdefault("work", {})[key] = ("held_out", node_id, None, ordinal)
                     return [request]
@@ -213,18 +215,31 @@ class _HeldOutMixin:
         if seed is None:
             return self.runtime.finish_selected(finish_reason, [self.root], self.root)
 
-        retained = []
+        imported_nodes = set(self.state.get("imported_nodes") or ())
+        terminal_fn = getattr(self.runtime, "terminal", None)
+        local_retained: list[str] = []
+        imported_live_snapshots: list[str] = []
         evidence: dict[str, str] = {}
         held_out_evals = self.state.get("held_out_eval_ids") or {}
         for node_id, placement in self.state.get("placements").items():
             if placement.get("rejected"):
                 continue
-            self._commit_decision(node_id)
+            if node_id not in imported_nodes:
+                self._commit_decision(node_id)
             node = self.tree.node(node_id)
+            if node is None:
+                continue
             own = [receipt for item in node.evidence.values() for receipt in item.observed.evaluation_ids]
             if not node.dead and own:
-                retained.append(node_id)
-                evidence[node_id] = own[0]
+                has_local_terminal = node_id not in imported_nodes
+                if has_local_terminal and callable(terminal_fn):
+                    term = terminal_fn(node_id)
+                    has_local_terminal = isinstance(term, Mapping) and term.get("status") == "search_decided"
+                if has_local_terminal:
+                    local_retained.append(node_id)
+                    evidence[node_id] = own[0]
+                else:
+                    imported_live_snapshots.append(node.snapshot_id)
 
         held_out_failures = self.state.get("held_out_failures") or []
         if (
@@ -274,9 +289,20 @@ class _HeldOutMixin:
                 self.root,
                 selected_evaluation=seed_val[0] if seed_val else None,
             )
-        return self.runtime.finish_candidate_search(
+        if winner.node_id in local_retained:
+            return self.runtime.finish_candidate_search(
+                finish_reason,
+                retained_attempts=local_retained,
+                selected_attempt=winner.node_id,
+                evaluation_id=evidence.get(winner.node_id),
+            )
+        # Winner is an imported live candidate from a parent checkpoint: its snapshot belongs
+        # to the child run's checkpoint_imported population rather than a local search_decided attempt.
+        winner_val = held_out_evals.get(winner.node_id) or []
+        retained_snapshots = list(dict.fromkeys([self.root, *imported_live_snapshots, winner.snapshot_id]))
+        return self.runtime.finish_selected(
             finish_reason,
-            retained_attempts=retained,
-            selected_attempt=winner.node_id,
-            evaluation_id=evidence.get(winner.node_id),
+            retained_snapshots,
+            winner.snapshot_id,
+            selected_evaluation=winner_val[0] if winner_val else None,
         )

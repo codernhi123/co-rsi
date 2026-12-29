@@ -167,8 +167,14 @@ def _liteagent_prompt(
                         old_full = _full_path(package_root, f"prompts/sections/{old_name}.md")
                         if editable_predicate is None or editable_predicate(old_full):
                             files.pop(old_full, None)
-                sections_meta = {"system": 10}
-                files[sys_sec_full] = files[system_full]
+                if editable_predicate is None or editable_predicate(sys_sec_full):
+                    sections_meta = {"system": 10}
+                    files[sys_sec_full] = files[system_full]
+                else:
+                    override_name = "system_base" if change.name == "system_override" else "system_override"
+                    override_full = _full_path(package_root, f"prompts/sections/{override_name}.md")
+                    sections_meta = {override_name: 10}
+                    files[override_full] = files[system_full]
     else:
         sections_meta = {"system": 10}
         if sys_sec_full not in files and system_full in files:

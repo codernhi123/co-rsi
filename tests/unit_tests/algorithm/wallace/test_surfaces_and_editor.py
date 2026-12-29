@@ -779,3 +779,34 @@ def test_m2_modular_package_prompt_only_scope_edits_system_md_directly() -> None
     assert "Directly edited live prompt." in compiled_ro
     assert "Fresh tip." in compiled_ro
     assert "Read-only legacy part." not in compiled_ro
+
+    # Same-Scope direct prompt edit followed by section addition when prompts/sections/system.md is read-only.
+    ro_sys_files = {
+        "agent.yaml": b"prompts:\n  system: prompts/system.md\n",
+        "prompts/sections.json": b'{"system": 10}\n',
+        "prompts/sections/system.md": b"Frozen seed system section.\n",
+        "prompts/system.md": b"Frozen seed system section.\n",
+    }
+    same_scope_editor = CandidateEditor(
+        ro_sys_files,
+        layout="liteagent",
+        editable_predicate=lambda path: path != "prompts/sections/system.md",
+    )
+    res_dir = asyncio.run(
+        same_scope_editor.write(dict(surface="prompt_section", name="system", text="Direct edit under mixed scope.\n"))
+    )
+    assert "all checks passed" in res_dir
+    assert asyncio.run(same_scope_editor.commit(dict(draft="d1", explanation="Direct edit"))).startswith("Committed d1")
+    same_scope_editor.round += 1
+    res_tip = asyncio.run(
+        same_scope_editor.write(dict(surface="prompt_section", name="tips", text="Added tip under same scope."))
+    )
+    assert "all checks passed" in res_tip
+    assert asyncio.run(same_scope_editor.commit(dict(draft="d2", explanation="Add tip under same scope"))).startswith(
+        "Committed d2"
+    )
+    assert same_scope_editor.files["prompts/sections/system.md"] == b"Frozen seed system section.\n"
+    compiled_mixed = same_scope_editor.files["prompts/system.md"].decode("utf-8")
+    assert "Direct edit under mixed scope." in compiled_mixed
+    assert "Added tip under same scope." in compiled_mixed
+    assert "Frozen seed system section." not in compiled_mixed

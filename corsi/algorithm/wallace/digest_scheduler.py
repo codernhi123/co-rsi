@@ -241,8 +241,11 @@ class _DigestSchedulerMixin:
         return rows
 
     def _digest_owner_attempt(self, dispatched_entries: Sequence[dict[str, Any]]) -> str | None:
-        """Pick an already-started attempt ID to own a ``wallace_digester`` call."""
-        attempts = self.state.get("attempts") or {}
+        """Pick an already-started local attempt ID to own a ``wallace_digester`` call."""
+        imported = set(self.state.get("imported_nodes") or ())
+        attempts = {
+            aid: att for aid, att in (self.state.get("attempts") or {}).items() if aid not in imported
+        }
         if not attempts:
             return None
         placements = self.state.get("placements") or {}
@@ -261,7 +264,10 @@ class _DigestSchedulerMixin:
     def _anchor_for_owner(self, owner_attempt: str):
         """Resolve ``(owner_attempt, anchor_node, anchor_eval_id)`` matching ``runtime.parent(owner_attempt)``."""
         parent_fn = getattr(self.runtime, "parent", None)
-        attempts = self.state.get("attempts") or {}
+        imported = set(self.state.get("imported_nodes") or ())
+        attempts = {
+            aid: att for aid, att in (self.state.get("attempts") or {}).items() if aid not in imported
+        }
         candidates = [owner_attempt]
         for aid in sorted(attempts):
             if aid != owner_attempt:
@@ -291,7 +297,11 @@ class _DigestSchedulerMixin:
 
     def _dispatch_digests(self) -> list[dict[str, Any]]:
         """Dispatch a ``wallace_digester`` batch respecting the global ``digester_concurrency`` cap."""
-        if self.tree.node(SEED) is None or self.runtime.stop_reason() or not (self.state.get("attempts") or ()):
+        imported = set(self.state.get("imported_nodes") or ())
+        local_attempts = {
+            aid: att for aid, att in (self.state.get("attempts") or {}).items() if aid not in imported
+        }
+        if self.tree.node(SEED) is None or self.runtime.stop_reason() or not local_attempts:
             return []
         in_flight_map = self.state.setdefault("digest_in_flight", {})
         slots_used = sum(len(items) for items in in_flight_map.values())

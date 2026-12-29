@@ -21,7 +21,7 @@ from corsi.algorithm.wallace.operators.optimize.wallace_proposer import WallaceA
 from corsi.algorithm.wallace.orchestrator import Orchestrator
 from corsi.algorithm.wallace.tree import BLANK_ROOT, SEED
 from corsi.contracts.interfaces import CandidateWorkspace, DiagnoseContext, OptimizeContext
-from corsi.contracts.validation import validate_diagnosis
+from corsi.contracts.validation import InvalidOperatorOutput, validate_diagnosis
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
@@ -385,6 +385,9 @@ class _InProcessRuntime:
         self.diagnose_state_dir.mkdir(parents=True, exist_ok=True)
         self.optimize_state_dir.mkdir(parents=True, exist_ok=True)
         self._results_by_key: dict[str, Any] = {}
+        self._recorded_generations: set[str] = set()
+        self._terminals: dict[str, dict[str, Any]] = {}
+        self.imported_population: set[str] = set()
 
     def stop_reason(self) -> str | None:
         return self._stop_reason
@@ -432,7 +435,11 @@ class _InProcessRuntime:
         *,
         reference_evaluations: list[str],
     ) -> None:
-        _ = (attempt_id, parent, mutation, report, reference_evaluations)
+        _ = (parent, mutation, report, reference_evaluations)
+        self._recorded_generations.add(attempt_id)
+
+    def terminal(self, attempt_id: str) -> dict[str, Any] | None:
+        return self._terminals.get(attempt_id)
 
     def commit_candidate_decision(
         self,
@@ -446,10 +453,17 @@ class _InProcessRuntime:
         reference_evaluations: list[str],
         optimize_key: str | None = None,
     ) -> None:
-        # Enforce real Co-RSI archive.py:537-547 invariants!
+        # Enforce real Co-RSI archive.py:537-547 & runtime.py:690 invariants!
         assert candidate_evaluations, "Co-RSI archive.py forbids empty candidate_evaluations"
         assert len(candidate_evaluations) == len(set(candidate_evaluations)), "duplicate candidate_evaluations"
         assert len(reference_evaluations) == len(set(reference_evaluations)), "duplicate reference_evaluations"
+        for source in attachments.values():
+            if source not in self._recorded_generations:
+                raise InvalidOperatorOutput("Source requires one recorded generation")
+        self._terminals[attempt_id] = {
+            "status": "search_decided",
+            "candidate": {"snapshot_id": candidate_id},
+        }
         self.committed_decisions.append(
             {
                 "attempt_id": attempt_id,
@@ -488,6 +502,12 @@ class _InProcessRuntime:
     def finish_selected(
         self, reason: str, retained: list[str], selected: str, *, selected_evaluation: str | None = None
     ) -> dict[str, Any]:
+        allowed = {self.root_snapshot_id} | self.imported_population
+        for snap_id in retained:
+            if snap_id not in allowed:
+                raise ValueError("Version must have a recorded retention decision")
+        if selected is not None and selected not in retained:
+            raise ValueError("Final selection must belong to the retained output versions")
         return {
             "reason": reason,
             "retained": list(retained),
@@ -498,6 +518,15 @@ class _InProcessRuntime:
     def finish_candidate_search(
         self, reason: str, *, retained_attempts: list[str], selected_attempt: str, evaluation_id: str | None = None
     ) -> dict[str, Any]:
+        for attempt in retained_attempts:
+            term = self.terminal(attempt)
+            if term is None or term.get("status") != "search_decided":
+                raise InvalidOperatorOutput("Search output requires committed candidate decisions")
+        sel = self.terminal(selected_attempt)
+        if sel is None or sel.get("status") != "search_decided":
+            raise InvalidOperatorOutput("Selected attempt requires a committed search decision")
+        if selected_attempt not in retained_attempts:
+            raise InvalidOperatorOutput("Selected attempt must belong to the search output")
         return {
             "reason": reason,
             "retained_attempts": list(retained_attempts),
@@ -891,6 +920,8 @@ def test_wallace_e2e_liteagent_mid_run_checkpoint_resume(tmp_path: Path) -> None
     rt2.snapshots.update(rt1.snapshots)
     rt2.eval_reports.update(rt1.eval_reports)
     rt2.committed_decisions.extend(rt1.committed_decisions)
+    rt2._terminals.update(rt1._terminals)
+    rt2._recorded_generations.update(rt1._recorded_generations)
 
     # Trigger held-out phase on resumed state by queuing a single sync/finish cycle:
     # Since search.pending is empty when work={}, verify SearchTree.from_state + _finish picks attempt-00000001 cleanly
@@ -1773,3 +1804,181 @@ def test_c2_out_of_order_held_out_ordinals_end_of_train_branch_and_same_run_dige
     )
     Orchestrator().run(SimpleNamespace(runtime=rt_same, root=rt_same.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
     assert legacy_key not in saved_ref["digested"]
+
+
+def test_c2_branch_with_admitted_candidate_finalizes_imported_and_local_winners_cleanly(tmp_path: Path) -> None:
+    """Branch importing a checkpoint with an already-admitted live candidate (no local terminal event):
+    (1) when the imported candidate wins, finalizes via finish_selected using imported population;
+    (2) when a new local candidate placed under the imported candidate wins, omits imported attachment
+    and passes only local_retained to finish_candidate_search."""
+    from corsi.algorithm.wallace.measurement import GapRules, Tally
+    from corsi.algorithm.wallace.tree import Observation, PlacementRules, SearchTree
+
+    def _build_imported_tree_state(rt: _InProcessRuntime) -> tuple[str, dict[str, Any]]:
+        cand1_files = dict(
+            _liteagent_seed_files(),
+            **{"prompts/system.md": b"Improved candidate 1.\n"},
+        )
+        cand1_snap = "snap-imported-1"
+        rt.snapshots[cand1_snap] = cand1_files
+        rt.imported_population.add(cand1_snap)
+        rt.eval_reports["e-seed-t1"] = _make_liteagent_eval_report(
+            "e-seed-t1", rt.root_snapshot_id, "train", "t1", False, shell_output="fail", answer="0"
+        )
+        rt.eval_reports["e-seed-t2"] = _make_liteagent_eval_report(
+            "e-seed-t2", rt.root_snapshot_id, "train", "t2", False, shell_output="fail", answer="0"
+        )
+        rt.eval_reports["e-c1-t1"] = _make_liteagent_eval_report(
+            "e-c1-t1", cand1_snap, "train", "t1", True, shell_output="ok", answer="1"
+        )
+        rt.eval_reports["e-c1-t2"] = _make_liteagent_eval_report(
+            "e-c1-t2", cand1_snap, "train", "t2", False, shell_output="fail", answer="0"
+        )
+        tree = SearchTree(("t1", "t2"), gap=GapRules(task_episodes=1), placement=PlacementRules())
+        tree.plant_seed(
+            rt.root_snapshot_id,
+            {
+                "t1": Observation(Tally(measured=1, passes=0), ("e-seed-t1",)),
+                "t2": Observation(Tally(measured=1, passes=0), ("e-seed-t2",)),
+            },
+        )
+        d1 = tree.draw()
+        assert d1 is not None
+        outcome1 = tree.place(
+            d1.number,
+            "attempt-00000001",
+            cand1_snap,
+            {
+                "t1": Observation(Tally(measured=1, passes=1), ("e-c1-t1",)),
+                "t2": Observation(Tally(measured=1, passes=0), ("e-c1-t2",)),
+            },
+        )
+        assert not outcome1.node.dead
+        state = dict(
+            phase="train",
+            tree=tree.to_state(),
+            work={},
+            attempts={
+                "attempt-00000001": dict(
+                    draw=d1.number,
+                    base=SEED,
+                    focus=["t1"],
+                    ref="e-seed-t1",
+                    snapshot=cand1_snap,
+                    waiting_digest=False,
+                    required_digests=[],
+                    optimize_key="parent-opt-1",
+                )
+            },
+            batches={},
+            placements={
+                "attempt-00000001": dict(
+                    derived_from=SEED,
+                    placed_under=SEED,
+                    dead=False,
+                    reason=outcome1.reason,
+                    climbed=False,
+                )
+            },
+            committed_decisions=["attempt-00000001"],
+            episodes=4,
+            stalled=0,
+            admitted_snapshots={rt.root_snapshot_id: SEED, cand1_snap: "attempt-00000001"},
+            held_out={},
+            held_out_eval_ids={},
+            held_out_done_ordinals={},
+            held_out_failures=[],
+            held_out_retries={},
+            held_out_recovery_round=0,
+            digested=[],
+            digest_queue=[],
+            digest_in_flight={},
+            digest_retries={},
+            digest_records={},
+            digest_seq=0,
+            wrapper=dict(prefix=[], suffix=[]),
+            checkpoint_index=1,
+            pending_checkpoint_index=None,
+        )
+        return cand1_snap, state
+
+    # Case 1: Imported candidate wins (max_attempts=1 so no new draws; transitions straight to held-out Val).
+    rt1 = _InProcessRuntime(
+        tmp_path=tmp_path / "branch_imported_winner",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1", "t2"),
+        val_tasks=("v1",),
+        score_fn=lambda snap, _f, _sp, _t: (snap == "snap-imported-1", "ok" if snap == "snap-imported-1" else "fail", "1"),
+        proposer_scripts={},
+        max_attempts=1,
+        layout="liteagent",
+    )
+    cand1_snap, imp_state1 = _build_imported_tree_state(rt1)
+    rt1.import_round = lambda method: (1, imp_state1)  # type: ignore[attr-defined]
+    seen_ho_attempts: list[Any] = []
+    orig_exec1 = rt1.execute_request
+
+    def _track_ho1(req: dict[str, Any], managed_key: str) -> _ManagedResult:
+        if req["kind"] == "evaluation" and req.get("split") == "val":
+            seen_ho_attempts.append((req["snapshot_id"], req.get("attempt")))
+        return orig_exec1(req, managed_key)
+
+    rt1.execute_request = _track_ho1  # type: ignore[method-assign]
+    out1 = Orchestrator().run(
+        SimpleNamespace(runtime=rt1, root=rt1.root_snapshot_id, config={"gap": {"task_episodes": 1}, "held_out_episodes": 1})
+    )
+    assert out1["selected"] == cand1_snap
+    assert cand1_snap in out1["retained"]
+    assert out1["selected_evaluation"] is not None
+    # Imported candidate held-out request must NOT set attempt="attempt-00000001".
+    assert (cand1_snap, None) in seen_ho_attempts
+
+    # Case 2: New local candidate placed under the imported candidate wins -> commits cleanly without imported attachment.
+    script_child = [
+        {
+            "tool_calls": [
+                {
+                    "id": "w1",
+                    "name": "write_draft",
+                    "arguments": {
+                        "surface": "prompt_section",
+                        "name": "system",
+                        "text": "Child winner solving both t1 and t2.\n",
+                    },
+                }
+            ]
+        },
+        {
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "name": "commit_draft",
+                    "arguments": {"draft": "d1", "explanation": "Solve t1 and t2"},
+                }
+            ]
+        },
+        {"content": "Done."},
+    ]
+    rt2 = _InProcessRuntime(
+        tmp_path=tmp_path / "branch_local_winner",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1", "t2"),
+        val_tasks=(),
+        score_fn=lambda snap, files, _sp, tid: (
+            b"Child winner" in files.get("prompts/system.md", b""),
+            "ok",
+            "1",
+        ),
+        proposer_scripts={"attempt-00000002": script_child},
+        max_attempts=2,
+        layout="liteagent",
+    )
+    _cand1_snap2, imp_state2 = _build_imported_tree_state(rt2)
+    rt2.import_round = lambda method: (1, imp_state2)  # type: ignore[attr-defined]
+    out2 = Orchestrator().run(
+        SimpleNamespace(runtime=rt2, root=rt2.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    )
+    assert out2["selected_attempt"] == "attempt-00000002"
+    assert out2["retained_attempts"] == ["attempt-00000002"]
+    assert rt2.committed_decisions[-1]["attempt_id"] == "attempt-00000002"
+    assert rt2.committed_decisions[-1]["attachments"] == {}

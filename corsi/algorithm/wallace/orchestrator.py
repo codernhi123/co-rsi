@@ -120,6 +120,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             stalled=0,
             admitted_hashes={root_hash: SEED} if root_hash else {},
             admitted_snapshots={self.root: SEED},
+            imported_nodes=[],
             held_out={},
             held_out_eval_ids={},
             held_out_done_ordinals={},
@@ -170,6 +171,14 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         self.state["digest_in_flight"] = {}
         self.state["digest_sync_failures"] = 0
         self.state["pending_checkpoint_index"] = None
+        imported_nodes = set(self.state.get("imported_nodes") or ())
+        for node in self.tree.nodes:
+            if node.node_id != SEED:
+                imported_nodes.add(node.node_id)
+        for nid in self.state.get("committed_decisions") or ():
+            if nid != SEED:
+                imported_nodes.add(str(nid))
+        self.state["imported_nodes"] = sorted(imported_nodes)
         self._prune_unavailable_digests()
 
         batches = self.state.setdefault("batches", {})
@@ -487,7 +496,12 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         )
         attempt = self.state.get("attempts").get(node_id) or {}
         parent = placement.get("placed_under")
-        attachments = {} if parent in (SEED, BLANK_ROOT) else dict(placed_under=parent)
+        imported_nodes = set(self.state.get("imported_nodes") or ())
+        attachments = (
+            {}
+            if parent in (SEED, BLANK_ROOT) or parent in imported_nodes
+            else dict(placed_under=parent)
+        )
         borrowed = self._inherited_sources(node)
         ref_evals = list(dict.fromkeys(receipt for _, receipt in borrowed))
         if own:
