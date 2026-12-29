@@ -1065,7 +1065,9 @@
         "tests/unit_tests/algorithm/wallace/test_digester_and_db.py",
         "tests/unit_tests/algorithm/wallace/test_notes_and_prompts.py",
         "tests/unit_tests/algorithm/wallace/test_agent_proposer.py",
-        "tests/unit_tests/algorithm/wallace/test_orchestrator_loop.py"
+        "tests/unit_tests/algorithm/wallace/test_orchestrator_loop.py",
+        "tests/unit_tests/orchestration/common/test_operator_layout.py",
+        "tests/unit_tests/experiments/test_public_research_recipes.py"
       ]
     }
   }
