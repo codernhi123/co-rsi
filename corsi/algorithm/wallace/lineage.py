@@ -10,6 +10,7 @@ from typing import Any
 
 from corsi.contracts.validation import InvalidOperatorOutput
 
+from .surfaces import normalize_diff_files
 from .tree import BLANK_ROOT, Node, SearchTree
 
 logger = logging.getLogger(__name__)
@@ -67,33 +68,6 @@ def read_edits(runtime, optimize_key: str) -> list[dict[str, Any]]:
     return [entry for entry in recorded if isinstance(entry, dict)]
 
 
-def _normalize_diff_files(
-    before_files: Mapping[str, bytes],
-    after_files: Mapping[str, bytes],
-) -> tuple[dict[str, bytes], dict[str, bytes]]:
-    """Project LiteAgent virtual prompt sections cleanly so compiled files do not duplicate diffs."""
-    before = dict(before_files)
-    after = dict(after_files)
-    prefixes = {
-        path[: -len("prompts/sections.json")]
-        for path in (*before, *after)
-        if path == "prompts/sections.json" or path.endswith("/prompts/sections.json")
-    }
-    for prefix in prefixes:
-        sec_json = f"{prefix}prompts/sections.json"
-        sys_md = f"{prefix}prompts/system.md"
-        sec_sys = f"{prefix}prompts/sections/system.md"
-        if sec_json not in before and sec_sys not in before and sys_md in before:
-            before[sec_sys] = before[sys_md]
-        if sec_json not in after and sec_sys not in after and sys_md in after:
-            after[sec_sys] = after[sys_md]
-        before.pop(sec_json, None)
-        after.pop(sec_json, None)
-        before.pop(sys_md, None)
-        after.pop(sys_md, None)
-    return before, after
-
-
 def unified_snapshot_diff(
     before_files: Mapping[str, bytes],
     after_files: Mapping[str, bytes],
@@ -102,7 +76,7 @@ def unified_snapshot_diff(
     after_id: str,
 ) -> str:
     """Compute a unified diff over UTF-8 files between two visible snapshot views."""
-    norm_before, norm_after = _normalize_diff_files(before_files, after_files)
+    norm_before, norm_after = normalize_diff_files(before_files, after_files)
     chunks: list[str] = []
     for path in sorted(set(norm_before) | set(norm_after)):
         old_raw = norm_before.get(path)

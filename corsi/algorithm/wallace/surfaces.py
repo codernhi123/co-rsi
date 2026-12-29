@@ -347,3 +347,30 @@ def _read_liteagent_surfaces(files: Mapping[str, bytes]) -> HarnessSurfaces:
         tools=tuple(tools),
         rails=tuple(rails),
     )
+
+
+def normalize_diff_files(
+    before_files: Mapping[str, bytes],
+    after_files: Mapping[str, bytes],
+) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """Project LiteAgent virtual prompt sections cleanly so compiled files do not duplicate diffs."""
+    before = dict(before_files)
+    after = dict(after_files)
+    prefixes = {
+        path[: -len("prompts/sections.json")]
+        for path in (*before, *after)
+        if path == "prompts/sections.json" or path.endswith("/prompts/sections.json")
+    }
+    for prefix in prefixes:
+        sec_json = f"{prefix}prompts/sections.json"
+        sys_md = f"{prefix}prompts/system.md"
+        sec_sys = f"{prefix}prompts/sections/system.md"
+        if sec_json not in before and sec_sys not in before and sys_md in before:
+            before[sec_sys] = before[sys_md]
+        if sec_json not in after and sec_sys not in after and sys_md in after:
+            after[sec_sys] = after[sys_md]
+        before.pop(sec_json, None)
+        after.pop(sec_json, None)
+        before.pop(sys_md, None)
+        after.pop(sys_md, None)
+    return before, after

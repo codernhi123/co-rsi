@@ -16,16 +16,13 @@ Reference repository:
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
-import json
 import logging
-from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
 from typing import Any
 
 from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, VersionSummary
-from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
+from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.orchestration.context import runtime_seed
 from corsi.substrate.execution.supervisor import decode
@@ -33,30 +30,38 @@ from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 from .checkpoint import collect_wallace_snapshots
 from .config import normalize_config, prepare, validate_loop
+from .digest_scheduler import (
+    _DIGEST_KEY_SEP,
+    _MAX_DIGEST_RETRIES,
+    _PASSED_DIGESTS_PER_TASK,
+    _digest_key,
+    _DigestSchedulerMixin,
+)
 from .digester.cleaner import find_wrapper
 from .digester.trace_adapter import extract_task_prompt
-from .lineage import compute_node_diff, lineage_payload, read_edits, read_notes
+from .held_out import _MAX_HELD_OUT_RETRIES, _HeldOutMixin
+from .lineage import compute_node_diff, lineage_payload
 from .measurement import GapRules, Tally, measurement_step
 from .sampling import SamplingRules
 from .search_tree import draw_node_id, render_search_tree, tree_view
-from .selection import finalists, rank_finalists
 from .tree import BLANK_ROOT, SEED, Observation, PlacementRules, SearchTree
 
-__all__ = ["Orchestrator", "normalize_config", "prepare", "validate_loop"]
+__all__ = [
+    "Orchestrator",
+    "_DIGEST_KEY_SEP",
+    "_MAX_DIGEST_RETRIES",
+    "_MAX_HELD_OUT_RETRIES",
+    "_PASSED_DIGESTS_PER_TASK",
+    "_digest_key",
+    "normalize_config",
+    "prepare",
+    "validate_loop",
+]
 
 logger = logging.getLogger(__name__)
 
 configurable_operators = ("select", "diagnose", "optimize", "filter")
 required_training_splits = frozenset({"train"})
-
-_PASSED_DIGESTS_PER_TASK = 2
-_MAX_DIGEST_RETRIES = 2
-_MAX_HELD_OUT_RETRIES = 1
-_DIGEST_KEY_SEP = "\x1f"
-
-
-def _digest_key(node_id: str, task_id: str, passed_episode: str = "") -> str:
-    return f"{node_id}{_DIGEST_KEY_SEP}{task_id}{_DIGEST_KEY_SEP}{passed_episode}"
 
 
 def _content_hash(files: dict[str, bytes]) -> str:
@@ -79,7 +84,7 @@ class Orchestrator:
         return _Run(ctx).run()
 
 
-class _Run:
+class _Run(_DigestSchedulerMixin, _HeldOutMixin):
     def __init__(self, ctx) -> None:
         self.runtime = ctx.runtime
         self.root = ctx.root
@@ -267,158 +272,6 @@ class _Run:
             self._drain_search(search)
         return self._finish()
 
-    def _should_start_held_out(self, pending_successors: list) -> bool:
-        if self.state.get("phase") != "train":
-            return False
-        if self.runtime.stop_reason():
-            return False
-        if not self.val_tasks or self.tree.node(SEED) is None:
-            return False
-        if pending_successors or self.state.get("work"):
-            return False
-        return True
-
-    def _held_out_parallelism(self) -> int:
-        desired = max(1, len(self.val_tasks))
-        coord = getattr(getattr(self.runtime, "_kernel", None), "coordinator", None)
-        if coord is not None:
-            search_limit = getattr(coord, "search_limit", None)
-            compute_limit = getattr(coord, "compute_limit", None)
-            for limit in (search_limit, compute_limit):
-                if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
-                    desired = min(desired, limit)
-        else:
-            config = getattr(self.runtime, "config", None)
-            if isinstance(config, Mapping):
-                for root in (config, config.get("loop")):
-                    if not isinstance(root, Mapping):
-                        continue
-                    scheduling = root.get("scheduling")
-                    quotas = scheduling.get("quotas") if isinstance(scheduling, Mapping) else None
-                    if not isinstance(quotas, Mapping):
-                        continue
-                    search_q = quotas.get("search")
-                    compute_q = quotas.get("compute")
-                    frontier = search_q.get("frontier") if isinstance(search_q, Mapping) else None
-                    slots = compute_q.get("slots") if isinstance(compute_q, Mapping) else None
-                    for limit in (frontier, slots):
-                        if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
-                            desired = min(desired, limit)
-        return max(1, desired)
-
-    def _start_held_out(self) -> list[dict[str, Any]]:
-        self.state["phase"] = "held_out"
-        seed = self.tree.node(SEED)
-        entrants = finalists(seed, self.tree.live_nodes, self.options.get("held_out_top_k"))
-        episodes = self.options.get("held_out_episodes")
-        requests = []
-        held_out_map = self.state.setdefault("held_out", {})
-        held_out_evals = self.state.setdefault("held_out_eval_ids", {})
-        parallelism = self._held_out_parallelism()
-        for node in entrants:
-            held_out_map.setdefault(node.node_id, {task: [] for task in self.val_tasks})
-            held_out_evals.setdefault(node.node_id, [])
-            for ordinal in range(1, episodes + 1):
-                key = f"held-out:{node.node_id}:{ordinal}"
-                request = dict(
-                    kind="evaluation",
-                    key=key,
-                    snapshot_id=node.snapshot_id,
-                    split="val",
-                    parallelism=parallelism,
-                )
-                if node.node_id != SEED:
-                    request["attempt"] = node.node_id
-                requests.append(request)
-                self.state.get("work")[key] = ("held_out", node.node_id, None, ordinal)
-        return requests
-
-    def _build_held_out_recovery_requests(
-        self,
-        failures: Sequence[dict[str, Any]],
-        recovery_round: int,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        requests: list[dict[str, Any]] = []
-        work: dict[str, Any] = {}
-        seen: set[tuple[str, int]] = set()
-        parallelism = self._held_out_parallelism()
-        for entry in failures:
-            node_id = str(entry.get("node_id") or "")
-            ordinal = int(entry.get("ordinal") or 1)
-            if not node_id or (node_id, ordinal) in seen:
-                continue
-            node = self.tree.node(node_id)
-            if node is None:
-                continue
-            seen.add((node_id, ordinal))
-            key = f"held-out-rec-{recovery_round}:{node_id}:{ordinal}"
-            request = dict(
-                kind="evaluation",
-                key=key,
-                snapshot_id=node.snapshot_id,
-                split="val",
-                parallelism=parallelism,
-            )
-            if node_id != SEED:
-                request["attempt"] = node_id
-            requests.append(request)
-            work[key] = ("held_out", node_id, None, ordinal)
-        return requests, work
-
-    def _held_out_done(
-        self,
-        result,
-        node_id: str,
-        ordinal: int = 1,
-        *,
-        recovery_round: int = 0,
-    ) -> list[dict[str, Any]]:
-        if result.failed or result.value is None or not result.value.get("complete"):
-            if result.failed or result.value is None:
-                reason = str(getattr(result, "error", None) or "failed_or_missing_report")
-            else:
-                reason = "incomplete_report"
-            slot = f"{node_id}:{ordinal}:rr{recovery_round}" if recovery_round else f"{node_id}:{ordinal}"
-            retries = self.state.setdefault("held_out_retries", {})
-            count = int(retries.get(slot, 0)) + 1
-            if count <= _MAX_HELD_OUT_RETRIES and not self.runtime.stop_reason():
-                node = self.tree.node(node_id)
-                if node is not None:
-                    retries[slot] = count
-                    suffix = f"rr{recovery_round}:r{count}" if recovery_round else f"r{count}"
-                    key = f"held-out:{node_id}:{ordinal}:{suffix}"
-                    request = dict(
-                        kind="evaluation",
-                        key=key,
-                        snapshot_id=node.snapshot_id,
-                        split="val",
-                        parallelism=self._held_out_parallelism(),
-                    )
-                    if node_id != SEED:
-                        request["attempt"] = node_id
-                    self.state.setdefault("work", {})[key] = ("held_out", node_id, None, ordinal)
-                    return [request]
-            self.state.setdefault("held_out_failures", []).append(
-                dict(key=result.key, node_id=node_id, ordinal=ordinal, reason=reason)
-            )
-            return []
-        report = result.value
-        eval_id = report.get("evaluation_id")
-        if eval_id:
-            self.state.setdefault("held_out_eval_ids", {}).setdefault(node_id, []).append(eval_id)
-        node_tasks = self.state.setdefault("held_out", {}).setdefault(node_id, {})
-        for item in report.get("items") or ():
-            task_id = item.get("task_id")
-            if task_id not in self.val_tasks:
-                continue
-            verdict = None
-            if item.get("status") == "graded" or item.get("score_source") == "failure":
-                score = (item.get("scores") or {}).get(self.metric)
-                if score in (0, 1):
-                    verdict = bool(score)
-            node_tasks.setdefault(task_id, []).append(verdict)
-        return []
-
     def _start_measurement(self, node_id: str, snapshot_id: str) -> list[dict[str, Any]]:
         tasks = {task: dict(checkpoint=0, pending=0, episodes=[]) for task in self.tasks}
         self.state.get("batches")[node_id] = dict(snapshot=snapshot_id, tasks=tasks)
@@ -546,8 +399,6 @@ class _Run:
         self.state["stalled"] = self.state.get("stalled") + 1 if outcome.node.dead else 0
         self.state["digest_sync_failures"] = 0
         self._commit_decision(node_id)
-        # Upstream Wallace hybrid digestion (42d8b996): eagerly digest each placed candidate's
-        # own focus tasks (live or dead) at background priority 1.
         self._enqueue_node_digests(node_id, list(attempt.get("focus") or ()), priority=1)
         self._checkpoint_dirty = True
 
@@ -613,396 +464,6 @@ class _Run:
         self.state["checkpoint_index"] = idx
         snapshots = list(collect_wallace_snapshots(self.state))
         commit_fn("wallace", idx, self.state, snapshots)
-
-    def _node_episode_targets(self, node_id: str, task_ids: Sequence[str]) -> list[dict[str, Any]]:
-        """Select first failed episode + up to 2 passed episodes per task for ``node_id``."""
-        node = self.tree.node(node_id)
-        if node is None:
-            return []
-        targets: list[dict[str, Any]] = []
-        for task_id in task_ids:
-            ev = node.evidence.get(task_id)
-            if ev is None or not ev.observed.evaluation_ids:
-                continue
-            failed_eval: str | None = None
-            passed_evals: list[tuple[str, str]] = []
-            for idx, eval_id in enumerate(ev.observed.evaluation_ids, start=1):
-                try:
-                    report = self.runtime.evaluation_report(eval_id)
-                except (KeyError, ValueError, OSError, InvalidEvaluationResult):
-                    continue
-                item = next((entry for entry in (report.get("items") or ()) if entry.get("task_id") == task_id), None)
-                if item is None:
-                    continue
-                passed = self._item_passed(item)
-                if passed is True:
-                    if len(passed_evals) < _PASSED_DIGESTS_PER_TASK:
-                        passed_evals.append((f"r{idx:03d}", eval_id))
-                elif passed is False and failed_eval is None:
-                    failed_eval = eval_id
-            if failed_eval is not None:
-                targets.append(
-                    dict(
-                        key=_digest_key(node_id, task_id, ""),
-                        node_id=node_id,
-                        task_id=task_id,
-                        passed_episode="",
-                        eval_id=failed_eval,
-                    )
-                )
-            for ep_id, eval_id in passed_evals:
-                targets.append(
-                    dict(
-                        key=_digest_key(node_id, task_id, ep_id),
-                        node_id=node_id,
-                        task_id=task_id,
-                        passed_episode=ep_id,
-                        eval_id=eval_id,
-                    )
-                )
-        return targets
-
-    def _item_passed(self, item: dict[str, Any]) -> bool | None:
-        if item.get("status") != "graded" and item.get("score_source") != "failure":
-            return None
-        scores = item.get("scores") or {}
-        score = scores.get(self.metric)
-        if isinstance(score, (int, float)) and not isinstance(score, bool):
-            return float(score) >= 1.0
-        return None
-
-    def _enqueue_node_digests(self, node_id: str, task_ids: Sequence[str], *, priority: int) -> list[str]:
-        """Enqueue missing digest items for ``(node_id, task_ids)`` and return all expected keys."""
-        targets = self._node_episode_targets(node_id, task_ids)
-        digested = set(self.state.get("digested") or ())
-        in_flight = {
-            entry.get("key") for batch in (self.state.get("digest_in_flight") or {}).values() for entry in batch
-        }
-        queue = self.state.setdefault("digest_queue", [])
-        queued_by_key = {entry.get("key"): entry for entry in queue}
-        retries = self.state.get("digest_retries") or {}
-        required_keys: list[str] = []
-        for target in targets:
-            key = target["key"]
-            required_keys.append(key)
-            if key in digested or key in in_flight or int(retries.get(key, 0)) >= _MAX_DIGEST_RETRIES:
-                continue
-            existing = queued_by_key.get(key)
-            if existing is not None:
-                existing["priority"] = min(int(existing.get("priority", 1)), priority)
-            else:
-                entry = dict(target, priority=priority)
-                queue.append(entry)
-                queued_by_key[key] = entry
-        return required_keys
-
-    def _build_db_sync(self, node_ids: Sequence[str] | None = None) -> dict[str, Any]:
-        """Build monotonic upsert payload of placed nodes, own counts, and edits for ``wallace_digester``."""
-        attempts = self.state.get("attempts") or {}
-        placements = self.state.get("placements") or {}
-        wanted = None if node_ids is None else set(node_ids)
-        nodes_payload = []
-        for node in self.tree.nodes:
-            if wanted is not None and node.node_id not in wanted:
-                continue
-            attempt = attempts.get(node.node_id) or {}
-            placement = placements.get(node.node_id) or {}
-            optimize_key = str(attempt.get("optimize_key") or "")
-            notes = read_notes(self.runtime, optimize_key)
-            edits = read_edits(self.runtime, optimize_key)
-            own_counts = {}
-            for task in self.tasks:
-                ev = node.evidence.get(task)
-                if ev is not None and ev.count_source == node.node_id and ev.observed.tally.measured > 0:
-                    own_counts[task] = dict(
-                        passes=ev.observed.tally.passes,
-                        episodes=ev.observed.tally.measured,
-                    )
-            nodes_payload.append(
-                dict(
-                    node_id=node.node_id,
-                    snapshot_id=node.snapshot_id,
-                    derived_from=None if node.derived_from == BLANK_ROOT else node.derived_from,
-                    placed_under=node.placed_under,
-                    dead=node.dead,
-                    reason=str(placement.get("reason") or ""),
-                    placed=node.placed,
-                    hypothesis=notes.get("hypothesis", ""),
-                    explanation=notes.get("explanation", ""),
-                    edits=edits,
-                    own_counts=own_counts,
-                )
-            )
-        return dict(nodes=nodes_payload)
-
-    def _collect_archived_digests(self) -> list[dict[str, Any]]:
-        """Read archived ``wallace-digests`` artifacts referenced by ``state['digest_records']``."""
-        records = self.state.get("digest_records") or {}
-        if not isinstance(records, Mapping) or not records:
-            return []
-        artifact_fn = getattr(self.runtime, "artifact", None)
-        if not callable(artifact_fn):
-            return []
-        call_keys = list(dict.fromkeys(str(k) for k in records.values() if k))
-        rows: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for call_key in call_keys:
-            try:
-                payload = artifact_fn(call_key, "wallace-digests")
-            except (InvalidOperatorOutput, KeyError, ValueError, OSError):
-                continue
-            if not isinstance(payload, Mapping):
-                continue
-            for entry in payload.get("digests") or ():
-                if not isinstance(entry, Mapping):
-                    continue
-                dkey = _digest_key(
-                    str(entry.get("node_id") or ""),
-                    str(entry.get("task_id") or ""),
-                    str(entry.get("passed_episode") or ""),
-                )
-                if dkey in seen:
-                    continue
-                seen.add(dkey)
-                rows.append(dict(entry))
-        return rows
-
-    def _digest_owner_attempt(self, dispatched_entries: Sequence[dict[str, Any]]) -> str | None:
-        """Pick an already-started attempt ID to own a ``wallace_digester`` call."""
-        attempts = self.state.get("attempts") or {}
-        if not attempts:
-            return None
-        placements = self.state.get("placements") or {}
-        for aid, att in sorted(attempts.items()):
-            if att.get("waiting_digest"):
-                return str(aid)
-        for entry in dispatched_entries:
-            nid = str(entry.get("node_id") or "")
-            if nid in attempts and not (placements.get(nid) or {}).get("rejected"):
-                return nid
-        for aid in reversed(sorted(attempts)):
-            if not (placements.get(aid) or {}).get("rejected"):
-                return str(aid)
-        return str(sorted(attempts)[-1])
-
-    def _anchor_for_owner(self, owner_attempt: str):
-        """Resolve ``(owner_attempt, anchor_node, anchor_eval_id)`` matching ``runtime.parent(owner_attempt)``."""
-        parent_fn = getattr(self.runtime, "parent", None)
-        attempts = self.state.get("attempts") or {}
-        candidates = [owner_attempt]
-        for aid in sorted(attempts):
-            if aid != owner_attempt:
-                candidates.append(str(aid))
-
-        def _first_eval(node) -> str:
-            if node is None:
-                return ""
-            for item_ev in node.evidence.values():
-                if item_ev.observed.evaluation_ids:
-                    return str(item_ev.observed.evaluation_ids[0])
-            return ""
-
-        by_snapshot = {node.snapshot_id: node for node in self.tree.nodes}
-        for aid in candidates:
-            recorded_snap = parent_fn(aid) if callable(parent_fn) else None
-            if recorded_snap is not None:
-                node = by_snapshot.get(recorded_snap)
-            else:
-                att = attempts.get(aid) or {}
-                node = self.tree.node(str(att.get("base") or SEED))
-            eval_id = _first_eval(node)
-            if node is not None and eval_id:
-                return aid, node, eval_id
-        seed_node = self.tree.node(SEED)
-        return owner_attempt, seed_node, _first_eval(seed_node)
-
-    def _dispatch_digests(self) -> list[dict[str, Any]]:
-        """Dispatch a ``wallace_digester`` batch respecting the global ``digester_concurrency`` cap."""
-        if self.tree.node(SEED) is None or self.runtime.stop_reason() or not (self.state.get("attempts") or ()):
-            return []
-        in_flight_map = self.state.setdefault("digest_in_flight", {})
-        slots_used = sum(len(items) for items in in_flight_map.values())
-        cap = int(self.options.get("digester_concurrency") or 8)
-        available = max(0, cap - slots_used)
-
-        queue = self.state.setdefault("digest_queue", [])
-        if not queue or available <= 0:
-            return []
-
-        batch_entries: list[dict[str, Any]] = []
-        indexed = sorted(enumerate(queue), key=lambda pair: (int(pair[1].get("priority", 1)), pair[0]))
-        take_indices = {idx for idx, _ in indexed[:available]}
-        batch_entries = [entry for idx, entry in indexed[:available]]
-        self.state["digest_queue"] = [entry for idx, entry in enumerate(queue) if idx not in take_indices]
-
-        batch_payload: list[dict[str, Any]] = []
-        dispatched_entries: list[dict[str, Any]] = []
-        retries = self.state.setdefault("digest_retries", {})
-        node_files: dict[str, dict[str, bytes]] = {}
-
-        for entry in batch_entries:
-            eval_id = entry.get("eval_id")
-            node_id = entry.get("node_id")
-            task_id = entry.get("task_id")
-            entry_key = entry.get("key")
-            try:
-                raw_report = self.runtime.evaluation_report(eval_id)
-                safe_report = operator_feedback(raw_report)
-            except (KeyError, ValueError, OSError, InvalidEvaluationResult):
-                if entry_key:
-                    retries[entry_key] = _MAX_DIGEST_RETRIES
-                continue
-            if not isinstance(safe_report, dict):
-                if entry_key:
-                    retries[entry_key] = _MAX_DIGEST_RETRIES
-                continue
-            ep_item = next(
-                (it for it in (safe_report.get("items") or ()) if it.get("task_id") == task_id),
-                None,
-            )
-            if ep_item is None:
-                if entry_key:
-                    retries[entry_key] = _MAX_DIGEST_RETRIES
-                continue
-            dispatched_entries.append(entry)
-            raw_artifacts = ep_item.get("artifacts")
-            item_artifacts = (
-                {str(k): str(v) for k, v in raw_artifacts.items() if isinstance(v, str)}
-                if isinstance(raw_artifacts, Mapping)
-                else {}
-            )
-            item_ref_answer = str(ep_item.get("reference_answer") or "")
-            batch_payload.append(
-                dict(
-                    node_id=node_id,
-                    task_id=task_id,
-                    passed_episode=entry.get("passed_episode") or "",
-                    item=ep_item,
-                    artifacts=item_artifacts,
-                    reference_answer=item_ref_answer,
-                )
-            )
-            if node_id not in node_files:
-                target_node = self.tree.node(node_id)
-                if target_node is not None and hasattr(self.runtime, "view"):
-                    try:
-                        node_files[node_id] = dict(self.runtime.view(target_node.snapshot_id).files)
-                    except (KeyError, ValueError, OSError, AttributeError):
-                        node_files[node_id] = {}
-
-        if not batch_payload:
-            return []
-
-        owner_attempt = self._digest_owner_attempt(dispatched_entries)
-        if owner_attempt is None:
-            return []
-        owner_attempt, anchor_node, anchor_eval_id = self._anchor_for_owner(owner_attempt)
-        if anchor_node is None or not anchor_eval_id:
-            for entry in dispatched_entries:
-                entry_key = entry.get("key")
-                if entry_key:
-                    retries[entry_key] = _MAX_DIGEST_RETRIES
-            return []
-        seq = int(self.state.get("digest_seq") or 0) + 1
-        self.state["digest_seq"] = seq
-        digest_call_id = f"digest-{seq:08d}"
-        anchor_report = self.runtime.evaluation_report(anchor_eval_id)
-        context = self.runtime.context(owner_attempt, baseline=anchor_report)
-        extra_inputs: dict[str, Any] = dict(
-            wallace_parent_snapshot_id=anchor_node.snapshot_id,
-            wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
-            wallace_primary_metric=str(self.metric or ""),
-            wallace_digest_batch=batch_payload,
-            wallace_node_files=node_files,
-            wallace_digester_concurrency=cap,
-        )
-        context = replace(
-            context,
-            inputs=dict(context.inputs, **extra_inputs),
-        )
-        key = f"{digest_call_id}:diagnose"
-        self.state.get("work")[key] = ("diagnose", digest_call_id, None, None)
-        in_flight_map[key] = list(dispatched_entries)
-        return [
-            dict(
-                kind="call",
-                key=key,
-                operator="diagnose",
-                stage_input=dict(
-                    attempt=owner_attempt,
-                    parent=anchor_node.snapshot_id,
-                    report=anchor_report,
-                    ctx=context,
-                ),
-            )
-        ]
-
-    def _diagnose_done(self, result) -> None:
-        in_flight_entries = self.state.setdefault("digest_in_flight", {}).pop(result.key, [])
-        real_entries = [entry for entry in in_flight_entries if entry.get("key")]
-        retries = self.state.setdefault("digest_retries", {})
-        queue = self.state.setdefault("digest_queue", [])
-
-        if result.failed or result.value is None:
-            self.state["digest_sync_failures"] = int(self.state.get("digest_sync_failures") or 0) + 1
-            for entry in real_entries:
-                key = entry["key"]
-                count = int(retries.get(key, 0)) + 1
-                retries[key] = count
-                if count < _MAX_DIGEST_RETRIES:
-                    queue.append({k: v for k, v in entry.items() if k != "synced_nodes"})
-            return
-
-        self.state["digest_sync_failures"] = 0
-
-        payload: dict[str, Any] = {}
-        plan_text = getattr(result.value, "plan", None)
-        if isinstance(plan_text, str) and plan_text.strip():
-            try:
-                parsed = json.loads(plan_text)
-                if isinstance(parsed, dict):
-                    payload = parsed
-            except ValueError:
-                payload = {}
-
-        digested = self.state.setdefault("digested", [])
-        digest_records = self.state.setdefault("digest_records", {})
-        succeeded_keys = {
-            _digest_key(
-                str(item.get("node_id") or ""),
-                str(item.get("task_id") or ""),
-                str(item.get("passed_episode") or ""),
-            )
-            for item in (payload.get("succeeded") or ())
-            if isinstance(item, dict)
-        }
-        search_obj = getattr(self, "search", None)
-        managed_key = (
-            search_obj.managed_key(result.key)
-            if callable(getattr(search_obj, "managed_key", None))
-            else result.key
-        )
-        for key in succeeded_keys:
-            if key not in digested:
-                digested.append(key)
-            digest_records[key] = managed_key
-
-        for entry in real_entries:
-            key = entry["key"]
-            if key in succeeded_keys:
-                continue
-            count = int(retries.get(key, 0)) + 1
-            retries[key] = count
-            if count < _MAX_DIGEST_RETRIES:
-                queue.append(dict(entry))
-
-    def _draw_digests_ready(self, attempt: dict[str, Any]) -> bool:
-        digested = set(self.state.get("digested") or ())
-        retries = self.state.get("digest_retries") or {}
-        for key in attempt.get("required_digests") or ():
-            if key not in digested and int(retries.get(key, 0)) < _MAX_DIGEST_RETRIES:
-                return False
-        return True
 
     def _build_optimize_request(self, node_id: str, attempt: dict[str, Any]) -> dict[str, Any]:
         parent = self.tree.node(attempt.get("base"))
@@ -1167,7 +628,6 @@ class _Run:
             )
             active += 1
 
-        # Dispatch optimize for any waiting draws whose parent focus digests & DB sync are ready.
         for node_id, attempt in sorted(attempts.items()):
             if not attempt.get("waiting_digest"):
                 continue
@@ -1175,7 +635,6 @@ class _Run:
                 attempt["waiting_digest"] = False
                 requests.append(self._build_optimize_request(node_id, attempt))
 
-        # Dispatch queued digest batches (priority 0 draw_digests ahead of priority 1 digest_candidate).
         requests.extend(self._dispatch_digests())
         return requests
 
@@ -1244,98 +703,3 @@ class _Run:
                 continue
             borrowed.append((task, item.effective.evaluation_ids[0]))
         return borrowed
-
-    def _held_out_tallies(self) -> dict[str, dict[str, Tally]]:
-        raw = self.state.get("held_out") or {}
-        tallies: dict[str, dict[str, Tally]] = {}
-        for node_id, task_map in raw.items():
-            tallies[node_id] = {task: Tally.from_verdicts(verdicts) for task, verdicts in task_map.items()}
-        return tallies
-
-    def _finish(self):
-        finish_reason = getattr(self, "_stop_reason", None) or self.runtime.stop_reason() or "wallace_search_done"
-        placements = self.state.setdefault("placements", {})
-        committed = set(self.state.get("committed_decisions") or ())
-        for node_id, attempt in sorted((self.state.get("attempts") or {}).items()):
-            if node_id in placements or node_id in committed:
-                continue
-            draw_num = attempt.get("draw")
-            if draw_num is not None:
-                with contextlib.suppress(KeyError):
-                    self.tree.discard(draw_num)
-            placements[node_id] = dict(rejected=True, reason=finish_reason)
-            extra: dict[str, Any] = {}
-            if attempt.get("snapshot") is not None:
-                extra["candidate"] = attempt.get("snapshot")
-            self.runtime.finish_attempt(node_id, "stopped", finish_reason, **extra)
-        seed = self.tree.node(SEED)
-        if seed is None:
-            return self.runtime.finish_selected(finish_reason, [self.root], self.root)
-
-        retained = []
-        evidence: dict[str, str] = {}
-        held_out_evals = self.state.get("held_out_eval_ids") or {}
-        for node_id, placement in self.state.get("placements").items():
-            if placement.get("rejected"):
-                continue
-            self._commit_decision(node_id)
-            node = self.tree.node(node_id)
-            own = [receipt for item in node.evidence.values() for receipt in item.observed.evaluation_ids]
-            if not node.dead and own:
-                retained.append(node_id)
-                evidence[node_id] = own[0]
-
-        held_out_failures = self.state.get("held_out_failures") or []
-        if (
-            self.state.get("phase") == "held_out"
-            and held_out_failures
-            and not self.runtime.stop_reason()
-        ):
-            raise RuntimeError(
-                f"Wallace held-out check lost {len(held_out_failures)} evaluation(s); resume the run to finish it"
-            )
-        entrants = finalists(seed, self.tree.live_nodes, self.options.get("held_out_top_k"))
-        held_tallies = self._held_out_tallies()
-        ranking = rank_finalists(
-            seed,
-            entrants[1:],
-            held_tallies,
-            training_weight=self.options.get("held_out_training_weight"),
-        )
-        winner = ranking[0]
-        expected_episodes = int(self.options.get("held_out_episodes") or 0)
-        if not self.val_tasks:
-            selection_status = "no_held_out_tasks"
-        elif (
-            self.state.get("phase") != "held_out"
-            or held_out_failures
-            or any(len(held_out_evals.get(node.node_id) or ()) < expected_episodes for node in entrants)
-        ):
-            selection_status = "incomplete_held_out"
-        else:
-            selection_status = "completed"
-        self.runtime.record(
-            "wallace:selection",
-            dict(
-                status=selection_status,
-                selected=winner.node_id,
-                selected_snapshot=winner.snapshot_id,
-                held_out_tasks=list(self.val_tasks),
-                training_weight=self.options.get("held_out_training_weight"),
-                ranking=[asdict(row) for row in ranking],
-            ),
-        )
-        if winner.node_id == SEED:
-            seed_val = held_out_evals.get(SEED) or []
-            return self.runtime.finish_selected(
-                finish_reason,
-                [self.root],
-                self.root,
-                selected_evaluation=seed_val[0] if seed_val else None,
-            )
-        return self.runtime.finish_candidate_search(
-            finish_reason,
-            retained_attempts=retained,
-            selected_attempt=winner.node_id,
-            evaluation_id=evidence.get(winner.node_id),
-        )

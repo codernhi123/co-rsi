@@ -86,7 +86,6 @@ orchestrator:
       config:
         layout: auto
         log_rules: []
-        digester_concurrency: 8
         digester_summary_chars: 5000
         max_transport_retries: 4
     optimize:
