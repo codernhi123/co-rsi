@@ -25,6 +25,8 @@ from corsi.contracts.models import DiagnoseInput, EditReceipt, EditTask, FilterI
 from corsi.contracts.validation import InvalidOperatorOutput, validate_diagnosis
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.substrate.metering.llm_meter import BudgetExhausted
+from tests.support.recipe_components import Benchmark as _BaseC2Benchmark
+from tests.support.recipe_components import Target as _BaseC2Target
 
 pytestmark = pytest.mark.unit
 
@@ -2032,3 +2034,252 @@ def test_c2_branch_with_admitted_candidate_finalizes_imported_and_local_winners_
     assert out2["retained_attempts"] == ["attempt-00000002"]
     assert rt2.committed_decisions[-1]["attempt_id"] == "attempt-00000002"
     assert rt2.committed_decisions[-1]["attachments"] == {}
+
+
+class _BranchC2Benchmark(_BaseC2Benchmark):
+    """Offline binary benchmark for real branch.create Wallace C2 integration testing."""
+
+    @classmethod
+    def prepare(cls, config, context):
+        _ = config
+        from tests.support.benchmark import prepare_benchmark
+
+        private = context.write_json("private/answer.json", {"answer": 1})
+        tasks = [
+            dict(task_id="train-1", content_id="c-t1", split="train", public_input={"prompt": "t1"}),
+            dict(task_id="train-2", content_id="c-t2", split="train", public_input={"prompt": "t2"}),
+            dict(task_id="val-1", content_id="c-v1", split="val", public_input={"prompt": "v1"}),
+            dict(task_id="test-1", content_id="c-s1", split="test", public_input={"prompt": "s1"}),
+        ]
+        return prepare_benchmark(cls, tasks, private=[private], grading={"answer": private})
+
+    def grade(self, task, output, *, timeout):
+        _ = (task, timeout)
+        payload = output.get("payload") if isinstance(output, dict) else output
+        passed = int(payload.get("passed", 0)) if isinstance(payload, dict) else int(bool(payload))
+        return dict(scores={"score": passed}, public_feedback={"passed": bool(passed)}, artifacts=[])
+
+
+class _BranchC2Target(_BaseC2Target):
+    """Deterministic target distinguishing seed, imported candidate, local overfit, and local winner."""
+
+    def execute(self, snapshot_id, task, *, timeout):
+        _ = timeout
+        from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
+
+        store = SnapshotStore(Path(self.runtime["directory"]), FileRules(lambda _: True, "branch-c2"))
+        loaded = store.load(snapshot_id).files
+        text = loaded["prompts/system.md"].content.decode("utf-8", errors="replace") if "prompts/system.md" in loaded else ""
+        task_id = task.task_id if hasattr(task, "task_id") else task["task_id"]
+        if "CAND_LOCAL_WINNER" in text:
+            passed = 1
+        elif "CAND_LOCAL_OVERFIT" in text:
+            passed = 1 if task_id in ("train-1", "train-2") else 0
+        elif "CAND_IMPORTED" in text:
+            passed = 1 if task_id in ("train-1", "val-1", "test-1") else 0
+        else:
+            passed = 0
+        return dict(
+            status="completed",
+            output={"passed": passed, "answer": "ok" if passed else "fail", "trace": []},
+            elapsed=0.001,
+        )
+
+
+class _BranchC2Diagnoser:
+    """Fast in-process DiagnoseOperator recording archive-backed wallace-digests."""
+
+    permission = "readonly"
+    execution_mode = "in_process"
+    train_only_context = True
+    retry_safe = True
+    writes_insights = False
+    required_capabilities = ()
+
+    @classmethod
+    def normalize_config(cls, config, *, base_dir):
+        _ = base_dir
+        return dict(config)
+
+    def __init__(self, **_config):
+        pass
+
+    def run(self, request, ctx):
+        from corsi.contracts.models import DiagnosisReport
+
+        notes = getattr(request, "stage_notes", None) or {}
+        batch = list(notes.get("wallace_digest_batch") or ())
+        succeeded = [
+            {
+                "node_id": str(entry.get("node_id") or ""),
+                "task_id": str(entry.get("task_id") or ""),
+                "passed_episode": str(entry.get("passed_episode") or ""),
+            }
+            for entry in batch
+        ]
+        digests = [dict(row, digest="summary", digest_summary="summary") for row in succeeded]
+        if getattr(ctx, "record", None) is not None:
+            ctx.record("wallace-digests", {"digests": digests})
+        parent_id = getattr(getattr(request, "parent", None), "snapshot_id", "wallace")
+        return DiagnosisReport(
+            parent_snapshot_id=str(parent_id),
+            summary=f"digested {len(succeeded)}",
+            findings=(),
+            plan=json.dumps({"succeeded": succeeded, "failed": []}),
+        )
+
+
+class _BranchC2Optimizer:
+    """Fast in-process EditOperator writing a configurable marker into prompts/system.md."""
+
+    permission = "workspace_write"
+    execution_mode = "in_process"
+    retry_safe = True
+    required_capabilities = ()
+
+    @classmethod
+    def normalize_config(cls, config, *, base_dir):
+        _ = base_dir
+        return {"marker": str(config.get("marker", "CAND_IMPORTED"))}
+
+    def __init__(self, marker: str = "CAND_IMPORTED"):
+        self.marker = marker
+
+    def edit(self, workspace, request, ctx):
+        _ = (request, ctx)
+        workspace.write_bytes("prompts/system.md", f"{self.marker}: solve tasks carefully.\n".encode("utf-8"))
+        return EditReceipt(summary=f"wrote {self.marker}")
+
+
+@pytest.mark.usefixtures("local_component_checks")
+def test_c2_real_branch_create_with_imported_and_local_live_candidates(recipe_config, tmp_path: Path) -> None:
+    """Exercise Co-RSI's real create_run -> WallaceCheckpoint -> branch.create -> resume_run -> run.audit()
+    with BOTH an imported live candidate and a newly admitted local live candidate in the child branch:
+      - Branch A: imported candidate beats local live candidate on held-out Val (finish_selected + audit).
+      - Branch B: local live candidate beats imported candidate on held-out Val (finish_candidate_search + audit)."""
+    import yaml
+
+    from corsi.kernel.assembly import create_run, resume_run
+    from corsi.kernel.checkpoint import branch, catalog
+    from corsi.orchestration.runtime import OrchestrationRuntime
+    from tests.support.paths import PROJECT
+    from tests.support.recipe import resolve
+
+    seed_dir = tmp_path / "seed"
+    (seed_dir / "prompts").mkdir(parents=True, exist_ok=True)
+    (seed_dir / "agent.yaml").write_text(
+        yaml.safe_dump({"prompts": {"system": "prompts/system.md"}, "tools": [], "rails": []}),
+        encoding="utf-8",
+    )
+    (seed_dir / "prompts/system.md").write_text("SEED_SOLVER: baseline.\n", encoding="utf-8")
+
+    cfg = copy.deepcopy(recipe_config)
+    cfg["target"]["source"] = str(seed_dir)
+    cfg["target"]["include"] = ["agent.yaml", "prompts/**"]
+    cfg["target"]["adapter"] = dict(module=__name__, name="_BranchC2Target", config={})
+    cfg["scope"] = dict(editable=["agent.yaml", "prompts/**"], readonly=[], no_access=[])
+    cfg["evaluation"]["repetitions"] = 1
+    cfg["evaluation"]["benchmark"] = dict(module=__name__, name="_BranchC2Benchmark", config={})
+    cfg["loop"].update(max_attempts=1, max_retries=0, stage_timeout=60, total_timeout=300)
+    cfg["loop"].setdefault("budget", {})["price_file"] = str(
+        PROJECT / "corsi/substrate/model/model_prices.example.yaml"
+    )
+    cfg["orchestrator"] = {
+        "use": "wallace",
+        "config": {
+            "gap": {"task_episodes": 1, "strictness": 0.8, "first_checkpoint": 0.25, "triage_tolerance": 0.5},
+            "sampling": {"focus_split": 2.0, "max_focus_tasks": 2},
+            "placement": {"require_gain": False, "blank_root_net_passes": 1, "blank_root_loss_budget": None},
+            "proposal_concurrency": 1,
+            "window_size": 4,
+            "held_out_top_k": 3,
+            "held_out_episodes": 1,
+            "held_out_training_weight": 0.25,
+            "digester_concurrency": 2,
+            "stall_draw_limit": 4,
+        },
+        "operators": {
+            "select": {"use": "wallace_wrs_selector", "config": {}},
+            "diagnose": {"module": __name__, "name": "_BranchC2Diagnoser", "config": {}},
+            "optimize": {"module": __name__, "name": "_BranchC2Optimizer", "config": {"marker": "CAND_IMPORTED"}},
+            "filter": {"use": "wallace_package_guard", "config": {"layout": "liteagent", "resource_policy": "declarative"}},
+        },
+    }
+
+    # 1. Parent run admits attempt-00000001 (CAND_IMPORTED) as a live candidate and commits Wallace checkpoints.
+    parent_dir = tmp_path / "parent_run"
+    with create_run(resolve(cfg, tmp_path), run_dir=parent_dir) as parent_run:
+        parent_result = parent_run.run()
+        assert parent_result["status"] == "stopped"
+        imported_snap = parent_result["selected_version"]
+        assert imported_snap != parent_run.root_id
+
+    listed = catalog.history(parent_dir)
+    assert listed["checkpoints"], "Parent Wallace run must publish at least one checkpoint"
+    latest_cp = listed["checkpoints"][-1]
+    selection = dict(source_run_id=listed["source_run_id"], checkpoint_id=latest_cp["checkpoint_id"])
+
+    # 2. Branch A: child imports CAND_IMPORTED, admits local live candidate CAND_LOCAL_OVERFIT,
+    #    and CAND_IMPORTED wins held-out Val -> finish_selected succeeds & run.audit(CAND_IMPORTED) passes.
+    child_a_dir = tmp_path / "child_imported_wins"
+    branch.create(
+        parent_dir,
+        child_a_dir,
+        selection=selection,
+        overrides={
+            "loop": {"max_attempts": 2},
+            "orchestrator": {
+                "operators": {
+                    "optimize": {
+                        "module": __name__,
+                        "name": "_BranchC2Optimizer",
+                        "config": {"marker": "CAND_LOCAL_OVERFIT"},
+                    }
+                }
+            },
+        },
+    )
+    with resume_run(child_a_dir) as child_a:
+        res_a = child_a.run()
+        assert res_a["status"] == "stopped"
+        assert res_a["selected_version"] == imported_snap
+        assert imported_snap in res_a["versions"]
+        # Verify child run actually admitted a local live attempt-00000002 alongside the imported candidate.
+        term_a2 = OrchestrationRuntime(child_a._kernel).terminal("attempt-00000002")
+        assert term_a2 is not None and term_a2["status"] == "search_decided"
+        audit_a = child_a.audit(imported_snap)
+        assert audit_a["complete"] is True
+        assert audit_a["metrics"]["score"] == 1.0
+
+    # 3. Branch B: child imports CAND_IMPORTED, admits local live candidate CAND_LOCAL_WINNER,
+    #    and CAND_LOCAL_WINNER beats CAND_IMPORTED on held-out Val -> finish_candidate_search & audit pass.
+    child_b_dir = tmp_path / "child_local_wins"
+    branch.create(
+        parent_dir,
+        child_b_dir,
+        selection=selection,
+        overrides={
+            "loop": {"max_attempts": 2},
+            "orchestrator": {
+                "operators": {
+                    "optimize": {
+                        "module": __name__,
+                        "name": "_BranchC2Optimizer",
+                        "config": {"marker": "CAND_LOCAL_WINNER"},
+                    }
+                }
+            },
+        },
+    )
+    with resume_run(child_b_dir) as child_b:
+        res_b = child_b.run()
+        assert res_b["status"] == "stopped"
+        local_winner_snap = res_b["selected_version"]
+        assert local_winner_snap not in (child_b.root_id, imported_snap)
+        assert local_winner_snap in res_b["versions"]
+        term_b2 = OrchestrationRuntime(child_b._kernel).terminal("attempt-00000002")
+        assert term_b2 is not None and term_b2["status"] == "search_decided"
+        assert term_b2["candidate"]["snapshot_id"] == local_winner_snap
+        audit_b = child_b.audit(local_winner_snap)
+        assert audit_b["complete"] is True
+        assert audit_b["metrics"]["score"] == 1.0
