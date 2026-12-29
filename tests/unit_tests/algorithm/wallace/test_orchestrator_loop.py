@@ -1264,6 +1264,49 @@ def test_held_out_sets_parallelism_across_val_tasks_and_retries(tmp_path: Path) 
     assert runtime.records["wallace:selection"]["status"] == "completed"
 
 
+def test_held_out_parallelism_clamped_to_managed_capacity(tmp_path: Path) -> None:
+    """Held-out validation clamps parallelism to min(len(val_tasks), search_limit, compute_limit)."""
+    val_tasks = tuple(f"v{i}" for i in range(1, 17))
+    val_requests: list[dict[str, Any]] = []
+    failed_once = {"done": False}
+
+    def _score(_snap_id: str, _files: dict[str, bytes], split: str, task_id: str) -> tuple[bool, str, str]:
+        return (split == "val" and task_id == "v1"), "ok", "1"
+
+    runtime = _InProcessRuntime(
+        tmp_path=tmp_path,
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=val_tasks,
+        score_fn=_score,
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    runtime._kernel = SimpleNamespace(coordinator=SimpleNamespace(search_limit=2, compute_limit=2))
+    orig_exec = runtime.execute_request
+
+    def _capture_exec(req: dict[str, Any], managed_key: str) -> _ManagedResult:
+        if req["kind"] == "evaluation" and req["split"] == "val":
+            val_requests.append(dict(req))
+            if not failed_once["done"] and req.get("key") == "held-out:seed:1":
+                failed_once["done"] = True
+                return _ManagedResult(key=req["key"], failed=True, value=None)
+        return orig_exec(req, managed_key)
+
+    runtime.execute_request = _capture_exec  # type: ignore[method-assign]
+    ctx = SimpleNamespace(
+        runtime=runtime,
+        root=runtime.root_snapshot_id,
+        config={"held_out_episodes": 2, "held_out_top_k": 2, "gap": {"task_episodes": 1}},
+    )
+    outcome = Orchestrator().run(ctx)
+    assert outcome["reason"] == "wallace_search_done"
+    assert len(val_requests) == 3
+    assert all(req.get("parallelism") == 2 for req in val_requests)
+    assert runtime.records["wallace:selection"]["status"] == "completed"
+
+
 def test_budget_exhausted_drains_pending_and_retiring_handles() -> None:
     """_drain_search cancels and drains both _pending and _retiring handles and clears _queued."""
     from concurrent.futures import CancelledError

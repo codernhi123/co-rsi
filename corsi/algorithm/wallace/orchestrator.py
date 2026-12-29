@@ -22,7 +22,7 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -276,6 +276,34 @@ class _Run:
             return False
         return True
 
+    def _held_out_parallelism(self) -> int:
+        desired = max(1, len(self.val_tasks))
+        coord = getattr(getattr(self.runtime, "_kernel", None), "coordinator", None)
+        if coord is not None:
+            search_limit = getattr(coord, "search_limit", None)
+            compute_limit = getattr(coord, "compute_limit", None)
+            for limit in (search_limit, compute_limit):
+                if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+                    desired = min(desired, limit)
+        else:
+            config = getattr(self.runtime, "config", None)
+            if isinstance(config, Mapping):
+                for root in (config, config.get("loop")):
+                    if not isinstance(root, Mapping):
+                        continue
+                    scheduling = root.get("scheduling")
+                    quotas = scheduling.get("quotas") if isinstance(scheduling, Mapping) else None
+                    if not isinstance(quotas, Mapping):
+                        continue
+                    search_q = quotas.get("search")
+                    compute_q = quotas.get("compute")
+                    frontier = search_q.get("frontier") if isinstance(search_q, Mapping) else None
+                    slots = compute_q.get("slots") if isinstance(compute_q, Mapping) else None
+                    for limit in (frontier, slots):
+                        if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+                            desired = min(desired, limit)
+        return max(1, desired)
+
     def _start_held_out(self) -> list[dict[str, Any]]:
         self.state["phase"] = "held_out"
         seed = self.tree.node(SEED)
@@ -284,7 +312,7 @@ class _Run:
         requests = []
         held_out_map = self.state.setdefault("held_out", {})
         held_out_evals = self.state.setdefault("held_out_eval_ids", {})
-        parallelism = max(1, len(self.val_tasks))
+        parallelism = self._held_out_parallelism()
         for node in entrants:
             held_out_map.setdefault(node.node_id, {task: [] for task in self.val_tasks})
             held_out_evals.setdefault(node.node_id, [])
@@ -311,7 +339,7 @@ class _Run:
         requests: list[dict[str, Any]] = []
         work: dict[str, Any] = {}
         seen: set[tuple[str, int]] = set()
-        parallelism = max(1, len(self.val_tasks))
+        parallelism = self._held_out_parallelism()
         for entry in failures:
             node_id = str(entry.get("node_id") or "")
             ordinal = int(entry.get("ordinal") or 1)
@@ -362,7 +390,7 @@ class _Run:
                         key=key,
                         snapshot_id=node.snapshot_id,
                         split="val",
-                        parallelism=max(1, len(self.val_tasks)),
+                        parallelism=self._held_out_parallelism(),
                     )
                     if node_id != SEED:
                         request["attempt"] = node_id
