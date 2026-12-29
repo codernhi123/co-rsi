@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -13,6 +14,8 @@ from corsi.kernel.evaluation.evaluator import operator_feedback
 
 from .lineage import read_edits, read_notes
 from .tree import BLANK_ROOT, SEED
+
+logger = logging.getLogger(__name__)
 
 _PASSED_DIGESTS_PER_TASK = 2
 _MAX_DIGEST_RETRIES = 2
@@ -147,6 +150,52 @@ class _DigestSchedulerMixin:
             )
         return dict(nodes=nodes_payload)
 
+    def _prune_unavailable_digests(self) -> int:
+        """Drop digest completion markers whose archived ``wallace-digests`` artifacts are unavailable."""
+        records = self.state.get("digest_records")
+        if not isinstance(records, dict) or not records:
+            return 0
+        artifact_fn = getattr(self.runtime, "artifact", None)
+        if not callable(artifact_fn):
+            return 0
+        call_keys = list(dict.fromkeys(str(k) for k in records.values() if k))
+        bad_call_keys: set[str] = set()
+        for call_key in call_keys:
+            try:
+                payload = artifact_fn(call_key, "wallace-digests")
+            except (InvalidOperatorOutput, KeyError, ValueError, OSError) as exc:
+                logger.warning("[wallace] digest artifact %r unavailable on restore: %s", call_key, exc)
+                bad_call_keys.add(call_key)
+                continue
+            if not isinstance(payload, Mapping):
+                logger.warning(
+                    "[wallace] digest artifact %r returned unexpected payload type %s on restore",
+                    call_key,
+                    type(payload).__name__,
+                )
+                bad_call_keys.add(call_key)
+        stale_keys = [
+            dkey for dkey, ckey in records.items() if not ckey or str(ckey) in bad_call_keys
+        ]
+        if not stale_keys:
+            return 0
+        stale_set = set(stale_keys)
+        for dkey in stale_keys:
+            records.pop(dkey, None)
+        digested = self.state.get("digested")
+        if isinstance(digested, list):
+            self.state["digested"] = [key for key in digested if key not in stale_set]
+        retries = self.state.get("digest_retries")
+        if isinstance(retries, dict):
+            for dkey in stale_keys:
+                retries.pop(dkey, None)
+        logger.warning(
+            "[wallace] pruned %d unavailable digest completion marker(s) across %d missing artifact(s)",
+            len(stale_keys),
+            len(bad_call_keys),
+        )
+        return len(stale_keys)
+
     def _collect_archived_digests(self) -> list[dict[str, Any]]:
         """Read archived ``wallace-digests`` artifacts referenced by ``state['digest_records']``."""
         records = self.state.get("digest_records") or {}
@@ -161,9 +210,15 @@ class _DigestSchedulerMixin:
         for call_key in call_keys:
             try:
                 payload = artifact_fn(call_key, "wallace-digests")
-            except (InvalidOperatorOutput, KeyError, ValueError, OSError):
+            except (InvalidOperatorOutput, KeyError, ValueError, OSError) as exc:
+                logger.warning("[wallace] skipping unreadable digest artifact %r: %s", call_key, exc)
                 continue
             if not isinstance(payload, Mapping):
+                logger.warning(
+                    "[wallace] skipping digest artifact %r with unexpected payload type %s",
+                    call_key,
+                    type(payload).__name__,
+                )
                 continue
             for entry in payload.get("digests") or ():
                 if not isinstance(entry, Mapping):

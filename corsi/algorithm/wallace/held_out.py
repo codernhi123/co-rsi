@@ -192,7 +192,7 @@ class _HeldOutMixin:
             extra: dict[str, Any] = {}
             if attempt.get("snapshot") is not None:
                 extra["candidate"] = attempt.get("snapshot")
-            self.runtime.finish_attempt(node_id, "stopped", finish_reason, **extra)
+            self.runtime.finish_attempt(node_id, "failed", finish_reason, **extra)
         seed = self.tree.node(SEED)
         if seed is None:
             return self.runtime.finish_selected(finish_reason, [self.root], self.root)

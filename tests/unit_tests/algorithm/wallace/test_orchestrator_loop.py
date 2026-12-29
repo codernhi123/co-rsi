@@ -465,6 +465,8 @@ class _InProcessRuntime:
         )
 
     def finish_attempt(self, attempt_id: str, status: str, reason: str, **extra: Any) -> None:
+        if status not in ("no_change", "rejected_filter", "rejected_gate", "failed"):
+            raise ValueError("Retained versions require a dedicated evidence check")
         self.finished_attempts.append({"attempt_id": attempt_id, "status": status, "reason": reason, **extra})
 
     def commit_round(self, method: str, index: int, state: dict[str, Any], snapshots: list[str]) -> None:
@@ -1292,7 +1294,7 @@ def test_budget_exhausted_uses_public_search_cancel_and_finalizes_attempts(tmp_p
     outcome = Orchestrator().run(ctx)
     assert exhausted["done"] is True
     assert outcome["reason"] == "budget_exhausted"
-    assert ("attempt-00000001", "stopped", "budget_exhausted") in finished_attempts
+    assert ("attempt-00000001", "failed", "budget_exhausted") in finished_attempts
 
 
 def test_import_round_restores_tree_without_remeasuring_seed_and_publishes_after_commit(tmp_path: Path) -> None:
@@ -1384,3 +1386,122 @@ def test_import_round_restores_tree_without_remeasuring_seed_and_publishes_after
     Orchestrator().run(SimpleNamespace(runtime=rt2, root=rt2.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
     assert "commit_round:1" in events
     assert events.index("search.commit") < events.index("commit_round:1")
+
+
+def test_import_round_select_op_prunes_missing_digests_and_persists_checkpoint_index(tmp_path: Path) -> None:
+    """Branch import handles select_op before Search exists, prunes missing digests, drops orphaned attempts,
+    and persists incremented checkpoint_index inside search.commit before commit_round."""
+    from corsi.algorithm.wallace.digest_scheduler import _digest_key
+    from corsi.algorithm.wallace.measurement import GapRules, Tally
+    from corsi.algorithm.wallace.tree import Observation, PlacementRules, SearchTree
+
+    runtime = _InProcessRuntime(
+        tmp_path=tmp_path / "branch_restore",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (False, "fail", "0"),
+        proposer_scripts={},
+        max_attempts=1,
+        layout="liteagent",
+    )
+    runtime.eval_reports["e-imp-1"] = _make_liteagent_eval_report(
+        "e-imp-1",
+        runtime.root_snapshot_id,
+        "train",
+        "t1",
+        False,
+        shell_output="AssertionError: expected 1 got 0",
+        answer="0",
+    )
+    runtime.operators = SimpleNamespace(select=object())  # type: ignore[attr-defined]
+    seeded = SearchTree(("t1",), gap=GapRules(task_episodes=1), placement=PlacementRules())
+    seeded.plant_seed(runtime.root_snapshot_id, {"t1": Observation(Tally(measured=1, passes=0), ("e-imp-1",))})
+    orphan_draw = seeded.draw()
+    assert orphan_draw is not None
+    missing_dkey = _digest_key(SEED, "t1", "")
+    imported_state = dict(
+        phase="train",
+        tree=seeded.to_state(),
+        work={"stale": ("episode", "seed", "t1", 1)},
+        attempts={
+            "attempt-00000001": dict(
+                draw=orphan_draw.number,
+                base=SEED,
+                focus=["t1"],
+                ref="e-imp-1",
+                snapshot=None,
+                waiting_digest=True,
+                required_digests=[missing_dkey],
+            )
+        },
+        batches={"attempt-00000001": {"snapshot": runtime.root_snapshot_id, "tasks": {}}},
+        placements={},
+        committed_decisions=[],
+        episodes=1,
+        stalled=0,
+        admitted_snapshots={runtime.root_snapshot_id: SEED},
+        held_out={},
+        held_out_eval_ids={},
+        held_out_failures=[],
+        held_out_retries={},
+        held_out_recovery_round=0,
+        digested=[missing_dkey],
+        digest_queue=[{"key": "orphan-q", "node_id": "attempt-00000001", "task_id": "t1", "eval_id": "e-imp-1"}],
+        digest_in_flight={"stale": [{"key": "k"}]},
+        digest_retries={missing_dkey: 1},
+        digest_records={missing_dkey: "missing-call-key"},
+        digest_seq=1,
+        wrapper=dict(prefix=[], suffix=[]),
+        checkpoint_index=3,
+    )
+    runtime.import_round = lambda method: (4, imported_state)  # type: ignore[attr-defined]
+    captured_search: list[Any] = []
+    orig_branch_search = runtime.search
+
+    def _capture_branch_search(*args, **kwargs):
+        s = orig_branch_search(*args, **kwargs)
+        captured_search.append(s)
+        return s
+
+    runtime.search = _capture_branch_search  # type: ignore[method-assign]
+    ctx = SimpleNamespace(runtime=runtime, root=runtime.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    outcome = Orchestrator().run(ctx)
+    assert outcome["reason"] == "wallace_search_done"
+    assert captured_search
+    final_state = captured_search[0].state or {}
+    assert final_state.get("digest_records", {}).get(missing_dkey) != "missing-call-key"
+    assert all(entry.get("key") != "orphan-q" for entry in final_state.get("digest_queue") or ())
+
+    # Verify search.commit receives the already-incremented checkpoint_index matching commit_round.
+    committed_indices: list[int] = []
+    round_indices: list[int] = []
+    rt2 = _InProcessRuntime(
+        tmp_path=tmp_path / "idx_order",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    orig_search = rt2.search
+
+    def _wrapped_search(*args, **kwargs):
+        s = orig_search(*args, **kwargs)
+        orig_commit = s.commit
+
+        def _commit(**ckw):
+            st = ckw.get("state") or {}
+            committed_indices.append(int(st.get("checkpoint_index") or 0))
+            return orig_commit(**ckw)
+
+        s.commit = _commit
+        return s
+
+    rt2.search = _wrapped_search  # type: ignore[method-assign]
+    rt2.commit_round = lambda method, idx, state, snaps: round_indices.append(idx)  # type: ignore[attr-defined]
+    Orchestrator().run(SimpleNamespace(runtime=rt2, root=rt2.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
+    assert round_indices == [1]
+    assert committed_indices[-1] == 1

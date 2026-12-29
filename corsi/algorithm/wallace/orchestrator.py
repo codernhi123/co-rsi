@@ -16,6 +16,7 @@ Reference repository:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 from dataclasses import asdict, replace
@@ -135,6 +136,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         )
         self._checkpoint_dirty = False
         self._stop_reason: str | None = None
+        self.search: Any = None
         imported_state = None
         import_round = getattr(self.runtime, "import_round", None)
         if callable(import_round):
@@ -148,12 +150,9 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if imported_state is not None:
             merged = dict(self.state)
             merged.update(imported_state)
-            merged["work"] = {}
-            merged["digest_in_flight"] = {}
-            merged["digest_sync_failures"] = 0
             self.state = merged
             self.tree = SearchTree.from_state(self.state.get("tree"))
-            initial = self._refill() if self.state.get("phase", "train") == "train" else []
+            initial = self._rebuild_imported_work()
         else:
             initial = self._start_measurement(SEED, self.root)
         self.search = self.runtime.search("wallace", initial, window_size=self.options.get("window_size"))
@@ -161,6 +160,61 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             self.state = self.search.state
             self.state["digest_sync_failures"] = 0
             self.tree = SearchTree.from_state(self.state.get("tree"))
+
+    def _rebuild_imported_work(self) -> list[dict[str, Any]]:
+        """Reconcile imported checkpoint state before opening the child run's Search stream."""
+        self.state["work"] = {}
+        self.state["digest_in_flight"] = {}
+        self.state["digest_sync_failures"] = 0
+        self._prune_unavailable_digests()
+
+        batches = self.state.setdefault("batches", {})
+        attempts = self.state.setdefault("attempts", {})
+        placements = self.state.setdefault("placements", {})
+        committed = set(self.state.get("committed_decisions") or ())
+        requests: list[dict[str, Any]] = []
+
+        if SEED in batches and SEED not in placements and self.tree.node(SEED) is None:
+            seed_job = batches.get(SEED) or {}
+            seed_tasks = seed_job.get("tasks") or {}
+            for row in seed_tasks.values():
+                if isinstance(row, dict):
+                    row["pending"] = 0
+            for pos, task in enumerate(self.tasks):
+                if task in seed_tasks:
+                    requests.extend(self._queue_task(SEED, task, pos))
+            if not any(
+                isinstance(entry, dict) and entry.get("pending") for entry in seed_tasks.values()
+            ):
+                self._settle(SEED)
+
+        dropped_nodes: set[str] = set()
+        for node_id in list(attempts):
+            if node_id in placements or node_id in committed:
+                continue
+            attempt = attempts.pop(node_id, {}) or {}
+            draw_num = attempt.get("draw")
+            if draw_num is not None:
+                with contextlib.suppress(KeyError):
+                    self.tree.discard(draw_num)
+            batches.pop(node_id, None)
+            dropped_nodes.add(node_id)
+        if dropped_nodes:
+            queue = self.state.get("digest_queue")
+            if isinstance(queue, list):
+                self.state["digest_queue"] = [
+                    entry for entry in queue if entry.get("node_id") not in dropped_nodes
+                ]
+        for node_id in list(batches):
+            if node_id in placements:
+                batches.pop(node_id, None)
+
+        phase = self.state.get("phase", "train")
+        if phase == "train":
+            requests.extend(self._refill())
+        elif phase == "held_out" and not requests and self._should_start_held_out([]):
+            requests.extend(self._start_held_out())
+        return requests
 
     def _snapshot_content_hash(self, snapshot_id: str) -> str:
         try:
@@ -216,12 +270,16 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     break
                 if self._should_start_held_out(successors):
                     successors.extend(self._start_held_out())
+                publish_idx: int | None = None
+                if self._checkpoint_dirty:
+                    self._checkpoint_dirty = False
+                    publish_idx = int(self.state.get("checkpoint_index") or 0) + 1
+                    self.state["checkpoint_index"] = publish_idx
                 self.state["tree"] = self.tree.to_state()
                 self.search.commit(state=self.state, successors=successors)
                 self.state = self.search.state
-                if self._checkpoint_dirty:
-                    self._checkpoint_dirty = False
-                    self._publish_checkpoint()
+                if publish_idx is not None:
+                    self._publish_checkpoint(publish_idx)
             while (
                 self.state.get("phase") == "held_out"
                 and self.state.get("held_out_failures")
@@ -455,13 +513,14 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         )
         committed.append(node_id)
 
-    def _publish_checkpoint(self) -> None:
+    def _publish_checkpoint(self, idx: int | None = None) -> None:
         commit_fn = getattr(self.runtime, "commit_round", None)
         if not callable(commit_fn):
             return
         self.state["tree"] = self.tree.to_state()
-        idx = int(self.state.get("checkpoint_index") or 0) + 1
-        self.state["checkpoint_index"] = idx
+        if idx is None:
+            idx = int(self.state.get("checkpoint_index") or 0) + 1
+            self.state["checkpoint_index"] = idx
         snapshots = list(collect_wallace_snapshots(self.state))
         commit_fn("wallace", idx, self.state, snapshots)
 
