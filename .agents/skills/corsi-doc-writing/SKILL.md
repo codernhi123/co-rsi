@@ -19,7 +19,9 @@ description: 在 CO-RSI 编写、修订或核实 README、使用指南和工程�
 
 面向扩展开发者的公开 API 参考统一维护在 `docs/{zh,en}/reference/api/`（纯 Markdown），只收录公开 SPI 与稳定 Python 入口，遵循“精简签名 + 语义参数/属性表 + 返回/异常 + 最小示例”体例。
 
-提交前运行 `python scripts/verify_docs.py --check`，核对链接、锚点、旧语法、注册表一致性、CLI 覆盖、公开 API 签名与风格规则；仓库 CI 通过 `tests/unit_tests/test_managed_documents.py` 在 `docs/**/*.md` 变更时自动触发该检查。
+提交前运行 `python scripts/verify_docs.py --check`（已并入 `make lint`），核对零误报硬门禁：链接与锚点（含 `examples/*/README.md`）、旧语法、注册表一致性、`cli.md` 选项与后端、围栏 Shell 代码块中的 CLI 示例、公开 API 签名及风格规则；仓库 CI 通过 `tests/unit_tests/test_managed_documents.py` 在 `docs/**/*.md` 变更时自动触发该检查。
+
+涉及目录重构、大范围文档同步或发版前审查时，额外运行只读软审计脚本 `python .agents/skills/corsi-doc-writing/scripts/audit_doc_drift.py`，按输出分组逐项结合上下文人工复核 `env_vars`（未出现在 `corsi/`、`plugins/`、`scripts/` 的 `CORSI_*` 环境变量，区分示例私有变量与真实漂移）、`inline_cli`（正文行内反引号 CLI 片段，区分反例/简写与过期选项）和 `legacy_paths`（疑似重构前废弃路径，区分领域路径/历史说明与失效引用）。
 
 ## 受管文档成稿要求
 

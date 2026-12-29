@@ -63,3 +63,40 @@ def test_dependency_mode_audit_passes_for_repo_and_blocks_dev_in_release(tmp_pat
     release_report = audit_dependencies(fake_repo, mode="release")
     assert release_report["ok"] is False
     assert any(".dev" in issue for issue in release_report["issues"])
+
+
+def test_dependency_mode_rejects_declared_develop_in_release_mode(tmp_path):
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "corsi").mkdir(parents=True)
+    for asset in ("pyproject.toml", "uv.lock", "README.md", "LICENSE", "Third_Party_Open_Source_Software_Notice.txt"):
+        shutil.copy2(PROJECT / asset, fake_repo / asset)
+    (fake_repo / "corsi" / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+
+    mismatch = audit_dependencies(fake_repo, mode="release")
+    assert mismatch["ok"] is False
+    assert any("mode is 'develop', expected 'release'" in issue for issue in mismatch["issues"])
+
+    pyproject_path = fake_repo / "pyproject.toml"
+    pyproject_text = pyproject_path.read_text(encoding="utf-8")
+    pyproject_path.write_text(pyproject_text.replace('mode = "develop"', 'mode = "release"', 1), encoding="utf-8")
+
+    ok_report = audit_dependencies(fake_repo, mode="release")
+    assert ok_report["ok"] is True, ok_report["issues"]
+    assert ok_report["declared_mode"] == "release"
+    assert ok_report["mode"] == "release"
+
+
+def test_dependency_mode_rejects_release_version_in_develop_mode(tmp_path):
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "corsi").mkdir(parents=True)
+    for asset in ("pyproject.toml", "uv.lock", "README.md", "LICENSE", "Third_Party_Open_Source_Software_Notice.txt"):
+        shutil.copy2(PROJECT / asset, fake_repo / asset)
+    (fake_repo / "corsi" / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+
+    default_report = audit_dependencies(fake_repo)
+    assert default_report["ok"] is False
+    assert any(".dev" in issue for issue in default_report["issues"])
+
+    explicit_report = audit_dependencies(fake_repo, mode="develop")
+    assert explicit_report["ok"] is False
+    assert any(".dev" in issue for issue in explicit_report["issues"])

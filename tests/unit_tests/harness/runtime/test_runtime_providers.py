@@ -318,6 +318,39 @@ def test_jiuwenswarm_provider_without_init_bin_creates_disabled_config(tmp_path,
 
 
 @pytest.mark.unit
+def test_jiuwenswarm_provider_strips_pythonpath_and_cleans_caller_dotenvs(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    app_bin = _make_fake_app(tmp_path / "bin" / "jiuwenswarm-app")
+    caller_home = tmp_path / "caller-js-home"
+    provider = JiuwenSwarmRuntimeProvider(
+        app_bin=app_bin,
+        ready_timeout_sec=5.0,
+        stop_timeout_sec=2.0,
+    )
+    handle = asyncio.run(
+        provider.start(
+            home_dir=caller_home,
+            model_env={
+                "PYTHONPATH": "/should/not/leak",
+                "OPENAI_API_KEY": "sk-cleanup-test-1234",
+            },
+        )
+    )
+    try:
+        assert "PYTHONPATH" not in handle.spawn_spec.env
+        assert (caller_home / "isolated.env").is_file()
+        assert (caller_home / "config" / ".env").is_file()
+        assert (caller_home / "infra" / "config" / ".env").is_file()
+    finally:
+        asyncio.run(provider.stop(handle))
+
+    assert caller_home.is_dir()
+    assert not (caller_home / "isolated.env").exists()
+    assert not (caller_home / "config" / ".env").exists()
+    assert not (caller_home / "infra" / "config" / ".env").exists()
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     "bad_url",
     [
@@ -354,3 +387,139 @@ def test_remote_gateway_provider_valid_url_and_noop_stop(tmp_path):
     assert owned is not None and owned.is_dir()
     asyncio.run(temp_provider.stop(temp_handle))
     assert not owned.exists()
+
+
+@pytest.mark.unit
+def test_resolve_managed_bin_dir(tmp_path):
+    from corsi.harness.runtime.jiuwenswarm import resolve_managed_bin_dir
+
+    real_py = tmp_path / "base" / "python3.12"
+    real_py.parent.mkdir(parents=True)
+    real_py.write_text("", encoding="utf-8")
+    venv_bin = tmp_path / "managed" / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    venv_py = venv_bin / "python"
+    venv_py.symlink_to(real_py)
+
+    plain_env = tmp_path / "plain-venv"
+    (plain_env / "bin").mkdir(parents=True)
+
+    assert resolve_managed_bin_dir(python_executable=venv_py) == venv_bin
+    assert resolve_managed_bin_dir(environment=tmp_path / "managed") == venv_bin
+    assert resolve_managed_bin_dir(environment=plain_env) == plain_env / "bin"
+    assert resolve_managed_bin_dir() is None
+
+
+@pytest.mark.unit
+def test_jiuwenswarm_worker_forwards_managed_bin_dir(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from corsi.adapters.worker.jiuwenswarm import JiuwenSwarmWorker
+    from corsi.harness.runtime import jiuwenswarm as js_runtime
+
+    env_dir = tmp_path / "js-env"
+    expected_bin = env_dir / "venv" / "bin"
+    expected_bin.mkdir(parents=True)
+    captured: dict[str, object] = {}
+
+    class FakeProvider:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def start(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(spawn_spec=SimpleNamespace(command=("jiuwenswarm-acp",), env={}))
+
+        @staticmethod
+        async def stop(_handle):
+            return None
+
+    class FakeSession:
+        async def prompt(self, _prompt, timeout_sec=None):
+            del timeout_sec
+            return SimpleNamespace(
+                output_text="ok",
+                stop_reason="end_turn",
+                events=(),
+                session_id="s1",
+                resumed=False,
+                safe_to_resume=True,
+                reported_usage=None,
+            )
+
+        async def close(self):
+            return None
+
+    class FakeTransport:
+        async def open_session(self, *_args, **_kwargs):
+            return FakeSession()
+
+    monkeypatch.setattr(js_runtime, "JiuwenSwarmRuntimeProvider", FakeProvider)
+    worker = JiuwenSwarmWorker({}, environment=env_dir)
+    worker.transport = FakeTransport()
+
+    assert worker.bin_dir == expected_bin
+    assert asyncio.run(worker.aask("hello")) == "ok"
+    assert captured["bin_dir"] == expected_bin
+
+
+@pytest.mark.unit
+def test_local_target_forwards_managed_bin_dir_to_jiuwenswarm_provider(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from corsi.adapters.target.agent import LocalTarget
+    from corsi.harness import transport as harness_transport
+    from corsi.harness.runtime import jiuwenswarm as js_runtime
+
+    env_dir = tmp_path / "js-env"
+    expected_bin = env_dir / "venv" / "bin"
+    expected_bin.mkdir(parents=True)
+    captured: dict[str, object] = {}
+
+    class FakeProvider:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def start(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(spawn_spec=SimpleNamespace(command=("jiuwenswarm-acp",), env={}))
+
+        @staticmethod
+        async def stop(_handle):
+            return None
+
+    class FakeSession:
+        async def prompt(self, _prompt, timeout_sec=None):
+            del timeout_sec
+            return SimpleNamespace(
+                output_text="ok",
+                stop_reason="end_turn",
+                events=(),
+                reported_usage=None,
+            )
+
+        async def close(self):
+            return None
+
+    class FakeTransport:
+        async def open_session(self, *_args, **_kwargs):
+            return FakeSession()
+
+    monkeypatch.setattr(js_runtime, "JiuwenSwarmRuntimeProvider", FakeProvider)
+    monkeypatch.setattr(harness_transport, "create_transport", lambda *_a, **_kw: FakeTransport())
+
+    target = LocalTarget(
+        tmp_path / "run",
+        "run-1",
+        {"backend": "jiuwenswarm", "environment": str(env_dir), "timeout": 10},
+    )
+    task = SimpleNamespace(
+        task_id="t1",
+        content_id="c1",
+        repetition=0,
+        public_input={"prompt": "hi"},
+        execution_input=None,
+    )
+    result = target.execute("snap-0", task, timeout=10)
+    assert result["status"] == "completed"
+    assert captured["bin_dir"] == expected_bin.resolve()

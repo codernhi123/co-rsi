@@ -14,7 +14,7 @@
 
 ## Co-RSI 引擎架构
 
-Co-RSI 采用 **`Application + Kernel + Substrate`** 11 目录单层 `corsi/` 架构，在统一的 `Train / Validation / Test` 三划分隔离、内容寻址快照与 `ScopeGuard` 写回边界下，支持单层独立演进与跨层协同演进。
+Co-RSI 采用 **`Application + Kernel + Substrate`** 12 目录单层 `corsi/` 架构，在统一的 `Train / Validation / Test` 三划分隔离、内容寻址快照与 `ScopeGuard` 写回边界下，支持单层独立演进与跨层协同演进。
 
 ![Co-RSI 协同自演进架构全景](docs/zh/images/architecture/architecture-overview.svg)
 
@@ -29,7 +29,7 @@ Co-RSI 采用 **`Application + Kernel + Substrate`** 11 目录单层 `corsi/` �
 ## 核心特性
 
 - **零克隆安装包与统一 CLI**：提供 `corsi doctor`、`init`、`plan`、`evaluate`、`run`、`report`、`example fetch`、`harness` 等标准命令（可选 OCI 沙箱镜像见 `containers/liteagent.Dockerfile`）。
-- **6 个 GA 算法与一键 Preset**：支持 `GEPA`、`ACE`、`AHE`、`OPRO`、`RRSI`、`SkillOpt` 通过 `orchestrator.preset` 一键装配，保留 12 个 Experimental 算法供研究扩展。
+- **6 个 GA 算法与一键 Preset**：支持 `GEPA`、`ACE`、`AHE`、`OPRO`、`RRSI`、`SkillOpt` 通过 `orchestrator.preset` 一键装配，保留 16 个 Experimental 算法供研究扩展。
 - **阶段级断点续跑**：固定写入 `schema_version` 与 `corsi_version`，支持 `corsi run --resume` 无损复用已完成阶段结果。
 - **空白目录可用可视化工作台**：`corsi-lab` 可在任意非仓库空目录直接启动，在浏览器中浏览内置模板、追踪进度、对比实验并使用统一 ACP 交互助手。
 
@@ -50,7 +50,7 @@ cd co-rsi
 uv sync --locked
 ```
 
-国内镜像源（`CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL`、`CORSI_APT_MIRROR`）与代理透传见 [安装 Co-RSI](docs/zh/how-to/setup/install.md)。
+从源码构建可选 `liteagent` 隔离镜像时的镜像源（`UV_DEFAULT_INDEX`/`UV_INDEX_URL`/`PIP_INDEX_URL`）与代理透传（`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`）见 [安装 Co-RSI](docs/zh/how-to/setup/install.md)。
 
 ---
 

@@ -61,7 +61,7 @@ model_roles:
 ```
 
 - 容器默认内存 2048 MiB、PIDs 512、CPU 沿用 Docker 默认；部署上限由 `CORSI_BROKER_MAX_MEMORY_MIB`、`CORSI_BROKER_MAX_CPUS`、`CORSI_BROKER_MAX_PIDS`、`CORSI_BROKER_MAX_MODEL_REQUEST_TIMEOUT` 控制。
-- 自动 Broker 物理调用上限优先取 `broker.max_calls`，其次 `CORSI_BROKER_MAX_CALLS`；均未设置时 Target 默认 11。
+- 模型物理调用上限通过 `target.runtime.max_calls` 或 `worker.max_calls` 控制（默认 Target 最多 11 次）；连接外部 Broker 时按网关公布的额度核对。
 - 声明 `upstream` 的角色使用宿主 `CORSI_BROKER_ROLE_UPSTREAMS_FILE`（YAML）或旧 `CORSI_BROKER_ROLE_UPSTREAMS`（JSON）中的批准别名，例如：
 
 ```yaml

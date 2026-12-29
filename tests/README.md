@@ -113,7 +113,7 @@ uv run --all-extras python scripts/select_ut.py --check-rules
 
 `make test` 仅针对本地未提交变更（相对 `HEAD`）运行关联 UT，无本地变更时直接返回 0；`make test-pr` 与 `make test-st` 均从 `merge-base(PR_BASE, HEAD)` 开始覆盖整条分支提交与工作区变更（`PR_BASE` 默认 `upstream/develop`，参数透传统一用 `ARGS=...`）。`Candidate UT` 列出合并后的候选，前面的明细保留逐文件入选理由。`Execution targets` 是实际门禁范围。触发全量 UT 时，日志列出文件和回退原因。`Local ST` 列出本地需运行的变更 ST。CI 执行 UT，本地 `--run` 同时执行选中的 UT 和变更 ST；本地 `--run` 默认使用 `-q` 与 `min(8, cpu_count)` 个 xdist worker（并隐藏逐条选例理由），支持 `--jobs`、`-v`/`--verbose` 与 `-- <pytest_options>`，而 `--ci-run` 保持 CI 固定的 `-v -n 2 --dist=worksteal`。工作区规则校验会在规则或已登记目标受影响时定向收集。历史预览读取指定提交的文件和规则。回放早于选例器上线的 PR 时，在提交模式追加 `--replay`，用当前规则分析旧提交的文件。要验证登记的测试文件能否收集到用例，在历史检出目录放入用于回放的入口和规则，再运行 `--check-rules`。
 
-仓库中的规则组为正式配方、注册加载、随包资源及子进程入口补充候选依据。普通 Python 依赖由选例器按镜像路径和导入关系分析。具体适配器位于 `adapters/`，公共绑定与派发位于 `corsi/adapters/`，两者对应的 UT 均位于 `tests/unit_tests/adapters/`。迁移实现时，按实际加载路径更新动态规则。镜像构建、前端交互及真实后端行为仍按各自的验证入口检查。基础用例节点和功能组以[选例规则](../scripts/ut_selection.json)为准。
+仓库中的规则组为正式配方、注册加载、随包资源及子进程入口补充候选依据。普通 Python 依赖由选例器按镜像路径和导入关系分析。具体适配器与公共绑定统一位于 `corsi/adapters/`，对应 UT 均位于 `tests/unit_tests/adapters/`。迁移实现时，按实际加载路径更新动态规则。镜像构建、前端交互及真实后端行为仍按各自的验证入口检查。基础用例节点和功能组以[选例规则](../scripts/ut_selection.json)为准。
 
 受影响 ST 的补验依据见[全仓测试规范](../docs/testing.md#按变更选测并核对-ci-覆盖)。CI 的非重叠 Ruff 门禁由 [Ruff CI 脚本](../scripts/cicd/check_ruff.py) 执行（测试检查 `F821,F823,F811,F401,B,S110,S112,TRY203,PT012`、生产检查 `F821,F823,TID251`，仅在存在违例时生成 `.md` 报告）；测试 AST 规则（`T.PRM.01`/`T.PRM.02`/`T.PRM.03`）随 `scripts/agent_lint/python_rules.py` 与 Stop hook 自动检查。RSI Lab 的 JavaScript 命令见[按场景查找](#按场景查找)。
 

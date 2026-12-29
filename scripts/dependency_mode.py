@@ -89,6 +89,8 @@ def _audit_version_source(root: Path, pyproject: dict, effective_mode: str, issu
         return ""
     if effective_mode == "release" and ".dev" in version_str:
         issues.append(f"Release mode forbids development version {version_str!r}")
+    if effective_mode == "develop" and ".dev" not in version_str:
+        issues.append(f"Develop mode requires a '.dev' development version, got {version_str!r}")
     return version_str
 
 
@@ -125,6 +127,10 @@ def audit_dependencies(root: Path = ROOT, mode: str | None = None) -> dict:
         issues.append(f"Unsupported dependency mode: {effective_mode!r}")
     version_str = _audit_version_source(root, pyproject, effective_mode, issues)
     declared_mode, deps = _audit_dependencies(pyproject, effective_mode, issues)
+    if mode is not None and declared_mode in {"develop", "release"} and declared_mode != effective_mode:
+        issues.append(
+            f"pyproject.toml [tool.corsi.dependencies].mode is {declared_mode!r}, expected {effective_mode!r}"
+        )
     issues.extend(_scan_dockerfiles_for_pins(root))
     issues.extend(_audit_packaged_runtime_assets(root, pyproject))
     return {

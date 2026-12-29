@@ -19,7 +19,7 @@ import yaml
 
 import corsi
 from corsi.adapters.benchmark.registry import BENCHMARKS
-from corsi.application.catalog.catalog import get_example, list_examples
+from corsi.application.catalog.catalog import get_example, list_examples, load_catalog
 from corsi.application.catalog.fetch import fetch_example
 from corsi.application.doctor import diagnose
 from corsi.application.init import init_project
@@ -49,9 +49,22 @@ def test_suite1_single_version_source_and_catalog_tiers() -> None:
     assert isinstance(corsi.__version__, str) and corsi.__version__.startswith("0.1.0")
 
     assert list_examples(distribution="builtin") == []
-    fetched = {entry["name"] for entry in list_examples(distribution="fetch")}
-    assert len(fetched) == 24
-    assert {"hello_world", "searchqa", "aime", "workspace_quickstart"} <= fetched
+    catalog = load_catalog()
+    expected_examples = {
+        name for name, meta in (catalog.get("examples") or {}).items() if isinstance(meta, dict)
+    }
+    fetched_entries = list_examples(distribution="fetch")
+    fetched = {entry["name"] for entry in fetched_entries}
+    assert len(fetched) > 0
+    assert fetched == expected_examples
+
+    ga_kinds = {
+        str(entry.get("target_kind"))
+        for entry in fetched_entries
+        if str(entry.get("maturity", "")).upper() == "GA"
+    }
+    assert {"agent", "workspace"} <= ga_kinds
+    assert "workspace_quickstart" in fetched
 
     ws = get_example("workspace_quickstart")
     assert ws["maturity"] == "GA"

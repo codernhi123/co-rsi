@@ -95,6 +95,7 @@ def _build_acp_worker_kwargs(llm_config, options):
         llm.setdefault("timeout", options["timeout"])
     allowed = (
         "adapter_command",
+        "bin_dir",
         "candidate_binary",
         "home_dir",
         "run_dir",
@@ -107,6 +108,15 @@ def _build_acp_worker_kwargs(llm_config, options):
         "sandbox",
     )
     kwargs = {key: options[key] for key in allowed if key in options}
+    if "bin_dir" not in kwargs and (options.get("python_executable") or options.get("environment")):
+        from corsi.harness.runtime.jiuwenswarm import resolve_managed_bin_dir
+
+        derived_bin_dir = resolve_managed_bin_dir(
+            python_executable=options.get("python_executable"),
+            environment=options.get("environment"),
+        )
+        if derived_bin_dir is not None:
+            kwargs["bin_dir"] = derived_bin_dir
     if "acp_command" in options and "adapter_command" not in kwargs and options["acp_command"] is not None:
         kwargs["adapter_command"] = tuple(options["acp_command"])
     return llm, kwargs
@@ -121,6 +131,7 @@ class ACPWorker(_SyncAgentBridge):
         llm_config: Mapping[str, str] | None = None,
         *,
         adapter_command: Sequence[str] = (),
+        bin_dir: Path | None = None,
         candidate_binary: Path | None = None,
         home_dir: Path | None = None,
         run_dir: Path | None = None,
@@ -138,6 +149,7 @@ class ACPWorker(_SyncAgentBridge):
         self.worker_label = worker_label or backend
         self.llm_config = dict(llm_config or {})
         self.adapter_command = tuple(adapter_command)
+        self.bin_dir = Path(bin_dir) if bin_dir is not None else None
         self.candidate_binary = Path(candidate_binary) if candidate_binary is not None else None
         self.home_dir = Path(home_dir) if home_dir is not None else None
         self.run_dir = Path(run_dir) if run_dir is not None else None
@@ -228,6 +240,7 @@ class ACPWorker(_SyncAgentBridge):
             )
             handle = await provider.start(
                 working_dir=stage,
+                bin_dir=self.bin_dir,
                 home_dir=home,
                 model_env=model_env or None,
                 candidate_binary=self.candidate_binary,

@@ -10,7 +10,7 @@
 | `corsi plan` | 解析 Agent / Workspace Recipe 默认值并无副作用校验组合合法性 | `--config`、`--format` |
 | `corsi prepare` | 仅准备输入、校验数据与配置并保存解析后的 Recipe，不执行演进或评测 | `--output`、`--config` / `--recipe`、`--resume`、`--dataset-cache`、`--offline`、`--from-run`、`--resources` |
 | `corsi run` | 启动或恢复演进运行 | `--output`、`--config` / `--recipe` / `--resume`、`--dataset-cache`、`--offline`、`--audit-final` |
-| `corsi evaluate` | 评测基线、冻结迁移候选或运行内已记录快照 | `--output`、`--config` / `--recipe` / `--resume`、`--from-run`、`--resources`、`--snapshot`、`--split {train,val,test}`、`--evaluation-id` |
+| `corsi evaluate` | 评测基线、冻结迁移候选或运行内已记录快照 | `--output`、`--config` / `--resume`、`--from-run`、`--resources`、`--snapshot`、`--split {train,val,test}`、`--evaluation-id` |
 | `corsi report` | 读取、刷新、汇总索引或比较正式运行结果 | `--output`、`--refresh` / `--index` / `--compare BASELINE` |
 | `corsi doctor` | 静态检查或按需探测宿主监督、组件、Docker 与模型服务 | `--config` / `--recipe` / `--experiment`、`--active`、`--components`、`--deep`、`--probe-model`、`--strict`、`--offline`、`--image`、`--model-ref`、`--run-dir`、`--dataset-cache` |
 | `corsi example` | 浏览官方案例目录、查看元信息并带 `SHA-256` 校验按需拉取案例归档 | 子动作：`list`、`show`、`fetch` |
@@ -32,11 +32,12 @@
 - `corsi example {list,show,fetch}`：列出官方发布目录、查看案例说明或拉取案例压缩包并校验 `SHA-256`。
 - `corsi harness {list,setup}`：列出各 Harness 的能力边界、成熟度等级（`GA` / `Experimental`）与受管准备入口。
 
+
 可选 OCI 隔离镜像直接通过标准容器命令构建 `containers/liteagent.Dockerfile`。
 
 ### `corsi agent`
 
-- `corsi agent check [--backend NAME] [--environment DIR] [--format {text,json}]`：检查本地后端资源与环境，`ready: true` 表示本地检查通过，不调用模型。支持的后端包括 `alfworld`、`appworld`、`liteagent`、`codex`、`dsh`、`claude`、`dsh-source`、`pi`、`pi-source`、`jiuwenswarm`、`jiuwenswarm-source`、`codex-source`（默认 `liteagent`）。
+- `corsi agent check [--backend NAME] [--environment DIR] [--format {text,json}]`：检查本地后端资源与环境，`ready: true` 表示本地检查通过，不调用模型。支持的后端包括 `liteagent`、`codex`、`dsh`、`claude`、`dsh-source`、`pi`、`pi-source`、`jiuwenswarm`、`jiuwenswarm-source`、`codex-source`（默认 `liteagent`）。
 - `corsi agent plan --config PATH [--format {text,json}]`：展开配置并输出源码摘要，不下载数据也不调用模型。`--config` 接受本地 YAML 路径。
 - `corsi agent setup --directory DIR [--backend NAME] [--source-cache DIR] [--offline] [--format {text,json}]`：准备或核验受管后端环境（如 `dsh-source`、`pi-source`、`jiuwenswarm`、`jiuwenswarm-source`、`codex-source`、`claude-source`）。
 

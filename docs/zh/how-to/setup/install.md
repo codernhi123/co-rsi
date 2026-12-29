@@ -49,7 +49,7 @@ corsi doctor
 说明：
 
 - `corsi doctor` 遵循**只检不建**原则：检查 Python、Docker/Buildx、CPU 架构（Linux `x86_64` 与 Apple Silicon `arm64`）、本机镜像缓存与 `.env` 凭据指引。
-- 默认运行经零镜像统一 ACP 执行，无需构建任何容器镜像。需要容器隔离时，可使用标准 OCI CLI 构建可选精简镜像（如 `docker`/`podman`/`nerdctl build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .`）；旧版 `framework` 与各 Harness 重型镜像（`corsi-codex`、`corsi-claude`、`corsi-dsh`、`corsi-pi`、`corsi-jiuwenswarm`、`corsi-corsi`）均已退役。国内源或代理环境可传入标准参数：`--build-arg UV_DEFAULT_INDEX=...`、`--build-arg UV_INDEX_URL=...` 与 `--build-arg HTTPS_PROXY=...`。
+- 默认运行经零镜像统一 ACP 执行，无需构建任何容器镜像。需要容器隔离时，可使用标准 OCI CLI 构建可选精简镜像（`docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .`，亦支持 `podman`、`nerdctl`）；旧版 `framework` 与各 Harness 重型镜像（`corsi-codex`、`corsi-claude`、`corsi-dsh`、`corsi-pi`、`corsi-jiuwenswarm`、`corsi-corsi`）均已退役。国内源或代理环境可传入标准参数：`--build-arg UV_DEFAULT_INDEX=...`、`--build-arg UV_INDEX_URL=...` 与 `--build-arg HTTPS_PROXY=...`。
 - 通过 `corsi init --dir demo` 初始化空白可编辑工作区，或用 `corsi example fetch <name> --dest DIR` 按需拉取官方案例（含 `SHA-256` 校验）。
 
 ## 配置模型并检查运行环境
@@ -141,7 +141,7 @@ Claude Code 的公开发行物包含 SDK 和 CLI。闭源内核的 `claude-sourc
 
 ### JiuwenSwarm 源码与 Worker
 
-从源码自动构建 JiuwenSwarm 镜像时，可设置 `CORSI_JIUWENSWARM_SOURCE_CACHE`，指向符合 `corsi agent setup --source-cache` 约定的本机 Git 缓存目录。各仓库须包含后端锁定的提交。镜像构建通过只读上下文使用缓存，依赖安装仍受锁文件约束。
+离线或复用本地 Git 缓存准备 JiuwenSwarm 源码环境时，直接在宿主机执行 `corsi agent setup --backend jiuwenswarm-source --source-cache <DIR>`（各仓库须包含后端锁定的提交），并在需要时通过 `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` 指向构建产物目录。
 
 固定内核 Target 沿用已有 JiuwenSwarm 环境和原生资源。JiuwenSwarm Worker 统一通过 ACP（`execution: acp`）或托管环境进程（`execution: process`）执行，旧版 `execution: broker` 与 `corsi-jiuwenswarm:latest` 镜像已退役。可在顶层 `worker` 下覆盖预算配置。
 

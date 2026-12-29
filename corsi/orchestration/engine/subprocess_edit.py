@@ -30,6 +30,7 @@ from corsi.orchestration.engine.subprocess_common import (
     _max_retries,
     _raise_subprocess_failure,
     _record_dead_letter,
+    _record_retry,
     _record_start,
     _resolve_deadline,
     _save_execution,
@@ -321,6 +322,8 @@ def execute_edit_subprocess_steps(
                 stage_deadline=stage_deadline,
             )
             if should_retry:
+                saved_exec_id = str(result.get("execution_id") or f"{_execution_id(kernel, 'edit', key)}:{ordinal}")
+                _record_retry(kernel, key, ordinal, saved_exec_id, slot, result, replayed_saved=replayed_saved)
                 continue
             return _finish_edit_exec(
                 result,
@@ -378,6 +381,7 @@ def execute_edit_subprocess_steps(
                     stage_deadline=stage_deadline,
                 )
                 if should_retry:
+                    _record_retry(kernel, key, ordinal, pre_exec_id, slot, result, replayed_saved=False)
                     continue
                 is_stop = result.get("budget_exhausted") or result.get("cancelled") or _cancelled_fn(kernel)()
                 if not is_stop:
@@ -474,6 +478,7 @@ def execute_edit_subprocess_steps(
                     stage_deadline=stage_deadline,
                 )
                 if should_retry:
+                    _record_retry(kernel, key, ordinal, exec_id, slot, result, replayed_saved=replayed_saved)
                     continue
                 is_stop = result.get("budget_exhausted") or result.get("cancelled") or _cancelled_fn(kernel)()
                 if not is_stop and not replayed_saved:

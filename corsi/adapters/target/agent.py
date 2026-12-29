@@ -289,6 +289,7 @@ class LocalTarget(Target):
             candidate_binary = Path(raw_candidate_binary) if raw_candidate_binary else None
             runtime_provider = None
             runtime_handle = None
+            runtime_bin_dir = None
             if gateway_url:
                 if not uses_jiuwenswarm_runtime and not command:
                     raise ValueError(
@@ -305,8 +306,12 @@ class LocalTarget(Target):
                     adapter_command=command,
                 )
             elif uses_jiuwenswarm_runtime and not command:
-                from corsi.harness.runtime.jiuwenswarm import JiuwenSwarmRuntimeProvider
+                from corsi.harness.runtime.jiuwenswarm import JiuwenSwarmRuntimeProvider, resolve_managed_bin_dir
 
+                runtime_bin_dir = resolve_managed_bin_dir(
+                    python_executable=self.config.get("python_executable"),
+                    environment=self.config.get("environment"),
+                )
                 runtime_provider = JiuwenSwarmRuntimeProvider(
                     backend=backend,
                     home_dir=home_dir,
@@ -317,14 +322,17 @@ class LocalTarget(Target):
             async def _run_prompt(working_dir, effective_prompt, mcp_servers, deadline_sec):
                 nonlocal runtime_handle
                 if runtime_provider is not None:
-                    runtime_handle = await runtime_provider.start(
-                        working_dir=Path(working_dir),
-                        home_dir=home_dir,
-                        model_env=model_env or None,
-                        candidate_dir=resources,
-                        candidate_binary=candidate_binary,
-                        adapter_command=command,
-                    )
+                    start_kwargs = {
+                        "working_dir": Path(working_dir),
+                        "home_dir": home_dir,
+                        "model_env": model_env or None,
+                        "candidate_dir": resources,
+                        "candidate_binary": candidate_binary,
+                        "adapter_command": command,
+                    }
+                    if not gateway_url:
+                        start_kwargs["bin_dir"] = runtime_bin_dir
+                    runtime_handle = await runtime_provider.start(**start_kwargs)
                     effective_spec = runtime_handle.spawn_spec
                 else:
                     effective_spec = build_acp_spawn_spec(

@@ -61,7 +61,7 @@ model_roles:
 ```
 
 - Defaults are 2048 MiB memory, 512 PIDs, and Docker default CPUs; deployment caps are set via `CORSI_BROKER_MAX_MEMORY_MIB`, `CORSI_BROKER_MAX_CPUS`, `CORSI_BROKER_MAX_PIDS`, and `CORSI_BROKER_MAX_MODEL_REQUEST_TIMEOUT`.
-- Local auto Broker call limits resolve from `broker.max_calls`, then `CORSI_BROKER_MAX_CALLS`, defaulting Target calls to 11.
+- Model call limits are configured via `target.runtime.max_calls` or `worker.max_calls` (defaulting Target calls to 11); external Broker gateways enforce their advertised allowance.
 - Roles declaring `upstream` resolve approved aliases from `CORSI_BROKER_ROLE_UPSTREAMS_FILE` (YAML) or legacy `CORSI_BROKER_ROLE_UPSTREAMS` (JSON):
 
 ```yaml

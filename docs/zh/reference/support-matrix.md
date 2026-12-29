@@ -10,12 +10,12 @@ Co-RSI `v0.1.0` 通过 **成熟度（GA / Experimental）× 分发方式（Built
 | **可选 LiteAgent OCI 镜像**（`containers/liteagent.Dockerfile`） | **GA** | Built-in 模板 | Optional + OCI CLI | 按需用 `docker`/`podman`/`nerdctl` 构建；默认零镜像 ACP 无需镜像 |
 | **独立工作台**（`corsi-lab`） | **GA** | Built-in | Core | 任意目录（含空目录）启动，完整包含静态前端资源与 `/api/experiment-assistant` ACP 规划器 |
 | **内置 `init` 脚手架**（`SearchQA smoke` + `LiteAgent` + `GEPA`） | **GA** | Built-in | Core | `corsi init --dir <dir>` 生成含离线微样本的工作区，无需下载案例包 |
-| **GA 案例包**（`hello_world`、`searchqa`、`aime`、`workspace_quickstart`） | **GA** | Fetch (`SHA-256`) | Core | 全量 21 个官方案例通过 `corsi example fetch` 按需拉取并校验摘要 |
+| **GA 案例包**（`hello_world`、`searchqa`、`aime`、`workspace_quickstart`） | **GA** | Fetch (`SHA-256`) | Core | 全量 24 个官方案例通过 `corsi example fetch` 按需拉取并校验摘要 |
 | **通用 QA 适配器**（`hotpotqa`、`nq`、`triviaqa`、`musique`） | **GA** | Built-in | Core | 统一 QA JSONL 契约与 EM/F1 评分 |
 | **GA 算法家族**（`gepa`、`ace`、`ahe`、`opro`、`rrsi`、`skillopt`） | **GA** | Built-in | Core | 支持 15 行极简 `orchestrator.preset` 装配与兼容性前置检查 |
 | **Agent Harness（GA）**：`liteagent` | **GA** | Built-in | Core | Linux x86_64 与 Apple Silicon 全量支持 |
 | **Agent Harness（GA）**：`jiuwenswarm` | **GA** | Built-in + Setup | Core | 原生 `linux/amd64` + Python 3.12（Apple Silicon 带跨架构边界提示） |
-| **Experimental 算法**（`adas`/`arbor`/`autosaddler`/`darwinx`/`dgm`/`evo_harness`/`evoprompt`/`hgm`/`hyperagents`/`meta_harness`/`model_harness_rsi`/`modular_rsi`） | Experimental | Built-in | Core / Optional | 随包保留用于研究探索 |
+| **Experimental 算法**（`adas`/`arbor`/`autosaddler`/`darwinx`/`dgm`/`dynamic_cheatsheet`/`evo_harness`/`evoprompt`/`harness2`/`hgm`/`hyperagents`/`memevolve`/`meta_harness`/`model_harness_rsi`/`modular_rsi`/`skilladam`） | Experimental | Built-in | Core / Optional | 随包保留用于研究探索 |
 | **Experimental Harness**（`codex`/`dsh`/`pi`/`claude`/`appworld` 及源码模式） | Experimental | Built-in + Host setup | Optional | 按需安装 extra；`*-source` 源码构建走宿主机工具链 + `os_light`（`bwrap` / `sandbox-exec`） |
 | **Experimental 工具**（`hotfix`、`meta-agent`、`artifact_group`/`tree_exploration`/`composite`） | Experimental | Built-in | Core | `--help` 显式标记 `[Experimental]` |
 | **领域与通用裁判 Benchmark**（`configured`/`hybrid`/`humanevalplus`/`ppteval` 等） | Experimental | Built-in / Recipe | Core / Optional | 支持配置化规则检查、混合验证、代码执行与 PPT 视觉评测 |

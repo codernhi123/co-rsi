@@ -408,11 +408,18 @@ def test_rate_limit_retry_shares_request_deadline(tmp_path, monkeypatch, spent, 
 
     class TimedConnection(http.client.HTTPConnection):
         def getresponse(self):
-            nonlocal now
             timeouts.append(self.timeout)
             response = super().getresponse()
             if response.status == 429:
-                now += spent
+                read = response.read
+
+                def timed_read(*args, **kwargs):
+                    nonlocal now
+                    data = read(*args, **kwargs)
+                    now += spent
+                    return data
+
+                response.read = timed_read
             return response
 
     with (

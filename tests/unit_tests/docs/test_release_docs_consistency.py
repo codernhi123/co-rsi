@@ -161,3 +161,44 @@ def test_cli_reference_matches_live_parser(lang: str) -> None:
     missing_from_parser = [cmd for cmd in CLI_DOCUMENTED_COMMANDS if cmd not in live_commands]
     assert not missing_from_doc, f"Missing in {lang}/reference/cli.md: {missing_from_doc}"
     assert not missing_from_parser, f"Missing from live CLI parser: {missing_from_parser}"
+
+
+def test_algorithm_and_example_counts_match_live_code() -> None:
+    from corsi.application.catalog.catalog import list_examples
+
+    ga_algos = {"gepa", "ace", "ahe", "opro", "rrsi", "skillopt"}
+    algo_dir = PROJECT / "corsi" / "algorithm"
+    actual_algos = sorted(p.name for p in algo_dir.iterdir() if p.is_dir() and not p.name.startswith("__"))
+    exp_algos = [name for name in actual_algos if name not in ga_algos]
+    exp_count = len(exp_algos)
+    fetch_count = len(list_examples(distribution="fetch"))
+
+    readme_en = (PROJECT / "README.md").read_text(encoding="utf-8")
+    readme_zh = (PROJECT / "README.zh.md").read_text(encoding="utf-8")
+    changelog = (PROJECT / "CHANGELOG.md").read_text(encoding="utf-8")
+    matrix_zh = (PROJECT / "docs" / "zh" / "reference" / "support-matrix.md").read_text(encoding="utf-8")
+    matrix_en = (PROJECT / "docs" / "en" / "reference" / "support-matrix.md").read_text(encoding="utf-8")
+
+    assert f"plus {exp_count} Experimental algorithms" in readme_en
+    assert f"保留 {exp_count} 个 Experimental 算法" in readme_zh
+    assert f"{fetch_count} official fetchable examples" in changelog
+    assert f"全量 {fetch_count} 个官方案例" in matrix_zh
+    assert f"All {fetch_count} official examples" in matrix_en
+
+
+@pytest.mark.parametrize(
+    ("label", "rel_path"),
+    [
+        ("CHANGELOG.md", "CHANGELOG.md"),
+        ("zh/support-matrix.md", "docs/zh/reference/support-matrix.md"),
+        ("en/support-matrix.md", "docs/en/reference/support-matrix.md"),
+    ],
+)
+def test_experimental_algorithms_listed_in_release_docs(label: str, rel_path: str) -> None:
+    ga_algos = {"gepa", "ace", "ahe", "opro", "rrsi", "skillopt"}
+    algo_dir = PROJECT / "corsi" / "algorithm"
+    actual_algos = sorted(p.name for p in algo_dir.iterdir() if p.is_dir() and not p.name.startswith("__"))
+    exp_algos = [name for name in actual_algos if name not in ga_algos]
+    text = (PROJECT / rel_path).read_text(encoding="utf-8")
+    missing = [name for name in exp_algos if f"`{name}`" not in text]
+    assert not missing, f"{label} missing Experimental algorithms: {missing}"

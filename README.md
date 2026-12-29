@@ -14,7 +14,7 @@
 
 ## Co-RSI engine architecture
 
-Artifacts, agent harnesses, and models can evolve independently or collaboratively within a unified lineage, `Train / Validation / Test` split isolation, and strict `ScopeGuard` writeback checks. Co-RSI `v0.1.0` converges on an **`Application + Kernel + Substrate`** 11-package layout (`corsi/`).
+Artifacts, agent harnesses, and models can evolve independently or collaboratively within a unified lineage, `Train / Validation / Test` split isolation, and strict `ScopeGuard` writeback checks. Co-RSI `v0.1.0` converges on an **`Application + Kernel + Substrate`** 12-package layout (`corsi/`).
 
 ![Co-RSI collaborative self-improvement architecture](docs/en/images/architecture/architecture-overview.svg)
 
@@ -29,7 +29,7 @@ Artifacts, agent harnesses, and models can evolve independently or collaborative
 ## Core features
 
 - **Zero-clone packaging & CLI.** `corsi doctor`, `corsi init`, `corsi plan`, `corsi evaluate`, `corsi run`, `corsi report`, `corsi example fetch`, and `corsi harness` (optional OCI sandbox image: `containers/liteagent.Dockerfile`).
-- **Six GA algorithms + extensible registry.** Built-in `GEPA`, `ACE`, `AHE`, `OPRO`, `RRSI`, and `SkillOpt` via `orchestrator.preset`, plus 12 Experimental algorithms.
+- **Six GA algorithms + extensible registry.** Built-in `GEPA`, `ACE`, `AHE`, `OPRO`, `RRSI`, and `SkillOpt` via `orchestrator.preset`, plus 16 Experimental algorithms.
 - **Checkpoints & resume.** Persist `schema_version`, `corsi_version`, and frozen identities after every stage for idempotent `corsi run --resume`.
 - **Standalone RSI Lab.** Start `corsi-lab` in any working directory (including an empty directory) to inspect templates, runs, comparisons, and interactive ACP sessions in the browser.
 
@@ -50,7 +50,7 @@ cd co-rsi
 uv sync --locked
 ```
 
-See [Install Co-RSI](docs/en/how-to/setup/install.md) for mirror (`CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, `CORSI_APT_MIRROR`) and proxy setup.
+See [Install Co-RSI](docs/en/how-to/setup/install.md) for mirror (`UV_DEFAULT_INDEX`/`UV_INDEX_URL`/`PIP_INDEX_URL`) and proxy (`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`) setup when building the optional `liteagent` image from source.
 
 ---
 

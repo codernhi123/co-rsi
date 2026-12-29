@@ -574,3 +574,43 @@ def _max_retries(kernel: Any) -> int:
     cfg = getattr(kernel, "config", None) or {}
     raw = cfg.get("max_retries", 0)
     return max(0, int(raw)) if isinstance(raw, int) else 0
+
+
+def _record_retry(
+    kernel: Any,
+    key: str,
+    ordinal: int,
+    exec_id: str,
+    slot: str,
+    result: Mapping[str, Any],
+    *,
+    replayed_saved: bool = False,
+) -> None:
+    from corsi.substrate.telemetry.runtime_logging import emit
+
+    recorded = False
+    journal = getattr(kernel, "journal", None)
+    has_journal = journal is not None and callable(getattr(journal, "get", None))
+    if has_journal and callable(getattr(journal, "put", None)):
+        recovery_key = f"{key}:recovery:{ordinal}"
+        if journal.get(recovery_key) is None and journal.get(f"{key}:start:{ordinal + 1}") is None:
+            journal.put(
+                recovery_key,
+                {
+                    "previous_execution_id": exec_id,
+                    "next_ordinal": ordinal + 1,
+                    "reason": result.get("reason"),
+                    "decided_at": _wall_time(),
+                },
+            )
+            recorded = True
+    if recorded or not replayed_saved:
+        emit(
+            "stage_retry",
+            attempt_id=key.split(":", 1)[0],
+            stage=slot,
+            execution_id=exec_id,
+            ordinal=ordinal,
+            next_ordinal=ordinal + 1,
+            reason=result.get("reason"),
+        )

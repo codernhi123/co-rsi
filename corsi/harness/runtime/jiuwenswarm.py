@@ -213,6 +213,21 @@ async def _wait_for_tcp_ready(
             return
 
 
+def resolve_managed_bin_dir(
+    *,
+    python_executable: str | Path | None = None,
+    environment: str | Path | None = None,
+) -> Path | None:
+    """Resolve the managed venv bin directory without dereferencing POSIX venv symlinks."""
+    if python_executable:
+        return Path(python_executable).parent
+    if environment:
+        env_root = Path(environment)
+        nested_bin = env_root / "venv" / "bin"
+        return nested_bin if nested_bin.is_dir() else env_root / "bin"
+    return None
+
+
 class JiuwenSwarmRuntimeProvider:
     """Manage an isolated local jiuwenswarm-app daemon and bind jiuwenswarm-acp to it."""
 
@@ -276,10 +291,13 @@ class JiuwenSwarmRuntimeProvider:
             resolved_home.mkdir(parents=True, exist_ok=True)
 
         proc: subprocess.Popen[bytes] | None = None
+        dotenv_paths: list[Path] = []
         try:
             merged_env = dict(self._model_env)
             if model_env:
                 merged_env.update({str(k): str(v) for k, v in model_env.items()})
+            # Keep CO-RSI's host/venv site-packages out of the isolated JiuwenSwarm runtime.
+            merged_env.pop("PYTHONPATH", None)
 
             workspace = resolved_home
             if resolved_init is not None:
@@ -326,9 +344,14 @@ class JiuwenSwarmRuntimeProvider:
                     gateway_port=gateway_port,
                     web_port=web_port,
                 )
-                _write_dotenv_file(isolated_env_path, dotenv_values)
-                _write_dotenv_file(workspace / "config" / ".env", dotenv_values)
-                _write_dotenv_file(workspace / "infra" / "config" / ".env", dotenv_values)
+                dotenv_paths = [
+                    isolated_env_path,
+                    workspace / "config" / ".env",
+                    workspace / "infra" / "config" / ".env",
+                ]
+                _write_dotenv_file(dotenv_paths[0], dotenv_values)
+                _write_dotenv_file(dotenv_paths[1], dotenv_values)
+                _write_dotenv_file(dotenv_paths[2], dotenv_values)
                 attempt_env = dict(app_env)
                 attempt_env.update(dotenv_values)
 
@@ -399,6 +422,8 @@ class JiuwenSwarmRuntimeProvider:
         except BaseException:
             if proc is not None:
                 await asyncio.to_thread(_terminate_process_group, proc, proc.pid, timeout_sec=self._stop_timeout_sec)
+            for path in dotenv_paths:
+                path.unlink(missing_ok=True)
             if owns_home_dir:
                 shutil.rmtree(resolved_home, ignore_errors=True)
             raise
@@ -418,6 +443,7 @@ class JiuwenSwarmRuntimeProvider:
                 "gateway_port": gateway_port,
                 "web_port": web_port,
                 "dotenv_path": str(isolated_env_path),
+                "dotenv_paths": [str(path) for path in dotenv_paths],
                 "config_path": str(config_path),
                 "stderr_log": str(stderr_log),
             },
@@ -431,6 +457,12 @@ class JiuwenSwarmRuntimeProvider:
         pid = pid_obj if isinstance(pid_obj, int) else None
         if proc is not None or pid is not None:
             await asyncio.to_thread(_terminate_process_group, proc, pid, timeout_sec=self._stop_timeout_sec)
+        cleanup_paths = list(handle.metadata.get("dotenv_paths") or ())
+        single_dotenv = handle.metadata.get("dotenv_path")
+        if single_dotenv and single_dotenv not in cleanup_paths:
+            cleanup_paths.append(single_dotenv)
+        for raw_path in cleanup_paths:
+            Path(raw_path).unlink(missing_ok=True)
         if handle.metadata.get("owns_home_dir") and handle.home_dir is not None:
             shutil.rmtree(handle.home_dir, ignore_errors=True)
 

@@ -33,6 +33,7 @@ from corsi.orchestration.engine.subprocess_common import (
     _max_retries,
     _raise_subprocess_failure,
     _record_dead_letter,
+    _record_retry,
     _record_start,
     _resolve_deadline,
     _save_execution,
@@ -287,6 +288,7 @@ def execute_read_subprocess_steps(
             if can_recover and _collect_execution_receipt(kernel, key, ordinal, exec_id) is not None:
                 should_retry = True
         if should_retry:
+            _record_retry(kernel, key, ordinal, exec_id, slot, result, replayed_saved=replayed_saved)
             ordinal += 1
             continue
         is_stop = result.get("budget_exhausted") or result.get("cancelled") or _cancelled_fn(kernel)()

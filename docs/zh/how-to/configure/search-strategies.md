@@ -11,7 +11,7 @@
 | `tree_exploration` | 多父本并行探索与互补方向分工 | 批量选父本 → 联合诊断 → 并行实现 → 统一正式测评提交 |
 
 - **前置条件**：已完成 [源码安装](../setup/install.md#从源码安装)，准备好可运行的 Target、Benchmark、Worker、模型凭据与满足 `Scope` 约束的初始快照。
-- **不适用**：首次体验基础演进请先完成 [第一次评测并演进一个 Agent](../../tutorial/01-first-evolution.md)；其他 17 个内置算法参数见[内置编排器与算法目录](../../reference/orchestrator-catalog.md)。
+- **不适用**：首次体验基础演进请先完成 [第一次评测并演进一个 Agent](../../tutorial/01-first-evolution.md)；全部 21 个内置算法编排器参数见[内置编排器与算法目录](../../reference/orchestrator-catalog.md)。
 
 ## 操作步骤
 

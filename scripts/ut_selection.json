@@ -1057,12 +1057,16 @@
         "Third_Party_Open_Source_Software_Notice.txt",
         "docs/README.md",
         "docs/README.zh.md",
-        "scripts/verify_docs.py"
+        "scripts/verify_docs.py",
+        "corsi/cli/main.py",
+        "corsi/lab/server.py",
+        "containers/liteagent.Dockerfile"
       ],
       "tests": [
         "tests/unit_tests/docs/test_release_docs_consistency.py",
         "tests/unit_tests/release/test_v0_1_0_acceptance.py",
-        "tests/unit_tests/scripts/test_verify_docs.py"
+        "tests/unit_tests/scripts/test_verify_docs.py",
+        "tests/unit_tests/test_managed_documents.py"
       ]
     },
     "skilladam-recipe-layout": {

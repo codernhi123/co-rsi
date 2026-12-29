@@ -49,7 +49,7 @@ corsi doctor
 Notes:
 
 - `corsi doctor` follows a **check-only, never build** contract: it inspects Python, Docker/Buildx, CPU architecture (Linux `x86_64` or Apple Silicon `arm64`), local image cache, and `.env` credential hints.
-- Default runs execute over zero-image unified ACP without building container images. An optional slim `liteagent` OCI image (`docker`/`podman`/`nerdctl build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .`) is provided for containerized isolation; legacy per-harness fat images (`framework`, `corsi-codex`, `corsi-claude`, `corsi-dsh`, `corsi-pi`, `corsi-jiuwenswarm`, `corsi-corsi`) are retired. In restricted networks or behind domestic mirrors, pass `--build-arg UV_DEFAULT_INDEX=...`, `--build-arg UV_INDEX_URL=...`, and `--build-arg HTTPS_PROXY=...`.
+- Default runs execute over zero-image unified ACP without building container images. An optional slim `liteagent` OCI image (`docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .`, or `podman`/`nerdctl`) is provided for containerized isolation; legacy per-harness fat images (`framework`, `corsi-codex`, `corsi-claude`, `corsi-dsh`, `corsi-pi`, `corsi-jiuwenswarm`, `corsi-corsi`) are retired. In restricted networks or behind domestic mirrors, pass `--build-arg UV_DEFAULT_INDEX=...`, `--build-arg UV_INDEX_URL=...`, and `--build-arg HTTPS_PROXY=...`.
 - Initialize an editable workspace with `corsi init --dir demo`, or fetch an official example on demand with `corsi example fetch <name> --dest DIR` (`SHA-256` verified).
 
 ## Configure models and check the environment
@@ -141,7 +141,7 @@ Public Claude Code releases include SDK and CLI; closed-source `claude-source` f
 
 ### JiuwenSwarm source and Worker
 
-When building a JiuwenSwarm Task image locally, set `CORSI_JIUWENSWARM_SOURCE_CACHE` to a local Git cache accepted by `corsi agent setup --source-cache`. Each cached repository must contain its pinned commit. The build reads the cache through a read-only context and installs locked dependencies.
+For offline or cached JiuwenSwarm source preparation, run `corsi agent setup --backend jiuwenswarm-source --source-cache <DIR>` directly on the host (each cached repository must contain its pinned commit), and point `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` to the built artifacts directory when needed.
 
 Fixed-kernel Targets reuse existing JiuwenSwarm environments and native resources. JiuwenSwarm Workers execute over unified ACP (`execution: acp`, or `execution: process` with a managed `environment`). Legacy `execution: broker` and the retired `corsi-jiuwenswarm:latest` fat image are no longer used. Override budget settings under top-level `worker`:
 

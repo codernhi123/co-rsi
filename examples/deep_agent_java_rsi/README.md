@@ -9,7 +9,7 @@ Java 侧只做一次无头问答；数据、评分协议、演进策略全部由
 
 ## CO-RSI 提供的问答数据
 
-CO-RSI 把 Benchmark 的“数据”和“评分”分开：`adapters/benchmarks/<name>/data.py` 负责数据集与抽样，`benchmark.py` 负责评分。
+CO-RSI 把 Benchmark 的“数据”和“评分”分开：`corsi/adapters/benchmark/<name>/data.py` 负责数据集与抽样，`benchmark.py` 负责评分。
 
 | 数据集 | 数据来源 | 评分协议 | 在本示例中的用法 |
 | --- | --- | --- | --- |

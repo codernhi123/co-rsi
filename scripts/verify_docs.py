@@ -6,10 +6,13 @@ from __future__ import annotations
 import argparse
 import importlib
 import inspect
+import io
 import logging
 import re
+import shlex
 import sys
 import xml.etree.ElementTree as ET
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -115,11 +118,168 @@ def _iter_developer_docs(root: Path) -> list[Path]:
     return files
 
 
+def _iter_cli_and_example_docs(root: Path) -> list[Path]:
+    files: list[Path] = []
+    for rel in ("README.md", "README.zh.md", "docs/README.md", "docs/README.zh.md", "docs/testing.md"):
+        candidate = root / rel
+        if candidate.is_file():
+            files.append(candidate)
+    for lang in ("zh", "en"):
+        lang_dir = root / "docs" / lang
+        if lang_dir.is_dir():
+            files.extend(sorted(lang_dir.rglob("*.md")))
+    examples_dir = root / "examples"
+    if examples_dir.is_dir():
+        files.extend(sorted(examples_dir.glob("*/README.md")))
+    return files
+
+
+_SHELL_FENCE_LANGS = frozenset({"", "sh", "bash", "zsh", "shell", "console"})
+
+
+def _extract_cli_snippets(path: Path) -> list[tuple[int, str]]:
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    in_fence = False
+    fence_lang = ""
+    buf = ""
+    buf_line = 0
+    found: list[tuple[int, str]] = []
+    for lineno, raw in enumerate(lines, 1):
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            if in_fence and buf:
+                found.append((buf_line, buf))
+                buf = ""
+            in_fence = not in_fence
+            fence_lang = stripped[3:].strip().lower() if in_fence else ""
+            continue
+        if not in_fence or fence_lang not in _SHELL_FENCE_LANGS:
+            continue
+        if not buf and (not stripped or stripped.startswith("#")):
+            continue
+        buf_line = buf_line or lineno
+        buf = f"{buf} {stripped}" if buf else stripped
+        if buf.endswith("\\"):
+            buf = buf[:-1].rstrip()
+        else:
+            found.append((buf_line, buf))
+            buf = ""
+    return found
+
+
+def _strip_shell_redirs(seg: str) -> str:
+    return re.sub(r"(?:\d*>>?|&>)\s*(?:/dev/null|&\d+|[^\s]+)", "", seg).strip()
+
+
+def _normalize_placeholders(raw: str) -> str:
+    return re.sub(r"<[^>]+>", "dummy", raw)
+
+
+def _split_shell_command(raw_cmd: str) -> list[tuple[str, str, list[str]]]:
+    cleaned = re.sub(r"^\$\s+", "", raw_cmd.strip())
+    cleaned = re.split(r"\s+#\s+", cleaned, maxsplit=1)[0].strip()
+    segments: list[tuple[str, str, list[str]]] = []
+    for seg in re.split(r"\s*(?:&&|\|\||;|\|)\s*", cleaned):
+        safe_seg = _strip_shell_redirs(_normalize_placeholders(seg))
+        if not safe_seg:
+            continue
+        try:
+            parts = shlex.split(safe_seg)
+        except ValueError:
+            continue
+        while parts and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", parts[0]):
+            parts.pop(0)
+        if len(parts) >= 2 and parts[0] == "uv" and parts[1] == "run":
+            parts = parts[2:]
+            while parts and parts[0].startswith("-"):
+                step = 2 if parts[0] in ("--python", "--extra", "--with", "--directory") else 1
+                parts = parts[step:]
+        if len(parts) >= 3 and re.match(r"^python3?(?:\.\d+)?$", parts[0]) and parts[1] == "-m":
+            if parts[2] == "corsi":
+                parts = ["corsi", *parts[3:]]
+            elif parts[2] == "corsi.lab.server":
+                parts = ["corsi-lab", *parts[3:]]
+        if not parts or parts[0] not in {"corsi", "corsi-lab"}:
+            continue
+        segments.append((seg.strip(), parts[0], parts[1:]))
+    return segments
+
+
+def _normalize_cli_argv(argv: list[str]) -> list[str] | None:
+    if not argv:
+        return None
+    if any(tok in {"COMMAND", "ACTION", "..."} for tok in argv):
+        return None
+    if any("{" in tok or "}" in tok for tok in argv):
+        return None
+    if any(tok.startswith(("(", "|")) or tok.endswith(")") for tok in argv):
+        return None
+    return argv
+
+
+def _extract_lab_flags(root: Path) -> dict[str, set[str]]:
+    targets = {
+        "corsi-lab": root / "corsi" / "lab" / "server.py",
+    }
+    flag_map: dict[str, set[str]] = {}
+    for cmd, path in targets.items():
+        if path.is_file():
+            src = path.read_text(encoding="utf-8")
+            flag_map[cmd] = set(re.findall(r'add_argument\(\s*"(--[a-z0-9-]+)"', src))
+    return flag_map
+
+
+def _validate_single_cli_invocation(
+    parser,
+    argument_exit: type[BaseException],
+    lab_flags: dict[str, set[str]],
+    prog: str,
+    argv: list[str],
+) -> str | None:
+    if prog in lab_flags:
+        unknown = [
+            tok.split("=", 1)[0]
+            for tok in argv
+            if tok.startswith("--") and tok.split("=", 1)[0] not in lab_flags[prog]
+        ]
+        return f"unknown {prog} option(s): {unknown}" if unknown else None
+    buf_out, buf_err = io.StringIO(), io.StringIO()
+    try:
+        with redirect_stdout(buf_out), redirect_stderr(buf_err):
+            parser.parse_args(argv)
+    except argument_exit as exc:
+        if exc.code == 0:
+            return None
+        raw_err = (getattr(exc, "message", "") or buf_err.getvalue()).strip()
+        return raw_err.splitlines()[-1] if raw_err else f"exit {exc.code}"
+    return None
+
+
+def _check_cli_examples(root: Path) -> list[str]:
+    from corsi.cli.main import _ArgumentExit, _parser
+
+    parser = _parser()
+    lab_flags = _extract_lab_flags(root)
+    errors: list[str] = []
+    for doc in _iter_cli_and_example_docs(root):
+        rel = doc.relative_to(root).as_posix()
+        for lineno, raw_cmd in _extract_cli_snippets(doc):
+            for seg, prog, raw_argv in _split_shell_command(raw_cmd):
+                argv = _normalize_cli_argv(raw_argv)
+                if argv is None:
+                    continue
+                err = _validate_single_cli_invocation(parser, _ArgumentExit, lab_flags, prog, argv)
+                if err:
+                    errors.append(f"{rel}:{lineno} `{seg}` -> {err}")
+    return errors
+
+
 def _check_links(root: Path, files: list[Path]) -> list[str]:
     errors: list[str] = []
     anchors_cache: dict[Path, set[str]] = {}
     for md in files:
-        text = md.read_text(encoding="utf-8")
+        text = FENCE_RE.sub("", md.read_text(encoding="utf-8"))
         rel_md = md.relative_to(root).as_posix()
         for match in LINK_RE.finditer(text):
             href = match.group(1).strip()
@@ -216,9 +376,69 @@ def _check_catalogs_and_support(root: Path) -> list[str]:
     return errors
 
 
+def _parser_option_strings(parser) -> set[str]:
+    opts: set[str] = set()
+    for action in getattr(parser, "_actions", ()):
+        opts.update(action.option_strings)
+        choices = getattr(action, "choices", None)
+        if isinstance(choices, dict):
+            for child in choices.values():
+                opts.update(_parser_option_strings(child))
+    return opts
+
+
+def _check_cli_table_and_agent_backends(
+    rel: str,
+    text: str,
+    parser,
+    harnesses: dict,
+    closed: tuple[str, ...],
+) -> list[str]:
+    errors: list[str] = []
+    sub_action = next(
+        (a for a in getattr(parser, "_actions", ()) if isinstance(getattr(a, "choices", None), dict)),
+        None,
+    )
+    if sub_action is None:
+        return errors
+    for line in text.splitlines():
+        row_match = re.match(r"^\|\s*`corsi\s+([a-z0-9-]+)`\s*\|[^|]*\|([^|]*)\|", line)
+        if not row_match:
+            continue
+        cmd_name, opts_col = row_match.group(1), row_match.group(2)
+        subparser = sub_action.choices.get(cmd_name)
+        if subparser is None:
+            continue
+        valid_opts = _parser_option_strings(subparser)
+        for flag in re.findall(r"--[a-z0-9-]+", opts_col):
+            if flag not in valid_opts:
+                errors.append(f"{rel}: command `corsi {cmd_name}` documents unknown flag `{flag}`")
+
+    expected_check = set(harnesses.keys())
+    expected_setup = {k for k, v in harnesses.items() if v.environment_setup} | set(closed)
+    check_match = re.search(r"`corsi agent check[^\n]*?`[^\n]*", text)
+    if check_match:
+        tokens = set(re.findall(r"`([a-z0-9-]+)`", check_match.group(0))) - {"liteagent", "ready"}
+        bad_check = sorted(
+            tok
+            for tok in tokens
+            if tok in {"alfworld", "appworld"} or (tok.endswith("-source") and tok not in expected_check)
+        )
+        if bad_check:
+            errors.append(f"{rel}: `corsi agent check` documents invalid backend(s) {bad_check}")
+    setup_match = re.search(r"`corsi agent setup[^\n]*?`[^\n]*", text)
+    if setup_match:
+        tokens = set(re.findall(r"`([a-z0-9-]+)`", setup_match.group(0)))
+        bad_setup = sorted(tok for tok in tokens if tok in expected_check and tok not in expected_setup)
+        if bad_setup:
+            errors.append(f"{rel}: `corsi agent setup` documents non-setup backend(s) {bad_setup}")
+    return errors
+
+
 def _check_cli_coverage(root: Path) -> list[str]:
     errors: list[str] = []
     from corsi.cli.main import _parser
+    from corsi.harness.registry import CLOSED_SOURCE_HARNESSES, HARNESSES
 
     parser = _parser()
     usage_match = re.search(r"\{([a-z0-9_,\-\s]+)\}", parser.format_help())
@@ -230,10 +450,12 @@ def _check_cli_coverage(root: Path) -> list[str]:
         cli_doc = root / "docs" / lang / "reference" / "cli.md"
         if not cli_doc.is_file():
             continue
+        rel = cli_doc.relative_to(root).as_posix()
         text = cli_doc.read_text(encoding="utf-8")
         for cmd in commands:
             if f"`corsi {cmd}`" not in text:
-                errors.append(f"docs/{lang}/reference/cli.md: missing command `corsi {cmd}`")
+                errors.append(f"{rel}: missing command `corsi {cmd}`")
+        errors.extend(_check_cli_table_and_agent_backends(rel, text, parser, HARNESSES, CLOSED_SOURCE_HARNESSES))
     return errors
 
 
@@ -494,11 +716,13 @@ def check_docs(root: Path = ROOT) -> list[str]:
     if root_dir not in sys.path:
         sys.path.append(root_dir)
     files = _iter_developer_docs(root)
+    link_files = [*files, *sorted((root / "examples").glob("*/README.md"))] if (root / "examples").is_dir() else files
     errors: list[str] = []
-    errors.extend(_check_links(root, files))
+    errors.extend(_check_links(root, link_files))
     errors.extend(_check_legacy_syntax(root, files))
     errors.extend(_check_catalogs_and_support(root))
     errors.extend(_check_cli_coverage(root))
+    errors.extend(_check_cli_examples(root))
     errors.extend(_check_api_refs(root))
     errors.extend(_check_navigation_and_stubs(root))
     errors.extend(_check_style_rules(root, files))

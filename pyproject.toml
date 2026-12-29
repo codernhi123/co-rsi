@@ -27,6 +27,7 @@ dependencies = [
     "python-dotenv>=1,<2",
     "filelock>=3.30,<4",
     "packaging>=24.2",
+    "socksio>=1,<2",
 ]
 
 [project.urls]
@@ -53,6 +54,7 @@ codecheck = ["pylint>=3"]
 include = [
     "/pyproject.toml",
     "/README.md",
+    "/CHANGELOG.md",
     "/LICENSE",
     "/Third_Party_Open_Source_Software_Notice.txt",
     "/README.zh.md",
@@ -72,7 +74,12 @@ include = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["corsi"]
-exclude = ["corsi/lab/frontend", "corsi/lab/frontend/**"]
+exclude = [
+    "/corsi/harness/AGENTS.md",
+    "/corsi/harness/CLAUDE.md",
+    "corsi/lab/frontend",
+    "corsi/lab/frontend/**",
+]
 
 [tool.pytest.ini_options]
 markers = [

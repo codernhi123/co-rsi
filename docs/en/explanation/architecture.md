@@ -68,7 +68,7 @@ The default orchestrator attempts one edit at a time. The multi-candidate orches
 
 ![Two search flows using the same operators](../images/architecture/orchestrator-search.svg)
 
-Other orchestrators include `tree_exploration` for multi-parent evolution trees, `artifact_group` for collaborative group optimization, `composite` for cross-layer flows, and `evaluation` for evaluation alone. The repository also ships 17 algorithm orchestrators plus the `model_harness_rsi` operator pack (including GEPA, ACE, AHE, OPRO, RRSI, SkillOpt, and AutoSaddler; see [Built-in orchestrators and algorithms](../reference/orchestrator-catalog.md)). Between rounds, `corsi hotfix` can change operators, workers, and budget limits. [Default](../../../corsi/orchestration/orchestrator/default.py) · [Multi-candidate](../../../corsi/orchestration/orchestrator/multi_candidate.py) · [Tree exploration](../../../corsi/orchestration/orchestrator/tree_exploration.py)
+Other orchestrators include `tree_exploration` for multi-parent evolution trees, `artifact_group` for collaborative group optimization, `composite` for cross-layer flows, and `evaluation` for evaluation alone. The repository also ships 21 algorithm orchestrators plus the `model_harness_rsi` operator pack (including GEPA, ACE, AHE, OPRO, RRSI, SkillOpt, and AutoSaddler; see [Built-in orchestrators and algorithms](../reference/orchestrator-catalog.md)). Between rounds, `corsi hotfix` can change operators, workers, and budget limits. [Default](../../../corsi/orchestration/orchestrator/default.py) · [Multi-candidate](../../../corsi/orchestration/orchestrator/multi_candidate.py) · [Tree exploration](../../../corsi/orchestration/orchestrator/tree_exploration.py)
 
 <a id="alternating-across-layers"></a>
 
@@ -138,7 +138,7 @@ A harness such as LiteAgent, JiuwenSwarm, or Codex can take the Target role, the
 | [`corsi/substrate/`](../../../corsi/substrate/) | Scope enforcement, dual-line CAS snapshots (`storage/`), V2 sandbox (`sandbox/`), container builders (`container/`), SQLite leasing (`leasing/`), metering, and observability |
 | [`corsi/kernel/`](../../../corsi/kernel/) | Step execution, two-stage evaluation (`evaluation/`), checkpoints and branching (`checkpoint/`), version lineage, and recovery |
 | [`corsi/orchestration/`](../../../corsi/orchestration/) | Shared stage operators (`operator/`), generic orchestrators (`orchestrator/`), managed runtime, and registry (`registry.py`) |
-| [`corsi/algorithm/`](../../../corsi/algorithm/) | 18 built-in evolution algorithm recipes and dedicated operators (GEPA, ACE, AHE, OPRO, RRSI, SkillOpt, AutoSaddler, etc.) |
+| [`corsi/algorithm/`](../../../corsi/algorithm/) | 22 built-in evolution algorithm recipes and dedicated operators (GEPA, ACE, AHE, OPRO, RRSI, SkillOpt, AutoSaddler, etc.) |
 | [`corsi/harness/`](../../../corsi/harness/) | Harness capabilities and runtime definitions (LiteAgent, JiuwenSwarm, Codex, DSH, Pi, Claude Code) |
 | [`corsi/adapters/`](../../../corsi/adapters/) | Official adapters (`benchmark/`, `target/`, `worker/`) and shared utilities (`shared/`) |
 | [`corsi/application/`](../../../corsi/application/) | Experiment assembly, minimal recipe resolution, `init`/`doctor`/`hotfix` orchestration, and example catalog (`catalog/`) |

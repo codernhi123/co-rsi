@@ -32,8 +32,8 @@
 
 ```bash
 uv run corsi doctor --config examples/artifact_harness_coevolution/coevolution.yaml
-uv run corsi prepare --config examples/artifact_harness_coevolution/coevolution.yaml --run-dir runs/coevolution
-uv run corsi run --config examples/artifact_harness_coevolution/coevolution.yaml --run-dir runs/coevolution
+uv run corsi prepare --config examples/artifact_harness_coevolution/coevolution.yaml --output runs/coevolution
+uv run corsi run --config examples/artifact_harness_coevolution/coevolution.yaml --output runs/coevolution
 ```
 
 离线端到端验收测试（无需真实 LLM API Key）：
@@ -44,5 +44,5 @@ uv run pytest tests/unit_tests/examples/artifact_harness_coevolution/ tests/syst
 
 ## 产物与成功判据
 
-- 运行归档默认保存在 `--run-dir` 指定目录下（含快照历史、各阶段评估摘要与最终选中版本）。
+- 运行归档默认保存在 `--output` 指定目录下（含快照历史、各阶段评估摘要与最终选中版本）。
 - 成功判据：`correctness == 1.0` 且 `score` 相对初始快照提升；各阶段严格遵守各自的 `scope.editable` 隔离边界；`stage_harness` 晋升后的手册会被下一轮 `stage_artifact` 读取。

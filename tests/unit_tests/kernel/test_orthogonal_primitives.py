@@ -1,6 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Unit tests for orthogonal kernel primitives on OrchestrationRuntime."""
 
+import os
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -125,9 +127,11 @@ class _FastSelect:
 
     def __init__(self):
         self.calls = 0
+        self.pids: list[int] = []
 
     def run(self, request, ctx):
         self.calls += 1
+        self.pids.append(os.getpid())
         retained = ctx.state.records(tiers=("retained",))
         return retained[-1].snapshot_id
 
@@ -243,20 +247,25 @@ class _FakeAsyncModel:
         yield _FakeAsyncResponse(self.reply)
 
 
-def test_compute_in_process_speed_and_idempotency(tmp_path: Path):
+def test_compute_in_process_speed_and_idempotency(tmp_path: Path, monkeypatch):
     _, rt, root = _make_runtime(tmp_path)
     selector = _FastSelect()
 
-    t0 = time.perf_counter()
+    def _forbid_popen(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("in-process compute must not spawn a subprocess")
+
+    monkeypatch.setattr(subprocess, "Popen", _forbid_popen)
+
     first = rt.compute("s0:sel", selector, request={"step": 0}, slot="select")
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert first == root.snapshot_id
     assert selector.calls == 1
-    assert elapsed_ms < 50.0  # First call includes Journal write; subsequent hits are sub-ms.
+    assert selector.pids == [os.getpid()]
 
     second = rt.compute("s0:sel", selector, request={"step": 0}, slot="select")
     assert second == root.snapshot_id
     assert selector.calls == 1
+    assert selector.pids == [os.getpid()]
 
 
 def test_edit_filter_rollout_evaluate_retain_flow(tmp_path: Path):
