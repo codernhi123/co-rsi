@@ -435,3 +435,49 @@ def test_note_writer_propagates_budget_exhausted() -> None:
                 summaries=(),
             )
         )
+
+
+def test_bound_openjiuwen_model_stream_and_context_window_with_real_bound_model(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from openjiuwen.core.foundation.llm import AssistantMessage
+
+    from corsi.algorithm.wallace.proposer.model_bridge import BoundOpenJiuwenModel, _bound_context_window
+    from corsi.substrate.metering.agent_core_meter import BoundModel, MeteredModel
+    from corsi.substrate.metering.model_client import AgentCoreClient
+
+    monkeypatch.setenv("DUMMY_H1_KEY", "test-key")
+    client = AgentCoreClient(
+        client_provider="OpenAI",
+        api_key_env="DUMMY_H1_KEY",
+        model="gpt-4o",
+        api_base="https://api.example.com/v1",
+        context_window=128_000,
+    )
+
+    class _FakeMeter:
+        run_id = "r1"
+
+        def check_budget(self) -> None:
+            return None
+
+        def record(self, *args, **kwargs) -> None:
+            return None
+
+    async def _fake_invoke(**_kw):
+        return AssistantMessage(content="stream-fallback-ok")
+
+    monkeypatch.setattr(client, "invoke", _fake_invoke)
+    metered = MeteredModel(client, _FakeMeter(), provider="openai-compatible", model_name="gpt-4o")
+    bound = BoundModel(metered, SimpleNamespace(run_id="r1", scope_id="s1"))
+    assert _bound_context_window(bound) == 128_000
+
+    bridged = BoundOpenJiuwenModel(bound)
+    assert bridged.model_config.context_window == 128_000
+
+    async def _collect():
+        return [chunk async for chunk in bridged.stream([{"role": "user", "content": "hi"}])]
+
+    chunks = asyncio.run(_collect())
+    assert len(chunks) == 1
+    assert chunks[0].content == "stream-fallback-ok"

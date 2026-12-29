@@ -1,6 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Importable agent-core client configuration; secrets are resolved only in workers."""
 
+import json
 import math
 import os
 from types import SimpleNamespace
@@ -70,7 +71,10 @@ class _OpenAICompatFallbackModel:
             finally:
                 await client.close()
         choices = getattr(resp, "choices", None) or ()
-        content = getattr(choices[0].message, "content", "") if choices else ""
+        msg = getattr(choices[0], "message", None) if choices else None
+        content = getattr(msg, "content", "") if msg is not None else ""
+        tool_calls = getattr(msg, "tool_calls", None) if msg is not None else None
+        reasoning_content = getattr(msg, "reasoning_content", None) if msg is not None else None
         usage = getattr(resp, "usage", None)
         inp = getattr(usage, "prompt_tokens", None) if usage is not None else None
         out = getattr(usage, "completion_tokens", None) if usage is not None else None
@@ -84,6 +88,8 @@ class _OpenAICompatFallbackModel:
         )
         return SimpleNamespace(
             content=content or "",
+            tool_calls=tool_calls,
+            reasoning_content=reasoning_content,
             usage=usage,
             usage_metadata=usage_meta,
             response_model=getattr(resp, "model", None) or self._model_name,
@@ -127,12 +133,21 @@ def _adapt_tool_calls(raw_calls):
         if not isinstance(item, dict):
             raise TypeError(f"Expected ToolCall or dict, got {type(item).__name__}")
         function = item.get("function") if isinstance(item.get("function"), dict) else {}
+        raw_args = item.get("arguments")
+        if raw_args is None:
+            raw_args = function.get("arguments")
+        if isinstance(raw_args, (dict, list)):
+            args_str = json.dumps(raw_args, ensure_ascii=False)
+        elif raw_args is None:
+            args_str = ""
+        else:
+            args_str = str(raw_args)
         adapted.append(
             ToolCall(
                 id=str(item.get("id") or ""),
                 type=str(item.get("type") or "function"),
                 name=str(item.get("name") or function.get("name") or ""),
-                arguments=str(item.get("arguments") or function.get("arguments") or ""),
+                arguments=args_str,
             )
         )
     return adapted
@@ -147,7 +162,8 @@ def _adapt_messages(messages):
             typed_messages.append(message)
             continue
         role = message.get("role")
-        content = message.get("content", "")
+        raw_content = message.get("content")
+        content = "" if raw_content is None else raw_content
         if role == "system":
             typed_messages.append(SystemMessage(content=content))
         elif role == "user":
@@ -309,6 +325,7 @@ class AgentCoreClient:
             raise ValueError(f"Missing API base URL from environment variable {base_url_env!r}")
         resolved_base = _validate_api_base(resolved_base.strip(), "api_base")
         self.model_name = resolved_model
+        self.context_window = context_window
         try:
             from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
         except ImportError:

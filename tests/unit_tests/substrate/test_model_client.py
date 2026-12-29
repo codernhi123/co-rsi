@@ -261,3 +261,63 @@ def test_release_client_resolves_model_env_and_base_url_env_at_runtime(monkeypat
     assert captured["request"].model_name == "runtime-model-v1"
     assert asyncio.run(client.invoke(messages=[dict(role="user", content="hi")], tools=[{"name": "t"}])) == "tool-ok"
     assert captured["invoke"]["tools"] == [{"name": "t"}]
+
+
+def test_adapt_messages_none_content_and_tool_calls_json_encoding():
+    import json
+
+    from corsi.substrate.metering.model_client import _adapt_messages, _adapt_tool_calls
+
+    msgs = _adapt_messages(
+        [
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "name": "f", "arguments": {"x": 1, "ok": True}}]},
+            {"role": "tool", "tool_call_id": "1", "content": None},
+        ]
+    )
+    assert msgs[0].content == ""
+    assert msgs[1].content == ""
+    calls = _adapt_tool_calls(
+        [
+            {"id": "1", "name": "f", "arguments": {"x": 1, "ok": True}},
+            {"id": "2", "name": "g", "arguments": {}},
+            {"id": "3", "name": "h", "arguments": None},
+        ]
+    )
+    assert json.loads(calls[0].arguments) == {"x": 1, "ok": True}
+    assert calls[1].arguments == "{}"
+    assert calls[2].arguments == ""
+
+
+def test_openai_compat_fallback_preserves_tool_calls_and_reasoning():
+    import asyncio
+    from types import SimpleNamespace
+
+    from corsi.substrate.metering.model_client import _OpenAICompatFallbackModel
+
+    fake_tc = [SimpleNamespace(id="tc1", function=SimpleNamespace(name="search", arguments='{"q":"x"}'))]
+
+    class _FakeCompletions:
+        async def create(self, **kwargs):
+            del kwargs
+            return SimpleNamespace(
+                model="gpt-4o",
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="", tool_calls=fake_tc, reasoning_content="thinking...")
+                    )
+                ],
+            )
+
+    fallback = _OpenAICompatFallbackModel(
+        model="gpt-4o",
+        api_base="https://api.example.com/v1",
+        api_key="k",
+        timeout=10,
+        max_tokens=None,
+        temperature=None,
+    )
+    fallback._client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions()))
+    res = asyncio.run(fallback.invoke(messages=[{"role": "user", "content": "hi"}]))
+    assert res.tool_calls == fake_tc
+    assert res.reasoning_content == "thinking..."

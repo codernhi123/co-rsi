@@ -179,13 +179,17 @@ def _bound_model_name(bound_model: Any) -> str:
 
 def _bound_context_window(bound_model: Any) -> int | None:
     inner = getattr(bound_model, "_model", None)
+    inner_model = getattr(inner, "model", None)
+    deep_model = getattr(inner_model, "model", None)
     clients = (getattr(inner, "client", None), getattr(bound_model, "client", None))
     candidates: list[Any] = [
         bound_model,
         getattr(bound_model, "model_config", None),
         inner,
-        getattr(inner, "model", None),
-        getattr(getattr(inner, "model", None), "model_config", None),
+        inner_model,
+        getattr(inner_model, "model_config", None),
+        deep_model,
+        getattr(deep_model, "model_config", None),
     ]
     for client in clients:
         if client is not None:
@@ -283,7 +287,15 @@ class BoundOpenJiuwenModel:
         for key, value in kwargs.items():
             if key not in ("max_tokens", "max_completion_tokens"):
                 call_kwargs[key] = value
-        if callable(stream_fn):
+        inner = getattr(self._bound, "_model", None)
+        underlying = getattr(inner, "model", None)
+        if underlying is not None:
+            can_stream = callable(getattr(stream_fn, "__call__", None)) and callable(
+                getattr(underlying, "stream", None)
+            )
+        else:
+            can_stream = callable(stream_fn)
+        if can_stream:
             async for chunk in stream_fn(**call_kwargs):
                 if isinstance(chunk, AssistantMessageChunk):
                     yield chunk
