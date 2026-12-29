@@ -168,6 +168,6 @@ def measurement_step(
             return MeasurementStep(checkpoint, missing)
         if parent is None or checkpoint >= rules.task_episodes:
             return MeasurementStep(checkpoint, 0)
-        if triage_keeps(parent, tally.passes, checkpoint, rules):
+        if tally.measured > 0 and triage_keeps(parent, tally.passes, checkpoint, rules):
             return MeasurementStep(checkpoint, 0, inherit=True)
         checkpoint = next_checkpoint(parent, tally.passes, checkpoint, rules)

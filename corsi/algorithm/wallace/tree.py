@@ -424,14 +424,18 @@ class SearchTree:
             )
         if against_derived is None:
             against_derived = self._compare(evidence, derived)
+        has_measured = any(ev.observed.tally.measured > 0 for ev in evidence.values())
         net = len(passed_tuple) - len(derived.passed_tasks)
         enough = net >= self.placement.blank_root_net_passes
         budget = self.placement.blank_root_loss_budget
         within_budget = budget is None or len(against_derived.losses) <= budget
-        gate_passed = enough and within_budget
+        gate_passed = has_measured and enough and within_budget
         if gate_passed:
             gate_reason = "blank_root_gate_passed"
             reason = "candidate_started_new_lineage"
+        elif not has_measured:
+            gate_reason = "blank_root_gate_no_measured_episodes"
+            reason = gate_reason
         elif not enough:
             gate_reason = "blank_root_gate_net_passes_below_threshold"
             reason = gate_reason

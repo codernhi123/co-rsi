@@ -1408,3 +1408,20 @@ def test_d15_named_worker_models_and_run_seed_inheritance(tmp_path, monkeypatch)
     expected_focus = _shuffle_focus_tasks(["t1", "t2", "t3", "t4"], random_seed=77, candidate_id="attempt-00000001")
     assert expected_focus != ["t1", "t2", "t3", "t4"]
     assert f"Address the focus tasks in this order: {', '.join(expected_focus)}." in seen_main_sys[0]
+
+
+def test_zero_measured_never_inherits_triage_or_enters_blank_root_live():
+    step = measurement_step(
+        GapRules(task_episodes=4, triage_tolerance=0.5),
+        Tally(measured=0, passes=0, inconclusive=5),
+        parent=Tally(measured=4, passes=1),
+    )
+    assert step.inherit is False
+
+    tree = SearchTree(("t1",), gap=GapRules(task_episodes=4), placement=PlacementRules(blank_root_net_passes=0))
+    tree.plant_seed("s0", {})
+    tree.record_draw("seed", draw_number=1, priority=1.0)
+    placement = tree.place(1, "c1", "s1", {})
+    assert placement.node.placed_under == BLANK_ROOT
+    assert placement.node.dead is True
+    assert placement.reason == "blank_root_gate_no_measured_episodes"
