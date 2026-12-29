@@ -676,12 +676,28 @@ def _assemble(
             models = []
             from corsi.substrate.configuration import active_reference
 
+            def _resolve_model_identity(model_cfg):
+                name = model_cfg["model_name"]
+                client_cfg = model_cfg.get("client") or {}
+                if (
+                    name == "environment-selected-agent"
+                    and client_cfg.get("module") == "corsi.substrate.metering.model_client"
+                ):
+                    model_env = (client_cfg.get("config") or {}).get("model_env")
+                    env_val = os.environ.get(model_env, "").strip() if isinstance(model_env, str) and model_env else ""
+                    if env_val:
+                        name = env_val
+                return (model_cfg["provider"], name)
+
             for path, model_config in (
                 ("worker", config.get("worker")),
                 ("experience.model", (config.get("experience") or {}).get("model")),
             ):
                 if model_config and active_reference(config, path):
-                    models.append((model_config["provider"], model_config["model_name"]))
+                    models.append(_resolve_model_identity(model_config))
+                    if path == "worker":
+                        for _sub_name, sub_cfg in sorted((model_config.get("models") or {}).items()):
+                            models.append(_resolve_model_identity(sub_cfg))
             for component, binding in ((target_instance, target), (benchmark_instance, grader)):
                 if binding["metering"] != "none":
                     models.append(

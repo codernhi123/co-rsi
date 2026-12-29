@@ -251,7 +251,36 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
             raw_worker = value.get("worker") or {}
             if "worker_execution" in raw_worker:
                 raise ExperimentError("Use worker.execution; worker_execution is a frozen Recipe field")
+            from corsi.application.harness import effective_worker
+
             worker_options = worker_selection(target, value["orchestrator"]["operators"], worker=raw_worker)
+            worker_meta = effective_worker(target["backend"], raw_worker, operators=value["orchestrator"]["operators"])
+            if worker_meta["client"] == "corsi.substrate.metering.model_client:AgentCoreClient":
+                from corsi.application.harness import _agent_core_client_config, _worker_named_models
+                from corsi.substrate.configuration import ConfigurationError
+                from corsi.substrate.metering.model_client import AgentCoreClient
+
+                try:
+                    main_cfg = _agent_core_client_config(raw_worker)
+                    normalized = AgentCoreClient.normalize_config(main_cfg, base_dir=base_dir)
+                    named_cfgs = _worker_named_models(raw_worker)
+                    for model_key, sub_cfg in named_cfgs.items():
+                        try:
+                            AgentCoreClient.normalize_config(sub_cfg, base_dir=base_dir)
+                        except (ConfigurationError, ValueError) as exc:
+                            raise ExperimentError(f"worker.models.{model_key}: {exc}") from exc
+                except ExperimentError:
+                    raise
+                except (ConfigurationError, ValueError) as exc:
+                    raise ExperimentError(str(exc)) from exc
+                worker_options["operations"] = ("ask",)
+                roles[role] = {
+                    "backend": worker_options.get("backend", target["backend"]),
+                    "execution": "process",
+                    "image": None,
+                    "operations": {"ask": {}},
+                }
+                continue
             config = dict(worker_options)
             config.pop("models", None)
             backend = config.pop("backend")

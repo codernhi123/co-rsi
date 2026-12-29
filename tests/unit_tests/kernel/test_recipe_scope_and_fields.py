@@ -416,3 +416,142 @@ def test_named_worker_models_recipe_validation_and_shared_meter(tmp_path, monkey
                 "context": {"run_id": "run-1", "purpose": "worker_usage", "stage": "optimize", "attempt_id": "a1"},
             },
         )
+
+
+def test_h2_load_experiment_wallace_worker_recipe_model_env_and_cost_policy(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from corsi.application.experiment import ExperimentError, load_experiment
+
+    # 1. load_experiment validates Wallace AgentCoreClient fields & rejects invalid worker.models.
+    ex_path = PROJECT / "examples/searchqa/variants/liteagent-searchqa-wallace.yaml"
+    base_doc = yaml.safe_load(ex_path.read_text(encoding="utf-8"))
+
+    ok_doc = deepcopy(base_doc)
+    ok_doc["worker"]["temperature"] = 0.2
+    ok_doc["worker"]["max_tokens"] = None
+    ok_file = tmp_path / "ok.yaml"
+    ok_file.write_text(yaml.safe_dump(ok_doc), encoding="utf-8")
+    loaded = load_experiment(ok_file)
+    assert loaded["config"]["worker"]["temperature"] == 0.2
+    assert loaded["config"]["worker"]["max_tokens"] is None
+
+    bad_doc = deepcopy(base_doc)
+    bad_doc["worker"]["models"] = "NOT_A_DICT"
+    bad_file = tmp_path / "bad.yaml"
+    bad_file.write_text(yaml.safe_dump(bad_doc), encoding="utf-8")
+    with pytest.raises(ExperimentError, match="worker.models"):
+        load_experiment(bad_file)
+
+    # 2. normalize_recipe(..., components=True) accepts experience.model with model_env (no KeyError: 'model').
+    rec = offline_recipe()
+    (tmp_path / "seed").mkdir(exist_ok=True)
+    (tmp_path / "seed" / "solver.py").write_text("x = 1\n", encoding="utf-8")
+    rec["target"]["source"] = str(tmp_path / "seed")
+    rec["experience"] = {
+        "operator": {"module": "corsi.orchestration.experience.summary", "name": "ModelExperience", "config": {}},
+        "model": {
+            "client": {
+                "module": "corsi.substrate.metering.model_client",
+                "name": "AgentCoreClient",
+                "config": {
+                    "client_provider": "OpenAI",
+                    "api_key_env": "DUMMY_EXP_KEY",
+                    "model_env": "DUMMY_EXP_MODEL",
+                    "base_url_env": "DUMMY_EXP_BASE",
+                },
+            },
+            "provider": "openai-compatible",
+            "model_name": "environment-selected-agent",
+        },
+    }
+    monkeypatch.setenv("DUMMY_EXP_KEY", "k")
+    monkeypatch.setenv("DUMMY_EXP_MODEL", "gpt-4o")
+    monkeypatch.setenv("DUMMY_EXP_BASE", "https://api.example.com/v1")
+    normalized = normalize_recipe(rec, base_dir=tmp_path, components=True)
+    assert normalized.config["experience"]["model"]["model_name"] == "environment-selected-agent"
+
+    # 3. assembly cost-policy resolves model_env and checks worker.models against prices.yaml.
+    from corsi.kernel.assembly import create_run
+
+    monkeypatch.setenv("REPRO_COST_MODEL", "gpt-4o")
+    monkeypatch.setenv("REPRO_COST_RESEARCH_MODEL", "gpt-4o")
+    monkeypatch.setenv("REPRO_COST_KEY", "k")
+    monkeypatch.setenv("REPRO_COST_BASE", "https://api.example.com/v1")
+    prices_dir = tmp_path / "corsi"
+    prices_dir.mkdir(exist_ok=True)
+    prices_file = prices_dir / "model_prices.yaml"
+    prices_file.write_text(
+        yaml.safe_dump(
+            {
+                "unit": "per_million_tokens",
+                "providers": {
+                    "openai-compatible": {
+                        "models": {
+                            "gpt-4o": {
+                                "currency": "USD",
+                                "pricing": {
+                                    "mode": "fixed",
+                                    "rates": {
+                                        "input": "2.5",
+                                        "cache_read": "1.25",
+                                        "cache_write": "2.5",
+                                        "output": "10.0",
+                                    },
+                                },
+                            }
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    cost_rec = offline_recipe()
+    cost_rec["target"]["source"] = str(tmp_path / "seed")
+    cost_rec["loop"]["budget"] = {"token_limit": None, "cost_limit": "5.0"}
+    cost_rec["worker"] = {
+        "client": {
+            "module": "corsi.substrate.metering.model_client",
+            "name": "AgentCoreClient",
+            "config": {
+                "client_provider": "OpenAI",
+                "api_key_env": "REPRO_COST_KEY",
+                "model_env": "REPRO_COST_MODEL",
+                "base_url_env": "REPRO_COST_BASE",
+            },
+        },
+        "provider": "openai-compatible",
+        "model_name": "environment-selected-agent",
+        "models": {
+            "research": {
+                "client": {
+                    "module": "corsi.substrate.metering.model_client",
+                    "name": "AgentCoreClient",
+                    "config": {
+                        "client_provider": "OpenAI",
+                        "api_key_env": "REPRO_COST_KEY",
+                        "model_env": "REPRO_COST_RESEARCH_MODEL",
+                        "base_url_env": "REPRO_COST_BASE",
+                    },
+                },
+                "provider": "openai-compatible",
+                "model_name": "environment-selected-agent",
+            }
+        },
+    }
+    from tests.support.recipe import journal
+
+    run_dir = tmp_path / "cost_run"
+    with create_run(normalize_recipe(cost_rec, base_dir=tmp_path), run_dir=Path(run_dir)) as run:
+        policy = journal(Path(run_dir), run.run_id).get("recipe:cost-policy")
+    assert policy is not None
+    assert policy["cost_limit_ignored_reason"] is None
+
+    monkeypatch.setenv("REPRO_COST_RESEARCH_MODEL", "unpriced-model")
+    unpriced_run_dir = tmp_path / "cost_run_unpriced"
+    with create_run(normalize_recipe(cost_rec, base_dir=tmp_path), run_dir=Path(unpriced_run_dir)) as run:
+        unpriced_policy = journal(Path(unpriced_run_dir), run.run_id).get("recipe:cost-policy")
+    assert unpriced_policy is not None
+    assert unpriced_policy["cost_limit_ignored_reason"] == "Required model price or budget currency is unavailable"
