@@ -852,14 +852,21 @@ class _Run:
                     retries[entry_key] = _MAX_DIGEST_RETRIES
                 continue
             dispatched_entries.append(entry)
+            raw_artifacts = ep_item.get("artifacts")
+            item_artifacts = (
+                {str(k): str(v) for k, v in raw_artifacts.items() if isinstance(v, str)}
+                if isinstance(raw_artifacts, Mapping)
+                else {}
+            )
+            item_ref_answer = str(ep_item.get("reference_answer") or "")
             batch_payload.append(
                 dict(
                     node_id=node_id,
                     task_id=task_id,
                     passed_episode=entry.get("passed_episode") or "",
                     item=ep_item,
-                    artifacts={},
-                    reference_answer="",
+                    artifacts=item_artifacts,
+                    reference_answer=item_ref_answer,
                 )
             )
             if node_id not in node_files:

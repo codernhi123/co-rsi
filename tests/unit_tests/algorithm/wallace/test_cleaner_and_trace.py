@@ -532,3 +532,42 @@ def test_format_harness_use_distinguishes_none_from_empty_and_gates_never_called
     assert "Tool calls: calc ×1 (S002); never called: bash" in partial_calls
     assert "Skills given: triage" in partial_calls
     assert "Skill use: triage: not pinned, and never opened by the agent" in partial_calls
+
+
+def test_trace_adapter_redacts_public_feedback_and_parses_acp_events() -> None:
+    secret = "sk-SUPERSECRET1234567890abcdef"
+    item = {
+        "task_id": "t1",
+        "status": "graded",
+        "scores": {"acc": 0.0},
+        "public_feedback": {
+            "test_output": f"token {secret} leaked in test_log",
+            "reason": f"failed with {secret}",
+            "messages": [{"role": "user", "content": f"prompt with {secret}"}],
+        },
+        "calls": [
+            {
+                "stage": "execute",
+                "result": {
+                    "output": {
+                        "answer": "done",
+                        "events": [
+                            {"type": "tool_call", "name": "bash", "arguments": {"cmd": "ls"}, "output": "a.py"},
+                            {"type": "assistant", "content": "done"},
+                        ],
+                    }
+                },
+            }
+        ],
+    }
+    cleaned = clean_corsi_episode(task_id="t1", item=item, primary_metric="acc")
+    assert cleaned.test_log is not None
+    assert secret not in cleaned.test_log.text
+    assert secret not in cleaned.outcome.reason
+    for step in cleaned.steps:
+        assert secret not in step.text
+    assert [(s.role, s.tool, s.text) for s in cleaned.steps] == [
+        ("user", "", "prompt with [REDACTED]"),
+        ("tool", "bash", "a.py"),
+        ("assistant", "", "done"),
+    ]

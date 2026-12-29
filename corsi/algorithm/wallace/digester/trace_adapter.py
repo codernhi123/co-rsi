@@ -28,6 +28,7 @@ from .cleaner import (
 _DIFF_TARGET = re.compile(r"^\+\+\+ (?:b/)?(.+)$", re.M)
 _TOOL_ERROR = re.compile(r"^Tool \S+ error:")
 _PLATFORM_FAILURE_KINDS = frozenset({"configuration", "transient"})
+_BARE_API_KEY = re.compile(r"\b(?:sk|pk)-[A-Za-z0-9_-]{12,}\b")
 
 
 def _extract_reference_answer(feedback: Mapping[str, Any]) -> str:
@@ -41,7 +42,9 @@ def _extract_reference_answer(feedback: Mapping[str, Any]) -> str:
 
 def _redact_str(value: Any, secrets: tuple[str, ...]) -> str:
     text = str(value or "")
-    return redact_text(text, secrets) if text else ""
+    if not text:
+        return ""
+    return _BARE_API_KEY.sub("[REDACTED]", redact_text(text, secrets))
 
 
 def _redact_value(value: Any, secrets: tuple[str, ...]) -> Any:
@@ -77,15 +80,16 @@ def extract_task_prompt(item: Mapping[str, Any]) -> str:
                     if isinstance(msg, Mapping) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
                         if msg.get("content", "").strip():
                             return str(msg.get("content"))
+    secrets = secrets_from()
     feedback = item.get("public_feedback") if isinstance(item.get("public_feedback"), Mapping) else {}
     raw_messages = feedback.get("messages")
     if isinstance(raw_messages, list):
         for msg in raw_messages:
             if isinstance(msg, Mapping) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
                 if msg.get("content", "").strip():
-                    return str(msg.get("content"))
+                    return _redact_str(msg.get("content"), secrets)
     raw = str(feedback.get("input") or feedback.get("question") or "")
-    return _redact_str(raw, secrets_from()) if raw else ""
+    return _redact_str(raw, secrets) if raw else ""
 
 
 def clean_corsi_episode(
@@ -100,7 +104,9 @@ def clean_corsi_episode(
     reference_answer: str = "",
 ) -> CleanedRun:
     """Convert one Co-RSI Train evaluation item (with ``calls`` / ``public_feedback``) into a CleanedRun."""
-    artifacts = artifacts or {}
+    secrets = secrets_from()
+    artifacts = _redact_value(dict(artifacts or {}), secrets)
+    reference_answer = _redact_str(reference_answer, secrets) if reference_answer else ""
     active_wrapper = Wrapper() if wrapper is None else wrapper
     scores = item.get("scores") if isinstance(item.get("scores"), Mapping) else {}
     score_val = _pick_score(scores, primary_metric)
@@ -110,7 +116,8 @@ def clean_corsi_episode(
         resolved = float(score_val) >= 1.0
 
     exec_out = _execute_output(item)
-    feedback = item.get("public_feedback") if isinstance(item.get("public_feedback"), Mapping) else {}
+    raw_feedback = item.get("public_feedback") if isinstance(item.get("public_feedback"), Mapping) else {}
+    feedback = _redact_value(dict(raw_feedback), secrets)
     reason = str(
         feedback.get("reason")
         or feedback.get("error")
@@ -339,6 +346,24 @@ def _parse_trace_messages_and_events(
         if raw_messages is None and msgs:
             raw_messages = msgs
 
+    if isinstance(exec_out, Mapping) and isinstance(exec_out.get("events"), list):
+        for rec in exec_out.get("events") or ():
+            if not isinstance(rec, Mapping) or rec.get("delegation_id"):
+                continue
+            own_events.append(rec)
+            ev_kind = rec.get("event") or rec.get("kind") or rec.get("type")
+            if ev_kind == "tool_call":
+                call_id = str(rec.get("tool_call_id") or rec.get("id") or "")
+                if call_id:
+                    tool_events[call_id] = rec
+            elif ev_kind in ("model_turn", "assistant"):
+                model_turns += 1
+            elif ev_kind == "run_end":
+                stop_reason = str(rec.get("stop_reason") or stop_reason)
+                turns_val = rec.get("turns")
+                if isinstance(turns_val, int) and not isinstance(turns_val, bool):
+                    run_end_turns = turns_val
+
     if raw_messages is None and isinstance(feedback.get("messages"), list):
         raw_messages = feedback.get("messages")
 
@@ -376,20 +401,34 @@ def _extract_event_steps(
         or feedback.get("question")
         or ""
     )
+    if not prompt_text and isinstance(feedback.get("messages"), list):
+        for msg in feedback.get("messages") or ():
+            if isinstance(msg, Mapping) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
+                if msg.get("content", "").strip():
+                    prompt_text = str(msg.get("content"))
+                    break
     if prompt_text:
         stripped, was_cut = strip_wrapper(prompt_text, wrapper)
         note = "wrapper cut" if was_cut else ""
         steps.append(Step(step_id="S001", role="user", text=stripped, note=note))
 
     for rec in events:
-        ev_kind = rec.get("event") or rec.get("kind")
+        ev_kind = rec.get("event") or rec.get("kind") or rec.get("type")
+        if ev_kind == "message" and isinstance(rec.get("role"), str):
+            role = str(rec.get("role"))
+            if role == "assistant":
+                ev_kind = "assistant"
+            elif role == "tool":
+                ev_kind = "tool_result"
         if ev_kind == "assistant":
             text = str(rec.get("content") or rec.get("text") or "")
             reasoning = str(rec.get("reasoning_content") or "")
             step_id = f"S{len(steps) + 1:03d}"
             steps.append(Step(step_id=step_id, role="assistant", text=text, reasoning=reasoning))
-        elif ev_kind == "tool_call":
-            tname = str(rec.get("executed_name") or rec.get("tool") or rec.get("tool_name") or "tool")
+        elif ev_kind in ("tool_call", "tool_result"):
+            tname = str(
+                rec.get("executed_name") or rec.get("tool") or rec.get("tool_name") or rec.get("name") or "tool"
+            )
             raw_args = rec.get("args") if rec.get("args") is not None else rec.get("arguments")
             cmd, options = _extract_command_and_options(tname, raw_args)
             step_id = f"S{len(steps) + 1:03d}"
@@ -464,7 +503,10 @@ def _extract_steps(
 
     missing_msgs = not isinstance(raw_messages, list) or not raw_messages
     recovered = not missing_msgs and any(isinstance(msg, Mapping) and msg.get("recovered") for msg in raw_messages)
-    if (missing_msgs or recovered) and own_events:
+    prompt_only = not missing_msgs and all(
+        isinstance(msg, Mapping) and msg.get("role") == "user" for msg in raw_messages
+    )
+    if (missing_msgs or recovered or prompt_only) and own_events:
         steps = _extract_event_steps(
             own_events,
             exec_out=exec_out,
