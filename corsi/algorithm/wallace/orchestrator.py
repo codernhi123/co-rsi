@@ -122,6 +122,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             admitted_snapshots={self.root: SEED},
             held_out={},
             held_out_eval_ids={},
+            held_out_done_ordinals={},
             held_out_failures=[],
             held_out_retries={},
             held_out_recovery_round=0,
@@ -161,6 +162,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             self.state = self.search.state
             self.state["digest_sync_failures"] = 0
             self.tree = SearchTree.from_state(self.state.get("tree"))
+            self._prune_unavailable_digests()
 
     def _rebuild_imported_work(self) -> list[dict[str, Any]]:
         """Reconcile imported checkpoint state before opening the child run's Search stream."""
@@ -214,6 +216,8 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         phase = self.state.get("phase", "train")
         if phase == "train":
             requests.extend(self._refill())
+            if self._should_start_held_out(requests):
+                requests.extend(self._start_held_out())
         elif phase == "held_out" and not requests:
             requests.extend(self._resume_held_out())
         return requests

@@ -164,7 +164,9 @@ def _liteagent_prompt(
             if live_system != prior_compiled:
                 for _prio, old_name in prior_ordered:
                     if old_name != "system":
-                        files.pop(_full_path(package_root, f"prompts/sections/{old_name}.md"), None)
+                        old_full = _full_path(package_root, f"prompts/sections/{old_name}.md")
+                        if editable_predicate is None or editable_predicate(old_full):
+                            files.pop(old_full, None)
                 sections_meta = {"system": 10}
                 files[sys_sec_full] = files[system_full]
     else:

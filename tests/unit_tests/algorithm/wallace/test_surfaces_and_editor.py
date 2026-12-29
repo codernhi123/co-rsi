@@ -755,3 +755,27 @@ def test_m2_modular_package_prompt_only_scope_edits_system_md_directly() -> None
     assert "Updated direct prompt." in compiled
     assert "Extra tip." in compiled
     assert "Original modular prompt." not in compiled
+
+    # Rebase does NOT delete read-only non-system section files when adding a new section.
+    multi_sec_files = {
+        "agent.yaml": b"prompts:\n  system: prompts/system.md\n",
+        "prompts/sections.json": b'{"system": 10, "legacy": 20}\n',
+        "prompts/sections/system.md": b"Base part.\n",
+        "prompts/sections/legacy.md": b"Read-only legacy part.\n",
+        "prompts/system.md": b"Directly edited live prompt.\n",
+    }
+    ro_editor = CandidateEditor(
+        multi_sec_files,
+        layout="liteagent",
+        editable_predicate=lambda path: path != "prompts/sections/legacy.md",
+    )
+    res_ro = asyncio.run(ro_editor.write(dict(surface="prompt_section", name="tips", text="Fresh tip.")))
+    assert "all checks passed" in res_ro
+    assert asyncio.run(ro_editor.commit(dict(draft="d1", explanation="Add tips without touching readonly legacy"))).startswith(
+        "Committed d1"
+    )
+    assert ro_editor.files["prompts/sections/legacy.md"] == b"Read-only legacy part.\n"
+    compiled_ro = ro_editor.files["prompts/system.md"].decode("utf-8")
+    assert "Directly edited live prompt." in compiled_ro
+    assert "Fresh tip." in compiled_ro
+    assert "Read-only legacy part." not in compiled_ro

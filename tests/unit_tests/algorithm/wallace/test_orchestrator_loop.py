@@ -1643,3 +1643,133 @@ def test_c2_c3_c5_held_out_branch_resume_pending_checkpoint_select_budget_and_le
         and entry.get("stage") == "select"
         for entry in rt_sel.finished_attempts
     )
+
+
+def test_c2_out_of_order_held_out_ordinals_end_of_train_branch_and_same_run_digest_prune(tmp_path: Path) -> None:
+    """Verify: (1) held_out resume schedules missing ordinal 1 when ordinal 2 already finished;
+    (2) branch imported at end of Train with no train work left still transitions to held_out Validation;
+    (3) same-run resume also prunes unavailable/legacy digest markers."""
+    from corsi.algorithm.wallace.digest_scheduler import _digest_key
+    from corsi.algorithm.wallace.measurement import GapRules, Tally
+    from corsi.algorithm.wallace.tree import Observation, PlacementRules, SearchTree
+
+    # 1. Partial held_out checkpoint where ordinal 2 finished before ordinal 1 -> only schedules ordinal 1.
+    rt_ooo = _InProcessRuntime(
+        tmp_path=tmp_path / "ho_ooo",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=("v1",),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    seeded = SearchTree(("t1",), gap=GapRules(task_episodes=1), placement=PlacementRules())
+    seeded.plant_seed(rt_ooo.root_snapshot_id, {"t1": Observation(Tally(measured=1, passes=1), ("e-t1",))})
+    ooo_state = dict(
+        phase="held_out",
+        tree=seeded.to_state(),
+        work={},
+        attempts={},
+        batches={},
+        placements={},
+        committed_decisions=[],
+        episodes=1,
+        stalled=0,
+        admitted_snapshots={rt_ooo.root_snapshot_id: SEED},
+        held_out={SEED: {"v1": [True]}},
+        held_out_eval_ids={SEED: ["e-val-2"]},
+        held_out_done_ordinals={SEED: [2]},
+        held_out_failures=[],
+        held_out_retries={},
+        held_out_recovery_round=0,
+        digested=[],
+        digest_queue=[],
+        digest_in_flight={},
+        digest_retries={},
+        digest_records={},
+        digest_seq=0,
+        wrapper=dict(prefix=[], suffix=[]),
+        checkpoint_index=1,
+        pending_checkpoint_index=None,
+    )
+    rt_ooo.import_round = lambda method: (1, ooo_state)  # type: ignore[attr-defined]
+    ooo_keys: list[str] = []
+    orig_exec_ooo = rt_ooo.execute_request
+
+    def _track_ooo(req: dict[str, Any], managed_key: str) -> _ManagedResult:
+        if req["kind"] == "evaluation" and req.get("split") == "val":
+            ooo_keys.append(str(req["key"]))
+        return orig_exec_ooo(req, managed_key)
+
+    rt_ooo.execute_request = _track_ooo  # type: ignore[method-assign]
+    Orchestrator().run(
+        SimpleNamespace(
+            runtime=rt_ooo,
+            root=rt_ooo.root_snapshot_id,
+            config={"gap": {"task_episodes": 1}, "held_out_episodes": 2},
+        )
+    )
+    assert ooo_keys == ["held-out:seed:1"]
+
+    # 2. Branch imported at end of Train (max_attempts=0, no train work left) transitions straight to held_out Val.
+    rt_eot = _InProcessRuntime(
+        tmp_path=tmp_path / "eot_branch",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=("v1",),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    eot_state = dict(ooo_state, phase="train", held_out={}, held_out_eval_ids={}, held_out_done_ordinals={})
+    rt_eot.import_round = lambda method: (1, eot_state)  # type: ignore[attr-defined]
+    eot_val_keys: list[str] = []
+    orig_exec_eot = rt_eot.execute_request
+
+    def _track_eot(req: dict[str, Any], managed_key: str) -> _ManagedResult:
+        if req["kind"] == "evaluation" and req.get("split") == "val":
+            eot_val_keys.append(str(req["key"]))
+        return orig_exec_eot(req, managed_key)
+
+    rt_eot.execute_request = _track_eot  # type: ignore[method-assign]
+    Orchestrator().run(
+        SimpleNamespace(
+            runtime=rt_eot,
+            root=rt_eot.root_snapshot_id,
+            config={"gap": {"task_episodes": 1}, "held_out_episodes": 1},
+        )
+    )
+    assert eot_val_keys == ["held-out:seed:1"]
+
+    # 3. Same-run resume also prunes legacy/unavailable digest markers (C5).
+    legacy_key = _digest_key(SEED, "t1", "")
+    rt_same = _InProcessRuntime(
+        tmp_path=tmp_path / "same_resume",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    same_state = dict(
+        ooo_state,
+        phase="train",
+        held_out={},
+        held_out_eval_ids={},
+        held_out_done_ordinals={},
+        digested=[legacy_key],
+        digest_records={},
+    )
+    saved_ref = copy.deepcopy(same_state)
+    rt_same.search = lambda name, initial, window_size=None: SimpleNamespace(  # type: ignore[method-assign]
+        state=saved_ref,
+        pending=(),
+        queued=(),
+        cancel_pending=lambda: None,
+    )
+    Orchestrator().run(SimpleNamespace(runtime=rt_same, root=rt_same.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
+    assert legacy_key not in saved_ref["digested"]

@@ -70,12 +70,19 @@ class _HeldOutMixin:
         requests = []
         held_out_map = self.state.setdefault("held_out", {})
         held_out_evals = self.state.setdefault("held_out_eval_ids", {})
+        held_out_done = self.state.setdefault("held_out_done_ordinals", {})
         parallelism = self._held_out_parallelism()
         for node in entrants:
             held_out_map.setdefault(node.node_id, {task: [] for task in self.val_tasks})
             existing_evals = held_out_evals.setdefault(node.node_id, [])
-            done_count = len(existing_evals)
-            for ordinal in range(done_count + 1, episodes + 1):
+            raw_done = held_out_done.get(node.node_id)
+            if isinstance(raw_done, (list, tuple, set)):
+                done_ordinals = {int(x) for x in raw_done if isinstance(x, int) and not isinstance(x, bool)}
+                missing_ordinals = [ord_num for ord_num in range(1, episodes + 1) if ord_num not in done_ordinals]
+            else:
+                done_count = len(existing_evals)
+                missing_ordinals = list(range(done_count + 1, episodes + 1))
+            for ordinal in missing_ordinals:
                 key = f"held-out:{node.node_id}:{ordinal}"
                 request = dict(
                     kind="evaluation",
@@ -163,6 +170,9 @@ class _HeldOutMixin:
         eval_id = report.get("evaluation_id")
         if eval_id:
             self.state.setdefault("held_out_eval_ids", {}).setdefault(node_id, []).append(eval_id)
+        done_list = self.state.setdefault("held_out_done_ordinals", {}).setdefault(node_id, [])
+        if ordinal not in done_list:
+            done_list.append(ordinal)
         node_tasks = self.state.setdefault("held_out", {}).setdefault(node_id, {})
         for item in report.get("items") or ():
             task_id = item.get("task_id")
