@@ -111,6 +111,8 @@ class WallaceDigester(DiagnoseOperator):
 
     async def _run_async(self, candidate, rollout, ctx, parent_id: str) -> DiagnosisReport:
         inputs = dict(getattr(ctx, "inputs", None) or {})
+        if inputs.get("wallace_batch_file") and inputs.get("wallace_digest_batch") is None:
+            raise ValueError("wallace_batch_file is no longer supported; pass wallace_digest_batch inline")
         db = TaskDatabase(":memory:")
         try:
             loaded_rules = load_log_rules(self.log_rules)
@@ -254,11 +256,7 @@ class WallaceDigester(DiagnoseOperator):
                     )
                     digest_text = await swarm.digest_one(node_id, task_id, cleaned, passed_episode=passed_episode)
                     summary_text = (
-                        await db._read_digest_async(node_id, task_id, "digest_summary", passed_episode)
-                        if hasattr(db, "_read_digest_async")
-                        else await asyncio.to_thread(
-                            db._read_digest, node_id, task_id, "digest_summary", passed_episode
-                        )
+                        await db.get_summary(node_id, task_id, passed_episode)
                     ) or digest_text
                     succeeded.append({"node_id": node_id, "task_id": task_id, "passed_episode": passed_episode})
                     digest_rows.append(

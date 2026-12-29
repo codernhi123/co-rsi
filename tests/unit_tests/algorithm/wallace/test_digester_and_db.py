@@ -801,3 +801,41 @@ def test_task_database_memory_and_readonly_dir(tmp_path: Path) -> None:
                 reader.close()
         finally:
             ro_dir.chmod(0o755)
+
+        # 3. Legacy WAL-mode DB in a read-only directory falls back to immutable=1 during query execution.
+        wal_dir = tmp_path / "wal_ro_db"
+        wal_dir.mkdir()
+        wal_file = wal_dir / "proposer.db"
+        wal_conn = sqlite3.connect(str(wal_file))
+        try:
+            wal_conn.execute("PRAGMA journal_mode = WAL;")
+            wal_conn.execute("CREATE TABLE Nodes (nodeID TEXT PRIMARY KEY);")
+            wal_conn.execute("INSERT INTO Nodes (nodeID) VALUES ('wal-seed');")
+            wal_conn.commit()
+            wal_conn.execute("PRAGMA wal_checkpoint(FULL);")
+        finally:
+            wal_conn.close()
+        # Ensure WAL journal header remains and directory cannot create -shm/-wal files.
+        wal_dir.chmod(stat.S_IRUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP)
+        try:
+            wal_reader = TaskDatabase(wal_dir, read_only=True)
+            try:
+                out = asyncio.run(wal_reader.query("SELECT nodeID FROM Nodes;"))
+                assert "wal-seed" in out
+                assert "SQLite error occurred:" not in out
+            finally:
+                wal_reader.close()
+        finally:
+            wal_dir.chmod(0o755)
+
+
+def test_wallace_digester_rejects_legacy_batch_file() -> None:
+    from types import SimpleNamespace
+
+    from corsi.algorithm.wallace.operators.diagnose.wallace_digester import WallaceDigester
+    from corsi.contracts.interfaces import DiagnoseContext
+
+    digester = WallaceDigester()
+    ctx = DiagnoseContext(call_id="d1", config={}, inputs={"wallace_batch_file": "/tmp/legacy.json"})
+    with pytest.raises(ValueError, match="wallace_batch_file is no longer supported"):
+        digester.diagnose(SimpleNamespace(snapshot_id="s1", files={}), {"items": []}, ctx)

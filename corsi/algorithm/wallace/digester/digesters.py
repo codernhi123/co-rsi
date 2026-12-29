@@ -13,11 +13,12 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from corsi.substrate.metering.llm_meter import BudgetExhausted
+
 from .assemble import Reply, ReplyError, build_digest, number_record, parse_reply
 from .cleaner import CleanedRun, LogRules, Wrapper
 from .database import TaskDatabase, clip_text
 from .system_prompt import DIGEST_SUMMARY_PROMPT, DIGESTER_PROMPT, PASSED_DIGEST_SUMMARY_PROMPT
-from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 ChatCallable = Callable[[list[dict[str, str]]], Awaitable[str]]
 logger = logging.getLogger(__name__)

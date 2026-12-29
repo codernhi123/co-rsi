@@ -15,7 +15,6 @@ import pytest
 from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall, UsageMetadata
 
 from corsi.algorithm.wallace.checkpoint import CHECKPOINT
-from corsi.algorithm.wallace.digester.database import TaskDatabase
 from corsi.algorithm.wallace.operators.diagnose.wallace_digester import WallaceDigester
 from corsi.algorithm.wallace.operators.filter.wallace_package_guard import WallacePackageGuard
 from corsi.algorithm.wallace.operators.optimize.wallace_proposer import WallaceAgentProposer

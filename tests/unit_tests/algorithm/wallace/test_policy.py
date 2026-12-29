@@ -262,7 +262,6 @@ def test_inherited_count_provenance_and_roundtrip():
 
 
 def test_shipped_recipe_loads_on_single_cpu_host():
-    from pathlib import Path
 
     import yaml
 
@@ -293,7 +292,6 @@ def test_all_inconclusive_seed_raises_invalid_evaluation():
 
 
 def test_searchqa_wallace_example_yaml_loads_cleanly():
-    from pathlib import Path
 
     from corsi.application.experiment import load_experiment
     from tests.support.paths import PROJECT
@@ -311,7 +309,6 @@ def test_searchqa_wallace_example_yaml_loads_cleanly():
 
 def test_wallace_method_overlay_binds_optimize_and_filter():
     from copy import deepcopy
-    from pathlib import Path
 
     from corsi.application.evolution import compile_policy
     from corsi.application.experiment import load_experiment
@@ -640,7 +637,6 @@ def test_orchestrator_verdict_error_branches() -> None:
 
 def test_plan_experiment_wallace_binds_tool_calling_agent_core_client(tmp_path, monkeypatch):
     import asyncio
-    from pathlib import Path
 
     import openjiuwen.core.foundation.llm as llm
     import yaml

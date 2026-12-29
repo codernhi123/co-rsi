@@ -14,15 +14,15 @@ Wallace RSI 在固定底座 Agent 之上，以树搜索与受管编辑代理联�
    - 沿 `placed_under` 祖先链向上攀升放置（climb-up placement）及 Blank-root 门禁（`blank_root_net_passes`、可选 `blank_root_loss_budget`），输出 live 分支根或 dead 教训节点；每个落位节点立即提交 `commit_candidate_decision` 并通过 `WallaceCheckpoint` 归档检查点。
    - 跨父本归一化内容哈希去重，以及攀升后的真实祖先差异重算（`lineage.py`）。
    - 收尾阶段（含 `BudgetExhausted` 优雅收尾）在 Co-RSI `val` 切分上执行 top-$K$（`held_out_top_k`）留出选版（`selection.py`）。
-2. **独立消化算子与研究数据库（`operators/diagnose/wallace_digester.py`、`digester/`）**
-   - `wallace_digester`（`DiagnoseOperator`，`train_only_context = True`）是 `proposer.db`（5 表 `STRICT` SQLite WAL 数据库）的**唯一写入者**，使用单调 upsert 更新 `Nodes` / `Changes` / `Counts`，不覆盖或抹除并发数据，也不将失败 fallback 写入数据库污染缓存。
-   - 编排器按上游 Wallace 混合消化策略（`draw_digests` 优先级 0 优先于落位候选 `digest_candidate` 优先级 1）统一调度批次，全局受 `digester_concurrency` 约束。
+2. **无状态消化算子与 Archive 证据存储（`operators/diagnose/wallace_digester.py`、`digester/`）**
+   - `wallace_digester`（`DiagnoseOperator`，`train_only_context = True`）保持完全无状态，不再维护跨进程 `proposer.db` SQLite WAL sidecar 文件。每批消化在临时 `:memory:` `TaskDatabase` 中完成，将成功生成的精确引用 digest 与摘要写入受管 Archive 产物 `wallace-digests`（不写入失败 fallback 污染缓存）。
+   - 编排器按上游 Wallace 混合消化策略（`draw_digests` 优先级 0 优先于落位候选 `digest_candidate` 优先级 1）通过 `wallace_digest_batch` 内联传参统一调度批次，全局受 `digester_concurrency` 约束。
    - 直接消费 `operator_feedback(runtime.evaluation_report(eval_id))` 中的 Train `item["calls"]`（含 `LiteAgent` 完整对话 `messages`、`runtime_event` 工具调用与退出码、`model_patch` 等），经确定性清洗（`cleaner.py`）、可选通用 `LogRules`（默认 `[]`）和带失败报告保护的 `assemble.py` 生成精确引用 digest 与摘要。
 3. **原生代理 Proposer（`operators/optimize/wallace_proposer.py`、`proposer/`）**
-   - 以严格只读模式（`?mode=ro`）打开 `proposer.db`，基于 openjiuwen `ReActAgent` 与 Co-RSI 受管计量 `ctx.model`（`BoundOpenJiuwenModel`）驱动多轮编辑。
+   - 从受管 Archive 汇总 `wallace-digests` 产物，在当前调用内构建临时 `:memory:` `TaskDatabase` 并切换为严格只读模式（`set_read_only()`），基于 openjiuwen `ReActAgent` 与 Co-RSI 受管计量 `ctx.model`（`BoundOpenJiuwenModel`）驱动多轮编辑。
    - 内置 5 个 Rail：`FinalTurnRail`、`ResearchCapRail`、`CompactionRail`、`WallaceAnomalyRail`、`AgentLogRail`。
    - 5 个受检编辑工具（`write_draft`、`edit_draft`、`commit_draft`、`remove_harness_item`、`read_harness_item`，4 个写工具均标 `parallel_safe=False`）+ 布局感知 `lookup_api` + `task_tool`。
-   - `ResearchSubagent`（`task_researcher`）通过只读 SQLite `query_research_database`（`proposer.db`）和 Co-RSI `HistoryService`（`snapshot_view`）检索历史证据与父本/祖先 Harness。
+   - `ResearchSubagent`（`task_researcher`）通过只读内存 SQLite `query_research_database` 和 Co-RSI `HistoryService`（`snapshot_view`）检索历史证据与父本/祖先 Harness。
    - 编辑前 `NoteWriter.hypothesis` 与编辑后 `NoteWriter.explanation` 经 `wallace-notes`、`wallace-edits`、`wallace-record` 阶段产物持久化；与上游一致保持 `FINAL_CHECKS = False`（禁用修补轮并拒绝 `max_repair_rounds` / `repair_max_iterations`）。
 4. **静态安全校验筛选（`operators/filter/wallace_package_guard.py`、`checks.py`）**
    - 在正式评测前检查 LiteAgent 包布局、`SKILL.md` frontmatter、AST 安全禁令（含全部非内置 `.py` 与可执行文件头检测）、Rail 运行时契约及 LiteAgent 工具与 Rail Schema。
@@ -81,7 +81,7 @@ uv run --no-sync corsi report --output local_runs/wallace_run
 | 未对齐内容 | 上游 Wallace 行为 | CO-RSI 现状 | 原因 | 对算法效果的影响 | 如果要对齐需要做的事情 |
 | --- | --- | --- | --- | --- | --- |
 | 独立 DeepAgent Target 适配器 | 使用 `create_deep_agent` 直接加载 DeepAgent 插件包运行任务 | 仅支持 CO-RSI 内置 `LiteAgent`（`LocalTarget`）布局 | `develop` 分支未注册独立 DeepAgent Target 适配器 | 使用 LiteAgent 布局（`SKILL.md` 单文件技能、模块化 `prompt_section` 编译至 `prompts/system.md`） | 若后续接入 DeepAgent Target，按 `corsi-adapter` 规范新增对应适配器与布局支持 |
-| Web 工具（`free_search` / `fetch_webpage`） | 主 Proposer 默认附带网页搜索与抓包工具 | 已按 CO-RSI 隔离策略省略 | CO-RSI 受管 Worker 运行环境不允许自由外网检索 | Proposer 仅依据 `proposer.db`、轨迹 digest 与 `lookup_api` 改进 Harness | 刻意省略（隔离策略） |
+| Web 工具（`free_search` / `fetch_webpage`） | 主 Proposer 默认附带网页搜索与抓包工具 | 已按 CO-RSI 隔离策略省略 | CO-RSI 受管 Worker 运行环境不允许自由外网检索 | Proposer 仅依据 Archive `wallace-digests` 内存数据库、轨迹 digest 与 `lookup_api` 改进 Harness | 刻意省略（隔离策略） |
 | 私有参考答案与 Test 反馈隔离 | 部分本地脚本可在同进程直接访问参考答案与评估目录 | 严守 CO-RSI `S-05` Train/Val/Test 隔离；Benchmark 评分日志与私有参考答案由 CO-RSI Benchmark 适配器管理 | 遵守 `S-05` 三分评估隔离与 Benchmark 归属边界 | 避免任何数据泄露，保障可复现与公平对比 | 刻意不对齐（隔离契约） |
 
 ## 合理适配说明

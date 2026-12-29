@@ -155,9 +155,13 @@ class CompactionRail(ContextProcessorRail):
         require_openjiuwen()
         super().__init__(preset=True)
         self._bound_llm: Any = model
+        self._context_engine: Any = None
+        self._context_engine_config: Any = None
 
     def init(self, agent: Any) -> None:
         super().init(_AsDeepAgent(agent))
+        self._context_engine = getattr(agent, "context_engine", None)
+        self._context_engine_config = getattr(getattr(agent, "config", None), "context_engine_config", None)
         if not getattr(getattr(agent, "config", None), "context_processors", None):
             logger.warning(
                 "[CompactionRail] agent %s has no context processors: its context will not be compacted",
@@ -167,6 +171,43 @@ class CompactionRail(ContextProcessorRail):
     def _rebind_context_processors(self, context: Any) -> int:
         if context is None or self._bound_llm is None:
             return 0
+        if self._context_engine_config is not None:
+            model_config = getattr(self._bound_llm, "model_config", None)
+            model_client_config = getattr(self._bound_llm, "model_client_config", None)
+            ctx_rebind = getattr(context, "rebind_model", None)
+            if callable(ctx_rebind):
+                try:
+                    return int(
+                        bool(
+                            ctx_rebind(
+                                self._context_engine_config,
+                                model=self._bound_llm,
+                                model_config=model_config,
+                                model_client_config=model_client_config,
+                            )
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning("[CompactionRail] context.rebind_model failed: %s", exc)
+                    return 0
+            engine_rebind = getattr(self._context_engine, "rebind_context_model", None)
+            if callable(engine_rebind):
+                sid_fn = getattr(context, "session_id", None)
+                cid_fn = getattr(context, "context_id", None)
+                try:
+                    return int(
+                        engine_rebind(
+                            self._context_engine_config,
+                            session_id=sid_fn() if callable(sid_fn) else None,
+                            context_id=cid_fn() if callable(cid_fn) else None,
+                            model=self._bound_llm,
+                            model_config=model_config,
+                            model_client_config=model_client_config,
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning("[CompactionRail] context_engine.rebind_context_model failed: %s", exc)
+                    return 0
         rebound = 0
         for processor in getattr(context, "_processors", None) or ():
             if getattr(processor, "_model", None) is self._bound_llm:
