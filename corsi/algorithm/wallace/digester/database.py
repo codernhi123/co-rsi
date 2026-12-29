@@ -249,8 +249,8 @@ class TaskDatabase:
     async def get(self, node_id: str, task_id: str, *, episode_id: str = "") -> str | None:
         return await asyncio.to_thread(self._read_digest, node_id, task_id, "digest", episode_id)
 
-    async def get_summary(self, node_id: str, task_id: str) -> str | None:
-        return await asyncio.to_thread(self._read_digest, node_id, task_id, "digest_summary", "")
+    async def get_summary(self, node_id: str, task_id: str, passed_episode: str = "") -> str | None:
+        return await asyncio.to_thread(self._read_digest, node_id, task_id, "digest_summary", passed_episode)
 
     def _read_digest(self, node_id: str, task_id: str, column: str, episode_id: str) -> str | None:
         with self.lock, self._read_guard():
@@ -503,19 +503,26 @@ class TaskDatabase:
                     self.conn.set_progress_handler(None, 0)
         else:
             base_uri = self.db_file.resolve().as_uri()
+
+            def _run_file_query(uri: str) -> tuple[list[str], list[tuple[Any, ...]], int]:
+                tmp_conn = sqlite3.connect(uri, uri=True, timeout=30.0)
+                try:
+                    tmp_conn.execute("PRAGMA query_only = ON;")
+                    tmp_conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+                    tmp_conn.set_progress_handler(_expired, 1000)
+                    cursor = tmp_conn.execute(sql_cmd)
+                    cols = [col[0] for col in (cursor.description or ())]
+                    fetched = cursor.fetchmany(_QUERY_ROWS)
+                    count = len(fetched) + sum(1 for _ in cursor)
+                    return cols, fetched, count
+                finally:
+                    tmp_conn.close()
+
             try:
-                tmp_conn = sqlite3.connect(f"{base_uri}?mode=ro", uri=True, timeout=30.0)
-                tmp_conn.execute("PRAGMA query_only = ON;")
-            except sqlite3.OperationalError:
-                tmp_conn = sqlite3.connect(f"{base_uri}?mode=ro&immutable=1", uri=True, timeout=30.0)
-                tmp_conn.execute("PRAGMA query_only = ON;")
-            try:
-                tmp_conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
-                tmp_conn.set_progress_handler(_expired, 1000)
-                cursor = tmp_conn.execute(sql_cmd)
-                columns = [col[0] for col in (cursor.description or ())]
-                rows = cursor.fetchmany(_QUERY_ROWS)
-                total = len(rows) + sum(1 for _ in cursor)
+                try:
+                    columns, rows, total = _run_file_query(f"{base_uri}?mode=ro")
+                except sqlite3.OperationalError:
+                    columns, rows, total = _run_file_query(f"{base_uri}?mode=ro&immutable=1")
             except sqlite3.Error as exc:
                 if getattr(exc, "sqlite_errorname", None) == "SQLITE_INTERRUPT":
                     return (
@@ -523,8 +530,6 @@ class TaskDatabase:
                         "for example with LIMIT or a narrower WHERE."
                     )
                 return f"SQLite error occurred: {exc}"
-            finally:
-                tmp_conn.close()
         lines = [f"showing {len(rows)} of {total} rows"]
         for number, row in enumerate(rows, start=1):
             lines.append(f"row {number}")

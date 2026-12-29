@@ -501,6 +501,11 @@ def _liteagent_checks(role: str, files: Mapping[str, bytes], surfaces: HarnessSu
                 failures.append(_failed(f"tool_schema:{role}:{tool_item.name}", f"duplicate tool name {name!r}"))
             declared_tools.add(name)
 
+    available_tools = set(builtin_tool_names) | declared_tools
+    unknown_tools = sorted(str(t) for t in selected_tools if str(t) not in available_tools)
+    if unknown_tools:
+        failures.append(_failed(f"agent_config:{role}", f"agent.yaml selects unknown LiteAgent tools: {unknown_tools}"))
+
     for rail_item in surfaces.rails:
         if rail_item.name.startswith("_"):
             failures.append(
@@ -678,9 +683,14 @@ def _liteagent_resolve_checks(
     repo_root = str(Path(__file__).resolve().parents[3])
     existing_pp = os.environ.get("PYTHONPATH", "")
     pp_parts = [res_dir, repo_root] + ([existing_pp] if existing_pp else [])
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(pp_parts))
+    allowed_env_keys = ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR")
 
     with tempfile.TemporaryDirectory(prefix="wallace_lite_check_") as tmp:
+        env = {k: os.environ[k] for k in allowed_env_keys if k in os.environ}
+        env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+        env["HOME"] = tmp
+        env["PYTHONNOUSERSITE"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         root = Path(tmp) / "pkg"
         for rel, content in files.items():
             target = root / rel

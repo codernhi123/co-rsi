@@ -295,6 +295,11 @@ def _read_liteagent_surfaces(files: Mapping[str, bytes]) -> HarnessSurfaces:
                 problems.append(f"prompt section file {rel!r} is missing")
                 continue
             sections.append(PromptSectionItem(name=name, text=_decode_utf8(raw, rel), file=rel, priority=priority))
+        if system_rel in files:
+            system_text = _decode_utf8(files[system_rel], system_rel)
+            compiled = "\n\n".join(item.text.strip() for item in sections if item.text.strip())
+            if system_text.strip() != compiled:
+                sections = [PromptSectionItem(name="system", text=system_text, file=system_rel, priority=10)]
     else:
         raw = files.get(system_rel)
         if raw is None:

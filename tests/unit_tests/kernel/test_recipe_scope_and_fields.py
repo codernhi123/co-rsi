@@ -556,6 +556,15 @@ def test_h2_load_experiment_wallace_worker_recipe_model_env_and_cost_policy(tmp_
     assert unpriced_policy is not None
     assert unpriced_policy["cost_limit_ignored_reason"] == "Required model price or budget currency is unavailable"
 
+    # 4. Low-level Recipe with declared placeholder model_name still resolves model_env (H2).
+    monkeypatch.setenv("REPRO_COST_RESEARCH_MODEL", "gpt-4o")
+    cost_rec["worker"]["model_name"] = "placeholder-unpriced"
+    env_override_dir = tmp_path / "cost_run_env_override"
+    with create_run(normalize_recipe(cost_rec, base_dir=tmp_path), run_dir=Path(env_override_dir)) as run:
+        env_policy = journal(Path(env_override_dir), run.run_id).get("recipe:cost-policy")
+    assert env_policy is not None
+    assert env_policy["cost_limit_ignored_reason"] is None
+
 
 def test_build_models_tags_named_worker_models_with_role_in_call_context(tmp_path):
     import json

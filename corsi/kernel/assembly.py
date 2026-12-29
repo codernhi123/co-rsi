@@ -679,10 +679,7 @@ def _assemble(
             def _resolve_model_identity(model_cfg):
                 name = model_cfg["model_name"]
                 client_cfg = model_cfg.get("client") or {}
-                if (
-                    name == "environment-selected-agent"
-                    and client_cfg.get("module") == "corsi.substrate.metering.model_client"
-                ):
+                if client_cfg.get("module") == "corsi.substrate.metering.model_client":
                     model_env = (client_cfg.get("config") or {}).get("model_env")
                     env_val = os.environ.get(model_env, "").strip() if isinstance(model_env, str) and model_env else ""
                     if env_val:

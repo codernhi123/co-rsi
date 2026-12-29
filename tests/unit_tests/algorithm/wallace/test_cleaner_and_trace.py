@@ -597,8 +597,26 @@ def test_trace_adapter_redacts_public_feedback_and_parses_acp_events() -> None:
                     "output": {
                         "answer": "done",
                         "events": [
-                            {"type": "tool_call", "name": "bash", "arguments": {"cmd": "ls"}, "output": "a.py"},
-                            {"type": "assistant", "content": "done"},
+                            {
+                                "kind": "thought",
+                                "payload": {"content": {"type": "text", "text": f"think {secret}"}},
+                            },
+                            {
+                                "kind": "tool_call",
+                                "payload": {"title": "bash", "rawInput": {"cmd": "ls"}},
+                            },
+                            {
+                                "kind": "tool_result",
+                                "payload": {
+                                    "name": "bash",
+                                    "rawOutput": f"a.py {secret}",
+                                    "status": "failed",
+                                },
+                            },
+                            {
+                                "kind": "message",
+                                "payload": {"content": {"type": "text", "text": "done"}},
+                            },
                         ],
                     }
                 },
@@ -611,8 +629,11 @@ def test_trace_adapter_redacts_public_feedback_and_parses_acp_events() -> None:
     assert secret not in cleaned.outcome.reason
     for step in cleaned.steps:
         assert secret not in step.text
-    assert [(s.role, s.tool, s.text) for s in cleaned.steps] == [
-        ("user", "", "prompt with [REDACTED]"),
-        ("tool", "bash", "a.py"),
-        ("assistant", "", "done"),
+        assert secret not in step.reasoning
+    assert [(s.role, s.tool, s.text, s.reasoning, s.exit_code) for s in cleaned.steps] == [
+        ("user", "", "prompt with [REDACTED]", "", None),
+        ("assistant", "", "", "think [REDACTED]", None),
+        ("tool", "bash", "", "", None),
+        ("tool", "bash", "a.py [REDACTED]", "", 1),
+        ("assistant", "", "done", "", None),
     ]

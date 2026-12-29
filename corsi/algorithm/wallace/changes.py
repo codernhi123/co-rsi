@@ -138,7 +138,7 @@ def _liteagent_prompt(
         and editable_predicate(system_full)
         and not (editable_predicate(manifest_full) and editable_predicate(sys_sec_full))
     )
-    is_direct_sys_mod = manifest_full not in files and change.operation == "modify" and change.name == "system"
+    is_direct_sys_mod = change.operation == "modify" and change.name == "system"
     if is_direct_sys_mod and can_direct_edit:
         files[system_full] = change.text.encode("utf-8")
         return

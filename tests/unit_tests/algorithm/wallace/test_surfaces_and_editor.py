@@ -479,14 +479,14 @@ def test_liteagent_resolve_checks_catch_runtime_import_and_constructor_errors() 
         "async def boom(args, invocation):\n"
         "    return 'ok'\n"
     )
-    errs = package_checks("cand", _with_tool("bad_tool", bad_tool), layout="liteagent", policy="code")
+    errs = package_checks("cand", _with_tool("boom", bad_tool), layout="liteagent", policy="code")
     assert any("NameError" in e.error and "UNDEFINED_SYMBOL" in e.error for e in errs)
 
     # 6. Valid rail + tool pass cleanly with no _wallace_lite_* module leaked in sys.modules
     valid = dict(
         base,
         **{
-            "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - ok_rail\ntools:\n  - ok_tool\n",
+            "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - ok_rail\ntools:\n  - ping\n",
             "rails/ok_rail.py": (
                 "from runtime.rail_base import AgentCallbackContext, AgentRail\n"
                 "class Rail(AgentRail):\n"
@@ -656,3 +656,85 @@ def test_checks_getattr_builtin_tool_collision_subprocess_timeout_and_scope(monk
     dec_scope = guard.check(ScopeView("p", base), ScopeView("c", edited), (), None, ctx_scoped)
     assert dec_scope.accepted is False
     assert "scope_violation" in dec_scope.reason
+
+
+def test_h3_guard_sanitizes_subprocess_env_and_rejects_unknown_selected_tools(monkeypatch) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    from corsi.algorithm.wallace.checks import package_checks
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-should-not-leak")
+    monkeypatch.setenv("CORSI_SECRET_TOKEN", "top-secret")
+    captured_envs: list[dict[str, str]] = []
+    real_run = subprocess.run
+
+    def _spy_run(*args, **kwargs):
+        if isinstance(kwargs.get("env"), dict):
+            captured_envs.append(dict(kwargs["env"]))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _spy_run)
+    cand_with_rail = {
+        "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - ok_r\ntools: []\n",
+        "prompts/system.md": b"Base.\n",
+        "rails/ok_r.py": (
+            b"from runtime.rail_base import AgentRail\n"
+            b"class Rail(AgentRail):\n"
+            b"    async def before_model_call(self, ctx):\n"
+            b"        return None\n"
+        ),
+    }
+    errs = package_checks("cand", cand_with_rail, layout="liteagent", policy="code")
+    assert errs == []
+    assert captured_envs
+    for env in captured_envs:
+        assert "OPENAI_API_KEY" not in env
+        assert "CORSI_SECRET_TOKEN" not in env
+        assert env.get("PYTHONNOUSERSITE") == "1"
+        assert env.get("PYTHONDONTWRITEBYTECODE") == "1"
+
+    bad_tool_pkg = {
+        "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails: []\ntools:\n  - nonexistent_tool\n",
+        "prompts/system.md": b"Base.\n",
+    }
+    errs_unknown = package_checks("cand", bad_tool_pkg, layout="liteagent", policy="code")
+    assert any(e.name.startswith("agent_config:") and "nonexistent_tool" in e.error for e in errs_unknown)
+
+    # Also verify WallacePackageGuard rejects unknown tool selections.
+    from corsi.algorithm.wallace.operators.filter.wallace_package_guard import WallacePackageGuard
+
+    guard = WallacePackageGuard(layout="liteagent")
+    dec = guard.check(
+        SimpleNamespace(files={"agent.yaml": b"prompts:\n  system: prompts/system.md\ntools: []\n", "prompts/system.md": b"Base.\n"}),
+        SimpleNamespace(files=bad_tool_pkg),
+        "",
+        {},
+        SimpleNamespace(record=lambda *a, **kw: None),
+    )
+    assert dec.accepted is False
+    assert "nonexistent_tool" in dec.reason
+
+
+def test_m2_modular_package_prompt_only_scope_edits_system_md_directly() -> None:
+    from corsi.algorithm.wallace.surfaces import read_surfaces
+
+    modular_files = {
+        "agent.yaml": b"prompts:\n  system: prompts/system.md\n",
+        "prompts/sections.json": b'{"system": 10}\n',
+        "prompts/sections/system.md": b"Original modular prompt.\n",
+        "prompts/system.md": b"Original modular prompt.\n",
+    }
+    editor = CandidateEditor(
+        modular_files,
+        layout="liteagent",
+        editable_predicate=lambda path: path == "prompts/system.md",
+    )
+    res = asyncio.run(editor.write(dict(surface="prompt_section", name="system", text="Updated direct prompt.\n")))
+    assert "all checks passed" in res
+    commit_msg = asyncio.run(editor.commit(dict(draft="d1", explanation="Update system prompt directly")))
+    assert commit_msg.startswith("Committed d1")
+    assert editor.files["prompts/system.md"] == b"Updated direct prompt.\n"
+    assert editor.files["prompts/sections/system.md"] == b"Original modular prompt.\n"
+    surfaces = read_surfaces(editor.files, layout="liteagent")
+    assert surfaces.section("system").text == "Updated direct prompt.\n"

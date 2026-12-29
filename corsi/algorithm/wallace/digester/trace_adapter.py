@@ -357,16 +357,19 @@ def _parse_trace_messages_and_events(
             if not isinstance(rec, Mapping) or rec.get("delegation_id"):
                 continue
             own_events.append(rec)
-            ev_kind = rec.get("event") or rec.get("kind") or rec.get("type")
+            merged_rec = _merge_event_record(rec)
+            ev_kind = merged_rec.get("event") or merged_rec.get("kind") or merged_rec.get("type")
             if ev_kind == "tool_call":
-                call_id = str(rec.get("tool_call_id") or rec.get("id") or "")
+                call_id = str(
+                    merged_rec.get("tool_call_id") or merged_rec.get("toolCallId") or merged_rec.get("id") or ""
+                )
                 if call_id:
-                    tool_events[call_id] = rec
-            elif ev_kind in ("model_turn", "assistant"):
+                    tool_events[call_id] = merged_rec
+            elif ev_kind in ("model_turn", "assistant", "message"):
                 model_turns += 1
             elif ev_kind == "run_end":
-                stop_reason = str(rec.get("stop_reason") or stop_reason)
-                turns_val = rec.get("turns")
+                stop_reason = str(merged_rec.get("stop_reason") or stop_reason)
+                turns_val = merged_rec.get("turns")
                 if isinstance(turns_val, int) and not isinstance(turns_val, bool):
                     run_end_turns = turns_val
 
@@ -387,6 +390,34 @@ def _parse_trace_messages_and_events(
 
     iterations = run_end_turns if run_end_turns is not None else (model_turns or None)
     return raw_messages, own_events, tool_events, iterations, stop_reason
+
+
+def _merge_event_record(rec: Mapping[str, Any]) -> dict[str, Any]:
+    """Unpack nested ACP ``payload`` dicts while preserving top-level event metadata."""
+    payload = rec.get("payload")
+    merged = dict(payload) if isinstance(payload, Mapping) else {}
+    for key, value in rec.items():
+        if key != "payload":
+            merged[key] = value
+    return merged
+
+
+def _extract_acp_text(value: Any) -> str:
+    """Extract displayable text from plain strings, ACP content dicts, or content-block lists."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Mapping):
+        if "text" in value and isinstance(value["text"], str):
+            return value["text"]
+        if "content" in value:
+            return _extract_acp_text(value["content"])
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        parts = [_extract_acp_text(item) for item in value]
+        return "\n".join(part for part in parts if part)
+    return str(value)
 
 
 def _extract_event_steps(
@@ -418,7 +449,8 @@ def _extract_event_steps(
         note = "wrapper cut" if was_cut else ""
         steps.append(Step(step_id="S001", role="user", text=stripped, note=note))
 
-    for rec in events:
+    for raw_rec in events:
+        rec = _merge_event_record(raw_rec)
         ev_kind = rec.get("event") or rec.get("kind") or rec.get("type")
         if ev_kind == "message" and isinstance(rec.get("role"), str):
             role = str(rec.get("role"))
@@ -426,16 +458,33 @@ def _extract_event_steps(
                 ev_kind = "assistant"
             elif role == "tool":
                 ev_kind = "tool_result"
-        if ev_kind == "assistant":
-            text = str(rec.get("content") or rec.get("text") or "")
-            reasoning = str(rec.get("reasoning_content") or "")
+        if ev_kind in ("assistant", "message", "agent_message_chunk"):
+            raw_body = rec.get("content") if rec.get("content") is not None else rec.get("text")
+            text = _extract_acp_text(raw_body)
+            reasoning = _extract_acp_text(rec.get("reasoning_content"))
             step_id = f"S{len(steps) + 1:03d}"
             steps.append(Step(step_id=step_id, role="assistant", text=text, reasoning=reasoning))
-        elif ev_kind in ("tool_call", "tool_result"):
+        elif ev_kind in ("thought", "agent_thought_chunk"):
+            raw_body = rec.get("content") if rec.get("content") is not None else rec.get("text")
+            reasoning = _extract_acp_text(raw_body)
+            step_id = f"S{len(steps) + 1:03d}"
+            steps.append(Step(step_id=step_id, role="assistant", text="", reasoning=reasoning))
+        elif ev_kind in ("tool_call", "tool_result", "tool_call_update"):
             tname = str(
-                rec.get("executed_name") or rec.get("tool") or rec.get("tool_name") or rec.get("name") or "tool"
+                rec.get("executed_name")
+                or rec.get("tool")
+                or rec.get("tool_name")
+                or rec.get("name")
+                or rec.get("title")
+                or "tool"
             )
-            raw_args = rec.get("args") if rec.get("args") is not None else rec.get("arguments")
+            raw_args = rec.get("args")
+            if raw_args is None:
+                raw_args = rec.get("arguments")
+            if raw_args is None:
+                raw_args = rec.get("rawInput")
+            if raw_args is None:
+                raw_args = rec.get("input")
             cmd, options = _extract_command_and_options(tname, raw_args)
             step_id = f"S{len(steps) + 1:03d}"
             tool_steps.setdefault(tname, []).append(step_id)
@@ -449,15 +498,18 @@ def _extract_event_steps(
             if raw_result is None:
                 raw_result = rec.get("raw_result")
             if raw_result is None:
+                raw_result = rec.get("rawOutput")
+            if raw_result is None:
                 raw_result = rec.get("output")
-            content = (
-                raw_result
-                if isinstance(raw_result, str)
-                else (json.dumps(raw_result, ensure_ascii=False) if raw_result is not None else "")
-            )
+            if raw_result is None:
+                raw_result = rec.get("content")
+            content = _extract_acp_text(raw_result)
+            msg_exit = rec.get("exit_code")
+            if msg_exit is None and str(rec.get("status") or "").lower() == "failed":
+                msg_exit = 1
             stdout, stderr, exit_code, success, notes = _parse_tool_output(
                 content,
-                msg_exit=rec.get("exit_code"),
+                msg_exit=msg_exit,
                 metadata=rec.get("result_metadata"),
             )
             status, status_note = exit_status(cmd, stdout, stderr, exit_code, success)
