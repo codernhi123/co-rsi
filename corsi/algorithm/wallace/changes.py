@@ -78,11 +78,18 @@ def apply_changes(
     changes: Iterable[HarnessChange],
     *,
     package_root: str = "",
+    editable_predicate: Any = None,
 ) -> dict[str, bytes]:
     """Return a new file mapping with ``changes`` applied and manifest/agent.yaml updated."""
     updated = dict(files)
     if surfaces.layout == "liteagent":
-        _apply_liteagent(updated, surfaces, changes, package_root=package_root)
+        _apply_liteagent(
+            updated,
+            surfaces,
+            changes,
+            package_root=package_root,
+            editable_predicate=editable_predicate,
+        )
     else:
         _apply_deepagent(updated, surfaces, changes, package_root=package_root)
     return updated
@@ -225,6 +232,7 @@ def _apply_liteagent(
     changes: Iterable[HarnessChange],
     *,
     package_root: str,
+    editable_predicate: Any = None,
 ) -> None:
     cfg_path = _full_path(package_root, MANIFEST_LITEAGENT)
     config = yaml.safe_load(files.get(cfg_path, b"{}").decode("utf-8")) or {}
@@ -233,7 +241,14 @@ def _apply_liteagent(
     original_config = deepcopy(config)
     for change in changes:
         if change.surface == "prompt_section":
-            _liteagent_prompt(files, surfaces, config, change, package_root)
+            _liteagent_prompt(
+                files,
+                surfaces,
+                config,
+                change,
+                package_root,
+                editable_predicate=editable_predicate,
+            )
         elif change.surface == "skill":
             _liteagent_skill(files, surfaces, config, change, package_root)
         elif change.surface == "tool":
@@ -250,11 +265,25 @@ def _liteagent_prompt(
     config: dict[str, Any],
     change: HarnessChange,
     package_root: str,
+    *,
+    editable_predicate: Any = None,
 ) -> None:
     prompts = config.get("prompts") if isinstance(config.get("prompts"), dict) else {}
     system_rel = str(prompts.get("system") or "prompts/system.md").lstrip("./")
     system_full = _full_path(package_root, system_rel)
     manifest_full = _full_path(package_root, "prompts/sections.json")
+    sys_sec_full = _full_path(package_root, "prompts/sections/system.md")
+
+    if (
+        manifest_full not in files
+        and change.operation == "modify"
+        and change.name == "system"
+        and callable(editable_predicate)
+        and editable_predicate(system_full)
+        and (not editable_predicate(manifest_full) or not editable_predicate(sys_sec_full))
+    ):
+        files[system_full] = change.text.encode("utf-8")
+        return
 
     if manifest_full in files:
         sections_meta = json.loads(files.get(manifest_full, b"{}").decode("utf-8"))
@@ -262,7 +291,6 @@ def _liteagent_prompt(
             sections_meta = {}
     else:
         sections_meta = {"system": 10}
-        sys_sec_full = _full_path(package_root, "prompts/sections/system.md")
         if sys_sec_full not in files and system_full in files:
             files[sys_sec_full] = files.get(system_full, b"")
 

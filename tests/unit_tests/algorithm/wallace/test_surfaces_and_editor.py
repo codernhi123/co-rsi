@@ -579,3 +579,18 @@ def test_liteagent_resolve_checks_catch_runtime_import_and_constructor_errors() 
     )
     assert package_checks("cand", valid, layout="liteagent", policy="code") == []
     assert not [k for k in sys.modules if k.startswith("_wallace_lite_")]
+
+
+def test_liteagent_prompt_only_scope_edits_system_md_directly() -> None:
+    ed = CandidateEditor(
+        {"agent.yaml": b"name: lite\nmodel:\n  name: m\n", "prompts/system.md": b"old\n"},
+        layout="liteagent",
+        editable_predicate=lambda p: p == "prompts/system.md",
+    )
+    res = asyncio.run(ed.write({"surface": "prompt_section", "operation": "modify", "name": "system", "text": "new"}))
+    assert "FAILED checks" not in res
+    commit_res = asyncio.run(ed.commit({"draft": "d1", "explanation": "update prompt", "target_task_ids": []}))
+    assert "committed" in commit_res.lower()
+    assert ed.files["prompts/system.md"] == b"new"
+    assert "prompts/sections.json" not in ed.files
+    assert "prompts/sections/system.md" not in ed.files

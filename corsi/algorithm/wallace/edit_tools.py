@@ -286,7 +286,13 @@ class CandidateEditor:
                     raise ValueError(
                         f"commit {_SKILL_FILE} for new skill {change.name!r} before committing {change.path!r}"
                     )
-                candidate_files = apply_changes(self.files, self.surfaces, [change], package_root=self.package_root)
+                candidate_files = apply_changes(
+                    self.files,
+                    self.surfaces,
+                    [change],
+                    package_root=self.package_root,
+                    editable_predicate=self._editable_predicate,
+                )
                 scope_errs = self._scope_errors(candidate_files)
                 if scope_errs:
                     raise ValueError("; ".join(scope_errs))
@@ -335,7 +341,13 @@ class CandidateEditor:
                         raise ValueError(f"skill {name!r} has no file {path!r}")
                 self._check_unchanged(surface, name, path)
                 change = HarnessChange(surface=surface, operation="remove", name=name, path=path)
-                candidate_files = apply_changes(self.files, self.surfaces, [change], package_root=self.package_root)
+                candidate_files = apply_changes(
+                    self.files,
+                    self.surfaces,
+                    [change],
+                    package_root=self.package_root,
+                    editable_predicate=self._editable_predicate,
+                )
                 scope_errs = self._scope_errors(candidate_files)
                 if scope_errs:
                     raise ValueError("; ".join(scope_errs))
@@ -461,7 +473,13 @@ class CandidateEditor:
                         change,
                     ]
         try:
-            candidate_files = apply_changes(self.files, self.surfaces, preview_changes, package_root=self.package_root)
+            candidate_files = apply_changes(
+                self.files,
+                self.surfaces,
+                preview_changes,
+                package_root=self.package_root,
+                editable_predicate=self._editable_predicate,
+            )
         except (ValueError, KeyError) as exc:
             return [str(exc)]
         scope_errs = self._scope_errors(candidate_files)
