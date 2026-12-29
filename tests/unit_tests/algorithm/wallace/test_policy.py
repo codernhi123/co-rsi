@@ -820,8 +820,8 @@ def test_wrs_sampling_lineage_error_handling_and_orchestrator_digester_queue():
         ],
         "digest_in_flight": {},
         "digest_retries": {},
+        "digest_records": {},
         "digest_seq": 0,
-        "db_synced_nodes": [],
         "wrapper": {"prefix": [], "suffix": []},
     }
     run.runtime = SimpleNamespace(
@@ -856,7 +856,7 @@ def test_wrs_sampling_lineage_error_handling_and_orchestrator_digester_queue():
         key=dkey,
         failed=False,
         value=SimpleNamespace(
-            plan='{"db_path": "/tmp/proposer.db", "succeeded": [{"node_id": "seed", "task_id": "t1", "passed_episode": ""}], '
+            plan='{"succeeded": [{"node_id": "seed", "task_id": "t1", "passed_episode": ""}], '
             '"failed": [{"node_id": "seed", "task_id": "t2", "passed_episode": ""}]}'
         ),
     )
@@ -931,8 +931,7 @@ def test_wrs_sampling_lineage_error_handling_and_orchestrator_digester_queue():
     run.state["work"] = {}
     run.state["digest_queue"] = []
     run.state["digest_in_flight"] = {}
-    run.state["db_path"] = "/tmp/proposer.db"
-    run.state["db_synced_nodes"] = [n.node_id for n in run.tree.nodes]
+    run.state["digest_records"] = {}
     run.state["attempts"] = {}
     run.state["placements"] = {}
     run.state["batches"] = {}
@@ -1015,9 +1014,8 @@ def test_batch2_measurement_inconclusive_config_path_db_pin_and_checkpoint_cover
         "digest_queue": [],
         "digest_in_flight": {},
         "digest_retries": {},
+        "digest_records": {},
         "digest_seq": 0,
-        "db_synced_nodes": [SEED],
-        "db_path": "/tmp/wallace_db/proposer.db",
         "wrapper": {"prefix": [], "suffix": []},
     }
     run.runtime = SimpleNamespace(
@@ -1039,7 +1037,7 @@ def test_batch2_measurement_inconclusive_config_path_db_pin_and_checkpoint_cover
     assert run.tree.node(n2_id).placed_under == BLANK_ROOT
     assert run.tree.node(n2_id).derived_from == SEED
 
-    # W-097: _dispatch_digests pins wallace_db_dir once db_path is established and never deadlocks on bad evals.
+    # Dispatch does not leak host db_dir or db_path and passes concurrency via ctx.inputs.
     run.state["digest_queue"] = [
         {
             "key": _digest_key(SEED, "t1", ""),
@@ -1058,9 +1056,10 @@ def test_batch2_measurement_inconclusive_config_path_db_pin_and_checkpoint_cover
     }
     reqs = run._dispatch_digests()
     assert len(reqs) == 1
-    assert reqs[0]["stage_input"]["ctx"].inputs["wallace_db_dir"] == str(Path("/tmp/wallace_db"))
+    assert "wallace_db_dir" not in reqs[0]["stage_input"]["ctx"].inputs
+    assert "wallace_batch_file" not in reqs[0]["stage_input"]["ctx"].inputs
 
-    # Persistent diagnose failure stops infinite sync retries and unblocks waiting draws.
+    # Persistent diagnose failure tracks failure count and unblocks waiting draws with no required digests.
     dkey = reqs[0]["key"]
     run._diagnose_done(SimpleNamespace(key=dkey, failed=True, value=None))
     run._diagnose_done(SimpleNamespace(key="sync-2", failed=True, value=None))

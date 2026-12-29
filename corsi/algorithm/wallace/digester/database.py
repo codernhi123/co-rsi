@@ -88,13 +88,33 @@ def _net_item_changes(edits: Sequence[Mapping[str, Any]]) -> list[tuple[str, str
 
 
 class TaskDatabase:
-    """Five-table SQLite research database (WAL) for Wallace RSI digests and tree history.
+    """Five-table SQLite research database for Wallace RSI digests and tree history.
 
-    ``wallace_digester`` opens the database read-write as the sole writer; ``wallace_agent_proposer``
-    and its research subagents open it with ``read_only=True`` (``?mode=ro``).
+    Supports both ephemeral in-memory instances (``TaskDatabase(":memory:")``) used by stateless
+    ``wallace_digester`` and read-only ``wallace_agent_proposer`` calls, and file-backed instances
+    that open cleanly on read-only directories (falling back to ``?mode=ro&immutable=1``).
     """
 
-    def __init__(self, path: str | Path, *, read_only: bool = False) -> None:
+    def __init__(self, path: str | Path = ":memory:", *, read_only: bool = False) -> None:
+        raw_str = str(path)
+        self.in_memory = raw_str == ":memory:"
+        if self.in_memory:
+            self.path = Path(".")
+            self.db_file = Path(":memory:")
+            self.read_only = False
+            self.lock = threading.Lock()
+            self._file_lock: FileLock | None = None
+            self.conn = sqlite3.connect(":memory:", check_same_thread=False)
+            self.conn.execute("PRAGMA foreign_keys = ON;")
+            self._init_schema()
+            rows = self.conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY rowid;"
+            ).fetchall()
+            self.layouts: str = "\n\n".join(str(row[0]) for row in rows)
+            if read_only:
+                self.set_read_only()
+            return
+
         raw_path = Path(path)
         if raw_path.suffix == ".db":
             self.db_file = raw_path
@@ -104,21 +124,32 @@ class TaskDatabase:
             self.db_file = self.path / "proposer.db"
         self.read_only = read_only
         self.lock = threading.Lock()
-        self._file_lock: FileLock | None = None if read_only else FileLock(str(self.path / "proposer.db.lock"))
+        self._file_lock = None if read_only else FileLock(str(self.path / "proposer.db.lock"))
         if read_only:
-            uri = self.db_file.resolve().as_uri() + "?mode=ro"
-            self.conn = sqlite3.connect(uri, uri=True, check_same_thread=False, timeout=30.0)
-            self.conn.execute("PRAGMA query_only = ON;")
-            rows = self.conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY rowid;"
-            ).fetchall()
-            self.layouts: str = "\n\n".join(str(row[0]) for row in rows)
+            base_uri = self.db_file.resolve().as_uri()
+            try:
+                self.conn = sqlite3.connect(f"{base_uri}?mode=ro", uri=True, check_same_thread=False, timeout=30.0)
+                self.conn.execute("PRAGMA query_only = ON;")
+                rows = self.conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY rowid;"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                if hasattr(self, "conn"):
+                    self.conn.close()
+                self.conn = sqlite3.connect(
+                    f"{base_uri}?mode=ro&immutable=1", uri=True, check_same_thread=False, timeout=30.0
+                )
+                self.conn.execute("PRAGMA query_only = ON;")
+                rows = self.conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY rowid;"
+                ).fetchall()
+            self.layouts = "\n\n".join(str(row[0]) for row in rows)
             return
 
         self.path.mkdir(parents=True, exist_ok=True)
         with self._write_guard():
             self.conn = sqlite3.connect(str(self.db_file), check_same_thread=False, timeout=30.0)
-            self.conn.execute("PRAGMA journal_mode = WAL;")
+            self.conn.execute("PRAGMA journal_mode = DELETE;")
             self.conn.execute("PRAGMA foreign_keys = ON;")
             self._init_schema()
             rows = self.conn.execute(
@@ -126,10 +157,16 @@ class TaskDatabase:
             ).fetchall()
             self.layouts = "\n\n".join(str(row[0]) for row in rows)
 
+    def set_read_only(self) -> None:
+        """Switch this connection to read-only query mode (used after loading an ephemeral DB)."""
+        with self.lock:
+            self.conn.execute("PRAGMA query_only = ON;")
+            self.read_only = True
+
     def _write_guard(self):
-        if self.read_only or self._file_lock is None:
+        if self.read_only:
             raise sqlite3.OperationalError("TaskDatabase is open read-only")
-        return self._file_lock
+        return contextlib.nullcontext() if self._file_lock is None else self._file_lock
 
     def _read_guard(self):
         return contextlib.nullcontext() if self._file_lock is None else self._file_lock
@@ -247,6 +284,36 @@ class TaskDatabase:
             raise ValueError(
                 f"digest_type is 'failed', or 'passed' with an episode_id: got {digest_type!r} and {episode_id!r}"
             )
+
+    def load_digests(self, digests: Sequence[Mapping[str, Any]]) -> None:
+        """Bulk-insert archived digest rows into FailedEpisodeDigests / PassedEpisodeDigests."""
+        failed_rows: list[tuple[str, str, str, str]] = []
+        passed_rows: list[tuple[str, str, str, str, str]] = []
+        for row in digests:
+            if not isinstance(row, Mapping):
+                continue
+            node_id = str(row.get("node_id") or "")
+            task_id = str(row.get("task_id") or "")
+            passed_episode = str(row.get("passed_episode") or "")
+            digest = str(row.get("digest") or "")
+            summary = str(row.get("digest_summary") or digest)
+            if not node_id or not task_id or not digest:
+                continue
+            if passed_episode:
+                passed_rows.append((task_id, node_id, passed_episode, digest, summary))
+            else:
+                failed_rows.append((task_id, node_id, digest, summary))
+        with self.lock, self._write_guard(), self.conn:
+            if failed_rows:
+                self.conn.executemany(
+                    "INSERT OR IGNORE INTO FailedEpisodeDigests VALUES (?, ?, ?, ?);",
+                    failed_rows,
+                )
+            if passed_rows:
+                self.conn.executemany(
+                    "INSERT OR IGNORE INTO PassedEpisodeDigests VALUES (?, ?, ?, ?, ?);",
+                    passed_rows,
+                )
 
     def _put_failed(self, node_id: str, task_id: str, digest: str, digest_summary: str) -> None:
         with self.lock, self._write_guard(), self.conn:
@@ -410,30 +477,54 @@ class TaskDatabase:
         return await asyncio.to_thread(self._sql_execute, sql_cmd)
 
     def _sql_execute(self, sql_cmd: str) -> str:
-        uri = self.db_file.resolve().as_uri() + "?mode=ro"
-        tmp_conn = sqlite3.connect(uri, uri=True, timeout=30.0)
-        try:
-            tmp_conn.execute("PRAGMA query_only = ON;")
-            tmp_conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
-            deadline = time.monotonic() + _QUERY_SECONDS
+        deadline = time.monotonic() + _QUERY_SECONDS
 
-            def _expired() -> bool:
-                return time.monotonic() >= deadline
+        def _expired() -> bool:
+            return time.monotonic() >= deadline
 
-            tmp_conn.set_progress_handler(_expired, 1000)
-            cursor = tmp_conn.execute(sql_cmd)
-            columns = [col[0] for col in (cursor.description or ())]
-            rows = cursor.fetchmany(_QUERY_ROWS)
-            total = len(rows) + sum(1 for _ in cursor)
-        except sqlite3.Error as exc:
-            if getattr(exc, "sqlite_errorname", None) == "SQLITE_INTERRUPT":
-                return (
-                    f"Stopped after {_QUERY_SECONDS:g} seconds: make the query smaller, "
-                    "for example with LIMIT or a narrower WHERE."
-                )
-            return f"SQLite error occurred: {exc}"
-        finally:
-            tmp_conn.close()
+        if self.in_memory:
+            with self.lock:
+                self.conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+                self.conn.set_progress_handler(_expired, 1000)
+                try:
+                    self.conn.execute("PRAGMA query_only = ON;")
+                    cursor = self.conn.execute(sql_cmd)
+                    columns = [col[0] for col in (cursor.description or ())]
+                    rows = cursor.fetchmany(_QUERY_ROWS)
+                    total = len(rows) + sum(1 for _ in cursor)
+                except sqlite3.Error as exc:
+                    if getattr(exc, "sqlite_errorname", None) == "SQLITE_INTERRUPT":
+                        return (
+                            f"Stopped after {_QUERY_SECONDS:g} seconds: make the query smaller, "
+                            "for example with LIMIT or a narrower WHERE."
+                        )
+                    return f"SQLite error occurred: {exc}"
+                finally:
+                    self.conn.set_progress_handler(None, 0)
+        else:
+            base_uri = self.db_file.resolve().as_uri()
+            try:
+                tmp_conn = sqlite3.connect(f"{base_uri}?mode=ro", uri=True, timeout=30.0)
+                tmp_conn.execute("PRAGMA query_only = ON;")
+            except sqlite3.OperationalError:
+                tmp_conn = sqlite3.connect(f"{base_uri}?mode=ro&immutable=1", uri=True, timeout=30.0)
+                tmp_conn.execute("PRAGMA query_only = ON;")
+            try:
+                tmp_conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+                tmp_conn.set_progress_handler(_expired, 1000)
+                cursor = tmp_conn.execute(sql_cmd)
+                columns = [col[0] for col in (cursor.description or ())]
+                rows = cursor.fetchmany(_QUERY_ROWS)
+                total = len(rows) + sum(1 for _ in cursor)
+            except sqlite3.Error as exc:
+                if getattr(exc, "sqlite_errorname", None) == "SQLITE_INTERRUPT":
+                    return (
+                        f"Stopped after {_QUERY_SECONDS:g} seconds: make the query smaller, "
+                        "for example with LIMIT or a narrower WHERE."
+                    )
+                return f"SQLite error occurred: {exc}"
+            finally:
+                tmp_conn.close()
         lines = [f"showing {len(rows)} of {total} rows"]
         for number, row in enumerate(rows, start=1):
             lines.append(f"row {number}")

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import copy
-import sqlite3
+import json
 
 import pytest
 
@@ -18,6 +18,16 @@ pytestmark = [pytest.mark.replay_e2e]
 
 def _model_requests_text(tmp_path) -> str:
     return (tmp_path / "model.jsonl").read_text(encoding="utf-8")
+
+
+def _archived_wallace_digests(directory) -> list[dict]:
+    rows: list[dict] = []
+    for path in sorted(directory.rglob("wallace-digests.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for row in payload.get("digests") or ():
+            if isinstance(row, dict):
+                rows.append(row)
+    return rows
 
 
 def test_wallace_liteagent_end_to_end_held_out_val_and_proposer_db(recipe_config, tmp_path):
@@ -35,18 +45,12 @@ def test_wallace_liteagent_end_to_end_held_out_val_and_proposer_db(recipe_config
     assert any("held-out:" in eid for eid in eval_ids)
     assert any("seed:episode:" in eid for eid in eval_ids)
 
-    # Verify proposer.db was created and populated by wallace_digester (sole writer)
-    db_files = list(directory.glob("component-state/diagnose/*/wallace_db/proposer.db"))
-    assert len(db_files) == 1
-    conn = sqlite3.connect(str(db_files[0]))
-    try:
-        node_ids = {row[0] for row in conn.execute("SELECT nodeID FROM Nodes;").fetchall()}
-        assert "seed" in node_ids
-        assert len(node_ids) >= 2
-        failed_digests = conn.execute("SELECT COUNT(*) FROM FailedEpisodeDigests;").fetchone()[0]
-        assert failed_digests >= 1
-    finally:
-        conn.close()
+    # Verify digests are archived as wallace-digests.json artifacts with zero proposer.db sidecar.
+    assert not list(directory.rglob("proposer.db"))
+    assert not list(directory.rglob("pending_batches"))
+    archived = _archived_wallace_digests(directory)
+    assert archived
+    assert any(row["node_id"] == "seed" and not row["passed_episode"] for row in archived)
 
     # Test split is never leaked to the proposer model
     raw_log = _model_requests_text(tmp_path)
@@ -94,15 +98,9 @@ def test_wallace_liteagent_end_to_end_and_resume(recipe_config, tmp_path, monkey
     assert len(attempt_ids) == len(set(attempt_ids))
     assert sorted(attempt_ids) == ["attempt-00000001", "attempt-00000002"]
 
-    db_files = list(directory.glob("component-state/diagnose/*/wallace_db/proposer.db"))
-    assert len(db_files) == 1
-    conn = sqlite3.connect(str(db_files[0]))
-    try:
-        node_ids = [row[0] for row in conn.execute("SELECT nodeID FROM Nodes ORDER BY placed;").fetchall()]
-        assert "seed" in node_ids
-        assert len(node_ids) == len(set(node_ids))
-    finally:
-        conn.close()
+    assert not list(directory.rglob("proposer.db"))
+    archived = _archived_wallace_digests(directory)
+    assert any(row["node_id"] == "seed" for row in archived)
 
 
 def _count_model_calls(tmp_path) -> int:
@@ -205,21 +203,17 @@ def test_wallace_liteagent_digests_execute_traces_when_public_feedback_is_none(r
         result = run.run()
         assert result["reason"] == "wallace_search_done"
 
-    db_files = list(directory.glob("component-state/diagnose/*/wallace_db/proposer.db"))
-    assert len(db_files) == 1
-    conn = sqlite3.connect(str(db_files[0]))
-    try:
-        rows = conn.execute("SELECT taskID, digest FROM FailedEpisodeDigests;").fetchall()
-        assert rows
-        combined = "\n".join(digest for _, digest in rows)
-        assert "⟦Task · S001" in combined
-        assert "⟦Agent's thinking · S002⟧" in combined
-        assert "read_skill" in combined
-        assert "⟦Agent's reply · S004⟧\nverbose wrong answer for train-" in combined
-        assert "val-1" not in combined
-        assert "test-1" not in combined
-    finally:
-        conn.close()
+    assert not list(directory.rglob("proposer.db"))
+    archived = _archived_wallace_digests(directory)
+    rows = [(row["task_id"], row["digest"]) for row in archived if not row["passed_episode"]]
+    assert rows
+    combined = "\n".join(digest for _, digest in rows)
+    assert "⟦Task · S001" in combined
+    assert "⟦Agent's thinking · S002⟧" in combined
+    assert "read_skill" in combined
+    assert "⟦Agent's reply · S004⟧\nverbose wrong answer for train-" in combined
+    assert "val-1" not in combined
+    assert "test-1" not in combined
 
     hyp_files = list(directory.glob("component-state/optimize/*/draws/attempt-00000001/hypothesis_prompt.json"))
     assert len(hyp_files) == 1
@@ -269,23 +263,11 @@ def test_wallace_second_gen_non_seed_diagnose_and_proposer_db(recipe_config, tmp
     assert parent_of_a2 is not None and parent_of_a2 != report["root_id"]
     assert failed_diagnose == [], f"Unexpected failed diagnose events: {failed_diagnose}"
 
-    # Confirm proposer.db holds non-seed parent Nodes, Changes, Counts, and FailedEpisodeDigests rows.
-    db_files = list(directory.glob("component-state/diagnose/*/wallace_db/proposer.db"))
-    assert len(db_files) == 1
-    conn = sqlite3.connect(str(db_files[0]))
-    try:
-        node_ids = {row[0] for row in conn.execute("SELECT nodeID FROM Nodes;").fetchall()}
-        assert {"seed", "attempt-00000001"} <= node_ids
-        change_nodes = {row[0] for row in conn.execute("SELECT nodeID FROM Changes;").fetchall()}
-        assert "attempt-00000001" in change_nodes
-        count_nodes = {row[0] for row in conn.execute("SELECT nodeID FROM Counts;").fetchall()}
-        assert "attempt-00000001" in count_nodes
-        failed_digests = {
-            (row[0], row[1]) for row in conn.execute("SELECT nodeID, taskID FROM FailedEpisodeDigests;").fetchall()
-        }
-        assert ("attempt-00000001", "train-2") in failed_digests
-    finally:
-        conn.close()
+    # Confirm archived digests contain non-seed parent failure without creating proposer.db on disk.
+    assert not list(directory.rglob("proposer.db"))
+    archived = _archived_wallace_digests(directory)
+    failed_digests = {(row["node_id"], row["task_id"]) for row in archived if not row["passed_episode"]}
+    assert ("attempt-00000001", "train-2") in failed_digests
 
 
 def test_wallace_held_out_failure_recovers_on_real_resume(recipe_config, tmp_path, monkeypatch):

@@ -16,19 +16,16 @@ Reference repository:
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import hashlib
 import json
 import logging
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
-from pathlib import Path
 from typing import Any
 
 from corsi.contracts.models import DiagnosisReport, VersionSummary
-from corsi.contracts.validation import InvalidEvaluationResult
+from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.orchestration.context import runtime_seed
 from corsi.substrate.execution.supervisor import decode
@@ -123,12 +120,11 @@ class _Run:
             held_out_retries={},
             held_out_recovery_round=0,
             digested=[],
+            digest_records={},
             digest_queue=[],
             digest_in_flight={},
             digest_retries={},
             digest_seq=0,
-            db_path="",
-            db_synced_nodes=[],
             wrapper=None,
             checkpoint_index=0,
         )
@@ -739,9 +735,37 @@ class _Run:
             )
         return dict(nodes=nodes_payload)
 
-    def _unsynced_node_ids(self) -> list[str]:
-        synced = set(self.state.get("db_synced_nodes") or ())
-        return [node.node_id for node in self.tree.nodes if node.node_id not in synced]
+    def _collect_archived_digests(self) -> list[dict[str, Any]]:
+        """Read archived ``wallace-digests`` artifacts referenced by ``state['digest_records']``."""
+        records = self.state.get("digest_records") or {}
+        if not isinstance(records, Mapping) or not records:
+            return []
+        artifact_fn = getattr(self.runtime, "artifact", None)
+        if not callable(artifact_fn):
+            return []
+        call_keys = list(dict.fromkeys(str(k) for k in records.values() if k))
+        rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for call_key in call_keys:
+            try:
+                payload = artifact_fn(call_key, "wallace-digests")
+            except (InvalidOperatorOutput, KeyError, ValueError, OSError):
+                continue
+            if not isinstance(payload, Mapping):
+                continue
+            for entry in payload.get("digests") or ():
+                if not isinstance(entry, Mapping):
+                    continue
+                dkey = _digest_key(
+                    str(entry.get("node_id") or ""),
+                    str(entry.get("task_id") or ""),
+                    str(entry.get("passed_episode") or ""),
+                )
+                if dkey in seen:
+                    continue
+                seen.add(dkey)
+                rows.append(dict(entry))
+        return rows
 
     def _digest_owner_attempt(self, dispatched_entries: Sequence[dict[str, Any]]) -> str | None:
         """Pick an already-started attempt ID to own a ``wallace_digester`` call."""
@@ -802,25 +826,14 @@ class _Run:
         available = max(0, cap - slots_used)
 
         queue = self.state.setdefault("digest_queue", [])
-        unsynced = self._unsynced_node_ids()
-        sync_failed = int(self.state.get("digest_sync_failures") or 0) >= _MAX_DIGEST_RETRIES
-        need_sync_only = (
-            (not self.state.get("db_path") or bool(unsynced))
-            and not in_flight_map
-            and not sync_failed
-        )
-
-        if not queue and not need_sync_only:
-            return []
-        if queue and available <= 0:
+        if not queue or available <= 0:
             return []
 
         batch_entries: list[dict[str, Any]] = []
-        if queue and available > 0:
-            indexed = sorted(enumerate(queue), key=lambda pair: (int(pair[1].get("priority", 1)), pair[0]))
-            take_indices = {idx for idx, _ in indexed[:available]}
-            batch_entries = [entry for idx, entry in indexed[:available]]
-            self.state["digest_queue"] = [entry for idx, entry in enumerate(queue) if idx not in take_indices]
+        indexed = sorted(enumerate(queue), key=lambda pair: (int(pair[1].get("priority", 1)), pair[0]))
+        take_indices = {idx for idx, _ in indexed[:available]}
+        batch_entries = [entry for idx, entry in indexed[:available]]
+        self.state["digest_queue"] = [entry for idx, entry in enumerate(queue) if idx not in take_indices]
 
         batch_payload: list[dict[str, Any]] = []
         dispatched_entries: list[dict[str, Any]] = []
@@ -877,7 +890,7 @@ class _Run:
                     except (KeyError, ValueError, OSError, AttributeError):
                         node_files[node_id] = {}
 
-        if not batch_payload and not need_sync_only:
+        if not batch_payload:
             return []
 
         owner_attempt = self._digest_owner_attempt(dispatched_entries)
@@ -895,57 +908,21 @@ class _Run:
         digest_call_id = f"digest-{seq:08d}"
         anchor_report = self.runtime.evaluation_report(anchor_eval_id)
         context = self.runtime.context(owner_attempt, baseline=anchor_report)
-        sync_ids = unsynced if self.state.get("db_path") else None
-        sync_payload = self._build_db_sync(sync_ids)
         extra_inputs: dict[str, Any] = dict(
             wallace_parent_snapshot_id=anchor_node.snapshot_id,
-            wallace_db_sync=sync_payload,
             wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
             wallace_primary_metric=str(self.metric or ""),
+            wallace_digest_batch=batch_payload,
+            wallace_node_files=node_files,
+            wallace_digester_concurrency=cap,
         )
-        db_path = self.state.get("db_path")
-        db_dir = Path(str(db_path)).parent if db_path else None
-        if db_dir is not None:
-            extra_inputs["wallace_db_dir"] = str(db_dir)
-        batch_file: Path | None = None
-        if batch_payload and db_dir is not None:
-            try:
-                pending_dir = db_dir / "pending_batches"
-                pending_dir.mkdir(parents=True, exist_ok=True)
-                target_file = pending_dir / f"{digest_call_id}.json"
-                tmp_file = pending_dir / f"{digest_call_id}.json.tmp"
-                encoded_files = {
-                    str(nid): {
-                        str(path): base64.b64encode(raw if isinstance(raw, bytes) else str(raw).encode("utf-8")).decode(
-                            "ascii"
-                        )
-                        for path, raw in files.items()
-                    }
-                    for nid, files in node_files.items()
-                }
-                tmp_file.write_text(
-                    json.dumps({"batch": batch_payload, "node_files": encoded_files}, ensure_ascii=False),
-                    encoding="utf-8",
-                )
-                os.replace(tmp_file, target_file)
-                batch_file = target_file
-            except OSError as exc:
-                logger.warning("[wallace] failed to offload digest batch %s (%s); sending inline", digest_call_id, exc)
-        if batch_file is not None:
-            extra_inputs["wallace_batch_file"] = str(batch_file)
-        else:
-            extra_inputs["wallace_digest_batch"] = batch_payload
-            extra_inputs["wallace_node_files"] = node_files
         context = replace(
             context,
             inputs=dict(context.inputs, **extra_inputs),
         )
         key = f"{digest_call_id}:diagnose"
         self.state.get("work")[key] = ("diagnose", digest_call_id, None, None)
-        in_flight_map[key] = [
-            dict(entry, synced_nodes=[n.get("node_id") for n in sync_payload.get("nodes") or ()])
-            for entry in dispatched_entries
-        ] or [dict(key="", synced_nodes=[n.get("node_id") for n in sync_payload.get("nodes") or ()])]
+        in_flight_map[key] = list(dispatched_entries)
         return [
             dict(
                 kind="call",
@@ -988,15 +965,8 @@ class _Run:
             except ValueError:
                 payload = {}
 
-        if payload.get("db_path"):
-            self.state["db_path"] = str(payload["db_path"])
-        synced = self.state.setdefault("db_synced_nodes", [])
-        for entry in in_flight_entries:
-            for nid in entry.get("synced_nodes") or ():
-                if nid and nid not in synced:
-                    synced.append(nid)
-
         digested = self.state.setdefault("digested", [])
+        digest_records = self.state.setdefault("digest_records", {})
         succeeded_keys = {
             _digest_key(
                 str(item.get("node_id") or ""),
@@ -1006,9 +976,16 @@ class _Run:
             for item in (payload.get("succeeded") or ())
             if isinstance(item, dict)
         }
+        search_obj = getattr(self, "search", None)
+        managed_key = (
+            search_obj.managed_key(result.key)
+            if callable(getattr(search_obj, "managed_key", None))
+            else result.key
+        )
         for key in succeeded_keys:
             if key not in digested:
                 digested.append(key)
+            digest_records[key] = managed_key
 
         for entry in real_entries:
             key = entry["key"]
@@ -1017,15 +994,9 @@ class _Run:
             count = int(retries.get(key, 0)) + 1
             retries[key] = count
             if count < _MAX_DIGEST_RETRIES:
-                queue.append({k: v for k, v in entry.items() if k != "synced_nodes"})
+                queue.append(dict(entry))
 
     def _draw_digests_ready(self, attempt: dict[str, Any]) -> bool:
-        sync_failed = int(self.state.get("digest_sync_failures") or 0) >= _MAX_DIGEST_RETRIES
-        if not sync_failed:
-            if not self.state.get("db_path"):
-                return False
-            if self._unsynced_node_ids():
-                return False
         digested = set(self.state.get("digested") or ())
         retries = self.state.get("digest_retries") or {}
         for key in attempt.get("required_digests") or ():
@@ -1075,7 +1046,8 @@ class _Run:
                     attempts=self.state.get("attempts"),
                     runtime=self.runtime,
                 ),
-                wallace_db_path=str(self.state.get("db_path") or ""),
+                wallace_db_sync=self._build_db_sync(),
+                wallace_digests=self._collect_archived_digests(),
                 wallace_node_snapshots=node_snapshots,
                 wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
                 wallace_surface_history_nodes=int(surface_history_nodes),

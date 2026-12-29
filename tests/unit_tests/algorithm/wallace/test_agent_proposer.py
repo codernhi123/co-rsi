@@ -389,11 +389,13 @@ def test_wallace_agent_proposer_liteagent_end_to_end(tmp_path: Path) -> None:
             ],
         }
 
+    diag_recorded: dict[str, Any] = {}
     digester = WallaceDigester(layout="liteagent", digester_concurrency=4, max_transport_retries=0)
     diag_state = tmp_path / "diagnose_state"
     diag_ctx = DiagnoseContext(
         call_id="digest-00000001:diagnose",
         config={"component_state_dir": str(diag_state)},
+        record=lambda name, val: diag_recorded.__setitem__(name, val),
         inputs={
             "wallace_parent_snapshot_id": "snap-seed",
             "wallace_primary_metric": "resolved",
@@ -448,9 +450,12 @@ def test_wallace_agent_proposer_liteagent_end_to_end(tmp_path: Path) -> None:
     diag_payload = json.loads(diag_report.plan or "{}")
     assert len(diag_payload["succeeded"]) == 3
     assert diag_payload["failed"] == []
-    db_path = diag_payload["db_path"]
+    assert "db_path" not in diag_payload
+    assert not (diag_state / "wallace_db" / "proposer.db").exists()
+    archived_digests = diag_recorded["wallace-digests"]["digests"]
+    assert len(archived_digests) == 3
 
-    # Step 2: WallaceAgentProposer opens proposer.db strictly read-only (?mode=ro) and proposes an edit.
+    # Step 2: WallaceAgentProposer populates an ephemeral :memory: DB from sync + archived digests.
     ctx = OptimizeContext(
         call_id="attempt-00000002:optimize",
         config={"component_state_dir": str(tmp_path / "opt_state")},
@@ -472,7 +477,8 @@ def test_wallace_agent_proposer_liteagent_end_to_end(tmp_path: Path) -> None:
             },
             "wallace_search_tree": "blank-root\n└── seed [LIVE, 0/1] (PARENT)",
             "wallace_lineage": [],
-            "wallace_db_path": db_path,
+            "wallace_db_sync": diag_ctx.inputs["wallace_db_sync"],
+            "wallace_digests": archived_digests,
             "wallace_node_snapshots": {"seed": "snap-seed", "attempt-00000001": "snap-dead"},
         },
         model=model,
@@ -506,15 +512,12 @@ def test_wallace_agent_proposer_liteagent_end_to_end(tmp_path: Path) -> None:
     assert recorded[RECORD_ARTIFACT]["research_calls"] == 1
     assert recorded[RECORD_ARTIFACT]["static_failures"] == []
 
-    # 4. proposer.db lives in diagnose component state and holds failed & passed digests for seed + dead node
-    conn = sqlite3.connect(db_path)
-    try:
-        failed_nodes = {row[0] for row in conn.execute("SELECT nodeID FROM FailedEpisodeDigests;").fetchall()}
-        passed_nodes = {row[0] for row in conn.execute("SELECT nodeID FROM PassedEpisodeDigests;").fetchall()}
-        assert {"seed", "attempt-00000001"} <= failed_nodes
-        assert "seed" in passed_nodes
-    finally:
-        conn.close()
+    # 4. Archived digests contain failed & passed digests for seed + dead node, with zero proposer.db on disk
+    failed_nodes = {row["node_id"] for row in archived_digests if not row["passed_episode"]}
+    passed_nodes = {row["node_id"] for row in archived_digests if row["passed_episode"]}
+    assert {"seed", "attempt-00000001"} <= failed_nodes
+    assert "seed" in passed_nodes
+    assert list(tmp_path.rglob("proposer.db")) == []
 
     # 5. agent_log.jsonl recorded both main and task_researcher events
     log_path = tmp_path / "opt_state/draws/attempt-00000002/agent_log.jsonl"
@@ -688,10 +691,12 @@ def test_wallace_proposer_validation_error_surfacing_and_digester_failure_report
         async def invoke(self, **kwargs: Any) -> AssistantMessage:
             raise RuntimeError("transient 503")
 
+    fail_recorded: dict[str, Any] = {}
     digester = WallaceDigester(layout="liteagent", digester_concurrency=2, max_transport_retries=0)
     diag_ctx = DiagnoseContext(
         call_id="digest-00000001:diagnose",
         config={"component_state_dir": str(tmp_path / "diag_fail")},
+        record=lambda name, val: fail_recorded.__setitem__(name, val),
         inputs={
             "wallace_parent_snapshot_id": "snap-seed",
             "wallace_primary_metric": "resolved",
@@ -746,11 +751,8 @@ def test_wallace_proposer_validation_error_surfacing_and_digester_failure_report
     payload = json.loads(report.plan or "{}")
     assert payload["succeeded"] == []
     assert len(payload["failed"]) == 1 and payload["failed"][0]["task_id"] == "t1"
-    conn = sqlite3.connect(payload["db_path"])
-    try:
-        assert conn.execute("SELECT COUNT(*) FROM FailedEpisodeDigests;").fetchone()[0] == 0
-    finally:
-        conn.close()
+    assert fail_recorded["wallace-digests"]["digests"] == []
+    assert not list((tmp_path / "diag_fail").rglob("proposer.db"))
 
     # 5. WallaceAgentProposer raises RuntimeError when ReActAgent returns result_type == "error" (F-31).
     from openjiuwen.core.single_agent.agents.react_agent import ReActAgent

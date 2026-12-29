@@ -741,3 +741,63 @@ def test_digester_summary_failure_does_not_poison_db_and_retries_cleanly(tmp_pat
             db.close()
 
     asyncio.run(_run())
+
+
+def test_task_database_memory_and_readonly_dir(tmp_path: Path) -> None:
+    import os
+    import sqlite3
+    import stat
+
+    # 1. In-memory DB supports sync, load_digests, set_read_only(), SQL queries, and rejects writes after lock.
+    mem = TaskDatabase(":memory:")
+    try:
+        asyncio.run(
+            mem.sync_from_payload(
+                {
+                    "nodes": [
+                        {
+                            "node_id": "seed",
+                            "derived_from": None,
+                            "dead": False,
+                            "placed": 0,
+                            "own_counts": {"t1": {"passes": 0, "episodes": 2}},
+                        }
+                    ]
+                }
+            )
+        )
+        mem.load_digests(
+            [
+                {
+                    "node_id": "seed",
+                    "task_id": "t1",
+                    "passed_episode": "",
+                    "digest": "full failed digest",
+                    "digest_summary": "short failed summary",
+                }
+            ]
+        )
+        mem.set_read_only()
+        assert "seed" in asyncio.run(mem.query("SELECT nodeID FROM Nodes;"))
+        assert "full failed digest" in asyncio.run(mem.query("SELECT digest FROM FailedEpisodeDigests;"))
+        with pytest.raises(sqlite3.OperationalError):
+            asyncio.run(mem.put("seed", "t2", "d", digest_summary="s"))
+    finally:
+        mem.close()
+
+    # 2. File-backed read_only=True opens cleanly on a chmod 0550 directory (M1).
+    if os.name == "posix" and os.geteuid() != 0:
+        ro_dir = tmp_path / "ro_db"
+        writer = TaskDatabase(ro_dir, read_only=False)
+        asyncio.run(writer.put("seed", "t1", "ro digest", digest_summary="ro summary"))
+        writer.close()
+        ro_dir.chmod(stat.S_IRUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP)
+        try:
+            reader = TaskDatabase(ro_dir, read_only=True)
+            try:
+                assert asyncio.run(reader.get("seed", "t1")) == "ro digest"
+                assert "ro digest" in asyncio.run(reader.query("SELECT digest FROM FailedEpisodeDigests;"))
+            finally:
+                reader.close()
+        finally:
+            ro_dir.chmod(0o755)

@@ -772,24 +772,19 @@ def test_wallace_e2e_liteagent_loop_with_digester_proposer_guard_and_val_selecti
     assert ("attempt-00000002", "failed", "no_candidate_change") in reasons
     assert ("attempt-00000003", "failed", "no_measured_episodes") in reasons
 
-    # 3. Full LiteAgent trajectory from item["calls"] reached WallaceDigester and was persisted to proposer.db!
+    # 3. Full LiteAgent trajectory from item["calls"] reached WallaceDigester and was archived (no proposer.db)!
     assert any("AssertionError: expected 42 got 0" in seen for seen in runtime.digester_seen)
-    db_file = runtime.diagnose_state_dir / "wallace_db" / "proposer.db"
-    assert db_file.is_file()
-    db = TaskDatabase(db_file, read_only=True)
-    try:
-        seed_digest = asyncio.run(db.get(SEED, "t1"))
-        assert seed_digest is not None
-        assert "AssertionError: expected 42 got 0" in seed_digest
-        assert "pytest -k t1" in seed_digest
-        nodes_sql = asyncio.run(db.query("SELECT nodeID, status FROM Nodes ORDER BY nodeID;"))
-        assert "seed" in nodes_sql
-        assert "attempt-00000001" in nodes_sql
-        assert "attempt-00000003" in nodes_sql
-        changes_sql = asyncio.run(db.query("SELECT nodeID, surface, name FROM Changes ORDER BY nodeID;"))
-        assert "verification" in changes_sql
-    finally:
-        db.close()
+    assert not list(tmp_path.rglob("proposer.db"))
+    archived = [
+        row
+        for (_k, name), val in runtime.artifacts.items()
+        if name == "wallace-digests"
+        for row in val.get("digests", ())
+    ]
+    seed_digests = [row["digest"] for row in archived if row["node_id"] == SEED and row["task_id"] == "t1"]
+    assert seed_digests
+    assert "AssertionError: expected 42 got 0" in seed_digests[0]
+    assert "pytest -k t1" in seed_digests[0]
 
     # 4. ResearchSubagent queried HistoryQuery snapshot_view for seed harness.
     assert any(
@@ -999,9 +994,8 @@ def test_wallace_cross_lineage_diagnose_db_sync_latch_provenance_and_subagent_to
         ],
         "digest_in_flight": {},
         "digest_retries": {},
+        "digest_records": {},
         "digest_sync_failures": _MAX_DIGEST_RETRIES,
-        "db_synced_nodes": [SEED],
-        "db_path": str(tmp_path / "proposer.db"),
     }
 
     # NEW-001: anchor matches runtime.parent("attempt-00000002") == "snap-1" and its Train report!
@@ -1013,8 +1007,8 @@ def test_wallace_cross_lineage_diagnose_db_sync_latch_provenance_and_subagent_to
     assert si["report"]["snapshot_id"] == "snap-1"
     assert si["ctx"].inputs["wallace_parent_snapshot_id"] == "snap-1"
 
-    # NEW-002: reset digest_sync_failures when clearing a latch via new placement or retry window.
-    plan_json = json.dumps({"db_path": str(tmp_path / "proposer.db"), "succeeded": []})
+    # NEW-002: reset digest_sync_failures when completing a diagnose call.
+    plan_json = json.dumps({"succeeded": []})
     run._diagnose_done(SimpleNamespace(key=reqs[0]["key"], failed=False, value=SimpleNamespace(plan=plan_json)))
     assert run.state["digest_sync_failures"] == 0
 
@@ -1044,47 +1038,8 @@ def test_wallace_cross_lineage_diagnose_db_sync_latch_provenance_and_subagent_to
 
 
 def test_sync_latch_recovers_without_new_draw_or_placement_and_held_out_resume_recovers(tmp_path: Path) -> None:
-    """Verify NEW-002 sync-only dispatch without waiting_digest and durable held-out recovery on resume."""
-    from corsi.algorithm.wallace.orchestrator import _MAX_DIGEST_RETRIES, _Run
-    from corsi.algorithm.wallace.tree import Observation, SearchTree, Tally
-
-    # 1. NEW-002: unsynced node triggers sync-only dispatch even when no draw is waiting.
-    run = object.__new__(_Run)
-    run.root = "snap-seed"
-    run.tasks = ("t1",)
-    run.val_tasks = ("v1",)
-    run.metric = "correct"
-    run.options = {"digester_concurrency": 4}
-    run.tree = SearchTree(("t1",))
-    run.tree.plant_seed("snap-seed", {"t1": Observation(Tally(4, 0), ("e-seed-t1",))})
-    run.runtime = SimpleNamespace(
-        stop_reason=lambda: None,
-        parent=lambda aid: "snap-seed",
-        evaluation_report=lambda eid: _make_liteagent_eval_report(
-            eid, "snap-seed", "train", "t1", False, shell_output="f", answer="x"
-        ),
-        context=lambda aid, baseline=None: DiagnoseContext(call_id=aid, config={}, inputs={}),
-    )
-    run.state = {
-        "attempts": {"attempt-00000001": {"draw": 1, "base": SEED, "focus": ["t1"], "waiting_digest": False}},
-        "placements": {},
-        "work": {},
-        "digest_queue": [],
-        "digest_in_flight": {},
-        "digest_retries": {},
-        "digest_sync_failures": _MAX_DIGEST_RETRIES,
-        "db_synced_nodes": [],
-        "db_path": str(tmp_path / "proposer.db"),
-    }
-    # While latched, no sync-only call is emitted.
-    assert run._dispatch_digests() == []
-    # Once reset (e.g. on resume or non-diagnose completion), sync-only dispatches even with waiting_digest=False.
-    run.state["digest_sync_failures"] = 0
-    reqs = run._dispatch_digests()
-    assert len(reqs) == 1
-    assert reqs[0]["operator"] == "diagnose"
-
-    # 2. Held-out failure exhausts in-stream retry -> raises RuntimeError -> simulated --resume opens recovery stream.
+    """Verify held-out failure exhausts in-stream retry -> raises -> simulated --resume recovers."""
+    # 1. Held-out failure exhausts in-stream retry -> raises RuntimeError -> simulated --resume opens recovery stream.
     fail_flag = {"fail_val": True}
 
     def _score(_snap_id: str, files: dict[str, bytes], split: str, task_id: str) -> tuple[bool | None, str, str]:
@@ -1128,14 +1083,10 @@ def test_sync_latch_recovers_without_new_draw_or_placement_and_held_out_resume_r
     assert "wallace-held-out-recovery-1" in runtime._streams
 
 
-def test_digest_batch_offloaded_to_pending_batches_file(tmp_path: Path) -> None:
-    """W-098: once db_path exists, _dispatch_digests offloads heavy payloads to disk instead of stage_input."""
+def test_digest_batch_passed_inline_without_pending_batches_sidecar(tmp_path: Path) -> None:
+    """A1/C5: _dispatch_digests passes batch inline via ctx.inputs with zero pending_batches/ files."""
     from corsi.algorithm.wallace.orchestrator import _Run
     from corsi.algorithm.wallace.tree import Observation, SearchTree, Tally
-
-    db_dir = tmp_path / "wallace_db"
-    db_dir.mkdir()
-    db_file = db_dir / "proposer.db"
 
     run = object.__new__(_Run)
     run.root = "snap-seed"
@@ -1164,22 +1115,20 @@ def test_digest_batch_offloaded_to_pending_batches_file(tmp_path: Path) -> None:
         ],
         "digest_in_flight": {},
         "digest_retries": {},
+        "digest_records": {},
         "digest_sync_failures": 0,
-        "db_synced_nodes": [],
-        "db_path": str(db_file),
         "digest_seq": 0,
     }
     reqs = run._dispatch_digests()
     assert len(reqs) == 1
     ctx_inputs = reqs[0]["stage_input"]["ctx"].inputs
-    assert "wallace_batch_file" in ctx_inputs
-    assert "wallace_digest_batch" not in ctx_inputs
-    assert "wallace_node_files" not in ctx_inputs
-    batch_file = Path(ctx_inputs["wallace_batch_file"])
-    assert batch_file.is_file() and batch_file.parent == db_dir / "pending_batches"
+    assert "wallace_batch_file" not in ctx_inputs
+    assert "wallace_db_dir" not in ctx_inputs
+    assert "wallace_digest_batch" in ctx_inputs
+    assert not list(tmp_path.rglob("pending_batches"))
 
-    # WallaceDigester reads the offloaded batch file and writes proposer.db cleanly.
     seen_digests: list[str] = []
+    recorded: dict[str, Any] = {}
     fake_model = _ScriptedBoundModel({}, digester_seen=seen_digests)
 
     digester = WallaceDigester(layout="liteagent", digester_concurrency=1)
@@ -1191,12 +1140,15 @@ def test_digest_batch_offloaded_to_pending_batches_file(tmp_path: Path) -> None:
             config={"component_state_dir": str(tmp_path)},
             inputs=ctx_inputs,
             model=fake_model,
+            record=lambda name, val: recorded.__setitem__(name, val),
         ),
     )
     payload = json.loads(report.plan)
     assert len(payload["succeeded"]) == 1
     assert payload["failed"] == []
+    assert len(recorded["wallace-digests"]["digests"]) == 1
     assert seen_digests
+    assert not list(tmp_path.rglob("proposer.db"))
 
 
 def test_held_out_sets_parallelism_across_val_tasks_and_retries(tmp_path: Path) -> None:
@@ -1381,9 +1333,8 @@ def test_import_round_restores_tree_without_remeasuring_seed_and_publishes_after
         digest_queue=[],
         digest_in_flight={"stale": [{"key": "k"}]},
         digest_retries={},
+        digest_records={},
         digest_seq=0,
-        db_path="",
-        db_synced_nodes=[],
         wrapper=dict(prefix=[], suffix=[]),
         checkpoint_index=3,
     )

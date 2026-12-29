@@ -322,12 +322,15 @@ class WallaceAgentProposer(OptimizeOperator):
                 draw_dir = Path(temp_ctx.name) / candidate_id
             draw_dir.mkdir(parents=True, exist_ok=True)
 
-            db_path_raw = str(inputs.get("wallace_db_path") or "").strip()
-            if db_path_raw:
-                db_candidate = Path(db_path_raw)
-                db_file = db_candidate if db_candidate.suffix == ".db" else (db_candidate / "proposer.db")
-                if db_file.is_file():
-                    db = TaskDatabase(db_file, read_only=True)
+            sync_payload = inputs.get("wallace_db_sync")
+            archived_digests = inputs.get("wallace_digests")
+            if isinstance(sync_payload, Mapping) or isinstance(archived_digests, Sequence):
+                db = TaskDatabase(":memory:")
+                if isinstance(sync_payload, Mapping):
+                    await db.sync_from_payload(sync_payload)
+                if isinstance(archived_digests, Sequence) and not isinstance(archived_digests, (str, bytes)):
+                    db.load_digests(archived_digests)
+                db.set_read_only()
 
             record: dict[str, Any] = {"candidate_id": candidate_id, "parent_node_id": parent_node_id, "layout": layout}
             focus_digests: dict[str, str] = {}

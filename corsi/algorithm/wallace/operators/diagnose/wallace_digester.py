@@ -1,14 +1,12 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""DiagnoseOperator owning Wallace RSI's proposer.db writes and concurrent episode digestion."""
+"""Stateless DiagnoseOperator digesting Train episodes into Archive-backed artifacts."""
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import Any
 
 from corsi.algorithm.wallace.digester.cleaner import Wrapper, load_log_rules
@@ -65,7 +63,7 @@ def normalize_digester_options(config: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class WallaceDigester(DiagnoseOperator):
-    """Sole writer of ``proposer.db``; digests orchestrator-dispatched batches of Train episodes."""
+    """Stateless digester that produces Archive-backed Train episode digests using an ephemeral in-memory DB."""
 
     train_only_context = True
     retry_safe = True
@@ -113,17 +111,7 @@ class WallaceDigester(DiagnoseOperator):
 
     async def _run_async(self, ctx, parent_id: str) -> DiagnosisReport:
         inputs = dict(getattr(ctx, "inputs", None) or {})
-        cfg = getattr(ctx, "config", None) or {}
-        state_dir = getattr(ctx, "component_state_dir", None) or cfg.get("component_state_dir")
-        explicit_db = inputs.get("wallace_db_dir")
-        if explicit_db:
-            db_dir = Path(str(explicit_db))
-        elif state_dir is not None:
-            db_dir = Path(state_dir) / "wallace_db"
-        else:
-            raise RuntimeError("WallaceDigester requires ctx.component_state_dir (or wallace_db_dir) for proposer.db")
-
-        db = TaskDatabase(db_dir, read_only=False)
+        db = TaskDatabase(":memory:")
         try:
             loaded_rules = load_log_rules(self.log_rules)
             sync_payload = inputs.get("wallace_db_sync")
@@ -131,35 +119,13 @@ class WallaceDigester(DiagnoseOperator):
                 await db.sync_from_payload(sync_payload)
 
             node_files_map: Mapping[str, Any] = inputs.get("wallace_node_files") or {}
-            batch_file_raw = inputs.get("wallace_batch_file")
-            if batch_file_raw:
-                batch_file = Path(str(batch_file_raw))
-                if batch_file.is_file():
-                    loaded_payload = json.loads(batch_file.read_text(encoding="utf-8"))
-                    batch = list(loaded_payload.get("batch") or ())
-                    node_files_map = {
-                        str(nid): {
-                            str(path): base64.b64decode(val.encode("ascii")) if isinstance(val, str) else bytes(val)
-                            for path, val in (files or {}).items()
-                        }
-                        for nid, files in (loaded_payload.get("node_files") or {}).items()
-                    }
-                else:
-                    logger.warning("[WallaceDigester] missing batch file %s; falling back to inline input", batch_file)
-                    batch = list(inputs.get("wallace_digest_batch") or ())
-            else:
-                batch = list(inputs.get("wallace_digest_batch") or ())
+            batch = list(inputs.get("wallace_digest_batch") or ())
             if not batch:
-                payload = {
-                    "db_path": str(db.db_file),
-                    "db_dir": str(db.path),
-                    "succeeded": [],
-                    "failed": [],
-                }
-                self._record(ctx, payload)
+                payload = {"succeeded": [], "failed": []}
+                self._record(ctx, payload, [])
                 return DiagnosisReport(
                     parent_snapshot_id=parent_id or "wallace",
-                    summary="wallace_digester synced tree state",
+                    summary="wallace_digester: empty batch",
                     findings=(),
                     plan=json.dumps(payload, ensure_ascii=False),
                 )
@@ -191,14 +157,14 @@ class WallaceDigester(DiagnoseOperator):
                 if isinstance(raw_wrapper, Mapping)
                 else Wrapper()
             )
-            log_dir = db_dir / "digester_logs"
+            concurrency = int(inputs.get("wallace_digester_concurrency") or self.digester_concurrency)
             swarm = DigesterSwarm(
                 chat=_chat,
                 db_conn=db,
-                log_dir=log_dir,
+                log_dir=None,
                 wrapper=wrapper,
                 log_rules=loaded_rules,
-                max_calls=max(1, min(self.digester_concurrency, len(batch))),
+                max_calls=max(1, min(concurrency, len(batch))),
                 summary_chars=self.digester_summary_chars,
             )
 
@@ -225,6 +191,7 @@ class WallaceDigester(DiagnoseOperator):
 
             succeeded: list[dict[str, str]] = []
             failed: list[dict[str, str]] = []
+            digest_rows: list[dict[str, str]] = []
 
             async def _digest_entry(entry: Mapping[str, Any]) -> None:
                 node_id = str(entry.get("node_id") or "")
@@ -244,8 +211,24 @@ class WallaceDigester(DiagnoseOperator):
                         log_rules=loaded_rules,
                         reference_answer=ref_ans,
                     )
-                    await swarm.digest_one(node_id, task_id, cleaned, passed_episode=passed_episode)
+                    digest_text = await swarm.digest_one(node_id, task_id, cleaned, passed_episode=passed_episode)
+                    summary_text = (
+                        await db._read_digest_async(node_id, task_id, "digest_summary", passed_episode)
+                        if hasattr(db, "_read_digest_async")
+                        else await asyncio.to_thread(
+                            db._read_digest, node_id, task_id, "digest_summary", passed_episode
+                        )
+                    ) or digest_text
                     succeeded.append({"node_id": node_id, "task_id": task_id, "passed_episode": passed_episode})
+                    digest_rows.append(
+                        {
+                            "node_id": node_id,
+                            "task_id": task_id,
+                            "passed_episode": passed_episode,
+                            "digest": digest_text,
+                            "digest_summary": summary_text,
+                        }
+                    )
                 except BudgetExhausted:
                     raise
                 except Exception as exc:
@@ -276,13 +259,8 @@ class WallaceDigester(DiagnoseOperator):
                     raise budget_exc from group
                 raise
 
-            payload = {
-                "db_path": str(db.db_file),
-                "db_dir": str(db.path),
-                "succeeded": succeeded,
-                "failed": failed,
-            }
-            self._record(ctx, payload)
+            payload = {"succeeded": succeeded, "failed": failed}
+            self._record(ctx, payload, digest_rows)
             return DiagnosisReport(
                 parent_snapshot_id=parent_id or "wallace",
                 summary=f"digested {len(succeeded)}/{len(batch)} episodes",
@@ -293,7 +271,8 @@ class WallaceDigester(DiagnoseOperator):
             db.close()
 
     @staticmethod
-    def _record(ctx, payload: Mapping[str, Any]) -> None:
+    def _record(ctx, payload: Mapping[str, Any], digest_rows: Sequence[Mapping[str, Any]]) -> None:
         recorder = getattr(ctx, "record", None)
         if recorder is not None:
             recorder("wallace-digest-batch", dict(payload))
+            recorder("wallace-digests", {"digests": list(digest_rows)})
