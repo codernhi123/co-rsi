@@ -59,6 +59,11 @@ class _HeldOutMixin:
 
     def _start_held_out(self) -> list[dict[str, Any]]:
         self.state["phase"] = "held_out"
+        return self._resume_held_out()
+
+    def _resume_held_out(self) -> list[dict[str, Any]]:
+        if not self.val_tasks or self.tree.node(SEED) is None or self.runtime.stop_reason():
+            return []
         seed = self.tree.node(SEED)
         entrants = finalists(seed, self.tree.live_nodes, self.options.get("held_out_top_k"))
         episodes = self.options.get("held_out_episodes")
@@ -68,8 +73,9 @@ class _HeldOutMixin:
         parallelism = self._held_out_parallelism()
         for node in entrants:
             held_out_map.setdefault(node.node_id, {task: [] for task in self.val_tasks})
-            held_out_evals.setdefault(node.node_id, [])
-            for ordinal in range(1, episodes + 1):
+            existing_evals = held_out_evals.setdefault(node.node_id, [])
+            done_count = len(existing_evals)
+            for ordinal in range(done_count + 1, episodes + 1):
                 key = f"held-out:{node.node_id}:{ordinal}"
                 request = dict(
                     kind="evaluation",

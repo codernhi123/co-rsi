@@ -151,50 +151,56 @@ class _DigestSchedulerMixin:
         return dict(nodes=nodes_payload)
 
     def _prune_unavailable_digests(self) -> int:
-        """Drop digest completion markers whose archived ``wallace-digests`` artifacts are unavailable."""
+        """Drop digest completion markers whose archived ``wallace-digests`` artifacts are missing or legacy."""
         records = self.state.get("digest_records")
-        if not isinstance(records, dict) or not records:
+        if not isinstance(records, dict):
+            records = {}
+            self.state["digest_records"] = records
+        digested = self.state.get("digested")
+        digested_list = digested if isinstance(digested, list) else []
+        if not records and not digested_list:
             return 0
         artifact_fn = getattr(self.runtime, "artifact", None)
-        if not callable(artifact_fn):
-            return 0
-        call_keys = list(dict.fromkeys(str(k) for k in records.values() if k))
         bad_call_keys: set[str] = set()
-        for call_key in call_keys:
-            try:
-                payload = artifact_fn(call_key, "wallace-digests")
-            except (InvalidOperatorOutput, KeyError, ValueError, OSError) as exc:
-                logger.warning("[wallace] digest artifact %r unavailable on restore: %s", call_key, exc)
-                bad_call_keys.add(call_key)
-                continue
-            if not isinstance(payload, Mapping):
-                logger.warning(
-                    "[wallace] digest artifact %r returned unexpected payload type %s on restore",
-                    call_key,
-                    type(payload).__name__,
-                )
-                bad_call_keys.add(call_key)
-        stale_keys = [
+        if callable(artifact_fn):
+            call_keys = list(dict.fromkeys(str(k) for k in records.values() if k))
+            for call_key in call_keys:
+                try:
+                    payload = artifact_fn(call_key, "wallace-digests")
+                except (InvalidOperatorOutput, KeyError, ValueError, OSError) as exc:
+                    logger.warning("[wallace] digest artifact %r unavailable on restore: %s", call_key, exc)
+                    bad_call_keys.add(call_key)
+                    continue
+                if not isinstance(payload, Mapping):
+                    logger.warning(
+                        "[wallace] digest artifact %r returned unexpected payload type %s on restore",
+                        call_key,
+                        type(payload).__name__,
+                    )
+                    bad_call_keys.add(call_key)
+        stale_set: set[str] = {
             dkey for dkey, ckey in records.items() if not ckey or str(ckey) in bad_call_keys
-        ]
-        if not stale_keys:
+        }
+        # Legacy checkpoints may contain completion markers in ``digested`` without any ``digest_records`` entry.
+        for dkey in digested_list:
+            if dkey not in records or not records.get(dkey):
+                stale_set.add(dkey)
+        if not stale_set:
             return 0
-        stale_set = set(stale_keys)
-        for dkey in stale_keys:
+        for dkey in stale_set:
             records.pop(dkey, None)
-        digested = self.state.get("digested")
         if isinstance(digested, list):
             self.state["digested"] = [key for key in digested if key not in stale_set]
         retries = self.state.get("digest_retries")
         if isinstance(retries, dict):
-            for dkey in stale_keys:
+            for dkey in stale_set:
                 retries.pop(dkey, None)
         logger.warning(
-            "[wallace] pruned %d unavailable digest completion marker(s) across %d missing artifact(s)",
-            len(stale_keys),
+            "[wallace] pruned %d unavailable/legacy digest completion marker(s) across %d missing artifact(s)",
+            len(stale_set),
             len(bad_call_keys),
         )
-        return len(stale_keys)
+        return len(stale_set)
 
     def _collect_archived_digests(self) -> list[dict[str, Any]]:
         """Read archived ``wallace-digests`` artifacts referenced by ``state['digest_records']``."""

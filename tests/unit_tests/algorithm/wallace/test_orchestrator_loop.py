@@ -1504,3 +1504,142 @@ def test_import_round_select_op_prunes_missing_digests_and_persists_checkpoint_i
     Orchestrator().run(SimpleNamespace(runtime=rt2, root=rt2.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
     assert round_indices == [1]
     assert committed_indices[-1] == 1
+
+
+def test_c2_c3_c5_held_out_branch_resume_pending_checkpoint_select_budget_and_legacy_digested(tmp_path: Path) -> None:
+    """Verify: (1) held_out branch import resumes remaining val episodes; (2) pending_checkpoint_index
+    replays unpublished checkpoint on resume; (3) BudgetExhausted during Select closes the started attempt;
+    (4) legacy digested markers without digest_records are pruned on restore."""
+    from corsi.algorithm.wallace.digest_scheduler import _digest_key
+    from corsi.algorithm.wallace.measurement import GapRules, Tally
+    from corsi.algorithm.wallace.tree import Observation, PlacementRules, SearchTree
+
+    # 1. Held-out phase branch import resumes remaining val episodes (1 of 2 already done).
+    rt_ho = _InProcessRuntime(
+        tmp_path=tmp_path / "ho_branch",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=("v1",),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    seeded = SearchTree(("t1",), gap=GapRules(task_episodes=1), placement=PlacementRules())
+    seeded.plant_seed(rt_ho.root_snapshot_id, {"t1": Observation(Tally(measured=1, passes=1), ("e-t1",))})
+    legacy_dkey = _digest_key(SEED, "t1", "")
+    ho_state = dict(
+        phase="held_out",
+        tree=seeded.to_state(),
+        work={},
+        attempts={},
+        batches={},
+        placements={},
+        committed_decisions=[],
+        episodes=1,
+        stalled=0,
+        admitted_snapshots={rt_ho.root_snapshot_id: SEED},
+        held_out={SEED: {"v1": [True]}},
+        held_out_eval_ids={SEED: ["e-val-1"]},
+        held_out_failures=[],
+        held_out_retries={},
+        held_out_recovery_round=0,
+        digested=[legacy_dkey],
+        digest_queue=[],
+        digest_in_flight={},
+        digest_retries={legacy_dkey: 2},
+        digest_records={},
+        digest_seq=0,
+        wrapper=dict(prefix=[], suffix=[]),
+        checkpoint_index=2,
+        pending_checkpoint_index=None,
+    )
+    rt_ho.import_round = lambda method: (2, ho_state)  # type: ignore[attr-defined]
+    seen_val_keys: list[str] = []
+    orig_exec_ho = rt_ho.execute_request
+
+    def _track_ho(req: dict[str, Any], managed_key: str) -> _ManagedResult:
+        if req["kind"] == "evaluation" and req.get("split") == "val":
+            seen_val_keys.append(str(req["key"]))
+        return orig_exec_ho(req, managed_key)
+
+    rt_ho.execute_request = _track_ho  # type: ignore[method-assign]
+    ho_searches: list[Any] = []
+    orig_ho_search = rt_ho.search
+
+    def _cap_ho_search(*args, **kwargs):
+        s = orig_ho_search(*args, **kwargs)
+        ho_searches.append(s)
+        return s
+
+    rt_ho.search = _cap_ho_search  # type: ignore[method-assign]
+    Orchestrator().run(
+        SimpleNamespace(
+            runtime=rt_ho,
+            root=rt_ho.root_snapshot_id,
+            config={"gap": {"task_episodes": 1}, "held_out_episodes": 2},
+        )
+    )
+    # Only ordinal 2 was needed because ordinal 1 was already in held_out_eval_ids.
+    assert seen_val_keys == ["held-out:seed:2"]
+    # Legacy digested marker without digest_records was pruned on restore (C5).
+    assert legacy_dkey not in ((ho_searches[0].state or {}).get("digested") or [])
+
+    # 2. Crash after search.commit with pending_checkpoint_index replays commit_round on resume.
+    rt_replay = _InProcessRuntime(
+        tmp_path=tmp_path / "ckpt_replay",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    resumed_state = dict(ho_state, phase="train", pending_checkpoint_index=2, checkpoint_index=2)
+    published_on_resume: list[tuple[int, Any]] = []
+    rt_replay.commit_round = lambda m, idx, st, snaps: published_on_resume.append((idx, st.get("pending_checkpoint_index")))  # type: ignore[attr-defined]
+    rt_replay.search = lambda name, initial, window_size=None: SimpleNamespace(  # type: ignore[method-assign]
+        state=copy.deepcopy(resumed_state),
+        pending=(),
+        queued=(),
+        cancel_pending=lambda: None,
+    )
+    Orchestrator().run(SimpleNamespace(runtime=rt_replay, root=rt_replay.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
+    assert published_on_resume == [(2, None)]
+
+    # 3. BudgetExhausted during Select closes the started attempt with status='failed' (C3).
+    rt_sel = _InProcessRuntime(
+        tmp_path=tmp_path / "select_budget",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (False, "fail", "0"),
+        proposer_scripts={},
+        max_attempts=1,
+        layout="liteagent",
+    )
+    rt_sel.operators = SimpleNamespace(select=object())  # type: ignore[attr-defined]
+    orig_sel_search = rt_sel.search
+
+    def _sel_search(*args, **kwargs):
+        s = orig_sel_search(*args, **kwargs)
+
+        def _exhaust_select(*_a, **_kw):
+            raise BudgetExhausted("token_limit")
+
+        s.call_for_decision = _exhaust_select
+        return s
+
+    rt_sel.search = _sel_search  # type: ignore[method-assign]
+    sel_outcome = Orchestrator().run(
+        SimpleNamespace(runtime=rt_sel, root=rt_sel.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    )
+    assert sel_outcome["reason"] == "budget_exhausted"
+    assert any(
+        entry["attempt_id"] == "attempt-00000001"
+        and entry["status"] == "failed"
+        and entry["reason"] == "budget_exhausted"
+        and entry.get("stage") == "select"
+        for entry in rt_sel.finished_attempts
+    )

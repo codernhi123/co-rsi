@@ -133,6 +133,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             digest_seq=0,
             wrapper=None,
             checkpoint_index=0,
+            pending_checkpoint_index=None,
         )
         self._checkpoint_dirty = False
         self._stop_reason: str | None = None
@@ -166,6 +167,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         self.state["work"] = {}
         self.state["digest_in_flight"] = {}
         self.state["digest_sync_failures"] = 0
+        self.state["pending_checkpoint_index"] = None
         self._prune_unavailable_digests()
 
         batches = self.state.setdefault("batches", {})
@@ -212,8 +214,8 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         phase = self.state.get("phase", "train")
         if phase == "train":
             requests.extend(self._refill())
-        elif phase == "held_out" and not requests and self._should_start_held_out([]):
-            requests.extend(self._start_held_out())
+        elif phase == "held_out" and not requests:
+            requests.extend(self._resume_held_out())
         return requests
 
     def _snapshot_content_hash(self, snapshot_id: str) -> str:
@@ -239,6 +241,10 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         ran_work = False
         searches = [self.search]
         try:
+            pending_idx = self.state.get("pending_checkpoint_index")
+            if isinstance(pending_idx, int) and not isinstance(pending_idx, bool) and pending_idx > 0:
+                self._publish_checkpoint(pending_idx)
+                self.state["pending_checkpoint_index"] = None
             while self.search.pending:
                 ran_work = True
                 successors = []
@@ -275,11 +281,13 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     self._checkpoint_dirty = False
                     publish_idx = int(self.state.get("checkpoint_index") or 0) + 1
                     self.state["checkpoint_index"] = publish_idx
+                    self.state["pending_checkpoint_index"] = publish_idx
                 self.state["tree"] = self.tree.to_state()
                 self.search.commit(state=self.state, successors=successors)
                 self.state = self.search.state
                 if publish_idx is not None:
                     self._publish_checkpoint(publish_idx)
+                    self.state["pending_checkpoint_index"] = None
             while (
                 self.state.get("phase") == "held_out"
                 and self.state.get("held_out_failures")
@@ -521,8 +529,12 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if idx is None:
             idx = int(self.state.get("checkpoint_index") or 0) + 1
             self.state["checkpoint_index"] = idx
-        snapshots = list(collect_wallace_snapshots(self.state))
-        commit_fn("wallace", idx, self.state, snapshots)
+        checkpoint_state = dict(self.state)
+        checkpoint_state["checkpoint_index"] = idx
+        checkpoint_state["pending_checkpoint_index"] = None
+        checkpoint_state["digest_sync_failures"] = 0
+        snapshots = list(collect_wallace_snapshots(checkpoint_state))
+        commit_fn("wallace", idx, checkpoint_state, snapshots)
 
     def _build_optimize_request(self, node_id: str, attempt: dict[str, Any]) -> dict[str, Any]:
         parent = self.tree.node(attempt.get("base"))
@@ -633,31 +645,37 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 )
                 seed_report = self.runtime.evaluation_report(seed_eval_id) if seed_eval_id else None
                 self.runtime.start(node_id)
-                snapshot_nodes = {n.snapshot_id: n.node_id for n in drawable}
-                versions = tuple(VersionSummary(n.snapshot_id) for n in drawable)
-                base_ctx = self.runtime.context(node_id, baseline=seed_report)
-                select_ctx = replace(
-                    base_ctx,
-                    inputs=dict(
-                        base_ctx.inputs,
-                        wallace_standings=[asdict(row) for row in standings],
-                        wallace_seed_pass_rate=seed_rate,
-                        wallace_sampling=asdict(self.tree.sampling),
-                        wallace_draw_seed=f"{self.tree.sampling.random_seed}:{draw_number}",
-                        wallace_snapshot_nodes=snapshot_nodes,
-                    ),
-                )
-                selection = self.search.call_for_decision(
-                    f"{node_id}:select",
-                    select_op,
-                    stage_input=dict(attempt=node_id, versions=versions, history=(), ctx=select_ctx),
-                )
-                self.runtime.register_parent(node_id, selection.parent_id)
-                chosen_node_id = snapshot_nodes.get(selection.parent_id)
-                if chosen_node_id is None:
-                    raise ValueError(f"WallaceWRSSelector returned unknown snapshot {selection.parent_id!r}")
-                draw = self.tree.record_draw(chosen_node_id, draw_number=draw_number, priority=0.0)
-                parent = self.tree.node(draw.derived_from)
+                try:
+                    snapshot_nodes = {n.snapshot_id: n.node_id for n in drawable}
+                    versions = tuple(VersionSummary(n.snapshot_id) for n in drawable)
+                    base_ctx = self.runtime.context(node_id, baseline=seed_report)
+                    select_ctx = replace(
+                        base_ctx,
+                        inputs=dict(
+                            base_ctx.inputs,
+                            wallace_standings=[asdict(row) for row in standings],
+                            wallace_seed_pass_rate=seed_rate,
+                            wallace_sampling=asdict(self.tree.sampling),
+                            wallace_draw_seed=f"{self.tree.sampling.random_seed}:{draw_number}",
+                            wallace_snapshot_nodes=snapshot_nodes,
+                        ),
+                    )
+                    selection = self.search.call_for_decision(
+                        f"{node_id}:select",
+                        select_op,
+                        stage_input=dict(attempt=node_id, versions=versions, history=(), ctx=select_ctx),
+                    )
+                    self.runtime.register_parent(node_id, selection.parent_id)
+                    chosen_node_id = snapshot_nodes.get(selection.parent_id)
+                    if chosen_node_id is None:
+                        raise ValueError(f"WallaceWRSSelector returned unknown snapshot {selection.parent_id!r}")
+                    draw = self.tree.record_draw(chosen_node_id, draw_number=draw_number, priority=0.0)
+                    parent = self.tree.node(draw.derived_from)
+                except BudgetExhausted:
+                    reason = self.runtime.stop_reason() or "budget_exhausted"
+                    self.state.setdefault("placements", {})[node_id] = dict(rejected=True, reason=reason)
+                    self.runtime.finish_attempt(node_id, "failed", reason, stage="select")
+                    raise
             else:
                 draw_number = self.tree.next_draw_number
                 node_id = draw_node_id(draw_number)
