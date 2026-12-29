@@ -294,6 +294,8 @@ def _render(root, meta, report, error):
             method=recipe_method(recipe.get("orchestrator")) or recipe.get("orchestrator"),
             benchmark=dict(name=(recipe.get("grader") or "Benchmark").split(":", 1)[0]),
         )
+        if recipe.get("orchestrator_normal_endings"):
+            config["orchestrator_normal_endings"] = list(recipe["orchestrator_normal_endings"])
     else:
         config = clean(execution_config(meta))
     attempts = _attempts(facts)

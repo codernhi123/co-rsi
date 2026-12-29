@@ -18,3 +18,9 @@ class WorkspaceEdit:
         if self.fail_after_first:
             raise ValueError("failure after first write")
         candidate.write_bytes("solver.py", b"def solve():\n    return 3\n")
+
+    def edit(self, workspace, request, ctx):
+        from corsi.contracts.models import EditReceipt
+
+        self.optimize(workspace, request, ctx)
+        return EditReceipt(changed_paths=("solver.py",))

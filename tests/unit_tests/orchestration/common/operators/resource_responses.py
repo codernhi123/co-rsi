@@ -19,7 +19,7 @@ class Model:
 
 def context(model, records):
     return SimpleNamespace(
-        model=model,
+        llm=model,
         record=lambda k, v: records.setdefault(k, v),
         config=dict(primary_metric="correct"),
     )

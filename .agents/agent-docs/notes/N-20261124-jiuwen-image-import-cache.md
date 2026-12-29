@@ -7,7 +7,7 @@ id: N-20261124-jiuwen-image-import-cache
 modules:
 - harness-integration
 files:
-- corsi/substrate/container/runtime/Dockerfile
+- containers/liteagent.Dockerfile
 status: frozen
 sources:
 - id: B_20261124_1533_jiuwen-image-import-cache

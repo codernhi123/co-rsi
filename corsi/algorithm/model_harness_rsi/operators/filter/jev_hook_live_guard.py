@@ -6,9 +6,9 @@ import ast
 
 import yaml
 
-from corsi.contracts.interfaces import FilterContext, FilterOperator
+from corsi.contracts.interfaces import FilterOperator
 from corsi.contracts.model_rsi import ModelRef
-from corsi.contracts.models import Decision, FileChange, ScopeView
+from corsi.contracts.models import Decision, FileChange, OperatorContext, ScopeView
 from corsi.harness.components import validate_agent
 from corsi.substrate.configuration import fields, number
 
@@ -58,7 +58,7 @@ class JevHookLiveGuard(FilterOperator):
         candidate: ScopeView,
         diff: tuple[FileChange, ...],
         rollout: dict,
-        ctx: FilterContext,
+        ctx: OperatorContext,
     ) -> Decision:
         for req in ("components.yaml", "agent.yaml", "prompts/system.md", "runtime/agent.py"):
             if req not in candidate.files:

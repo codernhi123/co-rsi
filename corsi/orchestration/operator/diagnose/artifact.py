@@ -109,12 +109,44 @@ class ArtifactDiagnoser(LLMDiagnoser):
 
 
 class ArtifactAgentDiagnoser(TaskAgentIsolation, AgenticDiagnoser):
-    def diagnose(self, parent, rollout, ctx):
+    def run(self, request, ctx):
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        return self.diagnose(
+            request.parent,
+            report,
+            ctx,
+            shared_workspace=getattr(request, "shared_workspace", None),
+            evolution_tree=getattr(request, "evolution_tree", None),
+            stage_notes=getattr(request, "stage_notes", None),
+            coevolution_handoff=getattr(request, "coevolution_handoff", None),
+        )
+
+    def diagnose(
+        self,
+        parent,
+        rollout,
+        ctx,
+        *,
+        shared_workspace=None,
+        evolution_tree=None,
+        stage_notes=None,
+        coevolution_handoff=None,
+    ):
         def _snapshot_access(path: str) -> str:
             return "readonly" if path in parent.files else "no_access"
 
         bound = self.bind_task_instructions(parent.files, access=_snapshot_access)
-        return AgenticDiagnoser.diagnose(bound, parent, rollout, ctx)
+        return AgenticDiagnoser.diagnose(
+            bound,
+            parent,
+            rollout,
+            ctx,
+            shared_workspace=shared_workspace,
+            evolution_tree=evolution_tree,
+            stage_notes=stage_notes,
+            coevolution_handoff=coevolution_handoff,
+        )
 
     def delivery_instructions(self, ctx):
         return self.task_instructions

@@ -22,6 +22,7 @@ from corsi.contracts.benchmark import AdapterError, execution_spec, validate_exe
 from corsi.harness.harness_options import native_llm, native_options, normalize_native_target
 from corsi.substrate.configuration import number, text
 from corsi.substrate.metering.external_usage import collect_usage, usage_is_complete
+from corsi.substrate.process.pythonpath import filtered_pythonpath_value
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from corsi.substrate.telemetry.log_redaction import redact
@@ -211,11 +212,11 @@ class LocalTarget(Target):
             env_val = os.environ.get(env_key) if env_key else None
             if env_val:
                 model_env[dst] = env_val
+        filtered_pp = filtered_pythonpath_value()
+        if filtered_pp:
+            model_env["PYTHONPATH"] = filtered_pp
         api_key = model_env.get("OPENAI_API_KEY")
         extra_secrets = [api_key] if api_key else []
-        pythonpath = os.environ.get("PYTHONPATH")
-        if pythonpath:
-            model_env.setdefault("PYTHONPATH", pythonpath)
 
         def _build_token_usage(reported):
             model_name = model_env.get("OPENAI_MODEL") or self.config.get("model_name") or ""
@@ -253,8 +254,9 @@ class LocalTarget(Target):
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh)
             mcp_env = {}
-            if os.environ.get("PYTHONPATH"):
-                mcp_env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+            filtered_pythonpath = filtered_pythonpath_value()
+            if filtered_pythonpath:
+                mcp_env["PYTHONPATH"] = filtered_pythonpath
             return McpServerSpec(
                 name=server_name,
                 transport="stdio",
@@ -287,6 +289,7 @@ class LocalTarget(Target):
             candidate_binary = Path(raw_candidate_binary) if raw_candidate_binary else None
             runtime_provider = None
             runtime_handle = None
+            runtime_bin_dir = None
             if gateway_url:
                 if not uses_jiuwenswarm_runtime and not command:
                     raise ValueError(
@@ -303,8 +306,12 @@ class LocalTarget(Target):
                     adapter_command=command,
                 )
             elif uses_jiuwenswarm_runtime and not command:
-                from corsi.harness.runtime.jiuwenswarm import JiuwenSwarmRuntimeProvider
+                from corsi.harness.runtime.jiuwenswarm import JiuwenSwarmRuntimeProvider, resolve_managed_bin_dir
 
+                runtime_bin_dir = resolve_managed_bin_dir(
+                    python_executable=self.config.get("python_executable"),
+                    environment=self.config.get("environment"),
+                )
                 runtime_provider = JiuwenSwarmRuntimeProvider(
                     backend=backend,
                     home_dir=home_dir,
@@ -315,14 +322,17 @@ class LocalTarget(Target):
             async def _run_prompt(working_dir, effective_prompt, mcp_servers, deadline_sec):
                 nonlocal runtime_handle
                 if runtime_provider is not None:
-                    runtime_handle = await runtime_provider.start(
-                        working_dir=Path(working_dir),
-                        home_dir=home_dir,
-                        model_env=model_env or None,
-                        candidate_dir=resources,
-                        candidate_binary=candidate_binary,
-                        adapter_command=command,
-                    )
+                    start_kwargs = {
+                        "working_dir": Path(working_dir),
+                        "home_dir": home_dir,
+                        "model_env": model_env or None,
+                        "candidate_dir": resources,
+                        "candidate_binary": candidate_binary,
+                        "adapter_command": command,
+                    }
+                    if not gateway_url:
+                        start_kwargs["bin_dir"] = runtime_bin_dir
+                    runtime_handle = await runtime_provider.start(**start_kwargs)
                     effective_spec = runtime_handle.spawn_spec
                 else:
                     effective_spec = build_acp_spawn_spec(
@@ -553,12 +563,12 @@ class LocalTarget(Target):
     def allows_incomplete_usage(evidence):
         return evidence.get("recovered_gateway_timeout") is True or evidence.get("recovered_gateway_rate_limit") is True
 
-    def _recovered_gateway_rate_limit(self, trace, usage):
+    def _recovered_gateway_rate_limit(self, trace, usage, *, interactive=False):
         from corsi.substrate.sandbox.audit import verified_rate_limit_recovery
 
-        return self.config["backend"] in {"jiuwenswarm", "jiuwenswarm-source"} and verified_rate_limit_recovery(
-            trace, asdict(usage)
-        )
+        backend = self.config["backend"]
+        enabled = backend in {"jiuwenswarm", "jiuwenswarm-source"} or (interactive and backend == "liteagent")
+        return enabled and verified_rate_limit_recovery(trace, asdict(usage), require_endpoint=backend == "liteagent")
 
     def _recovered_gateway_timeout(self, answer, trace, usage):
         if self.config["backend"] != "liteagent" or not answer.strip():
@@ -726,7 +736,7 @@ class LocalTarget(Target):
             if cancelled is None and not error and not complete:
                 if self._recovered_gateway_timeout(answer, trace, usage):
                     evidence["recovered_gateway_timeout"] = True
-                elif self._recovered_gateway_rate_limit(trace, usage):
+                elif self._recovered_gateway_rate_limit(trace, usage, interactive=env_mode):
                     evidence["recovered_gateway_rate_limit"] = True
             output_id = uuid.uuid4().hex
             artifact = archive.write_json_artifact(f"agent-outputs/{output_id}.json", evidence)

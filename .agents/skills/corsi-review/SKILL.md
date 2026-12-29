@@ -22,6 +22,7 @@ description: 只读检视 CO-RSI 工作区、提交或分支变更，从架构�
 - **全生命周期边界收敛**：逐阶段核对 `max_attempts=0/1`、超时/取消与 `BudgetExhausted` 捕获（不仅限于主循环，也含最终验证/选优阶段）、检查点落盘与恢复，以及复用容器或 Worker 的资源与 `ulimit` 累计上限隐患。
 - **对照实验可控可归因**：核对成对对照或消融实验配置，确认预算、轮次上限与评估条件保持可比，避免混杂额外变量。
 - **核实真实覆盖与静态告警**：不盲信增量 CI 绿灯或自动化机器人评论；确认新增子目录与新入口确实落入 `scripts/ut_selection.json` 触发范围，并对静态告警回溯源码继承关系与真实运行时路径核验后再定性。
+- **前端与 JS 变更独立本地验收**：涉及 JS/CSS/HTML 或 `plugins/rsi-lab/` 前端资产时，对照 `.agents/rules/javascript-codecheck.md` 核查命名、安全（`===` 与 `escapeHtml`）、资源存在性与 `deploy.py` 清单同步，要求提供 `make lint` 与 `make test`（纯前端单测/冒烟亦可直接 `npm test` / `npm run test:browser`）本地执行证据；拒绝将 Node.js 测试用 `skipif` 包装进 Python UT。
 
 ```text
 对照契约与实际行为

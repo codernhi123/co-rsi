@@ -72,6 +72,9 @@ def test_ocr_coordinates_and_low_confidence_explicit():
     )
     value = parse_ocr(raw, 70)
     assert value["low_confidence_words"] == 1 and value["words"][0]["bbox"] == [10, 20, 40, 30]
-    for language in ("eng; cat /etc/passwd", "../eng"):
-        with pytest.raises(ValueError):
-            validate_source(spec("x", "pdf_page_ocr", dict(page=1, language=language, min_confidence=70)))
+
+
+@pytest.mark.parametrize("language", ["eng; cat /etc/passwd", "../eng"])
+def test_ocr_rejects_invalid_language(language):
+    with pytest.raises(ValueError):
+        validate_source(spec("x", "pdf_page_ocr", dict(page=1, language=language, min_confidence=70)))

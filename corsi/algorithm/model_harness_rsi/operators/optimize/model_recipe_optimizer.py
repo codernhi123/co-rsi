@@ -12,9 +12,9 @@ from pathlib import Path
 import yaml
 
 from corsi.algorithm.model_harness_rsi.model_data import TraceToJevDatasetBridge
-from corsi.contracts.interfaces import CandidateWorkspace, OptimizeContext, OptimizeOperator
+from corsi.contracts.interfaces import CandidateWorkspace, OptimizeOperator
 from corsi.contracts.model_rsi import ModelRef, TrainRecipeConfig
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.models import DiagnosisReport, OperatorContext
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.substrate.configuration import fields, integer, number
 
@@ -164,7 +164,7 @@ def _synthesize_or_mine_hard_samples(
     pool_records: list[dict],
     synthesis_requests: list[dict],
     max_samples: int,
-    ctx: OptimizeContext,
+    ctx: OperatorContext,
 ) -> tuple[list[dict], dict]:
     if not synthesis_requests or max_samples <= 0:
         return [], dict(mode="skipped", requested=0, added=0)
@@ -176,8 +176,8 @@ def _synthesize_or_mine_hard_samples(
     if not target_slices:
         return [], dict(mode="skipped", requested=0, added=0)
 
-    # Path A: Live Worker LLM synthesis when ctx.model is bound.
-    if ctx.model is not None:
+    # Path A: Live Worker LLM synthesis when ctx.llm is bound.
+    if ctx.llm is not None:
         exemplars: dict[str, list[dict]] = {s: [] for s in target_slices}
         for row in pool_records:
             cat = str(row.get("category") or row.get("slice_key") or "general").removeprefix("category:")
@@ -205,15 +205,21 @@ def _synthesize_or_mine_hard_samples(
             ensure_ascii=False,
         )
         try:
-            response = asyncio.run(
-                ctx.model.invoke(
-                    messages=[
-                        dict(role="system", content=sys_msg),
-                        dict(role="user", content=user_msg),
-                    ]
-                )
+            messages = [
+                dict(role="system", content=sys_msg),
+                dict(role="user", content=user_msg),
+            ]
+            if callable(getattr(ctx.llm, "invoke", None)):
+                response = asyncio.run(ctx.llm.invoke(messages=messages))
+            else:
+                response = ctx.llm.ask(f"{sys_msg}\n\n{user_msg}")
+            content = (
+                response
+                if isinstance(response, str)
+                else response.get("content")
+                if isinstance(response, dict)
+                else getattr(response, "content", "")
             )
-            content = response.get("content") if isinstance(response, dict) else getattr(response, "content", "")
             parsed = _extract_json_array(str(content or ""))
             valid_items: list[dict] = []
             for idx, item in enumerate(parsed):
@@ -301,7 +307,6 @@ class ModelRecipeOptimizer(OptimizeOperator):
     """Mutates training recipe files inside Scope and invokes managed `ctx.trainer`."""
 
     retry_safe = True
-    required_plan_format = "model_rsi_plan.v1"
     required_capabilities = ("trainer",)
 
     @classmethod
@@ -341,7 +346,7 @@ class ModelRecipeOptimizer(OptimizeOperator):
         self,
         candidate: CandidateWorkspace,
         diagnosis: DiagnosisReport,
-        ctx: OptimizeContext,
+        ctx: OperatorContext,
     ) -> None:
         if ctx.trainer is None:
             raise InvalidOperatorOutput("ModelRecipeOptimizer requires a bound TrainerAdapter")
@@ -351,8 +356,8 @@ class ModelRecipeOptimizer(OptimizeOperator):
             plan = json.loads(diagnosis.plan)
         except json.JSONDecodeError as exc:
             raise InvalidOperatorOutput(f"Invalid diagnosis plan JSON: {exc}") from exc
-        if not isinstance(plan, dict) or plan.get("format") != self.required_plan_format:
-            raise InvalidOperatorOutput(f"Expected diagnosis plan format {self.required_plan_format!r}")
+        if not isinstance(plan, dict) or plan.get("format") != "model_rsi_plan.v1":
+            raise InvalidOperatorOutput("Expected diagnosis plan format 'model_rsi_plan.v1'")
 
         visible = set(candidate.list_paths())
         if "model/checkpoint_ref.json" not in visible:

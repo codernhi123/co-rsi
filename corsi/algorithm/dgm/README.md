@@ -45,7 +45,7 @@ corsi report --output local_runs/searchqa/dgm --format json
 1. **开放式 Archive 演化**：从初始快照出发维护候选树，记录每个节点的得分与后代数（`children_count`），默认 `update_archive: keep_all` 保留垫脚石（可选 `keep_better` 按 `initial_score - eval_noise` 过滤）。
 2. **分数 × 后代数加权父本选择**：默认 `choose_method: score_child_prop`，按 \(p_i \propto \frac{1}{1 + e^{-10(\alpha_i - 0.5)}} \cdot \frac{1}{1 + n_i}\) 采样每代 `selfimprove_size` 个父本；另支持 `score_prop`、`best`（按分数降序）、`random` 与消融基线 `no_darwin`。
 3. **保真提示词 + 祖先补丁链诊断**：`prompt_templates.py` 保真移植原版常规失败诊断、`solve_empty_patches`、`solve_stochasticity`、`solve_contextlength` 以及可选改后对比诊断（`post_improve_diagnose`）模板；`dgm_reflection` 将父本当前可见工作区文件与从 `root` 到该父本的祖先统一 diff 一并送入诊断，并严守 Val/Test 反馈隔离。
-4. **同代多分支并发与三级分层评估**：按 `selfimprove_workers` 通过 `runtime.submit_call` / `runtime.submit_evaluation` 与 `wait_any` 并行推进同代分支，按 `small` → `medium` → `full` 分层评估 Train，搜索结束后在完整 Validation 上比较 `root` 与 Train 排名前 `max_val_candidates` 的归档候选并提交正式选版。
+4. **同代多分支并发与三级分层评估**：按 `selfimprove_workers` 通过 `runtime.submit_compute` / `runtime.submit_edit` / `runtime.submit_evaluation` 与 `wait_any` 并行推进同代分支，按 `small` → `medium` → `full` 分层评估 Train，搜索结束后在完整 Validation 上比较 `root` 与 Train 排名前 `max_val_candidates` 的归档候选并提交正式选版。
 5. **配合底座动态自指 Worker 与单分支容错**：当在 `worker`（或 Recipe 的 `worker.client.config`）配置 `source: candidate_snapshot`（与可选 `worker_entry`）并搭配 `native_agent`（推荐启用 `allow_create_delete: true`）时，内核自动将当前父本快照打包装载为容器化只读 Worker（`/opt/candidate-worker.tar.gz`，与可写 `/workspace` 隔离）并按 `worker_snapshot_id` 独立归因计量；若分支因自身语法或运行错误崩溃，仅将该父本标记 `valid_parent=false` 后跳过，不中断其余分支与后续代数搜索。
 
 ## 与原论文 / 官方仓库未完全对齐项

@@ -20,7 +20,7 @@ def test_candidate_publication_loss(tmp_path, legacy):
     archive = tmp_path / "baseline.tar.gz"
     archive.write_bytes(b"first release")
     identity = {"baseline_sha256": sha256_file(archive)}
-    recipe = NodeSourceRecipe("test", "Test", "", Path(), str(core), lambda: {}, lambda _: identity)
+    recipe = NodeSourceRecipe("test", "Test", Path(), str(core), lambda: {}, lambda _: identity, required_tools=())
 
     def publish():
         return asyncio.run(candidate_artifact(recipe, tmp_path, identity, b"baseline", 30))

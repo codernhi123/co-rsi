@@ -105,7 +105,7 @@ def test_actual_agent_tool_state_receipt_and_fresh_world_per_snapshot(tmp_path, 
         grader = AppWorldBenchmark.create(prepared, context)
         monkeypatch.setenv("CORSI_EXECUTION_ID", "appworld-test")
         values = []
-        for snapshot in (first, second):
+        for snapshot in (first, second):  # test-lint: allow-loop (sequential two-snapshot check verifying isolated worlds and shared process tracking)
             monkeypatch.setenv("CORSI_EXECUTION_ID", "appworld-test-" + snapshot.snapshot_id)
             result = target.execute(snapshot.snapshot_id, task, timeout=60)
             assert result["token_usage"]["complete"] is True

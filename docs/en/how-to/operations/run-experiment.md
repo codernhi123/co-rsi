@@ -36,12 +36,11 @@ WORKER_MODEL_NAME=<worker-model>
 
 ```sh
 corsi plan --config demo/recipe.yaml
-corsi image list
 # Optional, only needed when enabling containerized LiteAgent isolation:
-corsi image build --target liteagent
+docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
 ```
 
-Default runs use zero-image unified ACP without building any container image. Export `CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, and `CORSI_APT_MIRROR` before building `liteagent` when behind mirrors or proxies.
+Default runs use zero-image unified ACP without building any container image. Pass `--build-arg UV_DEFAULT_INDEX=...` and `--build-arg HTTPS_PROXY=...` when behind mirrors or proxies (`podman` / `nerdctl` work identically).
 
 ### 3. Launch evolution and inspect reports
 
@@ -62,7 +61,7 @@ Inspect `./runs/searchqa-gepa/README.md`, `changes.md`, and `reports/report.json
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `corsi plan` rejects component/Scope pairing | Selected method requirements (such as `skillopt`) are missing | Follow the diagnostic emitted by `corsi plan --format json` to add assets or switch presets |
-| Image build stalls or times out | Slow access to upstream Docker Hub or PyPI | Export `CORSI_BASE_IMAGE_MIRROR` and `CORSI_PIP_INDEX_URL` and retry |
+| Image build stalls or times out | Slow access to upstream container registry or PyPI | Pass `--build-arg UV_DEFAULT_INDEX=...` and `--build-arg HTTPS_PROXY=...` to `docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .` (or `podman` / `nerdctl`) |
 
 ## Related Reference
 

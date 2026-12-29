@@ -5,6 +5,9 @@ import json
 import shutil
 import time
 import uuid
+from pathlib import Path
+
+from corsi.harness.jiuwenswarm.environment import load_environment
 
 BUILTIN = "liteagent"
 ACP_COMMANDS = {
@@ -18,13 +21,56 @@ ACP_COMMANDS = {
 }
 GUIDES = {
     "liteagent": "内置零镜像 ACP 适配器（corsi liteagent-acp，开箱即用，零 openjiuwen 依赖）。",
-    "jiuwenswarm": "外部可选 ACP 适配器（jiuwenswarm-acp），默认零镜像 os_light 执行。",
+    "jiuwenswarm": (
+        "在 Lab 主机的仓库根目录运行（Linux x86_64，Python 3.12），然后选择受管目录并重检。\n"
+        'uv run --locked corsi agent setup --backend jiuwenswarm --directory "$HOME/.local/share/corsi/jiuwenswarm"\n'
+        'uv run --locked corsi agent check --backend jiuwenswarm --environment "$HOME/.local/share/corsi/jiuwenswarm"'
+    ),
     "codex": "外部可选 ACP 适配器（codex-acp），默认零镜像 os_light 执行。",
     "claude": "外部可选 ACP 适配器（claude-agent-acp），默认零镜像 os_light 执行。",
     "dsh": "外部可选 ACP 适配器（dsh --profile acp），默认零镜像 os_light 执行。",
     "pi": "外部可选 ACP 适配器（pi-acp），默认零镜像 os_light 执行。",
     "workswarm": "仅适用于 agentic_mutator；需在 PATH 提供 jiuwenswarm-acp 或 jiuwenswarm-process。",
 }
+
+
+def swarm_directory(value):
+    """Only accept paths on the Lab host. Never evaluate shell expressions."""
+    if not isinstance(value, str) or any(c in value for c in "\0\r\n:"):
+        raise ValueError("请填写有效的 JiuwenSwarm 环境目录")
+    value = value.strip()
+    if not value:
+        return ""
+    if value.startswith("~/"):
+        value = str(Path.home() / value[2:])
+    if not Path(value).is_absolute():
+        raise ValueError("请填写 Lab 主机上的绝对路径或 ~/ 开头的路径")
+    return str(Path(value))
+
+
+def swarm_runtime(directory):
+    """Inspect metadata and executable bits without executing code from a proposed directory."""
+    version = ""
+    bin_dir = None
+    if directory:
+        root = Path(directory)
+        if (root / "backend.json").exists():
+            try:
+                version = load_environment(root)["packages"]["workswarm"]
+            except (OSError, ValueError) as exc:
+                raise ValueError("受管环境校验失败，请用 corsi agent check 核验目录。") from exc
+            root = root / "venv"
+        if not (root / "pyvenv.cfg").is_file() or not shutil.which(str(root / "bin/python")):
+            raise ValueError("请选择 corsi agent setup 的输出目录或已有 Python 虚拟环境根目录。")
+        bin_dir = root / "bin"
+    missing = [
+        name
+        for name in ("jiuwenswarm-app", "jiuwenswarm-acp")
+        if not shutil.which(str(bin_dir / name) if bin_dir else name)
+    ]
+    if missing:
+        raise ValueError("未检测到可执行命令 " + "、".join(missing))
+    return bin_dir, version
 
 
 def registry_path(root):
@@ -51,6 +97,8 @@ def read(root):
         or not all(key in ACP_COMMANDS and isinstance(value, str) for key, value in profiles.items())
     ):
         raise ValueError("Harness 接入记录无效")
+    if "planner_environment" in data:
+        data["planner_environment"] = swarm_directory(data["planner_environment"])
     return data
 
 
@@ -82,7 +130,8 @@ class Registry:
     def view(self, *, probe=False):
         data = read(self.root)
         profiles = data["profiles"]
-        runtime = self.planners(probe) or {}
+        environment = data.get("planner_environment", "")
+        runtime = self.planners(environment) or {}
         planners = {item["id"]: item for item in runtime.get("runtimes", ())}
         available = self.probe_commands(probe) if probe or len(profiles) > 1 else self.available_commands
         items = []
@@ -105,6 +154,7 @@ class Registry:
                     builtin=name == BUILTIN,
                     connected=name in profiles,
                     profile=profiles.get(name, ""),
+                    **({"planner_environment": environment} if name == "jiuwenswarm" else {}),
                     version=planner.get("version", ""),
                     roles=roles,
                     ready=[role for role in roles if role not in reasons],
@@ -116,6 +166,13 @@ class Registry:
 
     def change(self, params):
         action, key = params.get("action"), params.get("id")
+        directory = None
+        if key == "jiuwenswarm" and "planner_environment" in params and action in ("check", "connect", "update"):
+            directory = swarm_directory(params["planner_environment"])
+            if action == "check" and (directory or read(self.root).get("planner_environment")):
+                # Draft checks must never change the active planner or its advertised capabilities.
+                _, version = swarm_runtime(directory)
+                return dict(self.view(probe=True), checked_environment=directory, checked_version=version)
         if action == "check":
             return self.view(probe=True)
         if action not in ("connect", "disconnect", "update") or key not in self.core.models.LABELS:
@@ -135,9 +192,17 @@ class Registry:
                 if any(role.get("backend") == key for role in config["roles"].values()):
                     raise ValueError("请先在角色配置中更换此 Harness 并保存")
                 del profiles[key]
+                if key == "jiuwenswarm":
+                    data.pop("planner_environment", None)
             else:
                 item = next(row for row in snapshot["items"] if row["id"] == key)
-                if not item["ready"]:
+                if directory is not None and (directory or data.get("planner_environment")):
+                    swarm_runtime(directory)
+                    if directory:
+                        data["planner_environment"] = directory
+                    else:
+                        data.pop("planner_environment", None)
+                elif not item["ready"]:
                     raise ValueError("尚无可用角色，请按接入说明准备环境并重新检测")
                 profile = params.get("profile", "")
                 if profile != "" and profile not in {row["id"] for row in config["profiles"]}:

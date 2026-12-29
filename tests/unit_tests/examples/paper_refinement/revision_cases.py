@@ -6,8 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
-from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, SurfaceSpec, SurfaceView
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, OperatorContext, SurfaceSpec, SurfaceView
 from corsi.orchestration.operator.diagnose.artifact import ArtifactDiagnoser
 from corsi.orchestration.operator.optimize.artifact import ArtifactPatch
 from corsi.substrate.storage.scope_guard import ScopeGuard
@@ -81,7 +80,7 @@ def located(
 
 def mutate(workspace, diagnosis, operations, **kw):
     model, artifacts = Model(dict(operations=operations)), {}
-    ctx = OptimizeContext(call_id="a", model=model, record=artifacts.__setitem__, config={})
+    ctx = OperatorContext(call_id="a", llm=model, record=artifacts.__setitem__, config={})
     ArtifactPatch("Improve the paper under frozen evidence", **patch_config(**kw)).optimize(workspace, diagnosis, ctx)
     return model, artifacts
 
@@ -126,7 +125,7 @@ def finding(**kw):
 
 def diagnose(response, **kw):
     model, artifacts = Model(response), {}
-    ctx = DiagnoseContext(call_id="a", model=model, record=artifacts.__setitem__, config={})
+    ctx = OperatorContext(call_id="a", llm=model, record=artifacts.__setitem__, config={})
     result = diagnose_operator(**kw).diagnose(SurfaceView("parent", case_files()), rollout(), ctx)
     return result, model
 

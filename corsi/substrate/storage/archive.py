@@ -102,6 +102,7 @@ _DETAILS = {
     "span_id",
     "parent_span_id",
 }
+_VALID_OP_KINDS = ("compute", "edit", "rollout", "evaluate", "retain")
 _FIELDS = {
     "experience_recorded": ({"attempt_id", "experience", "artifacts"}, set()),
     "runtime_recorded": ({"artifacts", "metadata"}, set()),
@@ -116,6 +117,10 @@ _FIELDS = {
     "attempt_started": ({"attempt_id"}, {"parent"}),
     "stage_result": (
         {"attempt_id", "stage", "status"},
+        {"parent", "candidate", "evaluation_refs", "failure_kind", "op_kind", "slot"},
+    ),
+    "op_result": (
+        {"attempt_id", "op_kind", "slot", "status"},
         {"parent", "candidate", "evaluation_refs", "failure_kind"},
     ),
     "evaluation_recorded": (
@@ -296,6 +301,10 @@ class Archive:
             self.validate_artifacts(event["artifacts"])
         if "stage" in event:
             _require(event["stage"] in tuple(Stage), "Invalid stage")
+        if "op_kind" in event:
+            _require(event["op_kind"] in _VALID_OP_KINDS, "Invalid op_kind")
+        if "slot" in event:
+            _require(_text(event["slot"]), "slot must be a nonempty string")
         if "failure_kind" in event:
             _require(
                 event.get("status") == "failed" and event["failure_kind"] in ("operator", "infrastructure"),
@@ -313,7 +322,7 @@ class Archive:
             self._validate_corrupted(event, internal=internal)
             return
         self._validate_attempt(event, index)
-        if kind in ("stage_result", "call_result"):
+        if kind in ("stage_result", "op_result", "call_result"):
             _require(
                 event["status"]
                 in (

@@ -24,6 +24,7 @@ from corsi.contracts.acp import (
     AgentEvent,
     McpServerSpec,
     PermissionDecision,
+    PermissionHandler,
     PermissionRequest,
     SpawnSpec,
     ToolSideEffect,
@@ -124,6 +125,7 @@ class InteractiveHost:
         self,
         *,
         on_confirm: ConfirmationCallback | None = None,
+        permission_handler: PermissionHandler | None = None,
         client_capabilities: Mapping[str, Any] | None = None,
         inherit_env: bool = True,
         smoke_max_attempts: int = 1,
@@ -133,10 +135,14 @@ class InteractiveHost:
         self._inherit_env = inherit_env
         self._smoke_max_attempts = smoke_max_attempts
         self._wire_log_path = wire_log_path
-        self._permission_handler = FrontendPermissionHandler(
-            on_confirm=on_confirm,
-            recipe_path_provider=lambda: self.recipe_path,
-            cwd_provider=lambda: self._cwd,
+        self._permission_handler: PermissionHandler = (
+            permission_handler
+            if permission_handler is not None
+            else FrontendPermissionHandler(
+                on_confirm=on_confirm,
+                recipe_path_provider=lambda: self.recipe_path,
+                cwd_provider=lambda: self._cwd,
+            )
         )
         self._client: ACPClient | None = None
         self._starting_task: asyncio.Task[Any] | None = None

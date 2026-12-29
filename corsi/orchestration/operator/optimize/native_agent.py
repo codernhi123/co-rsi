@@ -62,9 +62,9 @@ class NativeOptimize(OptimizeOperator):
             )
         )
         if self.config.get("history_enabled"):
-            if ctx.history_query is None:
-                raise ValueError("NativeOptimize requires the bound history query port")
-            instruction += "Use history_query for published Train evidence or readable historical candidate files.\n"
+            raise ValueError(
+                "Legacy Broker LiteAgent history_query has been retired; use ctx.state on OperatorContext"
+            )
         if self.config.get("allow_create_delete"):
             edit_candidate(
                 candidate,

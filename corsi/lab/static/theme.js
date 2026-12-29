@@ -10,6 +10,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     const button = document.getElementById("themeToggle");
+    if (!button) return;
     function updateButton() {
       const light = root.dataset.theme === "light";
       const action = light ? "切换至暗色主题" : "切换至亮色主题";

@@ -5,15 +5,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 from corsi.algorithm.harness2.surface import autotrigger_missing_skills, decode_text_files
+from corsi.contracts.models import DiagnosisReport, EditReceipt, EditTask
 from corsi.orchestration.operator.optimize.llm_patch_mutator import LLMPatchMutator
 
 
 def _decode_plan(raw_plan: Any) -> dict[str, Any]:
-    if isinstance(raw_plan, dict):
-        return raw_plan
+    if isinstance(raw_plan, Mapping):
+        return dict(raw_plan)
     if isinstance(raw_plan, str) and raw_plan.strip():
         try:
             parsed = json.loads(raw_plan)
@@ -36,6 +38,75 @@ def _snapshot_text_from_candidate(candidate: Any) -> dict[str, str]:
     return decode_text_files(raw_files)
 
 
+def _workspace_editable_paths(workspace: Any) -> list[str]:
+    list_paths = getattr(workspace, "list_paths", None)
+    access = getattr(workspace, "access", None)
+    if callable(list_paths) and callable(access):
+        return sorted(str(path) for path in list_paths() if access(path) == "editable")
+    scope = getattr(workspace, "scope", None)
+    resolve = getattr(scope, "resolve", None)
+    if callable(list_paths) and callable(resolve):
+        out: list[str] = []
+        for path in list_paths():
+            resolved = resolve(path)
+            val = getattr(resolved, "value", resolved)
+            if val == "editable":
+                out.append(str(path))
+        return sorted(out)
+    return []
+
+
+def _parse_scope_globs(ctx_cfg: Mapping[str, Any]) -> tuple[list[str], list[str], list[str]]:
+    raw_scope = ctx_cfg.get("scope")
+    parsed: Mapping[str, Any] = {}
+    if isinstance(raw_scope, str) and raw_scope.strip():
+        try:
+            loaded = json.loads(raw_scope)
+            if isinstance(loaded, Mapping):
+                parsed = loaded
+        except ValueError:
+            parsed = {}
+    elif isinstance(raw_scope, Mapping):
+        parsed = raw_scope
+
+    def _globs(*keys: str) -> list[str]:
+        for key in keys:
+            value = parsed.get(key)
+            if isinstance(value, (list, tuple)):
+                return [str(item) for item in value if isinstance(item, str) and item.strip()]
+        return []
+
+    return (
+        _globs("editable_globs", "editable"),
+        _globs("readonly_globs", "readonly"),
+        _globs("no_access_globs", "no_access"),
+    )
+
+
+def _parse_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "1", "yes"):
+            return True
+        if lowered in ("false", "0", "no"):
+            return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+def _parse_int(value: Any, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return default
+
+
 class Harness2Editor(LLMPatchMutator):
     """Managed OptimizeOperator materializing Harness^2 Propose/Compose/Consolidate edits."""
 
@@ -51,7 +122,62 @@ class Harness2Editor(LLMPatchMutator):
     )
     train_only_context = True
 
+    @classmethod
+    def normalize_config(cls, config, *, base_dir):
+        del base_dir
+        from corsi.substrate.configuration import fields, integer, text
+
+        result = fields(
+            config,
+            {"evidence_chars": 12000, "autotrigger_skills": True, "always_on_max_chars": 24000},
+            ("objective",),
+        )
+        text(result["objective"], "objective")
+        integer(result["evidence_chars"], "evidence_chars", 0)
+        if not isinstance(result["autotrigger_skills"], bool):
+            raise ValueError("autotrigger_skills must be a boolean")
+        integer(result["always_on_max_chars"], "always_on_max_chars", 1)
+        return result
+
+    def __init__(
+        self,
+        objective,
+        evidence_chars: int = 12000,
+        autotrigger_skills: bool = True,
+        always_on_max_chars: int = 24000,
+    ):
+        super().__init__(objective=objective, evidence_chars=evidence_chars)
+        if not isinstance(autotrigger_skills, bool):
+            raise ValueError("autotrigger_skills must be a boolean")
+        if type(always_on_max_chars) is not int or always_on_max_chars < 1:
+            raise ValueError("always_on_max_chars must be a positive integer")
+        self.autotrigger_skills = autotrigger_skills
+        self.always_on_max_chars = always_on_max_chars
+
+    def edit(self, workspace: Any, request: Any, ctx: Any) -> EditReceipt:
+        if isinstance(request, DiagnosisReport):
+            self._optimize_with_options(workspace, request, ctx)
+            return EditReceipt(summary=request.summary[:200])
+        if isinstance(request, EditTask):
+            notes = request.stage_notes if isinstance(request.stage_notes, Mapping) else {}
+            if "plan" in notes:
+                diagnosis = SimpleNamespace(
+                    summary=request.instruction,
+                    plan=notes.get("plan"),
+                )
+                self._optimize_with_options(workspace, diagnosis, ctx)
+                return EditReceipt(summary=request.instruction[:200])
+        return super().edit(workspace, request, ctx)
+
     def optimize(self, candidate: Any, diagnosis: Any, ctx: Any) -> None:
+        self._optimize_with_options(candidate, diagnosis, ctx)
+
+    def _optimize_with_options(
+        self,
+        candidate: Any,
+        diagnosis: Any,
+        ctx: Any,
+    ) -> None:
         plan = _decode_plan(getattr(diagnosis, "plan", None))
         if plan.get("keep_base") is True:
             if ctx.record is not None:
@@ -64,8 +190,12 @@ class Harness2Editor(LLMPatchMutator):
 
         super().optimize(candidate, diagnosis, ctx)
 
-    @staticmethod
-    def _apply_structured_edits(candidate: Any, plan: dict[str, Any], ctx: Any) -> None:
+    def _apply_structured_edits(
+        self,
+        candidate: Any,
+        plan: dict[str, Any],
+        ctx: Any,
+    ) -> None:
         writes = plan.get("writes") or {}
         deletes = plan.get("deletes") or ()
         applied_writes: list[str] = []
@@ -83,15 +213,13 @@ class Harness2Editor(LLMPatchMutator):
                 candidate.delete(path)
                 applied_deletes.append(path)
 
-        inputs = getattr(ctx, "inputs", None) or {}
-        editor_opts = inputs.get("harness2_editor") if isinstance(inputs, Mapping) else {}
+        ctx_cfg = getattr(ctx, "config", None) or {}
+        autotrigger = _parse_bool(ctx_cfg.get("autotrigger_skills"), self.autotrigger_skills)
         repaired_skills: list[str] = []
-        if isinstance(editor_opts, Mapping) and bool(editor_opts.get("autotrigger_skills", True)) and applied_writes:
-            editable = list(editor_opts.get("editable_paths") or ())
-            patterns = list(editor_opts.get("editable_patterns") or ())
-            readonly_patterns = list(editor_opts.get("readonly_patterns") or ())
-            no_access_patterns = list(editor_opts.get("no_access_patterns") or ())
-            max_chars = int(editor_opts.get("always_on_max_chars", 24000))
+        if autotrigger and applied_writes:
+            editable = _workspace_editable_paths(candidate)
+            patterns, readonly_patterns, no_access_patterns = _parse_scope_globs(ctx_cfg)
+            max_chars = _parse_int(ctx_cfg.get("always_on_max_chars"), self.always_on_max_chars)
             current_files = _snapshot_text_from_candidate(candidate)
             for path in applied_writes:
                 current_files[path] = str(writes.get(path, ""))

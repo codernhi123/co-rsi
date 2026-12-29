@@ -614,15 +614,35 @@ def test_ci_smoke_validation_and_plan_coverage(tmp_path: Path) -> None:
     assert plan.ci_covered == [smoke_file]
     assert plan.replay_e2e_local == [smoke_node_file]
 
-    for bad_entry in (
+
+@pytest.mark.parametrize(
+    "bad_entry",
+    [
         "tests/unit_tests/test_x.py",
         "tests/system_tests/cli/",
         "tests/system_tests/cli/test_cli.py::",
         "tests/system_tests/cli/test_missing.py",
-    ):
-        bad = {**base_rules, "ci_smoke": [bad_entry]}
-        with pytest.raises(st.RuleError, match="ci_smoke:"):
-            st.parse_st_rules(json.dumps(bad), repo_paths=repo_paths)
+    ],
+)
+def test_ci_smoke_validation_rejects_bad_entries(bad_entry: str) -> None:
+    smoke_file = "tests/system_tests/cli/test_doctor.py"
+    smoke_node_file = "tests/system_tests/cli/test_cli.py"
+    repo_paths = {smoke_file, smoke_node_file, "src/corsi/doctor.py", "src/corsi/cli.py"}
+    base_rules = {
+        "version": 1,
+        "ci_smoke": [bad_entry],
+        "exempt_prefixes": ["docs/"],
+        "exempt_files": [],
+        "groups": {
+            "cli": {
+                "sources": ["src/corsi/doctor.py", "src/corsi/cli.py"],
+                "replay_e2e": [smoke_file, smoke_node_file],
+                "live_env": [],
+            }
+        },
+    }
+    with pytest.raises(st.RuleError, match="ci_smoke:"):
+        st.parse_st_rules(json.dumps(base_rules), repo_paths=repo_paths)
 
 
 def test_render_gate_html_matches_ci_label_regexes() -> None:
@@ -805,11 +825,6 @@ def test_exempt_patterns_validation_and_readme_exemptions() -> None:
     parsed = st.parse_st_rules(json.dumps(base_rules))
     assert parsed["exempt_patterns"] == ["**/README.md", "**/README.*.md"]
 
-    for bad in ("not-a-list", ["../README.md"], ["/README.md"], ["docs/"], ["**/README.md", "**/README.md"]):
-        invalid = {**base_rules, "exempt_patterns": bad}
-        with pytest.raises(st.RuleError):
-            st.parse_st_rules(json.dumps(invalid))
-
     repo_rules = st.load_st_rules(PROJECT)
     readme_entries = [
         st.ChangedEntry("M", "README.md"),
@@ -829,6 +844,28 @@ def test_exempt_patterns_validation_and_readme_exemptions() -> None:
     runtime_plan = st.build_st_plan(PROJECT, runtime_md_entries, repo_rules)
     assert runtime_plan.exempt == []
     assert "run-and-cli" in runtime_plan.matched_groups
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["not-a-list", ["../README.md"], ["/README.md"], ["docs/"], ["**/README.md", "**/README.md"]],
+)
+def test_exempt_patterns_validation_rejects_bad_values(bad: object) -> None:
+    invalid = {
+        "version": 1,
+        "exempt_prefixes": ["docs/"],
+        "exempt_files": ["AGENTS.md"],
+        "exempt_patterns": bad,
+        "groups": {
+            "g": {
+                "sources": ["corsi/"],
+                "replay_e2e": ["tests/system_tests/cli/test_cli.py"],
+                "live_env": [],
+            }
+        },
+    }
+    with pytest.raises(st.RuleError, match="exempt_patterns"):
+        st.parse_st_rules(json.dumps(invalid))
 
 
 def test_execute_local_st_runs_replay_concurrently_preserves_order_and_serializes_live(
@@ -1206,7 +1243,7 @@ def test_content_cache_invalidated_by_core_runtime_infra_and_unmapped(
     assert st.main(["--run-local", "--base", base_sha, "--head", c1]) == 0
     assert executed == [st_a]
 
-    for shared_file, content in (
+    for shared_file, content in (  # test-lint: allow-loop (sequential cache invalidation in shared git repo)
         ("corsi/kernel/core.py", "CORE = 2\n"),
         ("corsi/substrate/sub.py", "SUB = 2\n"),
         ("tests/conftest.py", "# root conftest updated\n"),

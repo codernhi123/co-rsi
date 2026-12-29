@@ -10,7 +10,7 @@ files:
 - corsi/adapters/shared/task_entry.py
 - corsi/substrate/sandbox/gateways/chat.py
 - corsi/adapters/worker/agentic/workspace.py
-- compose.yaml
+- containers/liteagent.Dockerfile
 - corsi/substrate/execution/supervisor.py
 - corsi/kernel/evaluation/managed.py
 - corsi/substrate/process/supervision.py
@@ -83,7 +83,7 @@ ProcessExecutor 管理所属执行及其后台子进程的生命周期，保存�
 
 请求与载荷约束见[沙箱 S-28](S-28-profiles-and-payloads.md)，资源身份及恢复见[沙箱 S-31](S-31-broker-lifecycle.md)。
 
-从源码检出自动准备镜像时，Broker 将 `src/`、`library/`、`adapters/`、`config/` 和 `examples/` 下经过筛选的常规文件复制到临时 Docker 构建上下文，并加入 `pyproject.toml`、`uv.lock`、`LICENSE`、`Third_Party_Open_Source_Software_Notice.txt`、`.dockerignore` 和 `corsi/substrate/container/runtime/Dockerfile`。上下文排除文档、插件、测试、研究实验目录、本地凭据和缓存。必需入口缺失或类型不符时报告相对路径。Broker 按相对路径、文件权限和内容计算摘要，并在构建前核对临时副本；根许可文件变化也改变镜像身份。通过 wheel 安装时使用发布镜像的查找方式。已有运行恢复依据归档的镜像身份。
+可选 OCI 沙箱镜像定义位于 `containers/liteagent.Dockerfile`（构建上下文为仓库根目录，包含 `pyproject.toml`、`uv.lock`、`README.md`、`LICENSE`、`Third_Party_Open_Source_Software_Notice.txt` 和 `corsi/`）；旧版 `corsi/substrate/container/` 与 `compose.yaml` 已退役。通过 wheel 安装时使用宿主零镜像 ACP 路径或外部已构建 OCI 镜像。已有运行恢复依据归档的镜像身份。
 
 ### 3.5 公共模型网关（目标契约）
 

@@ -3,7 +3,7 @@
 在仓库根目录构建框架镜像，再添加独立 AppWorld 解释器和官方数据：
 
 ```bash
-docker build --target liteagent -f corsi/substrate/container/runtime/Dockerfile -t corsi-runtime-base:local .
+docker build --target liteagent -f containers/liteagent.Dockerfile -t corsi-runtime-base:local .
 docker build -f examples/appworld/docker/Dockerfile -t corsi-appworld-runtime:local .
 ```
 

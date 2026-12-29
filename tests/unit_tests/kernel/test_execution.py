@@ -156,7 +156,11 @@ def test_invalid_new_proof_is_not_treated_as_legacy(current_execution_copy):
     assert not (finished.parent / "termination-recheck.json").exists()
 
 
-def test_signal_permission_error_requires_complete_empty_observation(monkeypatch):
+@pytest.mark.parametrize(
+    ("complete", "zombie", "allowed"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_signal_permission_error_requires_complete_empty_observation(monkeypatch, complete, zombie, allowed):
     from types import SimpleNamespace
 
     import corsi.substrate.execution.supervisor as execution
@@ -165,19 +169,18 @@ def test_signal_permission_error_requires_complete_empty_observation(monkeypatch
         raise PermissionError("Group is not signalable")
 
     monkeypatch.setattr(execution.os, "killpg", denied)
-    for complete, zombie, allowed in ((True, True, True), (True, False, False), (False, True, False)):
-        monkeypatch.setattr(
-            execution,
-            "ProcessProbe",
-            lambda _c=complete, _z=zombie: SimpleNamespace(
-                observe=lambda groups: dict(complete=_c, members=[dict(pid=123, zombie=_z)])
-            ),
-        )
-        if allowed:
+    monkeypatch.setattr(
+        execution,
+        "ProcessProbe",
+        lambda _c=complete, _z=zombie: SimpleNamespace(
+            observe=lambda groups: dict(complete=_c, members=[dict(pid=123, zombie=_z)])
+        ),
+    )
+    if allowed:
+        execution._kill_group(123)
+    else:
+        with pytest.raises(PermissionError):
             execution._kill_group(123)
-        else:
-            with pytest.raises(PermissionError):
-                execution._kill_group(123)
 
 
 def test_confirm_empty_handles_signal_exit_race_and_live_denial(monkeypatch):

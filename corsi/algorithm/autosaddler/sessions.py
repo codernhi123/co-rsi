@@ -6,7 +6,6 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from typing import Any
 
 from corsi.algorithm.autosaddler.evodag import (
@@ -16,9 +15,10 @@ from corsi.algorithm.autosaddler.evodag import (
     compute_diff_summary,
     select_best_candidate,
 )
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.models import DiagnosisReport, FilterInput
 from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.orchestration.operator.shared.evidence import sanitize_train_report
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
@@ -148,7 +148,10 @@ def finish_no_change(
                 pass
 
     # 4. Last-resort terminal record (never leave an orphaned attempt or candidate-less rejected_filter).
-    runtime.fail(attempt, f"no_change: {reason}")
+    try:
+        runtime.fail(attempt, f"no_change: {reason}", stage="diagnose")
+    except TypeError:
+        runtime.fail(attempt, f"no_change: {reason}")
 
 
 def _resolve_reflect_anchor(
@@ -261,55 +264,50 @@ def drain_pending_reflections(
             max_chars=max(2000, int(config.get("max_evidence_chars", 24000)) // 2),
             max_diff_chars=int(config.get("max_diff_chars", 4000)),
         )
-        reflect_ctx = replace(
-            runtime.context(reflect_attempt, baseline=anchor_report),
-            inputs={
-                "autosaddler_mode": "reflect",
-                "session_retries": int(config.get("session_retries", 2)),
-                "max_evidence_chars": int(config.get("max_evidence_chars", 24000)),
-                "max_trace_chars": int(config.get("max_trace_chars", 3000)),
-                "primary_metric": metric,
-                "iteration": owning_iter,
-                "patch_phase": str(item.get("patch_phase") or "capability"),
-                "parent_cid": parent_cid,
-                "child_cid": child_cid,
-                "train_case_ids": list(item.get("train_case_ids") or ()),
-                "before_score": float(item.get("before_score", 0.0)),
-                "after_score": float(item.get("after_score", 0.0)),
-                "accepted": bool(item.get("accepted", False)),
-                "acceptance_reason": str(item.get("acceptance_reason") or ""),
-                "case_outcomes": dict(item.get("case_outcomes") or {}),
-                "parent_dev_score": item.get("parent_dev_score"),
-                "child_dev_score": item.get("child_dev_score"),
-                "diagnosis": str(item.get("diagnosis") or ""),
-                "intent": str(item.get("intent") or ""),
-                "changed_units": list(item.get("changed_units") or ()),
-                "diff_text": str(item.get("diff_text") or ""),
-                "before_rollout": safe_before,
-                "after_rollout": safe_after,
-                "history_summary": history_summary,
-            },
-        )
+        reflect_request = {
+            "parent": runtime.view(anchor_snap),
+            "rollout": anchor_report,
+            "session_retries": int(config.get("session_retries", 2)),
+            "max_evidence_chars": int(config.get("max_evidence_chars", 24000)),
+            "max_trace_chars": int(config.get("max_trace_chars", 3000)),
+            "primary_metric": metric,
+            "iteration": owning_iter,
+            "patch_phase": str(item.get("patch_phase") or "capability"),
+            "parent_cid": parent_cid,
+            "child_cid": child_cid,
+            "train_case_ids": tuple(item.get("train_case_ids") or ()),
+            "before_score": float(item.get("before_score", 0.0)),
+            "after_score": float(item.get("after_score", 0.0)),
+            "accepted": bool(item.get("accepted", False)),
+            "acceptance_reason": str(item.get("acceptance_reason") or ""),
+            "case_outcomes": dict(item.get("case_outcomes") or {}),
+            "parent_dev_score": item.get("parent_dev_score"),
+            "child_dev_score": item.get("child_dev_score"),
+            "diagnosis": str(item.get("diagnosis") or ""),
+            "intent": str(item.get("intent") or ""),
+            "changed_units": tuple(item.get("changed_units") or ()),
+            "diff_text": str(item.get("diff_text") or ""),
+            "before_rollout": safe_before,
+            "after_rollout": safe_after,
+            "history_summary": history_summary,
+        }
         try:
-            diag = runtime.call(
-                runtime.operators.diagnose,
-                key=f"{reflect_attempt}:reflect",
-                stage_input=dict(
-                    attempt=reflect_attempt,
-                    parent=anchor_snap,
-                    report=anchor_report,
-                    ctx=reflect_ctx,
-                ),
+            diag = runtime.compute(
+                f"{reflect_attempt}:reflect",
+                runtime.operator_spec("reflector"),
+                request=reflect_request,
+                slot="reflector",
+                role="reflector",
             )
         except BudgetExhausted:
             if runtime.terminal(reflect_attempt) is None:
-                runtime.fail(reflect_attempt, runtime.stop_reason() or "budget_exhausted")
+                runtime.fail(reflect_attempt, runtime.stop_reason() or "budget_exhausted", stage="diagnose")
             remaining.extend(pending[idx:])
             break
         except FAILURES as exc:
             # Mirrors AutoSaddler V2: exhausted reflection retries abandon only that deferred reflection.
             if runtime.terminal(reflect_attempt) is None:
-                runtime.fail(reflect_attempt, f"reflection abandoned: {exc}")
+                runtime.fail(reflect_attempt, f"reflection abandoned: {exc}", stage="diagnose")
             continue
 
         parsed = decode_json_dict(getattr(diag, "plan", None))
@@ -401,38 +399,33 @@ def run_evolution_selection(
         max_chars=max(2000, int(config.get("max_evidence_chars", 24000)) // 2),
         max_diff_chars=int(config.get("max_diff_chars", 4000)),
     )
-    evolve_ctx = replace(
-        runtime.context(evolve_attempt, baseline=anchor_report),
-        inputs={
-            "autosaddler_mode": "evolve",
-            "session_retries": int(config.get("session_retries", 2)),
-            "iteration": iteration,
-            "patch_phase": patch_phase,
-            "accepted_candidate_ids": accepted_ids,
-            "component_source_options": comp_options,
-            "enable_composition": bool(config.get("enable_composition", True)),
-            "train_case_ids": list(batch_case_ids),
-            "history_summary": history_summary,
-        },
-    )
+    evolve_request = {
+        "parent": runtime.view(anchor_snap),
+        "rollout": anchor_report,
+        "session_retries": int(config.get("session_retries", 2)),
+        "iteration": iteration,
+        "patch_phase": patch_phase,
+        "accepted_candidate_ids": tuple(accepted_ids),
+        "component_source_options": {k: tuple(v) for k, v in comp_options.items()},
+        "enable_composition": bool(config.get("enable_composition", True)),
+        "train_case_ids": tuple(batch_case_ids),
+        "history_summary": history_summary,
+    }
     try:
-        diag = runtime.call(
-            runtime.operators.diagnose,
-            key=f"{evolve_attempt}:evolve",
-            stage_input=dict(
-                attempt=evolve_attempt,
-                parent=anchor_snap,
-                report=anchor_report,
-                ctx=evolve_ctx,
-            ),
+        diag = runtime.compute(
+            f"{evolve_attempt}:evolve",
+            runtime.operator_spec("evolver"),
+            request=evolve_request,
+            slot="evolver",
+            role="evolver",
         )
     except BudgetExhausted:
         if runtime.terminal(evolve_attempt) is None:
-            runtime.fail(evolve_attempt, runtime.stop_reason() or "budget_exhausted")
+            runtime.fail(evolve_attempt, runtime.stop_reason() or "budget_exhausted", stage="diagnose")
         raise
     except FAILURES as exc:
         if runtime.terminal(evolve_attempt) is None:
-            runtime.fail(evolve_attempt, f"evolution selection failed: {exc}")
+            runtime.fail(evolve_attempt, f"evolution selection failed: {exc}", stage="diagnose")
         raise
 
     parsed = decode_json_dict(getattr(diag, "plan", None))
@@ -530,25 +523,21 @@ def compose_working_parent(
         findings=(),
         plan=json.dumps(compose_plan, ensure_ascii=False),
     )
-    compose_ctx = runtime.context(compose_attempt, baseline=base_report if base_eval_id else None)
     try:
-        mutation = runtime.call(
-            runtime.operators.optimize,
-            key=f"{compose_attempt}:optimize",
-            stage_input=dict(
-                attempt=compose_attempt,
-                parent=base_snap,
-                diagnosis=compose_diag,
-                history=(),
-                ctx=compose_ctx,
-            ),
+        new_snap, _receipt = runtime.edit(
+            f"{compose_attempt}:optimize",
+            base_snap,
+            runtime.operator_spec("optimize"),
+            request=compose_diag,
+            origin_parent_id=base_snap,
+            slot="optimize",
         )
     except FAILURES as exc:
         if runtime.terminal(compose_attempt) is None:
             runtime.fail(compose_attempt, f"composition optimize failed: {exc}")
         return base_cid, base_snap
 
-    composed_snap = mutation.get("snapshot_id")
+    composed_snap = new_snap.snapshot_id if new_snap.snapshot_id != base_snap else None
     if not composed_snap:
         finish_no_change(
             runtime,
@@ -560,6 +549,8 @@ def compose_working_parent(
         )
         return base_cid, base_snap
 
+    diff_obj = runtime.state.diff(composed_snap, against=base_snap)
+    mutation = dict(snapshot_id=composed_snap, diff=encode(diff_obj.files))
     runtime.record_candidate(
         compose_attempt,
         base_snap,
@@ -568,17 +559,18 @@ def compose_working_parent(
         additional_sources=tuple(donor_attempts),
     )
     try:
-        guard = runtime.call(
-            runtime.operators.filter,
-            key=f"{compose_attempt}:filter",
-            stage_input=dict(
-                attempt=compose_attempt,
-                parent=base_snap,
-                mutation=mutation,
-                report=base_report,
-                history=(),
-                ctx=compose_ctx,
+        guard = runtime.compute(
+            f"{compose_attempt}:filter",
+            runtime.operator_spec("filter"),
+            request=FilterInput(
+                parent=runtime.view(base_snap),
+                candidate=runtime.view(composed_snap),
+                diff=diff_obj,
+                rollout=base_report,
             ),
+            target_snapshot_id=composed_snap,
+            slot="filter",
+            role="filter",
         )
     except FAILURES as exc:
         if runtime.terminal(compose_attempt) is None:

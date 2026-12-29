@@ -193,24 +193,33 @@ def test_ahe_timeout_skips_mutation_and_preserves_parent():
         version_state=Mock(return_value=dict(current_version="root")),
         promote=Mock(),
         finish_selected=Mock(),
-        operators=SimpleNamespace(rollout="rollout", diagnose="diagnose", optimize="optimize"),
+        resolve_operators=Mock(return_value={"rollout": "rollout", "diagnose": "diagnose", "optimize": "optimize"}),
+        operator_spec=lambda s: s,
+        state=SimpleNamespace(view=lambda sid: sid),
+        view=lambda sid: sid,
     )
+    calls = []
 
-    def call(operator, **kwargs):
+    def compute(key, operator, *, request, **kwargs):
+        calls.append(operator)
         if operator == "rollout":
             return report
         if operator == "diagnose":
             return diagnosis
-        if operator == "optimize":
-            assert kwargs["stage_input"]["diagnosis"] is diagnosis
-            raise timeout
-        raise AssertionError(f"Unexpected operator: {operator}")
+        raise AssertionError(f"Unexpected compute operator: {operator}")
 
-    runtime.call = Mock(side_effect=call)
+    def edit(key, parent, operator, *, request, **kwargs):
+        calls.append(operator)
+        assert request is diagnosis
+        raise timeout
+
+    runtime.compute = Mock(side_effect=compute)
+    runtime.edit = Mock(side_effect=edit)
+    runtime.rollout = Mock(return_value=SimpleNamespace(report=report))
     orchestrator.AHEOrchestrator().run(
         SimpleNamespace(runtime=runtime, root="root", config=dict(target_score=1))
     )
-    assert [call.args[0] for call in runtime.call.call_args_list] == ["rollout", "diagnose", "optimize"]
+    assert calls == ["rollout", "diagnose", "optimize"]
     runtime.fail.assert_called_once_with("attempt-0", str(timeout))
     saved = runtime.record.call_args.args[1]
     assert (saved["current_version"], saved["evaluation_id"], saved["previous"]) == ("root", "baseline", None)

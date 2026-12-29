@@ -15,6 +15,7 @@ from pathlib import Path
 from corsi.adapters.shared.project_bundle import unpack
 from corsi.contracts.benchmark import AdapterError
 from corsi.substrate.process.command import bash_command, run
+from corsi.substrate.process.environment import clean_child_environment
 
 
 def measure(benchmark, task, data, *, timeout, correctness_only, read_report, failure_facts):
@@ -131,6 +132,7 @@ from pathlib import Path
 runner_dir = Path(sys.argv[1])
 spec = json.loads((runner_dir / "spec.json").read_text(encoding="utf-8"))
 env = dict(os.environ)
+env.pop("PYTHONPATH", None)
 for k, v in (spec.get("env") or {}).items():
     env[str(k)] = str(v)
 
@@ -266,9 +268,12 @@ def _alive_members(pgid: int, runner_pid: int):
     ps_bin = shutil.which("ps", path=os.defpath)
     if ps_bin is None:
         raise RuntimeError("ps unavailable")
+    ps_env = dict(os.environ)
+    ps_env.pop("PYTHONPATH", None)
+    ps_env["LC_ALL"] = "C"
     proc = subprocess.run(
         [ps_bin, "-eo", "pid=,pgid=,stat="],
-        capture_output=True, text=True, timeout=5, env=dict(os.environ, LC_ALL="C"),
+        capture_output=True, text=True, timeout=5, env=ps_env,
     )
     if proc.returncode != 0 or not proc.stdout.strip():
         raise RuntimeError("ps failed")
@@ -807,9 +812,10 @@ def _ssh_env(config):
     askpass = config["askpass"]
     if not askpass:
         return None
-    return dict(
-        os.environ,
+    env = clean_child_environment(preserve_host_pythonpath=False)
+    env.update(
         SSH_ASKPASS=askpass,
         SSH_ASKPASS_REQUIRE="force",
-        DISPLAY=os.environ.get("DISPLAY") or ":0",
+        DISPLAY=env.get("DISPLAY") or ":0",
     )
+    return env

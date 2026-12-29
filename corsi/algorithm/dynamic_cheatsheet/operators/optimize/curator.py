@@ -4,6 +4,7 @@
 import re
 
 from corsi.contracts.interfaces import OptimizeOperator
+from corsi.contracts.models import DiagnosisReport, EditReceipt, EditTask
 from corsi.orchestration.operator.shared.evidence import bounded_evidence
 from corsi.orchestration.operator.shared.structured_prompt import invoke
 from corsi.substrate.configuration import fields, integer
@@ -36,11 +37,24 @@ class Curator(OptimizeOperator):
         self.max_sheet_chars = max_sheet_chars
         self.max_evidence_chars = max_evidence_chars
 
-    def optimize(self, candidate, diagnosis, ctx):
+    def edit(self, workspace, request, ctx):
+        if isinstance(request, EditTask):
+            feedback = "\n".join(request.feedback)
+            summary = f"{request.instruction}\n{feedback}".strip()
+            diagnosis = DiagnosisReport(parent_snapshot_id=workspace.parent_id, summary=summary)
+            notes = dict(request.stage_notes or {})
+        else:
+            diagnosis = request
+            notes = {}
+        self.optimize(workspace, diagnosis, ctx, evidence_data=notes)
+        return EditReceipt(summary=diagnosis.summary[:200])
+
+    def optimize(self, candidate, diagnosis, ctx, *, evidence_data=None):
+        del diagnosis
         previous = candidate.read_bytes(SHEET).decode("utf-8").strip()
         if len(previous) > self.max_sheet_chars:
             raise ValueError("The current cheatsheet exceeds max_sheet_chars")
-        evidence = bounded_evidence(dict(ctx.inputs), self.max_evidence_chars, "[truncated]")
+        evidence = bounded_evidence(dict(evidence_data or {}), self.max_evidence_chars, "[truncated]")
         reply = invoke(ctx, "dc-curator", (
             "Assess the model's attempt without assuming it is correct. Update the cheatsheet with transferable "
             "strategies, precautions and examples; preserve useful prior guidance and remove duplication. "

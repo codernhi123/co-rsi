@@ -2,45 +2,17 @@
 """Consolidated OPRO history projection, optimization validation, and recipe policy tests."""
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
 from corsi.algorithm.opro.operators.diagnose.opro_history_diagnoser import OPROHistoryDiagnoser
 from corsi.algorithm.opro.operators.optimize.opro_text import OPROTextOptimizer
 from corsi.application.experiment import load_experiment
-from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
-from corsi.contracts.models import DiagnosisReport, ScopeView
+from corsi.contracts.models import DiagnosisReport, OperatorContext, ScopeView
 from corsi.contracts.validation import InvalidOperatorOutput
-from corsi.kernel.state.history import HistoryService
 from tests.unit_tests.run.experiment_configurations import write_config
 
 pytestmark = pytest.mark.unit
-
-
-def test_opro_history_never_dispatches_other_queries(monkeypatch):
-    kernel = SimpleNamespace(
-        journal={},
-        archive=SimpleNamespace(history=lambda: []),
-        operators={
-            "diagnose": dict(
-                module="corsi.algorithm.opro.operators.diagnose.opro_history_diagnoser",
-                name="OPROHistoryDiagnoser",
-                config=dict(optimization_object=dict(paths=["prompts/custom.md"])),
-            )
-        },
-    )
-    history = HistoryService(kernel, proposal_paths=["prompts/custom.md"])
-    calls = []
-    monkeypatch.setattr(history, "_proposals", lambda request: calls.append(request) or "Train evidence")
-    for kind in ("evaluation", "list", "experience", "artifact", "candidates"):
-        assert "error" in history.query(dict(kind=kind, evaluation_id="PRIVATE_GATE"))
-    assert "error" in history.query(dict(kind="proposals", paths=["runtime/agent.py"]))
-    assert "error" in history.query(dict(kind="proposals", paths=["prompts/system.md"]))
-    assert not calls
-    request = dict(kind="proposals", paths=["prompts/custom.md"], compare_to="train")
-    assert history.query(request)["content"] == "Train evidence"
-    assert calls == [request]
 
 
 @pytest.mark.parametrize(
@@ -74,15 +46,14 @@ def test_history_top_k_is_presented_worst_to_best_without_model(direction, expec
             )
         ],
     )
-    ctx = DiagnoseContext(
+    ctx = OperatorContext(
         call_id="a",
         config=dict(direction=direction, primary_metric="primary", seed=42),
-        inputs=inputs,
     )
     operator = OPROHistoryDiagnoser(history_limit=2, few_shot_size=1)
     view = ScopeView("parent", {"main.md": b"Initial"})
-    result = operator.diagnose(view, rollout, ctx)
-    assert result == operator.diagnose(view, rollout, ctx)
+    result = operator.diagnose(view, rollout, ctx, **inputs)
+    assert result == operator.diagnose(view, rollout, ctx, **inputs)
     data = json.loads(result.summary)
     assert [row["score"] for row in data["history"]] == expected
     assert data["conditions_id"] == "condition"
@@ -106,7 +77,7 @@ def test_model_must_return_complete_valid_collection(solver_workspace, monkeypat
     with store.edit(root, scope) as candidate:
         before = candidate.read_bytes("main.py")
         with pytest.raises(InvalidOperatorOutput):
-            OPROTextOptimizer("Improve").optimize(candidate, diagnosis, OptimizeContext(call_id="a"))
+            OPROTextOptimizer("Improve").optimize(candidate, diagnosis, OperatorContext(call_id="a"))
         assert candidate.read_bytes("main.py") == before
 
 

@@ -20,28 +20,11 @@ def write_json_line(stream, record):
 
 
 def main(endpoint):
-    for line in sys.stdin:
-        request = json.loads(line)
-        if "id" not in request:
-            continue
-        method = request.get("method")
-        try:
-            if method == "initialize":
-                result = dict(
-                    protocolVersion=request["params"]["protocolVersion"],
-                    capabilities={"tools": {}},
-                    serverInfo={"name": "corsi", "version": "1"},
-                )
-            elif method in ("tools/list", "tools/call"):
-                result = exchange(endpoint, request)
-            elif method == "ping":
-                result = {}
-            else:
-                raise ValueError("Unknown MCP method")
-            reply = {"result": result}
-        except (OSError, ValueError, KeyError) as exc:
-            reply = {"error": {"code": -32602, "message": str(exc)}}
-        write_json_line(sys.stdout, dict(reply, jsonrpc="2.0", id=request["id"]))
+    import asyncio
+
+    from corsi.adapters.shared.mcp_services import StageToolsMCP, _serve_jsonrpc_stdio
+
+    asyncio.run(_serve_jsonrpc_stdio(StageToolsMCP(endpoint).handle_jsonrpc))
 
 
 if __name__ == "__main__":

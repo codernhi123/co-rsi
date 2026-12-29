@@ -11,7 +11,7 @@ files:
 - corsi/adapters/benchmark/cannbench/tools.py
 - corsi/adapters/benchmark/cannbench/feedback.py
 - corsi/adapters/target/cannbench/product.py
-- corsi/kernel/state/history.py
+- corsi/kernel/state/run_state.py
 - corsi/orchestration/operator/optimize/agentic_mutator.py
 - examples/cannbench/knowledge/build_bundle.py
 - examples/cannbench/knowledge/knowledge_query.py

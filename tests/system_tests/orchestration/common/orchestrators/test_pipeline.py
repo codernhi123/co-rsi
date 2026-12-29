@@ -118,7 +118,23 @@ def test_pipeline_overlaps_and_recovers_with_validated_parents(
 
 
 class ParallelMutation(Mutation):
-    def optimize(self, candidate, diagnosis, ctx):
+    def edit(self, workspace, request, ctx):
+        from corsi.contracts.models import DiagnosisReport, EditReceipt
+
+        diagnosis = DiagnosisReport(
+            parent_snapshot_id=workspace.parent_id,
+            summary=getattr(request, "instruction", "") or getattr(request, "summary", ""),
+        )
+        self.optimize(
+            workspace,
+            diagnosis,
+            ctx,
+            evolution_tree=getattr(request, "evolution_tree", None),
+            shared_workspace=getattr(request, "shared_workspace", None),
+        )
+        return EditReceipt(summary=diagnosis.summary[:200])
+
+    def optimize(self, candidate, diagnosis, ctx, *, evolution_tree=None, shared_workspace=None):
         from corsi.contracts.validation import InvalidOperatorOutput
 
         step = ctx.config["step"]
@@ -131,10 +147,10 @@ class ParallelMutation(Mutation):
                 time.sleep(0.02)
         if step == 2:
             raise InvalidOperatorOutput("Controlled failed delivery must not consume quota")
-        index = Path(ctx.inputs["evolution_tree"]["path"])
+        index = Path(evolution_tree["path"])
         public = json.loads(index.read_text())
         assert public["run_id"] == ctx.config["run_id"]
-        shared = Path(ctx.inputs["workspace"]["path"])
+        shared = Path(shared_workspace["path"])
         assert (shared / "references/docs/guide.txt").read_text() == "frozen reference"
         import base64
 

@@ -148,7 +148,7 @@ def test_resume_delivers_selected_alternate_instruction_to_test(tmp_path, monkey
         optimize_requests = []
         for path in (root / "run/executions").glob("*/request.json"):
             request = json.loads(path.read_bytes())
-            if request.get("method") == "optimize":
+            if request.get("method") == "edit":
                 optimize_requests.append(request)
         assert len(optimize_requests) == 2  # tally and curate, with no tally model request
         assert {req["operator"]["name"] for req in optimize_requests} == {"ACEPlaybookUpdater"}
@@ -158,12 +158,17 @@ def test_resume_delivers_selected_alternate_instruction_to_test(tmp_path, monkey
         assert terminal["candidate"]["snapshot_id"] == report["selected_version"]
         events = (row["event"] for row in curate["records"])
         optimized = next(
-            event for event in events if event["kind"] == "stage_result" and event.get("stage") == "optimize"
+            event
+            for event in events
+            if event["kind"] == "call_result" and (event.get("metadata") or {}).get("stage") == "optimize"
         )
-        from corsi.kernel.dispatch.worker import decode
+        assert optimized["metadata"]["snapshot_id"] == report["selected_version"]
+        from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore, actual_diff
 
-        records = [json.loads((root / "run" / ref["path"]).read_text()) for ref in optimized["artifacts"]]
-        (change,) = decode(next(decode(row["value"])["diff"] for row in records if "value" in row))
+        store = SnapshotStore(root / "run", FileRules(lambda _: True, "test"), create=False)
+        before = store.load(terminal["parent"]["snapshot_id"]).files
+        after = store.load(terminal["candidate"]["snapshot_id"]).files
+        (change,) = actual_diff(before, after)
         assert change.path == "prompts/alternate.md" and change.kind == "modified"
         target_requests = (request for request in requests if request["model"] == "target-test")
         retries = [

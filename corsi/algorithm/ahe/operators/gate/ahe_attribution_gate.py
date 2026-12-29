@@ -1,17 +1,74 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 from collections import Counter
+from collections.abc import Mapping
 
-from corsi.contracts.models import Decision
+from corsi.contracts.models import Decision, ValScore
+from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.kernel.evaluation.facts import task_scores
 from corsi.orchestration.operator.gate.simple_hillclimb_gate import SimpleHillclimbGate
 
 
+def _extract_conditions_id(value):
+    if isinstance(value, ValScore):
+        return value.conditions_id
+    if isinstance(value, Mapping):
+        cond = value.get("conditions")
+        if isinstance(cond, Mapping) and cond.get("conditions_id"):
+            return str(cond["conditions_id"])
+        return str(value.get("conditions_id") or "")
+    return ""
+
+
+def _as_attribution_report(value, primary_metric):
+    if not isinstance(value, ValScore):
+        return value
+    conditions = {"conditions_id": value.conditions_id}
+    if primary_metric is not None:
+        conditions["primary_metric"] = primary_metric
+    items = (
+        [
+            {"task_id": task_id, "scores": {primary_metric: score}}
+            for task_id, score in value.per_task_scores.items()
+        ]
+        if primary_metric is not None and value.per_task_scores
+        else []
+    )
+    return {
+        "snapshot_id": value.snapshot_id,
+        "evaluation_id": value.evaluation_id,
+        "split": "val",
+        "complete": True,
+        "metrics": dict(value.metrics),
+        "conditions": conditions,
+        "items": items,
+    }
+
+
 class AHEAttributionGate(SimpleHillclimbGate):
+    def run(self, request, ctx):
+        manifest = (getattr(request, "stage_notes", None) or {}).get("manifest")
+        cand_val = request.candidate_val
+        parent_val = request.parent_val
+        if isinstance(cand_val, ValScore) or isinstance(parent_val, ValScore):
+            cand_cond = _extract_conditions_id(cand_val)
+            parent_cond = _extract_conditions_id(parent_val)
+            if (cand_cond or parent_cond) and cand_cond != parent_cond:
+                raise InvalidEvaluationResult("Candidate and parent validation conditions_id mismatch")
+        metric = ctx.config.get("primary_metric") if ctx.config else None
+        return self.decide(
+            _as_attribution_report(cand_val, metric),
+            _as_attribution_report(parent_val, metric),
+            ctx,
+            manifest=manifest,
+        )
+
     @staticmethod
-    def decide(candidate_val, parent_val, ctx):
+    def decide(candidate_val, parent_val, ctx, *, manifest=None):
+        if manifest is None:
+            raise ValueError("AHEAttributionGate requires manifest")
         metric = ctx.config["primary_metric"]
         report = verdicts(
-            ctx.inputs["manifest"],
+            manifest,
             task_scores(parent_val, metric),
             task_scores(candidate_val, metric),
         )

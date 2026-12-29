@@ -12,6 +12,7 @@ from pathlib import Path
 
 from corsi.contracts.benchmark import Task, execution_spec, validate_execution_input, validate_metrics
 from corsi.contracts.models import FileAccess, ScopeSpec
+from corsi.contracts.recipe import orchestrator_key, orchestrator_ref
 from corsi.kernel.component_identity import recipe_identity
 from corsi.kernel.dispatch.worker import ExecutionFailed, ProcessExecutor, decode
 from corsi.kernel.evaluation.evaluator import Recovery
@@ -25,6 +26,7 @@ from corsi.substrate.configuration import json_copy
 from corsi.substrate.metering.llm_meter import UsageMeter, UsageRecorder
 from corsi.substrate.metering.pricing import PriceCatalog
 from corsi.substrate.preparation import PreparationContext
+from corsi.substrate.process.pythonpath import WorkspaceImportScope, effective_pythonpath_override
 from corsi.substrate.storage._archive_storage import (
     artifact_digest,
     durable_publish,
@@ -187,9 +189,9 @@ def _validate_prepared(value, directory, config):
     splits = {task.split for task in tasks}
     from corsi.orchestration.assembly import required_training_splits
 
-    use = config["orchestrator"]["use"]
-    required = required_training_splits(use)
-    if use == "evaluation":
+    orch_ref = orchestrator_ref(config["orchestrator"])
+    required = required_training_splits(orch_ref)
+    if orch_ref.is_builtin and orch_ref.use == "evaluation":
         valid_splits = bool({"val", "test"} & splits)
     elif config["loop"]["max_attempts"] or "val" not in required:
         valid_splits = required <= splits
@@ -363,6 +365,7 @@ def _behavior(config):
     result = copy.deepcopy(config)
     result.pop("name", None)
     result.pop("observability", None)
+    result.pop("pythonpath", None)
     if result.get("loop", {}).get("scheduling") is not None:
         from corsi.substrate.configuration import scheduling_options
 
@@ -417,7 +420,11 @@ class PreparedRun:
 
     @property
     def orchestrator_use(self):
-        return self._identity["config"]["orchestrator"]["use"]
+        return orchestrator_key(self._identity["config"]["orchestrator"])
+
+    @property
+    def orchestrator_config(self):
+        return copy.deepcopy(self._identity["config"]["orchestrator"])
 
     def run(self, *, recover_train=None, recover_ahe_validation=None):
         """Run evolution, optionally continuing a pending Train or AHE Validation evaluation."""
@@ -425,10 +432,11 @@ class PreparedRun:
         flow = self._identity["config"]["orchestrator"]
         from corsi.orchestration.assembly import required_training_splits
 
+        orch_ref = orchestrator_ref(flow)
         train_only = (
-            "val" not in required_training_splits(flow["use"])
-            or flow["use"] == "ahe"
-            or (flow["use"] == "ace" and flow["config"]["mode"] == "online")
+            "val" not in required_training_splits(orch_ref)
+            or (orch_ref.is_builtin and orch_ref.use == "ahe")
+            or (orch_ref.is_builtin and orch_ref.use == "ace" and flow.get("config", {}).get("mode") == "online")
         )
         required_split = "train" if train_only else "val"
         if not any(task.split == required_split for task in self._kernel.tasks):
@@ -490,6 +498,7 @@ def _assemble(
     log_stack,
     validated=None,
     execution_environment=None,
+    pythonpath_override=None,
 ):
     identity_file = directory / recipe_identity_path()
     identity = json.loads(read_regular(directory, recipe_identity_path())) if identity_file.exists() else None
@@ -497,6 +506,7 @@ def _assemble(
         identity = recipe_identity(identity)
     if identity is not None and not resume:
         raise RunConflict("Run already exists; use resume_run")
+    effective_override = effective_pythonpath_override(pythonpath_override)
     if identity is None:
         if recipe is None:
             raise RunConflict("Recipe is required to complete initial identity capture")
@@ -506,34 +516,63 @@ def _assemble(
         if pending.exists() and any(not p.name.startswith(".archive-") or not p.is_file() for p in pending.iterdir()):
             raise RunConflict("Unrecognized initialization artifacts")
         config = json.loads(json.dumps(recipe.config, sort_keys=True))
-        current = validated if validated is not None else normalize_recipe(config, base_dir=directory, frozen=True)
+        scope_paths = (
+            list(effective_override) if effective_override is not None else list(config.get("pythonpath") or ())
+        )
+        log_stack.enter_context(WorkspaceImportScope(scope_paths))
+        current = (
+            validated
+            if validated is not None
+            else normalize_recipe(
+                config,
+                base_dir=directory,
+                frozen=True,
+                pythonpath_override=effective_override,
+            )
+        )
         differences = _differences(recipe.implementations, current.implementations, "implementations")
         if differences:
             raise RunConflict("Selected implementation changed since loading: " + ", ".join(differences))
         started = time.time()
+        persisted_config = json.loads(json.dumps(recipe.config, sort_keys=True))
         identity = dict(
             run_id=f"corsi-{uuid.uuid4().hex}",
-            config=config,
+            config=persisted_config,
             implementations=recipe.implementations,
             started_at=started,
-            deadline=started + config["loop"]["total_timeout"] if config["loop"]["total_timeout"] else None,
-            expected_root=_source_snapshot(config["target"], config["scope"]).snapshot_id,
+            deadline=started + persisted_config["loop"]["total_timeout"]
+            if persisted_config["loop"]["total_timeout"]
+            else None,
+            expected_root=_source_snapshot(persisted_config["target"], persisted_config["scope"]).snapshot_id,
         )
         from corsi.orchestration.assembly import operator_slots
 
-        _, fixed = operator_slots(config["orchestrator"]["use"])
+        _, fixed = operator_slots(config["orchestrator"])
         if fixed:
             identity["fixed_operator_stages"] = sorted(fixed)
         pending.mkdir(exist_ok=True)
         durable_publish(identity_file, encode_json(identity))
     else:
         config = copy.deepcopy(identity["config"])
+        scope_paths = (
+            list(effective_override) if effective_override is not None else list(config.get("pythonpath") or ())
+        )
+        log_stack.enter_context(WorkspaceImportScope(scope_paths))
         if recipe is not None:
             if "observability" in recipe.config:
                 config["observability"] = recipe.config["observability"]
             else:
                 config.pop("observability", None)
-        current = validated if validated is not None else normalize_recipe(config, base_dir=directory, frozen=True)
+        current = (
+            validated
+            if validated is not None
+            else normalize_recipe(
+                config,
+                base_dir=directory,
+                frozen=True,
+                pythonpath_override=effective_override,
+            )
+        )
         differences = _differences(identity["implementations"], current.implementations, "implementations")
         if recipe is not None:
             differences.extend(_differences(_behavior(config), _behavior(recipe.config)))
@@ -751,10 +790,18 @@ def _assemble(
     if experience:
         experience = dict(experience, operator=bound(experience["operator"], "experience.operator"))
     flow = config["orchestrator"]
+    bound_operators = {
+        k: (
+            [bound(item, f"orchestrator.operators.{k}[{idx}]") for idx, item in enumerate(v)]
+            if isinstance(v, list)
+            else bound(v, f"orchestrator.operators.{k}")
+        )
+        for k, v in flow["operators"].items()
+    }
     kernel = Kernel(
         archive,
         store,
-        {k: bound(v, f"orchestrator.operators.{k}") for k, v in flow["operators"].items()},
+        bound_operators,
         target,
         grader,
         tasks,
@@ -765,7 +812,10 @@ def _assemble(
         meter=meter,
         model=config["worker"],
         experience=experience,
-        orchestrator=dict(use=flow["use"], config=flow["config"]),
+        orchestrator={
+            **orchestrator_ref(flow).to_config_fields(),
+            **({"config": copy.deepcopy(flow["config"])} if "config" in flow else {}),
+        },
         execution=config.get("execution"),
         **({"pairwise": pairwise} if pairwise is not None else {}),
         **({"trainer": trainer} if trainer is not None else {}),

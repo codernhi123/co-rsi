@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import pytest
-import yaml
 
 from corsi.application.catalog import get_example, list_examples, load_catalog
 from corsi.application.experiment import load_experiment, plan_experiment
@@ -85,10 +84,11 @@ def test_init_project_generates_offline_project_and_switches_ga_presets(tmp_path
     assert plan["evaluation"]["benchmark"] == "searchqa"
 
 
-def test_default_compose_services_expose_slim_liteagent_runtime():
-    compose = yaml.safe_load((PROJECT / "compose.yaml").read_text(encoding="utf-8"))
-    assert list(compose["services"].keys()) == ["corsi-liteagent"]
-    svc = compose["services"]["corsi-liteagent"]
-    assert svc["image"] == "corsi-liteagent:latest"
-    assert svc["build"]["target"] == "liteagent"
-    assert svc["command"] == ["liteagent-acp"]
+def test_optional_liteagent_dockerfile_is_standard_oci_outside_package():
+    dockerfile = PROJECT / "containers" / "liteagent.Dockerfile"
+    assert dockerfile.is_file()
+    text = dockerfile.read_text(encoding="utf-8")
+    assert "syntax=" not in text
+    assert "--mount=type=cache" not in text
+    assert 'CMD ["liteagent-acp"]' in text
+    assert not (PROJECT / "compose.yaml").exists()

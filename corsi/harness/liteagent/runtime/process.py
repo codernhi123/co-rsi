@@ -5,7 +5,6 @@ import asyncio
 import json
 import os
 import sys
-import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +14,7 @@ from time import perf_counter
 from corsi.harness.liteagent import require_chat_completions
 from corsi.harness.liteagent.runtime.audit import TaskAudit, interrupted_delegations
 from corsi.substrate.process.supervision import ProcessRun, minimal_environment
+from corsi.substrate.sandbox.audit import recovered_rate_limits
 from corsi.substrate.telemetry.log_redaction import redact
 
 
@@ -111,8 +111,6 @@ async def execute_candidate(
         "session_id": session_id,
         "conversation_history": history,
     }
-    if config.get("worker_history"):
-        request["worker_history_deadline"] = time.time() + timeout
     runtime_tools = config.get("runtime_tools")
     if runtime_tools is not None:
         request["runtime_tools"] = runtime_tools
@@ -178,10 +176,11 @@ async def execute_candidate(
                 events.record(event)
         records = audit.get("records", [])
         recovered = bool(records) and not records[-1].get("error")
+        retried = recovered_rate_limits(records, require_endpoint=True) if runtime_tools is not None else set()
         failures = audit.get("violations", []) + [
             record["error"]
-            for record in records
-            if record.get("error") and not (recovered and record.get("retryable_timeout"))
+            for index, record in enumerate(records)
+            if record.get("error") and index not in retried and not (recovered and record.get("retryable_timeout"))
         ]
         if failures:
             error = "; ".join(filter(None, (error, "TrustedModelGateway: " + "; ".join(failures))))

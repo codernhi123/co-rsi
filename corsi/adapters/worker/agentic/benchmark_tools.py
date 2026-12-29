@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Thread
 
+from corsi.substrate.process.pythonpath import filtered_pythonpath_value
+
 MAX_REQUEST = 4 * 1024 * 1024
 
 
@@ -31,7 +33,10 @@ def serve(session, *, uid=None, process_group=os.getpgrp, require_listing=False)
                 result = session.dispatch(json.loads(raw))
             except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
                 result = dict(isError=True, content=[dict(type="text", text="Invalid tool request")])
-            self.wfile.write(json.dumps(result, allow_nan=False).encode() + b"\n")
+            try:
+                self.wfile.write(json.dumps(result, allow_nan=False).encode() + b"\n")
+            except OSError:
+                return
 
     with tempfile.TemporaryDirectory(prefix="corsi-tool-", dir="/tmp") as temporary:
         path = Path(temporary) / "s"
@@ -66,8 +71,11 @@ def _owned_peer(pid, group):
     for _ in range(32):
         if pid <= 1:
             return False
-        if os.getpgid(pid) == group:
-            return True
+        try:
+            if os.getpgid(pid) == group:
+                return True
+        except (ProcessLookupError, PermissionError):
+            return False
         parent = subprocess.run(
             ["/bin/ps", "-o", "ppid=", "-p", str(pid)],
             capture_output=True,
@@ -77,8 +85,35 @@ def _owned_peer(pid, group):
         )
         if parent.returncode != 0 or not parent.stdout.strip():
             return False
-        pid = int(parent.stdout.strip())
+        try:
+            pid = int(parent.stdout.strip())
+        except ValueError:
+            return False
     return False
+
+
+def stage_tools_mcp_spec(endpoint: Path, *, name: str = "corsi_stage"):
+    """Build a standard stdio ``McpServerSpec`` serving authorized stage tools and checkpoints."""
+    from corsi.contracts.acp import McpServerSpec
+
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    filtered_pp = filtered_pythonpath_value()
+    if filtered_pp:
+        env["PYTHONPATH"] = filtered_pp
+    return McpServerSpec(
+        name=name,
+        transport="stdio",
+        command=(
+            sys.executable,
+            "-m",
+            "corsi.adapters.shared.mcp_services",
+            "stage-tools",
+            str(endpoint),
+        ),
+        env=env,
+    )
 
 
 def native_arguments(agent, state, endpoint, *, timeout=1200):

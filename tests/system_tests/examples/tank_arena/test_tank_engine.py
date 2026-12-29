@@ -18,22 +18,33 @@ requires_node = pytest.mark.skipif(shutil.which("node") is None, reason="Game ex
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node >=22 required")
+@pytest.mark.parametrize(
+    "source",
+    [
+        "function act(o){while(true){}}",
+        "function act(o){return process.env}",
+        "function act(o){return this.constructor.constructor('return process')()}",
+    ],
+    ids=["infinite-loop", "process-env", "constructor-escape"],
+)
+def test_isolated_policy_host_rejects_timeout_and_host_objects(monkeypatch, source):
+    monkeypatch.setitem(sys.modules, "engine", engine)
+    source_path = PROJECT / "corsi/adapters/benchmark/games/tank/context/match.py"
+    Controller = runpy.run_path(str(source_path))["Controller"]
+    host = Controller()
+    try:
+        assert host.call(dict(source=source, seed=1))["ready"]
+        assert "error" in host.call(dict(observation={}))
+    finally:
+        host.close()
+    assert host.process.poll() is not None
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node >=22 required")
 def test_isolated_policy_hosts_timeout_imports_and_no_host_objects(monkeypatch):
     monkeypatch.setitem(sys.modules, "engine", engine)
     source_path = PROJECT / "corsi/adapters/benchmark/games/tank/context/match.py"
     Controller = runpy.run_path(str(source_path))["Controller"]
-    for source in (
-        "function act(o){while(true){}}",
-        "function act(o){return process.env}",
-        "function act(o){return this.constructor.constructor('return process')()}",
-    ):
-        host = Controller()
-        try:
-            assert host.call(dict(source=source, seed=1))["ready"]
-            assert "error" in host.call(dict(observation={}))
-        finally:
-            host.close()
-        assert host.process.poll() is not None
     host = Controller()
     try:
         source = "let n=0; function act(o){return {speech:[String(++n)],commands:[]}}"
@@ -131,7 +142,7 @@ def test_practice_native_and_python_share_frozen_role_and_budget(tmp_path, monke
             assert feedback["decision_count"] == len(full_trace["decisions"])
             assert feedback["decisions"] == full_trace["decisions"][:4]
             assert full_trace["decisions"] == sampled["decisions"]
-            for trace in (feedback, sampled):
+            for trace in (feedback, sampled):  # test-lint: allow-loop (checks both outputs of one practice call)
                 assert trace["role"] == role and trace["decisions"]
                 assert {"scores", "standings", "replay", "roster", "training"}.isdisjoint(trace)
             assert feedback["policy_sha256"] == sampled["policy_sha256"]

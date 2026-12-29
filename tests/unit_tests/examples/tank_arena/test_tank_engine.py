@@ -217,29 +217,33 @@ def test_supply_symmetry_score_ranking_and_fault_forfeit():
     assert a.standings()[0]["rank"] == 4
 
 
-def test_maps_are_reproducible_symmetric_and_have_connected_goals():
-    for seed in range(10):
-        a = Arena(seed)
-        assert a.initial_map == Arena(seed).initial_map
-        for y in range(a.size):
-            for x in range(a.size):
-                assert a.grid[y][x] == a.grid[x][a.size - 1 - y]
+@pytest.mark.parametrize("seed", list(range(10)))
+def test_maps_are_reproducible_symmetric_and_have_connected_goals(seed):
+    a = Arena(seed)
+    assert a.initial_map == Arena(seed).initial_map
+    asymmetric = [
+        (x, y)
+        for y in range(a.size)
+        for x in range(a.size)
+        if a.grid[y][x] != a.grid[x][a.size - 1 - y]
+    ]
+    assert not asymmetric, f"seed {seed} has asymmetric cells {asymmetric[:5]}"
 
-        middle = a.size // 2
-        goals = set(a.spawns) | {
-            (middle, middle),
-            (middle - 3, middle),
-            (middle + 3, middle),
-            (middle, middle - 3),
-            (middle, middle + 3),
-        }
-        reachable = {a.spawns[0]}
-        frontier = [a.spawns[0]]
-        while frontier:
-            x, y = frontier.pop()
-            neighbors = ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
-            for cell in neighbors:
-                if cell not in reachable and a.passable(*cell):
-                    reachable.add(cell)
-                    frontier.append(cell)
-        assert goals <= reachable, f"seed {seed} has unreachable goals {goals - reachable}"
+    middle = a.size // 2
+    goals = set(a.spawns) | {
+        (middle, middle),
+        (middle - 3, middle),
+        (middle + 3, middle),
+        (middle, middle - 3),
+        (middle, middle + 3),
+    }
+    reachable = {a.spawns[0]}
+    frontier = [a.spawns[0]]
+    while frontier:
+        x, y = frontier.pop()
+        neighbors = ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
+        for cell in neighbors:
+            if cell not in reachable and a.passable(*cell):
+                reachable.add(cell)
+                frontier.append(cell)
+    assert goals <= reachable, f"seed {seed} has unreachable goals {goals - reachable}"

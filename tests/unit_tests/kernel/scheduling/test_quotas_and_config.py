@@ -145,15 +145,6 @@ def test_three_tier_config_mapping_bottleneck_attribution_and_infeasible_fail_fa
     with pytest.raises(InfeasibleRequestError):
         scope.exclusive.check_feasible(ResourceRequest(domain="ascend_npu", count=4))
 
-    # Zero legacy tier: old concurrency/alias keys fail fast instead of falling back.
-    for legacy_cfg in (
-        {"max_operator_calls": 2},
-        {"max_active_workers": 2},
-        {"calls": 2, "executions": 2},
-    ):
-        with pytest.raises(ValueError, match=r"Unknown scheduling field\(s\)"):
-            resolve_scheduling_config(legacy_cfg)
-
     # Nested quotas and clock_budget reject unknown keys.
     with pytest.raises(ValueError, match=r"Unknown quotas\.model field\(s\)"):
         resolve_scheduling_config({"quotas": {"model": {"unknown_key": 1}}})
@@ -173,6 +164,19 @@ def test_three_tier_config_mapping_bottleneck_attribution_and_infeasible_fail_fa
     assert overlay.search_frontier == 2
     assert overlay.model_worker_limit == 2
     assert overlay.model_target_limit == 4
+
+
+@pytest.mark.parametrize(
+    "legacy_cfg",
+    [
+        {"max_operator_calls": 2},
+        {"max_active_workers": 2},
+        {"calls": 2, "executions": 2},
+    ],
+)
+def test_resolve_scheduling_config_rejects_legacy_keys(legacy_cfg):
+    with pytest.raises(ValueError, match=r"Unknown scheduling field\(s\)"):
+        resolve_scheduling_config(legacy_cfg)
 
     # quotas.model.base_backoff_sec and max_backoff_sec wire into ModelEndpointPool.
     backoff_cfg = resolve_scheduling_config(

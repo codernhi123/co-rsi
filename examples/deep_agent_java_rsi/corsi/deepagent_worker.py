@@ -1,7 +1,7 @@
 # coding: utf-8
 """CO-RSI Worker 模型客户端：从环境变量读取 OpenAI 兼容服务。
 
-演进阶段的 Diagnose / Optimize 算子通过 ``ctx.model.invoke(messages=...)`` 调用本类。
+演进阶段的 Diagnose / Optimize 算子通过 ``ctx.llm.invoke(messages=...)`` 调用本类。
 底层复用框架内置 ``AgentCoreClient``，这里只负责把环境变量名解析为连接参数，
 密钥本身从不写入 Recipe 或日志。
 """

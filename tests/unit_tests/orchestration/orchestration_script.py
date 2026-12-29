@@ -10,19 +10,23 @@ from corsi.contracts.models import OperatorContext, VersionSummary
 
 def scripted_runtime(*, candidate="child", guard=True, gate=True):
     """Only script boundary results; production code owns every decision."""
-    ops = SimpleNamespace(**{name: name for name in ("select", "rollout", "diagnose", "optimize", "filter", "gate")})
     results = dict(
         select=SimpleNamespace(parent_id="root"),
-        rollout={"evidence": "train"},
+        rollout=SimpleNamespace(reuse_result_id=None, task_ids=("train",), task_pool=None),
         diagnose=object(),
-        optimize={"snapshot_id": candidate},
+        optimize=(SimpleNamespace(snapshot_id=candidate or "root"), SimpleNamespace(tool_artifacts=())),
         filter=SimpleNamespace(accepted=guard, reason="guard"),
         gate=SimpleNamespace(accepted=gate, reason="gate"),
     )
     rt = Mock(
         spec=[
-            "operators",
-            "call",
+            "compute",
+            "edit",
+            "rollout",
+            "operator_spec",
+            "resolve_operators",
+            "view",
+            "state",
             "artifact",
             "context",
             "versions",
@@ -58,13 +62,17 @@ def scripted_runtime(*, candidate="child", guard=True, gate=True):
             "snapshot",
         ]
     )
-    rt.operators = ops
+    rt.operator_spec.side_effect = lambda slot: slot
+    rt.resolve_operators.return_value = {
+        name: name for name in ("select", "rollout", "diagnose", "optimize", "filter", "gate")
+    }
+    rt.view.side_effect = lambda sid: sid
+    rt.state = SimpleNamespace(view=lambda sid: sid, diff=lambda cand, against=None: SimpleNamespace(files=()))
     rt.artifact.return_value = None
-
-    def call_result(op, **kwargs):
-        return results[op]
-
-    rt.call.side_effect = call_result
+    rt.rollout_input.side_effect = lambda attempt, parent, ctx: {"tasks": (), "cached": ()}
+    rt.rollout.return_value = SimpleNamespace(report={"evidence": "train"})
+    rt.compute.side_effect = lambda key, op, **kwargs: results[op]
+    rt.edit.side_effect = lambda key, parent, op, **kwargs: results[op]
     rt.context.return_value = OperatorContext(call_id="attempt-0")
 
     def versions(ids):

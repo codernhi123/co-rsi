@@ -17,11 +17,12 @@ Reference repository:
 from __future__ import annotations
 
 import random
-from dataclasses import replace
 from statistics import mean
 
 from corsi.algorithm.evo_harness.config import normalize_config, prepare, validate_scope
+from corsi.contracts.models import DiagnoseInput, EditTask, FilterInput
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.orchestration.context import runtime_max_attempts, runtime_seed
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
@@ -62,38 +63,56 @@ def _batch_step(runtime, config: dict, step: int, current: str, batch_ids: tuple
         if item.get("status") == "graded" and isinstance((item.get("scores") or {}).get(metric), (int, float))
     ]
 
-    context = replace(
-        runtime.context(attempt, baseline=rollout if config["mode"] == "online" else None),
-        inputs={
-            "evo_harness": config,
-            "train_inputs": train_inputs,
-            "step": step,
-        },
-    )
-    common = dict(attempt=attempt, parent=current, ctx=context)
+    stage_notes = {
+        "evo_harness": config,
+        "step": step,
+    }
 
     try:
-        diagnosis = runtime.call(
-            runtime.operators.diagnose,
-            key=f"{attempt}:diagnose",
-            stage_input=dict(common, report=rollout),
+        diagnosis = runtime.compute(
+            f"{attempt}:diagnose",
+            runtime.operator_spec("diagnose"),
+            request=DiagnoseInput(
+                parent=runtime.view(current),
+                rollout=rollout,
+                train_inputs=train_inputs,
+                stage_notes=stage_notes,
+            ),
+            slot="diagnose",
+            role="diagnose",
         )
-        mutation = runtime.call(
-            runtime.operators.optimize,
-            key=f"{attempt}:optimize",
-            stage_input=dict(common, diagnosis=diagnosis, history=()),
+        new_snap, receipt = runtime.edit(
+            f"{attempt}:optimize",
+            current,
+            runtime.operator_spec("optimize"),
+            request=EditTask(
+                instruction=diagnosis.summary,
+                stage_notes=stage_notes,
+            ),
+            origin_parent_id=current,
+            slot="optimize",
         )
-        candidate = mutation["snapshot_id"]
-        if candidate is None:
+        candidate = new_snap.snapshot_id
+        if candidate == current and not receipt.tool_artifacts:
             runtime.finish_attempt(attempt, "no_change", "No Evo-Harness skill updates", parent=current)
             runtime.record(key, {"current_version": current, "batch_scores": batch_scores})
             return current, batch_scores
 
+        diff_obj = runtime.state.diff(candidate, against=current)
+        mutation = dict(snapshot_id=candidate, diff=encode(diff_obj.files))
         runtime.record_candidate(attempt, current, mutation, rollout)
-        check = runtime.call(
-            runtime.operators.filter,
-            key=f"{attempt}:filter",
-            stage_input=dict(common, mutation=mutation, report=rollout, history=()),
+        check = runtime.compute(
+            f"{attempt}:filter",
+            runtime.operator_spec("filter"),
+            request=FilterInput(
+                parent=runtime.view(current),
+                candidate=runtime.view(candidate),
+                diff=diff_obj,
+                rollout=rollout,
+            ),
+            target_snapshot_id=candidate,
+            slot="filter",
+            role="filter",
         )
         if not check.accepted:
             runtime.finish_attempt(attempt, "rejected_filter", check.reason, parent=current, candidate=candidate)
@@ -200,17 +219,17 @@ class EvoHarnessOrchestrator:
         selected = state["best"] if offline else state["current"]
         selected_eval = state["best_validation"] if offline else None
         runtime.promote(selected, key="evo_harness:promotion")
-        extra = {"evo_harness_mode": config["mode"]}
+        finish_kwargs = {"evo_harness_mode": config["mode"]}
         if not offline:
             streamed = state["streamed"]
-            extra["online_score"] = mean(streamed) if streamed else None
-            extra["online_tasks"] = len(streamed)
+            finish_kwargs["online_score"] = mean(streamed) if streamed else None
+            finish_kwargs["online_tasks"] = len(streamed)
         return runtime.finish_selected(
             reason,
             [selected],
             selected,
             selected_evaluation=selected_eval,
-            **extra,
+            **finish_kwargs,
         )
 
 

@@ -3,11 +3,13 @@
 
 import json
 import re
+from contextlib import ExitStack
 from pathlib import Path
 
 from corsi.kernel.assembly import _rules, recipe_identity_path
 from corsi.kernel.checkpoint.binding import checkpoint_for
 from corsi.kernel.state.run import validate
+from corsi.substrate.process.pythonpath import WorkspaceImportScope, active_pythonpath_override
 from corsi.substrate.storage._archive_storage import read_regular
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import SnapshotStore
@@ -44,8 +46,8 @@ def _value(archive, event):
     return json.loads(read_regular(archive.directory, event["artifacts"][0]["path"]))
 
 
-def candidates(archive, method):
-    codec = checkpoint_for(method)
+def candidates(archive, method, *, allow_fallback=False):
+    codec = checkpoint_for(method, allow_fallback=allow_fallback)
     rounds = codec.decision_rounds(archive)
     nodes = {}
     for node in codec.projections(archive):
@@ -97,13 +99,27 @@ def checkpoints(archive):
 
 def history(directory):
     archive, _, identity = open_source(directory)
-    return dict(
-        source_run_id=archive.run_id,
-        candidates=list(candidates(archive, identity["config"]["orchestrator"]["use"]).values()),
-        checkpoints=[
-            dict(source_run_id=archive.run_id, **event["metadata"]) for event in checkpoints(archive).values()
-        ],
-    )
+    override = active_pythonpath_override()
+    if override is not None:
+        scope_paths = list(override)
+    else:
+        scope_paths = [
+            entry
+            for entry in (identity["config"].get("pythonpath") or ())
+            if isinstance(entry, str) and entry and Path(entry).is_dir()
+        ]
+    with ExitStack() as stack:
+        if scope_paths:
+            stack.enter_context(WorkspaceImportScope(scope_paths))
+        return dict(
+            source_run_id=archive.run_id,
+            candidates=list(
+                candidates(archive, identity["config"]["orchestrator"], allow_fallback=True).values()
+            ),
+            checkpoints=[
+                dict(source_run_id=archive.run_id, **event["metadata"]) for event in checkpoints(archive).values()
+            ],
+        )
 
 
 def select(archive, method, *, source_run_id, node_id=None, snapshot_id=None, checkpoint_id=None):

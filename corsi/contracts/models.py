@@ -5,16 +5,18 @@ These are Python call contracts. Persistence and subprocess wire formats are
 defined by their own modules. Operator results still require boundary validation.
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, fields, is_dataclass
 from enum import StrEnum
 from pathlib import PurePosixPath
 from types import MappingProxyType
-from typing import Literal, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 from corsi.contracts.evaluation import EvalReport as EvalReport
 from corsi.contracts.evaluation import EvaluationConditions as EvaluationConditions
+from corsi.contracts.evaluation import RolloutBatch as RolloutBatch
 from corsi.contracts.evaluation import TaskEvalResult as TaskEvalResult
+from corsi.contracts.storage import AttemptOutcome, InsightKind, SnapshotTier
 
 
 class Stage(StrEnum):
@@ -203,9 +205,32 @@ class ParentSelection:
 
 
 @dataclass(frozen=True)
+class TaskPoolRef:
+    """Reference to a custom exploration task pool subject to decontamination."""
+
+    pool_id: str
+    tasks: tuple[Mapping[str, object], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.pool_id, str) or not self.pool_id.strip():
+            raise ValueError("TaskPoolRef.pool_id must be a nonempty string")
+        object.__setattr__(self, "tasks", tuple(MappingProxyType(dict(t)) for t in self.tasks))
+
+
+@dataclass(frozen=True)
 class RolloutPlan:
     task_ids: tuple[str, ...]
     reuse_result_id: str | None = None
+    repetitions: int = 1
+    temperature: float | None = None
+    grade: bool = True
+    capture_rl_tokens: bool = False
+    seed: int | None = None
+    task_pool: TaskPoolRef | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.repetitions, bool) or not isinstance(self.repetitions, int) or self.repetitions < 1:
+            raise ValueError("RolloutPlan.repetitions must be a positive integer")
 
 
 @dataclass(frozen=True)
@@ -234,6 +259,21 @@ class DiagnosisReport:
     summary: str  # Diagnostic summary text may use Markdown.
     findings: tuple[DiagnosticFinding, ...] = ()
     plan: str | None = None
+    coevolution_handoff: Mapping[str, Any] | None = None
+
+    @property
+    def task(self) -> "EditTask":
+        """Project this report into a standard cross-algorithm EditTask."""
+        focus_paths: list[str] = []
+        for finding in self.findings:
+            for path in getattr(finding, "paths", ()):
+                if path not in focus_paths:
+                    focus_paths.append(path)
+        return EditTask(
+            focus_paths=tuple(focus_paths),
+            instruction=self.summary,
+            coevolution_handoff=self.coevolution_handoff,
+        )
 
 
 @dataclass(frozen=True)
@@ -257,6 +297,252 @@ class ExperienceSummary:
 class Decision:
     accepted: bool
     reason: str
+    action: Literal["accept", "reject", "abort_proposal"] | None = None
+
+    def __post_init__(self) -> None:
+        resolved = ("accept" if self.accepted else "reject") if self.action is None else self.action
+        if resolved not in ("accept", "reject", "abort_proposal"):
+            raise ValueError(f"Unsupported Decision.action: {resolved!r}")
+        if self.accepted and resolved != "accept":
+            raise ValueError("Accepted Decision cannot carry a reject or abort_proposal action")
+        if not self.accepted and resolved == "accept":
+            raise ValueError("Rejected Decision cannot carry an accept action")
+        object.__setattr__(self, "action", resolved)
+
+
+@dataclass(frozen=True)
+class DiffStat:
+    """Compact summary of file and line counts in a snapshot diff."""
+
+    files_changed: int = 0
+    lines_added: int = 0
+    lines_deleted: int = 0
+
+
+@dataclass(frozen=True)
+class DecisionSummary:
+    """Compact persisted verdict from a Filter or Gate call (no val task details)."""
+
+    slot: str
+    accepted: bool
+    action: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class UnifiedDiff:
+    """Scope-filtered diff between two immutable snapshots."""
+
+    base_snapshot_id: str
+    target_snapshot_id: str
+    files: tuple[FileChange, ...] = ()
+    patch: str = ""
+    fingerprint: str = ""
+    stat: DiffStat = field(default_factory=DiffStat)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CandidateRecord:
+    """RunState records row: stores both scratch attempts and retained lineage nodes."""
+
+    snapshot_id: str
+    base_snapshot_id: str
+    origin_parent_id: str
+    step_key: str
+    tier: SnapshotTier
+    outcome: AttemptOutcome
+    parents: tuple[str, ...] = ()
+    focus_paths: tuple[str, ...] = ()
+    intent: str = ""
+    diff_fingerprint: str = ""
+    diff_stat: DiffStat = field(default_factory=DiffStat)
+    filter_trail: tuple[DecisionSummary, ...] = ()
+    train_metrics: Mapping[str, float] = field(default_factory=dict)
+    train_task_scores: Mapping[str, float] = field(default_factory=dict)
+    gate_summary: DecisionSummary | None = None
+    child_scratch_count: int = 0
+    child_retained_count: int = 0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "parents", tuple(self.parents))
+        object.__setattr__(self, "focus_paths", tuple(self.focus_paths))
+        object.__setattr__(self, "filter_trail", tuple(self.filter_trail))
+        object.__setattr__(self, "train_metrics", MappingProxyType(dict(self.train_metrics)))
+        object.__setattr__(self, "train_task_scores", MappingProxyType(dict(self.train_task_scores)))
+
+
+@dataclass(frozen=True, kw_only=True)
+class ValScore:
+    """Restricted validation ledger row (readable only by Select and Gate)."""
+
+    snapshot_id: str
+    evaluation_id: str
+    conditions_id: str
+    metrics: Mapping[str, float] = field(default_factory=dict)
+    per_task_scores: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "metrics", MappingProxyType(dict(self.metrics)))
+        object.__setattr__(self, "per_task_scores", MappingProxyType(dict(self.per_task_scores)))
+
+
+@dataclass(frozen=True, kw_only=True)
+class Insight:
+    """Key-less anonymous insight anchored to real snapshot IDs."""
+
+    insight_id: str = ""
+    kind: InsightKind = "pitfall"
+    scope_globs: tuple[str, ...] = ("*",)
+    summary: str = ""
+    evidence_ids: tuple[str, ...] = ()
+    supersedes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "scope_globs", tuple(self.scope_globs))
+        object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
+        object.__setattr__(self, "supersedes", tuple(self.supersedes))
+
+
+@dataclass(frozen=True)
+class EditTask:
+    """Typed per-call instruction passed to OptimizeOperator without private plan JSON."""
+
+    focus_paths: tuple[str, ...] = ()
+    instruction: str = ""
+    feedback: tuple[str, ...] = ()
+    shared_workspace: Mapping[str, Any] | None = None
+    evolution_tree: Mapping[str, Any] | None = None
+    coevolution_handoff: Mapping[str, Any] | None = None
+    stage_notes: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "focus_paths", tuple(self.focus_paths))
+        object.__setattr__(self, "feedback", tuple(self.feedback))
+
+    def with_feedback(self, item: str) -> "EditTask":
+        return EditTask(
+            focus_paths=self.focus_paths,
+            instruction=self.instruction,
+            feedback=(*self.feedback, item),
+            shared_workspace=self.shared_workspace,
+            evolution_tree=self.evolution_tree,
+            coevolution_handoff=self.coevolution_handoff,
+            stage_notes=self.stage_notes,
+        )
+
+
+@dataclass(frozen=True)
+class EditReceipt:
+    """Typed summary returned by EditOperator after modifying a workspace."""
+
+    summary: str = ""
+    changed_paths: tuple[str, ...] = ()
+    tool_artifacts: tuple[dict[str, Any], ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "changed_paths", tuple(self.changed_paths))
+        object.__setattr__(self, "tool_artifacts", tuple(self.tool_artifacts))
+
+
+@dataclass(frozen=True)
+class OpSpec:
+    """One operation submitted inside a runtime.map_ops wave."""
+
+    key: str
+    operator: object
+    request: object
+    target_snapshot_id: str | None = None
+    base_snapshot_id: str | None = None
+    origin_parent_id: str | None = None
+    slot: str | None = None
+    role: str | None = None
+    label: str | None = None
+    config_override: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class BudgetSnapshot:
+    """Read-only point-in-time snapshot of metering budget state."""
+
+    tokens_used: int = 0
+    token_limit: int | None = None
+    cost_used: float = 0.0
+    cost_limit: float | None = None
+    exhausted: bool = False
+    stop_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class SelectInput:
+    """Standard input envelope for SelectOperator under orthogonal primitives."""
+
+    step: int = 0
+    allow_pair: bool = False
+    versions: tuple[VersionSummary, ...] | None = None
+    history: tuple[AttemptSummary, ...] = ()
+    parent_count: int | None = None
+    evolution_tree: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class RolloutInput:
+    """Standard input envelope for RolloutOperator under orthogonal primitives."""
+
+    parent_id: str
+    task_ids: tuple[str, ...] = ()
+    tasks: tuple[TrainTask, ...] | None = None
+    cached_results: tuple[CachedRollout, ...] | None = None
+
+
+@dataclass(frozen=True)
+class DiagnoseInput:
+    """Standard input envelope for DiagnoseOperator under orthogonal primitives."""
+
+    parent: ScopeView
+    rollout: EvalReport | RolloutBatch | None = None
+    focus_paths: tuple[str, ...] = ()
+    train_inputs: Mapping[str, Any] = field(default_factory=dict)
+    coevolution_handoff: Mapping[str, Any] | None = None
+    shared_workspace: Mapping[str, Any] | None = None
+    evolution_tree: Mapping[str, Any] | None = None
+    selected_parents: tuple[str, ...] = ()
+    joint_branches: tuple[Mapping[str, Any], ...] = ()
+    joint_parent_views: tuple[ScopeView, ...] = ()
+    diagnosis_repair: Mapping[str, Any] | None = None
+    stage_notes: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class FilterInput:
+    """Standard input envelope for FilterOperator under orthogonal primitives."""
+
+    parent: ScopeView
+    candidate: ScopeView
+    diff: UnifiedDiff | tuple[FileChange, ...]
+    intent: str = ""
+    rollout: EvalReport | RolloutBatch | None = None
+    candidate_report: Any = None
+    comparison_snapshot_ids: tuple[str, ...] | None = None
+    tool_artifacts: tuple[dict[str, Any], ...] = ()
+    benchmark_tool_receipts: tuple[dict[str, Any], ...] = ()
+    declared_paths: tuple[str, ...] | None = None
+    screened_siblings: tuple[str, ...] = ()
+    comparison_paths: tuple[str, ...] | None = None
+    candidate_values: Mapping[str, str] | None = None
+    reference_values: tuple[Mapping[str, str], ...] = ()
+    stage_notes: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class GateInput:
+    """Standard input envelope for GateOperator under orthogonal primitives."""
+
+    candidate_val: ValScore | EvalReport
+    parent_val: ValScore | EvalReport
+    pairwise_report: dict[str, Any] | None = None
+    full_feedback: bool = False
+    coevolution_handoff: Mapping[str, Any] | None = None
+    stage_notes: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -282,11 +568,20 @@ ConfigValue: TypeAlias = str | int | float | bool | None
 
 @dataclass(frozen=True, kw_only=True)
 class OperatorContext:
-    """Call identity, scalar configuration and stage-visible structured inputs."""
+    """Unified operator context: scalar config, RunState view, slot_state and compute ports."""
 
     call_id: str
     config: Mapping[str, ConfigValue] = field(default_factory=dict)
-    inputs: Mapping[str, object] = field(default_factory=dict)
+    state: Any = None
+    slot_state: Any = None
+    llm: Any = None
+    models: Mapping[str, Any] = field(default_factory=dict)
+    agent: Any = None
+    trainer: Any = None
+    model_catalog: Any = None
+    record: Callable[[str, object], None] | None = None
+    last_receipt: Mapping[str, Any] | None = None
+    save_receipt: Callable[[Mapping[str, Any]], None] | None = None
 
     def __post_init__(self) -> None:
         config = dict(self.config)
@@ -296,7 +591,17 @@ class OperatorContext:
         ):
             raise TypeError("Operator config requires string keys and scalar values")
         object.__setattr__(self, "config", MappingProxyType(config))
-        object.__setattr__(self, "inputs", MappingProxyType(dict(self.inputs)))
+
+
+def to_plain_data(value: Any) -> Any:
+    """Convert dataclasses (including MappingProxyType fields), mappings, and sequences to plain data."""
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: to_plain_data(getattr(value, f.name)) for f in fields(value)}
+    if isinstance(value, Mapping):
+        return {k: to_plain_data(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [to_plain_data(item) for item in value]
+    return value
 
 
 # Deprecated import names; serialized values always use Scope.

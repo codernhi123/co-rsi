@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
@@ -13,12 +14,15 @@ def _make_tool_caller(url: str, token: str, timeout: float, tool_name: str):
     async def _call(args: dict[str, Any], _invocation: Any) -> str:
         import httpx
 
+        # Reject invalid model-supplied JSON before classifying transport errors.
+        payload = {"name": tool_name, "arguments": args}
+        body = json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
         try:
             async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
                 response = await client.post(
                     url,
-                    json={"name": tool_name, "arguments": args},
-                    headers={"Authorization": f"Bearer {token}"},
+                    content=body,
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 )
         except Exception:
             raise EnvironmentChannelError(f"Interactive environment tool channel unavailable: {tool_name}") from None

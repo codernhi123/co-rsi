@@ -48,7 +48,7 @@ Target 归档候选工程，按 `evaluation.benchmark.config.eval.command` 执�
 先构建镜像（首次或改代码后）：
 
 ```powershell
-docker build -f corsi/substrate/container/runtime/Dockerfile --target liteagent -t corsi-liteagent:latest .
+docker build -f containers/liteagent.Dockerfile --target liteagent -t corsi-liteagent:latest .
 ```
 
 准备挂载点：数据集、RSIagent 检出、场景目录、运行目录：

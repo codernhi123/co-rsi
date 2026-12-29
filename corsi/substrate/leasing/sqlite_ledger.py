@@ -804,6 +804,7 @@ class SqliteLedger:
             expected_seq = int(row["max_seq"]) + 1
             if seq != expected_seq:
                 raise LedgerError(f"Non-monotonic decision seq for {stream_id}: expected {expected_seq}, got {seq}")
+            normalized_successors = dict(successors) if isinstance(successors, Mapping) else list(successors)
             conn.execute(
                 """
                 INSERT INTO decision_records (
@@ -817,7 +818,7 @@ class SqliteLedger:
                     seq,
                     _json_dumps(list(consumed)),
                     _json_dumps(list(cancelled)),
-                    _json_dumps(list(successors)),
+                    _json_dumps(normalized_successors),
                     _json_dumps(state),
                     int(champion_generation),
                     ts,
@@ -828,7 +829,7 @@ class SqliteLedger:
                 "seq": seq,
                 "consumed": list(consumed),
                 "cancelled": list(cancelled),
-                "successors": list(successors),
+                "successors": normalized_successors,
                 "state": state,
                 "champion_generation": int(champion_generation),
                 "created_at": ts,

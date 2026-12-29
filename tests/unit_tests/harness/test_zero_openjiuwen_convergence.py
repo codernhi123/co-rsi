@@ -466,7 +466,7 @@ def test_local_target_acp_runs_interactive_env_lifecycle(tmp_path, monkeypatch):
 
 @pytest.mark.unit
 def test_container_dockerfile_does_not_build_corsi_wheel():
-    dockerfile = (_WORKTREE_ROOT / "corsi/substrate/container/runtime/Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (_WORKTREE_ROOT / "containers/liteagent.Dockerfile").read_text(encoding="utf-8")
     assert "uv build --wheel" not in dockerfile
     assert "corsi-*.whl" not in dockerfile
     assert "--no-build-isolation" not in dockerfile

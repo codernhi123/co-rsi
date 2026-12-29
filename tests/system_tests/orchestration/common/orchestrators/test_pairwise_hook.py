@@ -38,11 +38,11 @@ def test_pairwise_report_reaches_decide_paired_once_and_is_metered(recipe_config
     (call,) = before
     with resume_run(directory) as run:
         result = run.run()
-        gate_start = run._kernel.journal.get("attempt-0:gate:start:0")
-        candidate_gate, parent_gate, pairwise, _ = decode(gate_start["args"])
-        assert candidate_gate == call["context"]["candidate_gate"]
-        assert parent_gate == call["context"]["parent_gate"]
-        assert pairwise == committed["report"]
+        gate_identity = run._kernel.journal.get("call:attempt-0:gate:identity")
+        gate_input = decode(gate_identity["input"])
+        assert gate_input["candidate_gate"] == call["context"]["candidate_gate"]
+        assert gate_input["parent_gate"] == call["context"]["parent_gate"]
+        assert gate_input["pairwise"] == committed["report"]
         (grading,) = [
             fact
             for fact in UsageRecorder(run._kernel.archive).facts()

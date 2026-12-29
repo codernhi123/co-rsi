@@ -2,15 +2,23 @@
 """Consolidated RRSI measurement, screening, proposal, and recipe policy tests."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from corsi.algorithm.rrsi.operators._rrsi import REJECTION_REASON_LIMIT, judge, measurement, validate_edits
 from corsi.algorithm.rrsi.operators.filter.rrsi_critic import RRSICritic
-from corsi.algorithm.rrsi.operators.optimize.rrsi_patch import RRSIPatch
+from corsi.algorithm.rrsi.operators.optimize.rrsi_patch import RRSIPatch, experience_history
 from corsi.algorithm.rrsi.orchestrator import _rejected_edits
-from corsi.contracts.interfaces import FilterContext, OptimizeContext
-from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, FileChange, ScopeView
+from corsi.contracts.models import (
+    CandidateRecord,
+    DecisionSummary,
+    DiagnosisReport,
+    DiagnosticFinding,
+    FileChange,
+    OperatorContext,
+    ScopeView,
+)
 from corsi.orchestration.operator.optimize.direct_llm_patch import FileOperationError
 from tests.support.paths import PROJECT
 from tests.unit_tests.algorithm.rrsi.policy_cases import Model, Workspace, config, report
@@ -81,13 +89,13 @@ def test_normal_screening_rejections_record_bound_public_feedback():
     artifacts = {}
     reason = " \n" + "r" * (REJECTION_REASON_LIMIT + 50) + "\n"
     answer = json.dumps(dict(accept=False, reason=reason, components=[]))
-    ctx = FilterContext(
+    ctx = OperatorContext(
         call_id="attempt",
         config=dict(
             rrsi_feedback=json.dumps(feedback),
             mutation_metadata=json.dumps(dict(schema="corsi.rrsi.proposal.v1", parent_id="parent", edits=[edit])),
         ),
-        model=Model(answer if mode == "critic" else RuntimeError("No model call expected")),
+        llm=Model(answer if mode == "critic" else RuntimeError("No model call expected")),
         record=artifacts.__setitem__,
     )
     critic = RRSICritic(deny_patterns=["forbidden"] if mode == "domain" else [])
@@ -147,13 +155,13 @@ def test_domain_rules_inspect_plus_prefixed_added_text_before_model_calls():
         operation=dict(op="replace", path=path, old_text="original", new_text=content),
     )
     artifacts = {}
-    ctx = FilterContext(
+    ctx = OperatorContext(
         call_id="attempt",
         config=dict(
             rrsi_feedback=json.dumps(dict(edit_budget=1, components={"prompt": [path]}, untried=[])),
             mutation_metadata=json.dumps(dict(schema="corsi.rrsi.proposal.v1", parent_id="parent", edits=[edit])),
         ),
-        model=Model(RuntimeError("Domain rejection must not call the model")),
+        llm=Model(RuntimeError("Domain rejection must not call the model")),
         record=artifacts.__setitem__,
     )
     decision = RRSICritic(deny_patterns=["forbidden"]).check(
@@ -198,10 +206,10 @@ def test_visible_binary_files_are_explicitly_omitted_without_allowing_text_rewri
         components={"prompt": ["prompts/**"], "reference": ["reference.bin"]},
         untried=[],
     )
-    ctx = OptimizeContext(
+    ctx = OperatorContext(
         call_id="attempt",
         config={"rrsi_feedback": json.dumps(feedback)},
-        model=Model(json.dumps(dict(edits=[edit]))),
+        llm=Model(json.dumps(dict(edits=[edit]))),
         record=artifacts.__setitem__,
     )
     if write_binary:
@@ -219,7 +227,7 @@ def test_visible_binary_files_are_explicitly_omitted_without_allowing_text_rewri
     assert workspace.files["reference.bin"] == b"\xff\xfe\x00"
 
 
-def test_patch_and_critic_bind_manifest_to_actual_candidate():
+def _prepared_rrsi_critic_candidate():
     workspace = Workspace()
     parent = ScopeView("parent", workspace.files)
     feedback = dict(edit_budget=1, components={"prompt": ["prompts/**"]}, untried=["prompt"])
@@ -234,14 +242,13 @@ def test_patch_and_critic_bind_manifest_to_actual_candidate():
         ),
     )
     artifacts = {}
-    ctx = OptimizeContext(
+    ctx = OperatorContext(
         call_id="attempt",
         config={"rrsi_feedback": json.dumps(feedback)},
-        model=Model(json.dumps(dict(edits=[edit]))),
+        llm=Model(json.dumps(dict(edits=[edit]))),
         record=artifacts.__setitem__,
     )
     RRSIPatch("improve reliability").optimize(workspace, DiagnosisReport("parent", "train only"), ctx)
-    assert workspace.files["prompts/system.md"] == b"improved instruction"
     candidate = ScopeView("child", workspace.files)
     mutation_metadata = artifacts.get("mutation-metadata")
     assert isinstance(mutation_metadata, dict), "Missing mutation-metadata record"
@@ -249,9 +256,15 @@ def test_patch_and_critic_bind_manifest_to_actual_candidate():
         rrsi_feedback=json.dumps(feedback),
         mutation_metadata=json.dumps(mutation_metadata),
     )
-    verdict = json.dumps(dict(accept=True, reason="one general mechanism", components=["prompt"]))
-    guard = FilterContext(call_id="attempt", config=options, model=Model(verdict), record=artifacts.__setitem__)
     diff = (FileChange("prompts/system.md", "modified"),)
+    return workspace, parent, candidate, diff, options, artifacts
+
+
+def test_patch_and_critic_bind_manifest_to_actual_candidate():
+    workspace, parent, candidate, diff, options, artifacts = _prepared_rrsi_critic_candidate()
+    assert workspace.files["prompts/system.md"] == b"improved instruction"
+    verdict = json.dumps(dict(accept=True, reason="one general mechanism", components=["prompt"]))
+    guard = OperatorContext(call_id="attempt", config=options, llm=Model(verdict), record=artifacts.__setitem__)
     assert RRSICritic().check(parent, candidate, diff, {}, guard).accepted
     filter_metadata = artifacts.get("filter-metadata")
     assert isinstance(filter_metadata, dict), "Missing filter-metadata record"
@@ -259,10 +272,20 @@ def test_patch_and_critic_bind_manifest_to_actual_candidate():
     hidden = ScopeView("other", {"prompts/system.md": b"undeclared instruction"})
     with pytest.raises(ValueError, match="differs"):
         RRSICritic().check(parent, hidden, diff, {}, guard)
-    for invalid in ("partial JSON", RuntimeError("provider disconnected")):
-        guard = FilterContext(call_id="attempt", config=options, model=Model(invalid), record=artifacts.__setitem__)
-        with pytest.raises((ValueError, RuntimeError)):
-            RRSICritic().check(parent, candidate, diff, {}, guard)
+
+
+@pytest.mark.parametrize(
+    ("invalid", "expected_exc"),
+    [
+        ("partial JSON", ValueError),
+        (RuntimeError("provider disconnected"), RuntimeError),
+    ],
+)
+def test_critic_rejects_invalid_model_responses(invalid, expected_exc):
+    _, parent, candidate, diff, options, artifacts = _prepared_rrsi_critic_candidate()
+    guard = OperatorContext(call_id="attempt", config=options, llm=Model(invalid), record=artifacts.__setitem__)
+    with pytest.raises(expected_exc):
+        RRSICritic().check(parent, candidate, diff, {}, guard)
 
 
 def test_complete_review_limit_and_reserved_slots_are_enforced_before_calls():
@@ -281,10 +304,10 @@ def test_complete_review_limit_and_reserved_slots_are_enforced_before_calls():
             calls.append(kwargs)
             return '{"edits": []}'
 
-    ctx = OptimizeContext(
+    ctx = OperatorContext(
         call_id="test",
         config={"rrsi_feedback": json.dumps(feedback)},
-        model=CountingModel(),
+        llm=CountingModel(),
         record=lambda *_: None,
     )
     with pytest.raises(ValueError, match="complete-review"):
@@ -313,10 +336,10 @@ def test_proposer_receives_full_findings_without_losing_plain_summary():
     diagnosis = DiagnosisReport("parent", "Plain summary remains available", findings)
     feedback = dict(edit_budget=1, components={"prompt": ["prompts/**"]}, untried=["prompt"])
     artifacts = {}
-    ctx = OptimizeContext(
+    ctx = OperatorContext(
         call_id="attempt",
         config={"rrsi_feedback": json.dumps(feedback)},
-        model=RecordingModel(),
+        llm=RecordingModel(),
         record=artifacts.__setitem__,
     )
     RRSIPatch("improve reliability").optimize(Workspace(), diagnosis, ctx)
@@ -375,20 +398,51 @@ def test_proposer_receives_only_bounded_gate_experience_projection():
         )
         for index in range(43)
     )
+    candidate_records = tuple(
+        CandidateRecord(
+            snapshot_id=f"child-{index}",
+            base_snapshot_id="parent",
+            origin_parent_id="parent",
+            step_key=f"attempt-{index}",
+            tier="scratch",
+            outcome="rejected_by_gate",
+            intent="private intent text",
+            train_task_scores={"train-1": 0.1},
+            gate_summary=DecisionSummary(
+                slot="gate", accepted=False, action="reject", reason="private gate reason"
+            ),
+        )
+        for index in range(43)
+    )
     feedback = dict(edit_budget=1, components={"prompt": ["prompts/**"]}, untried=["prompt"])
-    ctx = OptimizeContext(
+    ctx = OperatorContext(
         call_id="attempt",
         config={"rrsi_feedback": json.dumps(feedback)},
-        experiences=records,
-        model=RecordingModel(),
+        state=SimpleNamespace(records=lambda: candidate_records),
+        llm=RecordingModel(),
         record=lambda *_: None,
     )
     RRSIPatch("improve reliability").optimize(Workspace(), DiagnosisReport("parent", "train"), ctx)
     payload = json.loads(calls[0][1]["content"])
-    history = payload["experience_history"]
+    rec_history = payload["experience_history"]
+    assert rec_history["total"] == 43 and rec_history["omitted"] == 3
+    assert len(rec_history["records"]) == 40
+    assert rec_history["records"][0] == {
+        "attempt_id": "attempt-3",
+        "parent_id": "parent",
+        "candidate_id": "child-3",
+        "status": "rejected_by_gate",
+        "gate_accepted": False,
+    }
+    rec_visible = json.dumps(rec_history)
+    assert "private intent text" not in rec_visible
+    assert "train-1" not in rec_visible
+    assert "private gate reason" not in rec_visible
+    history = experience_history(records)
     assert history["total"] == 43 and history["omitted"] == 3
     assert len(history["records"]) == 40 and history["records"][0]["attempt_id"] == "attempt-3"
-    assert history["records"][0]["evaluations"][0]["metrics"] == {"score": 0.7}
+    assert "evaluations" not in history["records"][0]
+    assert history["records"][0]["gate_accepted"] is False
     visible = json.dumps(history)
     private_values = (
         "private task text",
@@ -396,5 +450,81 @@ def test_proposer_receives_only_bounded_gate_experience_projection():
         "private/evidence",
         "test-audit",
         "answer",
+        '"metrics"',
+        "0.7",
     )
     assert all(secret not in visible for secret in private_values)
+
+
+def test_rrsi_critic_and_patch_standalone_generic_fallback():
+    from corsi.contracts.models import EditTask, FilterInput
+
+    workspace = Workspace()
+    records = {}
+    patch_ctx = OperatorContext(
+        call_id="generic-opt",
+        config={},
+        llm=Model(
+            json.dumps(
+                {
+                    "operations": [
+                        {
+                            "op": "replace",
+                            "path": "prompts/system.md",
+                            "old_text": "general instruction",
+                            "new_text": "verify intermediate steps",
+                        }
+                    ]
+                }
+            )
+        ),
+        record=records.__setitem__,
+    )
+    receipt = RRSIPatch("improve reliability").edit(
+        workspace,
+        EditTask(focus_paths=("prompts/system.md",), instruction="Add verification step"),
+        patch_ctx,
+    )
+    assert workspace.files["prompts/system.md"] == b"verify intermediate steps"
+    assert receipt.summary
+
+    parent = ScopeView("parent", {"prompts/system.md": b"general instruction"})
+    candidate = ScopeView("child", {"prompts/system.md": b"verify intermediate steps"})
+    critic_records = {}
+    critic_ctx = OperatorContext(
+        call_id="generic-filter",
+        config={},
+        llm=Model(json.dumps({"accept": True, "reason": "Clean reusable verification step"})),
+        record=critic_records.__setitem__,
+    )
+    decision = RRSICritic().run(
+        FilterInput(
+            parent=parent,
+            candidate=candidate,
+            diff=(FileChange("prompts/system.md", "modified"),),
+            intent="Add verification step",
+            rollout={"split": "train", "metrics": {"score": 0.5}},
+        ),
+        critic_ctx,
+    )
+    assert decision.accepted is True
+    assert "Clean reusable" in decision.reason
+
+    reject_records = {}
+    reject_ctx = OperatorContext(
+        call_id="generic-filter-reject",
+        config={},
+        llm=Model(json.dumps({"accept": False, "reason": "Overfits task answer"})),
+        record=reject_records.__setitem__,
+    )
+    rejected = RRSICritic().run(
+        FilterInput(
+            parent=parent,
+            candidate=candidate,
+            diff=(FileChange("prompts/system.md", "modified"),),
+            intent="Add answer",
+        ),
+        reject_ctx,
+    )
+    assert rejected.accepted is False
+    assert "Overfits" in rejected.reason

@@ -81,11 +81,16 @@ def test_mixed_rrsi_uses_findings_and_resumes_without_repeating_calls(tmp_path):
         first_rollout = runtime.evaluation_report("attempt-0:train")
         sibling = "attempt-1"
         runtime.start(sibling)
-        replayed = runtime.call(
-            runtime.operators.rollout,
-            key=f"{sibling}:rollout",
-            stage_input=runtime.rollout_input(sibling, run.root_id, runtime.context(sibling)),
+        from corsi.contracts.models import RolloutPlan
+
+        task_ids = tuple(task[0] for task in first_rollout["conditions"]["tasks"])
+        replayed_batch = runtime.rollout(
+            f"{sibling}:rollout",
+            run.root_id,
+            plan=RolloutPlan(task_ids=task_ids, reuse_result_id=first_rollout["evaluation_id"]),
+            attempt=sibling,
         )
+        replayed = replayed_batch.report
         assert replayed["evaluation_id"] == first_rollout["evaluation_id"]
         assert replayed["items"] == first_rollout["items"]
     current_workers = worker_log.read_text().splitlines()
@@ -129,7 +134,7 @@ def test_advanced_gate_and_kernel_rrsi_rules_both_apply(tmp_path):
         # The configured Gate accepts this gain, but the Kernel cost rule rejects it.
         saved_gate = run._kernel.journal.get("attempt-0:gate")
         assert decode(saved_gate["value"]).accepted is True
-        for attempt in ("attempt-2", "attempt-3"):
+        for attempt in ("attempt-2", "attempt-3"):  # test-lint: allow-loop (asserts multiple attempts from one run)
             event = run._kernel.archive.get(attempt + ":terminal")["event"]
             assert event["status"] == "rejected_gate"
             assert decode(run._kernel.journal.get(attempt + ":gate")["value"]).accepted is False
@@ -172,7 +177,7 @@ def test_invalid_native_diagnosis_never_reaches_mutation_or_gate(tmp_path):
         assert all(e["event"]["stage"] == "diagnose" for e in terminals)
         assert len(terminals) == 2
         for index in range(2):
-            for stage in ("select", "rollout", "diagnose"):
+            for stage in ("select", "rollout:plan", "diagnose"):
                 assert run._kernel.journal.get(f"call:attempt-{index}:{stage}:identity") is not None
             for stage in ("optimize", "filter", "gate"):
                 assert run._kernel.journal.get(f"attempt-{index}:{stage}") is None

@@ -227,7 +227,11 @@ CO-RSI's ACE, GEPA, OPRO and AHE diagnosis and optimization operators use
 method-specific instructions under library/operators/diagnose/ and
 library/operators/optimize/. The original method projects are listed below.
 
-  ACE (ace/_prompts.py): reflection fields and add-only playbook curation.
+  ACE (corsi/algorithm/ace/operators/optimize/ace_playbook_updater.py,
+  corsi/algorithm/ace/operators/diagnose/ace_playbook_reflector.py):
+  reflection fields, add-only playbook curation, sectioned bullets, and usage
+  counters adapted and modified for CO-RSI.
+  License: Apache License, Version 2.0
   https://github.com/ace-agent/ace/tree/82709de050e1db6e6ef2f07bcb0393560b94992a
 
   GEPA (gepa/_prompts.py): reflective revision using task feedback.

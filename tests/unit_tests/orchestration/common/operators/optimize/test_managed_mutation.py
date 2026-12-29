@@ -5,9 +5,10 @@ import json
 
 import pytest
 
-from corsi.contracts.models import DiagnosisReport, OperatorContext
+from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.kernel.dispatch.worker import ExecutionFailed
 from corsi.orchestration.runtime import OrchestrationRuntime
+from corsi.substrate.storage.snapshot_store import ScopeViolation
 from tests.support.operator_pipeline import make_kernel
 
 
@@ -27,7 +28,8 @@ from tests.support.operator_pipeline import make_kernel
 def test_failed_mutation_batch_never_commits_partial_candidate(tmp_path, operations, kind):
     kernel, root = make_kernel(tmp_path, response=json.dumps(dict(operations=operations)))
     snapshots = set(kernel.snapshots.directory.iterdir())
-    with pytest.raises(ExecutionFailed, match=kind):
+    expected_exc = ScopeViolation if kind == "ScopeViolation" else ExecutionFailed
+    with pytest.raises(expected_exc, match=kind):
         call_optimize(kernel, root.snapshot_id)
     assert set(kernel.snapshots.directory.iterdir()) == snapshots
     assert kernel.journal.get("call:attempt-0:optimize:terminal")["status"] == "failed"
@@ -38,7 +40,7 @@ def test_failed_mutation_batch_never_commits_partial_candidate(tmp_path, operati
 
 def test_model_invalid_response_is_saved_without_candidate(tmp_path):
     kernel, root = make_kernel(tmp_path, response="not JSON")
-    with pytest.raises(ExecutionFailed, match="InvalidOperatorOutput"):
+    with pytest.raises(InvalidOperatorOutput, match="InvalidOperatorOutput"):
         call_optimize(kernel, root.snapshot_id)
     terminal = kernel.journal.get("call:attempt-0:optimize:terminal")
     assert terminal["status"] == "failed"
@@ -96,17 +98,16 @@ def test_managed_workspace_counts_each_write_and_commits_only_complete_batch(rec
 
 
 def call_optimize(kernel, parent):
+    from corsi.contracts.models import EditTask
+
     runtime = OrchestrationRuntime(kernel)
     attempt = "attempt-0"
     runtime.start(attempt, parent=parent)
-    return runtime.call(
-        runtime.operators.optimize,
-        key=f"{attempt}:optimize",
-        stage_input=dict(
-            attempt=attempt,
-            parent=parent,
-            diagnosis=DiagnosisReport(parent, "Improve the solver"),
-            ctx=OperatorContext(call_id=attempt),
-            history=(),
-        ),
+    cand_snap, _receipt = runtime.edit(
+        f"{attempt}:optimize",
+        parent,
+        runtime.resolve_operators()["optimize"],
+        slot="optimize",
+        request=EditTask(instruction="Improve the solver"),
     )
+    return {"snapshot_id": cand_snap.snapshot_id}

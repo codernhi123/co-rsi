@@ -77,7 +77,7 @@ class Monitor:
         if any(p.is_symlink() for p in (self.directory, *self.directory.parents)):
             raise ValueError("Meta agent directory cannot use symlinks")
         self.config = configuration(config)
-        if PROMPT_PARAMETER in self.config["allow"] and identity["config"]["orchestrator"]["use"] != "default":
+        if PROMPT_PARAMETER in self.config["allow"] and identity["config"]["orchestrator"].get("use") != "default":
             raise ValueError("Prompt repair currently requires the default serial orchestrator")
         self.read, self.diagnose, self.submit = read, diagnose, submit
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)

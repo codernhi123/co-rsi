@@ -49,7 +49,7 @@ def workspace(tmp_path, monkeypatch):
             return dict(output=json.dumps(replies[index]), agent_usage=dict(complete=True))
 
         ctx = SimpleNamespace(
-            model=SimpleNamespace(invoke=invoke),
+            llm=SimpleNamespace(invoke=invoke),
             record=records.__setitem__,
             config=dict(scope=json.dumps(scope)),
         )

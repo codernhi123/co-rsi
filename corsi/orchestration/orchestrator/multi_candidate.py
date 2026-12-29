@@ -3,9 +3,41 @@
 
 from dataclasses import dataclass
 
-from corsi.contracts.models import AttemptStatus, AttemptSummary, Stage
+from corsi.contracts.models import (
+    AttemptStatus,
+    AttemptSummary,
+    DiagnoseInput,
+    FilterInput,
+    GateInput,
+    RolloutInput,
+    SelectInput,
+    Stage,
+)
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.substrate.metering.llm_meter import BudgetExhausted
+
+
+def _compares_candidate_values(runtime) -> bool:
+    from collections.abc import Mapping
+
+    from corsi.kernel.runtime import operator_class
+
+    spec = runtime.operator_spec("filter")
+    items = spec if isinstance(spec, list) else ([spec] if spec is not None else [])
+    for item in items:
+        target = operator_class(item) if isinstance(item, Mapping) else item
+        if getattr(target, "comparison_inputs", False):
+            return True
+    return False
+
+
+def _unpack_edit_result(value, parent: str):
+    snap_or_id, receipt = value
+    snap_id = snap_or_id.snapshot_id if hasattr(snap_or_id, "snapshot_id") else snap_or_id
+    candidate = snap_id if snap_id != parent else None
+    tool_artifacts = tuple(getattr(receipt, "tool_artifacts", ()) or ())
+    return candidate, tool_artifacts
 
 
 @dataclass(frozen=True)
@@ -69,34 +101,47 @@ class MultiCandidateOrchestrator:
             return completed["attempts"]
         first = f"attempt-{index}-candidate-0"
         runtime.start(first)
-        ctx, ops = runtime.context(first), runtime.operators
-        select_input = runtime.load_state(f"{round_id}:select-input")
-        if select_input is None:
-            select_input = runtime.save_state(
+        ctx = runtime.context(first)
+        select_state = runtime.load_state(f"{round_id}:select-input")
+        if select_state is None:
+            select_state = runtime.save_state(
                 key=f"{round_id}:select-input",
                 value=dict(
-                    attempt=first,
                     versions=runtime.versions(versions),
                     history=tuple(history),
-                    ctx=ctx,
                 ),
             )
         try:
-            choice = runtime.call(
-                ops.select,
-                key=f"{first}:select",
-                stage_input=select_input,
+            choice = runtime.compute(
+                f"{first}:select",
+                runtime.operator_spec("select"),
+                request=SelectInput(
+                    versions=tuple(select_state["versions"]),
+                    history=tuple(select_state["history"]),
+                ),
+                slot="select",
+                role="select",
             )
             parent = choice.parent_id
-            rollout = runtime.call(
-                ops.rollout,
-                key=f"{first}:rollout",
-                stage_input=runtime.rollout_input(first, parent, ctx),
+            rollout_in = runtime.rollout_input(first, parent, ctx)
+            rollout_plan = runtime.compute(
+                f"{first}:rollout",
+                runtime.operator_spec("rollout"),
+                request=RolloutInput(
+                    parent_id=parent,
+                    tasks=rollout_in["tasks"],
+                    cached_results=rollout_in["cached"],
+                ),
+                slot="rollout",
+                role="rollout",
             )
-            diagnosis = runtime.call(
-                ops.diagnose,
-                key=f"{first}:diagnose",
-                stage_input=dict(attempt=first, parent=parent, ctx=ctx, report=rollout),
+            rollout = runtime.rollout(f"{first}:train", parent, plan=rollout_plan, attempt=first).report
+            diagnosis = runtime.compute(
+                f"{first}:diagnose",
+                runtime.operator_spec("diagnose"),
+                request=DiagnoseInput(parent=runtime.view(parent), rollout=rollout),
+                slot="diagnose",
+                role="diagnose",
             )
             plan = runtime.record(f"{round_id}:optimize-plan", dict(candidate_count=config["candidate_count"]))
         except FAILURES as exc:
@@ -104,10 +149,12 @@ class MultiCandidateOrchestrator:
             runtime.record(f"{round_id}:finished", dict(attempts=[first]))
             return [first]
         attempts = [f"attempt-{index}-candidate-{slot}" for slot in range(plan["candidate_count"])]
-        if config.get("pipeline") and not ops.compares_candidate_values():
+        compare = _compares_candidate_values(runtime)
+        if config.get("pipeline") and not compare:
             return MultiCandidateOrchestrator._run_pipelined_round(
                 runtime, round_id, attempts, first, parent, diagnosis, rollout, history
             )
+        opt_spec = runtime.operator_spec("optimize")
         for slot, attempt in enumerate(attempts):
             runtime.start(attempt)
             runtime.record(
@@ -119,16 +166,13 @@ class MultiCandidateOrchestrator:
             if runtime.terminal(attempt) is not None:
                 continue
             try:
-                runtime.call(
-                    ops.optimize,
-                    key=f"{attempt}:optimize",
-                    stage_input=dict(
-                        attempt=attempt,
-                        parent=parent,
-                        diagnosis=diagnosis,
-                        ctx=runtime.context(attempt),
-                        history=tuple(history),
-                    ),
+                runtime.edit(
+                    f"{attempt}:optimize",
+                    parent,
+                    opt_spec,
+                    request=diagnosis,
+                    origin_parent_id=parent,
+                    slot="optimize",
                 )
             except FAILURES as exc:
                 runtime.fail(attempt, str(exc))
@@ -136,58 +180,71 @@ class MultiCandidateOrchestrator:
         runtime.checkpoint("multi_candidate:generated")
         valid = []
         screened = []
-        compare = ops.compares_candidate_values()
+        parent_view = runtime.view(parent)
+        flt_spec = runtime.operator_spec("filter")
         for attempt in attempts:
             if runtime.terminal(attempt) is not None:
                 # A completed earlier slot still contributes its original verdict on resume.
-                if (
-                    compare
-                    and runtime.load_record(f"{attempt}:filter")
-                    and runtime.result(f"{attempt}:filter").accepted
-                ):
-                    screened.append(runtime.result(f"{attempt}:optimize")["snapshot_id"])
+                has_filter = runtime.load_record(f"{attempt}:filter") is not None
+                if compare and has_filter and runtime.result(f"{attempt}:filter").accepted:
+                    cand_id, _ = _unpack_edit_result(runtime.result(f"{attempt}:optimize"), parent)
+                    if cand_id is not None:
+                        screened.append(cand_id)
                 continue
-            mutation = runtime.result(f"{attempt}:optimize")
-            candidate = mutation["snapshot_id"]
+            candidate, tool_artifacts = _unpack_edit_result(runtime.result(f"{attempt}:optimize"), parent)
             try:
-                if candidate is None:
+                if candidate is None and not tool_artifacts:
                     runtime.finish_attempt(attempt, "no_change", "No actual diff", parent=parent)
                     continue
-                runtime.record_candidate(attempt, parent, mutation, rollout)
-                check = runtime.call(
-                    ops.filter,
-                    key=f"{attempt}:filter",
-                    stage_input=dict(
-                        attempt=attempt,
-                        parent=parent,
-                        mutation=mutation,
-                        report=rollout,
-                        ctx=runtime.context(attempt),
-                        history=tuple(history),
-                        **({"screened_siblings": tuple(screened)} if compare else {}),
+                if candidate is not None:
+                    diff = runtime.state.diff(candidate, against=parent)
+                    mutation = {"snapshot_id": candidate, "diff": encode(diff.files)}
+                    runtime.record_candidate(attempt, parent, mutation, rollout)
+                    cand_view = runtime.view(candidate)
+                    filter_diff = diff
+                else:
+                    cand_view = parent_view
+                    filter_diff = ()
+                check = runtime.compute(
+                    f"{attempt}:filter",
+                    flt_spec,
+                    request=FilterInput(
+                        parent=parent_view,
+                        candidate=cand_view,
+                        diff=filter_diff,
+                        rollout=rollout,
+                        screened_siblings=tuple(screened) if compare else (),
+                        tool_artifacts=tuple(tool_artifacts or ()),
                     ),
+                    target_snapshot_id=candidate,
+                    slot="filter",
+                    role="filter",
                 )
                 if check.accepted:
-                    valid.append(attempt)
-                    screened.append(candidate)
+                    if candidate is None:
+                        runtime.finish_attempt(attempt, "no_change", "No actual diff", parent=parent)
+                    else:
+                        valid.append(attempt)
+                        screened.append(candidate)
                 else:
                     runtime.finish_attempt(attempt, "rejected_filter", check.reason, parent=parent, candidate=candidate)
             except FAILURES as exc:
                 runtime.fail(attempt, str(exc))
+        gate_spec = runtime.operator_spec("gate")
         for attempt in valid:
-            candidate = runtime.result(f"{attempt}:optimize")["snapshot_id"]
+            candidate, _ = _unpack_edit_result(runtime.result(f"{attempt}:optimize"), parent)
             try:
                 child_report, parent_report = runtime.gate_reports(attempt, parent, candidate)
-                decision = runtime.call(
-                    ops.gate,
-                    key=f"{attempt}:gate",
-                    stage_input=dict(
-                        attempt=attempt,
-                        parent=parent,
-                        ctx=runtime.context(attempt),
-                        child_report=child_report,
-                        parent_report=parent_report,
+                decision = runtime.compute(
+                    f"{attempt}:gate",
+                    gate_spec,
+                    request=GateInput(
+                        candidate_val=child_report,
+                        parent_val=parent_report,
                     ),
+                    target_snapshot_id=candidate,
+                    slot="gate",
+                    role="gate",
                 )
                 runtime.conclude_gate(
                     attempt,
@@ -205,7 +262,10 @@ class MultiCandidateOrchestrator:
     @staticmethod
     def _run_pipelined_round(runtime, round_id, attempts, first, parent, diagnosis, rollout, history):
         """L1 candidate-level streaming overlap across Optimize -> Filter -> Evaluate -> Gate."""
-        ops = runtime.operators
+        opt_spec = runtime.operator_spec("optimize")
+        flt_spec = runtime.operator_spec("filter")
+        gate_spec = runtime.operator_spec("gate")
+        parent_view = runtime.view(parent)
         pending: dict[object, _PipelineTask] = {}
         eval_cache: dict[str, object] = {}
 
@@ -223,16 +283,16 @@ class MultiCandidateOrchestrator:
             except FAILURES as exc:
                 runtime.fail(attempt_id, str(exc))
                 return
-            gate_handle = runtime.submit_call(
-                ops.gate,
-                key=f"{attempt_id}:gate",
-                stage_input=dict(
-                    attempt=attempt_id,
-                    parent=parent,
-                    ctx=runtime.context(attempt_id),
-                    child_report=validated_child,
-                    parent_report=validated_parent,
+            gate_handle = runtime.submit_compute(
+                f"{attempt_id}:gate",
+                gate_spec,
+                request=GateInput(
+                    candidate_val=validated_child,
+                    parent_val=validated_parent,
                 ),
+                target_snapshot_id=cand_id,
+                slot="gate",
+                role="gate",
             )
             pending[gate_handle] = _PipelineTask(
                 stage="gate",
@@ -252,16 +312,13 @@ class MultiCandidateOrchestrator:
                 runtime.inherit(attempt, first, ("select", "rollout", "diagnose"))
             if runtime.terminal(attempt) is not None:
                 continue
-            handle = runtime.submit_call(
-                ops.optimize,
-                key=f"{attempt}:optimize",
-                stage_input=dict(
-                    attempt=attempt,
-                    parent=parent,
-                    diagnosis=diagnosis,
-                    ctx=runtime.context(attempt),
-                    history=tuple(history),
-                ),
+            handle = runtime.submit_edit(
+                f"{attempt}:optimize",
+                parent,
+                opt_spec,
+                request=diagnosis,
+                origin_parent_id=parent,
+                slot="optimize",
             )
             pending[handle] = _PipelineTask(stage="optimize", attempt=attempt)
 
@@ -279,34 +336,43 @@ class MultiCandidateOrchestrator:
                     runtime.fail(task.attempt, str(outcome.error))
                 continue
             if task.stage == "optimize":
-                mutation = outcome.value
-                candidate = mutation["snapshot_id"]
-                if candidate is None:
+                candidate, tool_artifacts = _unpack_edit_result(outcome.value, parent)
+                if candidate is None and not tool_artifacts:
                     runtime.finish_attempt(task.attempt, "no_change", "No actual diff", parent=parent)
                     continue
                 try:
-                    runtime.record_candidate(task.attempt, parent, mutation, rollout)
+                    if candidate is not None:
+                        diff = runtime.state.diff(candidate, against=parent)
+                        mutation = {"snapshot_id": candidate, "diff": encode(diff.files)}
+                        runtime.record_candidate(task.attempt, parent, mutation, rollout)
+                        cand_view = runtime.view(candidate)
+                        filter_diff = diff
+                    else:
+                        cand_view = parent_view
+                        filter_diff = ()
                 except FAILURES as exc:
                     runtime.fail(task.attempt, str(exc))
                     continue
-                handle = runtime.submit_call(
-                    ops.filter,
-                    key=f"{task.attempt}:filter",
-                    stage_input=dict(
-                        attempt=task.attempt,
-                        parent=parent,
-                        mutation=mutation,
-                        report=rollout,
-                        ctx=runtime.context(task.attempt),
-                        history=tuple(history),
+                handle = runtime.submit_compute(
+                    f"{task.attempt}:filter",
+                    flt_spec,
+                    request=FilterInput(
+                        parent=parent_view,
+                        candidate=cand_view,
+                        diff=filter_diff,
+                        rollout=rollout,
+                        tool_artifacts=tuple(tool_artifacts or ()),
                     ),
+                    target_snapshot_id=candidate,
+                    slot="filter",
+                    role="filter",
                 )
                 pending[handle] = _PipelineTask(stage="filter", attempt=task.attempt, candidate=candidate)
             elif task.stage == "filter":
-                if not outcome.value.accepted:
+                if not outcome.value.accepted or task.candidate is None:
                     runtime.finish_attempt(
                         task.attempt,
-                        "rejected_filter",
+                        "no_change" if outcome.value.accepted else "rejected_filter",
                         outcome.value.reason,
                         parent=parent,
                         candidate=task.candidate,

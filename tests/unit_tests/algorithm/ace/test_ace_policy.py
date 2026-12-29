@@ -110,6 +110,9 @@ def test_ace_stream_transfers_reflection_to_updates_and_selects():
         public_input: dict
 
     runtime = Mock()
+    runtime.operator_spec.side_effect = lambda s: s
+    runtime.view.side_effect = lambda s: s
+    runtime.state = SimpleNamespace(view=lambda s: s, diff=lambda c, against=None: SimpleNamespace(files=()))
     root = "root"
     tasks = [Task(key, "train", f"original-{key}", {"prompt": f"Question {key}"}) for key in ("first", "second")]
     val = Task("val", "val", "validation", {"prompt": "Validate"})
@@ -132,21 +135,27 @@ def test_ace_stream_transfers_reflection_to_updates_and_selects():
     original_reports = [train_report(task, 0) for task in tasks]
     retry_reports = [train_report(task, 1) for task in tasks]
     parents = [root, "curated-0"]
-    diagnoses = [SimpleNamespace(parent_snapshot_id=parent) for parent in parents]
-    results = []
+    diagnoses = [SimpleNamespace(parent_snapshot_id=parent, summary="") for parent in parents]
+    compute_results = []
+    edit_results = []
     for step, (original, diagnosis) in enumerate(zip(original_reports, diagnoses, strict=False)):
-        results.extend(
+        compute_results.extend(
             [
                 original,
                 SimpleNamespace(parent_snapshot_id=parents[step]),
                 diagnosis,
-                {"snapshot_id": f"tallied-{step}"},
                 SimpleNamespace(accepted=True),
-                {"snapshot_id": f"curated-{step}"},
                 SimpleNamespace(accepted=True),
             ]
         )
-    runtime.call.side_effect = results
+        edit_results.extend(
+            [
+                (SimpleNamespace(snapshot_id=f"tallied-{step}"), SimpleNamespace(tool_artifacts=())),
+                (SimpleNamespace(snapshot_id=f"curated-{step}"), SimpleNamespace(tool_artifacts=())),
+            ]
+        )
+    runtime.compute.side_effect = compute_results
+    runtime.edit.side_effect = edit_results
     baseline = {"complete": True, "metrics": {"score": 1}}
     below_baseline = {"complete": True, "metrics": {"score": 0}}
     runtime.evaluate.side_effect = (
@@ -158,26 +167,26 @@ def test_ace_stream_transfers_reflection_to_updates_and_selects():
     config = normalize_ace({"mode": mode, "eval_steps": 1})
     orchestrator.ACEOrchestrator().run(SimpleNamespace(runtime=runtime, root=root, config=config))
 
-    ops = runtime.operators
-    calls = runtime.call.call_args_list
-    assert [entry.args[0] for entry in calls] == [
-        ops.rollout,
-        ops.diagnose,
-        ops.diagnose,
-        ops.optimize,
-        ops.filter,
-        ops.optimize,
-        ops.filter,
+    compute_calls = runtime.compute.call_args_list
+    edit_calls = runtime.edit.call_args_list
+    assert [entry.args[1] for entry in compute_calls] == [
+        "rollout",
+        "diagnose",
+        "diagnose",
+        "filter",
+        "filter",
     ] * 2
+    assert len(edit_calls) == 4
     retry_calls = [entry for entry in runtime.evaluate.call_args_list if entry.args[2] == "train"]
     assert len(retry_calls) == 2 and runtime.artifact.call_count == 2
     for step, (task, retry_call) in enumerate(zip(tasks, retry_calls, strict=False)):
-        rollout, first, reflected, tally, tally_filter, curate, curate_filter = calls[step * 7 : step * 7 + 7]
+        rollout, first, reflected, tally_filter, curate_filter = compute_calls[step * 5 : step * 5 + 5]
+        tally, curate = edit_calls[step * 2 : step * 2 + 2]
         parent = parents[step]
-        assert rollout.kwargs["stage_input"]["parent"] == parent
+        assert rollout.kwargs["request"].parent_id == parent
         first_key = f"attempt-{step}-reflection-0:diagnose"
         reflected_key = f"attempt-{step}-reflection-1:diagnose"
-        assert [first.kwargs["key"], reflected.kwargs["key"]] == [first_key, reflected_key]
+        assert [first.args[0], reflected.args[0]] == [first_key, reflected_key]
         artifact_call = runtime.artifact.call_args_list[step]
         assert artifact_call.args == (first_key, "ace-reflection")
         assert artifact_call.kwargs == {"required": True}
@@ -203,22 +212,22 @@ def test_ace_stream_transfers_reflection_to_updates_and_selects():
             (first, original_reports[step], initial_inputs),
             (reflected, retry_reports[step], retry_inputs),
         ):
-            stage = entry.kwargs["stage_input"]
-            assert stage["parent"] == parent
-            assert stage["report"] is report
-            assert stage["inputs"] == {"train_inputs": inputs}
+            req = entry.kwargs["request"]
+            assert req.parent == parent
+            assert req.rollout is report
+            assert req.train_inputs == inputs
         for phase, update, check, update_parent, candidate in (
             ("tally", tally, tally_filter, parent, f"tallied-{step}"),
             ("curate", curate, curate_filter, f"tallied-{step}", f"curated-{step}"),
         ):
-            stage = update.kwargs["stage_input"]
-            assert stage["parent"] == update_parent and stage["inputs"] == {"operation": phase}
-            assert stage["diagnosis"] is diagnoses[step]
-            assert stage["diagnosis"].parent_snapshot_id == parent
-            reflection = stage["artifacts"]["reflection"]
+            assert update.args[1] == update_parent
+            edit_req = update.kwargs["request"]
+            assert edit_req.instruction == diagnoses[step].summary
+            assert edit_req.stage_notes["operation"] == phase
+            reflection = edit_req.stage_notes["reflection"]
             assert (reflection.call_key, reflection.name) == (reflected_key, "ace-reflection")
-            assert check.kwargs["stage_input"]["parent"] == update_parent
-            assert check.kwargs["stage_input"]["mutation"]["snapshot_id"] == candidate
+            assert check.kwargs["request"].parent == update_parent
+            assert check.kwargs["request"].candidate == candidate
 
     selected = root if mode == "offline" else "curated-1"
     assert [entry.args[0] for entry in runtime.activate.call_args_list] == [
@@ -253,6 +262,9 @@ def test_first_rollout_failure_is_recorded_before_stream_continues():
     from corsi.contracts.validation import InvalidOperatorOutput
 
     runtime = Mock()
+    runtime.operator_spec.side_effect = lambda s: s
+    runtime.view.side_effect = lambda s: s
+    runtime.state = SimpleNamespace(view=lambda s: s, diff=lambda c, against=None: SimpleNamespace(files=()))
     runtime.config = {"primary_metric": "score"}
     runtime.tasks = [
         SimpleNamespace(task_id=key, split="train", public_input={"prompt": key}) for key in ("first", "second")
@@ -263,12 +275,14 @@ def test_first_rollout_failure_is_recorded_before_stream_continues():
     records = {}
     runtime.record.side_effect = records.__setitem__
     runtime.load_record.side_effect = records.get
-    runtime.call.side_effect = [
+    runtime.compute.side_effect = [
         InvalidOperatorOutput("Unusable initial rollout"),
         {"conditions": {"tasks": [("second", "second")]}, "items": [{"status": "graded", "scores": {"score": 1}}]},
-        SimpleNamespace(parent_snapshot_id="root"),
-        {"snapshot_id": None},
-        {"snapshot_id": None},
+        SimpleNamespace(parent_snapshot_id="root", summary=""),
+    ]
+    runtime.edit.side_effect = [
+        (SimpleNamespace(snapshot_id="root"), SimpleNamespace(tool_artifacts=())),
+        (SimpleNamespace(snapshot_id="root"), SimpleNamespace(tool_artifacts=())),
     ]
     runtime.max_attempts = 2
     config = normalize_ace({"mode": "online"})
@@ -282,18 +296,16 @@ def test_first_rollout_failure_is_recorded_before_stream_continues():
         call.start("attempt-1-reflection-0", parent="root"),
     ]
     first_round_calls = [
-        entry
-        for entry in runtime.call.call_args_list
-        if entry.kwargs["stage_input"]["attempt"].startswith("attempt-0-")
+        entry for entry in runtime.compute.call_args_list if entry.args[0].startswith("attempt-0-")
     ]
     (failed_rollout,) = first_round_calls
-    assert failed_rollout.args == (runtime.operators.rollout,)
-    assert failed_rollout.kwargs["stage_input"]["attempt"] == "attempt-0-reflection-0"
-    assert failed_rollout.kwargs["stage_input"]["parent"] == "root"
-    resumed_rollout = runtime.call.call_args_list[1]
-    assert resumed_rollout.args == (runtime.operators.rollout,)
-    assert resumed_rollout.kwargs["stage_input"]["attempt"] == "attempt-1-reflection-0"
-    assert resumed_rollout.kwargs["stage_input"]["parent"] == "root"
+    assert failed_rollout.args[1] == "rollout"
+    assert failed_rollout.args[0] == "attempt-0-reflection-0:rollout"
+    assert failed_rollout.kwargs["request"].parent_id == "root"
+    resumed_rollout = runtime.compute.call_args_list[1]
+    assert resumed_rollout.args[1] == "rollout"
+    assert resumed_rollout.args[0] == "attempt-1-reflection-0:rollout"
+    assert resumed_rollout.kwargs["request"].parent_id == "root"
     assert "ace:original:0" not in records
     runtime.finish_selected.assert_called_once_with(
         "stream_finished",

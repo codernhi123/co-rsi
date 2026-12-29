@@ -2,12 +2,13 @@
 """Recover trusted gateway evidence independently of resource cleanup."""
 
 import json
+import re
 from pathlib import Path
 
 from .payload import decode_files
 
 
-def recovered_rate_limits(records):
+def recovered_rate_limits(records, *, require_endpoint=False):
     """Return rejected attempt indexes only for a matching, metered native retry."""
     from corsi.substrate.metering.external_usage import collect_usage, usage_is_complete
 
@@ -18,7 +19,17 @@ def recovered_rate_limits(records):
         request = row.get("request_audit") or {}
         if not isinstance(request, dict):
             return set()
-        identity = (row.get("model"), request.get("messages_sha256"), request.get("tool_count"))
+        endpoint = request.get("upstream_endpoint_sha256")
+        # Older native retries predate route digests. Interactive retries must prove the route.
+        if require_endpoint and not (isinstance(endpoint, str) and re.fullmatch(r"[0-9a-f]{64}", endpoint)):
+            success = None
+            continue
+        identity = (
+            row.get("model"),
+            request.get("messages_sha256"),
+            request.get("tool_count"),
+            endpoint,
+        )
         if row.get("retryable_rate_limit") is True and row.get("status_code") == 429:
             if success == identity and row.get("error") == "Model HTTP 429":
                 recovered.add(index)
@@ -35,7 +46,7 @@ def recovered_rate_limits(records):
     return recovered
 
 
-def verified_rate_limit_recovery(trace, usage):
+def verified_rate_limit_recovery(trace, usage, *, require_endpoint=False):
     """Only a rejected request followed by a metered retry may lack a receipt."""
     from dataclasses import asdict
 
@@ -57,7 +68,7 @@ def verified_rate_limit_recovery(trace, usage):
         return False
     if any(usage.get(key) != value for key, value in counters.items()):
         return False
-    retried = recovered_rate_limits(records)
+    retried = recovered_rate_limits(records, require_endpoint=require_endpoint)
     missing = {index for index in retried if records[index].get("usage") is None}
     return (
         len(missing) == observed.missing_usage_calls

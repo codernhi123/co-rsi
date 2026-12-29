@@ -14,7 +14,8 @@ from tests.system_tests.adapters.benchmark.hybrid.test_hybrid_coplay_recipe impo
 
 @pytest.mark.replay_e2e
 @pytest.mark.usefixtures("local_component_checks")
-def test_reward_batch_modes(recipe_config, tmp_path):
+@pytest.mark.parametrize("mode,status", [("official", "rejected_gate"), ("self", "promoted"), ("hybrid", "promoted")])
+def test_reward_batch_modes(recipe_config, tmp_path, mode, status):
     path = tmp_path / "batch.json"
     _write_confirmed_manifest(path)
     source = json.loads(path.read_text())
@@ -30,16 +31,15 @@ def test_reward_batch_modes(recipe_config, tmp_path):
     recipe_config["target"]["adapter"] = {"module": module, "name": "StrictReceiptTarget"}
     native = {"module": module, "name": "StrictReceiptNativeBenchmark", "config": {}}
     recipe_config["evaluation"]["benchmark"] = native
-    for mode, status in [("official", "rejected_gate"), ("self", "promoted"), ("hybrid", "promoted")]:
-        recipe_config["reward"] = {"mode": mode, "manifest": path.name}
-        log = tmp_path / f"{mode}.jsonl"
-        recipe_config["worker"]["client"]["config"] = {"log": str(log)}
-        recipe_path = tmp_path / f"{mode}.yaml"
-        recipe_path.write_text(yaml.safe_dump(recipe_config))
-        with create_run(load_recipe(recipe_path), run_dir=tmp_path / mode) as run:
-            result = run.run()
-            parent, candidate = run.candidates()
-            assert candidate["status"] == status
-            expected = parent if mode == "official" else candidate
-            assert result["selected_version"] == expected["snapshot_id"]
-        assert ("confirm_and_zero_collateral" in log.read_text()) == (mode != "official")
+    recipe_config["reward"] = {"mode": mode, "manifest": path.name}
+    log = tmp_path / f"{mode}.jsonl"
+    recipe_config["worker"]["client"]["config"] = {"log": str(log)}
+    recipe_path = tmp_path / f"{mode}.yaml"
+    recipe_path.write_text(yaml.safe_dump(recipe_config))
+    with create_run(load_recipe(recipe_path), run_dir=tmp_path / mode) as run:
+        result = run.run()
+        parent, candidate = run.candidates()
+        assert candidate["status"] == status
+        expected = parent if mode == "official" else candidate
+        assert result["selected_version"] == expected["snapshot_id"]
+    assert ("confirm_and_zero_collateral" in log.read_text()) == (mode != "official")

@@ -3,13 +3,173 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any, Protocol
+
+
+class RuntimePort(Protocol):
+    """Minimal orthogonal runtime surface exposed to external orchestrators."""
+
+    @property
+    def run_id(self) -> str:
+        ...
+
+    @property
+    def max_attempts(self) -> int:
+        ...
+
+    @property
+    def run_seed(self) -> int:
+        ...
+
+    @property
+    def state(self) -> Any:
+        ...
+
+    @property
+    def budget(self) -> Any:
+        ...
+
+    @property
+    def scope_spec(self) -> Any:
+        ...
+
+    def compute(
+        self,
+        key: str,
+        operator: Any,
+        *,
+        request: Any,
+        target_snapshot_id: str | None = None,
+        slot: str | None = None,
+        role: str | None = None,
+        label: str | None = None,
+        config_override: Mapping[str, Any] | None = None,
+        resource_request: Any = None,
+    ) -> Any:
+        ...
+
+    def submit_compute(
+        self,
+        key: str,
+        operator: Any,
+        *,
+        request: Any,
+        target_snapshot_id: str | None = None,
+        slot: str | None = None,
+        role: str | None = None,
+        label: str | None = None,
+        config_override: Mapping[str, Any] | None = None,
+        resource_request: Any = None,
+        settle_cancelled: bool = False,
+    ) -> Any:
+        ...
+
+    def edit(
+        self,
+        key: str,
+        base_snapshot: str,
+        editor: Any,
+        *,
+        request: Any,
+        origin_parent_id: str | None = None,
+        scope_override: Any = None,
+        slot: str = "optimize",
+        label: str | None = None,
+        config_override: Mapping[str, Any] | None = None,
+    ) -> Any:
+        ...
+
+    def submit_edit(
+        self,
+        key: str,
+        base_snapshot: str,
+        editor: Any,
+        *,
+        request: Any,
+        origin_parent_id: str | None = None,
+        scope_override: Any = None,
+        slot: str = "optimize",
+        label: str | None = None,
+        config_override: Mapping[str, Any] | None = None,
+        settle_cancelled: bool = False,
+    ) -> Any:
+        ...
+
+    def rollout(
+        self,
+        key: str,
+        snapshot_id: str,
+        *,
+        plan: Any = None,
+        task_ids: Any = None,
+        task_pool: Any = None,
+        repetitions: int | None = None,
+        seed: int | None = None,
+        temperature: float | None = None,
+        grade: bool = True,
+        capture_rl_tokens: bool = False,
+        label: str | None = None,
+        attempt: Any = None,
+    ) -> Any:
+        ...
+
+    def evaluate(
+        self,
+        key: str,
+        snapshot_id: str,
+        split: str,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        ...
+
+    def retain(
+        self,
+        key: str,
+        snapshot_id: str,
+        *,
+        parents: Any,
+        kind: str = "promoted",
+        evidence_ids: Any = (),
+        reason: str = "",
+    ) -> Any:
+        ...
+
+    def map_ops(self, key: str, specs: Any, *, max_concurrency: int | None = None) -> Any:
+        ...
+
+    def wait_any(self, handles: Any) -> Any:
+        ...
+
+    def cancel(self, handle: Any) -> Any:
+        ...
+
+    def load_state(self, key: str) -> Any:
+        ...
+
+    def save_state(self, *, key: str, value: Any) -> Any:
+        ...
+
+    def finish(self, reason: str, versions: Any) -> Any:
+        ...
+
+    def finish_selected(
+        self,
+        reason: str,
+        versions: Any,
+        selected: str | None,
+        *,
+        selected_evaluation: Any = None,
+        **fields: Any,
+    ) -> Any:
+        ...
 
 
 @dataclass(frozen=True)
 class OrchestrationContext:
     config: Mapping
     operators: object
-    runtime: object
+    runtime: RuntimePort | Any
     root: str
 
 

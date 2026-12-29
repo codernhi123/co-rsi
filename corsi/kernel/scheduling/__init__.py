@@ -37,6 +37,7 @@ from .quotas import (
     RunQuotaScope,
     SearchFrontierQuota,
 )
+from .stream import WorkStream
 
 __all__ = [
     "CallBatch",
@@ -64,6 +65,7 @@ __all__ = [
     "TRANSIENT_HTTP_CODES",
     "TeardownSubstate",
     "WaitReason",
+    "WorkStream",
     "build_run_quota_scope",
     "detect_cgroup_resources",
     "resolve_scheduling_config",

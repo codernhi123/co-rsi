@@ -124,8 +124,8 @@ def supervise(request):
 
 def _main():
     result = supervise(json.loads(sys.argv[1]))
-    sys.exit(result["code"] if result["cleanup_confirmed"] else 125)
+    return result["code"] if result["cleanup_confirmed"] else 125
 
 
 if __name__ == "__main__":
-    _main()
+    sys.exit(_main())

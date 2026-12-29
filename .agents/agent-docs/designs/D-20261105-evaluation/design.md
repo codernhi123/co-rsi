@@ -109,7 +109,7 @@ JiuwenSwarm 连续遇到已归档的网关 502 并在重试中超时时，内核
 3. 可重试失败先核对旧执行结束状态，再按对应阶段恢复计数和延迟；`grade` 重试复用已保存输出，`execute` 失败依可重试性决定是否重派。取消、预算、执行不确定和重试耗尽保留各自状态。
 4. 汇总记录计划数、实际覆盖和失败计分并保留完成性；Diagnose 与 Gate 消费各自的反馈投影。
 
-此外，ACE 的 Train 反思通过 `ACEReflectionBenchmark` 改变执行题面而不改原题评分含义（详见 [S-05](../../specs/S-05-evaluation-engine.md)），`TrainProbe` 测初筛所需的训练成绩，论文成对评测发生在父子 Gate 报告之后（见 [TrainProbe](../../../../corsi/kernel/evaluation/probe.py) 与 [论文场景](../D-20261112-paper-refinement/design.md)）。
+此外，ACE 的 Train 反思通过 `ACEReflectionBenchmark` 改变执行题面而不改原题评分含义（详见 [S-05](../../specs/S-05-evaluation-engine.md)）；旧 `TrainProbe` 已下线，初筛训练成绩由编排层显式调用 `rt.rollout` / `evaluate` 获取，论文成对评测发生在父子 Gate 报告之后（见 [论文场景](../D-20261112-paper-refinement/design.md)）。
 
 ### 2. V1 双包离线防作弊评测、护栏与复评
 

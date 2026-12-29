@@ -22,7 +22,7 @@ def test_probe_rejection_skips_candidate_val(recipe_config, tmp_path):
     assert result["attempts"][0]["terminal"]["event"]["status"] == "rejected_filter"
     assert "Train minibatch gain=" in result["attempts"][0]["terminal"]["event"]["reason"]
     calls = [json.loads(line) for line in (tmp_path / "run/target-calls.jsonl").read_text().splitlines()]
-    assert len(calls) == 4
+    assert len(calls) == 3
     assert sum(call["task"] == "val" for call in calls) == 1
 
 
@@ -44,15 +44,14 @@ def test_repeated_rejected_candidate_is_deduplicated_without_new_evaluations(rec
 
         requests = (tmp_path / "model.jsonl").read_text().splitlines()
         assert len(requests) == 4
-        (history,) = json.loads(json.loads(requests[-1])[1]["content"])["history"]
-        assert history == dict(
-            attempt_id="attempt-0",
-            parent_id=run.root_id,
-            candidate_id=candidate,
-            status="rejected_gate",
-            reason="rejected_gate",
-            failed_stage=None,
-        )
+        history_rows = json.loads(json.loads(requests[-1])[1]["content"])["history"]
+        attempt_rows = [row for row in history_rows if row.get("step_key") == "attempt-0:optimize"]
+        assert len(attempt_rows) == 1
+        assert attempt_rows[0]["base_snapshot_id"] == run.root_id
+        assert attempt_rows[0]["snapshot_id"] == candidate
+        assert attempt_rows[0]["tier"] == "scratch"
+        assert attempt_rows[0]["outcome"] == "rejected_by_gate"
+        assert attempt_rows[0]["gate_summary"]["accepted"] is False
         kernel = run._kernel
         assert kernel.journal.get("call:attempt-1:gate:identity") is None
         assert not kernel.archive.evaluation("attempt-1:candidate-val")
@@ -60,7 +59,7 @@ def test_repeated_rejected_candidate_is_deduplicated_without_new_evaluations(rec
             row["event"]["evaluation_id"].startswith("attempt-1:probe:")
             for row in kernel.archive.query(kind="evaluation_recorded")
         )
-    assert len((directory / "target-calls.jsonl").read_text().splitlines()) == 6
+    assert len((directory / "target-calls.jsonl").read_text().splitlines()) == 5
     assert result["usage"]["known_tokens"] == 120
 
 
@@ -92,7 +91,7 @@ def test_failed_probe_is_attempt_failure_not_a_low_score_rejection(recipe_config
     assert event["status"] == "failed"
     assert "Train probe failed" in event["reason"]
     calls = [json.loads(line) for line in (tmp_path / "run/target-calls.jsonl").read_text().splitlines()]
-    assert len(calls) == 4
+    assert len(calls) == 3
     assert sum(call["task"] == "val" for call in calls) == 1
 
 

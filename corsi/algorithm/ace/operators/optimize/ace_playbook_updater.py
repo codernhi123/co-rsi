@@ -1,11 +1,19 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""ACE-only tally and native ADD protocol on an instruction file suffix."""
+"""ACE-only tally and native ADD protocol on an instruction file suffix.
+
+Implements ACE's add-only playbook curation, sectioned bullets, and usage counters,
+adapted and modified for CO-RSI's operator and snapshot isolation contracts.
+
+Upstream: https://github.com/ace-agent/ace (Apache-2.0)
+Commit: 82709de050e1db6e6ef2f07bcb0393560b94992a
+"""
 
 import json
 import re
 
 from corsi.algorithm.ace.operators.optimize.ace_playbook_mutator import ACEPlaybookMutator
 from corsi.algorithm.ace.playbook import MARKER, parse_json, split
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, EditReceipt, EditTask
 from corsi.orchestration.operator.shared.structured_prompt import invoke
 
 PROMPT = """[ACE: curate] Add only new actionable insights missing from the playbook.
@@ -21,16 +29,60 @@ class ACEPlaybookUpdater(ACEPlaybookMutator):
 
     object_kind = "instruction"
 
-    def optimize(self, candidate, diagnosis, ctx):
+    def edit(self, workspace, request, ctx):
+        if isinstance(request, EditTask):
+            notes = dict(request.stage_notes or {})
+            feedback = "\n".join(request.feedback)
+            summary = f"{request.instruction}\n{feedback}".strip()
+            findings = (
+                (
+                    DiagnosticFinding(
+                        observation=request.instruction[:200] or "edit task",
+                        hypothesis=summary[:200] or "apply requested edit",
+                        task_ids=(),
+                        paths=tuple(request.focus_paths),
+                        components=(),
+                        insufficient_evidence="",
+                    ),
+                )
+                if request.focus_paths
+                else ()
+            )
+            diagnosis = DiagnosisReport(
+                parent_snapshot_id=notes.get("source_snapshot_id") or workspace.parent_id,
+                summary=summary,
+                findings=findings,
+            )
+        else:
+            diagnosis = request
+            notes = {}
+        self.optimize(
+            workspace,
+            diagnosis,
+            ctx,
+            operation=notes.get("operation"),
+            reflection=notes.get("reflection"),
+        )
+        return EditReceipt(summary=diagnosis.summary[:200])
+
+    def optimize(self, candidate, diagnosis, ctx, *, operation=None, reflection=None):
+        cfg = dict(getattr(ctx, "config", None) or {})
+        if operation is None or reflection is None or "ace" not in cfg:
+            if getattr(ctx, "llm", None) is not None:
+                from corsi.orchestration.operator.optimize.llm_patch_mutator import LLMPatchMutator
+
+                objective = self.objective or "Update the instruction playbook based on the edit request."
+                LLMPatchMutator(objective).optimize(candidate, diagnosis, ctx)
+                return
+            raise ValueError("ACEPlaybookUpdater requires operation and reflection in EditTask.stage_notes")
         path = self.optimization_object["paths"][0]
         if candidate.access(path) != "editable":
             raise ValueError("ACE instruction must be editable")
         original = candidate.read_bytes(path).decode("utf-8")
         prefix, book = split(original)
-        reflection, config = ctx.inputs["reflection"], json.loads(ctx.config["ace"])
+        config = json.loads(cfg["ace"])
         if reflection["source_snapshot_id"] != diagnosis.parent_snapshot_id:
             raise ValueError("ACE reflection does not match the diagnosis source")
-        operation = ctx.inputs["operation"]
         if operation == "tally":
             grown = tally(book, reflection["bullet_tags"])
         elif operation == "curate":

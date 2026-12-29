@@ -10,12 +10,11 @@ All user-facing commands run through `corsi` (or `uv run corsi` from a source ch
 | `corsi plan` | Resolve Agent or Workspace Recipe defaults and validate combinations without side effects | `--config`, `--format` |
 | `corsi prepare` | Prepare inputs, validate data/config, and save the resolved Recipe without running evolution or evaluation | `--output`, `--config` / `--recipe`, `--resume`, `--dataset-cache`, `--offline`, `--from-run`, `--resources` |
 | `corsi run` | Start or resume an evolution run | `--output`, `--config` / `--recipe` / `--resume`, `--dataset-cache`, `--offline`, `--audit-final` |
-| `corsi evaluate` | Evaluate a baseline, frozen transfer candidate, or recorded snapshot | `--output`, `--config` / `--recipe` / `--resume`, `--from-run`, `--resources`, `--snapshot`, `--split {train,val,test}`, `--evaluation-id` |
+| `corsi evaluate` | Evaluate a baseline, frozen transfer candidate, or recorded snapshot | `--output`, `--config` / `--resume`, `--from-run`, `--resources`, `--snapshot`, `--split {train,val,test}`, `--evaluation-id` |
 | `corsi report` | Read, refresh, index, or compare committed results | `--output`, `--refresh` / `--index` / `--compare BASELINE` |
 | `corsi doctor` | Inspect configuration and optionally probe supervision, components, Docker, or models | `--config` / `--recipe` / `--experiment`, `--active`, `--components`, `--deep`, `--probe-model`, `--strict`, `--offline`, `--image`, `--model-ref`, `--run-dir`, `--dataset-cache` |
 | `corsi example` | Browse official examples, inspect metadata, and fetch verified archives | Actions: `list`, `show`, `fetch` |
 | `corsi harness` | Inspect registered Harness capabilities and prepare optional managed environments | Actions: `list`, `setup` |
-| `corsi image` | Locally build, list, or prune cached Co-RSI runtime Docker images | Actions: `list`, `build`, `prune` |
 | `corsi agent` | Check local backends, expand experiment plans, or set up managed environments | Actions: `check`, `plan`, `setup` |
 | `corsi hotfix` | Inspect or queue a configuration patch for the next evolution round | `--output`, `--patch`, `--reason`, `--expected-revision` |
 | `corsi checkpoint` | List history or preview/create an independent branched run | Actions: `list`, `preview`, `create` |
@@ -26,17 +25,19 @@ All user-facing commands run through `corsi` (or `uv run corsi` from a source ch
 
 ## Subcommand details
 
-### `corsi init` / `corsi plan` / `corsi example` / `corsi harness` / `corsi image`
+### `corsi init` / `corsi plan` / `corsi example` / `corsi harness`
 
 - `corsi init [DIR] [--dir DIR] [--backend BACKEND] [--preset PRESET] [--force] [--format {text,json}]`: generate a minimal editable workspace (`recipe.yaml`, `.env.example`, `README.md`).
 - `corsi plan --config PATH [--format {text,json}]`: resolve Agent or Workspace Recipe defaults and validate `scope_limit` compatibility without side effects or model calls.
 - `corsi example {list,show,fetch}`: list official examples in the catalog, inspect metadata, or download verified (`SHA-256`) example archives.
 - `corsi harness {list,setup}`: list registered Harness backends, maturity tiers (`GA` / `Experimental`), and managed setup entry points.
-- `corsi image {list,build,prune}`: manage locally self-bootstrapped Co-RSI Docker runtime images.
+
+
+Optional OCI sandbox image builds use standard OCI CLIs directly against `containers/liteagent.Dockerfile`.
 
 ### `corsi agent`
 
-- `corsi agent check [--backend NAME] [--environment DIR] [--format {text,json}]`: check local backend resources and environment (`ready: true` means local checks passed; no model calls). Supported backends: `alfworld`, `appworld`, `liteagent`, `codex`, `dsh`, `claude`, `dsh-source`, `pi`, `pi-source`, `jiuwenswarm`, `jiuwenswarm-source`, `codex-source` (default: `liteagent`).
+- `corsi agent check [--backend NAME] [--environment DIR] [--format {text,json}]`: check local backend resources and environment (`ready: true` means local checks passed; no model calls). Supported backends: `liteagent`, `codex`, `dsh`, `claude`, `dsh-source`, `pi`, `pi-source`, `jiuwenswarm`, `jiuwenswarm-source`, `codex-source` (default: `liteagent`).
 - `corsi agent plan --config PATH [--format {text,json}]`: expand configuration and print source digests without downloading data or calling models. `--config` accepts a local YAML path.
 - `corsi agent setup --directory DIR [--backend NAME] [--source-cache DIR] [--offline] [--format {text,json}]`: prepare or verify a managed backend environment (`dsh-source`, `pi-source`, `jiuwenswarm`, `jiuwenswarm-source`, `codex-source`, `claude-source`).
 

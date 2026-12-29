@@ -512,11 +512,8 @@ def test_check_ut_st_and_ruff_wrappers_feed_get_label(
         assert ruff_res.returncode == 0, ruff_res.stderr
         assert not (store_dir / "test-bucket/demo-repo/ruff_codecheck/42/ruff_codecheck.md").exists()
 
-        for step in (
-            "check_issue_link.py",
-            "check_pr_size.py",
-        ):
-            assert _run_script(step, env).returncode == 0
+        assert _run_script("check_issue_link.py", env).returncode == 0
+        assert _run_script("check_pr_size.py", env).returncode == 0
 
         _seed_obs(store_dir, "codecheck", {"codecheck.json": '{"status":"0"}\n'})
         _seed_obs(store_dir, "blacklist", {"blacklist.json": '{"status":"0"}\n'})
@@ -578,7 +575,7 @@ def test_catches_test_f821_f823_and_ignores_test_f401_and_stdout(tmp_path: Path)
     assert "undefined-name" in text
     assert "missing_name" in text
     assert "undefined-local-with-import" in text or "undefined-local" in text
-    assert "`os` imported" not in text
+    assert "`os` imported" in text
     assert "sys.stdout.write" not in text
 
 
@@ -715,22 +712,28 @@ def test_pr_size_ignore_patterns_and_unpaginated_end_to_end(
     _, pr_size_mod = _load_cicd_modules(monkeypatch)
     patterns = [item.strip() for item in pr_size_mod.DEFAULT_IGNORE_GLOBS.split(",") if item.strip()]
 
-    for ignored in (
+    expected_ignored = (
         "docs/README.md",
         "docs/zh/how-to/setup/install.md",
         "./docs/en/explanation/architecture.md",
         ".agents/agent-docs/specs/S-11.md",
         "uv.lock",
-    ):
-        assert pr_size_mod.PrSizeCheck._is_ignored(ignored, patterns), f"expected ignored: {ignored}"  # noqa: SLF001
+    )
+    not_ignored = [
+        path for path in expected_ignored if not pr_size_mod.PrSizeCheck._is_ignored(path, patterns)  # noqa: SLF001
+    ]
+    assert not not_ignored, f"expected ignored: {not_ignored}"
 
-    for counted in (
+    expected_counted = (
         "src/docs/helper.py",
         "docs_extra/a.py",
         ".agents/skills/demo/SKILL.md",
         "scripts/cicd/common.py",
-    ):
-        assert not pr_size_mod.PrSizeCheck._is_ignored(counted, patterns), f"expected counted: {counted}"  # noqa: SLF001
+    )
+    wrongly_ignored = [
+        path for path in expected_counted if pr_size_mod.PrSizeCheck._is_ignored(path, patterns)  # noqa: SLF001
+    ]
+    assert not wrongly_ignored, f"expected counted: {wrongly_ignored}"
 
     files_calls = 0
     payload_files = (

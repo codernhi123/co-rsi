@@ -21,13 +21,14 @@ def test_defaults_and_debugger_off_needs_no_model():
     config["use_debugger"] = False
     ctx = SimpleNamespace(
         config=dict(ahe=json.dumps(config), primary_metric="score"),
-        inputs=dict(declined_edits=[], train_inputs={"a": {"prompt": "question"}}),
         record=lambda *_: None,
     )
     report = AHEDebugger().diagnose(
         SimpleNamespace(snapshot_id="parent"),
         dict(items=[dict(task_id="a", scores=dict(score=0))]),
         ctx,
+        declined_edits=[],
+        train_inputs={"a": {"prompt": "question"}},
     )
     assert json.loads(report.summary)["failures"] == ["a"]
 
@@ -44,13 +45,6 @@ def test_large_rollouts_keep_failure_details_and_debugger_overview(monkeypatch):
     monkeypatch.setattr("corsi.algorithm.ahe.operators.diagnose.ahe_debugger.invoke", debug)
     ctx = SimpleNamespace(
         config=dict(ahe=json.dumps(config), primary_metric="score"),
-        inputs=dict(
-            declined_edits=[],
-            train_inputs={
-                "a-success": {"prompt": "success " * 30000},
-                "z-failure": {"prompt": "failure question"},
-            },
-        ),
         record=lambda key, value: records.update({key: value}),
     )
     rollout = dict(
@@ -82,7 +76,16 @@ def test_large_rollouts_keep_failure_details_and_debugger_overview(monkeypatch):
             ),
         ]
     )
-    report = AHEDebugger().diagnose(SimpleNamespace(snapshot_id="parent"), rollout, ctx)
+    report = AHEDebugger().diagnose(
+        SimpleNamespace(snapshot_id="parent"),
+        rollout,
+        ctx,
+        declined_edits=[],
+        train_inputs={
+            "a-success": {"prompt": "success " * 30000},
+            "z-failure": {"prompt": "failure question"},
+        },
+    )
     evidence = json.loads(report.summary)
     assert len(report.summary) <= 30000
     assert evidence["truncated"] is True
@@ -116,21 +119,56 @@ def test_debugger_exposes_previous_verdict_rollback_and_declines():
     artifacts = {}
     ctx = SimpleNamespace(
         config={"ahe": json.dumps(config), "primary_metric": "score"},
-        inputs=dict(
-            train_inputs={"a": {"prompt": "question"}},
-            previous_attribution=attribution,
-            previous_manifest=manifest,
-            rollback_sources=rollback,
-            declined_edits=declined,
-        ),
         record=lambda key, value: artifacts.update({key: value}),
     )
     diagnosis = AHEDebugger().diagnose(
         SimpleNamespace(snapshot_id="edited"),
         {"items": [{"task_id": "a", "scores": {"score": 0}}]},
         ctx,
+        train_inputs={"a": {"prompt": "question"}},
+        previous_attribution=attribution,
+        previous_manifest=manifest,
+        rollback_sources=rollback,
+        declined_edits=declined,
     )
     evidence = json.loads(diagnosis.summary)
     assert evidence["previous_change_evaluation"] == dict(attribution, manifest=manifest, rollback_sources=rollback)
     assert evidence["declined_edits"] == declined
     assert artifacts["ahe-evidence"]["previous_change_evaluation"] == evidence["previous_change_evaluation"]
+
+
+def test_debugger_standalone_defaults_and_state_fallback():
+    from corsi.contracts.models import CandidateRecord, DecisionSummary, DiagnoseInput, Insight, ScopeView
+
+    failed = CandidateRecord(
+        snapshot_id="s1",
+        base_snapshot_id="parent",
+        origin_parent_id="parent",
+        step_key="attempt-0",
+        tier="scratch",
+        outcome="rejected_by_filter",
+        focus_paths=("solver.py",),
+        filter_trail=(DecisionSummary("filter", False, "reject", "syntax error"),),
+    )
+    insight = Insight(
+        insight_id="i1",
+        kind="pitfall",
+        scope_globs=("solver.py",),
+        summary="Avoid modifying signature",
+        evidence_ids=("s1",),
+    )
+    state = SimpleNamespace(
+        records=lambda **kwargs: (failed,),
+        insights=lambda **kwargs: (insight,),
+    )
+    ctx = SimpleNamespace(config={}, state=state, record=lambda *_: None)
+    request = DiagnoseInput(
+        parent=ScopeView("parent", {"solver.py": b"def solve(): return 1\n"}),
+        rollout={"items": [{"task_id": "t0", "scores": {"score": 0}}]},
+        focus_paths=("solver.py",),
+    )
+    diagnosis = AHEDebugger().run(request, ctx)
+    evidence = json.loads(diagnosis.summary)
+    assert evidence["failures"] == ["t0"]
+    assert evidence["declined_edits"][0]["problem"] == "syntax error"
+    assert evidence["insights"][0]["summary"] == "Avoid modifying signature"

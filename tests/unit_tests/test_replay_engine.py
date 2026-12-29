@@ -123,10 +123,13 @@ def test_sequence_miss_and_exhaustion_fail_loudly(tmp_path):
     )
     cassette.save(cassette_path)
 
-    with pytest.raises(CassetteMissError, match="Sequence mismatch"):
+    def _trigger_sequence_mismatch():
         with replay_server(cassette_path, mode="replay") as srv:
             status, _, _ = _post_json(f"{srv.base_url}/responses", {"a": 1})
             assert status == 500
+
+    with pytest.raises(CassetteMissError, match="Sequence mismatch"):
+        _trigger_sequence_mismatch()
 
     with replay_server(cassette_path, mode="replay", allow_errors=True) as srv:
         s1, _, body1 = _post_json(f"{srv.base_url}/chat/completions", {"a": 1})

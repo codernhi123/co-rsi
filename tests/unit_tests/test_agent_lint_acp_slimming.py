@@ -106,7 +106,7 @@ def test_acp_no_vendor_sdk_import_allows_clean_repo(tmp_path: Path) -> None:
 @pytest.mark.unit
 def test_container_no_framework_base_flags_dockerfile_and_wheel_force_include(tmp_path: Path) -> None:
     _write(
-        tmp_path / "corsi/substrate/container/runtime/Dockerfile",
+        tmp_path / "containers/liteagent.Dockerfile",
         "\n".join(
             [
                 "FROM python:3.12-slim AS liteagent",
@@ -116,31 +116,36 @@ def test_container_no_framework_base_flags_dockerfile_and_wheel_force_include(tm
         )
         + "\n",
     )
+    _write(tmp_path / "containers/helper.sh", "#!/bin/sh\n")
+    _write(tmp_path / "corsi/extra.Dockerfile", "FROM scratch\n")
     _write(
         tmp_path / "pyproject.toml",
         "\n".join(
             [
                 "[tool.hatch.build.targets.wheel.force-include]",
-                '"docker/Dockerfile" = "corsi/substrate/container/runtime/Dockerfile"',
+                '"docker/Dockerfile" = "containers/liteagent.Dockerfile"',
             ]
         )
         + "\n",
     )
 
     issues = check.container_no_framework_base_diagnostics(tmp_path)
-    assert len(issues) == 3
+    assert len(issues) == 5
     assert all("CONTAINER_NO_FRAMEWORK_BASE" in item for item in issues)
-    assert any("Dockerfile:2" in item for item in issues)
-    assert any("Dockerfile:3" in item for item in issues)
+    assert any("liteagent.Dockerfile:2" in item for item in issues)
+    assert any("liteagent.Dockerfile:3" in item for item in issues)
+    assert any("containers/helper.sh" in item for item in issues)
+    assert any("corsi/extra.Dockerfile" in item for item in issues)
     assert any("pyproject.toml:2" in item for item in issues)
 
 
 @pytest.mark.unit
 def test_container_no_framework_base_allows_clean_dockerfile_and_wheel(tmp_path: Path) -> None:
     _write(
-        tmp_path / "corsi/substrate/container/runtime/Dockerfile",
-        "FROM python:3.12-slim AS liteagent\nFROM node:22-slim AS codex\n",
+        tmp_path / "containers/liteagent.Dockerfile",
+        "FROM python:3.12-slim AS liteagent\n",
     )
+    _write(tmp_path / "containers/README.md", "# Containers\n")
     _write(
         tmp_path / "pyproject.toml",
         '[tool.hatch.build.targets.wheel.force-include]\n"a.txt" = "corsi/assets/a.txt"\n',
@@ -296,7 +301,7 @@ def test_acp_unified_harness_contract_allows_valid_registry_and_specs(tmp_path: 
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("rel_path", RETIRED_BROKER_PATHS)
+@pytest.mark.parametrize("rel_path", RETIRED_BROKER_PATHS)  # test-lint: allow-large-table (all 17 retired broker paths must be flagged)
 def test_retired_broker_paths_flags_filesystem_presence(tmp_path: Path, rel_path: str) -> None:
     target = tmp_path / rel_path
     if rel_path.endswith((".py", ".yaml")):
@@ -381,7 +386,7 @@ def test_arch_only_cli_invokes_all_six_slimming_rules(tmp_path: Path) -> None:
     copied_check = tmp_path / "scripts/agent_lint/check.py"
     _write(copied_check, CHECK_PATH.read_text(encoding="utf-8"))
     _write(tmp_path / "corsi/bad.py", "import openai_codex\n")
-    _write(tmp_path / "corsi/substrate/container/runtime/Dockerfile", "FROM framework AS codex\n")
+    _write(tmp_path / "containers/liteagent.Dockerfile", "FROM framework AS codex\n")
     _write(tmp_path / "bridges/relay.py", "import corsi\n")
     _write(tmp_path / "corsi/harness/registry.py", 'HARNESSES = {"x": Harness(transport="sdk")}\n')
     _write(tmp_path / "corsi/harness/transport/sdk.py", "# retired\n")

@@ -2,6 +2,7 @@
 # Demonstrates read-only harness_globs injection and ignore_untracked_runtime_paths
 # on artifact_agent alongside harness_policy_guard and noise_tolerant_gate.
 name: artifact-harness-coevolution-agentic
+pythonpath: [".."]
 target:
   kind: workspace
   source: ../seed
@@ -11,7 +12,7 @@ target:
   - context/**
   exclude: []
   adapter:
-    module: examples.artifact_harness_coevolution.src.evaluator
+    module: src.evaluator
     name: PipelineTarget
     config:
       entry: src/pipeline.py
@@ -25,7 +26,7 @@ worker:
       api_base: https://api.example.invalid/v1
       api_key_env: CORSI_MODEL_API_KEY
       timeout: 120
-      max_tokens: 4096
+      max_tokens: 16384
   provider: custom
   model_name: configured-model
 scope:
@@ -124,7 +125,7 @@ loop:
     cost_limit: null
 evaluation:
   benchmark:
-    module: examples.artifact_harness_coevolution.src.evaluator
+    module: src.evaluator
     name: PipelineBenchmark
     config:
       ref_kb: 1500.0

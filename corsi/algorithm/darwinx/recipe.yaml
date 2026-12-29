@@ -65,8 +65,14 @@ orchestrator:
     max_traces_per_candidate: 12
     max_trace_chars: 3000
   operators:
+    select:
+      use: darwinx_complementary_selector
     diagnose:
-      use: darwinx_proposer
+      use: darwinx_analyzer
+    merge_planner:
+      use: darwinx_merge_planner
+    verdict:
+      use: darwinx_verdict
     optimize:
       use: direct_llm_patch
       config:

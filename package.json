@@ -1,0 +1,18 @@
+{
+  "name": "co-rsi-frontend-tooling",
+  "private": true,
+  "description": "Local-only frontend linting, formatting, bundling, and browser smoke tooling for CO-RSI (not run in PR CI).",
+  "scripts": {
+    "build": "node corsi/lab/frontend/build.mjs",
+    "build:check": "node corsi/lab/frontend/build.mjs --check",
+    "lint": "biome check --diagnostic-level=error",
+    "format": "biome check --write",
+    "test": "node --test tests/frontend/unit/*.test.mjs tests/frontend/unit/rsi_lab_frontend.cjs tests/plugins/rsi_lab/unit/*.test.mjs",
+    "test:browser": "node --test tests/frontend/browser/smoke.test.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.0.0",
+    "esbuild": "^0.25.0",
+    "playwright-core": "^1.50.0"
+  }
+}

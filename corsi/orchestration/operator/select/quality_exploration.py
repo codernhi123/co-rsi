@@ -19,6 +19,7 @@ def select_parents(
     stagnation_weight=0.15,
     recent_window=5,
     min_relative_gain=0.0,
+    evolution_tree=None,
 ):
     """Rank parents with four configurable weights and archive every component.
 
@@ -47,7 +48,7 @@ def select_parents(
     direction = ctx.config.get("direction")
     if direction not in ("maximize", "minimize"):
         raise ValueError("Selection requires maximize/minimize direction")
-    tree = ctx.inputs.get("evolution_tree")
+    tree = evolution_tree
     if not isinstance(tree, dict) or not isinstance(tree.get("nodes"), list):
         raise ValueError("Selection requires the committed public evolution tree")
     metric = ctx.config.get("primary_metric") or tree.get("primary_metric")

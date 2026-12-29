@@ -59,16 +59,16 @@ INIT: 评估初始基线 root (可选 Validation 基线)，按 scope.modules 将
 
 - **演进对象**：**按功能模块划分的多组件 Agent Harness 工件**（对应论文将 Terminus-2 拆分为 `agent_loop`、`observation`、`tools`、`context_mgmt`、`verification` 五个模块）。在 CO-RSI 中通过 `scope.modules` 声明各功能模块及其受管路径集合（支持 `prompt`、`skill`、`tool`、`code`、`config` 与子树通配符），每个模块在独立阶段通过 `narrow_scope_spec` 自动将本模块限定为 `editable`、其余模块降级为 `readonly`，在跨模块集成阶段再放开全部声明模块进行协同修复。
 - **CO-RSI 角色映射**：
-  - `Scope`：`scope_limit: {editable: any, readonly: any}`（多组件、允许子树通配符），编排器自动为每个模块派生 `narrow_scope_spec` + `OperatorBindings`，由底座 `ScopeGuard` 结构性保证单模块演进绝不越界写其他模块；
+  - `Scope`：`scope_limit: {editable: any, readonly: any}`（多组件、允许子树通配符），编排器自动为每个模块派生 `narrow_scope_spec` 并传给 `runtime.edit(..., scope_override=...)`，由底座 `ScopeGuard` 结构性保证单模块演进绝不越界写其他模块；
   - `Target`：冻结任务环境与评分器，在 Train 上执行 K-roll 采样与 Execution Validation，在 Validation 上仅用于最终选版标量分（严守 S-05）；
-  - `Worker`：诊断/路由/聚类/无奖励审查/集成分析由 `modular_rsi_analyzer` 承载；代码与文本修改及确定性无冲突 Rebase/跨模块合入由 `modular_rsi_editor` 承载。
+  - `Worker`：对比诊断由 `diagnose/modular_rsi_diagnoser` 承载，其余分析拆分为六个扩展只读角色：`efficiency_analyzer/modular_rsi_efficiency_analyzer`、`module_router/modular_rsi_module_router`、`proposal_clusterer/modular_rsi_proposal_clusterer`、`diff_reviewer/modular_rsi_diff_reviewer`、`integration_analyzer/modular_rsi_integration_analyzer`、`merge_analyzer/modular_rsi_merge_analyzer`；代码与文本修改及确定性无冲突 Rebase/跨模块合入由 `modular_rsi_editor` 承载。
 
 ## 使用
 
 ### 接入方式
 
 - **Experiment 单文件配置（推荐）**：设置 `target.kind: agent`、`orchestrator.preset: modular_rsi`，并通过 `scope.modules` 声明功能模块映射（例如基于 [searchqa/recipe.yaml](../../examples/searchqa/recipe.yaml) 组合四模块映射与 `target.runtime.trusted_model_gateway: true`）。
-- **Recipe 组合**：将 [recipe.yaml](recipe.yaml) 合入完整 Recipe，默认绑定 `orchestrator.use: modular_rsi`、`diagnose: modular_rsi_analyzer`、`optimize: modular_rsi_editor` 与 `filter: resource_guard`；如在 Terminal-Bench 2.0（`terminal_bench_2`）或 SWE-bench（`swebench`）上使用，请按对应适配指南准备 Harbor 桥接或 Linux/Docker 环境，并在 `scope.modules`（或 `orchestrator.config.modules`）中映射对应可编辑模块文件。
+- **Recipe 组合**：将 [recipe.yaml](recipe.yaml) 合入完整 Recipe，默认绑定 `orchestrator.use: modular_rsi`、`diagnose: modular_rsi_diagnoser`、六个扩展只读角色（`efficiency_analyzer: modular_rsi_efficiency_analyzer`、`module_router: modular_rsi_module_router`、`proposal_clusterer: modular_rsi_proposal_clusterer`、`diff_reviewer: modular_rsi_diff_reviewer`、`integration_analyzer: modular_rsi_integration_analyzer`、`merge_analyzer: modular_rsi_merge_analyzer`）、`optimize: modular_rsi_editor` 与 `filter: resource_guard`；如在 Terminal-Bench 2.0（`terminal_bench_2`）或 SWE-bench（`swebench`）上使用，请按对应适配指南准备 Harbor 桥接或 Linux/Docker 环境，并在 `scope.modules`（或 `orchestrator.config.modules`）中映射对应可编辑模块文件。
 
 ### 前置约束
 
@@ -76,7 +76,7 @@ INIT: 评估初始基线 root (可选 Validation 基线)，按 scope.modules 将
    - `Train` 必须非空；当 `validate_on_val: true`（默认）时 `Validation` 也必须非空（仅在最终选版阶段消费汇总标量分，绝不将 Val 逐题轨迹或奖励送入任何 Worker）；
    - `Test` 严格密封，仅在运行结束时由 `--audit-final` 执行。
 2. **Worker 能力要求**：
-   - `modular_rsi_analyzer` 与 `modular_rsi_editor` 仅依赖 OpenAI 兼容文本模型 Worker，跨 Windows/Linux 开箱运行；
+   - `modular_rsi_diagnoser`、六个拆分只读分析角色与 `modular_rsi_editor` 仅依赖 OpenAI 兼容文本模型 Worker，跨 Windows/Linux 开箱运行；
    - 当 `max_lanes: 2`（默认双路并发）时，`loop.scheduling.quotas.search.frontier` 与 `loop.scheduling.quotas.compute.slots` 均须 $\ge 2$。
 3. **Target 与 Scope 边界**：
    - 当接入具体数据集（如 SearchQA、AIME、Terminal-Bench 2.0 或 SWE-bench）测试时，注意该算法属于**多模块 Harness 演进算法**，必须通过 `scope.modules`（必填非空，允许受控子树通配符）显式声明允许优化的模块及文件路径（`prompt`、`skill`、`tool`、`code` 或 `config`）；
@@ -128,7 +128,7 @@ corsi report --output local_runs/searchqa/modular-rsi --format json
 | `enable_confirm_rollback` / `confirm_min_shared` / `confirm_margin` | `true` / `3` / `0.34` | 跨 epoch 同题配对退化检测与自动回滚开关及参数 |
 | `validate_on_val` | `true` | 是否在完整 Validation 上评测基线、模块快照与集成快照并择优交付 |
 | `shuffle_tasks` / `loop.run_seed` | `true` / `42`（示例配方） | 确定性 epoch 题目洗牌开关与统一运行种子（不再写 `orchestrator.config.seed`） |
-| `analyzer_max_attempts` / `max_evidence_chars` / `max_trace_chars` | `3` / `24000` / `3000` | 结构化诊断解析重试次数、透传给 `modular_rsi_analyzer` 的模块文件证据字符上限与单轨迹截断上限 |
+| `analyzer_max_attempts` / `max_evidence_chars` / `max_trace_chars` | `3` / `24000` / `3000` | 结构化诊断解析重试次数、透传给 `modular_rsi_diagnoser` 与各只读分析角色的模块文件证据字符上限与单轨迹截断上限 |
 
 ## 与原论文/官方仓库未完全对齐项
 
@@ -137,7 +137,7 @@ corsi report --output local_runs/searchqa/modular-rsi --format json
 | 未对齐内容 | 原论文/官方仓库行为 | CO-RSI 现状 | 原因 | 对算法效果的影响 | 如果要对齐需要做的事情 |
 | --- | --- | --- | --- | --- | --- |
 | Task-Aware Function Composer（每题动态多模块变体路由）与 Kernel `module_trace` / `bundle` 埋点 | 论文 Sec 3.7 与 `composer/llm_dynamic.py` / `tracing.py`：每个模块以增量文件库累积多个变体，执行每道题前由独立 `LLMComposer` 读取任务描述与各变体 `DESCRIPTION` 动态选出激活组合，并由 Harbor 内核记录每个 Protocol 方法的 `module_trace` 调用频次。 | 在 CO-RSI 现有静态候选快照 Target 上直接演进并维护统一模块文件集合（通过 `incumbent`/`novelty` 两路提案与 `Function Merge` 控制复杂度），无需修改目标 Harness 内部调度器即可适配任意 CO-RSI Target。 | CO-RSI 当前 Target 适配器将候选快照作为静态资源包加载，尚未提供跨 Harness 的通用任务前动态模块路由与 Protocol 级调用轨迹埋点接口（见 `GAP-007` 及同类 `GAP-001`）。 | 当同一模块需要同时保留多套面向不同任务子类的互斥实现策略时，静态单活实现需要通过文件内条件分支或通用规则承载，表达灵活度略低于每题独立动态拼装；同时缺少基于 `module_trace` 的死代码激活校验。 | **底座能力补齐**：在 `harness-integration` 扩展可选的 Task-Aware Dynamic Module Composer 与结构化模块调用埋点（`GAP-007`），并纳入 Target 计量与快照身份约束。 |
-| 编辑器多轮自主查轨迹/改码/本地 `<validate/>` 闭环（`run_editor` ReAct 会话） | 官方仓库 `self_evo/run_editor.py` 使用长会话编码智能体（最多 200 轮）直接用 `<read_file>` / `<grep>` 翻查原始 `episode-*/prompt.txt` 与终端录屏并在 staging 内反复 `<validate/>` 后提交。 | 由确定性编排器按阶段调用受管 `modular_rsi_analyzer`（对比/效率/路由/聚类/无奖励审查/集成）与 `modular_rsi_editor`（受管单步结构化补丁 + 确定性 Rebase），并由编排器驱动 Program Check / Execution Validation 与 `max_gate_repairs` 有界修复循环。 | CO-RSI 编排内核采用确定性受管调用键以保障 `--resume` 零重复扣费与精确计量，尚未提供支持跨轮上下文压缩与受管 `TrainProbe` 自测的长生命周期编辑器协议（见 `GAP-003`、`GAP-004`）。 | 对单次即可定位并修复的 Harness 规则/代码缺陷效果等价且大幅降低无效 token 消耗；对需反复探索超长原始终端录屏或多次本地试跑才能调通的复杂代码改动，灵活性略低于长会话 ReAct 编辑器。 | **底座能力补齐**：补齐 `GAP-003`（`OptimizeContext` 内受管 `TrainProbe` 自测修复）与 `GAP-004`（支持检查点恢复的长生命周期受管 Agentic 会话协议）。 |
+| 编辑器多轮自主查轨迹/改码/本地 `<validate/>` 闭环（`run_editor` ReAct 会话） | 官方仓库 `self_evo/run_editor.py` 使用长会话编码智能体（最多 200 轮）直接用 `<read_file>` / `<grep>` 翻查原始 `episode-*/prompt.txt` 与终端录屏并在 staging 内反复 `<validate/>` 后提交。 | 由确定性编排器按阶段调用受管 `modular_rsi_diagnoser` 及六个只读分析角色（效率/路由/聚类/无奖励审查/集成/合并）与 `modular_rsi_editor`（受管单步结构化补丁 + 确定性 Rebase），并由编排器驱动 Program Check / Execution Validation 与 `max_gate_repairs` 有界修复循环。 | CO-RSI 编排内核采用确定性受管调用键以保障 `--resume` 零重复扣费与精确计量，尚未提供支持跨轮上下文压缩与受管 Train 子集探针自测的长生命周期编辑器协议（见 `GAP-003`、`GAP-004`）。 | 对单次即可定位并修复的 Harness 规则/代码缺陷效果等价且大幅降低无效 token 消耗；对需反复探索超长原始终端录屏或多次本地试跑才能调通的复杂代码改动，灵活性略低于长会话 ReAct 编辑器。 | **底座能力补齐**：补齐 `GAP-003`（`OperatorContext` 内受管 Train 子集探针自测修复）与 `GAP-004`（支持检查点恢复的长生命周期受管 Agentic 会话协议）。 |
 | 后台异步滚动推理池（Solver 与 Reflection 并行重叠、跨代 straggler 混入窗口） | 官方仓库 `online_evo.py` 在反思/门禁耗时期间持续派发后台 Solver 任务，已启动的旧代任务完成后落入下一个反思窗口。 | 采用确定性批处理同步推进（每批完成 $K$-roll 后立即触发反思、门禁与 `commit_round` 归档），与论文 Sec 3.1/3.3/5.3 描述的 batch-wise 演进一致。 | 保证 CO-RSI 的严格确定性重放、`--resume` 幂等恢复、零跨代脏信号混叠及与同仓库其他算法的公平预算对比。 | 消除后台 straggler 造成的跨代反馈滞后与非确定性，在相同任务评测预算下信号更干净；吞吐并行度由 `max_lanes` 与 `loop.scheduling` 统一受管调度。 | **刻意不对齐（隔离契约）**：保持确定性批处理与可重放状态机契约。 |
 | Execution Validation 与最终选版严守 Train / Validation / Sealed Test 三分隔离 | 官方仓库 `online_evo.py` 的单模块实验曾使用固定 4 道 TerminalBench 2.0 题目作为默认 `DEFAULT_SANITY_TASKS` 做运行时崩溃检查，并在外部流程评估下游测试集。 | Execution Validation 严格遵循论文 Sec 3.5 从当前 **Train** batch 随机抽样 `execution_val_samples`（默认 2）题执行验证；最终选版仅在独立 **Validation** 上比较标量分，**Test** 严格密封至 `--audit-final`。 | 遵循 CO-RSI S-05 三分隔离契约，杜绝任何下游测试题进入演进期门禁或诊断上下文。 | 完全消除基准泄露风险，保证与 CO-RSI 内置基线及其他演进算法在同一公平协议下对比。 | **刻意不对齐（隔离契约）**：维持 Train / Validation / Sealed Test 三分隔离契约。 |
 | 论文 Benchmark-Disjoint 2,000 题演进池（`IQuestLab/ModularRSI_2000_Instances`）与 Harbor `Terminus-2-Modular` 专属 Target | 论文在自建 2,000 条 Harbor 格式可执行任务池（1,000 TB + 1,000 SWE，各抽 120 题）上演进 `Terminus-2-Modular`，冻结后在 TerminalBench 2.0（89 题）与 SWE-Bench Verified（500 题）测跨基准与跨模型泛化。 | 算法包保持 Benchmark/Harness 无关，直接运行在 CO-RSI 已有 `searchqa`、`aime`、`swebench`、`terminal_bench_2`、`appworld` 等基准与 `liteagent` / `jiuwenswarm` 等 Harness 上；上述 2,000 题外部数据集与 `Terminus-2-Modular` 五模块 Harbor Target 尚未独立接入。 | 独立外部数据集与专属 Target 适配器归属 `corsi-adapter` 维护，不耦合在算法包内。 | 不影响 ModularRSI 核心对比分桶、模块隔离演进、双路 Rebase、三重验证门禁与跨模块集成在 CO-RSI 已有基准上的完整工作与公平对照；若需直接复现论文 Table 2/3 原数值，须另行接入外部 2,000 题集与 Harbor 桥接。 | **Benchmark 补齐**：按 `corsi-adapter` 接入 `ModularRSI_2000_Instances` 数据集及多题 Harbor/Terminus-2-Modular Target 适配器。 |

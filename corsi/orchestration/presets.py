@@ -154,6 +154,8 @@ def expand_preset_mapping(
         return doc, None
 
     preset = orchestrator.pop("preset")
+    if "module" in orchestrator or "name" in orchestrator:
+        raise ValueError("orchestrator.preset cannot be combined with orchestrator.module/name")
     loaded = load_preset_recipe(preset)
     provenance["orchestrator.preset"] = "user"
     source = f"preset:{preset}"

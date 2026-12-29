@@ -30,7 +30,7 @@ class ModelExperience(FactsOnlyExperience):
     @staticmethod
     def summarize(evidence, ctx):
         response = asyncio.run(
-            ctx.model.invoke(
+            ctx.llm.invoke(
                 messages=[
                     dict(
                         role="system",

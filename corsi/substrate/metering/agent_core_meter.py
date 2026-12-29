@@ -214,3 +214,23 @@ class BoundModel:
 
     def stream(self, **kwargs):
         return self._model.stream(self._context, **kwargs)
+
+    def ask(self, prompt: str) -> str:
+        """Synchronously invoke the bound model with a single user prompt."""
+        import asyncio
+        from collections.abc import Mapping
+        from concurrent.futures import ThreadPoolExecutor
+
+        coro = self.invoke(messages=[{"role": "user", "content": str(prompt)}])
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            response = asyncio.run(coro)
+        else:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                response = pool.submit(asyncio.run, coro).result()
+        if isinstance(response, str):
+            return response
+        if isinstance(response, Mapping):
+            return str(response.get("content", ""))
+        return str(getattr(response, "content", response))

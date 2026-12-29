@@ -1,10 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Apply one structured text patch within diagnosed component paths."""
 
-import dataclasses
-
 from corsi.contracts.interfaces import OptimizeOperator
-from corsi.contracts.models import validate_relative_path
+from corsi.contracts.models import to_plain_data, validate_relative_path
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.operator.optimize.direct_llm_patch import apply_operations, parse_operations
 from corsi.orchestration.operator.optimize.prompt_templates import TARGETED_COMPONENT_PROMPT as PROMPT_TEMPLATE
@@ -44,21 +42,29 @@ class TargetedComponentMutator(OptimizeOperator):
 
     def optimize(self, candidate, diagnosis, ctx):
         names = {name for finding in diagnosis.findings for name in finding.components}
-        if not names or not names <= self.components.keys():
-            raise InvalidOperatorOutput("A structured diagnosis with known target components is required")
-        editable = set()
-        for name in names:
-            editable.update(path for path in self.components[name] if candidate.access(path) == "editable")
+        if names:
+            if not names <= self.components.keys():
+                raise InvalidOperatorOutput("A structured diagnosis with known target components is required")
+            editable = set()
+            for name in names:
+                editable.update(path for path in self.components[name] if candidate.access(path) == "editable")
+        else:
+            focus_paths = {path for finding in diagnosis.findings for path in finding.paths}
+            if not focus_paths:
+                raise InvalidOperatorOutput("A structured diagnosis with known target components is required")
+            editable = {path for path in focus_paths if candidate.access(path) == "editable"}
         targets = sorted(editable)
         if not targets:
             raise InvalidOperatorOutput("No editable target component paths")
         files = {path: candidate.read_bytes(path).decode("utf-8", errors="replace") for path in candidate.list_paths()}
+        state = getattr(ctx, "state", None)
+        history_rows = [to_plain_data(v) for v in state.records()] if state is not None else []
         data = dict(
             objective=self.objective,
             targets=targets,
             files=files,
-            findings=[dataclasses.asdict(v) for v in diagnosis.findings],
-            history=[dataclasses.asdict(v) for v in ctx.history],
+            findings=[to_plain_data(v) for v in diagnosis.findings],
+            history=history_rows,
         )
         if diagnosis.plan is not None:
             data["plan"] = diagnosis.plan

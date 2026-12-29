@@ -25,7 +25,6 @@ Reference repository:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from typing import Any
 
 from corsi.algorithm.autosaddler.config import normalize_config, prepare
@@ -54,12 +53,15 @@ from corsi.algorithm.autosaddler.sessions import (
     run_evolution_selection,
     snapshot_files,
 )
+from corsi.contracts.models import DiagnoseInput, FilterInput
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.orchestration.context import runtime_seed
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 __all__ = ["AutoSaddlerOrchestrator", "Orchestrator", "normalize_config", "prepare"]
 configurable_operators = ("diagnose", "optimize", "filter")
+ALLOW_EXTENDED_READONLY_ROLES = True
 required_training_splits = frozenset({"train"})
 RETIRES_ORCHESTRATOR_SEED = True
 
@@ -399,10 +401,10 @@ class AutoSaddlerOrchestrator:
                 max_chars=max(2000, int(config.get("max_evidence_chars", 24000)) // 2),
                 max_diff_chars=int(config.get("max_diff_chars", 4000)),
             )
-            diag_ctx = replace(
-                runtime.context(attempt, baseline=train_before),
-                inputs={
-                    "autosaddler_mode": "diagnose_patch",
+            diag_request = DiagnoseInput(
+                parent=runtime.view(working_parent_snap),
+                rollout=train_before,
+                stage_notes={
                     "session_retries": int(config.get("session_retries", 2)),
                     "max_evidence_chars": int(config.get("max_evidence_chars", 24000)),
                     "max_trace_chars": int(config.get("max_trace_chars", 3000)),
@@ -410,25 +412,22 @@ class AutoSaddlerOrchestrator:
                     "iteration": iteration,
                     "patch_phase": patch_phase,
                     "parent_cid": working_parent_cid,
-                    "selection_parent_ids": list(parent_ids),
+                    "selection_parent_ids": tuple(parent_ids),
                     "component_sources": dict(comp_sources),
-                    "train_case_ids": list(batch_case_ids),
-                    "editable_paths": editable_paths(runtime, working_parent_snap),
+                    "train_case_ids": tuple(batch_case_ids),
+                    "editable_paths": tuple(editable_paths(runtime, working_parent_snap)),
                     "history_summary": history_summary,
                     "enforce_steering_scope": bool(config.get("enforce_steering_scope", False)),
-                    "steering_forbidden_extensions": list(config.get("steering_forbidden_extensions") or (".py",)),
+                    "steering_forbidden_extensions": tuple(config.get("steering_forbidden_extensions") or (".py",)),
                 },
             )
             try:
-                diagnosis = runtime.call(
-                    runtime.operators.diagnose,
-                    key=f"{attempt}:diagnose",
-                    stage_input=dict(
-                        attempt=attempt,
-                        parent=working_parent_snap,
-                        report=train_before,
-                        ctx=diag_ctx,
-                    ),
+                diagnosis = runtime.compute(
+                    f"{attempt}:diagnose",
+                    runtime.operator_spec("diagnose"),
+                    request=diag_request,
+                    slot="diagnose",
+                    role="diagnose",
                 )
             except BudgetExhausted:
                 if runtime.terminal(attempt) is None:
@@ -459,18 +458,14 @@ class AutoSaddlerOrchestrator:
             diag_plan = decode_json_dict(getattr(diagnosis, "plan", None))
 
             # 5. Apply structured patch in Optimize stage
-            opt_ctx = runtime.context(attempt, baseline=train_before)
             try:
-                mutation = runtime.call(
-                    runtime.operators.optimize,
-                    key=f"{attempt}:optimize",
-                    stage_input=dict(
-                        attempt=attempt,
-                        parent=working_parent_snap,
-                        diagnosis=diagnosis,
-                        history=(),
-                        ctx=opt_ctx,
-                    ),
+                new_snap, _receipt = runtime.edit(
+                    f"{attempt}:optimize",
+                    working_parent_snap,
+                    runtime.operator_spec("optimize"),
+                    request=diagnosis,
+                    origin_parent_id=working_parent_snap,
+                    slot="optimize",
                 )
             except BudgetExhausted:
                 if runtime.terminal(attempt) is None:
@@ -498,7 +493,7 @@ class AutoSaddlerOrchestrator:
                 _commit_iteration(runtime, config, state, **commit_kwargs)
                 continue
 
-            child_snap = mutation.get("snapshot_id")
+            child_snap = new_snap.snapshot_id if new_snap.snapshot_id != working_parent_snap else None
             if not child_snap:
                 reason = "mutation produced no changes"
                 finish_no_change(
@@ -526,6 +521,8 @@ class AutoSaddlerOrchestrator:
                 _commit_iteration(runtime, config, state, **commit_kwargs)
                 continue
 
+            diff_obj = runtime.state.diff(child_snap, against=working_parent_snap)
+            mutation = dict(snapshot_id=child_snap, diff=encode(diff_obj.files))
             runtime.record_candidate(attempt, working_parent_snap, mutation, train_before)
 
             # 6. Static Verification + CO-RSI Filter stage
@@ -570,17 +567,18 @@ class AutoSaddlerOrchestrator:
                 continue
 
             try:
-                guard = runtime.call(
-                    runtime.operators.filter,
-                    key=f"{attempt}:filter",
-                    stage_input=dict(
-                        attempt=attempt,
-                        parent=working_parent_snap,
-                        mutation=mutation,
-                        report=train_before,
-                        history=(),
-                        ctx=opt_ctx,
+                guard = runtime.compute(
+                    f"{attempt}:filter",
+                    runtime.operator_spec("filter"),
+                    request=FilterInput(
+                        parent=runtime.view(working_parent_snap),
+                        candidate=runtime.view(child_snap),
+                        diff=diff_obj,
+                        rollout=train_before,
                     ),
+                    target_snapshot_id=child_snap,
+                    slot="filter",
+                    role="filter",
                 )
             except BudgetExhausted:
                 if runtime.terminal(attempt) is None:

@@ -136,14 +136,18 @@ def test_d3_enforce_host_harness_trust_tiers():
     trusted = enforce_host_harness_trust(external_host_auth=True, isolation_level="os_light", trust_host_harness=True)
     assert trusted["auth_trust_tag"] == "unverified-host-auth"
 
-    for flag in ("is_research_benchmark", "has_source_build", "has_high_risk_editable"):
-        with pytest.raises(PolicyDegradationError, match="container isolation"):
-            enforce_host_harness_trust(
-                external_host_auth=True,
-                isolation_level="os_light",
-                trust_host_harness=True,
-                **{flag: True},
-            )
+
+@pytest.mark.parametrize("flag", ["is_research_benchmark", "has_source_build", "has_high_risk_editable"])
+def test_d3_enforce_host_harness_trust_tiers_rejects_high_risk_flags(flag):
+    from corsi.substrate.storage.policy_guard import enforce_host_harness_trust
+
+    with pytest.raises(PolicyDegradationError, match="container isolation"):
+        enforce_host_harness_trust(
+            external_host_auth=True,
+            isolation_level="os_light",
+            trust_host_harness=True,
+            **{flag: True},
+        )
 
 
 def test_tier3_requires_both_editable_and_opt_in_and_respects_no_access_and_readonly():
@@ -267,19 +271,24 @@ def test_inspect_command_enforces_unified_scope_without_vendor_blacklist():
     assert allowed.allowed is True
 
 
-def test_inspect_command_flags_eval_unparseable_dynamic_subst_and_excess_depth():
-    for bad_cmd in (
+@pytest.mark.parametrize(
+    "bad_cmd",
+    [
         "eval 'rm -rf src'",
         "bash -c 'eval echo hi'",
         "bash -c 'unclosed quote",
         "echo $(whoami)",
         "bash -c 'echo $(id)'",
         "echo `id`",
-    ):
-        res = inspect_command(bad_cmd)
-        assert res.allowed is False
-        assert res.high_risk is True
+    ],
+)
+def test_inspect_command_flags_eval_unparseable_dynamic_subst_and_excess_depth(bad_cmd):
+    res = inspect_command(bad_cmd)
+    assert res.allowed is False
+    assert res.high_risk is True
 
+
+def test_inspect_command_allows_single_quoted_literal_and_flags_excess_depth():
     # Single-quoted literal at top-level is not executed by shell
     literal = inspect_command("echo '$(not_executed)'")
     assert literal.allowed is True

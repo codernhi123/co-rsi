@@ -2,10 +2,21 @@
 """AHE flow: retain evaluated edits and carry attribution into the next step."""
 
 import json
+from dataclasses import replace
 
-from corsi.contracts.models import ArtifactRef, OperatorContext, TrainTask
+from corsi.contracts.models import (
+    ArtifactRef,
+    DiagnoseInput,
+    FilterInput,
+    GateInput,
+    RolloutInput,
+    RolloutPlan,
+    TrainTask,
+)
 from corsi.kernel.batching import FAILURES
-from corsi.kernel.dispatch.worker import ExecutionFailed, decode
+from corsi.kernel.dispatch.worker import ExecutionFailed, decode, encode
+from corsi.kernel.evaluation.managed import construct
+from corsi.kernel.runtime import operator_class
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 from .config import normalize_ahe as normalize_config
@@ -38,6 +49,42 @@ def _rollback(runtime, config, parent, paths):
     return result
 
 
+def _filter_requires_candidate_report(spec) -> bool:
+    if isinstance(spec, list):
+        return any(_filter_requires_candidate_report(item) for item in spec)
+    if spec is None:
+        return False
+    if isinstance(spec, dict):
+        cls = operator_class(spec) if "module" in spec and "name" in spec else None
+        return bool(getattr(cls, "requires_candidate_report", False))
+    return bool(getattr(spec, "requires_candidate_report", False))
+
+
+def _filter_probe_task_ids(spec, parent_view, candidate_view, rollout) -> tuple[str, ...]:
+    items = spec if isinstance(spec, list) else [spec]
+    task_ids: list[str] = []
+    for item in items:
+        if item is None:
+            continue
+        if isinstance(item, dict):
+            if "module" not in item or "name" not in item:
+                continue
+            op = construct(dict(item))
+        else:
+            op = item
+        if not getattr(op, "requires_candidate_report", False):
+            continue
+        probe_fn = getattr(op, "probe_task_ids", None)
+        if callable(probe_fn):
+            found = probe_fn(parent_view, candidate_view, rollout)
+        else:
+            found = tuple(sorted(task[0] for task in rollout["conditions"]["tasks"]))
+        for tid in found:
+            if tid not in task_ids:
+                task_ids.append(tid)
+    return tuple(task_ids)
+
+
 def _step(runtime, config, step, current, report, previous, declined, versions):
     key, attempt = f"ahe:step:{step}", f"attempt-{step}"
     saved = runtime.load_record(key)
@@ -48,57 +95,72 @@ def _step(runtime, config, step, current, report, previous, declined, versions):
         return current, report, saved["previous"], saved["declined"]
     runtime.start(attempt, parent=current)
     metric = runtime.config["primary_metric"]
-    ctx = OperatorContext(
-        call_id=attempt,
-        config=dict(
-            run_id=runtime.run_id,
-            step=step,
-            seed=runtime.config["run_seed"] + step,
-            primary_metric=metric,
-            ahe=json.dumps(config, sort_keys=True),
-        ),
+    op_cfg = dict(
+        run_id=runtime.run_id,
+        step=step,
+        seed=runtime.config["run_seed"] + step,
+        primary_metric=metric,
+        ahe=json.dumps(config, sort_keys=True),
     )
-    ops = runtime.operators
     tasks = tuple(TrainTask(t.task_id, json.dumps(t.public_input)) for t in runtime.tasks if t.split == "train")
-    report = runtime.call(
-        ops.rollout,
-        key=f"{attempt}:rollout",
-        stage_input=dict(attempt=attempt, parent=current, tasks=tasks, cached=(), ctx=ctx, report=report),
+    plan = runtime.compute(
+        f"{attempt}:rollout",
+        runtime.operator_spec("rollout"),
+        request=RolloutInput(parent_id=current, tasks=tasks, cached_results=()),
+        target_snapshot_id=current,
+        slot="rollout",
+        role="rollout",
+        config_override=op_cfg,
     )
+    if isinstance(plan, RolloutPlan):
+        can_reuse = (
+            isinstance(report, dict)
+            and report.get("complete")
+            and report.get("snapshot_id") == current
+        )
+        if can_reuse and {t[0] for t in report["conditions"]["tasks"]} == set(plan.task_ids):
+            eff_plan = replace(plan, reuse_result_id=report.get("evaluation_id"))
+        else:
+            eff_plan = plan
+        report = runtime.rollout(f"{attempt}:train", current, plan=eff_plan, attempt=attempt).report
+    else:
+        report = plan
     if {t[0] for t in report["conditions"]["tasks"]} != {t.task_id for t in tasks}:
         raise ValueError("AHE requires full Train rollouts")
-    common = dict(attempt=attempt, parent=current, ctx=ctx)
     train_inputs = {t.task_id: t.public_input for t in runtime.tasks if t.split == "train"}
-    prior_refs = (
-        {}
-        if previous is None
-        else dict(
-            previous_manifest=ArtifactRef(previous["optimize_call"], "ahe-manifest"),
-            previous_attribution=ArtifactRef(previous["gate_call"], "ahe-attribution"),
-        )
+    stage_notes = dict(
+        declined_edits=declined,
+        rollback_sources={} if previous is None else previous["rollback_sources"],
     )
-    diagnosis = runtime.call(
-        ops.diagnose,
-        key=f"{attempt}:diagnose",
-        stage_input=dict(
-            common,
-            report=report,
-            artifacts=prior_refs,
-            inputs=dict(
-                train_inputs=train_inputs,
-                declined_edits=declined,
-                rollback_sources={} if previous is None else previous["rollback_sources"],
-            ),
+    if previous is not None:
+        stage_notes["previous_manifest"] = ArtifactRef(previous["optimize_call"], "ahe-manifest")
+        stage_notes["previous_attribution"] = ArtifactRef(previous["gate_call"], "ahe-attribution")
+    diagnosis = runtime.compute(
+        f"{attempt}:diagnose",
+        runtime.operator_spec("diagnose"),
+        request=DiagnoseInput(
+            parent=runtime.view(current),
+            rollout=report,
+            train_inputs=train_inputs,
+            stage_notes=stage_notes,
         ),
+        target_snapshot_id=current,
+        slot="diagnose",
+        role="diagnose",
+        config_override=op_cfg,
     )
     try:
-        mutation = runtime.call(
-            ops.optimize,
-            key=f"{attempt}:optimize",
-            stage_input=dict(common, diagnosis=diagnosis, history=()),
+        cand_snap, _receipt = runtime.edit(
+            f"{attempt}:optimize",
+            current,
+            runtime.operator_spec("optimize"),
+            request=diagnosis,
+            origin_parent_id=current,
+            slot="optimize",
+            config_override=op_cfg,
         )
-    except ExecutionFailed as exc:
-        if not exc.timed_out:
+    except (ExecutionFailed, TimeoutError) as exc:
+        if isinstance(exc, ExecutionFailed) and not exc.timed_out:
             raise
         runtime.fail(attempt, str(exc))
         declined = (declined + [dict(step=step, problem="Mutation timed out")])[-4:]
@@ -112,7 +174,8 @@ def _step(runtime, config, step, current, report, previous, declined, versions):
             ),
         )
         return current, report, previous, declined
-    if mutation["snapshot_id"] is None:
+    candidate = cand_snap.snapshot_id if cand_snap.snapshot_id != current else None
+    if candidate is None:
         decline = dict(runtime.artifact(f"{attempt}:optimize", "ahe-declined") or {"problem": "No actual diff"})
         reason = decline.pop("attempt_reason", decline["problem"])
         runtime.finish_attempt(
@@ -125,48 +188,69 @@ def _step(runtime, config, step, current, report, previous, declined, versions):
         declined = (declined + [dict(step=step, **decline)])[-4:]
     else:
         prediction = ArtifactRef(f"{attempt}:optimize", "ahe-manifest")
+        diff_obj = runtime.state.diff(candidate, against=current)
+        manifest = runtime.artifact(prediction.call_key, prediction.name, required=True)
+        declared_paths = _filter_inputs({"manifest": manifest})["declared_paths"]
+        mutation = {"snapshot_id": candidate, "diff": encode(diff_obj.files)}
         runtime.record_candidate(attempt, current, mutation, report)
-        check = runtime.call(
-            ops.filter,
-            key=f"{attempt}:filter",
-            adapt_inputs=_filter_inputs,
-            stage_input=dict(
-                common,
-                mutation=mutation,
-                report=report,
-                history=(),
-                comparison_versions=tuple(versions),
-                artifacts=dict(manifest=prediction),
+        parent_view = runtime.view(current)
+        candidate_view = runtime.view(candidate)
+        filter_spec = runtime.operator_spec("filter")
+        candidate_report = None
+        if check_manifest_paths(declared_paths, diff_obj.files).accepted and _filter_requires_candidate_report(
+            filter_spec
+        ):
+            probe_ids = _filter_probe_task_ids(filter_spec, parent_view, candidate_view, report)
+            if probe_ids:
+                candidate_report = runtime.evaluate(
+                    f"{attempt}:probe:filter", candidate, "train", attempt, probe_ids
+                )
+        check = runtime.compute(
+            f"{attempt}:filter",
+            filter_spec,
+            request=FilterInput(
+                parent=parent_view,
+                candidate=candidate_view,
+                diff=diff_obj.files,
+                rollout=report,
+                candidate_report=candidate_report,
+                declared_paths=tuple(declared_paths) if isinstance(declared_paths, list) else None,
+                comparison_snapshot_ids=tuple(versions),
+                stage_notes={"manifest": prediction},
             ),
+            target_snapshot_id=candidate,
+            slot="filter",
+            role="filter",
+            config_override=op_cfg,
         )
         if check.accepted:
             # Even a custom Filter must leave valid paths for AHE attribution.
-            manifest = runtime.artifact(prediction.call_key, prediction.name, required=True)
-            paths = _filter_inputs({"manifest": manifest})["declared_paths"]
-            check = check_manifest_paths(paths, decode(mutation["diff"]))
+            check = check_manifest_paths(declared_paths, decode(mutation["diff"]))
         if check.accepted:
-            candidate = mutation["snapshot_id"]
             child = runtime.evaluate(f"{attempt}:candidate-train", candidate, "train", attempt)
             if not child["complete"] or not report["complete"] or child["conditions"] != report["conditions"]:
                 raise ValueError("AHE requires complete comparable full Train evaluations")
             gate_call = f"{attempt}:gate"
-            decision = runtime.call(
-                ops.gate,
-                key=gate_call,
-                stage_input=dict(
-                    common,
-                    child_report=child,
-                    parent_report=report,
+            decision = runtime.compute(
+                gate_call,
+                runtime.operator_spec("gate"),
+                request=GateInput(
+                    candidate_val=child,
+                    parent_val=report,
                     full_feedback=True,
-                    artifacts=dict(manifest=prediction),
+                    stage_notes={"manifest": prediction},
                 ),
+                target_snapshot_id=candidate,
+                slot="gate",
+                role="gate",
+                config_override=op_cfg,
             )
             if not decision.accepted:
                 raise ValueError("AHE attribution must retain every evaluated edit")
             previous = dict(
                 optimize_call=prediction.call_key,
                 gate_call=gate_call,
-                rollback_sources=_rollback(runtime, config, current, paths),
+                rollback_sources=_rollback(runtime, config, current, declared_paths),
             )
             runtime.retain_update(
                 attempt,
@@ -185,7 +269,7 @@ def _step(runtime, config, step, current, report, previous, declined, versions):
                 "rejected_filter",
                 check.reason,
                 parent=current,
-                candidate=mutation["snapshot_id"],
+                candidate=candidate,
             )
             declined = (declined + [dict(step=step, problem=check.reason)])[-4:]
     runtime.record(

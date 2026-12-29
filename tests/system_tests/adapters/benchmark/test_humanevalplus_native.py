@@ -26,8 +26,16 @@ def row():
     )
 
 
-@pytest.mark.parametrize("hybrid", [False, True])
-@pytest.mark.parametrize("source,expected", [("def f(x):\n    return x\n", 1), ("def f(x):\n    return 1\n", 0)])
+@pytest.mark.parametrize(
+    "source,expected,hybrid",
+    [
+        ("def f(x):\n    return x\n", 1, False),
+        ("def f(x):\n    return 1\n", 0, False),
+        ("def f(x):\n    return x\n", 1, True),
+        ("def f(x):\n    return 1\n", 0, True),
+    ],
+    ids=["native-pass", "native-fail", "hybrid-pass", "hybrid-fail"],
+)
 @pytest.mark.usefixtures("local_component_checks")
 @pytest.mark.live_env
 def test_native_managed_evaluation_and_resume(recipe_config, tmp_path, source, expected, hybrid):

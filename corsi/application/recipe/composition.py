@@ -83,7 +83,15 @@ def _paths(value, owner, sources):
 
 def _limits(config):
     evaluation, loop = config["evaluation"], config["loop"]
-    counts = evaluation["benchmark"]["config"].get("counts", dict(train=0, val=0, test=0))
+    benchmark = evaluation["benchmark"]["config"]
+    counts = benchmark.get("counts")
+    if counts is None:
+        # Explicit task lists have no sampling counts. Each repetition consumes
+        # a separate execution and grading budget in the same evaluation.
+        ids = benchmark.get("task_ids")
+        repetitions = evaluation.get("repetitions", 1)
+        size = len(ids) * repetitions if isinstance(ids, list) and type(repetitions) is int else 0
+        counts = dict(train=0, val=0, test=size)
     from corsi.adapters.benchmark.pinned_data import full_pool
 
     if full_pool(counts):

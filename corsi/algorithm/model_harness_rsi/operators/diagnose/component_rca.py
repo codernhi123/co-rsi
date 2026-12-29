@@ -61,15 +61,15 @@ class _ComponentText(WorkerText):
 
 
 def _context(ctx, diagnosis_components=None, patch_envelope=False, coevolution_directive=""):
-    if ctx.model is None or ctx.record is None:
+    if ctx.llm is None or ctx.record is None:
         raise ValueError("Component evolution requires bound model and artifact capabilities")
     # A can consume sanitized attempt history. This scene deliberately supplies
     # only current Train evidence, without Gate-derived attempt feedback.
     return SimpleNamespace(
-        model=_ComponentText(ctx, diagnosis_components, patch_envelope, coevolution_directive),
+        llm=_ComponentText(ctx, diagnosis_components, patch_envelope, coevolution_directive),
         record=ctx.record,
         config=ctx.config,
-        history=(),
+        state=None,
     )
 
 
@@ -258,15 +258,20 @@ def _build_coevolution_directive(*, handoff: dict | None, has_disagreement: bool
 class ComponentDiagnose(_Config, DiagnoseOperator):
     implementation_dependencies = (bounded_evidence,)
 
-    def diagnose(self, parent, rollout, ctx):
+    def run(self, request, ctx):
+        parent = request.parent
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        handoff = getattr(request, "coevolution_handoff", None)
+        return self.diagnose(parent, report, ctx, coevolution_handoff=handoff)
+
+    def diagnose(self, parent, rollout, ctx, *, coevolution_handoff=None):
         if rollout["split"] != "train" or rollout["snapshot_id"] != parent.snapshot_id:
             raise ValueError("Component diagnosis requires selected-parent Train evidence")
         mapping = self.mapping(parent.files)
         ctx.record("component-map", dict(parent=parent.snapshot_id, components=mapping))
         no_jev_set = _load_no_jev_train_baseline(self.policy.get("no_jev_baseline_path"))
-        raw_inputs = getattr(ctx, "inputs", None)
-        raw_handoff = raw_inputs.get("coevolution_handoff") if isinstance(raw_inputs, Mapping) else None
-        handoff = dict(raw_handoff) if isinstance(raw_handoff, Mapping) else None
+        handoff = dict(coevolution_handoff) if isinstance(coevolution_handoff, Mapping) else None
         train_payload = _train(
             rollout,
             self.policy["max_evidence_chars"],

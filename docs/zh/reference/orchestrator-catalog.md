@@ -1,6 +1,6 @@
 # 内置编排器与算法目录
 
-本页是 Co-RSI 内置编排器（`corsi.orchestration.orchestrator.BUILTINS` 共 29 项）与算法目录（`corsi/algorithm/` 共 23 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
+本页是 Co-RSI 内置编排器（`corsi.orchestration.orchestrator.BUILTINS` 共 30 项）与算法目录（`corsi/algorithm/` 共 23 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
 
 ## 通用编排器
 
@@ -12,6 +12,7 @@
 | `artifact_group` | 通用 | 组织群体产物的协同优化 | [artifact_group.py](../../../corsi/orchestration/orchestrator/artifact_group.py) |
 | `tree_exploration` | 通用 | 组织多父本的演化树探索 | [tree_exploration.py](../../../corsi/orchestration/orchestrator/tree_exploration.py) |
 | `composite` | 通用 | 按 sequence、DAG 或 agent router 组合多阶段并应用各阶段 Scope | [composite.py](../../../corsi/orchestration/orchestrator/composite.py) |
+| `six_stage` | 通用 | 基于正交原语（`compute`/`edit`/`rollout`/`evaluate`/`retain`）与 `RunState` 的六阶段演进编排器 | [six_stage.py](../../../corsi/orchestration/orchestrator/six_stage.py) |
 | `pipeline` | 兼容入口 | 旧 pipeline 配方的兼容入口（新运行使用平台执行） | [pipeline.py](../../../corsi/orchestration/orchestrator/pipeline.py) |
 
 ## 算法编排器

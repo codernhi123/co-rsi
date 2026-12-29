@@ -235,18 +235,21 @@ def test_frozen_transfer_without_fresh_complete_evidence_has_no_gain(tmp_path, m
     assert not result["passed"] and "delta_percentage_points" not in result
 
 
-def test_pair_checks_members_and_private_hashes_without_materialized_dataset(tmp_path, monkeypatch):
-    identities(monkeypatch)
-    baseline = prepared(tmp_path / "baseline", config())
-    for changed, diagnostic in (
+@pytest.mark.parametrize(
+    ("changed", "diagnostic"),
+    [
         ("members", "task members"),
         ("public_input", "task members"),
         ("private", "private scoring"),
         ("scoring", "scoring or execution"),
-    ):
-        candidate = prepared(tmp_path / changed, config(attempts=1), change=changed)
-        with pytest.raises(ValueError, match=diagnostic):
-            comparison.check_inputs(baseline, candidate)
+    ],
+)
+def test_pair_checks_members_and_private_hashes_without_materialized_dataset(tmp_path, monkeypatch, changed, diagnostic):
+    identities(monkeypatch)
+    baseline = prepared(tmp_path / "baseline", config())
+    candidate = prepared(tmp_path / changed, config(attempts=1), change=changed)
+    with pytest.raises(ValueError, match=diagnostic):
+        comparison.check_inputs(baseline, candidate)
 
 
 def test_ace_train_artifact_does_not_prevent_pairing_under_same_scoring(tmp_path, monkeypatch):

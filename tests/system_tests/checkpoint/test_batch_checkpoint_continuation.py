@@ -35,20 +35,20 @@ def test_batch_round_import_preserves_next_select_and_rollout(tmp_path, recipe_c
     flow.update(use="multi_candidate", config={"candidate_count": 1})
     recipe = normalize_recipe(recipe_config, base_dir=tmp_path)
     output = tmp_path / "continued"
-    rollout_key = "attempt-1-candidate-0:rollout"
-    actual_call = OrchestrationRuntime.call
+    rollout_key = "attempt-1-candidate-0:train"
+    actual_rollout = OrchestrationRuntime.rollout
 
     class FirstRolloutCompleted(Exception):
         pass
 
-    def stop_after_rollout(runtime, operator, *, stage_input, key, adapt_inputs=None):
-        value = actual_call(runtime, operator, stage_input=stage_input, key=key, adapt_inputs=adapt_inputs)
+    def stop_after_rollout(runtime, key, snapshot_id, **kwargs):
+        value = actual_rollout(runtime, key, snapshot_id, **kwargs)
         if key == rollout_key:
-            assert value["complete"]
+            assert value.report["complete"]
             raise FirstRolloutCompleted
         return value
 
-    monkeypatch.setattr(OrchestrationRuntime, "call", stop_after_rollout)
+    monkeypatch.setattr(OrchestrationRuntime, "rollout", stop_after_rollout)
     with create_run(recipe, run_dir=source) as run:
         with pytest.raises(FirstRolloutCompleted):
             run.run()

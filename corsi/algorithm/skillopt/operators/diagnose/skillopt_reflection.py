@@ -34,27 +34,48 @@ class SkillOptDiagnose(DiagnoseOperator):
     def normalize_config(cls, config, *, base_dir):
         return fields(config, {})
 
-    @staticmethod
-    def diagnose(parent, rollout, ctx):
-        config, inputs = ctx.inputs["skillopt"], ctx.inputs
+    def run(self, request, ctx):
+        parent = request.parent
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        notes = getattr(request, "stage_notes", None) or {}
+        return self.diagnose(parent, report, ctx, stage_notes=notes)
+
+    @classmethod
+    def diagnose(cls, parent, rollout, ctx, *, stage_notes=None):
+        notes = dict(stage_notes or {})
+        report = rollout or {}
+        cfg = ctx.config
+        metric = cfg.get("primary_metric") or "score"
+        reflection_minibatch_size = int(cfg.get("reflection_minibatch_size", 8))
+        edit_budget = int(cfg.get("edit_budget", 4))
+        success_threshold = float(cfg.get("success_threshold", 0.0))
+        use_slow_update = bool(cfg.get("use_slow_update", True))
+        use_meta_skill = bool(cfg.get("use_meta_skill", True))
+        max_evidence_chars = cfg.get("max_evidence_chars")
+        if max_evidence_chars is not None:
+            max_evidence_chars = int(max_evidence_chars)
         files = texts(parent.files)
-        phase = inputs["phase"]
-        data = dict(schema=PLAN, phase=phase, meta_skill=inputs.get("meta_skill", ""))
+        phase = str(notes.get("phase") or cfg.get("phase") or "fast")
+        meta_skill = str(notes.get("meta_skill") or "")
+        step_buffer = list(notes.get("step_buffer") or ())
+        data = dict(schema=PLAN, phase=phase, meta_skill=meta_skill)
         if phase == "fast":
             proposals = {source: [] for source in ("failure", "success")}
-            rows, size = evidence(rollout), config["reflection_minibatch_size"]
+            rows, size = evidence(report), reflection_minibatch_size
             data["failure_summary"] = []
             try:
+                batch_seed = cfg.get("batch_seed")
+                seed = int(batch_seed) if batch_seed is not None else int(cfg.get("seed", 0) or 0)
                 for source in proposals:
                     grouped = []
                     for row in rows:
                         succeeded = (
                             row["status"] == "graded"
-                            and row["scores"][ctx.config["primary_metric"]] > config["success_threshold"]
+                            and row["scores"][metric] > success_threshold
                         )
                         if succeeded == (source == "success"):
                             grouped.append(row)
-                    seed = inputs.get("batch_seed", config.get("seed", ctx.config.get("seed", 0)))
                     random.Random(seed + (source == "success")).shuffle(grouped)
                     for offset in range(0, len(grouped), size):
                         group = grouped[offset:offset + size]
@@ -64,10 +85,10 @@ class SkillOptDiagnose(DiagnoseOperator):
                             prompt("analyst_error" if source == "failure" else "analyst_success"),
                             dict(
                                 files=files,
-                                evidence=bounded(group, config["max_evidence_chars"]),
-                                step_buffer=inputs.get("step_buffer", []),
+                                evidence=bounded(group, max_evidence_chars),
+                                step_buffer=step_buffer,
                                 meta_skill=data["meta_skill"],
-                                budget=config["edit_budget"],
+                                budget=edit_budget,
                             ),
                         )
                         edits = patch_call(skill_patch.parse, reply, source)
@@ -78,20 +99,26 @@ class SkillOptDiagnose(DiagnoseOperator):
                             body = skill_patch.document(reply)
                             body = body.get("patch", body)
                             proposals.setdefault(source, []).append(
-                                dict(edits=edits[:config["edit_budget"]], reasoning=body.get("reasoning", ""))
+                                dict(edits=edits[:edit_budget], reasoning=body.get("reasoning", ""))
                             )
                 data["proposals"] = proposals
             except PatchError as exc:
                 data["invalid_patch"] = str(exc)
         elif phase == "slow":
-            comparison = inputs["comparison"]
+            comparison = list(notes.get("comparison") or ())
+            prev_id = notes.get("previous_epoch_id")
+            state = getattr(ctx, "state", None)
+            if prev_id and state is not None:
+                previous_files = texts(state.view(prev_id).files)
+            else:
+                previous_files = dict(notes.get("previous_files") or {})
             details = dict(
-                previous=inputs["previous_files"],
+                previous=previous_files,
                 current=files,
-                comparison=bounded(comparison, config["max_evidence_chars"]),
+                comparison=bounded(comparison, max_evidence_chars),
                 previous_meta_skill=data["meta_skill"],
             )
-            if config["use_meta_skill"]:
+            if use_meta_skill:
                 reply = invoke(
                     ctx,
                     "skillopt-meta",
@@ -99,7 +126,7 @@ class SkillOptDiagnose(DiagnoseOperator):
                     details,
                 )
                 data["meta_skill"] = string_field(reply, "meta_skill_content")
-            if config["use_slow_update"]:
+            if use_slow_update:
                 reply = invoke(
                     ctx,
                     "skillopt-slow",

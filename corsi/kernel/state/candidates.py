@@ -115,24 +115,33 @@ class CandidateTree:
             if event["kind"] == "runtime_recorded" and event.get("metadata", {}).get("key") == f"{attempt}:parent":
                 ref = event["artifacts"][0]
                 node["parent_snapshot_id"] = json.loads(read_regular(archive.directory, ref["path"]))["snapshot_id"]
-            if event["kind"] == "stage_result":
+            if event["kind"] in ("stage_result", "call_result"):
                 metadata = event.get("metadata", {})
-                role = metadata.get("role", event["stage"])
-                node["stages"][role] = event["record_id"]
-                default_step = event["record_id"].removesuffix(":stage-result").removesuffix(":stage-failure")
+                stage = event["stage"] if event["kind"] == "stage_result" else metadata.get("stage", "")
+                role = metadata.get("role", stage)
+                if role:
+                    node["stages"][role] = event["record_id"]
+                default_step = (
+                    event["record_id"]
+                    .removesuffix(":stage-result")
+                    .removesuffix(":stage-failure")
+                    .removesuffix(":call-result")
+                )
                 step_id = metadata.get("step_id", default_step)
                 call = next((item for item in node["calls"] if item["step_id"] == step_id), None)
                 if call is None:
                     call = dict(step_id=step_id)
                     node["calls"].append(call)
+                new_artifacts = event.get("artifacts", [])
                 call.update(
-                    stage=event["stage"],
+                    stage=stage,
                     role=role,
                     status=event["status"],
                     record_id=event["record_id"],
-                    artifacts=event.get("artifacts", []),
                 )
-                if event["status"] == "completed" and event["stage"] in (
+                if new_artifacts or "artifacts" not in call:
+                    call["artifacts"] = new_artifacts
+                if event["status"] == "completed" and event["kind"] == "stage_result" and stage in (
                     "select",
                     "diagnose",
                     "optimize",
@@ -140,18 +149,24 @@ class CandidateTree:
                     ref = event["artifacts"][0]
                     fact = json.loads(read_regular(archive.directory, ref["path"]))
                     value = decode(fact["value"])
-                    if event["stage"] == "select":
+                    if stage == "select":
                         if hasattr(value, "parent_ids"):
                             node["selected_parents"] = list(value.parent_ids)
                             call["selected_parents"] = list(value.parent_ids)
                         else:
                             node["parent_snapshot_id"] = value.parent_id
                             call["parent_snapshot_id"] = value.parent_id
-                    elif event["stage"] == "diagnose":
-                        node["direction"] = value.summary[:4000]
+                    elif stage == "diagnose":
+                        text = getattr(value, "summary", None)
+                        if text is None:
+                            text = getattr(value, "instruction", "")
+                        node["direction"] = str(text)[:4000]
                     else:
                         node["snapshot_id"] = value["snapshot_id"]
                         call["snapshot_id"] = value["snapshot_id"]
+                elif event["status"] == "completed" and event["kind"] == "call_result":
+                    if metadata.get("op_kind") == "edit" and "snapshot_id" in metadata:
+                        call["snapshot_id"] = metadata["snapshot_id"]
             if event["kind"] == "snapshot_recorded":
                 node["snapshot_id"] = event["snapshot"]["snapshot_id"]
                 if "generation" in event:
@@ -173,6 +188,10 @@ class CandidateTree:
         for node in self.nodes.values():
             if node["snapshot_id"] is not None:
                 producers.setdefault(node["snapshot_id"], node["node_id"])
+        for node in self.nodes.values():
+            for call in node["calls"]:
+                if call.get("snapshot_id") is not None:
+                    producers.setdefault(call["snapshot_id"], node["node_id"])
         for node in self.nodes.values():
             parent = node["parent_snapshot_id"]
             if parent is not None:

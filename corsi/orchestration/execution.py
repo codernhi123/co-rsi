@@ -1,7 +1,16 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Bounded generation/evaluation pipeline with durable completion decisions."""
 
-from corsi.contracts.models import AttemptStatus, AttemptSummary, Stage
+from corsi.contracts.models import (
+    AttemptStatus,
+    AttemptSummary,
+    DiagnoseInput,
+    FilterInput,
+    GateInput,
+    RolloutInput,
+    SelectInput,
+    Stage,
+)
 from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
 from corsi.kernel.dispatch.worker import ExecutionFailed, decode, encode
 from corsi.substrate.configuration import fields, integer
@@ -83,6 +92,8 @@ class IndependentExecution:
             failed_stage = state["jobs"][attempt]["phase"]
             if failed_stage == "evaluation":
                 failed_stage = "gate"
+            elif failed_stage == "rollout_eval":
+                failed_stage = "rollout"
             try:
                 handle = handles.pop(attempt)
                 if not handle.done():
@@ -106,7 +117,10 @@ class IndependentExecution:
 
     @staticmethod
     def _can_admit(state, max_attempts, config):
-        generating = sum(j["phase"] in ("select", "rollout", "diagnose", "optimize") for j in state["jobs"].values())
+        generating = sum(
+            j["phase"] in ("select", "rollout", "rollout_eval", "diagnose", "optimize")
+            for j in state["jobs"].values()
+        )
         pending = config["max_pending_candidates"]
         limit = config["max_deliveries"]
         occupied = len(state["jobs"]) if config.get("replenish_after", "delivery") == "terminal" else generating
@@ -164,12 +178,7 @@ class IndependentExecution:
             phase="select",
             history=tuple(state["history"]),
             eligible=tuple(state["versions"]),
-            inputs=dict(
-                attempt=attempt,
-                versions=rt.versions(state["versions"]),
-                history=tuple(state["history"]),
-                ctx=rt.context(attempt),
-            ),
+            versions=rt.versions(state["versions"]),
         )
         state["next"] += 1
 
@@ -180,7 +189,8 @@ class IndependentExecution:
             if attempt in handles:
                 continue
             phase = job["phase"]
-            shared = job.get("inputs", {}).get("inputs", {}).get("workspace")
+            extra = dict(job.get("extra") or {})
+            shared = extra.get("workspace")
             if shared is not None:
                 rt.ensure_shared_workspace(shared)
             if phase == "evaluation":
@@ -193,17 +203,145 @@ class IndependentExecution:
                     attempt=attempt,
                 )
                 evaluating += 1
-            else:
-                handles[attempt] = rt.submit_call(
-                    getattr(rt.operators, phase),
-                    key=f"{attempt}:{phase}",
-                    stage_input=job["inputs"],
+            elif phase == "rollout_eval":
+                plan = job["rollout_plan"]
+                eval_kwargs = {}
+                if plan.repetitions != 1:
+                    eval_kwargs["repetitions"] = plan.repetitions
+                if plan.seed is not None:
+                    eval_kwargs["seed"] = plan.seed
+                if plan.temperature is not None:
+                    eval_kwargs["temperature"] = plan.temperature
+                if not plan.grade:
+                    eval_kwargs["grade"] = plan.grade
+                if plan.capture_rl_tokens:
+                    eval_kwargs["capture_rl_tokens"] = plan.capture_rl_tokens
+                handles[attempt] = rt.submit_evaluation(
+                    f"{attempt}:train",
+                    job["parent"],
+                    "train",
+                    attempt=attempt,
+                    task_ids=list(plan.task_ids) if plan.task_ids else None,
+                    **eval_kwargs,
                 )
+            elif phase == "select":
+                handles[attempt] = rt.submit_compute(
+                    f"{attempt}:select",
+                    rt.operator_spec("select"),
+                    request=SelectInput(
+                        versions=tuple(job["versions"]),
+                        history=tuple(job["history"]),
+                    ),
+                    slot="select",
+                    role="select",
+                )
+            elif phase == "rollout":
+                rollout_in = rt.rollout_input(attempt, job["parent"], rt.context(attempt))
+                handles[attempt] = rt.submit_compute(
+                    f"{attempt}:rollout",
+                    rt.operator_spec("rollout"),
+                    request=RolloutInput(
+                        parent_id=job["parent"],
+                        tasks=rollout_in["tasks"],
+                        cached_results=rollout_in["cached"],
+                    ),
+                    slot="rollout",
+                    role="rollout",
+                )
+            elif phase == "diagnose":
+                handles[attempt] = rt.submit_compute(
+                    f"{attempt}:diagnose",
+                    rt.operator_spec("diagnose"),
+                    request=DiagnoseInput(
+                        parent=rt.view(job["parent"]),
+                        rollout=job["report"],
+                        shared_workspace=extra.get("workspace"),
+                        evolution_tree=extra.get("evolution_tree"),
+                    ),
+                    slot="diagnose",
+                    role="diagnose",
+                )
+            elif phase == "optimize":
+                from corsi.contracts.models import EditTask
+
+                diag = job["diagnosis"]
+                opt_request = (
+                    EditTask(
+                        instruction=diag.summary,
+                        shared_workspace=extra.get("workspace"),
+                        evolution_tree=extra.get("evolution_tree"),
+                    )
+                    if (extra.get("workspace") is not None or extra.get("evolution_tree") is not None)
+                    and hasattr(diag, "summary")
+                    else diag
+                )
+                handles[attempt] = rt.submit_edit(
+                    f"{attempt}:optimize",
+                    job["parent"],
+                    rt.operator_spec("optimize"),
+                    request=opt_request,
+                    origin_parent_id=job["parent"],
+                    slot="optimize",
+                )
+            elif phase == "filter":
+                cand_id = job["candidate"]
+                parent_view = rt.view(job["parent"])
+                if cand_id is not None:
+                    cand_view = rt.view(cand_id)
+                    filter_diff = rt.state.diff(cand_id, against=job["parent"])
+                else:
+                    cand_view = parent_view
+                    filter_diff = ()
+                tool_artifacts = tuple(job.get("tool_artifacts") or ())
+                handles[attempt] = rt.submit_compute(
+                    f"{attempt}:filter",
+                    rt.operator_spec("filter"),
+                    request=FilterInput(
+                        parent=parent_view,
+                        candidate=cand_view,
+                        diff=filter_diff,
+                        rollout=job["report"],
+                        tool_artifacts=tool_artifacts,
+                    ),
+                    target_snapshot_id=cand_id,
+                    slot="filter",
+                    role="filter",
+                )
+            elif phase == "gate":
+                parent_report, child_report = job["reports"]
+                handles[attempt] = rt.submit_compute(
+                    f"{attempt}:gate",
+                    rt.operator_spec("gate"),
+                    request=GateInput(
+                        candidate_val=child_report,
+                        parent_val=parent_report,
+                    ),
+                    target_snapshot_id=job["candidate"],
+                    slot="gate",
+                    role="gate",
+                )
+
+    def _coordination_extra(self, rt, state, attempt, next_phase):
+        extra = {}
+        if getattr(self, "workspace_policy", None):
+            extra["workspace"] = rt.prepare_shared_workspace(
+                self.workspace_policy,
+                attempt,
+                next_phase,
+                state.get("shared", {}),
+            )
+        if getattr(self, "summary_path", None):
+            extra["evolution_tree"] = dict(
+                path=self.summary_path,
+                instruction="Read before choosing a direction, implementing, and delivering. Reload for "
+                "pending/completed attempts; avoid repeating their mechanisms. Unknown directions are still "
+                "being diagnosed. This index grants no parent eligibility.",
+            )
+        return extra
 
     def _advance(self, rt, state, attempt, value):
         job = state["jobs"][attempt]
         phase = job["phase"]
-        common = dict(attempt=attempt, ctx=rt.context(attempt))
         if phase == "select":
             parent = value.parent_id
             if parent not in job["eligible"]:
@@ -212,56 +350,57 @@ class IndependentExecution:
                 return
             rt.register_parent(attempt, parent)
             job["parent"] = parent
-            job.update(phase="rollout", inputs=rt.rollout_input(attempt, parent, common["ctx"]))
+            job.pop("versions", None)
+            job["phase"] = "rollout"
             return
-        common["parent"] = job["parent"]
         if phase in ("diagnose", "optimize") and getattr(self, "workspace_policy", None):
             files = rt.publish_workspace_contribution(self.workspace_policy, attempt, phase)
             if files:
                 state.setdefault("shared", {})[attempt + "/" + phase] = files
-        if phase in ("rollout", "diagnose") and getattr(self, "workspace_policy", None):
-            common["inputs"] = dict(
-                workspace=rt.prepare_shared_workspace(
-                    self.workspace_policy,
-                    attempt,
-                    "diagnose" if phase == "rollout" else "optimize",
-                    state.get("shared", {}),
-                )
-            )
-        if phase in ("rollout", "diagnose") and getattr(self, "summary_path", None):
-            common.setdefault("inputs", {})["evolution_tree"] = dict(
-                path=self.summary_path,
-                instruction="Read before choosing a direction, implementing, and delivering. Reload for "
-                "pending/completed attempts; avoid repeating their mechanisms. Unknown directions are still "
-                "being diagnosed. This index grants no parent eligibility.",
-            )
         if phase == "rollout":
-            job["report"] = value
-            job.update(phase="diagnose", inputs=dict(common, report=value))
+            if value.reuse_result_id or value.task_pool:
+                report = rt.rollout(f"{attempt}:train", job["parent"], plan=value, attempt=attempt).report
+                job["report"] = report
+                job["extra"] = self._coordination_extra(rt, state, attempt, "diagnose")
+                job["phase"] = "diagnose"
+            else:
+                job["rollout_plan"] = value
+                job["phase"] = "rollout_eval"
+        elif phase == "rollout_eval":
+            plan = job.pop("rollout_plan", None)
+            batch = rt.rollout(f"{attempt}:train", job["parent"], plan=plan, attempt=attempt)
+            job["report"] = batch.report
+            job["extra"] = self._coordination_extra(rt, state, attempt, "diagnose")
+            job["phase"] = "diagnose"
         elif phase == "diagnose":
             state["nodes"][attempt]["direction"] = self._brief(value.summary)
             state["nodes"][attempt]["plan"] = self._brief(value.plan or "")
-            job.update(phase="optimize", inputs=dict(common, diagnosis=value, history=job["history"]))
+            job["diagnosis"] = value
+            job["extra"] = self._coordination_extra(rt, state, attempt, "optimize")
+            job["phase"] = "optimize"
         elif phase == "optimize":
-            candidate = value["snapshot_id"]
-            if candidate is None and "benchmark_tool_artifacts" not in value:
+            cand_snap, receipt = value
+            candidate = cand_snap.snapshot_id if cand_snap.snapshot_id != job["parent"] else None
+            tool_artifacts = tuple(getattr(receipt, "tool_artifacts", ()) or ())
+            if candidate is None and not tool_artifacts:
                 rt.finish_attempt(attempt, "no_change", "No actual diff", parent=job["parent"])
                 self._settle(rt, state, attempt)
                 return
             job["candidate"] = candidate
+            job["tool_artifacts"] = list(tool_artifacts)
+            job.pop("diagnosis", None)
             if candidate is not None:
                 state["delivered"] += 1
-                changes = decode(value.get("diff", {"$tuple": []}))
+                changes = rt.state.diff(candidate, against=job["parent"]).files
+                mutation = {"snapshot_id": candidate, "diff": encode(changes)}
                 state["nodes"][attempt]["delivery_number"] = state["delivered"]
                 state["nodes"][attempt]["changed_file_count"] = len(changes)
                 state["nodes"][attempt]["implementation"] = [dict(path=c.path, kind=str(c.kind)) for c in changes[:12]]
                 note = rt.artifact(f"{attempt}:optimize", "agentic-coordination", max_bytes=4096)
                 if isinstance(note, dict) and isinstance(note.get("implementation"), str):
                     state["nodes"][attempt]["implementation_summary"] = self._brief(note["implementation"])
-                rt.record_candidate(attempt, job["parent"], value, job["report"])
-            job.update(
-                phase="filter", inputs=dict(common, mutation=value, report=job["report"], history=job["history"])
-            )
+                rt.record_candidate(attempt, job["parent"], mutation, job["report"])
+            job["phase"] = "filter"
         elif phase == "filter":
             if not value.accepted or job["candidate"] is None:
                 rt.finish_attempt(
@@ -273,10 +412,10 @@ class IndependentExecution:
                 )
                 self._settle(rt, state, attempt)
                 return
-            job.update(phase="evaluation", inputs={})
+            job["phase"] = "evaluation"
             # Queued candidates need only identities. Keep the large Train
             # feedback and frozen generation inputs in their existing call records.
-            for field in ("report", "history", "eligible"):
+            for field in ("report", "history", "eligible", "extra", "tool_artifacts"):
                 job.pop(field, None)
         elif phase == "evaluation":
             # Reuse the already committed candidate evaluation and the actual
@@ -285,7 +424,7 @@ class IndependentExecution:
                 attempt, job["parent"], job["candidate"], parent_report=rt.validation_report(job["parent"])
             )
             job["reports"] = (parent, child)
-            job.update(phase="gate", inputs=dict(common, child_report=child, parent_report=parent))
+            job["phase"] = "gate"
         elif phase == "gate":
             rt.conclude_gate(attempt, job["parent"], job["candidate"], value, job["reports"], accept=value.accepted)
             self._settle(rt, state, attempt)

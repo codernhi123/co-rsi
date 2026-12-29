@@ -104,7 +104,7 @@ select = registry.resolve("select", "greedy_best")
 
 ## 高阶策略组合
 
-每个阶段另有一个可替换的高阶实现：`pareto_selector`、`cached_failure_sampler`、`structured_rca_diagnoser`、`targeted_component_mutator`、`novelty_and_minibatch_guard`、`retention_cost_gate`。另有四个可选 RRSI 算子，与既有方法条目共同通过注册表发现。Diagnose 与 Optimize 通过受计量模型分析和修改，Filter 通过受管 TrainProbe 比较父子同批任务；正式接纳仍由 Gate 和 Kernel 完成。
+每个阶段另有一个可替换的高阶实现：`pareto_selector`、`cached_failure_sampler`、`structured_rca_diagnoser`、`targeted_component_mutator`、`novelty_and_minibatch_guard`、`retention_cost_gate`。另有四个可选 RRSI 算子，与既有方法条目共同通过注册表发现。Diagnose 与 Optimize 通过受计量模型分析和修改，Filter 通过 RunState 历史与受管 `rt.rollout` 证据筛选候选；正式接纳仍由 Gate 和 Kernel 完成。
 
 [advanced.yaml](recipes/advanced.yaml) 是 operators 配置片段，可合入完整 Recipe。它不是可独立运行的 Recipe；需填写实际 Target、Benchmark、Worker、Scope 与预算。示例中的 `target_cost` 必须是 Benchmark 声明单位的非负 minimize 指标，`max_cost` 使用该单位。使用这段配置前，先确认 Benchmark 的报告包含该指标。示例阈值需按业务调整，模型计费仍由现有价格配置管理。
 

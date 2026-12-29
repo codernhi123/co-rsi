@@ -36,9 +36,8 @@ def test_searchqa_smoke_preview_survives_relocation_to_generated_directory(lab):
     (root / aime).parent.mkdir(parents=True)
     shutil.copyfile(PROJECT / aime, root / aime)
     catalog = {row["path"]: row for row in core.list_experiments(root)}
-    for path in (base, aime):
-        assert path in catalog
-        assert (root / path).read_bytes() == (PROJECT / path).read_bytes()
+    assert base in catalog and (root / base).read_bytes() == (PROJECT / base).read_bytes()
+    assert aime in catalog and (root / aime).read_bytes() == (PROJECT / aime).read_bytes()
     form = dict(base=base, name="searchqa-check", max_attempts=1, training_mode="attempts")
     preview = core.create_experiment(root, dict(form, action="preview-yaml"))
     saved = core.create_experiment(root, form)
@@ -62,8 +61,13 @@ def test_zero_coverage_terminal_audit_is_distinct_from_a_wrong_answer(lab):
     guidance = core._recovery_guidance(root, {"name": "done"}, receipt, archive)
     assert guidance == {"code": "no_coverage", "message": receipt["error"]}
     assert execution["status"] == "exited"
-    for item in (dict(audit, coverage=1.0), dict(audit, is_probe=True), dict(audit, is_showcase=True)):
-        assert core._run_display_state(root, "other", {}, dict(archive, evaluations=[item]), execution)[0] == "completed"
+    completed_cases = (dict(audit, coverage=1.0), dict(audit, is_probe=True), dict(audit, is_showcase=True))
+    non_completed = [
+        item
+        for item in completed_cases
+        if core._run_display_state(root, "other", {}, dict(archive, evaluations=[item]), execution)[0] != "completed"
+    ]
+    assert not non_completed
 
 
 def test_zero_coverage_persists_across_overview_and_archive_outage(lab):
@@ -88,7 +92,7 @@ def test_zero_coverage_persists_across_overview_and_archive_outage(lab):
     overview = core.overview(root)
     assert overview["counts"] == {"failed": 1}
     assert overview["board"][0]["status"] == "failed"
-    for source in ("memory", "disk"):
+    for source in ("memory", "disk"):  # test-lint: allow-loop (checks memory cache before clearing for disk check)
         if source == "disk":
             core._RUN_DISPLAY.clear()
         state = core._run_display_state(root, "example", job, dict(error="offline"), dict(status="unknown"))
@@ -337,13 +341,16 @@ def test_tampered_reference_is_incomplete(lab):
     supplement = run.directory / "logs/native-usage.json"
     supplement.parent.mkdir(exist_ok=True)
     supplement.write_text("[]")
-    for projection in (core.records.cached_summary, core.records.overview):
+    def _assert_tampered(projection):
         saved = projection(run.directory)
         assert saved["result"] is None
         assert "digest mismatch" in saved["error"]
         assert saved["usage"]["known_tokens"] == 0
         assert any("digest mismatch" in error for error in saved["usage"]["errors"])
         assert any("JSON object" in error for error in saved["usage"]["errors"])
+
+    _assert_tampered(core.records.cached_summary)
+    _assert_tampered(core.records.overview)
 
 
 def test_archived_grade_timeout_blocks_stale_resume_without_changing_run(lab):
@@ -395,15 +402,18 @@ def test_archived_grade_timeout_blocks_stale_resume_without_changing_run(lab):
 
 
 @pytest.mark.parametrize(
-    ("error", "code"),
+    ("error", "code", "status"),
     [
-        ("Run identity changed: config", "identity"),
-        ("Execution termination proof is incomplete", "uncertain"),
-        ("Shared evaluation facility failed: baseline", "unverified"),
-        ("exit 137", None),
+        ("Run identity changed: config", "identity", "failed"),
+        ("Run identity changed: config", "identity", "interrupted"),
+        ("Execution termination proof is incomplete", "uncertain", "failed"),
+        ("Execution termination proof is incomplete", "uncertain", "interrupted"),
+        ("Shared evaluation facility failed: baseline", "unverified", "failed"),
+        ("Shared evaluation facility failed: baseline", "unverified", "interrupted"),
+        ("exit 137", None, "failed"),
+        ("exit 137", None, "interrupted"),
     ],
 )
-@pytest.mark.parametrize("status", ["failed", "interrupted"])
 def test_recovery_guidance_distinguishes_failed_jobs(lab, error, code, status):
     _, core, root = lab
     run = RecordBuilder(root / "local_runs/example/run")

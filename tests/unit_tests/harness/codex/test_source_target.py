@@ -26,7 +26,7 @@ def test_source_target_reads_external_seed_and_freezes_prepared_identity(source_
         )
     )
     assert target_options["source_build_identity"] == identity
-    other = dict(identity, builder_image="different")
+    other = dict(identity, builder="different")
     with pytest.raises(ValueError, match="Frozen Codex source build identity"):
         resolve(selected.normalize)(dict(target_options, source_build_identity=other))
     seed = materialize_benchmark(root / "seed", source_environment=root)
@@ -45,7 +45,8 @@ def test_candidate_artifact_reuses_one_build_and_rejects_missing_bytes(
     files = {CORE_FILE: b"candidate", sibling_file: b"candidate sibling"}
     builds = []
 
-    async def compile_fixture(image, platform, checkout, cargo, target, **options):
+    async def compile_fixture(toolchain_info, checkout, cargo, target, **options):
+        assert toolchain_info["builder"] == identity["builder"]
         assert not options["online"]
         payload = (checkout / CORE_FILE).read_bytes()
         assert (checkout / sibling_file).read_bytes() == files[sibling_file]
@@ -54,7 +55,12 @@ def test_candidate_artifact_reuses_one_build_and_rejects_missing_bytes(
         (target / build.PROFILE / "codex").write_bytes(payload)
         return {"elapsed_seconds": 0.02}
 
-    monkeypatch.setattr(build, "_container", compile_fixture)
+    monkeypatch.setattr(
+        build,
+        "check_host_toolchain",
+        lambda: {"builder": identity["builder"], "platform": identity["platform"]},
+    )
+    monkeypatch.setattr(build, "_build_source", compile_fixture)
 
     async def run():
         first, second = await asyncio.gather(
@@ -89,7 +95,12 @@ def test_cancelled_build_does_not_publish_candidate(source_environment, monkeypa
         started.set()
         await asyncio.Future()
 
-    monkeypatch.setattr(build, "_container", compile_fixture)
+    monkeypatch.setattr(
+        build,
+        "check_host_toolchain",
+        lambda: {"builder": identity["builder"], "platform": identity["platform"]},
+    )
+    monkeypatch.setattr(build, "_build_source", compile_fixture)
 
     async def run():
         task = asyncio.create_task(build.candidate_artifact(root, identity, CORE_FILE, b"cancelled", timeout=5))
@@ -160,8 +171,13 @@ def test_uncertain_cleanup_retains_build_and_blocks_next_build(source_environmen
     async def build_fixture(*args, **kwargs):
         raise ExecutionUncertain("fixture container status unknown")
 
-    monkeypatch.setattr(build, "_container", build_fixture)
-    for payload in (b"candidate", b"another candidate"):
+    monkeypatch.setattr(
+        build,
+        "check_host_toolchain",
+        lambda: {"builder": identity["builder"], "platform": identity["platform"]},
+    )
+    monkeypatch.setattr(build, "_build_source", build_fixture)
+    for payload in (b"candidate", b"another candidate"):  # test-lint: allow-loop (first uncertain build blocks the second)
         with pytest.raises(ExecutionUncertain, match="fixture container status unknown"):
             asyncio.run(build.candidate_artifact(root, identity, CORE_FILE, payload, timeout=5))
     assert len(list(root.glob("build-*/source"))) == 1

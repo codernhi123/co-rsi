@@ -1,12 +1,13 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Report-only diagnosis using the supervised agentic strategy."""
 
+import inspect
 import json
 
-from corsi.contracts.interfaces import DiagnoseOperator, OptimizeContext
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.interfaces import DiagnoseOperator
+from corsi.contracts.models import DiagnosisReport, OperatorContext
 from corsi.contracts.validation import InvalidOperatorOutput
-from corsi.orchestration.operator.optimize.agentic_mutator import AgenticMutator
+from corsi.orchestration.operator._agent_workspace import _AgentWorkspaceOperator
 
 
 class _DiagnosisWorkspace:
@@ -17,6 +18,7 @@ class _DiagnosisWorkspace:
     def __init__(self, parent):
         if any(p == ".diagnosis" or p.startswith(".diagnosis/") for p in parent.files):
             raise InvalidOperatorOutput("Source conflicts with reserved diagnosis output directory")
+        self.parent_id = getattr(parent, "snapshot_id", None) or getattr(parent, "parent_id", None)
         self.files = dict(parent.files)
         # Existing-file-only Workers must see the authorized output before launch.
         self.files[self.report_path] = b""
@@ -40,8 +42,8 @@ class _DiagnosisWorkspace:
         raise InvalidOperatorOutput("Diagnosis cannot delete source files")
 
 
-class AgenticDiagnoser(AgenticMutator, DiagnoseOperator):
-    """Report-only diagnosis using the same supervised agentic session template."""
+class AgenticDiagnoser(_AgentWorkspaceOperator, DiagnoseOperator):
+    """Report-only diagnosis using the shared composition-based workspace runner."""
 
     session_scope = None
 
@@ -89,16 +91,58 @@ class AgenticDiagnoser(AgenticMutator, DiagnoseOperator):
             raise InvalidOperatorOutput("Diagnosis Agent did not deliver a report")
         return DiagnosisReport(parent.snapshot_id, text)
 
-    def diagnose(self, parent, rollout, ctx):
+    def run(self, request, ctx):
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        optional_kwargs = {
+            "shared_workspace": getattr(request, "shared_workspace", None),
+            "evolution_tree": getattr(request, "evolution_tree", None),
+            "stage_notes": getattr(request, "stage_notes", None),
+            "coevolution_handoff": getattr(request, "coevolution_handoff", None),
+        }
+        if type(self).diagnose is not AgenticDiagnoser.diagnose:
+            params = inspect.signature(self.diagnose).parameters
+            accepts_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            forwarded = (
+                optional_kwargs
+                if accepts_var_kw
+                else {key: value for key, value in optional_kwargs.items() if key in params}
+            )
+            return self.diagnose(request.parent, report, ctx, **forwarded)
+        return self.diagnose(request.parent, report, ctx, **optional_kwargs)
+
+    def diagnose(
+        self,
+        parent,
+        rollout,
+        ctx,
+        *,
+        shared_workspace=None,
+        evolution_tree=None,
+        stage_notes=None,
+        coevolution_handoff=None,
+    ):
         if rollout["split"] != "train" or rollout["snapshot_id"] != parent.snapshot_id:
             raise ValueError("Diagnosis requires this parent's public Train feedback")
         workspace = _DiagnosisWorkspace(parent)
-        delivery_ctx = OptimizeContext(
-            call_id=ctx.call_id, config=ctx.config, experiences=ctx.experiences, record=ctx.record, inputs=ctx.inputs
+        delivery_ctx = OperatorContext(
+            call_id=ctx.call_id,
+            config=ctx.config,
+            state=ctx.state,
+            agent=ctx.agent,
+            record=ctx.record,
         )
-        # Reuse CLI protocol, timeout, process cleanup, logging, usage and Scope
+        # Reuse ACP/CLI protocol, timeout, process cleanup, logging, usage and Scope
         # validation. The only editable path belongs to this in-memory report.
         diagnosis = DiagnosisReport(parent.snapshot_id, json.dumps(rollout, ensure_ascii=False))
-        super().optimize(workspace, diagnosis, delivery_ctx)
+        self.run_workspace(
+            workspace,
+            diagnosis,
+            delivery_ctx,
+            shared_workspace=shared_workspace,
+            evolution_tree=evolution_tree,
+            stage_notes=stage_notes,
+            coevolution_handoff=coevolution_handoff,
+        )
         raw = workspace.files.get(self.report_path, b"")
         return self.parse_report(raw.decode("utf-8"), parent, rollout, ctx)

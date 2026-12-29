@@ -190,6 +190,9 @@ def test_language_controls(language, monkeypatch):
     fixture = dict(language=language, outputs=[path], files=files, tests=[suite])
     monkeypatch.setenv("CORSI_EXECUTION_ID", f"control-{language}-inspect")
     pin = scoring.runtime(multilingual=True)["toolchain"]
-    for expected, source in (("passed", implementation), ("failed", implementation.replace("a+b", "a-b"))):
+    for expected, source in (  # test-lint: allow-loop (positive and negative controls reuse prepared fixture and toolchain pin)
+        ("passed", implementation),
+        ("failed", implementation.replace("a+b", "a-b")),
+    ):
         monkeypatch.setenv("CORSI_EXECUTION_ID", f"control-{language}-{expected}")
         assert scoring.run_tests(fixture, {path: source}, timeout=120, toolchain=pin) == expected

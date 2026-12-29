@@ -1,10 +1,12 @@
 # RSI Lab 核心回归
 
-默认测试检查插件的用户入口与宿主边界，不调用真实模型。新增测试优先覆盖真实入口的行为变化；相同规则的格式变体和极端规模无需各建案例。
+默认测试检查插件适配层与宿主边界（`host-bridge.js`、`rsi_lab_native.cjs` 与 `rsi_lab_cli.cjs`），不调用真实模型；CO-RSI 工作台前端单测与浏览器冒烟位于 `tests/frontend/{unit,browser}/`（源码位于 `corsi/lab/frontend/`，仅构建产物随 `corsi/lab/static/` 进入 wheel/Docker 分发）。新增测试优先覆盖真实入口的行为变化；相同规则的格式变体和极端规模无需各建案例。
 
 ```sh
 PYTHONPATH=src:. python -m pytest tests/plugins/rsi_lab/ -q
-node --test tests/plugins/rsi_lab/rsi_lab_frontend.cjs tests/plugins/rsi_lab/rsi_lab_cli.cjs
+node --test tests/plugins/rsi_lab/unit/host_bridge.test.mjs tests/plugins/rsi_lab/unit/rsi_lab_native.test.mjs tests/plugins/rsi_lab/rsi_lab_cli.cjs
+node --test tests/frontend/unit/rsi_lab_frontend.cjs tests/frontend/unit/format.test.mjs tests/frontend/unit/store.test.mjs tests/frontend/unit/model_settings.test.mjs
+npm run test:browser
 ```
 
 | 保留范围 | 目的 |

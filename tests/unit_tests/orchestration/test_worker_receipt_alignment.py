@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext
+from corsi.contracts.models import OperatorContext
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.operator.shared.structured_prompt import invoke
 from tests.support.worker_receipts import ReceiptModel, complete_receipt
@@ -14,8 +14,25 @@ from tests.support.worker_receipts import ReceiptModel, complete_receipt
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("fault", ["success", "top_failure", "child_failure", "incomplete", "truncated"])
-def test_worker_receipt_decision_and_artifacts_agree_between_operator_paths(fault):
+_RECEIPT_PATH_CASES = [
+    ("success", "structured_prompt"),
+    ("success", "worker_text"),
+    ("success", "ask_resource_worker"),
+    ("top_failure", "structured_prompt"),
+    ("top_failure", "worker_text"),
+    ("top_failure", "ask_resource_worker"),
+    ("child_failure", "structured_prompt"),
+    ("child_failure", "worker_text"),
+    ("child_failure", "ask_resource_worker"),
+    ("incomplete", "structured_prompt"),
+    ("incomplete", "worker_text"),
+    ("incomplete", "ask_resource_worker"),
+    ("truncated", "structured_prompt"),
+]
+
+
+@pytest.mark.parametrize(("fault", "path_name"), _RECEIPT_PATH_CASES)  # test-lint: allow-large-table (full matrix of receipt faults across supported paths)
+def test_worker_receipt_decision_and_artifacts_agree_between_operator_paths(fault, path_name):
     from corsi.orchestration.worker_capability import WorkerText, ask_resource_worker
 
     response = complete_receipt("valid-looking text")
@@ -33,23 +50,21 @@ def test_worker_receipt_decision_and_artifacts_agree_between_operator_paths(faul
         response = SimpleNamespace(content="valid-looking text", finish_reason="length")
         expected = "Structured Worker response truncated"
 
-    paths = [lambda ctx: invoke(ctx, "diagnosis", "fixture", {})]
-    if fault != "truncated":
-        paths += [
-            lambda ctx: asyncio.run(WorkerText(ctx).invoke(messages=[])).content,
-            lambda ctx: ask_resource_worker(ctx, "fixture")["output"],
-        ]
-    for run in paths:
-        artifacts = {}
-        ctx = DiagnoseContext(call_id="test", model=ReceiptModel(response), record=artifacts.__setitem__)
-        if expected:
-            with pytest.raises(InvalidOperatorOutput, match=expected):
-                run(ctx)
-            assert any(item.get("reason", "").startswith(expected) for item in artifacts.values())
-        else:
-            assert run(ctx) == "valid-looking text"
-        evidence = response if isinstance(response, dict) else vars(response)
-        assert evidence in artifacts.values()
+    paths = {
+        "structured_prompt": lambda ctx: invoke(ctx, "diagnosis", "fixture", {}),
+        "worker_text": lambda ctx: asyncio.run(WorkerText(ctx).invoke(messages=[])).content,
+        "ask_resource_worker": lambda ctx: ask_resource_worker(ctx, "fixture")["output"],
+    }
+    artifacts = {}
+    ctx = OperatorContext(call_id="test", llm=ReceiptModel(response), record=artifacts.__setitem__)
+    if expected:
+        with pytest.raises(InvalidOperatorOutput, match=expected):
+            paths[path_name](ctx)
+        assert any(item.get("reason", "").startswith(expected) for item in artifacts.values())
+    else:
+        assert paths[path_name](ctx) == "valid-looking text"
+    evidence = response if isinstance(response, dict) else vars(response)
+    assert evidence in artifacts.values()
 
 
 def _closed_502():

@@ -2,6 +2,7 @@
 """Rebuild a metered model capability and durable artifacts inside one execution."""
 
 import hashlib
+from collections.abc import Mapping
 from pathlib import Path
 
 from filelock import FileLock
@@ -38,6 +39,24 @@ class WorkerArtifacts:
         from corsi.kernel.dispatch.worker import ProcessExecutor
 
         return ProcessExecutor(self.directory.parent).recover(execution_id)
+
+
+class WorkerReceiptWriter:
+    """Atomically overwrite the latest operator recovery receipt inside an execution directory."""
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        ensure_directory(self.directory)
+
+    def __call__(self, receipt):
+        if not isinstance(receipt, Mapping):
+            raise TypeError("Operator receipt must be a mapping")
+        payload = dict(receipt)
+        encode_json(payload)
+        try:
+            publish(self.directory / "receipt.json", payload, replace=True)
+        except OSError as exc:
+            raise ArtifactFailure("Operator receipt persistence failed") from exc
 
 
 def build_model(directory, configuration):
@@ -141,9 +160,42 @@ def collect_usage(executor, archive, meter):
         directory = path.parent.parent
         request = read(directory / "request.json")
         execution_id = request["execution_id"]
-        stage = "diagnose" if request.get("method") == "diagnose" else "optimize"
+        model_ctx = (request.get("model") or {}).get("context") if isinstance(request.get("model"), dict) else None
+        stage = (
+            receipt.get("stage")
+            or (model_ctx.get("stage") if isinstance(model_ctx, dict) else None)
+            or request.get("role")
+            or ("diagnose" if request.get("method") == "diagnose" else "optimize")
+        )
         gateway = path.parent / "agentic-gateway-usage.json"
         native = path.parent / "liteagent-usage.json"
+        native_acp = path.parent / "native-usage.json"
+        if native_acp.exists():
+            acp_usage = read(native_acp)
+            if isinstance(acp_usage, dict) and not acp_usage.get("usage_unknown", False):
+                meter.record(
+                    execution_id + ":acp-native",
+                    CallContext(
+                        run_id=archive.run_id,
+                        purpose="worker_usage",
+                        stage=stage,
+                        attempt_id=receipt["attempt_id"],
+                        snapshot_id=receipt["parent_snapshot"],
+                        scope_id=execution_id,
+                    ),
+                    dict(
+                        input_tokens=acp_usage.get("input_tokens"),
+                        output_tokens=acp_usage.get("output_tokens"),
+                        cache_read_tokens=acp_usage.get("cache_read_tokens"),
+                        cache_write_tokens=acp_usage.get("cache_write_tokens"),
+                        reasoning_tokens=acp_usage.get("reasoning_tokens"),
+                    ),
+                    provider=receipt["backend"],
+                    model=acp_usage.get("model", receipt["model"]),
+                    complete=bool(acp_usage.get("complete", True)),
+                    scope_id=execution_id,
+                )
+                continue
         if receipt["backend"] == "liteagent" and native.exists():
             from corsi.substrate.metering.external_usage import collect_usage as validate_counters
 
@@ -183,6 +235,8 @@ def collect_usage(executor, archive, meter):
             rows = list(audit_records(audits))
         elif gateway.exists():
             rows = read(gateway)["records"]
+        elif receipt.get("metered_by_client") is True:
+            continue
         else:
             meter.record(
                 execution_id + ":external-agent",
@@ -440,3 +494,156 @@ def build_trainer_capabilities(directory, configuration):
         receipt_root=Path(configuration["receipt_root"]),
     )
     return catalog_view, bound
+
+
+def _check_no_symlink_escape(ws_path: Path, target: Path) -> None:
+    from corsi.substrate.storage.snapshot_store import ScopeViolation
+
+    cur = ws_path
+    rel_parts = target.relative_to(ws_path).parts
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ScopeViolation((str(cur),))
+    if not target.resolve(strict=False).is_relative_to(ws_path):
+        raise ScopeViolation((str(target),))
+
+
+class AgentClientAdapter:
+    """Adapt an async ``invoke(**kwargs)`` client to the sync ``AgentWorker`` protocol."""
+
+    def __init__(self, client):
+        self._client = client
+
+    @staticmethod
+    def _run_sync(coro):
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, coro).result()
+
+    def ask(self, prompt: str, **kwargs):
+        if callable(getattr(self._client, "ask", None)):
+            return self._client.ask(prompt, **kwargs)
+        return self._run_sync(
+            self._client.invoke(
+                operation="ask",
+                messages=[{"role": "user", "content": str(prompt)}],
+                **kwargs,
+            )
+        )
+
+    def edit(self, workspace, instruction: str, *, scope=None, **kwargs):
+        ws_dir = getattr(workspace, "path", workspace)
+        ws_scope_obj = getattr(workspace, "scope", None)
+        ws_guardrail_globs = tuple(getattr(ws_scope_obj, "guardrail_globs", ()) or ())
+        if scope is None:
+            scope = getattr(ws_scope_obj, "spec", ws_scope_obj)
+        elif hasattr(scope, "guardrail_globs") and not ws_guardrail_globs:
+            ws_guardrail_globs = tuple(getattr(scope, "guardrail_globs", ()) or ())
+        if callable(getattr(self._client, "edit", None)):
+            return self._client.edit(ws_dir, instruction, scope=scope, **kwargs)
+        from dataclasses import asdict, is_dataclass
+
+        from corsi.adapters.worker.workspace.staging import ScopeSpec as WorkerScopeSpec
+        from corsi.adapters.worker.workspace.staging import scope_guard, tree
+        from corsi.contracts.models import ScopeSpec as FrozenScopeSpec
+        from corsi.substrate.storage.scope_guard import ScopeGuard
+        from corsi.substrate.storage.snapshot_store import ScopeViolation
+
+        ws_path = Path(ws_dir).resolve()
+        has_candidate_api = callable(getattr(workspace, "write_bytes", None)) and callable(
+            getattr(workspace, "delete", None)
+        )
+        files = tree(ws_path)
+        scope_dict = None
+        if scope is not None:
+            raw_obj = getattr(scope, "spec", scope)
+            raw_scope = asdict(raw_obj) if is_dataclass(raw_obj) and not isinstance(raw_obj, type) else dict(raw_obj)
+            guardrail_globs = tuple(raw_scope.get("guardrail_globs") or ws_guardrail_globs or ())
+            scope_dict = {
+                "editable_globs": list(dict.fromkeys(raw_scope.get("editable_globs") or ())),
+                "readonly_globs": list(raw_scope.get("readonly_globs") or ()),
+                "no_access_globs": list(raw_scope.get("no_access_globs") or ()),
+                "allow_executable_agent_config": list(raw_scope.get("allow_executable_agent_config") or ()),
+            }
+            if guardrail_globs:
+                scope_dict["guardrail_globs"] = list(guardrail_globs)
+            guard_fields = {
+                k: v
+                for k, v in scope_dict.items()
+                if k in ("editable_globs", "readonly_globs", "no_access_globs", "allow_executable_agent_config")
+            }
+            guard = scope_guard(WorkerScopeSpec(**guard_fields))
+            if guardrail_globs:
+                guard = ScopeGuard(FrozenScopeSpec(**guard_fields), guardrail_globs=guardrail_globs)
+            editable = list(scope_dict["editable_globs"])
+        else:
+            guard = None
+            editable = sorted(files)
+        if not editable:
+            raise ValueError("Agent edit requires at least one editable path or glob")
+        result = self._run_sync(
+            self._client.invoke(
+                operation="edit",
+                instruction=str(instruction),
+                files=files,
+                editable=editable,
+                scope=scope_dict,
+                **kwargs,
+            )
+        )
+        if isinstance(result, dict) and not result.get("error") and isinstance(result.get("files"), dict):
+            from corsi.contracts.models import validate_relative_path
+
+            updated = result["files"]
+            editable_set = set(editable)
+            to_write: list[tuple[str, bytes]] = []
+            for rel, content in updated.items():
+                validate_relative_path(rel)
+                if not isinstance(content, (bytes, bytearray)):
+                    raise TypeError(f"Agent edit content for {rel!r} must be bytes")
+                payload = bytes(content)
+                if files.get(rel) == payload:
+                    continue
+                if guard is not None:
+                    if guard.resolve(rel) != "editable":
+                        raise ScopeViolation((rel,))
+                elif rel not in editable_set:
+                    raise ScopeViolation((rel,))
+                to_write.append((rel, payload))
+            to_delete: list[str] = []
+            for rel in set(files) - set(updated):
+                validate_relative_path(rel)
+                if guard is not None:
+                    if guard.resolve(rel) != "editable":
+                        raise ScopeViolation((rel,))
+                elif rel not in editable_set:
+                    raise ScopeViolation((rel,))
+                to_delete.append(rel)
+            if has_candidate_api:
+                for rel, payload in to_write:
+                    workspace.write_bytes(rel, payload)
+                for rel in to_delete:
+                    workspace.delete(rel)
+            else:
+                for rel, payload in to_write:
+                    target = ws_path / rel
+                    _check_no_symlink_escape(ws_path, target)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(payload)
+                for rel in to_delete:
+                    target = ws_path / rel
+                    _check_no_symlink_escape(ws_path, target)
+                    target.unlink(missing_ok=True)
+        return result
+
+    def run(self, task: str, *, workspace=None, scope=None, **kwargs):
+        if workspace is None:
+            return self.ask(task, **kwargs)
+        return self.edit(workspace, task, scope=scope, **kwargs)

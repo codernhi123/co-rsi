@@ -17,11 +17,17 @@ def test_native_request_preserves_requested_tool_and_rejects_commands():
     assert value["tool"] == "msopprof" and value["metric_group"] == "Roofline"
     args = argv(value, "/reports/native", ["python", "runner.py"])
     assert "--aic-metrics=Roofline" in args and "--launch-count=2" in args
-    for changes in (dict(kernel="x; rm -rf /"), dict(tool="shell")):
-        with pytest.raises(ValueError):
-            validate_request(dict(value, **changes), {"1": "level3/transpose_1"})
     with pytest.raises(ValueError):
         validate_request(dict(case_id="1", tool="msopprof", metric_group="BasicInfo"), {"1": "x"})
+
+
+@pytest.mark.parametrize("changes", [dict(kernel="x; rm -rf /"), dict(tool="shell")])
+def test_native_request_rejects_invalid_tool_or_kernel(changes):
+    base = dict(
+        case_id="1", tool="msopprof", metric_group="Roofline", kernel="transpose_kernel", launch_count=2, warm_up=3
+    )
+    with pytest.raises(ValueError):
+        validate_request(dict(base, **changes), {"1": "level3/transpose_1"})
 
 
 def test_msopprof_core_metrics_bind_to_basic_identity_not_neighbor_name(tmp_path):

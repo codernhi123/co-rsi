@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from corsi.contracts import interfaces, models
+from corsi.contracts import models
 from corsi.contracts.evaluation import ExecutionUncertain as ExecutionUncertain
 from corsi.kernel.component_identity import discard_digest
 from corsi.kernel.dispatch.worker_events import collect_worker_events
@@ -63,34 +63,53 @@ def _work(directory):
                 from corsi.harness.registry import resource_validator
 
                 validator = resource_validator(policy["resource_validator"])
+            raw_scope = dict(workspace["scope"])
+            guardrail_globs = tuple(
+                workspace.get("guardrail_globs")
+                if workspace.get("guardrail_globs") is not None
+                else raw_scope.pop("guardrail_globs", ())
+            )
+            raw_scope.pop("guardrail_globs", None)
             args[0] = CandidateDirectory(
                 Path(workspace["path"]),
                 workspace["parent_id"],
-                ScopeGuard(models.ScopeSpec(**workspace["scope"])),
+                ScopeGuard(models.ScopeSpec(**raw_scope), guardrail_globs=guardrail_globs),
                 max_operations=policy.get("max_operations"),
                 resource_validator=validator,
             )
         if args and hasattr(args[-1], "record"):
-            from corsi.kernel.dispatch.worker_model import WorkerArtifacts
+            from corsi.kernel.dispatch.worker_model import WorkerArtifacts, WorkerReceiptWriter
 
-            args[-1] = dataclasses.replace(args[-1], record=WorkerArtifacts(directory))
+            ctx_updates = {"record": WorkerArtifacts(directory)}
+            if hasattr(args[-1], "save_receipt"):
+                ctx_updates["save_receipt"] = WorkerReceiptWriter(directory)
+            args[-1] = dataclasses.replace(args[-1], **ctx_updates)
         if request.get("model") is not None:
             from corsi.kernel.dispatch.worker_model import build_models
 
-            model, named = build_models(directory, request["model"])
-            changes = dict(model=model)
-            if named and any(item.name == "models" for item in dataclasses.fields(args[-1])):
-                changes["models"] = named
-            args[-1] = dataclasses.replace(args[-1], **changes)
-        if request.get("probe"):
-            from corsi.kernel.evaluation.probe import WorkerProbe
+            client, named = build_models(directory, request["model"])
+            updates = {}
+            if hasattr(args[-1], "llm"):
+                updates["llm"] = client
+            if named and hasattr(args[-1], "models"):
+                updates["models"] = named
+            if hasattr(args[-1], "agent"):
+                from corsi.kernel.dispatch.worker_model import AgentClientAdapter
 
-            args[-1] = dataclasses.replace(args[-1], probe=WorkerProbe(directory, request["deadline"]))
-        if request.get("history"):
-            from corsi.kernel.state.history import WorkerHistory
+                protocol = getattr(client, "usage_protocol", None)
+                if protocol is None and hasattr(client, "client"):
+                    protocol = getattr(client.client, "usage_protocol", None)
+                if callable(getattr(client, "run", None)) and callable(getattr(client, "edit", None)):
+                    updates["agent"] = client
+                elif protocol == "corsi.external-agent.v1" and callable(getattr(client, "invoke", None)):
+                    updates["agent"] = AgentClientAdapter(client)
+            if updates:
+                args[-1] = dataclasses.replace(args[-1], **updates)
+        has_state_field = bool(args) and dataclasses.is_dataclass(args[-1]) and hasattr(args[-1], "state")
+        if request.get("run_state") and has_state_field:
+            from corsi.kernel.state.state_service import WorkerStateView
 
-            field = "history_query" if isinstance(args[-1], interfaces.OptimizeContext) else "history"
-            args[-1] = dataclasses.replace(args[-1], **{field: WorkerHistory(directory, request["deadline"])})
+            args[-1] = dataclasses.replace(args[-1], state=WorkerStateView(directory, request["deadline"]))
         if request.get("trainer") is not None:
             from corsi.kernel.dispatch.worker_model import build_trainer_capabilities
 
@@ -99,7 +118,12 @@ def _work(directory):
                 args[-1] = dataclasses.replace(args[-1], model_catalog=catalog_view)
             if bound_trainer is not None and hasattr(args[-1], "trainer"):
                 args[-1] = dataclasses.replace(args[-1], trainer=bound_trainer)
-        method = getattr(operator, request["method"])
+        method_name = request["method"]
+        from corsi.contracts.interfaces import resolve_operator_method
+
+        method = resolve_operator_method(operator, method_name)
+        if method is None:
+            raise AttributeError(f"{type(operator).__name__} has no callable {method_name!r}")
         initialized = True
         value = method(*args, **kwargs)
         encoded = encode(value)
@@ -127,10 +151,12 @@ def _work(directory):
 
 
 def _normalize_saved_request(saved):
-    # Old execution requests may carry implementation digests. All dispatch
-    # inputs, including workspace and model settings, still have to match.
+    # Old execution requests may carry implementation digests or transient
+    # workspace pythonpath metadata. All dispatch inputs, including workspace
+    # and model settings, still have to match.
     discard_digest(saved.get("operator"))
     discard_digest((saved.get("model") or {}).get("client"))
+    saved.pop("pythonpath", None)
 
 
 class ProcessExecutor(_BaseProcessExecutor):

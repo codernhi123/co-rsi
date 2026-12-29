@@ -65,14 +65,11 @@ def check_syntax(parent, candidate, diff, *, required_entries=None):
     return Decision(True, f"Python syntax valid; checked_files={checked}")
 
 
-def check_candidate_values(ctx):
+def check_candidate_values(ctx=None, *, candidate_values=None, reference_values=None):
     """Compare complete values prepared by the managed Filter binding."""
-    try:
-        values = ctx.inputs["candidate_values"]
-        references = ctx.inputs["reference_values"]
-    except KeyError as exc:
-        raise InvalidOperatorOutput("Filter requires managed candidate comparison values") from exc
-    if any(values == reference for reference in references):
+    if candidate_values is None or reference_values is None:
+        raise InvalidOperatorOutput("Filter requires managed candidate comparison values")
+    if any(candidate_values == reference for reference in reference_values):
         return Decision(False, "duplicate_instruction")
     return Decision(True, "Unique candidate values")
 
@@ -86,6 +83,7 @@ class ResourceGuard(FilterOperator):
 
     retry_safe = True
     comparison_inputs = True
+    execution_mode = "in_process"
 
     @classmethod
     def normalize_config(cls, config, *, base_dir):
@@ -103,10 +101,21 @@ class ResourceGuard(FilterOperator):
         validate_syntax_options(self.required_entries, python_version)
         self.backend = backend
 
-    def check(self, parent, candidate, diff, rollout, ctx):
-        if ctx.scope is None:
+    def check(
+        self,
+        parent,
+        candidate,
+        diff,
+        rollout,
+        ctx,
+        *,
+        candidate_values=None,
+        reference_values=None,
+    ):
+        scope_spec = getattr(getattr(ctx, "state", None), "scope_spec", None)
+        if scope_spec is None:
             raise InvalidOperatorOutput("ResourceGuard requires the managed Recipe Scope")
-        scope = ScopeGuard(ctx.scope)
+        scope = ScopeGuard(scope_spec)
         for violation in scope.violations(diff):
             return Decision(False, f"Scope forbids {violation.kind} of {violation.path}: {violation.access}")
         verdict = check_syntax(parent, candidate, diff, required_entries=self.required_entries)
@@ -123,7 +132,44 @@ class ResourceGuard(FilterOperator):
                 )
             except (KeyError, ValueError, TypeError, yaml.YAMLError) as error:
                 return Decision(False, str(error))
-        comparison = check_candidate_values(ctx)
+        comparison = check_candidate_values(
+            candidate_values=candidate_values,
+            reference_values=reference_values,
+        )
         if not comparison.accepted:
             return comparison
         return Decision(True, f"{verdict.reason}; resources valid; {comparison.reason}")
+
+    def run(self, request, ctx):
+        """Run syntax and resource checks against FilterInput without val_scores."""
+        if type(self).check is not ResourceGuard.check:
+            return super().run(request, ctx)
+        diff_obj = getattr(request, "diff", ())
+        diff = getattr(diff_obj, "files", diff_obj)
+        scope_spec = getattr(getattr(ctx, "state", None), "scope_spec", None)
+        scope = ScopeGuard(scope_spec) if scope_spec is not None else None
+        if scope is not None:
+            for violation in scope.violations(diff):
+                return Decision(False, f"Scope forbids {violation.kind} of {violation.path}: {violation.access}")
+        verdict = check_syntax(request.parent, request.candidate, diff, required_entries=self.required_entries)
+        if not verdict.accepted:
+            return verdict
+        if self.backend is not None:
+            try:
+                validate_scoped_resources(
+                    self.backend,
+                    request.candidate.files,
+                    {row.path for row in diff},
+                    parent=request.parent.files,
+                    editable=scope.resolve if scope is not None else (lambda _p: "editable"),
+                )
+            except (KeyError, ValueError, TypeError, yaml.YAMLError) as error:
+                return Decision(False, str(error))
+        values = getattr(request, "candidate_values", None)
+        references = getattr(request, "reference_values", ())
+        if values is not None:
+            comparison = check_candidate_values(candidate_values=values, reference_values=references)
+            if not comparison.accepted:
+                return comparison
+            return Decision(True, f"{verdict.reason}; resources valid; {comparison.reason}")
+        return Decision(True, f"{verdict.reason}; resources valid")

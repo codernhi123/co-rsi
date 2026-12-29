@@ -26,7 +26,7 @@
 
 批量编译并冻结 `judge.confirmed-manifest.v1` 清单时，仅依据公开任务要求（如任务题面或公开业务规则 `policy.md`，严禁读取单题私有用户剧本或标准答案）构建 `EvaluationPlan`：
 
-1. 调用 `match_paradigm_cards` 与 `render_paradigm_guidance_for_compiler` 注入对应任务类型的防误判红线与必查不变量；
+1. 默认调用 `match_paradigm_cards` 与 `render_paradigm_guidance_for_compiler` 注入对应任务类型的防误判红线与必查不变量；若需在陌生领域或对照消融中关闭先验卡，可在 `planning.propose_self_supervised(..., use_paradigm_priors=False)` 与 `reward_batch.prepare_batch(..., use_paradigm_priors=False)` 中显式关闭（仍完整保留公开反馈权限脱敏与空状态无效检查剔除）；
 2. 仅当某检查项引用的全部 `evidence` 均为 `public: true` 时才可开启 `feedback: true`，确保训练集 `public_feedback` 仅透出公开证据结论；
 3. 通过 `reward_batch.prepare_batch` 与 `validation_cases.py`（正例/反例/等价变形及初始空状态试跑）剔除空跑即过或漏判反例的无效规则，再调用 `freeze_batch` 产出带摘要签名的确认清单。
 

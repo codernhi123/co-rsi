@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
+from corsi.contracts.models import OperatorContext
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.operator.diagnose.raw_passthrough import RawPassthrough
 from corsi.orchestration.operator.optimize.direct_llm_patch import (
@@ -55,7 +55,7 @@ def test_empty_response_with_length_reason_reports_token_exhaustion(solver_works
     diagnosis = RawPassthrough().diagnose(
         store.view(root, scope),
         dict(split="train", snapshot_id=root.snapshot_id),
-        DiagnoseContext(call_id="a"),
+        OperatorContext(call_id="a"),
     )
     records = {}
 
@@ -69,7 +69,7 @@ def test_empty_response_with_length_reason_reports_token_exhaustion(solver_works
             DirectLLMPatch("Improve").optimize(
                 candidate,
                 diagnosis,
-                OptimizeContext(call_id="a", model=Model(), record=records.__setitem__),
+                OperatorContext(call_id="a", llm=Model(), record=records.__setitem__),
             )
         assert candidate.read_bytes("main.py") == before
     assert records["mutation-response"]["content"] == ""

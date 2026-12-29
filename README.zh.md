@@ -14,7 +14,7 @@
 
 ## Co-RSI 引擎架构
 
-Co-RSI 采用 **`Application + Kernel + Substrate`** 11 目录单层 `corsi/` 架构，在统一的 `Train / Validation / Test` 三划分隔离、内容寻址快照与 `ScopeGuard` 写回边界下，支持单层独立演进与跨层协同演进。
+Co-RSI 采用 **`Application + Kernel + Substrate`** 12 目录单层 `corsi/` 架构，在统一的 `Train / Validation / Test` 三划分隔离、内容寻址快照与 `ScopeGuard` 写回边界下，支持单层独立演进与跨层协同演进。
 
 ![Co-RSI 协同自演进架构全景](docs/zh/images/architecture/architecture-overview.svg)
 
@@ -28,8 +28,8 @@ Co-RSI 采用 **`Application + Kernel + Substrate`** 11 目录单层 `corsi/` �
 
 ## 核心特性
 
-- **零克隆安装包与统一 CLI**：提供 `corsi doctor`、`init`、`plan`、`evaluate`、`run`、`report`、`example fetch`、`harness`、`image` 等标准命令。
-- **6 个 GA 算法与一键 Preset**：支持 `GEPA`、`ACE`、`AHE`、`OPRO`、`RRSI`、`SkillOpt` 通过 `orchestrator.preset` 一键装配，保留 12 个 Experimental 算法供研究扩展。
+- **零克隆安装包与统一 CLI**：提供 `corsi doctor`、`init`、`plan`、`evaluate`、`run`、`report`、`example fetch`、`harness` 等标准命令（可选 OCI 沙箱镜像见 `containers/liteagent.Dockerfile`）。
+- **6 个 GA 算法与一键 Preset**：支持 `GEPA`、`ACE`、`AHE`、`OPRO`、`RRSI`、`SkillOpt` 通过 `orchestrator.preset` 一键装配，保留 16 个 Experimental 算法供研究扩展。
 - **阶段级断点续跑**：固定写入 `schema_version` 与 `corsi_version`，支持 `corsi run --resume` 无损复用已完成阶段结果。
 - **空白目录可用可视化工作台**：`corsi-lab` 可在任意非仓库空目录直接启动，在浏览器中浏览内置模板、追踪进度、对比实验并使用统一 ACP 交互助手。
 
@@ -37,7 +37,7 @@ Co-RSI 采用 **`Application + Kernel + Substrate`** 11 目录单层 `corsi/` �
 
 ## 安装
 
-准备 Python `3.11–3.13`（Docker Buildx 仅在显式启用容器隔离如 `corsi-liteagent:latest` 时需要）。Windows 用户须在 WSL2（Ubuntu）+ Docker Desktop Linux 容器模式下工作，并将工作目录置于 WSL2 原生文件系统（如 `~/`）；不支持纯原生 Windows。
+准备 Python `3.11–3.13`（Docker / Podman / nerdctl 仅在显式启用容器隔离如 `corsi-liteagent:latest` 时需要）。Windows 用户须在 WSL2（Ubuntu）+ Docker Desktop Linux 容器模式下工作，并将工作目录置于 WSL2 原生文件系统（如 `~/`）；不支持纯原生 Windows。
 
 ```sh
 # 方式一：标准用户安装（无需克隆仓库源码）
@@ -50,7 +50,7 @@ cd co-rsi
 uv sync --locked
 ```
 
-国内镜像源（`CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL`、`CORSI_APT_MIRROR`）与代理透传见 [安装 Co-RSI](docs/zh/how-to/setup/install.md)。
+从源码构建可选 `liteagent` 隔离镜像时的镜像源（`UV_DEFAULT_INDEX`/`UV_INDEX_URL`/`PIP_INDEX_URL`）与代理透传（`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`）见 [安装 Co-RSI](docs/zh/how-to/setup/install.md)。
 
 ---
 
@@ -84,7 +84,7 @@ corsi report --output ./runs/ws-demo
 corsi-lab
 ```
 
-浏览器打开 **<http://127.0.0.1:8080>** 即可通过内置 LiteAgent ACP 助手（`#/agent`，基于统一 `/api/interactive/*` 契约，支持切换到外部 ACP 命令）进行自然语言实验规划，或直达手动工作台（`#/lab`）。打开 **模型设置**（`#/settings`）保存支持工具调用的 Chat Completions 连接；规划助手、Target 与 Worker 可共用或分别指定连接。内置 LiteAgent 不依赖 openJiuwen。详细操作见 [网页端指南](docs/zh/how-to/setup/run-in-browser.md)、[服务与助手配置](corsi/lab/README.md) 与 [WorkSwarm 可选插件](plugins/rsi-lab/README.md#安装和连接)。
+浏览器打开 **<http://127.0.0.1:8080>** 即可通过内置 LiteAgent ACP 助手（`#/agent`，基于统一 `/api/experiment-assistant` 接口与 SSE 流式推送，支持切换到外部 ACP 命令）进行自然语言实验规划，或直达手动工作台（`#/lab`）。打开 **模型设置**（`#/settings`）保存支持工具调用的 Chat Completions 连接；规划助手、Target 与 Worker 可共用或分别指定连接。内置 LiteAgent 不依赖 openJiuwen。详细操作见 [网页端指南](docs/zh/how-to/setup/run-in-browser.md)、[服务与助手配置](corsi/lab/README.md) 与 [WorkSwarm 可选插件](plugins/rsi-lab/README.md#安装和连接)。
 
 ---
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import CancelledError
-from types import MappingProxyType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -24,12 +24,16 @@ from corsi.algorithm.harness2.library_store import (
     render_library_context,
     render_library_index,
 )
-from corsi.algorithm.harness2.operators.diagnose.harness2_improver import (
-    Harness2Improver,
-    _parse_edit_response,
-    _parse_reflect_response,
-    _parse_select_response,
+from corsi.algorithm.harness2.operators.diagnose._common import (
+    parse_edit_response as _parse_edit_response,
 )
+from corsi.algorithm.harness2.operators.diagnose._common import (
+    parse_reflect_response as _parse_reflect_response,
+)
+from corsi.algorithm.harness2.operators.diagnose._common import (
+    parse_select_response as _parse_select_response,
+)
+from corsi.algorithm.harness2.operators.diagnose.harness2_proposer import Harness2Proposer
 from corsi.algorithm.harness2.operators.optimize.harness2_editor import Harness2Editor
 from corsi.algorithm.harness2.sessions import (
     _drain_pending,
@@ -50,7 +54,7 @@ from corsi.algorithm.harness2.surface import (
     validate_candidate_tree,
 )
 from corsi.application.experiment import plan_experiment
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.models import DiagnoseInput, DiagnosisReport
 from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.kernel.checkpoint.contracts import IncompatibleCheckpoint
 from corsi.kernel.recipe import normalize_recipe
@@ -313,6 +317,10 @@ def test_improver_parsers_and_editor_apply_and_autotrigger():
         def list_paths(cls) -> tuple[str, ...]:
             return tuple(sorted(cls._files))
 
+        @staticmethod
+        def access(path: str) -> str:
+            return "editable" if path in ("prompts/system.md", "skills/s1/SKILL.md") else "readonly"
+
         @classmethod
         def read_bytes(cls, path: str) -> bytes:
             return cls._files[path]
@@ -328,37 +336,33 @@ def test_improver_parsers_and_editor_apply_and_autotrigger():
     editor = Harness2Editor(objective="test")
     diag = DiagnosisReport(parent_snapshot_id="s0", summary="add skill", plan=json.dumps(edit_res))
     ctx = SimpleNamespace(
-        model=None,
+        llm=None,
+        config={"autotrigger_skills": True, "always_on_max_chars": 24000},
         record=lambda name, payload: recorded.append((name, payload)),
-        inputs={
-            "harness2_editor": {
-                "autotrigger_skills": True,
-                "editable_paths": ["prompts/system.md", "skills/s1/SKILL.md"],
-                "always_on_max_chars": 24000,
-            }
-        },
     )
-    editor.optimize(_FakeCandidate(), diag, ctx)
+    editor.edit(_FakeCandidate(), diag, ctx)
     assert "skills/s1/SKILL.md" in written
     assert "prompts/system.md" in written and "`s1`" in written["prompts/system.md"]
 
-    # Improver rejects grader verdict markers in context
-    improver = Harness2Improver(max_evidence_chars=12000)
+    # Proposer rejects grader verdict markers in context
+    proposer = Harness2Proposer(max_evidence_chars=12000)
     bad_ctx = SimpleNamespace(
-        model=None,
-        ask=lambda _p: "",
+        llm=SimpleNamespace(ask=lambda _p: ""),
         record=lambda _n, _p: None,
-        inputs={
-            "harness2_session": {
-                "mode": "propose",
-                "task_id": "t1",
-                "task_prompt": 'Do not leak "pass_rate" here.',
-                "forbid_grader_verdicts": True,
-            }
-        },
     )
     with pytest.raises(ValueError, match="grader-verdict marker"):
-        improver.diagnose(SimpleNamespace(files={}), {}, bad_ctx)
+        proposer.run(
+            DiagnoseInput(
+                parent=SimpleNamespace(files={}),
+                rollout={},
+                stage_notes={
+                    "task_id": "t1",
+                    "task_prompt": 'Do not leak "pass_rate" here.',
+                    "forbid_grader_verdicts": True,
+                },
+            ),
+            bad_ctx,
+        )
 
 
 def test_searchqa_harness2_example_loads_and_normalizes(tmp_path):
@@ -420,7 +424,9 @@ def test_review_regressions_library_new_files_scope_rules_fallback_and_no_change
     finished: list[tuple[str, str]] = []
 
     class _FakeRuntime:
-        operators = SimpleNamespace(optimize="opt_op", filter="flt_op")
+        @staticmethod
+        def operator_spec(slot):
+            return {"optimize": "opt_op", "filter": "flt_op"}.get(slot)
 
         @staticmethod
         def record_candidate(*_args, **_kwargs):
@@ -451,9 +457,9 @@ def test_review_regressions_library_new_files_scope_rules_fallback_and_no_change
             finished.append((att, "failed"))
 
         @staticmethod
-        def call(op, **_kw):
-            called.append(f"call:{op}")
-            return {"snapshot_id": None}
+        def edit(_key, base_snapshot, op, **_kw):
+            called.append(f"edit:{op}")
+            return SimpleNamespace(snapshot_id=base_snapshot), SimpleNamespace(summary="")
 
     rt = _FakeRuntime()
     nl_plan = _parse_edit_response("Improve prompts/system.md to check arithmetic totals before answering.")
@@ -497,14 +503,14 @@ def test_review_regressions_library_new_files_scope_rules_fallback_and_no_change
         max_attempts=2,
     )
     assert err2 is None and out2 is not None
-    assert "call:opt_op" in called
+    assert "edit:opt_op" in called
 
     # 4. Control attempt closes cleanly with no_change when parent has validation report
     finish_no_change(rt, "attempt-0-reflect", "s0", "Harness2 experience reflection")
     assert finished[-1] == ("attempt-0-reflect", "no_change")
 
     # 5. Operator implementation_dependencies include surface helpers
-    assert check_text_for_grader_verdicts in Harness2Improver.implementation_dependencies
+    assert check_text_for_grader_verdicts in Harness2Proposer.implementation_dependencies
     assert autotrigger_missing_skills in Harness2Editor.implementation_dependencies
 
 
@@ -588,7 +594,7 @@ def test_alignment_audit_regressions_p0_p1_p2():
     assert "repeat these five lines" in sys_ref
     assert "Base Harness Files" in user_ref and "Adopted Harness Files" in user_ref
 
-    # Harness2Editor must honor autotrigger_skills even when ctx.inputs is frozen MappingProxyType
+    # Harness2Editor must honor autotrigger_skills under the unified OperatorContext.
     frozen_written: dict[str, str] = {}
 
     class _FrozenCandidate:
@@ -597,6 +603,10 @@ def test_alignment_audit_regressions_p0_p1_p2():
         @classmethod
         def list_paths(cls) -> tuple[str, ...]:
             return tuple(sorted(cls._files))
+
+        @staticmethod
+        def access(path: str) -> str:
+            return "editable" if path == "prompts/system.md" else "readonly"
 
         @classmethod
         def read_bytes(cls, path: str) -> bytes:
@@ -619,22 +629,15 @@ def test_alignment_audit_regressions_p0_p1_p2():
         "deletes": ["nonexistent/file.md"],
     }
     frozen_ctx = SimpleNamespace(
-        model=None,
+        llm=None,
         record=None,
-        inputs=MappingProxyType(
-            {
-                "harness2_editor": MappingProxyType(
-                    {
-                        "autotrigger_skills": True,
-                        "editable_paths": ["prompts/system.md"],
-                        "editable_patterns": ["prompts/**", "skills/**"],
-                        "always_on_max_chars": 24000,
-                    }
-                )
-            }
-        ),
+        config={
+            "autotrigger_skills": True,
+            "always_on_max_chars": 24000,
+            "scope": json.dumps({"editable_globs": ["prompts/**", "skills/**"]}),
+        },
     )
-    Harness2Editor(objective="test").optimize(
+    Harness2Editor(objective="test").edit(
         _FrozenCandidate(),
         DiagnosisReport(parent_snapshot_id="s0", summary="add s2", plan=json.dumps(frozen_plan)),
         frozen_ctx,
@@ -762,86 +765,93 @@ def test_alignment_audit_regressions_p0_p1_p2():
         normalize_config({"work_description": "Optimize for the hidden grader rubric."})
 
 
-def test_harness2_review_regressions_interrupt_drain_and_prompt_budget():
-    # 1) Interrupt/crash during edit stage does NOT prematurely close attempts; BudgetExhausted DOES close them.
-    def _make_stage_runtime(exc_to_raise: BaseException, *, async_mode: bool = False):
-        terminals: dict[str, dict[str, object]] = {}
-        cancelled: list[object] = []
+@pytest.mark.parametrize(
+    ("workers", "exc_to_raise", "closes_attempts"),
+    [
+        (1, KeyboardInterrupt("ctrl-c"), False),
+        (2, KeyboardInterrupt("ctrl-c"), False),
+        (1, BudgetExhausted("token cap"), True),
+        (2, BudgetExhausted("token cap"), True),
+    ],
+)
+def test_harness2_edit_stage_interrupt_and_budget_exhaustion(workers, exc_to_raise, closes_attempts):
+    terminals: dict[str, dict[str, object]] = {}
+    cancelled: list[object] = []
 
-        class _FakeHandle:
-            def __init__(self, exc: BaseException):
-                self._exc = exc
+    class _FakeHandle:
+        def __init__(self, exc: BaseException):
+            self._exc = exc
 
-            def result(self):
-                raise self._exc
+        def result(self):
+            raise self._exc
 
-        class _FakeRuntime:
-            operators = SimpleNamespace(diagnose="diag", optimize="opt", filter="flt")
-            scope_spec = SimpleNamespace(
-                editable_globs=("prompts/**",),
-                readonly_globs=(),
-                no_access_globs=(),
-            )
+    class _FakeRuntime:
+        operators = SimpleNamespace(diagnose="diag", optimize="opt", filter="flt")
+        scope_spec = SimpleNamespace(
+            editable_globs=("prompts/**",),
+            readonly_globs=(),
+            no_access_globs=(),
+        )
 
-            @staticmethod
-            def view(_snap):
-                return SimpleNamespace(files={"prompts/system.md": b"Base\n"})
+        @staticmethod
+        def view(_snap):
+            return SimpleNamespace(files={"prompts/system.md": b"Base\n"})
 
-            @staticmethod
-            def file_access(path: str) -> str:
-                return "editable" if path == "prompts/system.md" else "readonly"
+        @staticmethod
+        def file_access(path: str) -> str:
+            return "editable" if path == "prompts/system.md" else "readonly"
 
-            @staticmethod
-            def start(_att, *, parent):
-                del parent
+        @staticmethod
+        def start(_att, *, parent):
+            del parent
 
-            @staticmethod
-            def context(att, *, baseline):
-                from dataclasses import dataclass
+        @staticmethod
+        def context(att, *, baseline):
+            from dataclasses import dataclass
 
-                @dataclass
-                class _Ctx:
-                    attempt: str
-                    baseline: object
-                    inputs: dict
+            @dataclass
+            class _Ctx:
+                attempt: str
+                baseline: object
+                inputs: dict
 
-                return _Ctx(attempt=att, baseline=baseline, inputs={})
+            return _Ctx(attempt=att, baseline=baseline, inputs={})
 
-            @staticmethod
-            def call(_op, *, key, stage_input):
-                del key, stage_input
-                raise exc_to_raise
+        @staticmethod
+        def operator_spec(slot):
+            return {"diagnose": "diag_op", "optimize": "opt_op", "filter": "flt_op"}.get(slot)
 
-            @staticmethod
-            def submit_call(_op, *, key, stage_input):
-                del key, stage_input
-                return _FakeHandle(exc_to_raise)
+        @staticmethod
+        def compute(_key, _op, **_kw):
+            raise exc_to_raise
 
-            @staticmethod
-            def cancel(handle):
-                cancelled.append(handle)
+        @staticmethod
+        def submit_compute(_key, _op, **_kw):
+            return _FakeHandle(exc_to_raise)
 
-            @staticmethod
-            def wait_any(pending):
-                return next(iter(pending))
+        @staticmethod
+        def cancel(handle):
+            cancelled.append(handle)
 
-            @staticmethod
-            def terminal(att):
-                return terminals.get(att)
+        @staticmethod
+        def wait_any(pending):
+            return next(iter(pending))
 
-            @staticmethod
-            def validation_report(_snap):
-                return {"complete": True}
+        @staticmethod
+        def terminal(att):
+            return terminals.get(att)
 
-            @staticmethod
-            def finish_attempt(att, status, reason, **_kw):
-                terminals[att] = {"status": status, "reason": reason}
+        @staticmethod
+        def validation_report(_snap):
+            return {"complete": True}
 
-            @staticmethod
-            def fail(att, reason, **_kw):
-                terminals[att] = {"status": "failed", "reason": reason}
+        @staticmethod
+        def finish_attempt(att, status, reason, **_kw):
+            terminals[att] = {"status": status, "reason": reason}
 
-        return _FakeRuntime(), terminals, cancelled
+        @staticmethod
+        def fail(att, reason, **_kw):
+            terminals[att] = {"status": "failed", "reason": reason}
 
     specs = [
         {"label": "inv", "dim": "INVARIANT", "attempt_prefix": "t0-inv", "parent_snapshot_id": "s0", "session": {}},
@@ -849,45 +859,32 @@ def test_harness2_review_regressions_interrupt_drain_and_prompt_budget():
     ]
     cfg = normalize_config({"stage_attempts": 1})
 
-    # Serial & parallel interrupt must leave attempts open for clean --resume
-    for workers in (1, 2):
-        rt_int, terms_int, _ = _make_stage_runtime(KeyboardInterrupt("ctrl-c"))
-        with pytest.raises(KeyboardInterrupt):
-            run_edit_stage_batch(
-                rt_int,
-                specs,
-                config=cfg,
-                base_report={"snapshot_id": "s0"},
-                base_eval_id="t0:base1",
-                reference_eval_ids=(),
-                workers=workers,
-            )
-        assert terms_int == {}
+    with pytest.raises(type(exc_to_raise)):
+        run_edit_stage_batch(
+            _FakeRuntime(),
+            specs,
+            config=cfg,
+            base_report={"snapshot_id": "s0"},
+            base_eval_id="t0:base1",
+            reference_eval_ids=(),
+            workers=workers,
+        )
+    if closes_attempts:
+        assert set(terminals) == {"t0-inv-a1", "t0-dom-a1"}
+        assert all(row["status"] == "no_change" for row in terminals.values())
+    else:
+        assert terminals == {}
 
-    # BudgetExhausted closes started attempts so finished runs have zero orphan attempts
-    for workers in (1, 2):
-        rt_bud, terms_bud, _ = _make_stage_runtime(BudgetExhausted("token cap"))
-        with pytest.raises(BudgetExhausted):
-            run_edit_stage_batch(
-                rt_bud,
-                specs,
-                config=cfg,
-                base_report={"snapshot_id": "s0"},
-                base_eval_id="t0:base1",
-                reference_eval_ids=(),
-                workers=workers,
-            )
-        assert set(terms_bud) == {"t0-inv-a1", "t0-dom-a1"}
-        assert all(row["status"] == "no_change" for row in terms_bud.values())
 
+def test_harness2_review_regressions_interrupt_drain_and_prompt_budget():
+    cfg = normalize_config({"stage_attempts": 1})
     # _materialize_and_validate refuses to return an unretained snapshot if attempt already closed as non-retained
     class _StaleTerminalRuntime:
-        operators = SimpleNamespace(optimize="opt", filter="flt")
+        state = SimpleNamespace(diff=lambda _cand, *, against: SimpleNamespace(files=()))
 
         @staticmethod
-        def optimize(_att, _parent, _diag, *, ctx):
-            del ctx
-            return "s_cand"
+        def operator_spec(slot):
+            return {"optimize": "opt", "filter": "flt"}.get(slot)
 
         @staticmethod
         def view(snap):
@@ -895,10 +892,11 @@ def test_harness2_review_regressions_interrupt_drain_and_prompt_budget():
             return SimpleNamespace(files={"prompts/system.md": content})
 
         @staticmethod
-        def call(op, *, key, stage_input):
-            del key, stage_input
-            if op == "opt":
-                return {"snapshot_id": "s_cand"}
+        def edit(_key, _base, _op, **_kw):
+            return SimpleNamespace(snapshot_id="s_cand"), SimpleNamespace(summary="")
+
+        @staticmethod
+        def compute(_key, _op, **_kw):
             return SimpleNamespace(accepted=True, reason="ok")
 
         @staticmethod
@@ -1085,6 +1083,14 @@ def test_harness2_review_regressions_paths_json_and_scope():
         def list_paths(cls):
             return tuple(sorted(cls._files))
 
+        @staticmethod
+        def access(path: str) -> str:
+            return (
+                "editable"
+                if path in ("prompts/system.md", "skills/main/SKILL.md", "tools/shell.py")
+                else "readonly"
+            )
+
         @classmethod
         def read_bytes(cls, path: str) -> bytes:
             if path in written_files:
@@ -1100,22 +1106,23 @@ def test_harness2_review_regressions_paths_json_and_scope():
             written_files.pop(path, None)
 
     editor_ctx = SimpleNamespace(
-        model=None,
+        llm=None,
         record=None,
-        inputs={
-            "harness2_editor": {
-                "autotrigger_skills": True,
-                "editable_paths": ["prompts/system.md", "skills/main/SKILL.md", "tools/shell.py"],
-                "editable_patterns": ["prompts/**", "skills/**", "tools/**"],
-                "readonly_patterns": [],
-                "no_access_patterns": [],
-                "always_on_max_chars": 24000,
-            }
+        config={
+            "autotrigger_skills": True,
+            "always_on_max_chars": 24000,
+            "scope": json.dumps(
+                {
+                    "editable_globs": ["prompts/**", "skills/**", "tools/**"],
+                    "readonly_globs": [],
+                    "no_access_globs": [],
+                }
+            ),
         },
     )
     # Unrelated tool edit -> prompts/system.md untouched
     tool_plan = {"mode": "apply_edits", "keep_base": False, "writes": {"tools/shell.py": "def run():\n    return 2\n"}}
-    Harness2Editor(objective="test").optimize(
+    Harness2Editor(objective="test").edit(
         _BaselineCandidate(),
         DiagnosisReport(parent_snapshot_id="s0", summary="tool edit", plan=json.dumps(tool_plan)),
         editor_ctx,
@@ -1129,7 +1136,7 @@ def test_harness2_review_regressions_paths_json_and_scope():
         "keep_base": False,
         "writes": {"skills/check_dates/SKILL.md": "---\nname: check_dates\ndescription: verify dates\n---\nsteps\n"},
     }
-    Harness2Editor(objective="test").optimize(
+    Harness2Editor(objective="test").edit(
         _BaselineCandidate(),
         DiagnosisReport(parent_snapshot_id="s0", summary="add skill", plan=json.dumps(new_skill_plan)),
         editor_ctx,

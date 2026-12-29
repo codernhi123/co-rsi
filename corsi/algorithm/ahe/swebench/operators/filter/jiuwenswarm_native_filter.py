@@ -79,14 +79,61 @@ class _NativePromptChecks:
 
     prompt_path = PROMPT_PATH
 
-    def check(self, parent, candidate, diff, rollout, ctx):
+    def run(self, request, ctx):
+        diff_obj = getattr(request, "diff", ())
+        diff = getattr(diff_obj, "files", diff_obj)
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        return self.check(
+            request.parent,
+            request.candidate,
+            diff,
+            report,
+            ctx,
+            candidate_values=getattr(request, "candidate_values", None),
+            reference_values=getattr(request, "reference_values", ()),
+            declared_paths=getattr(request, "declared_paths", None),
+        )
+
+    def check(
+        self,
+        parent,
+        candidate,
+        diff,
+        rollout,
+        ctx,
+        *,
+        candidate_values=None,
+        reference_values=(),
+        declared_paths=None,
+    ):
         if len(diff) != 1 or diff[0].path != self.prompt_path or diff[0].kind != "modified":
             return Decision(False, "Expected exactly one modification to minimal/prompt.py")
         try:
-            result = super().check(parent, candidate, diff, rollout, ctx)
+            if isinstance(self, AHEManifestFilter):
+                result = super().check(
+                    parent,
+                    candidate,
+                    diff,
+                    rollout,
+                    ctx,
+                    candidate_values=candidate_values,
+                    reference_values=reference_values,
+                    declared_paths=declared_paths,
+                )
+            else:
+                result = super().check(
+                    parent,
+                    candidate,
+                    diff,
+                    rollout,
+                    ctx,
+                    candidate_values=candidate_values,
+                    reference_values=reference_values,
+                )
             if not result.accepted:
                 return result
-            return _validate_edit(candidate.files[self.prompt_path], ctx.inputs["reference_values"], rollout)
+            return _validate_edit(candidate.files[self.prompt_path], reference_values, rollout)
         except (SyntaxError, ValueError, RecursionError, OverflowError) as error:
             return Decision(False, f"Invalid native prompt source or format: {error}")
 

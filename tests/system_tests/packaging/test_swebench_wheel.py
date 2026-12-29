@@ -33,9 +33,12 @@ from corsi.substrate.yaml_config import load_builtin_defaults
 assert 'site-packages' in Path(corsi.__file__).parts
 assert callable(export_patch)
 assert callable(workspace_task_main)
-assert callable(registry.resolve(registry.harness('jiuwenswarm').workspace_entry))
+assert callable(registry.resolve(registry.harness('jiuwenswarm').environment_load))
 for backend in ('dsh', 'jiuwenswarm', 'jiuwenswarm-source'):
-    assert callable(registry.resolve(registry.harness(backend).workspace_patch_stop))
+    spec = registry.harness(backend)
+    assert 'repository_patch' in spec.task_kinds
+    assert callable(registry.resolve(spec.task))
+    assert callable(registry.resolve(spec.resources))
 assert release_identity()["runtime_version"] == "4"
 assert len(release_identity()["task_policy_sha256"]) == 64
 benchmark = resolve_type(dict(use='swebench', config=dict(manifest='manifest.json')))

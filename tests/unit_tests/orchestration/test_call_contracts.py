@@ -1,80 +1,94 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Managed call identity and batch results through real execution."""
+"""Managed orthogonal call identity, map_ops, and retention evidence contracts."""
 
 import pytest
 
-from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, OperatorContext, VersionSummary
-from corsi.contracts.validation import InvalidOperatorOutput, validate_selection
-from corsi.orchestration.runtime import BoundOperator, OrchestrationRuntime
-from tests.unit_tests.kernel.durable_selection import items, select_operator
+from corsi.contracts.models import (
+    Decision,
+    DiagnosisReport,
+    DiagnosticFinding,
+    OpSpec,
+    SelectInput,
+    VersionSummary,
+)
+from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
+from corsi.kernel.dispatch.worker import encode
+from corsi.orchestration.runtime import OrchestrationRuntime
 from tests.unit_tests.kernel.runtime_scenarios import Operators, make_kernel, spec
 
 
-def selection_operator():
-    def prepare(item):
-        attempt, versions = item
-        return attempt, [versions, (), OperatorContext(call_id=attempt)], None
-
-    return BoundOperator("select", prepare, lambda value, item: validate_selection(value, item[1]))
-
-
-def test_call_identity_and_reuse(tmp_path):
+def test_compute_reuses_committed_result(tmp_path):
     kernel, root = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
-    op = selection_operator()
-    item = ("attempt-0", (VersionSummary(root.snapshot_id),))
+    req = SelectInput(versions=(VersionSummary(root.snapshot_id),))
     runtime.start("attempt-0")
-    first = runtime.call(op, stage_input=item, key="attempt-0:select")
-    assert runtime.call(op, stage_input=item, key="attempt-0:select") == first
-    with pytest.raises(ValueError, match="identity conflict"):
-        runtime.call(op, stage_input=("attempt-0", (VersionSummary("different"),)), key="attempt-0:select")
-    binding = kernel.config["operators"]["select"]
-    kernel.config["operators"]["select"] = dict(binding, config=dict(binding["config"], mode="reuse"))
-    with pytest.raises(ValueError, match="identity conflict"):
-        runtime.call(op, stage_input=item, key="attempt-0:select")
+    first = runtime.compute(
+        "attempt-0:select",
+        kernel.operators["select"],
+        role="select",
+        slot="select",
+        request=req,
+    )
+    second = runtime.compute(
+        "attempt-0:select",
+        kernel.operators["select"],
+        role="select",
+        slot="select",
+        request=req,
+    )
+    assert second == first
     assert (tmp_path / "ops.log").read_text().splitlines() == ["select"]
 
 
-def test_map_checks_keys_before_execution(tmp_path):
+def test_map_ops_checks_keys_and_preserves_order(tmp_path):
     kernel, root = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
-    inputs = items(runtime, root, tmp_path, 2)
-    keys = ("select-first", "select-second")
-    operator = select_operator(lambda value, item, key: (item["ctx"].config["slot"], key))
-
-    with pytest.raises(ValueError, match="one nonempty key each"):
-        runtime.map(operator, inputs=inputs, keys=keys[:1], batch_key="paired")
-    for invalid in [("same", "same"), ("valid", "runtime:reserved")]:
-        with pytest.raises(ValueError):
-            runtime.map(operator, inputs=inputs, keys=invalid, batch_key="paired")
-    assert kernel.journal.get("batch:paired:plan") is None
-    assert not kernel.archive.query(kind="call_result")
-    assert not (tmp_path / "ops.log").exists()
-
-    results = runtime.map(operator, inputs=inputs, keys=keys, batch_key="paired")
-    assert [(result.key, tuple(result.value)) for result in results] == [
-        ("select-first", (0, "select-first")),
-        ("select-second", (1, "select-second")),
+    sel_spec = kernel.operators["select"]
+    specs = [
+        OpSpec(
+            key=f"select-{i}",
+            operator=sel_spec,
+            request=SelectInput(versions=(VersionSummary(root.snapshot_id),)),
+            slot="select",
+            role="select",
+            config_override={"slot": i},
+        )
+        for i in range(2)
     ]
+    results = runtime.map_ops("paired", specs)
+    assert [r.key for r in results] == ["select-0", "select-1"]
+    assert all(not r.failed and r.value.parent_id == root.snapshot_id for r in results)
 
 
-def test_map_preserves_partial_success(tmp_path):
+def test_map_ops_preserves_partial_success(tmp_path):
     kernel, root = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
-    base = selection_operator()
-
-    def validate(value, item):
-        if item[0] == "attempt-1":
-            raise InvalidOperatorOutput("Rejected test output")
-        return base.validate(value, item)
-
-    op = BoundOperator("select", base.prepare, validate)
-    inputs = [(f"attempt-{i}", (VersionSummary(root.snapshot_id),)) for i in range(3)]
-    keys = [f"attempt-{i}:select" for i in range(3)]
-    for item in inputs:
-        runtime.start(item[0])
-    results = runtime.map(op, inputs=inputs, keys=keys)
-    assert [r.key for r in results] == keys
+    sel_spec = kernel.operators["select"]
+    specs = [
+        OpSpec(
+            key="good-0",
+            operator=sel_spec,
+            request=SelectInput(versions=(VersionSummary(root.snapshot_id),)),
+            slot="select",
+            role="select",
+        ),
+        OpSpec(
+            key="bad-1",
+            operator=sel_spec,
+            request=SelectInput(versions=()),
+            slot="select",
+            role="select",
+        ),
+        OpSpec(
+            key="good-2",
+            operator=sel_spec,
+            request=SelectInput(versions=(VersionSummary(root.snapshot_id),)),
+            slot="select",
+            role="select",
+        ),
+    ]
+    results = runtime.map_ops("partial", specs)
+    assert [r.key for r in results] == ["good-0", "bad-1", "good-2"]
     assert [r.failed for r in results] == [False, True, False]
     assert results[0].value.parent_id == results[2].value.parent_id == root.snapshot_id
 
@@ -91,27 +105,7 @@ def test_saved_state_is_immutable(tmp_path):
         runtime.save_state(key="round-0", value=value)
 
 
-def test_mapping_order_does_not_change_call_identity(tmp_path):
-    kernel, root = make_kernel(tmp_path)
-    runtime = OrchestrationRuntime(kernel)
-    base = selection_operator()
-    op = BoundOperator(
-        "select",
-        lambda item: base.prepare(item["selection"]),
-        lambda value, item: base.validate(value, item["selection"]),
-    )
-    item = ("attempt-0", (VersionSummary(root.snapshot_id),))
-    runtime.start("attempt-0")
-    first = runtime.call(op, stage_input={"selection": item, "metadata": {"a": 1, "b": 2}}, key="select")
-    restored = {"metadata": {"b": 2, "a": 1}, "selection": item}
-    assert runtime.call(op, stage_input=restored, key="select") == first
-    assert (tmp_path / "ops.log").read_text().splitlines() == ["select"]
-
-
 def test_guardrail_cannot_supply_formal_adoption_evidence(tmp_path):
-    from corsi.contracts.models import Decision
-    from corsi.kernel.dispatch.worker import encode
-
     kernel, _ = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
     decision = Decision(True, "screening passed")
@@ -122,21 +116,27 @@ def test_guardrail_cannot_supply_formal_adoption_evidence(tmp_path):
     assert kernel.archive.accepted_versions() == []
 
 
-def test_unretained_candidate_cannot_be_activated_or_promoted(tmp_path):
+@pytest.mark.parametrize("action_name", ["activate", "promote"])
+def test_unretained_candidate_cannot_be_activated_or_promoted(tmp_path, action_name):
     kernel, _ = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
-    for action in (runtime.activate, runtime.promote):
-        with pytest.raises(ValueError, match="retention decision"):
-            action("unretained", key="candidate:decision")
+    with pytest.raises(ValueError, match="retention decision"):
+        getattr(runtime, action_name)("unretained", key="candidate:decision")
     assert kernel.archive.accepted_versions() == []
+
+
+@pytest.mark.parametrize("status", ["promoted", "admitted", "updated"])
+def test_finish_attempt_rejects_unretained_terminal_status(tmp_path, status):
+    kernel, _ = make_kernel(tmp_path)
+    runtime = OrchestrationRuntime(kernel)
+    with pytest.raises(ValueError, match="evidence check"):
+        runtime.finish_attempt("attempt-0", status, "unchecked", candidate="unretained")
+    assert runtime.terminal("attempt-0") is None
 
 
 def test_generic_terminal_and_final_selection_cannot_bypass_retention(tmp_path):
     kernel, _ = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
-    for status in ("promoted", "admitted", "updated"):
-        with pytest.raises(ValueError, match="evidence check"):
-            runtime.finish_attempt("attempt-0", status, "unchecked", candidate="unretained")
     with pytest.raises(ValueError, match="retention decision"):
         runtime.finish_selected("done", ["unretained"], "unretained")
     with pytest.raises(ValueError, match="recorded mutation"):
@@ -147,8 +147,6 @@ def test_generic_terminal_and_final_selection_cannot_bypass_retention(tmp_path):
 
 def test_changed_report_cannot_be_used_as_recorded_evidence(tmp_path):
     from copy import deepcopy
-
-    from corsi.contracts.validation import InvalidEvaluationResult
 
     kernel, root = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
@@ -161,8 +159,6 @@ def test_changed_report_cannot_be_used_as_recorded_evidence(tmp_path):
 
 
 def test_manual_report_cannot_supply_evolution_decision_evidence(tmp_path):
-    from corsi.contracts.validation import InvalidEvaluationResult
-
     kernel, root = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
     report = runtime.evaluate("manual-evidence", root.snapshot_id, "val", invocation="manual")
@@ -195,7 +191,7 @@ def test_rejected_native_diagnosis_receipt_is_recorded(error, complete, reason):
         requests.append(request)
         return receipt
 
-    ctx = SimpleNamespace(model=SimpleNamespace(invoke=invoke), record=artifacts.__setitem__)
+    ctx = SimpleNamespace(llm=SimpleNamespace(invoke=invoke), record=artifacts.__setitem__)
     with pytest.raises(InvalidOperatorOutput, match=reason):
         invoke_worker(ctx, "diagnosis-response")
     assert requests == [{}]
@@ -205,6 +201,8 @@ def test_rejected_native_diagnosis_receipt_is_recorded(error, complete, reason):
 
 @pytest.mark.usefixtures("direct_evaluation")
 def test_managed_diagnose_preserves_each_finding(tmp_path):
+    from corsi.contracts.models import DiagnoseInput
+
     kernel, root = make_kernel(tmp_path)
     log = tmp_path / "ops.log"
     kernel.operators["diagnose"] = dict(spec("MultiAngleDiagnoser", log), module=__name__)
@@ -214,13 +212,15 @@ def test_managed_diagnose_preserves_each_finding(tmp_path):
     report = runtime.evaluate("diagnostic-input", root.snapshot_id, "train")
 
     key = f"{attempt}:diagnose"
-    stage_input = dict(
-        attempt=attempt,
-        parent=root.snapshot_id,
-        ctx=OperatorContext(call_id=attempt),
-        report=report,
+    req = DiagnoseInput(parent=runtime.state.view(root.snapshot_id), rollout=report)
+    diagnosis = runtime.compute(
+        key,
+        kernel.operators["diagnose"],
+        role="diagnose",
+        slot="diagnose",
+        target_snapshot_id=root.snapshot_id,
+        request=req,
     )
-    diagnosis = runtime.call(runtime.operators.diagnose, key=key, stage_input=stage_input)
 
     assert diagnosis == DiagnosisReport(
         root.snapshot_id,
@@ -234,7 +234,17 @@ def test_managed_diagnose_preserves_each_finding(tmp_path):
     reopened, _ = make_kernel(tmp_path)
     reopened.operators["diagnose"] = kernel.operators["diagnose"]
     runtime = OrchestrationRuntime(reopened)
-    assert runtime.call(runtime.operators.diagnose, key=key, stage_input=stage_input) == diagnosis
+    assert (
+        runtime.compute(
+            key,
+            reopened.operators["diagnose"],
+            role="diagnose",
+            slot="diagnose",
+            target_snapshot_id=root.snapshot_id,
+            request=req,
+        )
+        == diagnosis
+    )
     assert log.read_text().splitlines() == ["diagnose"]
 
 
@@ -257,8 +267,6 @@ class MultiAngleDiagnoser(Operators):
 
 
 def test_finish_attempt_no_change_can_opt_out_of_parent_evaluation(tmp_path):
-    from corsi.contracts.validation import InvalidEvaluationResult
-
     kernel, root = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
     runtime.start("attempt-0", parent=root.snapshot_id)

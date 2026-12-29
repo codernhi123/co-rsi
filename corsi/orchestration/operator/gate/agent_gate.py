@@ -3,6 +3,7 @@
 
 from corsi.contracts.interfaces import GateOperator
 from corsi.contracts.models import Decision
+from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.substrate.configuration import fields, number, text
 
 
@@ -34,6 +35,10 @@ class AgentGate(GateOperator):
     def decide(self, candidate_val, parent_val, ctx):
         if any(report["split"] != "val" or not report["complete"] for report in (candidate_val, parent_val)):
             raise ValueError("Agent Gate requires complete formal Validation evaluations")
+        c_cond = (candidate_val.get("conditions") or {}).get("conditions_id") or candidate_val.get("conditions_id", "")
+        p_cond = (parent_val.get("conditions") or {}).get("conditions_id") or parent_val.get("conditions_id", "")
+        if (c_cond or p_cond) and c_cond != p_cond:
+            raise InvalidEvaluationResult("Candidate and parent validation conditions_id mismatch")
         if any(
             report.get("usage_complete") is False
             or any(item.get("status", "graded") != "graded" for item in report["items"])

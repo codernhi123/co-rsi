@@ -6,8 +6,15 @@ from corsi.application.experiment import plan_experiment
 from tests.support.paths import PROJECT
 
 
-@pytest.mark.parametrize("name,sizes,attempts", [("mbpp", (371, 90, 500), 47), ("gpqa", (199, 50, 198), 25)])
-@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize(
+    ("name", "sizes", "attempts", "full"),
+    [
+        ("mbpp", (371, 90, 500), 47, False),
+        ("mbpp", (371, 90, 500), 47, True),
+        ("gpqa", (199, 50, 198), 25, False),
+        ("gpqa", (199, 50, 198), 25, True),
+    ],
+)
 def test_skill_profiles(name, sizes, attempts, full, tmp_path):
     cfg = PROJECT / f"examples/{name}/liteagent{'-full' if full else ''}.yaml"
     plan = plan_experiment(cfg, tmp_path / "run", operation="run")

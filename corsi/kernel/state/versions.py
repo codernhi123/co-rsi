@@ -26,6 +26,11 @@ def version_state(archive, *, events=None):
             value = json.loads(read_regular(archive.directory, e["artifacts"][0]["path"]))
             pool.extend(value["retained"])
             selected = current = value["selected"]
+        if e["kind"] == "runtime_recorded" and key.startswith("runstate:retain:"):
+            value = json.loads(read_regular(archive.directory, e["artifacts"][0]["path"]))
+            retained_id = value.get("snapshot_id")
+            if retained_id:
+                pool.append(retained_id)
 
         if e["kind"] == "checkpoint_imported":
             pool.extend(e["metadata"]["population"])
@@ -39,6 +44,7 @@ def version_state(archive, *, events=None):
             activated = True
         if e["kind"] == "version_promoted":
             selected = e["snapshot"]["snapshot_id"]
+            pool.append(selected)
             if not activated:
                 current = selected
     if selected is None:

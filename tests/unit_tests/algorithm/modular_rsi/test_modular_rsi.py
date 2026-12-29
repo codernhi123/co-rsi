@@ -11,10 +11,16 @@ import pytest
 import yaml
 
 from corsi.algorithm.modular_rsi.config import normalize_config, prepare, validate_loop
-from corsi.algorithm.modular_rsi.operators.diagnose.modular_rsi_analyzer import (
-    ModularRSIAnalyzer,
+from corsi.algorithm.modular_rsi.operators.diagnose._common import (
     parse_finding_json,
     parse_review_verdict,
+)
+from corsi.algorithm.modular_rsi.operators.diagnose.modular_rsi_diagnoser import ModularRSIContrastDiagnoser
+from corsi.algorithm.modular_rsi.operators.diagnose.modular_rsi_integration_analyzer import (
+    ModularRSIIntegrationAnalyzer,
+)
+from corsi.algorithm.modular_rsi.operators.diagnose.modular_rsi_merge_analyzer import (
+    ModularRSIMergeAnalyzer,
 )
 from corsi.algorithm.modular_rsi.operators.optimize.modular_rsi_editor import ModularRSIEditor
 from corsi.algorithm.modular_rsi.state import (
@@ -61,8 +67,7 @@ from corsi.application.evolution import compile_policy
 from corsi.application.experiment import load_experiment
 from corsi.application.native_methods import METHOD_FLOWS, NORMAL_ENDINGS, completed, configure, method_recipe
 from corsi.application.recipe.policy import normalize_scope
-from corsi.contracts.interfaces import DiagnoseContext
-from corsi.contracts.models import DiagnosisReport, ScopeSpec, ScopeView
+from corsi.contracts.models import DiagnosisReport, OperatorContext, ScopeSpec, ScopeView
 from corsi.substrate.storage.scope_guard import ScopeGuard
 from corsi.substrate.storage.snapshot_store import FileRules, ScopeViolation, SnapshotStore
 from tests.support.paths import PROJECT
@@ -500,7 +505,7 @@ def test_editor_deterministic_rebase_and_scope_violation(tmp_path):
 
     editor = ModularRSIEditor(objective="test")
     recorded = {}
-    ctx = SimpleNamespace(record=lambda name, payload: recorded.update({name: payload}), model=None, config={})
+    ctx = SimpleNamespace(record=lambda name, payload: recorded.update({name: payload}), llm=None, config={})
     diag = DiagnosisReport(
         parent_snapshot_id=root_snap.snapshot_id,
         summary="rebase",
@@ -542,40 +547,39 @@ def test_analyzer_current_files_override_max_evidence_and_new_capability_guard()
             seen_prompts.append(messages[-1]["content"])
             return SimpleNamespace(content=self._reply, finish_reason="stop")
 
-    analyzer = ModularRSIAnalyzer(max_evidence_chars=24000, max_attempts=1)
+    merge_analyzer = ModularRSIMergeAnalyzer(max_evidence_chars=24000, max_attempts=1)
+    integ_analyzer = ModularRSIIntegrationAnalyzer(max_attempts=1)
     stale_parent = ScopeView("snap-old", {"prompts/loop.md": b"STALE_BASELINE_TEXT"})
 
     # Function Merge sees current_module_files override (evolved code) and respects max_evidence_chars
-    merge_ctx = DiagnoseContext(
+    merge_ctx = OperatorContext(
         call_id="merge-audit",
         config={},
-        inputs={
-            "modular_rsi_mode": "merge_analyze",
+        llm=_StubModel(json.dumps({"needs_merge": True, "merge_plan": "Consolidate loop"})),
+        record=lambda *_: None,
+    )
+    merge_report = merge_analyzer.run(
+        {
+            "parent": stale_parent,
+            "rollout": {},
             "module": "agent_loop",
-            "module_files": ["prompts/loop.md"],
+            "module_files": ("prompts/loop.md",),
             "current_module_files": {"prompts/loop.md": "EVOLVED_CURRENT_TEXT_" + ("x" * 2000)},
             "max_evidence_chars": 1000,
             "diff_text": "+EVOLVED_CURRENT_TEXT",
         },
-        model=_StubModel(json.dumps({"needs_merge": True, "merge_plan": "Consolidate loop"})),
-        record=lambda *_: None,
+        merge_ctx,
     )
-    merge_report = analyzer.diagnose(stale_parent, {}, merge_ctx)
     assert "EVOLVED_CURRENT_TEXT_" in seen_prompts[-1]
     assert "STALE_BASELINE_TEXT" not in seen_prompts[-1]
     assert "[truncated]" in seen_prompts[-1]
     assert json.loads(merge_report.plan)["needs_merge"] is True
 
     # Integration analyzer rejects new_capability="yes" even when has_conflict=True
-    integ_ctx = DiagnoseContext(
+    integ_ctx = OperatorContext(
         call_id="integ-audit",
         config={},
-        inputs={
-            "modular_rsi_mode": "integration_analyze",
-            "module_diffs": "+diff",
-            "trajectories": "traj",
-        },
-        model=_StubModel(
+        llm=_StubModel(
             json.dumps(
                 {
                     "has_conflict": True,
@@ -588,7 +592,15 @@ def test_analyzer_current_files_override_max_evidence_and_new_capability_guard()
         ),
         record=lambda *_: None,
     )
-    integ_report = analyzer.diagnose(stale_parent, {}, integ_ctx)
+    integ_report = integ_analyzer.run(
+        {
+            "parent": stale_parent,
+            "rollout": {},
+            "module_diffs": "+diff",
+            "trajectories": "traj",
+        },
+        integ_ctx,
+    )
     assert json.loads(integ_report.plan)["has_conflict"] is False
 
 
@@ -671,8 +683,8 @@ def test_experiment_policy_recipe_and_searchqa_variant(tmp_path):
     assert configured["orchestrator"]["use"] == "modular_rsi"
     validate_loop(normalize_config(configured["orchestrator"]["config"]), configured["loop"])
 
-    # Verify Analyzer normalize_config
-    assert ModularRSIAnalyzer.normalize_config({}, base_dir=PROJECT)["max_attempts"] == 3
+    # Verify Contrast Diagnoser normalize_config
+    assert ModularRSIContrastDiagnoser.normalize_config({}, base_dir=PROJECT)["max_attempts"] == 3
     view = ScopeView("s0", {"prompts/system.md": b"hello"})
     assert "prompts/system.md" in view.files
 

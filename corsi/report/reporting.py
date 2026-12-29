@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 
 from corsi.contracts.evaluation import scored_task_execution_failure
+from corsi.contracts.recipe import orchestrator_display_name
 from corsi.report.metrics import declaration, formatted_scores
 from corsi.report.records import binary_score
 from corsi.substrate.metering.llm_meter import UsageMeter, UsageRecorder
@@ -339,6 +340,10 @@ def read_report(directory):
         event = row["event"]
         if event["kind"] == "call_result" and len(event["artifacts"]) > 1:
             call_artifacts[event["call_id"]] = event["artifacts"][1:]
+        elif event["kind"] == "runtime_recorded" and event.get("artifacts"):
+            cid = event.get("metadata", {}).get("call_id")
+            if isinstance(cid, str) and cid:
+                call_artifacts.setdefault(cid, list(event["artifacts"]))
     from corsi.kernel.state.candidates import CandidateTree
     from corsi.kernel.state.versions import version_state
 
@@ -355,6 +360,14 @@ def read_report(directory):
         score_conditions=selected_event["conditions"]["task_set_id"] if selected_event else None,
         selected_evaluation=selected_event["evaluation_id"] if selected_event else None,
     )
+    recipe_summary = dict(
+        name=identity["config"].get("name"),
+        max_attempts=identity["config"]["loop"].get("max_attempts", 0),
+        orchestrator=orchestrator_display_name(flow),
+        grader=(prepared or {}).get("conditions", {}).get("grader_id"),
+    )
+    if flow.get("module") and flow.get("normal_endings"):
+        recipe_summary["orchestrator_normal_endings"] = list(flow["normal_endings"])
     return dict(
         run_id=run_id,
         evolution_tree=tree,
@@ -370,12 +383,7 @@ def read_report(directory):
         if archive.tail_offset is None
         else (f"Incomplete archive tail at byte {archive.tail_offset}; showing complete prefix"),
         root_id=runtime.get("recipe:root", {}).get("root_id"),
-        recipe=dict(
-            name=identity["config"].get("name"),
-            max_attempts=identity["config"]["loop"].get("max_attempts", 0),
-            orchestrator=flow.get("use"),
-            grader=(prepared or {}).get("conditions", {}).get("grader_id"),
-        ),
+        recipe=recipe_summary,
         selected_version=final.get("selected_version") if final else None,
         **{key: final[key] for key in ("selected_evaluation", "selected_search") if final and key in final},
         versions=[r["event"]["snapshot"] for r in archive.query(kind="snapshot_recorded")],

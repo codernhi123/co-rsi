@@ -37,7 +37,17 @@ class _Role:
         """Apply the effective settings to this invocation's execution view."""
         self._binding = self._role_binding(role, ctx)
 
-    def optimize(self, candidate, diagnosis, ctx):
+    def optimize(
+        self,
+        candidate,
+        diagnosis,
+        ctx,
+        *,
+        shared_workspace=None,
+        evolution_tree=None,
+        stage_notes=None,
+        coevolution_handoff=None,
+    ):
         check_readonly(candidate)
         name = ctx.config.get("agent_id")
         entries = roles(files_of(candidate), ctx.config.get("num_agents"), access=candidate.access)
@@ -46,7 +56,16 @@ class _Role:
             raise ValueError("A configured task agent_id is required")
         bound = self._bind_role(role, ctx)
         scoped = _Proposal(candidate, files_of(candidate), role["editable"])
-        super(_Role, bound).optimize(scoped, diagnosis, ctx)
+        extra_kwargs = {}
+        for k, v in (
+            ("shared_workspace", shared_workspace),
+            ("evolution_tree", evolution_tree),
+            ("stage_notes", stage_notes),
+            ("coevolution_handoff", coevolution_handoff),
+        ):
+            if v is not None:
+                extra_kwargs[k] = v
+        super(_Role, bound).optimize(scoped, diagnosis, ctx, **extra_kwargs)
         before = files_of(candidate)
         for path in sorted(before.keys() | scoped.files.keys()):
             if before.get(path) == scoped.files.get(path):

@@ -13,6 +13,7 @@
     ".codex/",
     "plugins/rsi-lab/skills/",
     "tests/unit_tests/",
+    "tests/frontend/",
     "tests/cassettes/",
     "tests/acceptance/",
     "scripts/"
@@ -30,8 +31,10 @@
     ".dockerignore",
     ".env.example",
     "uv.lock",
-    "compose.yaml",
-    "Makefile"
+    "Makefile",
+    "biome.json",
+    "package.json",
+    "package-lock.json"
   ],
   "exempt_patterns": [
     "**/README.md",
@@ -67,7 +70,8 @@
       ],
       "replay_e2e": [
         "tests/system_tests/orchestration/common/orchestrators/test_basic_operator_pipeline.py",
-        "tests/system_tests/orchestration/common/orchestrators/test_platform_execution.py"
+        "tests/system_tests/orchestration/common/orchestrators/test_platform_execution.py",
+        "tests/system_tests/orchestration/test_custom_workflow_nodes_e2e.py"
       ],
       "live_env": []
     },
@@ -84,7 +88,7 @@
     "substrate-sandbox": {
       "sources": [
         "corsi/substrate/sandbox/",
-        "corsi/substrate/container/runtime/"
+        "containers/"
       ],
       "replay_e2e": [
         "tests/system_tests/substrate/sandbox/test_gateway_replay_e2e.py",
@@ -216,6 +220,16 @@
         "tests/system_tests/adapters/benchmark/appworld/test_interactive.py"
       ],
       "live_env": []
+    },
+    "adapters-benchmarks-webarena-verified": {
+      "sources": [
+        "corsi/adapters/benchmark/webarena_verified/",
+        "examples/webarena_verified/"
+      ],
+      "replay_e2e": [],
+      "live_env": [
+        "tests/system_tests/adapters/benchmark/webarena_verified/test_browser.py"
+      ]
     },
     "adapters-benchmarks-alfworld": {
       "sources": [
@@ -611,6 +625,16 @@
       ],
       "replay_e2e": [
         "tests/system_tests/examples/artifact_harness_coevolution/test_coevolution_e2e.py"
+      ],
+      "live_env": []
+    },
+    "example-mind2web": {
+      "sources": [
+        "corsi/adapters/benchmark/mind2web/",
+        "examples/mind2web/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/examples/mind2web/test_mind2web.py"
       ],
       "live_env": []
     },

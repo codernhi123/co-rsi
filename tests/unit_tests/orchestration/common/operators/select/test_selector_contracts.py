@@ -49,11 +49,19 @@ def test_minimize_and_invalid_cost_or_conditions():
     ctx = OperatorContext(call_id="a", config=dict(direction="minimize", seed=0))
     operator = ParetoSelector("target_cost")
     assert operator.select((version("a", 3, 3), version("b", 2, 2)), (), ctx).parent_id == "b"
-    for bad in (
-        dataclasses.replace(version("a", 1, 1), metrics={}),
-        dataclasses.replace(version("a", 1, 1), conditions_id=None),
-        version("a", 1, float("nan")),
-        version("a", 1, -1),
-    ):
-        with pytest.raises(InvalidOperatorOutput):
-            operator.select((bad,), (), ctx)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(dataclasses.replace(version("a", 1, 1), metrics={}), id="empty-metrics"),
+        pytest.param(dataclasses.replace(version("a", 1, 1), conditions_id=None), id="missing-conditions"),
+        pytest.param(version("a", 1, float("nan")), id="nan-cost"),
+        pytest.param(version("a", 1, -1), id="negative-cost"),
+    ],
+)
+def test_pareto_selector_rejects_invalid_cost_or_conditions(bad):
+    ctx = OperatorContext(call_id="a", config=dict(direction="minimize", seed=0))
+    operator = ParetoSelector("target_cost")
+    with pytest.raises(InvalidOperatorOutput):
+        operator.select((bad,), (), ctx)

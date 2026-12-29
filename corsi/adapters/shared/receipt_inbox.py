@@ -37,7 +37,7 @@ class ReceiptInbox:
                 # Acknowledgement follows durable publication, never the reverse.
                 write_json_atomic(path, value)
                 if os.name == "posix":
-                    descriptor = os.open(path.parent, os.O_RDONLY)
+                    descriptor = os.open(path.parent, os.O_RDONLY, mode=0o700)
                     try:
                         os.fsync(descriptor)
                     finally:

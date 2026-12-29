@@ -3,11 +3,22 @@
 import hashlib
 import json
 import math
+from pathlib import Path
 
 from corsi.application import hotfix
+from corsi.contracts.recipe import orchestrator_key
 from corsi.kernel.checkpoint.catalog import candidates, committed, open_source
 from corsi.report import records
+from corsi.substrate.process.pythonpath import WorkspaceImportScope, active_pythonpath_override
 from corsi.substrate.storage._archive_storage import artifact_digest, read_regular
+
+
+def _observation_pythonpath(effective):
+    override = active_pythonpath_override()
+    if override:
+        return override
+    paths = effective.get("pythonpath") or ()
+    return tuple(str(path) for path in paths if path and Path(path).is_dir())
 
 
 def failure_events(history):
@@ -80,7 +91,8 @@ def project_scores(view, archive, effective, metric, completed):
     curves = view.get("group_series", [])
     if curves:
         return curve_scores(curves, metric)
-    points = candidates(archive, effective["orchestrator"]["use"])
+    with WorkspaceImportScope(_observation_pythonpath(effective)):
+        points = candidates(archive, orchestrator_key(effective["orchestrator"]), allow_fallback=True)
     baseline = next((e for e in view.get("evaluations", []) if e["evaluation_id"] == "baseline"), {})
     metrics = baseline.get("metrics", {})
     retained = metrics.get(metric_key(metrics, metric))
@@ -124,7 +136,8 @@ def prompt_evidence(directory, archive, store, history, view, effective):
     baseline = next((e for e in view.get("evaluations", []) if e["evaluation_id"] == "baseline"), None)
     if baseline is None:
         return {}
-    nodes = candidates(archive, effective["orchestrator"]["use"])
+    with WorkspaceImportScope(_observation_pythonpath(effective)):
+        nodes = candidates(archive, orchestrator_key(effective["orchestrator"]), allow_fallback=True)
     completed = {r["round"] for r in view.get("round_progress", {}).get("rounds", []) if r["committed"]}
     retained = [n for n in nodes.values() if n["status"] == "promoted" and n.get("round") in completed]
     snapshot = retained[-1]["snapshot_id"] if retained else baseline["snapshot_id"]

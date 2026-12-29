@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 class LocalServer(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
+    request_queue_size = 64
 
 
 class JsonHandler(BaseHTTPRequestHandler):
@@ -56,6 +57,7 @@ class JsonHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
+        self.close_connection = True
         self.wfile.flush()
 
     def send_sse(self, event, data):

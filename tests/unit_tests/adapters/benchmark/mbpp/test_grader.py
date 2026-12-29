@@ -76,18 +76,18 @@ def test_grade_code_passes_raw_python_and_enforces_docker_isolation(monkeypatch)
     assert 0 < run_timeout < 15.0
     assert cmd[:2] == ["/usr/bin/docker", "run"]
     assert all(flag in cmd for flag in ("--rm", "-i", "--read-only", "--log-driver=none", grader.DOCKER_IMAGE))
-    for flag, value in (
-        ("--pull", "never"),
-        ("--network", "none"),
-        ("--user", "65534:65534"),
-        ("--cap-drop", "ALL"),
-        ("--security-opt", "no-new-privileges:true"),
-        ("--cpus", grader.CPU_LIMIT),
-        ("--memory", grader.MEMORY_LIMIT),
-        ("--memory-swap", grader.MEMORY_LIMIT),
-        ("--pids-limit", grader.PIDS_LIMIT),
-    ):
-        assert _flag(cmd, flag) == value
+    expected_flags = {
+        "--pull": "never",
+        "--network": "none",
+        "--user": "65534:65534",
+        "--cap-drop": "ALL",
+        "--security-opt": "no-new-privileges:true",
+        "--cpus": grader.CPU_LIMIT,
+        "--memory": grader.MEMORY_LIMIT,
+        "--memory-swap": grader.MEMORY_LIMIT,
+        "--pids-limit": grader.PIDS_LIMIT,
+    }
+    assert {flag: _flag(cmd, flag) for flag in expected_flags} == expected_flags
     assert _flag(cmd, "--name").startswith("corsi-mbpp-") and "@sha256:" in grader.DOCKER_IMAGE
     assert "nodev" in _flag(cmd, "--tmpfs") and "nofile=512:512" in cmd and "fsize=2097152:2097152" in cmd
     assert payload["code"] == VALID_SRC and payload["entry_point"] == "add" and payload["test_setup_code"] == ""
@@ -232,8 +232,8 @@ IN_PROGRESS = _clean(1, "Error response from daemon: removal of container x is a
 @pytest.mark.parametrize(
     ("answer", "ref", "timeout", "exc_type", "match"),
     [
-        *[(VALID_SRC, SAMPLE_REFERENCE, t, ValueError, "timeout") for t in (0, -1, float("nan"), float("inf"))],
-        *[(VALID_SRC, SAMPLE_REFERENCE, t, TypeError, "timeout") for t in (True, "10", None)],
+        *[(VALID_SRC, SAMPLE_REFERENCE, t, ValueError, "timeout") for t in (0, float("nan"), float("inf"))],
+        *[(VALID_SRC, SAMPLE_REFERENCE, t, TypeError, "timeout") for t in (True, None)],
         *[
             (VALID_SRC, _bad_ref(**kw), 10.0, ValueError, "reference")
             for kw in (

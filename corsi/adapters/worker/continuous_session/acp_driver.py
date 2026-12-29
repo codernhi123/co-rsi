@@ -3,16 +3,18 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
 import os
 from collections.abc import Mapping
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
 
 from corsi.adapters.worker.continuous_session.driver import DriverCapabilities, SessionDriver
 from corsi.adapters.worker.continuous_session.manager import TURN_IDENTITY, write_json
+from corsi.substrate.process.pythonpath import filtered_pythonpath_value
 
 _DEFAULT_TIMEOUT = 900.0
 _DEFAULT_MAX_TURNS = 30
@@ -122,61 +124,10 @@ class AcpSessionDriver(SessionDriver):
         turn_model = turn.get("model")
         if isinstance(turn_model, str) and turn_model.strip() and "OPENAI_MODEL" not in model_env:
             model_env["OPENAI_MODEL"] = turn_model.strip()
-        pythonpath = os.environ.get("PYTHONPATH")
+        pythonpath = filtered_pythonpath_value()
         if pythonpath:
             model_env.setdefault("PYTHONPATH", pythonpath)
         return model_env
-
-    def _select_provider(
-        self,
-        cfg: Mapping[str, Any],
-        *,
-        home_dir: Path,
-        model_env: Mapping[str, str],
-        adapter_command: tuple[str, ...],
-        candidate_binary: Path | None,
-    ) -> tuple[Any, str]:
-        from corsi.harness.registry import HARNESSES
-
-        entry = HARNESSES.get(self.backend)
-        provider_kind = entry.runtime_provider if entry is not None else "direct_cli"
-        gateway_url = cfg["gateway_url"]
-        if gateway_url:
-            from corsi.harness.runtime.jiuwenswarm import RemoteGatewayRuntimeProvider
-
-            return (
-                RemoteGatewayRuntimeProvider(
-                    gateway_url,
-                    backend=self.backend,
-                    home_dir=home_dir,
-                    model_env=model_env or None,
-                    adapter_command=adapter_command,
-                ),
-                "remote_gateway",
-            )
-        if provider_kind == "jiuwenswarm" and not adapter_command:
-            from corsi.harness.runtime.jiuwenswarm import JiuwenSwarmRuntimeProvider
-
-            return (
-                JiuwenSwarmRuntimeProvider(
-                    backend=self.backend,
-                    home_dir=home_dir,
-                    model_env=model_env or None,
-                ),
-                "jiuwenswarm",
-            )
-        from corsi.harness.runtime.direct_cli import DirectCliRuntimeProvider
-
-        return (
-            DirectCliRuntimeProvider(
-                self.backend,
-                home_dir=home_dir,
-                candidate_binary=candidate_binary,
-                adapter_command=adapter_command,
-                model_env=model_env or None,
-            ),
-            "direct_cli",
-        )
 
     @staticmethod
     def _write_receipt(turn: Mapping[str, Any], **values: Any) -> None:
@@ -186,87 +137,102 @@ class AcpSessionDriver(SessionDriver):
         identity = {key: turn[key] for key in TURN_IDENTITY if key in turn}
         write_json(Path(receipt_path), dict(identity, **values))
 
-    def run_turn(self, turn: dict[str, Any], workspace: Path, prompt_file: Path, state_dir: Path) -> dict[str, Any]:
-        return asyncio.run(self.arun_turn(turn, workspace, prompt_file, state_dir))
+    def run_turn(
+        self,
+        turn: dict[str, Any],
+        workspace: Path,
+        prompt_file: Path,
+        state_dir: Path,
+        *,
+        mcp_servers: tuple[Any, ...] = (),
+    ) -> dict[str, Any]:
+        from corsi.adapters.worker.agent import _run_sync
+
+        return _run_sync(self.arun_turn(turn, workspace, prompt_file, state_dir, mcp_servers=mcp_servers))
 
     async def arun_turn(
-        self, turn: dict[str, Any], workspace: Path, prompt_file: Path, state_dir: Path
+        self,
+        turn: dict[str, Any],
+        workspace: Path,
+        prompt_file: Path,
+        state_dir: Path,
+        *,
+        mcp_servers: tuple[Any, ...] = (),
     ) -> dict[str, Any]:
-        del state_dir
         self.capabilities.validate_policy(turn.get("history_policy", "best_effort"))
         cfg = self.normalize_config(turn.get("driver", {}))
         prompt_text = Path(prompt_file).read_text(encoding="utf-8")
         previous_session_id = turn.get("previous_session_id")
-        turn_dir = Path(turn.get("directory") or workspace)
-        home_dir = turn_dir / "home"
-        home_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-
         model_env = self._build_model_env(cfg, turn)
+        extra_env = {
+            name: os.environ[name]
+            for name in cfg.get("env_names", ())
+            if isinstance(name, str) and name in os.environ
+        }
         adapter_command = tuple(cfg["adapter_command"] or ())
         candidate_binary = Path(cfg["candidate_binary"]) if cfg["candidate_binary"] else None
-        provider, provider_name = self._select_provider(
-            cfg,
-            home_dir=home_dir,
-            model_env=model_env,
-            adapter_command=adapter_command,
-            candidate_binary=candidate_binary,
-        )
+        llm_config: dict[str, Any] = {"timeout": cfg["timeout"]}
+        if extra_env:
+            llm_config["extra_env"] = extra_env
+        if "OPENAI_API_KEY" in model_env:
+            llm_config["api_key"] = model_env["OPENAI_API_KEY"]
+        if "OPENAI_BASE_URL" in model_env:
+            llm_config["base_url"] = model_env["OPENAI_BASE_URL"]
+        if "OPENAI_MODEL" in model_env:
+            llm_config["model_name"] = model_env["OPENAI_MODEL"]
+        if "PYTHONPATH" in model_env:
+            llm_config["pythonpath"] = model_env["PYTHONPATH"]
 
-        from corsi.harness.transport import ACPTransport
-        from corsi.substrate.acp import AllowAllPermissionHandler
+        from corsi.adapters.worker.agent import ACPWorker
 
-        transport = ACPTransport(session_mode="continuous", max_turns=cfg["max_turns"])
-        runtime_handle = None
-        session = None
-        dispatched = False
-        try:
-            runtime_handle = await provider.start(
-                working_dir=Path(workspace).resolve(),
-                home_dir=home_dir,
-                model_env=model_env or None,
-                candidate_binary=candidate_binary,
+        with ExitStack() as stack:
+            raw_turn_dir = turn.get("directory")
+            if raw_turn_dir:
+                home_dir = Path(raw_turn_dir) / "home"
+            elif state_dir is not None:
+                home_dir = Path(state_dir) / "acp-home"
+            else:
+                home_dir = Path(stack.enter_context(TemporaryDirectory(prefix="corsi-acp-home-")))
+            home_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+            worker = ACPWorker(
+                self.backend,
+                llm_config,
                 adapter_command=adapter_command,
+                candidate_binary=candidate_binary,
+                home_dir=home_dir,
+                max_turns=cfg["max_turns"],
+                gateway_url=cfg["gateway_url"],
+                session_mode="continuous",
+                mcp_servers=mcp_servers,
             )
-            session = await transport.open_session(
-                runtime_handle.spawn_spec,
-                cwd=Path(workspace).resolve(),
-                permission_handler=AllowAllPermissionHandler(),
+            turn_result = await worker.aedit_staged(
+                Path(workspace).resolve(),
+                prompt_text,
                 resume_session_id=previous_session_id,
                 previous_safe_to_resume=True,
+                timeout_sec=cfg["timeout"],
             )
-            if previous_session_id and session.session_id != previous_session_id:
-                raise RuntimeError(
-                    f"ACP peer did not resume session {previous_session_id!r} "
-                    f"(got {session.session_id!r}; loadSession may be unsupported)"
-                )
-            dispatched = True
-            turn_result = await session.prompt(prompt_text, timeout_sec=cfg["timeout"])
-            if turn_result.stop_reason not in ("end_turn", "max_turns"):
-                raise RuntimeError(f"ACP continuous turn failed with stop_reason={turn_result.stop_reason!r}")
-        except BaseException as exc:
+        provider_name = turn_result.runtime_provider
+        if turn_result.error is not None:
             self._write_receipt(
                 turn,
                 status="failed",
-                dispatched=dispatched,
+                dispatched=turn_result.dispatched,
                 safe_to_resume=False,
-                native_session_id=session.session_id if session is not None else previous_session_id,
+                native_session_id=turn_result.native_session_id or previous_session_id,
                 resumed=bool(previous_session_id),
-                error=str(exc),
+                error=turn_result.error,
                 lifecycle=[{"runtime_provider": provider_name, "closed": True}],
             )
-            raise
-        finally:
-            if session is not None:
-                await session.close()
-            if runtime_handle is not None:
-                await provider.stop(runtime_handle)
+            raise RuntimeError(turn_result.error)
 
         self._write_receipt(
             turn,
             status="completed",
             dispatched=True,
-            safe_to_resume=bool(session.safe_to_resume),
-            native_session_id=session.session_id,
+            safe_to_resume=bool(turn_result.safe_to_resume),
+            native_session_id=turn_result.native_session_id,
             resumed=bool(previous_session_id),
             usage=turn_result.reported_usage,
             history_evidence={"transport": "acp", "stop_reason": turn_result.stop_reason},
@@ -274,7 +240,7 @@ class AcpSessionDriver(SessionDriver):
         )
         return {
             "status": "completed",
-            "native_session_id": session.session_id,
+            "native_session_id": turn_result.native_session_id,
             "answer": turn_result.output_text,
         }
 

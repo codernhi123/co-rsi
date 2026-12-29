@@ -471,6 +471,7 @@ def _reconcile_component_operators(
     skill_profile,
     expanded,
     attach_resource_validator,
+    require_resource_guard: bool = True,
 ):
     expected_ops = attach_resource_validator(bindings(policy, declarations))
     for stage in ("diagnose", "optimize"):
@@ -522,7 +523,7 @@ def _reconcile_component_operators(
             )
         elif isinstance(fcfg["required_entries"], dict):
             _validate_required_entries(fcfg["required_entries"], visible)
-    elif expanded and not skill_profile:
+    elif expanded and not skill_profile and require_resource_guard:
         raise ValueError("Executable resource evolution requires ResourceGuard composition")
 
 
@@ -685,7 +686,19 @@ def compile_policy(
         return dict(editable=editable, readonly=declarations.get("skill", []), no_access=list(no_access)), operators
 
     strategy = infer_strategy(orchestrator)
-    if strategy is None:
+    is_external = bool(orchestrator.get("module"))
+    declared_stages: set[str] | None = None
+    if is_external:
+        from corsi.orchestration.assembly import operator_slots
+
+        configurable, fixed = operator_slots(orchestrator)
+        declared_stages = set(configurable) | set(fixed)
+        strategy = (
+            "component_rca"
+            if ("diagnose" in declared_stages or "optimize" in declared_stages)
+            else "bounded_patch"
+        )
+    elif strategy is None:
         strategy = "component_rca" if "diagnose" in operators or "optimize" in operators else "bounded_patch"
     declarations = rules(declarations)
     policy = normalize_scope(scope_cfg, strategy=strategy, declarations=declarations, orchestrator=orchestrator)
@@ -702,7 +715,7 @@ def compile_policy(
         staged_files=staged_files,
     )
 
-    if strategy in METHODS:
+    if not is_external and strategy in METHODS:
         adapted = harness_adaptations(policy, instruction_file=instruction_file, editable_paths=paths)
         standard = {
             "gepa": {"diagnose": "gepa_reflection", "optimize": "gepa_instruction"},
@@ -719,12 +732,12 @@ def compile_policy(
             "dgm": {"diagnose": "dgm_reflection", "optimize": "direct_llm_patch"},
             "hyperagents": {"diagnose": "hyperagents_meta_reflect", "optimize": "direct_llm_patch"},
             "meta_harness": {"diagnose": "meta_harness_diagnose", "optimize": "direct_llm_patch"},
-            "arbor": {"diagnose": "arbor_coordinator", "optimize": "direct_llm_patch"},
+            "arbor": {"diagnose": "arbor_planner", "optimize": "direct_llm_patch"},
             "adas": {"diagnose": "adas_meta_agent", "optimize": "adas_code_applier"},
-            "darwinx": {"diagnose": "darwinx_proposer", "optimize": "direct_llm_patch"},
-            "modular_rsi": {"diagnose": "modular_rsi_analyzer", "optimize": "modular_rsi_editor"},
-            "autosaddler": {"diagnose": "autosaddler_analyst", "optimize": "autosaddler_editor"},
-            "harness2": {"diagnose": "harness2_improver", "optimize": "harness2_editor"},
+            "darwinx": {"diagnose": "darwinx_analyzer", "optimize": "direct_llm_patch"},
+            "modular_rsi": {"diagnose": "modular_rsi_diagnoser", "optimize": "modular_rsi_editor"},
+            "autosaddler": {"diagnose": "autosaddler_diagnoser", "optimize": "autosaddler_editor"},
+            "harness2": {"diagnose": "harness2_proposer", "optimize": "harness2_editor"},
             "wallace": {
                 "select": "wallace_wrs_selector",
                 "diagnose": "wallace_digester",
@@ -794,29 +807,44 @@ def compile_policy(
             skill_profile=skill_profile,
             expanded=expanded,
             attach_resource_validator=attach_resource_validator,
+            require_resource_guard=(not is_external or "filter" in declared_stages),
         )
         return compiled, operators
 
-    operators.update(bindings(policy, declarations))
+    if not is_external:
+        operators.update(bindings(policy, declarations))
     visible = ScopeGuard(ScopeSpec(compiled["editable"], compiled["readonly"], compiled["no_access"]))
-    filter_binding = operators.get("filter", {})
-    is_resource_guard = filter_binding.get("use") == "resource_guard" or (
-        filter_binding.get("module"),
-        filter_binding.get("name"),
-    ) == ("corsi.orchestration.operator.filter.resource_guard", "ResourceGuard")
+    filter_binding = operators.get("filter")
+    is_resource_guard = isinstance(filter_binding, dict) and (
+        filter_binding.get("use") == "resource_guard"
+        or (filter_binding.get("module"), filter_binding.get("name"))
+        == ("corsi.orchestration.operator.filter.resource_guard", "ResourceGuard")
+    )
     if is_resource_guard:
         config = filter_binding.setdefault("config", {})
-        config["required_entries"] = _default_required_entries(
-            visible,
-            instruction_file=instruction_file,
-            declarations=declarations,
-            skill_profile=skill_profile,
-            initial=config.get("required_entries", {}),
-        )
+        if is_external:
+            if "required_entries" not in config:
+                config["required_entries"] = _default_required_entries(
+                    visible,
+                    instruction_file=instruction_file,
+                    declarations=declarations,
+                    skill_profile=skill_profile,
+                )
+            elif isinstance(config["required_entries"], dict):
+                _validate_required_entries(config["required_entries"], visible)
+        else:
+            config["required_entries"] = _default_required_entries(
+                visible,
+                instruction_file=instruction_file,
+                declarations=declarations,
+                skill_profile=skill_profile,
+                initial=config.get("required_entries", {}),
+            )
     if expanded and not skill_profile:
-        if not is_resource_guard:
+        needs_guard = not is_external or (declared_stages is not None and "filter" in declared_stages)
+        if not is_resource_guard and needs_guard:
             raise ValueError("Executable resource evolution requires ResourceGuard composition")
-        if filter_binding.get("use") == "resource_guard":
+        if is_resource_guard and not is_external and filter_binding.get("use") == "resource_guard":
             operators["filter"] = dict(
                 {key: value for key, value in filter_binding.items() if key != "use"},
                 module="corsi.orchestration.operator.filter.resource_guard",

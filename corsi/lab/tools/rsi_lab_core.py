@@ -34,6 +34,9 @@ from urllib.parse import urlsplit
 
 STAGES: tuple[str, ...] = ("select", "rollout", "diagnose", "optimize", "filter", "gate")
 FULL_POOL_BENCHMARKS = ("aime", "searchqa")
+SHORTCUTS_PATH = Path(__file__).resolve().parents[1] / "config/shortcuts.yaml"
+# Only these Lab cards require an override even when the budget file cannot be read.
+REQUIRED_SHORTCUTS = frozenset({"searchqa"})
 STAGE_LABELS: dict[str, str] = {
     "select": "选择 Select",
     "rollout": "采样 Rollout",
@@ -180,7 +183,7 @@ def platform_health(root: Path) -> dict[str, Any]:
     corsi_images = [name for name in images if name.lower().startswith("corsi")]
     warnings: list[str] = []
     if not docker:
-        warnings.append("未找到 docker，无法启动新实验（仍可浏览已有运行记录）")
+        warnings.append("未找到 docker，依赖容器的实验无法启动。")
     elif docker_error:
         warnings.append(f"docker 查询失败：{docker_error}")
     if image and docker and not docker_error:
@@ -471,6 +474,11 @@ def _portable_experiment_inputs(root, config, destination):
             path = Path(value)
             if path.is_relative_to(root):
                 mapping[key] = Path(os.path.relpath(path, destination)).as_posix()
+            elif key == "environment" and os.name == "nt":
+                # Windows resolution can prefix a container environment with the owner's drive.
+                portable = path.as_posix()
+                if re.match(r"^[A-Za-z]:/opt/corsi-backends/", portable) and not path.exists():
+                    mapping[key] = portable[2:]
 
 
 def _check_docker_splits(root, config, directory):
@@ -497,14 +505,16 @@ def _check_docker_splits(root, config, directory):
             raise LabError("DATASET_PATH", f"找不到 {split} 数据文件：{value}，请检查模板和数据集。")
 
 
-def _selectable_configs(root: Path):
+def _selectable_configs(root: Path, *, catalog=None):
     visited = set()
     root_recipe = (root / "recipe.yaml").resolve()
     if root_recipe.is_file():
         visited.add(root_recipe)
         yield root_recipe
     pkg = _package_corsi_dir()
-    for relative in _official_cases(root)["configurations"].values():
+    if catalog is None:
+        catalog = _official_cases(root)
+    for relative in catalog["configurations"].values():
         path = root / relative
         if not path.is_file() and pkg is not None and str(relative).startswith("corsi/"):
             candidate = pkg / str(relative).removeprefix("corsi/")
@@ -839,6 +849,24 @@ def _public_selection(selection):
     return result
 
 
+def _shortcut_epochs(examples: dict) -> dict[str, int | None]:
+    """Map registered shortcut paths to budgets. None blocks only the affected card."""
+    try:
+        options = _parse_experiment_yaml(SHORTCUTS_PATH.read_text(encoding="utf-8"))
+    except (LabError, OSError, ValueError):
+        options = {}
+    shortcuts = {}
+    for key in REQUIRED_SHORTCUTS.union(options):
+        entry = examples.get(key)
+        recipe = entry.get("recipe") if isinstance(entry, dict) else None
+        if not isinstance(recipe, str):
+            continue
+        settings = options.get(key)
+        epochs = settings.get("num_epochs") if isinstance(settings, dict) else None
+        shortcuts[recipe] = epochs if type(epochs) is int and epochs > 0 else None
+    return shortcuts
+
+
 def list_experiments(root: Path) -> list[dict[str, Any]]:
     """List every selectable experiment preset with its effective benchmark and budget."""
     rows: list[dict[str, Any]] = []
@@ -846,7 +874,9 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
     query_enabled = _has_scope_query(root)
     policies = _method_defaults(root) if query_enabled else {}
     requests, pending = [], []
-    paths = list(_selectable_configs(root))
+    catalog = _official_cases(root)
+    paths = list(_selectable_configs(root, catalog=catalog))
+    shortcuts = _shortcut_epochs(catalog.get("examples") or {})
     paper_template = _paper_template(root)
     compose_paths = []
     if query_enabled:
@@ -941,6 +971,7 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
                 "max_attempts": _int_or_none(loop.get("max_attempts")),
                 "scheduling": loop.get("scheduling", {}),
                 "token_limit": _int_or_none(budget.get("token_limit")),
+                "cost_limit": budget.get("cost_limit"),
                 "total_timeout": _int_or_none(loop.get("total_timeout")),
                 "backend": agent.get("backend"),
                 "worker_backend": models.worker_backend(config) if agent.get("backend") else "",
@@ -960,6 +991,12 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
             }
         )
         row.update(round_plan(row, config))
+        if rel in shortcuts and row["method"] == "gepa" and row.get("rounds_per_epoch"):
+            epochs = shortcuts.get(rel)
+            if epochs is None:
+                row["quick_error"] = "无法读取快捷模板预算，请检查 Lab 的 config/shortcuts.yaml。"
+            else:
+                row["quick_num_epochs"] = epochs
         rows.append(row)
     for row, result in zip(pending, _scope_results(root, requests), strict=True):
         if result.get("error"):
@@ -1489,8 +1526,10 @@ def _artifact_recipe(
         if overrides["method"] == "artifact_group" and (not isinstance(agents, list) or len(agents) < 2):
             raise LabError("METHOD_INCOMPATIBLE", "群体方法要求任务提供至少两个 Agent 的目标文件和编辑范围")
         previous = _operator_bindings(recipe)
+        from corsi.contracts.recipe import orchestrator_key
+
         flow = deepcopy(method["orchestrator"])
-        same_method = recipe.get("orchestrator", {}).get("use") == flow.get("use")
+        same_method = orchestrator_key(recipe.get("orchestrator")) == orchestrator_key(flow)
         if same_method:
             flow["config"].update(deepcopy(recipe["orchestrator"].get("config", {})))
         for stage, binding in previous.items():
@@ -3924,11 +3963,14 @@ def _build_overview_config(
     primary_metric = declaration.get("primary_metric", primary_metric)
     method = _experiment_method(recorded) or _experiment_method(config) or row.get("method")
     if not method:
-        method = (recorded.get("orchestrator") or {}).get("use")
+        from corsi.contracts.recipe import orchestrator_display_name
+
+        method = orchestrator_display_name(recorded.get("orchestrator") or {}, default=None)
     # The experiment YAML describes inputs to the compiler. The prepared recipe
     # contains the method-specific bindings resolved for this particular run.
     recipe_operators = {}
-    recipe_options = {}
+    # Before preparation writes the compiled recipe, use the approved experiment's epoch budget.
+    recipe_options = (config.get("orchestrator") or {}).get("config", {})
     yaml = _yaml_module()
     recipe_errors = (OSError, ValueError, TypeError, RecursionError, LabError)
     if yaml is not None:
@@ -4152,7 +4194,9 @@ def round_plan(summary, recipe):
     """Keep a GEPA epoch's batch count separate from the experiment's attempt cap."""
     flow = recipe.get("orchestrator") or {}
     options = flow.get("config") or {}
-    method = summary.get("method") or flow.get("use")
+    from corsi.contracts.recipe import orchestrator_display_name
+
+    method = summary.get("method") or orchestrator_display_name(flow, default=None)
     display = dict(summary, method=method, orchestrator_config=options)
     limit = _round_limit(display)
     if limit is None and method in ("gepa", "population") and isinstance(options, dict):
@@ -5676,7 +5720,10 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         for stage, choice in operators.items():
             if choice not in (None, "", "inherit"):
                 configured[stage] = {"use": choice}
-        flow = dict(use=selection["orchestrator_use"], config=algorithm, operators=configured)
+        orchestrator_use = selection["orchestrator_use"]
+        if isinstance(orchestrator_use, str) and ":" in orchestrator_use:
+            raise ValueError(f"Lab 模板生成仅支持内置编排器，不支持外置编排器: {orchestrator_use}")
+        flow = dict(use=orchestrator_use, config=algorithm, operators=configured)
         lines.extend(_yaml_config_lines({"orchestrator": flow, "scope": policy}, 0))
     if not method:
         bindings = {
@@ -5730,7 +5777,8 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 lines.extend(_yaml_config_lines(bindings, 2))
     content = "\n".join(lines) + "\n"
     bind_models = payload.get("worker_backend") or models.read(root)["revision"]
-    if unified_scope or action == "preview-yaml" or bind_models:
+    needs_expansion = unified_scope or action == "preview-yaml" or "num_epochs" in payload
+    if needs_expansion or bind_models:
         parent = resolve_experiment(root, base_rel, rebase_to=target_dir)["config"]
         overrides = _parse_experiment_yaml(content)
         overrides.pop("extends", None)
@@ -5750,6 +5798,13 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         uses_epoch = bool(parent.get("training") or parent_rollout.endswith(".EpochBatchSampler"))
         if uses_epoch and count_items and default_attempts:
             expanded["loop"]["max_attempts"] = None
+        if "num_epochs" in payload:
+            epochs = payload["num_epochs"]
+            if type(epochs) is not int or epochs < 1:
+                raise ValueError("训练周期必须是正整数。")
+            if _experiment_method(expanded) != "gepa" or max_attempts == 0:
+                raise ValueError("仅 GEPA 优化方案可指定正整数训练周期。")
+            expanded["orchestrator"].setdefault("config", {})["num_epochs"] = epochs
         if unified_scope and expanded["loop"]["max_attempts"] == 0:
             expanded["orchestrator"] = dict(use="evaluation", config={}, operators={})
             expanded.pop("scope", None)
@@ -5840,7 +5895,7 @@ def _uses_managed_experiments(root: Path, run_root: Path) -> bool:
 
 
 def _is_standalone_workspace(root: Path) -> bool:
-    return not (root / "corsi").is_dir() and not (root / "compose.yaml").is_file()
+    return not (root / "corsi").is_dir()
 
 
 def _standalone_pipeline(
@@ -6289,6 +6344,9 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     if not commands:
         raise LabError("STEP_NOT_SUPPORTED", "新版 Experiment Runner 在 run 阶段完成初始化")
     steps = tuple(command["step"] for command in commands)
+    blocker = ""
+    if standalone and sys.platform == "win32":
+        blocker = "原生 Windows 仅支持模板预览。请在 Linux、macOS 或 WSL2 中启动 Lab 使用宿主 ACP。"
     if payload.get("dry_run", True):
         return {
             "success": True,
@@ -6299,14 +6357,12 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             "image": image,
             "env_file": str(env_file) if env_file else None,
             "commands": commands,
+            **({"ready": False, "missing": [blocker]} if blocker else {}),
         }
     if payload.get("confirm") is not True:
         raise LabError("CONFIRM_REQUIRED", "真正运行会调用真实模型并产生费用，需要 confirm=true")
-    if standalone and sys.platform == "win32":
-        raise LabError(
-            "STANDALONE_PLATFORM",
-            "独立工作区不支持原生 Windows。请在 WSL2 的 Linux 文件系统中启动 Lab，或打开源码仓库使用 Docker。",
-        )
+    if blocker:
+        raise LabError("STANDALONE_PLATFORM", blocker)
     if not standalone:
         if not _docker_bin():
             raise LabError("DOCKER_MISSING", "未找到 docker，无法启动实验容器")

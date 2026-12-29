@@ -280,7 +280,7 @@ def _prepare_model_recipe(root: Path) -> Path:
 
 class PhaseRecordingDiagnoser(JevSliceDiagnoser):
     def diagnose(self, parent, rollout, ctx):
-        ctx.record("scheduled-phase", {"phase": ctx.inputs["composite_phase"]})
+        ctx.record("scheduled-phase", {"phase": ctx.config["composite_phase"]})
         return super().diagnose(parent, rollout, ctx)
 
 

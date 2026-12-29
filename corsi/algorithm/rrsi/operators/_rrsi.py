@@ -30,14 +30,17 @@ def object_json(text):
 
 
 def exchange(ctx, system, payload, artifact, limit):
-    if ctx.model is None or ctx.record is None:
+    if ctx.llm is None or ctx.record is None:
         raise InvalidOperatorOutput("RRSI requires managed model and artifact capabilities")
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
     if len(encoded) > limit:
         raise InvalidOperatorOutput("RRSI evidence exceeds the complete-review limit")
     messages = [dict(role="system", content=system), dict(role="user", content=encoded)]
     ctx.record(artifact + "-input", dict(messages=messages))
-    response = asyncio.run(ctx.model.invoke(messages=messages))
+    if callable(getattr(ctx.llm, "invoke", None)):
+        response = asyncio.run(ctx.llm.invoke(messages=messages))
+    else:
+        response = ctx.llm.ask(f"{system}\n\n{encoded}")
     if isinstance(response, dict):
         # AgentClient reports aggregate observed usage; do not mistake a
         # partially completed native task for an ordinary complete text response.

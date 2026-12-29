@@ -58,6 +58,7 @@ def _execute_experiment(directory, args, *, config, cancelled, transfer=None, pr
             cancelled=cancelled,
             transfer=transfer,
             progress_factory=progress_factory,
+            pythonpath_override=getattr(args, "pythonpath", None),
         )
     except ValueError as exc:
         raise RunInputError(str(exc)) from exc
@@ -135,16 +136,23 @@ def _recipe(args, directory, cancelled, *, experiment_root=None, recipe_path=Non
 
     del experiment_root
     recipe_path = getattr(args, "recipe", None) if recipe_path is None else recipe_path
+    pythonpath_override = getattr(args, "pythonpath", None)
     recipe = None
     if recipe_path is not None:
         try:
-            recipe = load_recipe(recipe_path, components=False, cancelled=cancelled)
+            recipe = load_recipe(
+                recipe_path,
+                components=False,
+                cancelled=cancelled,
+                pythonpath_override=pythonpath_override,
+            )
         except OSError as exc:
             raise RecipeError([dict(path="recipe", reason=str(exc))]) from exc
+    recipe_kwargs = {"pythonpath_override": pythonpath_override} if pythonpath_override is not None else {}
     context = (
-        create_run(recipe, run_dir=directory, cancelled=cancelled)
+        create_run(recipe, run_dir=directory, cancelled=cancelled, **recipe_kwargs)
         if recipe is not None and not args.resume
-        else resume_run(directory, recipe=recipe, cancelled=cancelled)
+        else resume_run(directory, recipe=recipe, cancelled=cancelled, **recipe_kwargs)
     )
     import sys
     from contextlib import ExitStack
@@ -187,7 +195,10 @@ def _recipe(args, directory, cancelled, *, experiment_root=None, recipe_path=Non
         from corsi.adapters.target.lifecycle import post_audit_artifacts, requires_final_audit
         from corsi.application.native_methods import completed as evolution_completed
 
-        completed = evolution_completed(result, recipe={"orchestrator": {"use": run.orchestrator_use}})
+        orch_cfg = getattr(run, "orchestrator_config", None)
+        if not isinstance(orch_cfg, dict):
+            orch_cfg = {"use": run.orchestrator_use}
+        completed = evolution_completed(result, recipe={"orchestrator": orch_cfg})
         final_required = requires_final_audit(directory, result)
         if not args.audit_final and not final_required:
             return result, 0 if completed else 1

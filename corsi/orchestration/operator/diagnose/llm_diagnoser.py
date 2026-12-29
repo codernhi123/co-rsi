@@ -34,6 +34,59 @@ def _prompt_template(finding_type):
 PROMPT_TEMPLATE = _prompt_template(DiagnosticFinding)
 
 
+def _query_state_history(state, request, *, max_chars: int = 12000) -> dict:
+    """Answer bounded LLM history queries strictly from role-cropped RunState."""
+    if not isinstance(request, dict):
+        return {"error": "history query must be a JSON object"}
+    kind = str(request.get("kind") or "")
+    if kind == "candidates":
+        limit = int(request.get("limit", 12))
+        rows = [
+            {
+                "snapshot_id": rec.snapshot_id,
+                "tier": rec.tier,
+                "outcome": rec.outcome,
+                "parents": list(rec.parents),
+                "intent": rec.intent,
+                "train_metrics": dict(rec.train_metrics),
+            }
+            for rec in state.records(limit=limit)
+        ]
+        payload: dict = {"kind": kind, "candidates": rows}
+    elif kind == "files":
+        snap_id = str(request.get("snapshot_id") or "")
+        view = state.view(snap_id)
+        payload = {"kind": kind, "snapshot_id": snap_id, "paths": sorted(view.files)}
+    elif kind == "diff":
+        snap_id = str(request.get("snapshot_id") or "")
+        against = request.get("against")
+        diff = state.diff(snap_id, against=str(against) if against else None)
+        payload = {"kind": kind, "snapshot_id": snap_id, "patch": diff.patch}
+    elif kind in ("train_evaluations", "train_rollouts"):
+        limit = int(request.get("limit", 10))
+        snap_id = request.get("snapshot_id")
+        rows = list(state.train_evaluations(snapshot_id=str(snap_id) if snap_id else None, limit=limit))
+        payload = {"kind": kind, "evaluations": rows}
+    elif kind == "execution_artifacts":
+        eval_id = str(request.get("evaluation_id") or "")
+        task_id = str(request.get("task_id") or "")
+        rep = int(request.get("repetition", 0))
+        payload = {"kind": kind, "artifacts": dict(state.artifacts(eval_id, task_id, repetition=rep))}
+    elif kind == "insights":
+        limit = int(request.get("limit", 12))
+        rows = [
+            {"kind": i.kind, "summary": i.summary, "evidence_ids": list(i.evidence_ids)}
+            for i in state.insights(limit=limit)
+        ]
+        payload = {"kind": kind, "insights": rows}
+    else:
+        payload = {"kind": kind, "error": f"Unsupported state history query kind: {kind!r}"}
+    encoded = json.dumps(payload, ensure_ascii=False)
+    if len(encoded) > max_chars:
+        return {"kind": kind, "truncated": True, "preview": encoded[: max(0, max_chars - 64)]}
+    return payload
+
+
 def parse_diagnosis(content, parent, rollout, components, *, finding_type=DiagnosticFinding):
     try:
         value = json.loads(content, object_pairs_hook=_pairs)
@@ -158,10 +211,14 @@ class LLMDiagnoser(DiagnoseOperator):
         data = dict(files=files, rollout=rollout, components=self.components)
         data.update(extra)
         if self.history_enabled:
-            if ctx.history is None:
-                raise ValueError("History query capability is required when history_enabled")
+            if ctx.state is None:
+                raise ValueError("RunState capability is required when history_enabled")
             data.setdefault("history_results", [])
-            data.update(experiences=ctx.experiences, history_max_chars=self.history_max_chars)
+            insights = [
+                {"kind": i.kind, "summary": i.summary, "evidence_ids": list(i.evidence_ids)}
+                for i in ctx.state.insights()
+            ]
+            data.update(experiences=insights, history_max_chars=self.history_max_chars)
             remaining = self.history_max_queries - len(data["history_results"])
             for turn in range(self.history_max_queries + 1):
                 data["history_queries_remaining"] = remaining
@@ -185,7 +242,7 @@ class LLMDiagnoser(DiagnoseOperator):
                 if set(response) != {"history_queries"} or not valid_batch:
                     raise InvalidOperatorOutput("Invalid history query batch or exhausted history budget")
                 for request in requests:
-                    result = ctx.history.query(request)
+                    result = _query_state_history(ctx.state, request, max_chars=self.history_max_chars)
                     row = dict(request=request, response=result)
                     data["history_results"].append(row)
                     ctx.record(f"diagnosis-history-{self.history_max_queries - remaining}", row)

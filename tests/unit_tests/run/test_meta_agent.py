@@ -232,13 +232,22 @@ def test_flat_model_proposal_is_canonicalized_without_aliases():
     assert patch == {"loop": {"max_retries": 1}}
     before = dict(loop=dict(max_retries=0))
     assert check_patch(before, hotfix.merge(before, patch), patch, policy)
-    for invalid in (
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
         {"loop.max_retries": 1, "loop": {"max_retries": 0}},
         {"worker.model_name": "replacement"},
         {"loop.max_retries": {"x": 1}},
-    ):
-        with pytest.raises(ValueError):
-            canonical_patch(invalid, policy)
+    ],
+)
+def test_canonical_patch_rejects_invalid_proposals(invalid):
+    from corsi.application.meta_agent.policy import canonical_patch
+
+    policy = {"loop.max_retries": dict(group="retry", min=0, max=1, step=1)}
+    with pytest.raises(ValueError):
+        canonical_patch(invalid, policy)
 
 
 def test_real_archive_observation_and_cli_status(setup, tmp_path, capsys):

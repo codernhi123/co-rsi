@@ -91,7 +91,7 @@ def test_cli_prepare_run_evaluate_report_and_entrypoint_parity(recipe_file, tmp_
     )
     first = checked("run", "--resume", "--output", directory, "--format", "json", entry="module")
     assert first["reason"] == "attempt_limit"
-    for split in ("train", "val", "test"):
+    for split in ("train", "val", "test"):  # test-lint: allow-loop (evaluates splits sequentially on one run dir)
         args = (
             "evaluate",
             "--output",
@@ -353,7 +353,6 @@ def test_retired_cli_entries_are_absent_from_help_and_rejected(tmp_path):
         "plan",
         "example",
         "harness",
-        "image",
         "agent",
         "checkpoint",
         "hotfix",
@@ -362,11 +361,17 @@ def test_retired_cli_entries_are_absent_from_help_and_rejected(tmp_path):
         "mcp",
         "chat",
     }
-    for name in ("eval", "experiment", "migrate-experiment"):
-        assert command(name, "--help").returncode == 2
-    for name in ("run", "report"):
-        assert command(name, "--run-dir", tmp_path).returncode == 2
     assert command("prepare", "--config", "demo.yaml", "--resume", "--output", tmp_path).returncode == 2
+
+
+@pytest.mark.parametrize("name", ["eval", "experiment", "migrate-experiment"])
+def test_retired_cli_entries_reject_help(name):
+    assert command(name, "--help").returncode == 2
+
+
+@pytest.mark.parametrize("name", ["run", "report"])
+def test_retired_cli_run_dir_flag_rejected(tmp_path, name):
+    assert command(name, "--run-dir", tmp_path).returncode == 2
 
 
 def test_sigint_stops_preparation_and_can_resume(recipe_config, tmp_path):

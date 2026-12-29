@@ -37,8 +37,6 @@ class RsiLabApplicationPlugin(ApplicationPluginExtension):
         self._default_root = ""
         self._api: Any = None
         self._services: Any = None
-        self._interactive: Any = None
-        self._interactive_root: str = ""
 
     async def initialize(self, config: Any) -> None:
         """Load enablement and the default platform directory from ``config.yaml``."""
@@ -48,12 +46,7 @@ class RsiLabApplicationPlugin(ApplicationPluginExtension):
         self._default_root = str(settings.get("platform_root") or "").strip()
 
     async def shutdown(self) -> None:
-        """Cancel any active native interactive turn and drop host handles."""
-        interactive = self._interactive
-        self._interactive = None
-        self._interactive_root = ""
-        if interactive is not None:
-            await asyncio.to_thread(interactive.close)
+        """Drop the channel handle; the platform layer holds no resources."""
         self._channel = None
         self._api = None
         self._services = None
@@ -126,37 +119,26 @@ class RsiLabApplicationPlugin(ApplicationPluginExtension):
                 "version": self.metadata.version,
                 "default_root": self._resolve_default_root(),
                 "steps": list(api.load_core().PIPELINE_STEPS),
+                "capabilities": {
+                    "assistant": True,
+                    "dataset_agent": True,
+                    "planners": {
+                        "default": "jiuwenswarm",
+                        "runtimes": [
+                            {
+                                "id": "jiuwenswarm",
+                                "label": "JiuwenSwarm",
+                                "available": True,
+                                "version": self.metadata.version,
+                                "reason": "",
+                            }
+                        ],
+                    },
+                },
             }
         except Exception as error:  # noqa: BLE001 - host RPC must never raise
             payload = self._failure(error)
         await self._respond(ws, req_id, payload)
-
-    def _load_tool_module(self, filename: str) -> Any:
-        root = self._get_extension_dir()
-        if root is None:
-            raise RuntimeError("无法定位 CO-RSI插件目录，请重新加载插件。")
-        path = Path(root) / "tools" / filename
-        name = f"{path.stem}_" + hashlib.sha256(str(path).encode()).hexdigest()[:8]
-        spec = importlib.util.spec_from_file_location(name, path)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"无法加载 {path}")
-        loaded = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(loaded)
-        return loaded
-
-    def _get_interactive(self, workspace_root: str) -> Any:
-        if self._interactive is not None and self._interactive_root == workspace_root:
-            return self._interactive
-        if self._interactive is not None:
-            self._interactive.close()
-        native_mod = self._load_tool_module("rsi_lab_native.py")
-        interactive_mod = self._load_tool_module("rsi_lab_native_interactive.py")
-        self._interactive = interactive_mod.NativeInteractiveController(
-            workspace_root,
-            native_module=native_mod,
-        )
-        self._interactive_root = workspace_root
-        return self._interactive
 
     async def handle_http(self, ws: Any, req_id: Any, params: Any, session_id: Any) -> None:
         """Forward one page request to the platform layer off the event loop."""
@@ -180,48 +162,29 @@ class RsiLabApplicationPlugin(ApplicationPluginExtension):
                     if isinstance(bind, (tuple, list)) and len(bind) >= 2 and isinstance(bind[1], int)
                     else 19000
                 )
-                if path.startswith("/api/interactive/"):
-                    workspace_root = str(body.get("root") or query.get("root") or self._resolve_default_root()).strip()
-                    if not workspace_root:
-                        raise RuntimeError("未配置 CO-RSI 工作区根目录")
-                    controller = self._get_interactive(str(Path(workspace_root).resolve()))
-                    client = self._services.require_agent_client() if self._services is not None else None
-                    user_id = self._channel.connection_user_id(ws) or None if self._channel is not None else None
-                    if path == "/api/interactive/start" and client is None:
+                api = self._load_api()
+                native_agent = None
+                action = body.get("action") or query.get("action")
+                needs_native = (path == "/api/experiment-assistant" and action == "plan") or (
+                    path == "/api/dataset-import" and action not in ("apply", "inspect")
+                )
+                if needs_native and method == "POST":
+                    if self._services is None:
                         raise RuntimeError("Jiuwen SDK 服务尚未绑定")
-                    payload = await asyncio.to_thread(
-                        controller.handle,
-                        method,
-                        path,
-                        query,
-                        body,
-                        client=client,
-                        loop=asyncio.get_running_loop(),
-                        user_id=user_id,
-                        gateway_port=gateway_port,
+                    user_id = self._channel.connection_user_id(ws) or None
+                    native_agent = api.build_native_launcher(
+                        self._services.require_agent_client(), asyncio.get_running_loop(), user_id
                     )
-                else:
-                    api = self._load_api()
-                    native_agent = None
-                    action = body.get("action") or query.get("action")
-                    needs_native = path == "/api/dataset-import" and action not in ("apply", "inspect")
-                    if needs_native and method == "POST":
-                        if self._services is None:
-                            raise RuntimeError("Jiuwen SDK 服务尚未绑定")
-                        user_id = self._channel.connection_user_id(ws) or None
-                        native_agent = api.build_native_launcher(
-                            self._services.require_agent_client(), asyncio.get_running_loop(), user_id
-                        )
-                    payload = await asyncio.to_thread(
-                        api.dispatch,
-                        method,
-                        path,
-                        query,
-                        body,
-                        default_root=self._resolve_default_root(),
-                        gateway_port=gateway_port,
-                        native_agent=native_agent,
-                    )
+                payload = await asyncio.to_thread(
+                    api.dispatch,
+                    method,
+                    path,
+                    query,
+                    body,
+                    default_root=self._resolve_default_root(),
+                    gateway_port=gateway_port,
+                    native_agent=native_agent,
+                )
         except Exception as error:  # noqa: BLE001 - host RPC must never raise
             payload = self._failure(error)
         await self._respond(ws, req_id, payload)

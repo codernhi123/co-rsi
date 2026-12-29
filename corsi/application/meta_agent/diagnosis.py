@@ -2,7 +2,7 @@
 
 import json
 
-from corsi.contracts.interfaces import DiagnoseContext
+from corsi.contracts.models import OperatorContext
 from corsi.kernel.dispatch.worker import ProcessExecutor, decode
 from corsi.kernel.recipe import _no_secrets, normalize_worker_binding
 from corsi.orchestration.worker_capability import invoke_worker
@@ -89,7 +89,7 @@ def diagnose(directory, config, observation, trigger):
         "diagnose",
         dict(module=__name__, name="Diagnoser", config={}, retry_safe=False),
         "diagnose",
-        [evidence, DiagnoseContext(call_id="meta-diagnose")],
+        [evidence, OperatorContext(call_id="meta-diagnose")],
         timeout=timeout,
         model=model,
     )

@@ -11,9 +11,9 @@ from corsi.algorithm.model_harness_rsi.model_data import (
     compute_blind_slice_diagnostics,
     extract_decision_records_from_rollout,
 )
-from corsi.contracts.interfaces import DiagnoseContext, DiagnoseOperator
+from corsi.contracts.interfaces import DiagnoseOperator
 from corsi.contracts.model_rsi import ModelRef
-from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, ScopeView
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, OperatorContext, ScopeView
 from corsi.substrate.configuration import fields, integer, text
 
 
@@ -141,15 +141,23 @@ class JevSliceDiagnoser(DiagnoseOperator):
         self,
         parent: ScopeView,
         rollout: dict,
-        ctx: DiagnoseContext,
+        ctx: OperatorContext,
     ) -> DiagnosisReport:
         # Phase 1 (ADE Blinded Evidence): inspect objective Train rollout without prior hypothesis bias.
         previous_rollouts: list[dict] = []
-        if ctx.history is not None:
+        if ctx.state is not None:
             try:
-                queried = ctx.history.query({"kind": "train_rollouts", "limit": 5})
-                if isinstance(queried, dict) and isinstance(queried.get("reports"), list):
-                    previous_rollouts = list(queried["reports"])
+                summaries = ctx.state.train_evaluations(limit=5)
+                if callable(getattr(ctx.state, "train_report", None)):
+                    for summary in reversed(summaries):
+                        eval_id = summary.get("evaluation_id") if isinstance(summary, dict) else None
+                        if not eval_id:
+                            continue
+                        report = ctx.state.train_report(str(eval_id))
+                        if isinstance(report, dict):
+                            previous_rollouts.append(report)
+                else:
+                    previous_rollouts = [dict(row) for row in summaries if isinstance(row, dict)]
             except Exception:
                 previous_rollouts = []
 

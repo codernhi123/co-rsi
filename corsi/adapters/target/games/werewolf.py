@@ -15,6 +15,7 @@ from corsi.adapters.benchmark.games.werewolf.context.game.game import LANES
 from corsi.adapters.target.games import Game as GameInterface
 from corsi.adapters.target.games.game import execute_snapshot
 from corsi.substrate.configuration import fields
+from corsi.substrate.process.environment import clean_child_environment
 from corsi.substrate.process.slots import resource_slot
 
 
@@ -26,7 +27,9 @@ class WerewolfGame(GameInterface):
 
     @staticmethod
     def execution_environment():
-        return dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        env = clean_child_environment(preserve_host_pythonpath=False)
+        env.update(PYTHONDONTWRITEBYTECODE="1")
+        return env
 
     @staticmethod
     def working_directory(workspace, evidence):

@@ -73,12 +73,18 @@ def test_component_meter_receipts_preserve_identity_and_unknown():
     )
     assert ok and n["usage"]["input_tokens"] == 30 and not n["complete"]
     assert [p["receipt"]["model"] for p in n["components"]] == ["a", "b"]
-    for value in (
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
         {"components": []},
         {"components": [dict(id="x", receipt={}), dict(id="x", receipt={})]},
         {"components": [dict(id="x", receipt={"components": []})]},
-    ):
-        assert not _billing_receipt(value)[1]
+    ],
+)
+def test_component_meter_receipts_reject_invalid_components(value):
+    assert not _billing_receipt(value)[1]
 
 
 def make_hybrid(tmp_path, monkeypatch, *, gateway=False):

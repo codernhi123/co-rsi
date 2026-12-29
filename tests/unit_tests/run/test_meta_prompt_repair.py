@@ -108,7 +108,7 @@ def test_prompt_diagnosis_reads_train_public_feedback_only(tmp_path, monkeypatch
     monkeypatch.setattr(
         observation,
         "candidates",
-        lambda *args: dict(pending=dict(status="promoted", round=2, snapshot_id="not-yet-committed")),
+        lambda *args, **kwargs: dict(pending=dict(status="promoted", round=2, snapshot_id="not-yet-committed")),
     )
     monkeypatch.setattr(
         observation,

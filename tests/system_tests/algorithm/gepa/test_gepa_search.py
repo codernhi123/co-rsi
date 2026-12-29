@@ -29,12 +29,10 @@ def test_gepa_attempt_records_duplicate_without_evaluating_candidate(tmp_path):
         candidate = kernel.snapshots.load(node["snapshot_id"])
         assert candidate.parent_id == node["parent_snapshot_id"] == root
         assert candidate.files["prompts/system.md"].content == b"root\r\n"
-        filter_args = decode(kernel.journal.get(f"{attempt}:filter:start:0")["args"])
-        assert filter_args[1].snapshot_id == candidate.snapshot_id
-        assert filter_args[-1].inputs == {
-            "candidate_values": {"prompts/system.md": "root"},
-            "reference_values": [{"prompts/system.md": "root"}],
-        }
+        filter_identity = decode(kernel.journal.get(f"call:{attempt}:filter:identity")["input"])
+        assert filter_identity["mutation"]["snapshot_id"] == candidate.snapshot_id
+        assert filter_identity["candidate_values"] == {"prompts/system.md": "root"}
+        assert filter_identity["reference_values"] == [{"prompts/system.md": "root"}]
         assert node["status"] == "rejected_filter"
         assert node["reason"] == "duplicate_instruction"
         assert "filter" in node["stages"] and "gate" not in node["stages"]

@@ -11,6 +11,8 @@
 /tests
 /docs
 /plugins
+**/node_modules
+/corsi/lab/frontend
 
 **/*.local.yaml
 **/grading.ssh.yaml
@@ -24,7 +26,7 @@
 /.projects
 /resources
 
-/containers/cannbench/credentials.env
+/containers
 
-# Research and host run directories are mounted by explicit Compose workflows.
+# Research and host run directories are mounted by explicit workflows.
 /runs

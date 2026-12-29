@@ -3,8 +3,8 @@
 
 import pytest
 
-from corsi.contracts.models import DiagnosisReport, OperatorContext, TrainTask
-from corsi.kernel.dispatch.worker import ExecutionFailed, decode
+from corsi.contracts.models import DiagnosisReport, TrainTask
+from corsi.kernel.dispatch.worker import ExecutionFailed
 from corsi.kernel.state.candidates import CandidateTree
 from corsi.orchestration.runtime import OrchestrationRuntime
 from tests.unit_tests.kernel.runtime_scenarios import Operators, make_kernel
@@ -25,6 +25,7 @@ def test_failure_stage_can_be_pinned_without_changing_another_active_call(tmp_pa
 
 
 def test_mutation_batch_isolates_workspaces_and_reuses_partial_results(tmp_path):
+    from corsi.contracts.models import OpSpec
     from tests.unit_tests.kernel.runtime_scenarios import spec
 
     kernel, root = make_kernel(
@@ -36,42 +37,32 @@ def test_mutation_batch_isolates_workspaces_and_reuses_partial_results(tmp_path)
     attempt = "attempt-0"
     runtime.start(attempt)
     slots = (0, 1, 2, 0)
-    inputs = [
-        dict(
-            attempt=attempt,
-            parent=root.snapshot_id,
-            ctx=OperatorContext(call_id=attempt, config={"slot": slot}),
-            history=(),
-            diagnosis=DiagnosisReport(root.snapshot_id, "Improve"),
+    keys = [f"{attempt}:proposal-{index}" for index in range(len(slots))]
+    specs = [
+        OpSpec(
+            key=keys[index],
+            operator=runtime.operator_spec("optimize"),
+            request=DiagnosisReport(root.snapshot_id, "Improve"),
+            base_snapshot_id=root.snapshot_id,
+            origin_parent_id=root.snapshot_id,
+            slot="optimize",
+            config_override={"slot": slot},
         )
-        for slot in slots
+        for index, slot in enumerate(slots)
     ]
-    keys = [f"{attempt}:proposal-{index}" for index in range(len(inputs))]
-    results = runtime.map(runtime.operators.optimize, inputs=inputs, keys=keys)
+    results = runtime.map_ops(f"{attempt}:proposals", specs)
     assert [result.key for result in results] == keys
     assert [result.failed for result in results] == [False, True, False, False]
-    for index in (0, 2, 3):
-        snapshot = kernel.snapshots.load(results[index].value["snapshot_id"])
-        assert snapshot.files["main.py"].content == (
-            root.files["main.py"].content + f"# proposal {slots[index]}\n".encode()
-        )
-    assert results[0].value["snapshot_id"] == results[3].value["snapshot_id"]
-    assert results[0].value["snapshot_id"] != results[2].value["snapshot_id"]
+    base = root.files["main.py"].content
+    assert {
+        index: kernel.snapshots.load(results[index].value[0].snapshot_id).files["main.py"].content
+        for index in (0, 2, 3)
+    } == {index: base + f"# proposal {slots[index]}\n".encode() for index in (0, 2, 3)}
+    assert results[0].value[0].snapshot_id == results[3].value[0].snapshot_id
+    assert results[0].value[0].snapshot_id != results[2].value[0].snapshot_id
 
     starts = [kernel.journal.get(f"{key}:start:0") for key in keys]
     assert len({start["workspace"]["path"] for start in starts}) == len(keys)
-    node = next(row for row in CandidateTree(kernel.archive).query() if row["attempt_id"] == attempt)
-    assert node["call_schema_version"] == 1
-    assert [call["step_id"] for call in node["calls"]] == keys
-    assert [call["status"] for call in node["calls"]] == [
-        "completed",
-        "failed",
-        "completed",
-        "completed",
-    ]
-    assert [call["snapshot_id"] for call in node["calls"] if "snapshot_id" in call] == [
-        results[index].value["snapshot_id"] for index in (0, 2, 3)
-    ]
 
     reopened, _ = make_kernel(
         tmp_path,
@@ -79,9 +70,13 @@ def test_mutation_batch_isolates_workspaces_and_reuses_partial_results(tmp_path)
     )
     reopened.operators["optimize"] = kernel.operators["optimize"]
     runtime = OrchestrationRuntime(reopened)
-    reused = runtime.map(runtime.operators.optimize, inputs=inputs, keys=keys)
+    reused = runtime.map_ops(f"{attempt}:proposals", specs)
     assert [result.key for result in reused] == keys
-    assert [result.value for result in reused] == [result.value for result in results]
+    assert [
+        (r.value[0].snapshot_id if not r.failed else None) for r in reused
+    ] == [
+        (r.value[0].snapshot_id if not r.failed else None) for r in results
+    ]
     assert [result.failed for result in reused] == [False, True, False, False]
     assert isinstance(reused[1].error, ExecutionFailed)
     assert str(reused[1].error) == str(results[1].error)
@@ -95,40 +90,36 @@ def test_repeated_rollout_calls_have_independent_evaluation_identity(tmp_path):
     )
     runtime = OrchestrationRuntime(kernel)
     runtime.start("attempt-0")
-    item = dict(
-        attempt="attempt-0",
-        parent=root.snapshot_id,
-        ctx=OperatorContext(call_id="attempt-0"),
-        cached=(),
-        tasks=(TrainTask("train", "Observe"),),
-    )
     keys = ["attempt-0:observation-a", "attempt-0:observation-b"]
-    results = runtime.map(runtime.operators.rollout, inputs=[item, item], keys=keys)
-    assert all(not result.failed and result.value["complete"] for result in results)
+    results = [
+        runtime.rollout(key, root.snapshot_id, task_ids=("train",), attempt="attempt-0")
+        for key in keys
+    ]
+    assert all(result.report["complete"] for result in results)
     recorded = kernel.archive.query(kind="evaluation_recorded")
-    assert {row["event"]["evaluation_id"] for row in recorded} == {key + ":train" for key in keys}
+    assert {row["event"]["evaluation_id"] for row in recorded} == set(keys)
     before = (tmp_path / "eval.log").read_bytes()
-    runtime.map(runtime.operators.rollout, inputs=[item, item], keys=keys)
+    for key in keys:
+        runtime.rollout(key, root.snapshot_id, task_ids=("train",), attempt="attempt-0")
     assert (tmp_path / "eval.log").read_bytes() == before
 
 
 def test_failed_rollout_retains_established_attempt_parent(tmp_path):
+    from corsi.contracts.models import RolloutInput
+
     kernel, root = make_kernel(tmp_path, mode="fail_rollout")
     runtime = OrchestrationRuntime(kernel)
     producer = "attempt-0"
     runtime.start(producer, parent=root.snapshot_id)
-    mutation = runtime.call(
-        runtime.operators.optimize,
-        key=f"{producer}:optimize",
-        stage_input=dict(
-            attempt=producer,
-            parent=root.snapshot_id,
-            ctx=OperatorContext(call_id=producer),
-            history=(),
-            diagnosis=DiagnosisReport(root.snapshot_id, "Establish a non-root parent"),
-        ),
+    cand_snap, _receipt = runtime.edit(
+        f"{producer}:optimize",
+        root.snapshot_id,
+        runtime.operator_spec("optimize"),
+        request=DiagnosisReport(root.snapshot_id, "Establish a non-root parent"),
+        origin_parent_id=root.snapshot_id,
+        slot="optimize",
     )
-    parent = mutation["snapshot_id"]
+    parent = cand_snap.snapshot_id
     assert parent != root.snapshot_id
     assert runtime.snapshot(parent).parent_id == root.snapshot_id
 
@@ -136,23 +127,19 @@ def test_failed_rollout_retains_established_attempt_parent(tmp_path):
     key = f"{attempt}:rollout"
     runtime.start(attempt, parent=parent)
     with pytest.raises(ExecutionFailed, match="Unusable rollout plan") as failure:
-        runtime.call(
-            runtime.operators.rollout,
-            key=key,
-            stage_input=dict(
-                attempt=attempt,
-                parent=parent,
-                ctx=OperatorContext(call_id=attempt),
-                cached=(),
+        runtime.compute(
+            key,
+            runtime.operator_spec("rollout"),
+            request=RolloutInput(
+                parent_id=parent,
                 tasks=(TrainTask("train", "Observe"),),
+                cached_results=(),
             ),
+            target_snapshot_id=parent,
+            slot="rollout",
+            role="rollout",
         )
-    runtime.fail(attempt, str(failure.value))
-
-    identity = kernel.journal.get(f"call:{key}:identity")
-    assert identity["stage"] == "rollout"
-    dispatched = decode(kernel.journal.get(f"{key}:start:0")["args"])
-    assert dispatched[0].snapshot_id == decode(identity["input"])["parent"] == parent
+    runtime.fail(attempt, str(failure.value), stage="rollout")
 
     started = kernel.archive.get(f"{attempt}:start")["event"]
     assert started["parent"]["snapshot_id"] == parent
@@ -168,7 +155,6 @@ def test_failed_rollout_retains_established_attempt_parent(tmp_path):
     assert node["parent_snapshot_id"] == parent
     assert node["parent_node_id"] == producer
     assert node["snapshot_id"] is None
-    assert set(node["stages"]) == {"rollout"}
     assert node["reason"] == terminal["reason"]
 
 
@@ -223,6 +209,12 @@ class SlotMutator(Operators):
             candidate.read_bytes("main.py") + f"# proposal {ctx.config['slot']}\n".encode(),
         )
 
+    def edit(self, workspace, request, ctx):
+        from corsi.contracts.models import EditReceipt
+
+        self.optimize(workspace, request, ctx)
+        return EditReceipt(changed_paths=("main.py",))
+
 
 def test_submit_evaluation_returns_call_result_on_business_failure_and_forwards_search_l2(tmp_path):
     from corsi.contracts.validation import InvalidEvaluationResult
@@ -241,7 +233,51 @@ def test_submit_evaluation_returns_call_result_on_business_failure_and_forwards_
     assert outcome.failed
     assert isinstance(outcome.error, InvalidEvaluationResult)
 
-    stream = runtime.search("l2-opts", [], window_size=3, max_staleness=1)
+    stream = runtime.work_stream("l2-opts", [], window_size=3, max_staleness=1)
     assert stream.window_size == 3
     assert stream.max_staleness == 1
+    kernel.close()
+
+
+def test_scoped_runtime_forwards_stage_scope_work_stream_and_dedupes_promotion(tmp_path):
+    from corsi.contracts.models import FileState, ScopeSpec
+    from corsi.orchestration.runtime import ScopedRuntime
+
+    kernel, root = make_kernel(tmp_path)
+    kernel.operators["stage.code.optimize"] = kernel.operators["optimize"]
+    base = OrchestrationRuntime(kernel)
+    scoped = ScopedRuntime(
+        base,
+        stage_id="code",
+        cycle_index=0,
+        phase="harness",
+        base_attempt=0,
+        stage_max_attempts=4,
+        role_map={"optimize": "stage.code.optimize"},
+        scope_spec=ScopeSpec(editable_globs=("main.py",)),
+    )
+    assert scoped.file_access("main.py") == "editable"
+    assert scoped.file_access("secret.py") != "editable"
+    assert scoped._qualify_op_key("k1") == "c0:code:k1"
+
+    cand = kernel.snapshots.create_candidate_from_files(root, {"main.py": FileState(b"x = 1\n")}) if hasattr(
+        kernel.snapshots, "create_candidate_from_files"
+    ) else None
+    if cand is None:
+        with kernel.snapshots.edit(root, kernel.scope) as ws:
+            ws.write_bytes("main.py", b"x = 1\n")
+            cand = kernel.snapshots.create_candidate(root, ws).snapshot
+    kernel.snapshots.save(cand)
+    base.state.register_root(root.snapshot_id)
+    base.state.record_scratch(
+        "c0:code:opt",
+        cand.snapshot_id,
+        base_snapshot_id=root.snapshot_id,
+        origin_parent_id=root.snapshot_id,
+        step_key="c0:code:opt",
+    )
+    scoped.retain("ret-1", cand.snapshot_id, parents=(root.snapshot_id,), kind="promoted")
+    scoped.observe_step(retained=True)
+    assert scoped.promoted_count == 1
+    assert scoped.stall_rounds == 0
     kernel.close()

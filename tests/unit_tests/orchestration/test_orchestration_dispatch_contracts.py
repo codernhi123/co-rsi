@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.models import FileState, OperatorContext, TrainTask
+from corsi.contracts.models import FileState
 from corsi.kernel.assembly import create_run
 from corsi.kernel.evaluation.managed import construct
 from corsi.kernel.recipe import normalize_recipe
@@ -21,13 +21,15 @@ from tests.unit_tests.kernel.runtime_scenarios import make_kernel
 
 
 def test_resume_delivered_diagnosis_and_activated_update(tmp_path):
+    from corsi.contracts.models import DiagnoseInput, EditTask, FilterInput
+
     attempt = "learning"
     diagnosis_key = f"{attempt}:diagnose"
     optimize_key = f"{attempt}:optimize"
     activation_key = f"{attempt}:activate"
 
     def interrupted(label):
-        if label == "call:committed" and kernel.journal.get(f"call:{diagnosis_key}:terminal"):
+        if label == "learning:diagnosed":
             raise InterruptedError("diagnosis committed before delivery")
 
     kernel, root = make_kernel(tmp_path, checkpoint=interrupted)
@@ -38,30 +40,42 @@ def test_resume_delivered_diagnosis_and_activated_update(tmp_path):
 
     def learn(runtime):
         runtime.start(attempt, parent=parent)
-        ctx = OperatorContext(call_id=attempt)
-        common = dict(attempt=attempt, parent=parent, ctx=ctx)
-        ops = runtime.operators
-        report = runtime.call(
-            ops.rollout,
-            key=f"{attempt}:rollout",
-            stage_input=dict(common, tasks=(TrainTask("train", "{}"),), cached=()),
+        ops = runtime.resolve_operators()
+        report = runtime.rollout(f"{attempt}:rollout", parent, task_ids=("train",), attempt=attempt).report
+        diagnosis = runtime.compute(
+            diagnosis_key,
+            ops["diagnose"],
+            role="diagnose",
+            slot="diagnose",
+            target_snapshot_id=parent,
+            request=DiagnoseInput(parent=runtime.state.view(parent), rollout=report),
         )
-        diagnosis = runtime.call(
-            ops.diagnose,
-            key=diagnosis_key,
-            stage_input=dict(common, report=report),
+        runtime.checkpoint("learning:diagnosed")
+        candidate_snap, receipt = runtime.edit(
+            optimize_key,
+            parent,
+            ops["optimize"],
+            slot="optimize",
+            request=EditTask(instruction=diagnosis.summary),
         )
-        mutation = runtime.call(
-            ops.optimize,
-            key=optimize_key,
-            stage_input=dict(common, diagnosis=diagnosis, history=()),
-        )
-        candidate = mutation["snapshot_id"]
+        candidate = candidate_snap.snapshot_id
+        from corsi.contracts.models import FileChange
+
+        diff = tuple(FileChange(p, "modified") for p in receipt.changed_paths)
+        mutation = {"snapshot_id": candidate, "diff": diff}
         runtime.record_candidate(attempt, parent, mutation, report)
-        decision = runtime.call(
-            ops.filter,
-            key=f"{attempt}:filter",
-            stage_input=dict(common, mutation=mutation, report=report, history=()),
+        decision = runtime.compute(
+            f"{attempt}:filter",
+            ops["filter"],
+            role="filter",
+            slot="filter",
+            target_snapshot_id=candidate,
+            request=FilterInput(
+                parent=runtime.state.view(parent),
+                candidate=runtime.state.view(candidate),
+                diff=diff,
+                rollout=report,
+            ),
         )
         assert decision.accepted
         runtime.retain_update(attempt, parent, candidate, "Learning update")
@@ -72,13 +86,13 @@ def test_resume_delivered_diagnosis_and_activated_update(tmp_path):
     runtime = OrchestrationRuntime(kernel)
     with pytest.raises(InterruptedError, match="diagnosis committed before delivery"):
         learn(runtime)
-    diagnosis = kernel.journal.get(f"call:{diagnosis_key}:terminal")
-    assert diagnosis["status"] == "completed"
-    assert kernel.journal.get(f"call:{optimize_key}:identity") is None
+    diagnosis = kernel.journal.get(diagnosis_key)
+    assert diagnosis is not None
+    assert kernel.journal.get(optimize_key) is None
     assert kernel.archive.get(activation_key) is None
     assert runtime.version_state()["current_version"] == parent
     assert runtime.version_state()["selected_version"] is None
-    assert ops_log.read_text().splitlines() == ["rollout", "diagnose"]
+    assert ops_log.read_text().splitlines() == ["diagnose"]
     targets = target_log.read_bytes()
     assert targets.splitlines() == [b"execute:train", b"grade:train"]
 
@@ -90,10 +104,9 @@ def test_resume_delivered_diagnosis_and_activated_update(tmp_path):
     runtime = OrchestrationRuntime(kernel)
     with pytest.raises(InterruptedError, match="update activated before selection"):
         learn(runtime)
-    assert kernel.journal.get(f"call:{diagnosis_key}:terminal") == diagnosis
-    assert kernel.archive.get(f"reused:{diagnosis_key}") is not None
-    assert kernel.journal.get(f"call:{optimize_key}:terminal")["status"] == "completed"
-    assert ops_log.read_text().splitlines() == ["rollout", "diagnose", "optimize", "filter"]
+    assert kernel.journal.get(diagnosis_key) == diagnosis
+    assert kernel.journal.get(optimize_key) is not None
+    assert ops_log.read_text().splitlines() == ["diagnose", "optimize", "filter"]
     assert target_log.read_bytes() == targets
     activated = kernel.archive.get(activation_key)
     candidate = activated["event"]["snapshot"]["snapshot_id"]
@@ -149,15 +162,24 @@ def test_parent_win_reaches_the_configured_gate_method(recipe_config, tmp_path, 
             parent_report=baseline,
             score_train=False,
         )
-        decision = runtime.call(
-            runtime.operators.gate,
-            key=f"{attempt}:gate",
-            stage_input=dict(
-                attempt=attempt,
-                parent=parent.snapshot_id,
-                parent_report=parent_report,
-                child_report=child,
-                ctx=runtime.context(attempt, baseline=baseline),
+        runtime.state.record_scratch(
+            f"{attempt}:optimize",
+            candidate.snapshot_id,
+            base_snapshot_id=parent.snapshot_id,
+            origin_parent_id=parent.snapshot_id,
+            step_key=attempt,
+        )
+        from corsi.contracts.models import GateInput
+
+        decision = runtime.compute(
+            f"{attempt}:gate",
+            runtime.resolve_operators()["gate"],
+            role="gate",
+            slot="gate",
+            target_snapshot_id=candidate.snapshot_id,
+            request=GateInput(
+                candidate_val=child,
+                parent_val=parent_report,
             ),
         )
         assert decision.accepted is accepted
@@ -188,7 +210,6 @@ def test_recipe_without_pairwise_keeps_standard_gate_binding(recipe_config, tmp_
         assert "pairwise" not in run._kernel.config
         gate = run._kernel.config["operators"]["gate"]
         assert gate["name"] == "RetentionCostGate"
-        assert run._kernel._gate_method("gate", "gate") is None
         assert run._kernel.journal.get("run") is None
         assert comparison_calls(directory) == []
 

@@ -11,7 +11,7 @@ from corsi.cli import main
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize(
+@pytest.mark.parametrize(  # test-lint: allow-large-table (CLI command help completeness sweep)
     ("path", "phrases"),
     [
         (
@@ -52,10 +52,6 @@ pytestmark = pytest.mark.unit
         (
             ("harness",),
             ("List available Harness backends", "Prepare a managed environment"),
-        ),
-        (
-            ("image",),
-            ("Manage local self-bootstrapped Docker images", "Locally build a CO-RSI runtime image"),
         ),
         (("prepare",), ("prepare --resume --recipe recipe.yaml", "before saving the run identity")),
         (
@@ -121,7 +117,6 @@ def test_retired_cli_entries_are_absent_from_help_and_rejected(tmp_path, capsys)
         "agent",
         "example",
         "harness",
-        "image",
         "checkpoint",
         "meta-agent",
         "hotfix",
@@ -129,11 +124,17 @@ def test_retired_cli_entries_are_absent_from_help_and_rejected(tmp_path, capsys)
         "liteagent-acp",
         "chat",
     }
-    for name in ("eval", "experiment", "migrate-experiment"):
-        assert main([name, "--help"]) == 2
-    for name in ("run", "report"):
-        assert main([name, "--run-dir", str(tmp_path)]) == 2
     assert main(["prepare", "--config", "demo.yaml", "--resume", "--output", str(tmp_path)]) == 2
+
+
+@pytest.mark.parametrize("name", ["eval", "experiment", "migrate-experiment", "image"])
+def test_retired_cli_entries_return_usage_error(name):
+    assert main([name, "--help"]) == 2
+
+
+@pytest.mark.parametrize("name", ["run", "report"])
+def test_retired_run_dir_flag_is_rejected(name, tmp_path):
+    assert main([name, "--run-dir", str(tmp_path)]) == 2
 
 
 def test_argument_failure_remains_json(capsys):

@@ -16,9 +16,8 @@ from corsi.algorithm.model_harness_rsi.model_data import (
 from corsi.algorithm.model_harness_rsi.operators.diagnose.component_rca import ComponentDiagnose
 from corsi.algorithm.model_harness_rsi.operators.diagnose.jev_slice_diagnoser import JevSliceDiagnoser
 from corsi.algorithm.model_harness_rsi.operators.filter.jev_hook_live_guard import JevHookLiveGuard
-from corsi.contracts.interfaces import DiagnoseContext
 from corsi.contracts.model_rsi import ModelRef
-from corsi.contracts.models import FileChange, ScopeView
+from corsi.contracts.models import FileChange, OperatorContext, ScopeView
 from corsi.harness.liteagent import RESOURCES as LITEAGENT_RESOURCES
 from corsi.harness.liteagent import materialize as materialize_liteagent
 
@@ -148,14 +147,20 @@ def test_component_diagnose_compact_trace_and_m_to_h_pruning_directive(tmp_path:
             }
         ],
     }
+    from corsi.contracts.models import DiagnoseInput
+
     artifacts = {}
-    ctx = DiagnoseContext(
+    ctx = OperatorContext(
         call_id="att:diagnose",
-        model=_FakeWorkerModel(),
+        llm=_FakeWorkerModel(),
         record=artifacts.__setitem__,
-        inputs={"coevolution_handoff": {"m_to_h_pruning_active": True, "model_promoted_total": 1}},
     )
-    report = op.diagnose(parent, rollout, ctx)
+    req = DiagnoseInput(
+        parent=parent,
+        rollout=rollout,
+        coevolution_handoff={"m_to_h_pruning_active": True, "model_promoted_total": 1},
+    )
+    report = op.run(req, ctx)
     assert len(report.findings) == 1
     sys_msg = captured_messages[0][0]["content"]
     user_msg = captured_messages[0][1]["content"]
@@ -227,7 +232,7 @@ def test_jev_slice_diagnoser_enables_cost_aware_rl_plan(tmp_path: Path) -> None:
             }
         ],
     }
-    ctx = DiagnoseContext(call_id="diag-p2")
+    ctx = OperatorContext(call_id="diag-p2")
     parent = ScopeView(
         snapshot_id="snap-1",
         files={

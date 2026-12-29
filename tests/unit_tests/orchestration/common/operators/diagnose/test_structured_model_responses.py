@@ -6,8 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext
-from corsi.contracts.models import ScopeView
+from corsi.contracts.models import OperatorContext, ScopeView
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.operator.diagnose.structured_rca_diagnoser import StructuredRCADiagnoser
 from corsi.orchestration.operator.shared.structured_prompt import invoke
@@ -34,7 +33,7 @@ def test_structured_diagnosis_reads_supported_response_shapes():
         "native": complete_receipt(content),
     }[shape]
     model, artifacts = ReceiptModel(response), {}
-    ctx = DiagnoseContext(call_id="a", model=model, record=artifacts.__setitem__)
+    ctx = OperatorContext(call_id="a", llm=model, record=artifacts.__setitem__)
     result = StructuredRCADiagnoser({"solver": ["main.py"]}).diagnose(
         ScopeView("parent", {"main.py": b"code"}), report(), ctx
     )
@@ -69,7 +68,7 @@ def test_invalid_response_never_becomes_a_successful_diagnosis(fault):
     else:
         response = SimpleNamespace(content=content, finish_reason="length")
     artifacts = {}
-    ctx = DiagnoseContext(call_id="a", model=ReceiptModel(response), record=artifacts.__setitem__)
+    ctx = OperatorContext(call_id="a", llm=ReceiptModel(response), record=artifacts.__setitem__)
     with pytest.raises(InvalidOperatorOutput):
         invoke(ctx, "diagnosis", "fixture", {})
     assert "diagnosis-response" in artifacts
@@ -80,7 +79,7 @@ def test_invalid_response_never_becomes_a_successful_diagnosis(fault):
 def test_provider_failure_preserves_error_and_original_exception():
     failure = RuntimeError("local injected failure")
     artifacts = {}
-    ctx = DiagnoseContext(call_id="a", model=ReceiptModel(failure), record=artifacts.__setitem__)
+    ctx = OperatorContext(call_id="a", llm=ReceiptModel(failure), record=artifacts.__setitem__)
     with pytest.raises(RuntimeError, match="local injected failure") as caught:
         invoke(ctx, "diagnosis", "fixture", {})
     assert caught.value is failure
@@ -89,44 +88,43 @@ def test_provider_failure_preserves_error_and_original_exception():
     assert error.get("kind") == "RuntimeError"
 
 
-@pytest.mark.parametrize("fault", ["success", "child_failure"])
-def test_worker_receipt_decision_and_artifacts_agree_between_operator_paths(fault):
+@pytest.mark.parametrize(
+    ("fault", "path_name"),
+    [
+        ("success", "structured_prompt"),
+        ("success", "worker_text"),
+        ("success", "ask_resource_worker"),
+        ("child_failure", "structured_prompt"),
+        ("child_failure", "worker_text"),
+        ("child_failure", "ask_resource_worker"),
+    ],
+)
+def test_worker_receipt_decision_and_artifacts_agree_between_operator_paths(fault, path_name):
     import asyncio
 
     from corsi.orchestration.worker_capability import WorkerText, ask_resource_worker
 
     response = complete_receipt("valid-looking text")
     expected = None
-    if fault == "top_failure":
-        response["error"] = "top-level failure"
-        expected = "Resource Worker failed: top-level failure"
-    elif fault == "child_failure":
+    if fault == "child_failure":
         response["records"][0]["error"] = "subrecord failure"
         expected = "Resource Worker failed: subrecord failure"
-    elif fault == "incomplete":
-        response["agent_usage"]["complete"] = False
-        expected = "Resource Worker usage incomplete"
-    elif fault == "truncated":
-        response = SimpleNamespace(content="valid-looking text", finish_reason="length")
-        expected = "Structured Worker response truncated"
 
-    paths = [lambda ctx: invoke(ctx, "diagnosis", "fixture", {})]
-    if fault != "truncated":
-        paths += [
-            lambda ctx: asyncio.run(WorkerText(ctx).invoke(messages=[])).content,
-            lambda ctx: ask_resource_worker(ctx, "fixture")["output"],
-        ]
-    for run in paths:
-        artifacts = {}
-        ctx = DiagnoseContext(call_id="test", model=ReceiptModel(response), record=artifacts.__setitem__)
-        if expected:
-            with pytest.raises(InvalidOperatorOutput, match=expected):
-                run(ctx)
-            assert any(item.get("reason", "").startswith(expected) for item in artifacts.values())
-        else:
-            assert run(ctx) == "valid-looking text"
-        evidence = response if isinstance(response, dict) else vars(response)
-        assert evidence in artifacts.values()
+    paths = {
+        "structured_prompt": lambda ctx: invoke(ctx, "diagnosis", "fixture", {}),
+        "worker_text": lambda ctx: asyncio.run(WorkerText(ctx).invoke(messages=[])).content,
+        "ask_resource_worker": lambda ctx: ask_resource_worker(ctx, "fixture")["output"],
+    }
+    artifacts = {}
+    ctx = OperatorContext(call_id="test", llm=ReceiptModel(response), record=artifacts.__setitem__)
+    if expected:
+        with pytest.raises(InvalidOperatorOutput, match=expected):
+            paths[path_name](ctx)
+        assert any(item.get("reason", "").startswith(expected) for item in artifacts.values())
+    else:
+        assert paths[path_name](ctx) == "valid-looking text"
+    evidence = response if isinstance(response, dict) else vars(response)
+    assert evidence in artifacts.values()
 
 
 def test_gepa_diagnosis_child_failure_writes_raw_and_error_artifacts(tmp_path):
@@ -137,7 +135,7 @@ def test_gepa_diagnosis_child_failure_writes_raw_and_error_artifacts(tmp_path):
     response["records"] = [{"error": "native child failed"}]
     execution = tmp_path / "execution"
     execution.mkdir()
-    ctx = DiagnoseContext(call_id="a", model=ReceiptModel(response), record=WorkerArtifacts(execution))
+    ctx = OperatorContext(call_id="a", llm=ReceiptModel(response), record=WorkerArtifacts(execution))
     path = "prompts/system.md"
     diagnoser = GEPAReflectionDiagnoser(
         components={"instruction": [path]},

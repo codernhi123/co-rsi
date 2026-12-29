@@ -12,8 +12,7 @@ from corsi.algorithm.model_harness_rsi.operators.optimize.model_recipe_optimizer
     _compile_weighted_dataset,
     _synthesize_or_mine_hard_samples,
 )
-from corsi.contracts.interfaces import OptimizeContext
-from corsi.contracts.models import DiagnosisReport, DiagnosticFinding
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, OperatorContext
 from corsi.orchestration.operator.shared.file_operations import FileOperationError
 from tests.unit_tests.orchestration.common.operators.component_workspace import config, workspace
 from tests.unit_tests.orchestration.common.operators.resource_responses import Model, context
@@ -119,7 +118,7 @@ def test_model_recipe_optimizer_stratified_sampling_and_synthesis_fallback():
     assert counts["D2"] > counts["general_choice"]
     assert counts["tool_selection"] > counts["general_choice"]
 
-    ctx_no_model = OptimizeContext(call_id="attempt-1:optimize")
+    ctx_no_model = OperatorContext(call_id="attempt-1:optimize")
     mined, stats = _synthesize_or_mine_hard_samples(
         pool_records=pool,
         synthesis_requests=[{"slice_key": "tool_selection", "never_solved_count": 3}],
@@ -146,7 +145,7 @@ def test_model_recipe_optimizer_stratified_sampling_and_synthesis_fallback():
                 )
             }
 
-    ctx_with_model = OptimizeContext(call_id="attempt-2:optimize", model=_FakeModel())
+    ctx_with_model = OperatorContext(call_id="attempt-2:optimize", llm=_FakeModel())
     synth, synth_stats = _synthesize_or_mine_hard_samples(
         pool_records=pool,
         synthesis_requests=[{"slice_key": "D2", "never_solved_count": 2}],

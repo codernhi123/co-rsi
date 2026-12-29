@@ -11,10 +11,15 @@ import pytest
 from corsi.algorithm.arbor.config import normalize_config, prepare, validate_loop
 from corsi.algorithm.arbor.convergence import ConvergenceConfig, ConvergenceDetector
 from corsi.algorithm.arbor.idea_tree import IdeaNode, IdeaTree
-from corsi.algorithm.arbor.operators.diagnose.arbor_coordinator import ArborCoordinator
+from corsi.algorithm.arbor.operators.diagnose import (
+    ArborDecider,
+    ArborDistiller,
+    ArborPlanner,
+    ArborPropagator,
+)
 from corsi.algorithm.arbor.orchestrator import _apply_plan_to_tree, _format_diff_summary
 from corsi.application.experiment import load_experiment
-from corsi.contracts.models import ScopeView
+from corsi.contracts.models import DiagnoseInput, Insight, ScopeView
 
 pytestmark = pytest.mark.unit
 
@@ -227,11 +232,11 @@ def test_convergence_detector_escalation_parent_exhaustion_and_merge_reset():
 
 
 # ---------------------------------------------------------------------------
-# ArborCoordinator & _apply_plan_to_tree
+# Split Arbor operators (Planner, Distiller, Propagator, Decider)
 # ---------------------------------------------------------------------------
 
 
-def test_arbor_coordinator_modes_and_retry_parsing():
+def test_arbor_split_operators_and_retry_parsing():
     parent = ScopeView(snapshot_id="snap-root", files={"prompts/system.md": b"Solve carefully."})
     recorded = {}
     prompts_seen = []
@@ -275,45 +280,67 @@ def test_arbor_coordinator_modes_and_retry_parsing():
         prompts_seen.append(prompt)
         return next(calls)
 
-    def make_ctx(inputs):
+    def make_ctx():
         return SimpleNamespace(
-            inputs=inputs,
+            config={},
+            state=None,
             record=lambda name, val: recorded.__setitem__(name, val),
-            model=None,
-            ask=fake_ask,
+            llm=SimpleNamespace(ask=fake_ask),
         )
 
-    coord = ArborCoordinator(max_evidence_chars=4000, max_attempts=2)
+    planner = ArborPlanner(max_evidence_chars=4000, max_attempts=2)
+    distiller = ArborDistiller(max_attempts=2)
+    propagator = ArborPropagator()
+    decider = ArborDecider(max_attempts=2)
 
     # Plan mode (skills_enabled=True) + retry recovery
-    plan_rep = coord.diagnose(parent, {}, make_ctx({"arbor_mode": "plan", "skills_enabled": True, "round_idx": 1}))
+    plan_rep = planner.run(
+        DiagnoseInput(parent=parent, rollout={}, stage_notes={"skills_enabled": True, "round_idx": 1}),
+        make_ctx(),
+    )
     assert "SKILL: Idea Drafting" in prompts_seen[0]
     assert "FORMAT REMINDER" in prompts_seen[1]
     plan_payload = json.loads(plan_rep.plan)
     assert len(plan_payload["add_nodes"]) == 2
     assert "Mechanism: Two-pass check" in plan_payload["add_nodes"][1]["hypothesis"]
 
-    # Distill mode
-    distill_rep = coord.diagnose(
-        parent,
-        {},
-        make_ctx({"arbor_mode": "distill", "node_id": "1.1", "hypothesis": "Two-pass check", "candidate_score": 0.7}),
+    # Unified LLM distill mode returning 4-lock Insight
+    insights = distiller.run(
+        {
+            "mode": "llm_distill",
+            "parent": parent,
+            "evidence_ids": ("cand-1",),
+            "kind": "pattern",
+            "node_id": "1.1",
+            "hypothesis": "Two-pass check",
+            "candidate_score": 0.7,
+        },
+        make_ctx(),
     )
-    assert json.loads(distill_rep.plan)["insight"].startswith("Two-pass check")
+    assert isinstance(insights, tuple) and len(insights) == 1 and isinstance(insights[0], Insight)
+    assert insights[0].kind == "pattern"
+    assert insights[0].evidence_ids == ("cand-1",)
+    assert insights[0].summary.startswith("Two-pass check")
 
     # Propagate mode
-    prop_rep = coord.diagnose(
-        parent,
-        {},
-        make_ctx({"arbor_mode": "propagate", "ancestor_id": "1", "children_insights": "- [1.1]: works"}),
+    prop_rep = propagator.run(
+        {
+            "parent": parent,
+            "ancestor_id": "1",
+            "children_insights": "- [1.1]: works",
+        },
+        make_ctx(),
     )
     assert "Synthesized parent insight" in prop_rep.plan
 
     # Decide mode
-    dec_rep = coord.diagnose(
-        parent,
-        {},
-        make_ctx({"arbor_mode": "decide", "round_idx": 1, "merge_gate_summary": "MERGED 1.1"}),
+    dec_rep = decider.run(
+        {
+            "parent": parent,
+            "round_idx": 1,
+            "merge_gate_summary": "MERGED 1.1",
+        },
+        make_ctx(),
     )
     assert json.loads(dec_rep.plan)["prune_nodes"][0]["node_id"] == "1.2"
 

@@ -1,11 +1,15 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Completion-driven HGM search over managed Optimize calls and Train evaluations."""
+"""Completion-driven HGM search over orthogonal WorkStream compute/edit/evaluate ops."""
 
+import copy
 import random
 
 from corsi.algorithm.hgm.config import normalize_config, prepare
 from corsi.algorithm.hgm.policy import evaluation_pair, evidence, expansion_parent, final_rank
+from corsi.contracts.models import DiagnoseInput, EditTask, FilterInput
 from corsi.contracts.validation import InvalidEvaluationResult
+from corsi.kernel.dispatch.worker import encode
+from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 __all__ = ["Orchestrator", "normalize_config", "prepare"]
 configurable_operators = ("diagnose", "optimize", "filter")
@@ -17,23 +21,23 @@ def _node(snapshot, parent=None):
 
 
 def _evaluation(key, node, task_id):
-    return dict(kind="evaluation", key=key, snapshot_id=node["snapshot"], split="train", task_ids=(task_id,))
-
-
-def _call(stage, attempt, **stage_input):
-    return dict(kind="call", key=f"{attempt}:{stage}", operator=stage, stage_input=dict(attempt=attempt, **stage_input))
+    return dict(kind="evaluate", key=key, snapshot_id=node["snapshot"], split="train", task_ids=(task_id,))
 
 
 def _score(report, metric):
     if report["conditions"]["metrics"][metric]["direction"] != "maximize":
         raise InvalidEvaluationResult("HGM requires a maximized binary primary metric")
-    item, = report["items"]
+    (item,) = report["items"]
     if item["status"] != "graded" or not report["complete"]:
         return None
     score = item["scores"][metric]
     if score not in (0, 1):
         raise InvalidEvaluationResult("HGM requires graded primary metric values of 0 or 1")
     return int(score)
+
+
+def _frontier_key(index):
+    return f"hgm:frontier:{index}"
 
 
 class Orchestrator:
@@ -47,60 +51,127 @@ class Orchestrator:
         first = rng.choice(tasks)
         node = _node(root)
         node["observations"][first] = None
-        search = runtime.search("hgm", [_evaluation("eval-1", node, first)])
-        state = search.state or dict(
-            nodes={"root": node}, work={"eval-1": dict(node="root", task=first)},
-            attempts=0, submitted=1, completed=0, stop=None,
-        )
+        stream = runtime.work_stream("hgm", [_evaluation("eval-1", node, first)])
+        if stream.index == 0:
+            state = dict(
+                nodes={"root": node},
+                work={"eval-1": dict(node="root", task=first)},
+                attempts=0,
+                submitted=1,
+                completed=0,
+                stop=None,
+            )
+        else:
+            saved = runtime.load_record(_frontier_key(stream.index - 1))
+            if saved is None:
+                raise RuntimeError(f"Missing HGM frontier record for decision {stream.index - 1}")
+            state = copy.deepcopy(saved)
 
-        while search.pending:
-            results = search.wait_completed()
+        while stream.pending:
+            try:
+                results = stream.wait_completed()
+            except BudgetExhausted as exc:
+                state["stop"] = state["stop"] or str(exc)
+                break
+            frontier_key = _frontier_key(stream.index)
+            existing = runtime.load_record(frontier_key)
+            if existing is not None:
+                prev_state = copy.deepcopy(state)
+                prev_state["stop"] = prev_state["stop"] or existing.get("stop")
+                state = copy.deepcopy(existing)
+                successors = []
+                for result in results:
+                    self._consume(runtime, stream, prev_state, result, metric, successors)
+                if prev_state["stop"] is None:
+                    seed = f'{runtime.config["run_seed"]}:{stream.index}'
+                    self._fill(runtime, config, prev_state, tasks, random.Random(seed), successors)
+                stream.commit(successors=successors)
+                continue
             successors = []
             state["stop"] = state["stop"] or runtime.stop_reason()
             for result in results:
-                self._consume(runtime, search, state, result, metric, successors)
+                self._consume(runtime, stream, state, result, metric, successors)
             if state["stop"] is None:
-                seed = f'{runtime.config["run_seed"]}:{search.index}'
+                seed = f'{runtime.config["run_seed"]}:{stream.index}'
                 self._fill(runtime, config, state, tasks, random.Random(seed), successors)
-            search.commit(state=state, successors=successors)
-            state = search.state
+            runtime.record(frontier_key, state)
+            stream.commit(successors=successors)
 
-        return self._finish(runtime, search, state, root, config["max_task_evals"])
+        return self._finish(runtime, stream, state, root, config["max_task_evals"])
 
     @staticmethod
-    def _consume(runtime, search, state, result, metric, successors):
+    def _consume(runtime, stream, state, result, metric, successors):
         job = state["work"].pop(result.key)
         nodes = state["nodes"]
         if "task" in job:
             node = nodes[job["node"]]
+            if result.failed or result.value is None:
+                node["observations"][job["task"]] = None
+                state["completed"] += 1
+                return
             score = _score(result.value, metric)
             node["observations"][job["task"]] = score
             state["completed"] += 1
             if score is not None:
-                node["evaluations"].append(search.managed_key(result.key))
+                node["evaluations"].append(stream.managed_key(result.key))
             return
 
         attempt, parent_key = job["attempt"], job["parent"]
         parent = nodes[parent_key]["snapshot"]
         stage = result.key.rsplit(":", 1)[1]
         if result.failed or state["stop"]:
-            runtime.finish_attempt(attempt, "failed", f"HGM {stage}: {state['stop'] or type(result.error).__name__}",
-                                   candidate=job.get("candidate"))
+            runtime.finish_attempt(
+                attempt,
+                "failed",
+                f"HGM {stage}: {state['stop'] or type(result.error).__name__}",
+                candidate=job.get("candidate"),
+            )
             return
 
         report = runtime.evaluation_report(job["reference"])
-        ctx = runtime.context(attempt, baseline=report)
         if stage == "diagnose":
-            request = _call("optimize", attempt, parent=parent, ctx=ctx, diagnosis=result.value, history=())
+            from corsi.contracts.models import DiagnosisReport
+
+            diagnosis = result.value
+            request = dict(
+                kind="edit",
+                key=f"{attempt}:optimize",
+                slot="optimize",
+                parent_id=parent,
+                origin_parent_id=parent,
+                task=(
+                    diagnosis
+                    if isinstance(diagnosis, (EditTask, DiagnosisReport))
+                    else EditTask(
+                        instruction=str(
+                            getattr(diagnosis, "summary", None) or getattr(diagnosis, "instruction", diagnosis)
+                        )
+                    )
+                ),
+            )
         elif stage == "optimize":
-            mutation = result.value
-            candidate = mutation["snapshot_id"]
+            new_snap, _receipt = result.value
+            candidate = new_snap.snapshot_id if new_snap.snapshot_id != parent else None
             if candidate is None:
                 runtime.finish_attempt(attempt, "no_change", "HGM Optimize produced no change")
                 return
+            diff = runtime.state.diff(candidate, against=parent)
+            mutation = dict(snapshot_id=candidate, diff=encode(diff.files))
             runtime.record_candidate(attempt, parent, mutation, report, reference_evaluations=[job["reference"]])
             job["candidate"] = candidate
-            request = _call("filter", attempt, parent=parent, ctx=ctx, mutation=mutation, report=report, history=())
+            request = dict(
+                kind="compute",
+                key=f"{attempt}:filter",
+                slot="filter",
+                role="filter",
+                target_snapshot_id=candidate,
+                request=FilterInput(
+                    parent=runtime.view(parent),
+                    candidate=runtime.view(candidate),
+                    diff=diff,
+                    rollout=report,
+                ),
+            )
         else:
             candidate = job["candidate"]
             if not result.value.accepted:
@@ -136,8 +207,14 @@ class Orchestrator:
                 reference = node["evaluations"][-1]
                 report = runtime.evaluation_report(reference)
                 runtime.start(attempt, parent=parent)
-                ctx = runtime.context(attempt, baseline=report)
-                request = _call("diagnose", attempt, parent=parent, ctx=ctx, report=report)
+                request = dict(
+                    kind="compute",
+                    key=f"{attempt}:diagnose",
+                    slot="diagnose",
+                    role="diagnose",
+                    target_snapshot_id=parent,
+                    request=DiagnoseInput(parent=runtime.view(parent), rollout=report),
+                )
                 job = dict(attempt=attempt, parent=parent_key, reference=reference)
             else:
                 if remaining <= expanding:
@@ -158,19 +235,27 @@ class Orchestrator:
             successors.append(request)
 
     @staticmethod
-    def _finish(runtime, search, state, root, budget):
+    def _finish(runtime, stream, state, root, budget):
         nodes = state["nodes"]
         retained = []
         for attempt, node in nodes.items():
             if attempt == "root":
                 continue
             if not evidence(node):
-                runtime.finish_attempt(attempt, "failed", "HGM candidate has no graded Train observation",
-                                       candidate=node["snapshot"])
+                runtime.finish_attempt(
+                    attempt,
+                    "failed",
+                    "HGM candidate has no graded Train observation",
+                    candidate=node["snapshot"],
+                )
                 continue
             runtime.commit_candidate_decision(
-                attempt, candidate_id=node["snapshot"], status="evaluated", reason="HGM binary Train evidence",
-                candidate_evaluations=node["evaluations"], optimize_key=search.managed_key(f"{attempt}:optimize"),
+                attempt,
+                candidate_id=node["snapshot"],
+                status="evaluated",
+                reason="HGM binary Train evidence",
+                candidate_evaluations=node["evaluations"],
+                optimize_key=stream.managed_key(f"{attempt}:optimize"),
             )
             retained.append(attempt)
         eligible = [key for key in ("root", *retained) if evidence(nodes[key])]
@@ -183,6 +268,8 @@ class Orchestrator:
         if selected == "root":
             return runtime.finish_selected(reason, [root], root)
         return runtime.finish_candidate_search(
-            reason, retained_attempts=retained, selected_attempt=selected,
+            reason,
+            retained_attempts=retained,
+            selected_attempt=selected,
             evaluation_id=nodes[selected]["evaluations"][-1],
         )

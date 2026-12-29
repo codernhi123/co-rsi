@@ -112,7 +112,7 @@ def test_parent_selector_operator():
         VersionSummary(snapshot_id="v1", val_score=0.75),
     ]
     history = [SimpleNamespace(attempt="attempt-0", parent_id="root", candidate_id="v1", status="promoted")]
-    ctx = OperatorContext(call_id="attempt-1", inputs={})
+    ctx = OperatorContext(call_id="attempt-1")
     selection = selector.select(versions, history, ctx)
     assert selection.parent_id == "v1"
 
@@ -144,69 +144,78 @@ def test_meta_diagnose_uses_evolved_meta_strategy_and_baselines():
         "inputs": {"t1": {"question": "2+2?"}},
     }
 
+    from corsi.contracts.models import DiagnoseInput
+
     # Full DGM-H mode reads evolved meta strategy from parent
     ctx = SimpleNamespace(
-        inputs={
-            "hyperagents": {
-                "gen_id": 2,
-                "iterations_left": 8,
-                "run_baseline": None,
-                "meta_agent_paths": ["prompts/meta_agent.md"],
-                "archive_summary": [{"gen_id": "initial", "snapshot_id": "root", "train_score": 0.2}],
-                "repo_path": "./",
-            }
-        },
-        ask=fake_ask,
-        model=None,
+        config=dict(
+            gen_id=2,
+            iterations_left=8,
+            repo_path="./",
+        ),
+        llm=SimpleNamespace(ask=fake_ask),
         record=lambda name, payload: recorded.append((name, payload)),
     )
     diagnoser = HyperAgentsMetaDiagnose()
-    report = diagnoser.diagnose(parent, rollout, ctx)
+    req = DiagnoseInput(
+        parent=parent,
+        rollout=rollout,
+        stage_notes=dict(
+            meta_agent_paths=("prompts/meta_agent.md",),
+            archive_summary=({"gen_id": "initial", "snapshot_id": "root", "train_score": 0.2},),
+        ),
+    )
+    report = diagnoser.run(req, ctx)
     assert "EVOLVED_META_STRATEGY_V1" in prompts_seen[-1]
     assert "Remaining Evolution Iterations (`iterations_left`): 8" in prompts_seen[-1]
     assert "Meta Agent Plan" in report.plan
 
     # no_selfimprove mode fixes strategy to root and strips meta_agent_plan
     ctx_fixed = SimpleNamespace(
-        inputs={
-            "hyperagents": {
-                "gen_id": 2,
-                "iterations_left": 8,
-                "run_baseline": "no_selfimprove",
-                "meta_agent_paths": ["prompts/meta_agent.md"],
-                "fixed_meta_files": {"prompts/meta_agent.md": "ROOT_INITIAL_META_ONLY"},
-                "archive_summary": [],
-                "repo_path": "./",
-            }
-        },
-        ask=fake_ask,
-        model=None,
+        config=dict(
+            gen_id=2,
+            iterations_left=8,
+            run_baseline="no_selfimprove",
+            repo_path="./",
+        ),
+        llm=SimpleNamespace(ask=fake_ask),
         record=lambda name, payload: recorded.append((name, payload)),
     )
-    report_fixed = diagnoser.diagnose(parent, rollout, ctx_fixed)
+    req_fixed = DiagnoseInput(
+        parent=parent,
+        rollout=rollout,
+        stage_notes=dict(
+            meta_agent_paths=("prompts/meta_agent.md",),
+            fixed_meta_files={"prompts/meta_agent.md": "ROOT_INITIAL_META_ONLY"},
+            archive_summary=(),
+        ),
+    )
+    report_fixed = diagnoser.run(req_fixed, ctx_fixed)
     assert "ROOT_INITIAL_META_ONLY" in prompts_seen[-1]
     assert "EVOLVED_META_STRATEGY_V1" not in prompts_seen[-1]
     assert "Meta Agent Plan" not in report_fixed.plan
 
     # reset_meta_agent=True on gen_id=1 ignores seeded meta file and falls back to initial instruction
     ctx_reset = SimpleNamespace(
-        inputs={
-            "hyperagents": {
-                "gen_id": 1,
-                "iterations_left": 9,
-                "run_baseline": None,
-                "meta_agent_paths": ["prompts/meta_agent.md"],
-                "reset_meta_agent": True,
-                "reset_task_agent": True,
-                "archive_summary": [],
-                "repo_path": "./",
-            }
-        },
-        ask=fake_ask,
-        model=None,
+        config=dict(
+            gen_id=1,
+            iterations_left=9,
+            reset_meta_agent=True,
+            reset_task_agent=True,
+            repo_path="./",
+        ),
+        llm=SimpleNamespace(ask=fake_ask),
         record=lambda name, payload: recorded.append((name, payload)),
     )
-    diagnoser.diagnose(parent, rollout, ctx_reset)
+    req_reset = DiagnoseInput(
+        parent=parent,
+        rollout=rollout,
+        stage_notes=dict(
+            meta_agent_paths=("prompts/meta_agent.md",),
+            archive_summary=(),
+        ),
+    )
+    diagnoser.run(req_reset, ctx_reset)
     assert "Modify any part of the codebase at `./`." in prompts_seen[-1]
     assert "reset_task_agent" in prompts_seen[-1]
 

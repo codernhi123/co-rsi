@@ -6,8 +6,10 @@ has proved termination, so a killed invocation cannot silently disappear.
 """
 
 import hashlib
+import threading
 import time
 import uuid
+from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
@@ -45,6 +47,7 @@ class BoundExternalAgent:
         )
         ensure_directory(self.directory / "usage")
         ensure_directory(self.directory / "usage-starts")
+        self._meter_lock = threading.Lock()
         self.meter = UsageMeter(self.context.run_id, self._save, **configuration["meter"])
         self.meter.restore(configuration["facts"])
 
@@ -53,7 +56,8 @@ class BoundExternalAgent:
         durable_publish(self.directory / "usage" / f"{token}.json", encode_json(fact))
 
     async def invoke(self, **kwargs):
-        self.meter.check_budget()
+        with self._meter_lock:
+            self.meter.check_budget()
         call_id = uuid.uuid4().hex
         token = hashlib.sha256(call_id.encode()).hexdigest()
         candidate_worker = self.configuration.get("candidate_worker")
@@ -98,31 +102,59 @@ class BoundExternalAgent:
             raise
         finally:
             external_agent_call.reset(binding)
-            observation = result.get("agent_usage", {}) if isinstance(result, dict) else {}
+            observation = result.get("agent_usage") if isinstance(result, Mapping) else None
+            if not isinstance(observation, Mapping):
+                observation = {}
             from corsi.substrate.sandbox.audit import observed_model, role_totals, role_usage
 
-            audit = result.get("upstream_gateway", {}) if isinstance(result, dict) else {}
-            requests = audit.get("records", ())
+            audit = result.get("upstream_gateway") if isinstance(result, Mapping) else None
+            if not isinstance(audit, Mapping):
+                audit = {}
+            requests = audit.get("records") or ()
             roles = role_usage(requests)
             model = observation.get("model", receipt["model"])
             if any("model" in row for row in roles.values()):
                 model = observed_model(requests, model)
-            self.meter.record(
-                call_id,
-                call_context,
-                role_totals(roles) if roles else observation.get("usage"),
-                provider=receipt["provider"],
-                model=model,
-                complete=error is None and observation.get("complete") is True,
-                elapsed=time.monotonic() - started,
-                automatic=True,
-                metering=self.metering,
-                granularity="aggregate",
-                call_count=observation.get("call_count"),
-                scope_id=self.context.scope_id,
-                normalization=self.configuration["model"].get("normalization"),
-                **({"role_usage": roles} if roles else {}),
-            )
+            with self._meter_lock:
+                self.meter.record(
+                    call_id,
+                    call_context,
+                    role_totals(roles) if roles else observation.get("usage"),
+                    provider=receipt["provider"],
+                    model=model,
+                    complete=error is None and observation.get("complete") is True,
+                    elapsed=time.monotonic() - started,
+                    automatic=True,
+                    metering=self.metering,
+                    granularity="aggregate",
+                    call_count=observation.get("call_count"),
+                    scope_id=self.context.scope_id,
+                    normalization=self.configuration["model"].get("normalization"),
+                    **({"role_usage": roles} if roles else {}),
+                )
+
+    def ask(self, prompt: str) -> str:
+        """Synchronously invoke the bound external agent with a single user prompt."""
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+
+        coro = self.invoke(operation="ask", messages=[{"role": "user", "content": str(prompt)}])
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            response = asyncio.run(coro)
+        else:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                response = pool.submit(asyncio.run, coro).result()
+        if isinstance(response, str):
+            return response
+        if isinstance(response, Mapping):
+            for key in ("content", "output", "text"):
+                value = response.get(key)
+                if value is not None:
+                    return str(value)
+            return ""
+        return str(getattr(response, "content", response))
 
     @staticmethod
     def stream(**kwargs):

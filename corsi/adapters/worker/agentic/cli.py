@@ -11,8 +11,15 @@ import sys
 from pathlib import Path
 
 COMMANDS = dict(
-    workswarm="jiuwenswarm-process", codex="codex", pi="pi", jiuwenswarm_isolated="/opt/corsi-env/bin/python"
+    workswarm="jiuwenswarm-process",
+    codex="codex",
+    pi="pi",
+    jiuwenswarm_isolated="/opt/corsi-env/bin/python",
+    jiuwenswarm="jiuwenswarm-acp",
+    claude="claude",
+    dsh="dsh",
 )
+ACP_BACKENDS = frozenset(("workswarm", "jiuwenswarm", "codex", "pi", "claude", "dsh"))
 NATIVE_TOOL_BACKENDS = frozenset(("workswarm", "codex", "pi", "jiuwenswarm_isolated"))
 BASE_ENV = (
     "PATH",

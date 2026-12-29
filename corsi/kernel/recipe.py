@@ -1,13 +1,14 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Detached Recipe loading; no run resources or model clients are created here."""
 
+import ast
 import copy
 import importlib
 import inspect
 import shutil
 import tempfile
 import warnings as py_warnings
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -28,20 +29,27 @@ from corsi.substrate.configuration import (
     stage_overrides,
     text,
 )
+from corsi.substrate.process.pythonpath import effective_pythonpath_override
 from corsi.substrate.storage.scope_guard import ScopeGuard, ScopeWarning, _compile
 from corsi.substrate.yaml_config import load_configuration
 
 
 def bind_scoped_filter(operators, backend, *, registry=None):
     """Freeze the selected Harness into built-in resource Filter options."""
-    filter_binding = operators.get("filter", {})
-    module = filter_binding.get("module")
-    name = filter_binding.get("name")
-    use = filter_binding.get("use")
+    filter_binding = operators.get("filter")
+    if not filter_binding:
+        return
     scoped = [entry for entry in (registry or builtin_registry()).list("filter") if entry.bind_backend]
-    if any((module, name) == (entry.module, entry.implementation) or use == entry.name for entry in scoped):
-        options = filter_binding.get("config", {})
-        filter_binding["config"] = dict(options, backend=backend)
+    items = filter_binding if isinstance(filter_binding, list) else [filter_binding]
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        module = item.get("module")
+        name = item.get("name")
+        use = item.get("use")
+        if any((module, name) == (entry.module, entry.implementation) or use == entry.name for entry in scoped):
+            options = item.get("config", {})
+            item["config"] = dict(options, backend=backend)
 
 
 def bind_target_scoped_filter(target, operators, *, registry=None):
@@ -109,6 +117,8 @@ def load_recipe(
     registry: OperatorRegistry | None = None,
     components: bool = True,
     cancelled=lambda: False,
+    frozen: bool = False,
+    pythonpath_override=None,
 ) -> ResolvedRecipe:
     path = Path(path).resolve(strict=content is None)
     try:
@@ -129,6 +139,8 @@ def load_recipe(
             registry=registry,
             components=components,
             cancelled=cancelled,
+            frozen=frozen,
+            pythonpath_override=effective_pythonpath_override(pythonpath_override),
         )
     except RecursionError:
         raise RecipeError([dict(path="recipe", reason="Recursive YAML aliases are unsupported")]) from None
@@ -204,11 +216,145 @@ def validate_operator_binding(value, *, partial=False, stage=None):
     return result
 
 
+_STANDARD_ORTHOGONAL_SLOTS = frozenset({"select", "rollout", "diagnose", "optimize", "filter", "gate"})
+
+
+def _validate_single_orthogonal_binding(
+    path,
+    slot,
+    binding,
+    *,
+    available_caps,
+    allow_unused_optimize_model=False,
+    check_capabilities=True,
+    errors,
+):
+    has_use = isinstance(binding, Mapping) and isinstance(binding.get("use"), str) and bool(binding.get("use"))
+    has_plugin = (
+        isinstance(binding, Mapping)
+        and isinstance(binding.get("module"), str)
+        and bool(binding.get("module"))
+        and isinstance(binding.get("name"), str)
+        and bool(binding.get("name"))
+    )
+    if not isinstance(binding, Mapping) or (not has_use and not has_plugin):
+        errors.append(
+            dict(path=path, reason="Operator binding must be a mapping with nonempty 'use' or 'module'/'name'")
+        )
+        return
+    permission = binding.get("permission", "workspace_write" if slot == "optimize" else "readonly")
+    if permission not in ("readonly", "workspace_write"):
+        errors.append(dict(path=path, reason=f"Unsupported permission declaration: {permission!r}"))
+        return
+    if slot != "optimize" and permission == "workspace_write":
+        errors.append(
+            dict(
+                path=path,
+                reason="Only the optimize slot may declare workspace_write permission",
+            )
+        )
+    writes_insights = binding.get("writes_insights", False)
+    if not isinstance(writes_insights, bool):
+        errors.append(dict(path=path, reason="writes_insights must be a boolean"))
+    elif writes_insights and (slot == "optimize" or permission == "workspace_write"):
+        errors.append(dict(path=path, reason="EditOperator cannot declare writes_insights=True"))
+    required = binding.get("required_capabilities", ())
+    if not isinstance(required, (tuple, list)) or any(not isinstance(cap, str) for cap in required):
+        errors.append(dict(path=path, reason="required_capabilities must be a sequence of strings"))
+        return
+    if not check_capabilities:
+        return
+    required_set = set(required)
+    unused_optimize_model = (
+        slot == "optimize" and required_set and required_set <= {"model", "llm"} and allow_unused_optimize_model
+    )
+    missing = sorted(required_set - available_caps)
+    if missing and not unused_optimize_model:
+        errors.append(dict(path=path, reason=f"Unsatisfied capabilities: {', '.join(missing)}"))
+
+
+def _available_capabilities(
+    slot: str,
+    *,
+    worker_present: bool,
+    trainer_present: bool,
+    worker_operations: Sequence[str] | None = None,
+    has_experience_model: bool = False,
+) -> set[str]:
+    if slot == "experience":
+        return {"model"} if has_experience_model else set()
+    supported: set[str] = set()
+    if worker_present:
+        supported.update({"model", "llm"})
+        if worker_operations is None or "edit" in worker_operations:
+            supported.add("agent")
+            if slot == "optimize":
+                supported.add("worker_edit")
+    if trainer_present:
+        if slot in ("optimize", "diagnose"):
+            supported.add("model_catalog")
+        if slot == "optimize":
+            supported.add("trainer")
+    return supported
+
+
+def validate_orthogonal_bindings(
+    operators_spec,
+    *,
+    worker_present,
+    trainer_present,
+    allow_unused_optimize_model=False,
+    check_capabilities=True,
+):
+    """Validate standard 6 slots, filter lists, extended readonly slots and capabilities."""
+    errors = []
+    if not isinstance(operators_spec, Mapping):
+        return [dict(path="operators", reason="operators section must be a mapping")]
+    for slot, raw in sorted(operators_spec.items()):
+        path = f"operators.{slot}"
+        slot_caps = frozenset(
+            _available_capabilities(
+                slot,
+                worker_present=worker_present,
+                trainer_present=trainer_present,
+            )
+        )
+        if slot == "filter" and isinstance(raw, list):
+            if not raw:
+                errors.append(dict(path=path, reason="Filter operator list must be nonempty"))
+                continue
+            for idx, item in enumerate(raw):
+                _validate_single_orthogonal_binding(
+                    f"{path}[{idx}]",
+                    slot,
+                    item,
+                    available_caps=slot_caps,
+                    allow_unused_optimize_model=allow_unused_optimize_model,
+                    check_capabilities=check_capabilities,
+                    errors=errors,
+                )
+            continue
+        _validate_single_orthogonal_binding(
+            path,
+            slot,
+            raw,
+            available_caps=slot_caps,
+            allow_unused_optimize_model=allow_unused_optimize_model,
+            check_capabilities=check_capabilities,
+            errors=errors,
+        )
+    return errors
+
+
 def _operator_reference(value, stage, registry):
+    if stage == "filter" and isinstance(value, list):
+        if not value:
+            raise ConfigurationError("", "Filter operator list must be nonempty")
+        return [_operator_reference(item, "filter", registry) for item in value]
     result = validate_operator_binding(value, stage=stage)
     if "use" in result:
         try:
-            entry = registry.resolve(stage, result.pop("use"))
+            entry = registry.resolve_role(stage, result.pop("use"))
         except RegistryError as exc:
             raise ConfigurationError("use", str(exc)) from None
         result.update(module=entry.module, name=entry.implementation)
@@ -224,20 +370,106 @@ def _bind_method_signature(cls, name, *args, **keywords):
         inspect.signature(func).bind(None, *args, **keywords)
 
 
+_PRIVATE_INTERNAL_PREFIXES = ("corsi.kernel", "corsi.substrate")
+
+
+def _is_private_internal_module(name: str) -> bool:
+    return any(name == prefix or name.startswith(prefix + ".") for prefix in _PRIVATE_INTERNAL_PREFIXES)
+
+
+def _scan_private_orchestrator_imports(module) -> list[str]:
+    """Scan an external orchestrator source file for direct imports of private kernel/substrate modules."""
+    try:
+        source_path = inspect.getsourcefile(module) or getattr(module, "__file__", None)
+    except TypeError:
+        source_path = getattr(module, "__file__", None)
+    if not isinstance(source_path, str) or not source_path:
+        return []
+    path = Path(source_path)
+    if not path.is_file() or path.suffix != ".py":
+        return []
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, SyntaxError, ValueError):
+        return []
+    private: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _is_private_internal_module(alias.name):
+                    private.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            mod = node.module
+            if _is_private_internal_module(mod):
+                private.add(mod)
+            elif mod == "corsi":
+                for alias in node.names:
+                    if alias.name in ("kernel", "substrate"):
+                        private.add(f"corsi.{alias.name}")
+    return sorted(private)
+
+
+def _check_orchestrator(reference):
+    module_name = reference.get("module")
+    class_path = reference.get("name") or "Orchestrator"
+    module = importlib.import_module(module_name)
+    cls = module
+    for part in class_path.split("."):
+        cls = getattr(cls, part)
+    if not isinstance(cls, type):
+        raise ConfigurationError("name", f"Orchestrator {module_name}:{class_path} must be a class")
+    if not callable(getattr(cls, "run", None)):
+        raise ConfigurationError("", "Orchestrator must define a callable run(self, ctx) method")
+    try:
+        _bind_method_signature(cls, "run", None)
+    except TypeError:
+        raise ConfigurationError(
+            "",
+            "Orchestrator run method must accept at least one positional ctx argument",
+        ) from None
+    try:
+        cls()
+    except Exception as exc:
+        raise ConfigurationError(
+            "",
+            f"Orchestrator cannot be instantiated without arguments ({type(exc).__name__})",
+        ) from None
+    from corsi.orchestration.assembly import OrchestratorEntry
+
+    try:
+        entry = OrchestratorEntry.from_class(cls)
+    except ConfigurationError as exc:
+        raise ConfigurationError(exc.path.removeprefix("orchestrator."), exc.reason) from None
+    for slot, binding in entry.fixed_operators.items():
+        try:
+            validate_operator_binding(binding, stage=slot)
+        except ConfigurationError as exc:
+            err_path = ".".join(filter(None, ("fixed_operators", slot, exc.path)))
+            raise ConfigurationError(err_path, exc.reason) from None
+    private_imports = _scan_private_orchestrator_imports(module)
+    warnings = [
+        config_warning(
+            "orchestrator.module",
+            f"External orchestrator imports private internal module '{mod}'; prefer corsi.orchestration.sdk",
+        )
+        for mod in private_imports
+    ]
+    return dict(ok=True, warnings=warnings)
+
+
 class ComponentCheck:
     """Import and validate a selected implementation inside the supervised worker."""
 
     @staticmethod
     def check(reference, kind, base_dir):
         try:
+            if kind == "orchestrator":
+                return _check_orchestrator(reference)
             module = importlib.import_module(reference["module"])
             cls = module
             for part in reference["name"].split("."):
                 cls = getattr(cls, part)
-            method = METHODS[kind]
-            if kind != "benchmark" and not callable(getattr(cls, method, None)):
-                raise ConfigurationError("", "Missing required method")
-            arity = dict(
+            arity_map = dict(
                 select=3,
                 rollout=4,
                 diagnose=3,
@@ -250,7 +482,37 @@ class ComponentCheck:
                 trainer=0,
                 experience=2,
                 pairwise=2,
-            )[kind]
+            )
+            if kind not in METHODS:
+                if getattr(cls, "permission", "readonly") == "workspace_write":
+                    raise ConfigurationError(
+                        "",
+                        "Extended readonly role cannot declare workspace_write permission",
+                    )
+                method = "run"
+                if not callable(getattr(cls, method, None)):
+                    raise ConfigurationError("", "Missing required method")
+                arity = 2
+            else:
+                if (
+                    kind in ("select", "rollout", "diagnose", "filter", "gate")
+                    and getattr(cls, "permission", "readonly") == "workspace_write"
+                ):
+                    raise ConfigurationError(
+                        "",
+                        f"Readonly stage {kind!r} cannot declare workspace_write permission",
+                    )
+                method = METHODS[kind]
+                arity = arity_map[kind]
+                if kind != "benchmark" and not callable(getattr(cls, method, None)):
+                    if kind == "optimize" and callable(getattr(cls, "edit", None)):
+                        method, arity = "edit", 3
+                    elif kind in ("select", "rollout", "diagnose", "filter", "gate") and callable(
+                        getattr(cls, "run", None)
+                    ):
+                        method, arity = "run", 2
+                    else:
+                        raise ConfigurationError("", "Missing required method")
             keywords = {"timeout": 1} if kind in ("target", "benchmark") else {}
             if kind == "client":
                 keywords = {"messages": []}
@@ -260,7 +522,16 @@ class ComponentCheck:
                 keywords = {"context": {}}
             if kind != "benchmark":
                 _bind_method_signature(cls, method, *([None] * arity), **keywords)
-            resolve_config = cls.resolve_config if kind == "benchmark" else cls.normalize_config
+
+            def _default_resolve(cfg, *, base_dir):
+                del base_dir
+                return fields(cfg or {}, {})
+
+            resolve_config = (
+                cls.resolve_config
+                if kind == "benchmark"
+                else getattr(cls, "normalize_config", _default_resolve)
+            )
             options = reference["config"]
             session = None
             if kind in ("select", "rollout", "diagnose", "optimize", "filter", "gate") and "session" in options:
@@ -298,11 +569,19 @@ class ComponentCheck:
             metering = reference.get("metering", getattr(cls, "metering", "none"))
             if metering not in ("gateway", "external", "none"):
                 raise ConfigurationError("metering", "Invalid metering declaration")
+            default_mode = "subprocess" if kind in ("optimize", "diagnose") else "in_process"
             info = dict(
                 metering=metering,
                 retry_safe=getattr(cls, "retry_safe", False),
                 required_capabilities=sorted(set(capabilities)),
+                execution_mode=getattr(cls, "execution_mode", default_mode),
             )
+            writes_insights = getattr(cls, "writes_insights", False)
+            if not isinstance(writes_insights, bool):
+                raise ConfigurationError("", "Invalid writes_insights declaration")
+            if kind == "optimize" and writes_insights:
+                raise ConfigurationError("", "EditOperator cannot declare writes_insights=True")
+            info["writes_insights"] = writes_insights
             if kind == "target" and hasattr(cls, "broker_requirements"):
                 from corsi.substrate.sandbox.options import normalize_target_requirements
 
@@ -323,11 +602,6 @@ class ComponentCheck:
                 if formats:
                     info["provided_plan_formats"] = sorted(set(formats))
             if kind == "optimize":
-                required = getattr(cls, "required_plan_format", None)
-                if required is not None:
-                    if not isinstance(required, str) or not required.strip():
-                        raise ConfigurationError("", "Invalid required_plan_format declaration")
-                    info["required_plan_format"] = required
                 info["uses_worker_edit"] = bool(
                     "worker_edit" in info["required_capabilities"] or getattr(cls, "supports_worker_edit", False)
                 )
@@ -363,6 +637,14 @@ class ComponentCheck:
             return dict(config=config, implementation=info, input_resources=resources)
         except ConfigurationError as exc:
             return dict(error=dict(path=exc.path, reason=exc.reason))
+        except ModuleNotFoundError as exc:
+            from corsi.substrate.process.pythonpath import suggest_pythonpath_hint
+
+            hint = suggest_pythonpath_hint(reference.get("module", ""), Path(base_dir) if base_dir else None)
+            reason = f"Component check failed ({type(exc).__name__})"
+            if hint:
+                reason = f"{reason}: {hint}"
+            return dict(error=dict(path="", reason=reason))
         except Exception as exc:
             # Arbitrary constructor/import exceptions can contain configuration values.
             return dict(error=dict(path="", reason=f"Component check failed ({type(exc).__name__})"))
@@ -400,6 +682,8 @@ def _normalize_components(
     cancelled=lambda: False,
     required_operators,
     operator_kinds=None,
+    orchestrator_check=None,
+    sub_orchestrator_checks=None,
 ) -> ResolvedRecipe:
     if registry is None:
         registry = builtin_registry()
@@ -492,7 +776,13 @@ def _normalize_components(
             loop["scheduling"] = scheduling
         integer(loop["run_seed"], "run_seed")
         number(loop["stage_timeout"], "stage_timeout")
-        overrides = stage_overrides(loop.pop("stage_overrides"), loop["stage_timeout"])
+        raw_operators = config.get("operators")
+        extra_stages = tuple(k for k in raw_operators if isinstance(k, str)) if isinstance(raw_operators, dict) else ()
+        overrides = stage_overrides(
+            loop.pop("stage_overrides"),
+            loop["stage_timeout"],
+            extra_stages=extra_stages,
+        )
         if overrides:
             loop["stage_overrides"] = overrides
         if loop["total_timeout"] is not None:
@@ -637,11 +927,44 @@ def _normalize_components(
     if trainer:
         references.append(("trainer", config, "trainer", "trainer"))
     if operators:
-        references.extend((f"operators.{k}", operators, k, (operator_kinds or {}).get(k, k)) for k in operators)
+        for k, op_val in operators.items():
+            op_kind = (operator_kinds or {}).get(k, k)
+            if k == "filter" and isinstance(op_val, list):
+                if not op_val:
+                    errors.append(dict(path="operators.filter", reason="Filter operator list must be nonempty"))
+                    continue
+                for idx in range(len(op_val)):
+                    references.append((f"operators.filter[{idx}]", op_val, idx, "filter"))
+            else:
+                references.append((f"operators.{k}", operators, k, op_kind))
     if experience:
         references.append(("experience.operator", experience, "operator", "experience"))
         if experience["model"]:
             references.append(("experience.model.client", experience["model"], "client", "client"))
+
+    enriched_operators = None
+    if operators:
+
+        def _enrich_for_orthogonal_check(slot, raw):
+            if not isinstance(raw, dict):
+                return raw
+            item = dict(raw)
+            if isinstance(item.get("use"), str) and item.get("use"):
+                try:
+                    entry = registry.resolve_role(slot, item["use"])
+                    item.setdefault("permission", entry.permission)
+                    item.setdefault("writes_insights", entry.writes_insights)
+                    item.setdefault("required_capabilities", entry.required_capabilities)
+                except RegistryError:
+                    pass
+            return item
+
+        enriched_operators = {}
+        for slot, raw in operators.items():
+            if slot == "filter" and isinstance(raw, list):
+                enriched_operators[slot] = [_enrich_for_orthogonal_check(slot, elem) for elem in raw]
+            else:
+                enriched_operators[slot] = _enrich_for_orthogonal_check(slot, raw)
 
     def benchmark_reference(value, resolve):
         try:
@@ -649,8 +972,18 @@ def _normalize_components(
         except ValueError as exc:
             raise ConfigurationError("", str(exc)) from exc
 
+    filter_list = (
+        operators.get("filter")
+        if isinstance(operators, dict) and isinstance(operators.get("filter"), list)
+        else None
+    )
     for path, parent, key, _kind in references:
-        if parent is operators or (parent is experience and key == "operator"):
+        is_op_entry = (
+            parent is operators
+            or (filter_list is not None and parent is filter_list)
+            or (parent is experience and key == "operator")
+        )
+        if is_op_entry:
             parent[key] = checked(path, lambda p=parent, k=key, kind=_kind: _operator_reference(p[k], kind, registry))
         elif _kind == "benchmark":
             from corsi.adapters.benchmark.binding import resolve_reference
@@ -660,6 +993,16 @@ def _normalize_components(
             )
         else:
             parent[key] = checked(path, lambda p=parent, k=key: _reference(p[k]))
+    if enriched_operators is not None and not errors:
+        orth_errors = validate_orthogonal_bindings(
+            enriched_operators,
+            worker_present=worker is not None,
+            trainer_present=trainer is not None,
+            allow_unused_optimize_model=(worker is None and loop is not None and loop.get("max_attempts") == 0),
+            check_capabilities=not components,
+        )
+        if orth_errors:
+            errors.extend(orth_errors)
     if errors:
         raise RecipeError(errors)
     bind_target_scoped_filter(target, operators, registry=registry)
@@ -716,19 +1059,19 @@ def _normalize_components(
             implementations[path] = value["implementation"]
             resources[path] = value["input_resources"]
             required = set(value["implementation"]["required_capabilities"])
-            supported = {"model"} if kind in ("optimize", "diagnose", "filter") and worker is not None else set()
-            if kind == "filter":
-                supported.add("probe")
-            if kind == "optimize" and trainer is not None:
-                supported.add("trainer")
-            if kind in ("optimize", "diagnose") and trainer is not None:
-                supported.add("model_catalog")
-            if kind == "optimize" and "edit" in implementations.get("worker.client", {}).get("worker_operations", ()):
-                supported.add("worker_edit")
-            if kind == "experience" and experience and experience["model"]:
-                supported.add("model")
+            supported = _available_capabilities(
+                kind,
+                worker_present=worker is not None,
+                trainer_present=trainer is not None,
+                worker_operations=implementations.get("worker.client", {}).get("worker_operations", ()),
+                has_experience_model=bool(experience and experience["model"]),
+            )
             unused_optimize_model = (
-                kind == "optimize" and required == {"model"} and worker is None and loop["max_attempts"] == 0
+                kind == "optimize"
+                and bool(required)
+                and required <= {"model", "llm"}
+                and worker is None
+                and loop["max_attempts"] == 0
             )
             required_backend = value["implementation"].get("required_worker_backend")
             if (
@@ -738,6 +1081,59 @@ def _normalize_components(
                 errors.append(dict(path=path, reason=f"Requires a {required_backend} Worker"))
             if required - supported and not unused_optimize_model:
                 errors.append(dict(path=path, reason="Required capabilities are unavailable"))
+        if orchestrator_check is not None:
+            result = executor.execute(
+                "orchestrator",
+                dict(module=__name__, name="ComponentCheck"),
+                "check",
+                [orchestrator_check, "orchestrator", str(base)],
+                timeout=validation_timeout,
+                cancelled=cancelled,
+            )
+            if cancelled():
+                raise InterruptedError("Component validation cancelled; execution stopped")
+            if result["status"] != "completed":
+                errors.append(dict(path="orchestrator.module", reason="Orchestrator check failed or timed out"))
+            else:
+                value = decode(result["value"])
+                if "error" in value:
+                    error = value["error"]
+                    err_path = ".".join(filter(None, ("orchestrator", error.get("path", ""))))
+                    errors.append(dict(path=err_path, reason=error.get("reason", "Orchestrator check failed")))
+                else:
+                    collected_warnings.extend(value.get("warnings") or ())
+        for pos, sub_check in enumerate(sub_orchestrator_checks or ()):
+            idx = sub_check.get("index")
+            check_path = (
+                f"orchestrator.config.stages[{idx}].sub_orchestrator"
+                if idx is not None
+                else f"orchestrator.config.stages[{sub_check.get('stage_id', pos)}].sub_orchestrator"
+            )
+            ref = dict(module=sub_check["module"], name=sub_check.get("name") or "Orchestrator")
+            result = executor.execute(
+                f"sub-orchestrator-{pos}",
+                dict(module=__name__, name="ComponentCheck"),
+                "check",
+                [ref, "orchestrator", str(base)],
+                timeout=validation_timeout,
+                cancelled=cancelled,
+            )
+            if cancelled():
+                raise InterruptedError("Component validation cancelled; execution stopped")
+            if result["status"] != "completed":
+                errors.append(dict(path=f"{check_path}.module", reason="Orchestrator check failed or timed out"))
+            else:
+                value = decode(result["value"])
+                if "error" in value:
+                    error = value["error"]
+                    err_path = ".".join(filter(None, (check_path, error.get("path", ""))))
+                    errors.append(dict(path=err_path, reason=error.get("reason", "Orchestrator check failed")))
+                else:
+                    for warning in value.get("warnings") or ():
+                        if isinstance(warning, dict) and warning.get("path") == "orchestrator.module":
+                            collected_warnings.append(dict(warning, path=f"{check_path}.module"))
+                        else:
+                            collected_warnings.append(warning)
     finally:
         try:
             executor.reconcile()
@@ -746,15 +1142,6 @@ def _normalize_components(
         else:
             shutil.rmtree(temporary)
     if not errors:
-        required = implementations.get("operators.optimize", {}).get("required_plan_format")
-        provided = implementations.get("operators.diagnose", {}).get("provided_plan_formats", ())
-        if required is not None and required not in provided:
-            errors.append(
-                dict(
-                    path="operators.optimize",
-                    reason=(f"The selected Diagnose operator must provide plan format {required!r} for Optimize"),
-                )
-            )
         if (
             "operators.optimize" in implementations
             and implementations.get("worker.client", {}).get("worker_source") == "candidate_snapshot"
@@ -814,7 +1201,15 @@ def _normalize_components(
 
 
 def normalize_recipe(
-    mapping, *, base_dir, validation_timeout=20, registry=None, components=True, cancelled=lambda: False, frozen=False
+    mapping,
+    *,
+    base_dir,
+    validation_timeout=20,
+    registry=None,
+    components=True,
+    cancelled=lambda: False,
+    frozen=False,
+    pythonpath_override=None,
 ):
     from corsi.orchestration.recipe import normalize_recipe as normalize_builtin_recipe
 
@@ -827,6 +1222,7 @@ def normalize_recipe(
         cancelled=cancelled,
         normalize_components=_normalize_components,
         frozen=frozen,
+        pythonpath_override=pythonpath_override,
     )
 
 

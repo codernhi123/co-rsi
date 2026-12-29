@@ -349,9 +349,17 @@ def test_configure_judge_sets_model_and_rejects_empty(monkeypatch):
     monkeypatch.setitem(sys.modules, "tau2.evaluator.evaluator_nl_assertions", nl_mod)
     sierra.configure_judge("openai/custom-judge")
     assert nl_mod.DEFAULT_LLM_NL_ASSERTIONS == "openai/custom-judge"
-    for bad in ("", "   ", None):
-        with pytest.raises(ValueError, match="judge"):
-            sierra.configure_judge(bad)
+
+
+@pytest.mark.parametrize("bad", ["", "   ", None])
+def test_configure_judge_rejects_empty(monkeypatch, bad):
+    from types import SimpleNamespace
+
+    nl_mod = SimpleNamespace(DEFAULT_LLM_NL_ASSERTIONS="old")
+    monkeypatch.setitem(sys.modules, "tau2.evaluator", SimpleNamespace(evaluator_nl_assertions=nl_mod))
+    monkeypatch.setitem(sys.modules, "tau2.evaluator.evaluator_nl_assertions", nl_mod)
+    with pytest.raises(ValueError, match="judge"):
+        sierra.configure_judge(bad)
 
 
 @pytest.mark.skipif(not os.environ.get("TAU_TEST_PYTHON"), reason="pinned Sierra interpreter not configured")

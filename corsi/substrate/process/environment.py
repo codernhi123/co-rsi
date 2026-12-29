@@ -36,3 +36,19 @@ def child_environment(bindings=None):
         else:
             result[name] = value
     return result
+
+
+def clean_child_environment(bindings=None, *, preserve_host_pythonpath=False, exclude_roots=None):
+    """Build a subprocess environment that never leaks workspace pythonpath roots."""
+    env = child_environment(bindings)
+    if preserve_host_pythonpath:
+        from corsi.substrate.process.pythonpath import filtered_pythonpath_value
+
+        value = filtered_pythonpath_value(exclude_roots)
+        if value:
+            env["PYTHONPATH"] = value
+        else:
+            env.pop("PYTHONPATH", None)
+    else:
+        env.pop("PYTHONPATH", None)
+    return env

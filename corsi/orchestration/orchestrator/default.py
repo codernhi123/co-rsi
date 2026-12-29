@@ -1,9 +1,18 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Default serial search; runtime owns execution and durable facts."""
 
-from corsi.contracts.models import AttemptStatus, AttemptSummary, Stage
+from corsi.contracts.models import (
+    AttemptStatus,
+    AttemptSummary,
+    DiagnoseInput,
+    FilterInput,
+    GateInput,
+    RolloutInput,
+    SelectInput,
+    Stage,
+)
 from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
-from corsi.kernel.dispatch.worker import ExecutionFailed
+from corsi.kernel.dispatch.worker import ExecutionFailed, encode
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 from corsi.substrate.storage.snapshot_store import ScopeViolation
 
@@ -37,6 +46,7 @@ class DefaultOrchestrator:
                     InvalidOperatorOutput,
                     InvalidEvaluationResult,
                     ScopeViolation,
+                    TimeoutError,
                 ) as exc:
                     runtime.fail(attempt, str(exc))
                 event = runtime.terminal(attempt)
@@ -59,32 +69,52 @@ class DefaultOrchestrator:
     @staticmethod
     def attempt(runtime, attempt, versions, history):
         ctx = runtime.context(attempt)
-        ops = runtime.operators
-        choice = runtime.call(
-            ops.select,
-            key=f"{attempt}:select",
-            stage_input=dict(
-                attempt=attempt,
-                versions=runtime.selection_versions(attempt, versions),
+        suffix = attempt.rsplit("-", 1)[1] if attempt.startswith("attempt-") else ""
+        step = int(suffix) if suffix.isdigit() else len(history)
+        choice = runtime.compute(
+            f"{attempt}:select",
+            runtime.operator_spec("select"),
+            request=SelectInput(
+                step=step,
+                versions=tuple(runtime.selection_versions(attempt, versions)),
                 history=tuple(history),
-                ctx=ctx,
             ),
+            slot="select",
+            role="select",
         )
         parent = choice.parent_id
-        report = runtime.call(
-            ops.rollout,
-            key=f"{attempt}:rollout",
-            stage_input=runtime.rollout_input(attempt, parent, ctx),
+        rollout_in = runtime.rollout_input(attempt, parent, ctx)
+        plan = runtime.compute(
+            f"{attempt}:rollout",
+            runtime.operator_spec("rollout"),
+            request=RolloutInput(
+                parent_id=parent,
+                tasks=rollout_in["tasks"],
+                cached_results=rollout_in["cached"],
+            ),
+            slot="rollout",
+            role="rollout",
         )
-        common = dict(attempt=attempt, parent=parent, ctx=ctx)
-        diagnosis = runtime.call(ops.diagnose, key=f"{attempt}:diagnose", stage_input=dict(common, report=report))
-        mutation = runtime.call(
-            ops.optimize,
-            key=f"{attempt}:optimize",
-            stage_input=dict(common, diagnosis=diagnosis, history=tuple(history)),
+        report = runtime.rollout(f"{attempt}:train", parent, plan=plan, attempt=attempt).report
+        parent_view = runtime.view(parent)
+        diagnosis = runtime.compute(
+            f"{attempt}:diagnose",
+            runtime.operator_spec("diagnose"),
+            request=DiagnoseInput(parent=parent_view, rollout=report),
+            slot="diagnose",
+            role="diagnose",
         )
-        candidate = mutation["snapshot_id"]
-        if candidate is None and "benchmark_tool_artifacts" not in mutation:
+        cand_snap, receipt = runtime.edit(
+            f"{attempt}:optimize",
+            parent,
+            runtime.operator_spec("optimize"),
+            request=diagnosis,
+            origin_parent_id=parent,
+            slot="optimize",
+        )
+        candidate = cand_snap.snapshot_id if cand_snap.snapshot_id != parent else None
+        tool_artifacts = tuple(getattr(receipt, "tool_artifacts", ()) or ())
+        if candidate is None and not tool_artifacts:
             decline = runtime.artifact(f"{attempt}:optimize", "optimize-no-change")
             reason = decline.get("reason") if isinstance(decline, dict) else None
             if not isinstance(reason, str) or not reason.strip():
@@ -92,11 +122,44 @@ class DefaultOrchestrator:
             runtime.finish_attempt(attempt, "no_change", reason, parent=parent)
             return
         if candidate is not None:
+            diff = runtime.state.diff(candidate, against=parent)
+            mutation = {"snapshot_id": candidate, "diff": encode(diff.files)}
             runtime.record_candidate(attempt, parent, mutation, report)
-        check = runtime.call(
-            ops.filter,
-            key=f"{attempt}:filter",
-            stage_input=dict(common, mutation=mutation, report=report, history=tuple(history)),
+            cand_view = runtime.view(candidate)
+            filter_diff = diff
+        else:
+            cand_view = parent_view
+            filter_diff = ()
+        filter_extra: dict = {}
+        filter_spec = runtime.operator_spec("filter")
+        if candidate is not None:
+            from corsi.orchestration.capabilities import prepare_filter_probe
+
+            filter_extra = prepare_filter_probe(
+                runtime,
+                attempt,
+                candidate,
+                filter_spec,
+                parent_view,
+                cand_view,
+                filter_diff,
+                report,
+                ctx,
+            )
+        check = runtime.compute(
+            f"{attempt}:filter",
+            filter_spec,
+            request=FilterInput(
+                parent=parent_view,
+                candidate=cand_view,
+                diff=filter_diff,
+                rollout=report,
+                candidate_report=filter_extra.get("candidate_report"),
+                tool_artifacts=tool_artifacts,
+            ),
+            target_snapshot_id=candidate,
+            slot="filter",
+            role="filter",
         )
         if not check.accepted:
             runtime.finish_attempt(attempt, "rejected_filter", check.reason, parent=parent, candidate=candidate)
@@ -105,10 +168,16 @@ class DefaultOrchestrator:
             runtime.finish_attempt(attempt, "no_change", "No actual diff", parent=parent)
             return
         child_report, parent_report = runtime.gate_reports(attempt, parent, candidate)
-        decision = runtime.call(
-            ops.gate,
-            key=f"{attempt}:gate",
-            stage_input=dict(common, child_report=child_report, parent_report=parent_report),
+        decision = runtime.compute(
+            f"{attempt}:gate",
+            runtime.operator_spec("gate"),
+            request=GateInput(
+                candidate_val=child_report,
+                parent_val=parent_report,
+            ),
+            target_snapshot_id=candidate,
+            slot="gate",
+            role="gate",
         )
         runtime.conclude_gate(
             attempt,

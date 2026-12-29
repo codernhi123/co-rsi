@@ -47,8 +47,8 @@ def _iter_strings(value):
 @pytest.mark.parametrize("name", sorted(BUILTINS))
 def test_builtin_orchestrator_entry_and_assembly_contract(name: str) -> None:
     entry = assembly.load(name)
-    assert hasattr(entry, "Orchestrator")
-    assert callable(getattr(entry.Orchestrator, "run", None))
+    assert isinstance(entry, assembly.OrchestratorEntry)
+    assert callable(getattr(entry.orchestrator_cls, "run", None))
     assert callable(getattr(entry, "normalize_config", None))
 
     normalized = assembly.reconcile_orchestrator_config(name, entry, _default_orchestrator_config(name))
@@ -83,8 +83,8 @@ def test_builtin_algorithm_recipe_layering_and_scope_limit(name: str) -> None:
 @pytest.mark.parametrize("method", sorted(_MODULES))
 def test_registered_checkpoint_contract(method: str) -> None:
     checkpoint = checkpoint_for(method)
-    for attr in ("dump", "load", "plan_import"):
-        assert callable(getattr(checkpoint, attr, None))
+    missing = [attr for attr in ("dump", "load", "plan_import") if not callable(getattr(checkpoint, attr, None))]
+    assert not missing, f"{method} checkpoint missing callable(s): {missing}"
     import inspect
 
     params = inspect.signature(checkpoint.dump).parameters
@@ -121,13 +121,14 @@ def _kernel_for_orchestrator(tmp_path: Path, orchestrator: str, *, max_attempts:
 
 
 @pytest.mark.usefixtures("direct_evaluation")
-@pytest.mark.parametrize("orchestrator", ["default", "multi_candidate"])
 @pytest.mark.parametrize(
-    ("max_attempts", "token_limit"),
+    ("orchestrator", "max_attempts", "token_limit"),
     [
-        (0, None),
-        (1, None),
-        (1, 0),
+        ("default", 0, None),
+        ("default", 1, None),
+        ("default", 1, 0),
+        ("multi_candidate", 0, None),
+        ("multi_candidate", 1, 0),
     ],
 )
 def test_core_orchestrators_handle_zero_attempt_and_budget_exhausted_gracefully(

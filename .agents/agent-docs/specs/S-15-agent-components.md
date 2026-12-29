@@ -27,7 +27,7 @@ files:
 - corsi/adapters/target/sandbox_agent.py
 - corsi/harness/runtime/protocol.py
 - corsi/adapters/worker/streaming.py
-- compose.yaml
+- corsi/harness/source_sandbox.py
 - corsi/harness/liteagent/resources.yaml
 - corsi/adapters/shared/task_entry.py
 - corsi/harness/transport/acp.py
@@ -54,7 +54,7 @@ files:
 - corsi/harness/assets.py
 - corsi/harness/environment.py
 - corsi/harness/jiuwenswarm/environment.py
-- corsi/substrate/container/runtime/Dockerfile
+- containers/liteagent.Dockerfile
 - corsi/application/experiment.py
 - corsi/adapters/worker/agentic/cli.py
 - corsi/adapters/worker/agentic/workspace.py

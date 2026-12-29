@@ -60,9 +60,9 @@ class NativeSessions:
         workspace = Path(raw_workspace).resolve() if raw_workspace else directory / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
         title = state.get("title") or (
-            f"CO-RSI 助手 · {str(status['id'])[:6]}"
-            if status.get("kind") == "interactive"
-            else f"CO-RSI 数据集 · {status.get('slug', 'dataset')} · {str(status['id'])[:6]}"
+            f"CO-RSI 实验助手 · {str(status['id'])[:6]}"
+            if status.get("kind") == "experiment-assistant"
+            else f"CO-RSI 数据集 · {status['slug']} · {str(status['id'])[:6]}"
         )
         if not state.get("project_id"):
             project = await self._request(

@@ -25,7 +25,7 @@ from corsi.adapters.benchmark.harbor import (
 from corsi.adapters.benchmark.registry import BENCHMARKS
 from corsi.adapters.target.sandbox_agent import SandboxAgentTarget
 from corsi.contracts.benchmark import AdapterError, Task
-from corsi.kernel.evaluation.outcomes import VerdictState
+from corsi.kernel.evaluation.outcomes import NoVerdictCategory, VerdictState
 from corsi.substrate.sandbox.backends.protocol import (
     BackendCapabilities,
     ExecResult,
@@ -357,10 +357,15 @@ def test_harbor_reward_parsing_and_selection() -> None:
     assert score_json == 0.8
     assert rewards_json == {"pass_rate": 0.8, "tests_passed": 4.0}
 
-    for invalid in ({}, {"reward": True}, {"reward": float("nan")}, {"reward": float("inf")}):
-        with pytest.raises(HarborRewardError) as invalid_exc:
-            select_reward(invalid)
-        assert invalid_exc.value.kind in ("missing_reward", "invalid_reward")
+
+@pytest.mark.parametrize(
+    "invalid",
+    [{}, {"reward": True}, {"reward": float("nan")}, {"reward": float("inf")}],
+)
+def test_select_reward_rejects_missing_or_invalid_values(invalid) -> None:
+    with pytest.raises(HarborRewardError) as invalid_exc:
+        select_reward(invalid)
+    assert invalid_exc.value.kind in ("missing_reward", "invalid_reward")
 
 
 def test_harbor_docker_cli_image_builder_and_prepare(tmp_path: Path) -> None:
@@ -652,3 +657,41 @@ def test_sandbox_agent_target_config_grade_guards_and_session_vault(
     finally:
         reset_active_sandbox_session(tok)
         ledger.close()
+
+
+def test_harbor_snapshot_handoff_failure_preserves_metering_receipt(tmp_path: Path) -> None:
+    class _FailingSnapshotHarborBackend(_SnapshotHarborBackend):
+        async def snapshot(self, handle_id: str) -> str:
+            del handle_id
+            raise TimeoutError("commit timed out")
+
+    bench, task, _ = _build_prepared_task(tmp_path, _FIXTURE_HELLO, split="train")
+    backend = _FailingSnapshotHarborBackend()
+    ledger = ExecutionLedger(tmp_path / "handoff-ledger.db")
+    try:
+        with EgressVaultServer(host="127.0.0.1", port=0) as vault:
+            report = asyncio.run(
+                bench.evaluate_task_report(
+                    task,
+                    backend,
+                    HarborRunOptions(
+                        run_id="run-snap-fail",
+                        execution_id="exec-snap-fail",
+                        snapshot_id="snap-test",
+                        artifacts_dir=tmp_path / "artifacts",
+                        agent_argv=("solve",),
+                        candidate_network_mode="egress-gateway",
+                    ),
+                    vault=vault,
+                    ledger=ledger,
+                )
+            )
+    finally:
+        ledger_rec = ledger.get("run-snap-fail", "exec-snap-fail")
+        ledger.close()
+
+    assert report.outcome.failure_category == NoVerdictCategory.ARTIFACT_COLLECTION_FAILED
+    assert report.metering_receipt is not None
+    assert report.metering_receipt.execution_id == "exec-snap-fail"
+    assert report.public_feedback is not None
+    assert ledger_rec is not None and ledger_rec.state == ExecutionState.CLEANUP_CONFIRMED

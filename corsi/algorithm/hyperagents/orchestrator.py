@@ -3,12 +3,13 @@
 
 import difflib
 import random
-from dataclasses import replace
 
 from corsi.adapters.worker.agent import CandidateWorkerError
 from corsi.algorithm.hyperagents.config import normalize_config, prepare, staged_task_subsets
 from corsi.algorithm.hyperagents.operators import adjusted_score, choose_parent
+from corsi.contracts.models import DiagnoseInput, FilterInput
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.orchestration.context import runtime_max_attempts, runtime_seed
 from corsi.substrate.metering.llm_meter import BudgetExhausted
@@ -418,48 +419,63 @@ class Orchestrator:
                     run_baseline=config["run_baseline"],
                     max_entries=config["max_archive_entries_in_context"],
                 )
-                context = replace(
-                    runtime.context(attempt),
-                    inputs=dict(
-                        hyperagents=dict(
-                            gen_id=gen + 1,
-                            iterations_left=plan["iterations_left"],
-                            run_baseline=config["run_baseline"],
-                            meta_agent_paths=list(config["meta_agent_paths"]),
-                            fixed_meta_files=fixed_meta_files,
-                            ancestor_patches=patches,
-                            archive_summary=archive_summary,
-                            diagnose_max_attempts=config["diagnose_max_attempts"],
-                            max_evidence_chars=config["max_evidence_chars"],
-                            reset_task_agent=config["reset_task_agent"],
-                            reset_meta_agent=config["reset_meta_agent"],
-                            repo_path="./",
-                        )
-                    ),
+                ha_ctx = dict(
+                    gen_id=gen + 1,
+                    iterations_left=plan["iterations_left"],
+                    run_baseline=config["run_baseline"],
+                    meta_agent_paths=list(config["meta_agent_paths"]),
+                    fixed_meta_files=fixed_meta_files,
+                    ancestor_patches=patches,
+                    archive_summary=archive_summary,
+                    diagnose_max_attempts=config["diagnose_max_attempts"],
+                    max_evidence_chars=config["max_evidence_chars"],
+                    reset_task_agent=config["reset_task_agent"],
+                    reset_meta_agent=config["reset_meta_agent"],
+                    repo_path="./",
                 )
 
                 try:
-                    diagnosis = runtime.call(
-                        runtime.operators.diagnose,
-                        key=f"{attempt}:diagnose",
-                        stage_input=dict(
-                            attempt=attempt,
-                            parent=parent_id,
-                            ctx=context,
-                            report=parent_report,
+                    ha_stage_notes = dict(
+                        gen_id=ha_ctx["gen_id"],
+                        iterations_left=ha_ctx["iterations_left"],
+                        run_baseline=ha_ctx["run_baseline"],
+                        meta_agent_paths=list(ha_ctx["meta_agent_paths"]),
+                        archive_summary=list(ha_ctx["archive_summary"]),
+                        reset_task_agent=ha_ctx["reset_task_agent"],
+                        reset_meta_agent=ha_ctx["reset_meta_agent"],
+                        repo_path=ha_ctx["repo_path"],
+                    )
+                    if config["run_baseline"] == "no_selfimprove":
+                        ha_stage_notes["fixed_meta_snapshot_id"] = root
+                    diagnosis = runtime.compute(
+                        f"{attempt}:diagnose",
+                        runtime.operator_spec("diagnose"),
+                        request=DiagnoseInput(
+                            parent=runtime.view(parent_id),
+                            rollout=parent_report,
+                            stage_notes=ha_stage_notes,
+                        ),
+                        target_snapshot_id=parent_id,
+                        slot="diagnose",
+                        role="diagnose",
+                        config_override=dict(
+                            gen_id=int(ha_ctx["gen_id"]),
+                            iterations_left=int(ha_ctx["iterations_left"]),
+                            run_baseline=ha_ctx["run_baseline"],
+                            diagnose_max_attempts=int(ha_ctx["diagnose_max_attempts"]),
+                            max_evidence_chars=int(ha_ctx["max_evidence_chars"]),
+                            reset_task_agent=bool(ha_ctx["reset_task_agent"]),
+                            reset_meta_agent=bool(ha_ctx["reset_meta_agent"]),
+                            repo_path=str(ha_ctx["repo_path"]),
                         ),
                     )
-                    opt_input = dict(
-                        attempt=attempt,
-                        parent=parent_id,
-                        ctx=context,
-                        diagnosis=diagnosis,
-                        history=(),
-                    )
-                    mutation = runtime.call(
-                        runtime.operators.optimize,
-                        key=f"{attempt}:optimize",
-                        stage_input=opt_input,
+                    cand_snap, _receipt = runtime.edit(
+                        f"{attempt}:optimize",
+                        parent_id,
+                        runtime.operator_spec("optimize"),
+                        request=diagnosis,
+                        origin_parent_id=parent_id,
+                        slot="optimize",
                     )
                 except BudgetExhausted as exc:
                     reason = str(exc)
@@ -475,7 +491,7 @@ class Orchestrator:
                     outcome = dict(admitted=False, parent_id=parent_id, parent_agent_success=False)
                     runtime.record(f"hyperagents:{attempt}:result", outcome)
                 else:
-                    candidate = mutation["snapshot_id"]
+                    candidate = cand_snap.snapshot_id if cand_snap.snapshot_id != parent_id else None
                     if candidate is None:
                         runtime.finish_attempt(
                             attempt,
@@ -491,18 +507,21 @@ class Orchestrator:
                         )
                         runtime.record(f"hyperagents:{attempt}:result", outcome)
                     else:
+                        diff_obj = runtime.state.diff(candidate, against=parent_id)
+                        mutation = {"snapshot_id": candidate, "diff": encode(diff_obj.files)}
                         runtime.record_candidate(attempt, parent_id, mutation, parent_report)
-                        check = runtime.call(
-                            runtime.operators.filter,
-                            key=f"{attempt}:filter",
-                            stage_input=dict(
-                                attempt=attempt,
-                                parent=parent_id,
-                                ctx=context,
-                                mutation=mutation,
-                                report=parent_report,
-                                history=(),
+                        check = runtime.compute(
+                            f"{attempt}:filter",
+                            runtime.operator_spec("filter"),
+                            request=FilterInput(
+                                parent=runtime.view(parent_id),
+                                candidate=runtime.view(candidate),
+                                diff=diff_obj.files,
+                                rollout=parent_report,
                             ),
+                            target_snapshot_id=candidate,
+                            slot="filter",
+                            role="filter",
                         )
                         if not check.accepted:
                             runtime.finish_attempt(

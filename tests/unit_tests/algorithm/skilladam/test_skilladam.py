@@ -9,8 +9,7 @@ from corsi.algorithm.skilladam.config import normalize_config, prepare
 from corsi.algorithm.skilladam.operators.diagnose.memory import IssueTracker
 from corsi.algorithm.skilladam.patch import apply
 from corsi.algorithm.skilladam.policy import budget, verdict
-from corsi.contracts.interfaces import DiagnoseContext
-from corsi.contracts.models import ScopeView
+from corsi.contracts.models import DiagnoseInput, OperatorContext, ScopeView
 from corsi.substrate.configuration import ConfigurationError
 from tests.support.worker_receipts import ReceiptModel
 
@@ -91,11 +90,15 @@ def test_patch_applies_only_to_the_selected_skill_and_honors_budget():
 ])
 def test_issue_tracker_records_malformed_replies(reply, updated, error):
     artifacts = {}
-    ctx = DiagnoseContext(
-        call_id="memory", model=ReceiptModel(reply), record=artifacts.__setitem__,
-        inputs={"memory": {"existing": {"status": "open"}}},
+    ctx = OperatorContext(
+        call_id="memory", llm=ReceiptModel(reply), record=artifacts.__setitem__,
     )
-    report = IssueTracker().diagnose(ScopeView("parent", {}), {"items": []}, ctx)
+    req = DiagnoseInput(
+        parent=ScopeView("parent", {}),
+        rollout={"items": []},
+        stage_notes={"memory": {"existing": {"status": "open"}}},
+    )
+    report = IssueTracker().run(req, ctx)
     memory = json.loads(report.summary)
     expected = {"existing": {"status": "open"}}
     if updated:
@@ -107,3 +110,38 @@ def test_issue_tracker_records_malformed_replies(reply, updated, error):
         assert error in failure["reason"]
     else:
         assert failure is None
+
+
+def test_skill_proposal_generic_edit_task_fallback():
+    from corsi.algorithm.skilladam.operators.optimize.proposal import SkillProposal
+    from corsi.contracts.models import EditTask
+
+    path = "skills/example/SKILL.md"
+    files = {path: b"old skill\n"}
+
+    class _WS:
+        parent_id = "root"
+
+        @staticmethod
+        def list_paths():
+            return (path,)
+
+        @staticmethod
+        def access(p):
+            return "editable" if p == path else "readonly"
+
+        @staticmethod
+        def read_bytes(p):
+            return files[p]
+
+        @staticmethod
+        def write_bytes(p, data):
+            files[p] = data
+
+    reply = json.dumps({"operations": [{"op": "write", "path": path, "content": "updated skill\n"}]})
+    ctx = OperatorContext(call_id="generic", config={}, llm=ReceiptModel(reply), record=lambda *_: None)
+    receipt = SkillProposal().edit(
+        _WS(), EditTask(focus_paths=(path,), instruction="Clarify the skill"), ctx
+    )
+    assert files[path] == b"updated skill\n"
+    assert "Clarify" in receipt.summary

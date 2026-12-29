@@ -1,0 +1,79 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
+  "vcs": {
+    "enabled": false
+  },
+  "files": {
+    "includes": [
+      "corsi/lab/frontend/**/*.{js,mjs,cjs}",
+      "corsi/lab/static/**/*.css",
+      "corsi/lab/static/*.js",
+      "corsi/lab/static/games/**/*.{js,css}",
+      "plugins/rsi-lab/**/*.{js,cjs,mjs}",
+      "tests/frontend/**/*.{js,cjs,mjs}",
+      "tests/plugins/rsi_lab/**/*.{js,cjs,mjs}",
+      "!corsi/lab/static/app.js",
+      "!corsi/lab/static/model-settings.js",
+      "!**/node_modules",
+      "!**/.venv",
+      "!**/.worktrees"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 120
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all"
+    }
+  },
+  "css": {
+    "formatter": {
+      "enabled": true,
+      "indentStyle": "space",
+      "indentWidth": 2,
+      "lineWidth": 120
+    },
+    "linter": {
+      "enabled": true
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        "useConst": "error",
+        "useSingleVarDeclarator": "error",
+        "noMultiAssign": "error",
+        "useBlockStatements": "off",
+        "useTemplate": "off",
+        "noParameterAssign": "off"
+      },
+      "suspicious": {
+        "noVar": "error",
+        "noWith": "error",
+        "noProto": "error",
+        "noPrototypeBuiltins": "error",
+        "noDoubleEquals": "error",
+        "noAssignInExpressions": "off",
+        "noExplicitAny": "off"
+      },
+      "security": {
+        "noGlobalEval": "error"
+      },
+      "correctness": {
+        "noUnusedVariables": "warn",
+        "noUndeclaredVariables": "off"
+      }
+    }
+  },
+  "assist": {
+    "enabled": false
+  }
+}

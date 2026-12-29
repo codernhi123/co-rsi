@@ -1,9 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Offline DC: https://github.com/suzgunmirac/dynamic-cheatsheet at 5cfe3c37e8e52b1d858d0f3df46e7f17c50991b9."""
 
-from dataclasses import replace
-
 from corsi.algorithm.dynamic_cheatsheet.operators.optimize.curator import SHEET
+from corsi.contracts.models import EditTask, FilterInput
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.orchestration.operator.shared.evidence import extract_train_item_evidence
 from corsi.substrate.configuration import ConfigurationError, fields
@@ -45,21 +45,35 @@ def _step(runtime, step, parent, task, baseline):
         runtime.finish_attempt(attempt, "failed", "No usable Train output", parent=parent)
         return parent
     output = {key: evidence[key] for key in ("task_prompt", "answer", "trace", "error") if evidence[key]}
-    ctx = replace(runtime.context(attempt, baseline=baseline), inputs=dict(
-        question=task.public_input, output=output,
-    ))
-    common = dict(attempt=attempt, parent=parent, ctx=ctx)
-    mutation = runtime.call(runtime.operators.optimize, key=f"{attempt}:optimize", stage_input=dict(
-        common, diagnosis=None, history=(),
-    ))
-    candidate = mutation["snapshot_id"]
-    if candidate is None:
+    stage_notes = dict(question=task.public_input, output=output)
+    new_snap, receipt = runtime.edit(
+        f"{attempt}:optimize",
+        parent,
+        runtime.operator_spec("optimize"),
+        request=EditTask(focus_paths=(SHEET,), stage_notes=stage_notes),
+        origin_parent_id=parent,
+        slot="optimize",
+    )
+    candidate = new_snap.snapshot_id
+    if candidate == parent and not receipt.tool_artifacts:
         runtime.finish_attempt(attempt, "failed", "No valid cheatsheet change", parent=parent)
         return parent
+    diff_obj = runtime.state.diff(candidate, against=parent)
+    mutation = dict(snapshot_id=candidate, diff=encode(diff_obj.files))
     runtime.record_candidate(attempt, parent, mutation, report)
-    decision = runtime.call(runtime.operators.filter, key=f"{attempt}:filter", stage_input=dict(
-        common, mutation=mutation, report=report, history=(),
-    ))
+    decision = runtime.compute(
+        f"{attempt}:filter",
+        runtime.operator_spec("filter"),
+        request=FilterInput(
+            parent=runtime.view(parent),
+            candidate=runtime.view(candidate),
+            diff=diff_obj,
+            rollout=report,
+        ),
+        target_snapshot_id=candidate,
+        slot="filter",
+        role="filter",
+    )
     if not decision.accepted:
         runtime.finish_attempt(attempt, "rejected_filter", decision.reason, parent=parent, candidate=candidate)
         return parent

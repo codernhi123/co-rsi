@@ -127,9 +127,10 @@ class HarnessPolicyGuard(FilterOperator):
 
     def check(self, parent, candidate, diff, rollout, ctx):
         del parent, rollout
-        if ctx.scope is None:
+        scope_spec = getattr(getattr(ctx, "state", None), "scope_spec", None)
+        if scope_spec is None:
             raise InvalidOperatorOutput("HarnessPolicyGuard requires the managed Recipe Scope")
-        scope = ScopeGuard(ctx.scope)
+        scope = ScopeGuard(scope_spec)
         for violation in scope.violations(diff):
             return Decision(False, f"Scope forbids {violation.kind} of {violation.path}: {violation.access}")
         return self._check_matched_files(candidate)

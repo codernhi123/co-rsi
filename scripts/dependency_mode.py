@@ -11,9 +11,9 @@ import logging
 import re
 import sys
 from pathlib import Path
-from tomllib import loads as load_toml
 
 from packaging.requirements import InvalidRequirement, Requirement
+from tomllib import loads as load_toml
 
 ROOT = Path(__file__).resolve().parents[1]
 HARDCODED_PIN_RE = re.compile(r"\b(openjiuwen|openai)==[0-9A-Za-z._+-]+")
@@ -34,7 +34,7 @@ def read_init_version(init_path: Path) -> str:
 
 def _scan_dockerfiles_for_pins(root: Path) -> list[str]:
     issues: list[str] = []
-    scan_dirs = [root / "corsi" / "substrate" / "container", root / "examples"]
+    scan_dirs = [root / "containers", root / "examples"]
     for base in scan_dirs:
         if not base.is_dir():
             continue
@@ -54,19 +54,24 @@ def _scan_dockerfiles_for_pins(root: Path) -> list[str]:
 
 def _audit_packaged_runtime_assets(root: Path, pyproject: dict) -> list[str]:
     issues: list[str] = []
-    runtime_dir = root / "corsi" / "substrate" / "container" / "runtime"
     wheel_cfg = (((pyproject.get("tool") or {}).get("hatch") or {}).get("build") or {}).get("targets") or {}
     force_include = (wheel_cfg.get("wheel") or {}).get("force-include") or {}
     assets = ("pyproject.toml", "uv.lock", "README.md", "LICENSE", "Third_Party_Open_Source_Software_Notice.txt")
     for filename in assets:
-        expected = f"corsi/substrate/container/runtime/{filename}"
-        root_file = root / filename
-        if not root_file.is_file():
+        if not (root / filename).is_file():
             issues.append(f"Missing root container runtime asset: {filename}")
-        if filename in force_include and force_include[filename] == expected:
-            issues.append(f"Forbidden Hatch wheel force-include mapping for {filename} -> {expected}")
-        if (runtime_dir / filename).exists():
-            issues.append(f"Duplicate tracked container runtime asset must not exist: {expected}")
+    for src, dst in force_include.items():
+        if not isinstance(dst, str):
+            continue
+        normalized_dst = dst.replace("\\", "/")
+        if "corsi/substrate/container" in normalized_dst or normalized_dst.startswith("containers/"):
+            issues.append(f"Forbidden Hatch wheel force-include mapping for {src} -> {dst}")
+    corsi_dir = root / "corsi"
+    if corsi_dir.is_dir():
+        for path in sorted(corsi_dir.rglob("*Dockerfile*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                rel = path.relative_to(root).as_posix()
+                issues.append(f"Dockerfile must not exist inside corsi/ package: {rel}")
     return issues
 
 
@@ -84,6 +89,8 @@ def _audit_version_source(root: Path, pyproject: dict, effective_mode: str, issu
         return ""
     if effective_mode == "release" and ".dev" in version_str:
         issues.append(f"Release mode forbids development version {version_str!r}")
+    if effective_mode == "develop" and ".dev" not in version_str:
+        issues.append(f"Develop mode requires a '.dev' development version, got {version_str!r}")
     return version_str
 
 
@@ -120,6 +127,10 @@ def audit_dependencies(root: Path = ROOT, mode: str | None = None) -> dict:
         issues.append(f"Unsupported dependency mode: {effective_mode!r}")
     version_str = _audit_version_source(root, pyproject, effective_mode, issues)
     declared_mode, deps = _audit_dependencies(pyproject, effective_mode, issues)
+    if mode is not None and declared_mode in {"develop", "release"} and declared_mode != effective_mode:
+        issues.append(
+            f"pyproject.toml [tool.corsi.dependencies].mode is {declared_mode!r}, expected {effective_mode!r}"
+        )
     issues.extend(_scan_dockerfiles_for_pins(root))
     issues.extend(_audit_packaged_runtime_assets(root, pyproject))
     return {

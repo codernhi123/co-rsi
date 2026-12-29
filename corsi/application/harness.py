@@ -85,7 +85,7 @@ def container_only_target(config, worker=None, *, has_transfer=False):
     if not harness(backend).external or not runtime.get("container_image") or has_transfer:
         return False
     orchestrator = config["orchestrator"]
-    if orchestrator["use"] == "evaluation":
+    if orchestrator.get("use") == "evaluation":
         return True
     if worker is None:
         worker = worker_selection(target, orchestrator["operators"], worker=config.get("worker"))
@@ -326,7 +326,8 @@ def _recipe(backend, selected, native, profile, grading, *, cancelled=None, stag
                 )
                 for name, cfg in named_models.items()
             }
-    return dict(
+    raw_orchestrator = profile.get("orchestrator", dict(use="default", config={}))
+    result = dict(
         name="agent-harness-" + backend,
         target=dict(
             source="source",
@@ -336,10 +337,13 @@ def _recipe(backend, selected, native, profile, grading, *, cancelled=None, stag
         ),
         worker=recipe_worker,
         scope=scope,
-        orchestrator=dict(profile.get("orchestrator", dict(use="default", config={})), operators=operators),
+        orchestrator=dict(raw_orchestrator, operators=operators),
         loop=deepcopy(profile["loop"]),
         evaluation=dict(deepcopy(profile["evaluation"]), **grading),
     )
+    if profile.get("pythonpath"):
+        result["pythonpath"] = list(profile["pythonpath"])
+    return result
 
 
 def source_layout_identity(runtime):

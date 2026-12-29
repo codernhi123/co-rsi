@@ -331,6 +331,38 @@ def match_paradigm_cards(
     return [item[2] for item in scored[: max(1, max_cards)]]
 
 
+def render_false_kill_lessons(
+    false_kill_lessons_path: Path | None,
+    *,
+    matched_ids: set[str] | None = None,
+    max_lessons: int = 5,
+) -> str:
+    """渲染历史 Hybrid 自评误杀教训提醒（支持按匹配先验卡过滤或无先验全量加载）。"""
+    if false_kill_lessons_path is None or not Path(false_kill_lessons_path).is_file():
+        return ""
+    lessons: list[dict] = []
+    for raw_line in Path(false_kill_lessons_path).read_text(encoding="utf-8").splitlines():
+        if not raw_line.strip():
+            continue
+        try:
+            row = json.loads(raw_line)
+            tags = set(row.get("paradigm_ids") or [])
+            if matched_ids is None or not tags or (tags & matched_ids):
+                lessons.append(row)
+        except ValueError:
+            continue
+    if not lessons:
+        return ""
+    lines = ["[Prior Hybrid Anti-False-Kill Lessons]:"]
+    keep_n = max(1, max_lessons)
+    for item in lessons[-keep_n:]:
+        lines.append(
+            f"  - Avoid over-strict {item.get('check_id')!r} "
+            f"(failed on official=1 {item.get('task_id')!r}): {item.get('receipt', '')}"
+        )
+    return "\n".join(lines)
+
+
 def render_paradigm_guidance_for_compiler(
     task_md: str,
     file_paths: Sequence[str] = (),
@@ -352,24 +384,11 @@ def render_paradigm_guidance_for_compiler(
         if card.recommended_probes:
             blocks.append("• Recommended Registered Check Methods: " + ", ".join(card.recommended_probes))
 
-    if false_kill_lessons_path is not None and Path(false_kill_lessons_path).is_file():
-        lessons: list[dict] = []
-        for raw_line in Path(false_kill_lessons_path).read_text(encoding="utf-8").splitlines():
-            if not raw_line.strip():
-                continue
-            try:
-                row = json.loads(raw_line)
-                tags = set(row.get("paradigm_ids") or [])
-                if not tags or (tags & matched_ids):
-                    lessons.append(row)
-            except ValueError:
-                continue
-        if lessons:
-            blocks.append("\n[Prior Hybrid Anti-False-Kill Lessons]:")
-            keep_n = max(1, max_lessons)
-            for item in lessons[-keep_n:]:
-                blocks.append(
-                    f"  - Avoid over-strict {item.get('check_id')!r} "
-                    f"(failed on official=1 {item.get('task_id')!r}): {item.get('receipt', '')}"
-                )
+    lessons_block = render_false_kill_lessons(
+        false_kill_lessons_path,
+        matched_ids=matched_ids,
+        max_lessons=max_lessons,
+    )
+    if lessons_block:
+        blocks.append("\n" + lessons_block)
     return "\n".join(blocks)

@@ -225,7 +225,7 @@ def test_egress_proxy_anti_cve_4_tuple_redirects_redaction_and_imds() -> None:
                 assert s2 == 200 and f"token={secret}" in str(target_a.requests[-1]["path"])
 
                 # 3. CVE-2026-105570: trailing-dot / wrong host & wrong scheme/port -> 403 ErrSecretLeak
-                for idx, url, sid in (
+                for idx, url, sid in (  # test-lint: allow-loop (checks CVE-2026-105570 variants on shared live proxy)
                     (1, f"http://API.OPENAI.COM.:{target_a.port}/v1/chat", "openai"),
                     (2, "http://API.OPENAI.COM./v1/chat", "openai-prod"),
                 ):

@@ -109,7 +109,11 @@ print('[staged_eval] stage 2/3: correctness')
             [
                 e
                 for e in events
-                if e["kind"] == "stage_result" and e.get("stage") == "optimize" and e["status"] == "completed"
+                if (
+                    e["kind"] == "call_result"
+                    and (e.get("metadata") or {}).get("stage") == "optimize"
+                    and e["status"] == "completed"
+                )
             ]
         )
         == attempts

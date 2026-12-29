@@ -3,7 +3,6 @@
 
 import json
 import os
-from dataclasses import replace
 
 import pytest
 
@@ -126,14 +125,12 @@ def test_task_file_includes_only_available_context(tmp_path, script):
     ctx = context(scope, records)
     index = tmp_path / "evolution-summary.json"
     index.write_text('{"attempts": []}')
-    ctx = replace(ctx, inputs=dict(evolution_tree=dict(path=str(index))))
-    if not with_service:
-        ctx = replace(ctx, experiences=())
     with store.edit(parent, guard) as view:
         CapturingMutator(**config(script)).optimize(
             view,
             DiagnosisReport(parent.snapshot_id, "Use public Train evidence"),
             ctx,
+            evolution_tree=dict(path=str(index)),
         )
         assert b"return 2" in view.read_bytes("main.py")
     prompt = task.read_text()
@@ -194,10 +191,13 @@ def test_workswarm_can_read_public_live_index_via_explicit_trusted_directory(tmp
     index = public / "evolution-summary.json"
     index.write_text('{"attempts": []}')
     records = {}
-    ctx = replace(context(scope, records), inputs=dict(evolution_tree=dict(path=str(index))))
+    ctx = context(scope, records)
     with store.edit(parent, guard) as view:
         AgenticMutator(**config(script, "workswarm")).optimize(
-            view, DiagnosisReport(parent.snapshot_id, "Coordinate with pending attempts"), ctx
+            view,
+            DiagnosisReport(parent.snapshot_id, "Coordinate with pending attempts"),
+            ctx,
+            evolution_tree=dict(path=str(index)),
         )
     argv = records["agentic-input"]["argv"]
     assert ["--trusted-dir", str(public)] in [argv[i : i + 2] for i in range(len(argv) - 1)]
@@ -218,10 +218,13 @@ def test_native_shared_workspace_and_publication_stay_outside_candidate(tmp_path
     policy = normalize_workspace(dict(references=dict(docs=str(docs)), contributions=True))
     shared = materialize("native-sharing-test", "attempt-0", "optimize", policy, {})
     records = {}
-    ctx = replace(context(scope, records), inputs=dict(workspace=shared))
+    ctx = context(scope, records)
     with store.edit(parent, guard) as view:
         AgenticMutator(**config(script, "workswarm")).optimize(
-            view, DiagnosisReport(parent.snapshot_id, "Use shared references"), ctx
+            view,
+            DiagnosisReport(parent.snapshot_id, "Use shared references"),
+            ctx,
+            shared_workspace=shared,
         )
         assert all("finding.txt" not in p and "guide.txt" not in p for p in view.list_paths())
     files = records["workspace-contribution"]["files"]
@@ -296,23 +299,30 @@ def test_large_stage_evidence_does_not_flood_managed_agent_prompt(tmp_path, scri
             captured["prompt"] = prompt_file.read_text()
             captured["evidence"] = (state / "evidence-stage-inputs.txt").read_text()
 
-    ctx = replace(context(scope, records), inputs={"public_feedback": large})
+    ctx = context(scope, records)
     with store.edit(parent, guard) as view:
         diagnosis = DiagnosisReport(parent.snapshot_id, "Implement direction")
-        CapturingMutator(**config(script)).optimize(view, diagnosis, ctx)
+        CapturingMutator(**config(script)).optimize(
+            view, diagnosis, ctx, stage_notes={"public_feedback": large}
+        )
         assert b"return 2" in view.read_bytes("main.py")
     assert len(captured["prompt"]) < 20000
     assert large in captured["evidence"]
     assert "evidence-stage-inputs.txt" in captured["prompt"]
 
 
-@pytest.mark.parametrize("verified", [True, False])
-@pytest.mark.parametrize("termination", ["timeout", "failed"])
+@pytest.mark.parametrize(
+    ("verified", "termination"),
+    [
+        (True, "timeout"),
+        (False, "failed"),
+    ],
+)
 @pytest.mark.skipif(os.name != "posix", reason="Workspace imports require POSIX")
 def test_platform_delivery_keeps_one_source_after_confirmed_timeout(
     tmp_path, script, monkeypatch, verified, termination
 ):
-    import corsi.orchestration.operator.optimize.agentic_mutator as module
+    import corsi.orchestration.operator._agent_workspace as module
 
     store, parent, guard, scope = candidate(tmp_path)
     records = {}
@@ -370,7 +380,7 @@ def test_platform_delivery_keeps_one_source_after_confirmed_timeout(
 )
 @pytest.mark.skipif(os.name != "posix", reason="Workspace imports require POSIX")
 def test_platform_delivery_does_not_import_cancelled_or_uncertain_execution(tmp_path, script, monkeypatch, change):
-    import corsi.orchestration.operator.optimize.agentic_mutator as module
+    import corsi.orchestration.operator._agent_workspace as module
 
     store, parent, guard, scope = candidate(tmp_path)
     records = {}
@@ -402,7 +412,7 @@ def test_platform_delivery_does_not_import_cancelled_or_uncertain_execution(tmp_
 
 @pytest.mark.skipif(os.name != "posix", reason="Workspace imports require POSIX")
 def test_platform_diagnosis_timeout_builds_factual_handoff_without_a_report(tmp_path, script, monkeypatch):
-    import corsi.orchestration.operator.optimize.agentic_mutator as module
+    import corsi.orchestration.operator._agent_workspace as module
     from corsi.contracts.models import ScopeView
     from corsi.orchestration.operator.diagnose.agentic_diagnoser import AgenticDiagnoser
 

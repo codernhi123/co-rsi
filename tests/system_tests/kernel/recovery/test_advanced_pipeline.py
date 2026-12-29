@@ -38,14 +38,14 @@ def test_advanced_recipe_real_processes_resume_without_duplicate_usage(recipe_co
     assert len(first_model) == 1 and len(first_targets) == 2
 
     with resume_run(directory) as run:
-        interrupt_at(run, "probe:saved")
+        interrupt_at(run, "filter:saved")
         assert run._kernel.journal.get("attempt-0:diagnose") == diagnosis
-        assert run._kernel.journal.get("attempt-0:filter") is None
+        assert run._kernel.journal.get("attempt-0:filter") is not None
         assert run._kernel.archive.evaluation("attempt-0:candidate-val") is None
     before_gate_model = model_log.read_text().splitlines()
     before_gate_targets = target_log.read_text().splitlines()
     assert len(before_gate_model) == 2 and before_gate_model[:1] == first_model
-    # The first Probe is the parent measurement; the candidate Probe has not run.
+    # Candidate Probe reuses the parent rollout measurement; only 1 probe runs.
     assert len(before_gate_targets) == 3 and before_gate_targets[:2] == first_targets
     assert json.loads(before_gate_targets[-1])["task"] == "train"
 
@@ -54,7 +54,7 @@ def test_advanced_recipe_real_processes_resume_without_duplicate_usage(recipe_co
     assert result["attempts"][0]["terminal"]["event"]["status"] == "promoted"
     assert result["usage"]["known_tokens"] == 60
     target_calls = target_log.read_text().splitlines()
-    assert len(target_calls) == 6  # baseline, rollout, two probes, two formal Gate evaluations
+    assert len(target_calls) == 5  # baseline, rollout, candidate probe, two formal Gate evaluations
     assert target_calls[:3] == before_gate_targets
     assert model_log.read_text().splitlines() == before_gate_model
     assert journal(directory, run_id).get("attempt-0:diagnose") == diagnosis

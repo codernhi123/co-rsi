@@ -6,12 +6,9 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from corsi.contracts.interfaces import (
-    DiagnoseContext,
     DiagnoseOperator,
-    FilterContext,
     FilterOperator,
     GateOperator,
-    OptimizeContext,
     OptimizeOperator,
     RolloutOperator,
     SelectOperator,
@@ -21,17 +18,20 @@ from corsi.contracts.models import OperatorContext, ScopeView
 pytestmark = pytest.mark.unit
 
 
-def test_operator_requires_a_stage_implementation():
-    for operator in (
+@pytest.mark.parametrize(
+    "operator",
+    [
         SelectOperator,
         RolloutOperator,
         DiagnoseOperator,
         OptimizeOperator,
         FilterOperator,
         GateOperator,
-    ):
-        with pytest.raises(TypeError, match="abstract"):
-            operator()
+    ],
+)
+def test_operator_requires_a_stage_implementation(operator):
+    with pytest.raises(TypeError, match="abstract"):
+        operator()
 
 
 def test_visible_files_are_read_only_and_do_not_alias_producer_mapping():
@@ -57,16 +57,15 @@ def test_scope_view_requires_immutable_byte_contents():
 
 
 def test_context_configuration_does_not_alias_caller_state():
-    for context in (OperatorContext, DiagnoseContext, OptimizeContext, FilterContext):
-        config = {"budget": 2}
-        ctx = context(call_id="call", config=config)
-        config["budget"] = 100
-        assert ctx.config["budget"] == 2
-        with pytest.raises(TypeError):
-            ctx.config["budget"] = 100
+    config = {"budget": 2}
+    ctx = OperatorContext(call_id="call", config=config)
+    config["budget"] = 100
+    assert ctx.config["budget"] == 2
+    with pytest.raises(TypeError):
+        ctx.config["budget"] = 100
 
 
-def test_context_rejects_mutable_or_capability_values_in_config():
-    for config in ({"mutable": []}, {1: "value"}, {"object": object()}):
-        with pytest.raises(TypeError, match="scalar"):
-            OperatorContext(call_id="call", config=config)
+@pytest.mark.parametrize("config", [{"mutable": []}, {1: "value"}, {"object": object()}])
+def test_context_rejects_mutable_or_capability_values_in_config(config):
+    with pytest.raises(TypeError, match="scalar"):
+        OperatorContext(call_id="call", config=config)

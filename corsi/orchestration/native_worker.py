@@ -21,10 +21,7 @@ class CapabilityWorker:
     def edit(self, root, instruction, scope, *, allow_create_delete=False):
         guard = scope_guard(scope)
         files = tree(root)
-        history_query = getattr(self.ctx, "history_query", None)
         extra = {}
-        if history_query is not None:
-            extra["history_query"] = history_query
         if allow_create_delete:
             extra["scope"] = dict(
                 editable_globs=list(scope.editable_globs),

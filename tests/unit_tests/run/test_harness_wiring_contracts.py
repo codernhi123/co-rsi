@@ -104,33 +104,36 @@ def test_resume_accepts_formatting_but_rejects_profile_version_change(tmp_path, 
     assert not (run / "logs").exists()
 
 
-def test_config_reaches_native_model_and_preserves_default_profile(monkeypatch):
+@pytest.mark.parametrize("name", ["aime", "searchqa"])
+def test_config_reaches_native_model_and_preserves_default_profile(monkeypatch, name):
     for key, value in dict(
         OPENAI_API_KEY="local-key",
         OPENAI_BASE_URL="http://local",
         MODEL_NAME="deepseek-v4-flash",
     ).items():
         monkeypatch.setenv(key, value)
-    for name in ("aime", "searchqa"):
-        config = load_experiment(PROJECT / f"tests/fixtures/liteagent-isolated-baseline/{name}.yaml")["config"]
-        target = normalize_native(dict(config["target"]["runtime"], backend="liteagent"), PROJECT)
-        llm = native_llm(target)
-        assert llm["reasoning_effort"] == "high" and llm["llm_max_retries"] == 1
-        assert llm["max_tokens"] == 16384 and llm["model_name"] == "deepseek-v4-flash"
-        assert target["max_turns"] == 10 and target["timeout"] == 300
-        assert target["enable_file_tools"] and target["model_only_network"]
-        assert config["loop"]["max_attempts"] == 0 and config["evaluation"]["recovery"]["max_retries"] == 0
+    config = load_experiment(PROJECT / f"tests/fixtures/liteagent-isolated-baseline/{name}.yaml")["config"]
+    target = normalize_native(dict(config["target"]["runtime"], backend="liteagent"), PROJECT)
+    llm = native_llm(target)
+    assert llm["reasoning_effort"] == "high" and llm["llm_max_retries"] == 1
+    assert llm["max_tokens"] == 16384 and llm["model_name"] == "deepseek-v4-flash"
+    assert target["max_turns"] == 10 and target["timeout"] == 300
+    assert target["enable_file_tools"] and target["model_only_network"]
+    assert config["loop"]["max_attempts"] == 0 and config["evaluation"]["recovery"]["max_retries"] == 0
 
 
-def test_native_profile_requires_isolation_and_cannot_evolve(tmp_path):
-    base = yaml.safe_load((PROJECT / "tests/fixtures/liteagent-isolated-baseline/aime.yaml").read_text())
-    for override in (
+@pytest.mark.parametrize(
+    "override",
+    [
         dict(loop=dict(max_attempts=1)),
         dict(target=dict(runtime=dict(container_image=""))),
         dict(target=dict(runtime=dict(enable_file_tools=False))),
         dict(target=dict(runtime=dict(model_only_network=False))),
-    ):
-        path = tmp_path / "bad.yaml"
-        path.write_text(yaml.safe_dump(_merge(base, override)))
-        with pytest.raises((ValueError, ExperimentError)):
-            load_experiment(path)
+    ],
+)
+def test_native_profile_requires_isolation_and_cannot_evolve(tmp_path, override):
+    base = yaml.safe_load((PROJECT / "tests/fixtures/liteagent-isolated-baseline/aime.yaml").read_text())
+    path = tmp_path / "bad.yaml"
+    path.write_text(yaml.safe_dump(_merge(base, override)))
+    with pytest.raises((ValueError, ExperimentError)):
+        load_experiment(path)

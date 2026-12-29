@@ -14,13 +14,15 @@ def test_complete_run_is_idempotent_and_explicit_audit(tmp_path):
     assert result["reason"] == "attempt_limit" and len(result["versions"]) == 2
     ops = (tmp_path / "ops.log").read_text().splitlines()
     assert ops == ["select", "rollout", "diagnose", "optimize", "filter", "gate"]
-    stages = kernel.archive.query(attempt_id="attempt-0", kind="stage_result")
-    assert [r["event"]["stage"] for r in stages] == ops
-    for record in stages:
+    calls = kernel.archive.query(attempt_id="attempt-0", kind="call_result")
+    assert [(r["event"].get("metadata") or {}).get("stage") for r in calls] == ops
+    for record in calls:
         event = record["event"]
-        saved = kernel.archive.get(f"runtime:attempt-0:{event['stage']}")
-        assert event["artifacts"] == saved["event"]["artifacts"]
-        assert event["status"] == ("accepted" if event["stage"] in ("filter", "gate") else "completed")
+        stage = (event.get("metadata") or {})["stage"]
+        saved = kernel.archive.get(f"runtime:call:attempt-0:{stage}:terminal")
+        assert saved is not None
+        assert saved["event"]["artifacts"][0] in event["artifacts"]
+        assert event["status"] == "completed"
     history = kernel.archive.history()
     assert kernel.run(root) == result
     assert kernel.archive.history() == history
@@ -63,8 +65,15 @@ def test_local_termination_and_finite_retry(tmp_path, mode, status):
             assert failure["stage"] == ("diagnose" if mode == "retry" else "optimize")
             assert failure["artifacts"] and failure["reason"]
         elif mode == "reject":
-            record = kernel.archive.query(attempt_id=f"attempt-{index}", stage="filter", kind="stage_result")[0]
-            assert record["event"]["status"] == "rejected"
+            from corsi.kernel.dispatch.worker import decode
+
+            record = next(
+                r
+                for r in kernel.archive.query(attempt_id=f"attempt-{index}", kind="call_result")
+                if (r["event"].get("metadata") or {}).get("stage") == "filter"
+            )
+            assert record["event"]["status"] == "completed"
+            assert decode(kernel.journal.get(f"call:attempt-{index}:filter:terminal")["value"]).accepted is False
 
 
 @pytest.mark.usefixtures("direct_evaluation")

@@ -38,7 +38,8 @@ def final_report(directory, required):
         config = (
             metadata(directory)["experiment"]["config"] if (directory / "reports/experiment.json").is_file() else None
         )
-        require(completed(report, config), "Run did not complete normally")
+        report_recipe = report.get("recipe") if config is None else None
+        require(completed(report, config, recipe=report_recipe), "Run did not complete normally")
         test = [e for e in report["evaluations"] if e["split"] == "test"]
         require(
             len(test) == 1 and test[0]["complete"] and test[0]["snapshot_id"] == report["selected_version"],

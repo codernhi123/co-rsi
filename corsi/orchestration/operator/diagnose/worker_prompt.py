@@ -60,7 +60,7 @@ def invoke(
         system_prompt_suffix=_contract_suffix(data, finding_type, example_fields, guidance),
         effective_input_artifact=effective_input_artifact or "diagnosis-effective-input-" + uuid4().hex,
     )
-    if isinstance(ctx.model, WorkerText) or (isinstance(receipt, dict) and "agent_usage" in receipt):
+    if isinstance(ctx.llm, WorkerText) or (isinstance(receipt, dict) and "agent_usage" in receipt):
         stripped = output.strip()
         if stripped.startswith(("```json\n", "```\n")) and stripped.endswith("\n```"):
             # The diagnosis validator owns JSON errors and the correction policy.

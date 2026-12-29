@@ -97,6 +97,8 @@ def infer_strategy(orchestrator):
     """Infer the effective evolution strategy from a normalized orchestrator block."""
     if not isinstance(orchestrator, Mapping):
         return None
+    if orchestrator.get("module"):
+        return None
     use = orchestrator.get("use", "default")
     if use == "evaluation":
         return None
@@ -119,23 +121,44 @@ def infer_strategy(orchestrator):
     return "bounded_patch"
 
 
+def _external_normal_endings(config=None, recipe=None):
+    endings = []
+    for container in (recipe, config):
+        if not isinstance(container, Mapping):
+            continue
+        flat = container.get("orchestrator_normal_endings")
+        if isinstance(flat, (list, tuple)):
+            endings.extend(item for item in flat if isinstance(item, str) and item)
+        orch = container.get("orchestrator")
+        if isinstance(orch, Mapping):
+            declared = orch.get("normal_endings")
+            if isinstance(declared, (list, tuple)):
+                endings.extend(item for item in declared if isinstance(item, str) and item)
+    return tuple(endings)
+
+
 def completed(report, config=None, *, recipe=None):
     if not report or report.get("complete_read") is False or not report.get("selected_version"):
         return False
     reason = report.get("reason")
     if reason in ("attempt_limit", "evaluation_only", "delivery_limit"):
         return True
+    if reason in _external_normal_endings(config, recipe):
+        return True
     method = (config or {}).get("method")
     if not method and isinstance(config, dict):
         method = infer_strategy(config.get("orchestrator"))
     if recipe:
-        flow = recipe.get("orchestrator", {}).get("use")
-        method = {**FLOW_STRATEGIES, "hgm": "hgm", "batch": "opro"}.get(flow, method)
+        flow = recipe.get("orchestrator", {})
+        if isinstance(flow, Mapping):
+            use = flow.get("use")
+            if use is not None:
+                method = {**FLOW_STRATEGIES, "hgm": "hgm", "batch": "opro"}.get(use, method)
     return reason in NORMAL_ENDINGS.get(method, ())
 
 
-def audit_eligible(report, config=None):
-    if completed(report, config):
+def audit_eligible(report, config=None, *, recipe=None):
+    if completed(report, config, recipe=recipe):
         return True
     return bool(
         report

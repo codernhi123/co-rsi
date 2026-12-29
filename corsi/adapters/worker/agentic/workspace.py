@@ -119,7 +119,7 @@ def scan_live(root, max_bytes):
                         raise InvalidOperatorOutput("Shared readonly resource changed")
                 else:
                     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                    with os.fdopen(os.open(name, flags, dir_fd=descriptor), "rb") as stream:
+                    with os.fdopen(os.open(name, flags, mode=0o600, dir_fd=descriptor), "rb") as stream:
                         info = os.fstat(stream.fileno())
                         readonly_hardlink = info.st_nlink > 1 and (info.st_mode & 0o222) == 0
                         if not stat.S_ISREG(info.st_mode) or (info.st_nlink != 1 and not readonly_hardlink):
@@ -200,18 +200,20 @@ def execute(
     prepare_session,
     execute_container,
     tool_endpoint=None,
+    evolution_tree=None,
+    shared_workspace=None,
 ):
     from corsi.kernel.dispatch.worker import ProcessExecutor
 
     workspace, state = execution.workspace, execution.state
     session_id = str(uuid.uuid4())
     trusted = service.trusted_directories() if service is not None and hasattr(service, "trusted_directories") else ()
-    tree = ctx.inputs.get("evolution_tree")
+    tree = evolution_tree
     if isinstance(tree, dict) and isinstance(tree.get("path"), str):
         # The orchestrator publishes this public-only directory before dispatch.
         # Native file tools need explicit read access in addition to the prompt.
         trusted = (*trusted, str(Path(tree["path"]).parent))
-    shared = ctx.inputs.get("workspace")
+    shared = shared_workspace
     if isinstance(shared, dict) and isinstance(shared.get("path"), str):
         if config["sandbox"]["profile"] == "container":
             raise InvalidOperatorOutput("Shared workspace requires native execution or an explicit mount bridge")

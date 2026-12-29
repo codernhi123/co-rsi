@@ -2,6 +2,7 @@
 """Bounded best-effort telemetry, rotated independently of formal facts."""
 
 import json
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -54,11 +55,16 @@ class ObservationStream:
         self._status_restored = False
         self._status_dirty = False
         self._identities = None
+        self._lock = threading.RLock()
 
     def _segments(self):
         return sorted(self.directory.glob("events-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].jsonl"))
 
     def add(self, value):
+        with self._lock:
+            return self._add_locked(value)
+
+    def _add_locked(self, value):
         if self.failed:
             self.dropped += 1
             self._status_dirty = True
@@ -97,6 +103,10 @@ class ObservationStream:
         return True
 
     def flush(self):
+        with self._lock:
+            self._flush_locked()
+
+    def _flush_locked(self):
         if self.failed or (not self.pending and not self._status_dirty):
             return
         try:
@@ -156,55 +166,57 @@ class ObservationStream:
             raise
 
     def read_after(self, cursor=None, *, limit=100):
-        cursor = cursor or ObservationCursor(self.run_id)
-        cursor_error = "Invalid observation cursor or limit"
-        if not isinstance(cursor, ObservationCursor) or cursor.run_id != self.run_id:
-            raise ValueError(cursor_error)
-        if cursor.stream != "observations" or type(limit) is not int or limit < 1:
-            raise ValueError(cursor_error)
-        if any(type(v) is not int or v < 0 for v in (cursor.segment, cursor.offset)):
-            raise ValueError(cursor_error)
-        paths = self._segments()
-        if not paths:
-            return [], cursor
-        first = int(paths[0].stem.split("-")[1])
-        if cursor.segment < first:
-            raise ObservationGap(f"Observation segments before {first} expired")
-        records, segment, offset = [], cursor.segment, cursor.offset
-        for path in paths:
-            path = checked_path(self.directory, path.name)
-            number = int(path.stem.split("-")[1])
-            if number < segment:
-                continue
-            if number != segment:
-                segment, offset = number, 0
-            with path.open("rb") as stream:
-                if offset > path.stat().st_size:
-                    raise ObservationGap("Observation cursor exceeds stored bytes")
-                stream.seek(offset)
-                while len(records) < limit:
-                    line = stream.readline()
-                    if not line:
+        with self._lock:
+            cursor = cursor or ObservationCursor(self.run_id)
+            cursor_error = "Invalid observation cursor or limit"
+            if not isinstance(cursor, ObservationCursor) or cursor.run_id != self.run_id:
+                raise ValueError(cursor_error)
+            if cursor.stream != "observations" or type(limit) is not int or limit < 1:
+                raise ValueError(cursor_error)
+            if any(type(v) is not int or v < 0 for v in (cursor.segment, cursor.offset)):
+                raise ValueError(cursor_error)
+            paths = self._segments()
+            if not paths:
+                return [], cursor
+            first = int(paths[0].stem.split("-")[1])
+            if cursor.segment < first:
+                raise ObservationGap(f"Observation segments before {first} expired")
+            records, segment, offset = [], cursor.segment, cursor.offset
+            for path in paths:
+                path = checked_path(self.directory, path.name)
+                number = int(path.stem.split("-")[1])
+                if number < segment:
+                    continue
+                if number != segment:
+                    segment, offset = number, 0
+                with path.open("rb") as stream:
+                    if offset > path.stat().st_size:
+                        raise ObservationGap("Observation cursor exceeds stored bytes")
+                    stream.seek(offset)
+                    while len(records) < limit:
+                        line = stream.readline()
+                        if not line:
+                            break
+                        if not line.endswith(b"\n"):
+                            raise ObservationGap(f"Incomplete observation tail: {number}:{stream.tell() - len(line)}")
+                        try:
+                            value = json.loads(line)
+                        except ValueError as exc:
+                            raise ObservationGap(f"Invalid observation bytes: {number}:{offset}") from exc
+                        if value.get("run_id") != self.run_id:
+                            raise ObservationGap("Observation belongs to another run")
+                        records.append(value)
+                        offset = stream.tell()
+                    if len(records) == limit:
                         break
-                    if not line.endswith(b"\n"):
-                        raise ObservationGap(f"Incomplete observation tail: {number}:{stream.tell() - len(line)}")
-                    try:
-                        value = json.loads(line)
-                    except ValueError as exc:
-                        raise ObservationGap(f"Invalid observation bytes: {number}:{offset}") from exc
-                    if value.get("run_id") != self.run_id:
-                        raise ObservationGap("Observation belongs to another run")
-                    records.append(value)
-                    offset = stream.tell()
-                if len(records) == limit:
-                    break
-        return records, ObservationCursor(self.run_id, segment=segment, offset=offset)
+            return records, ObservationCursor(self.run_id, segment=segment, offset=offset)
 
     def status(self):
-        return dict(
-            queued=len(self.pending),
-            queued_bytes=self.pending_bytes,
-            dropped=self.dropped,
-            failed=self.failed,
-            losses=list(self.losses),
-        )
+        with self._lock:
+            return dict(
+                queued=len(self.pending),
+                queued_bytes=self.pending_bytes,
+                dropped=self.dropped,
+                failed=self.failed,
+                losses=list(self.losses),
+            )

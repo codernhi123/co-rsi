@@ -5,10 +5,10 @@ from pathlib import PurePosixPath
 from corsi.contracts.models import Decision
 
 
-def check_artifact(parent, candidate, diff, rollout, ctx, *, validation=None):
+def check_artifact(parent, candidate, diff, rollout, ctx, *, validation=None, benchmark_tool_receipts=()):
     from corsi.adapters.benchmark.cannbench.tools import delivery_source_digest
 
-    receipts = ctx.inputs.get("benchmark_tool_receipts", ())
+    receipts = tuple(benchmark_tool_receipts or ())
     results = [(r["name"], r["public"], r["sequence"]) for r in receipts if r["status"] == "ok"]
     source_digest = delivery_source_digest(candidate.files)
     final = [(name, row, sequence) for name, row, sequence in results

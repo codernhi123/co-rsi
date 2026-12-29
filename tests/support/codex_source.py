@@ -28,7 +28,7 @@ def source_environment(tmp_path, monkeypatch):
         release=release_identity(),
         toolchain=build.TOOLCHAIN,
         platform="linux/arm64",
-        builder_image="fixture",
+        builder="fixture",
         profile=build.PROFILE,
         baseline_binary_sha256=build.binary_sha256(baseline),
     )

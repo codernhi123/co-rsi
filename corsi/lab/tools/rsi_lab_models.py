@@ -16,7 +16,7 @@ LOCK = threading.RLock()
 # Set only while dispatching a standalone request. Embedded hosts own their environment.
 registry = ContextVar("rsi_lab_registry", default=None)
 BACKENDS = {
-    "planner": ("", "liteagent", "jiuwenswarm", "codex"),
+    "planner": ("", "liteagent", "jiuwenswarm", "codex", "dsh", "pi", "claude"),
     "target": ("", "liteagent", "jiuwenswarm", "codex", "dsh", "pi", "claude"),
     "worker": ("", "liteagent", "jiuwenswarm", "codex", "workswarm", "dsh", "pi", "claude"),
 }

@@ -2,7 +2,7 @@
 
 按需要选择演进策略、任务评分和执行后端，再从对应配方或案例开始。以下列出支持项、用途、运行条件和使用入口。
 
-RSI Lab 支持[独立浏览器入口](../../../corsi/lab/README.md)与 [WorkSwarm 插件](../../../plugins/rsi-lab/README.md)。两端共享页面及业务 API，使用同一实验记录格式；同一工作区由一个 Lab 服务管理。独立助手使用本机 Codex CLI 的持久会话，实验运行后端仍按配方选择。
+RSI Lab 支持[独立浏览器入口](../../../corsi/lab/README.md)与 [WorkSwarm 插件](../../../plugins/rsi-lab/README.md)。两端共享页面及业务 API，使用同一实验记录格式；同一工作区由一个 Lab 服务管理。独立助手通过进程内 `AcpPlannerDriver` 运行（默认内置 LiteAgent ACP 规划器，无需 openJiuwen，支持按需切换到外部 ACP 命令），实验运行后端仍按配方选择。
 
 ## 可用的 Harness
 
@@ -30,6 +30,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | SpreadsheetBench Verified 400（`spreadsheetbench`） | 工作簿指定区域全对率 | 本地 Docker，固定镜像和依赖 | [单 Skill TSI](../../../examples/spreadsheetbench/README.md) · [自定义题单](../../../examples/task-lists.md) |
 | Aider Polyglot（`polyglot`） | 六语言练习，单提交测试通过率 | Docker 语言环境与 JiuwenSwarm Broker | [单 Skill TSI](../../../examples/polyglot/README.md) · [自定义题单](../../../examples/task-lists.md) |
 | ALFWorld（`alfworld`） | 专用 Target 交互，TextWorld 独立重放 | 固定游戏包、独立 Python 环境 | [单 Skill TSI](../../../examples/alfworld/README.md) · [自定义题单](../../../examples/task-lists.md) |
+| WebArena-Verified（`webarena_verified`） | 通过交互环境操作 Shopping Admin，官方响应与 HAR 离线判分 | 已部署的专用站点、独立重置端点、Playwright 与独立评分环境 | [单站评估](../../../examples/webarena_verified/README.md) |
 | AppWorld（`appworld`） | 多轮代码操作应用，官方任务完成率与断言通过率 | `appworld==0.1.3.post1`、官方数据和专用 `appworld` Target；支持 Linux 与外层 Docker，执行状态由独立官方评分进程判分 | [AppWorld 案例](../../../examples/appworld/README.md) |
 | Configured（`configured`） | 声明式规则/模型/多模态 Artifact 校验（`quality_lower_bound`、`coverage`、`judgment_ready`、`required_pass`） | 检查清单 JSON；含 `llm`/`vlm`/`agent` 检查时需配置裁判模型 | [Configured 实现](../../../corsi/adapters/benchmark/configured/benchmark.py) |
 | Hybrid（`hybrid`） | 组合原生二值判卷与冻结 `configured` 检查（`effective_hybrid_progress`、`official_plus_progress`、`mechanism_purity`） | 原生 Benchmark 配置与冻结检查清单 JSON | [混合评分指南](../how-to/configure/hybrid-reward.md) |
@@ -48,6 +49,8 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | Natural Questions（`nq`）、TriviaQA（`triviaqa`） | 上下文问答，文本 EM/F1 | MRQA v2 格式 JSONL | [实验配置](experiment-config.md) |
 | CANNBench（`cannbench`，模式 `operator-split` 或 `fixed-operator`） | 官方编译、正确性和性能测量 | CANNBench 官方测量环境。阶段具名工具支持 Codex 和隔离 UID 下的 Pi | [CANNBench 案例](../../../examples/cannbench/README.md) |
 | Paper（`paper`） | 分章节与全文 Judge | 冻结文稿、证据及 Judge 配置 | [论文案例](../../../examples/paper_refinement/README.md) |
+| WorkBuddy Office（`workbuddy`） | 正式评估，合并官方Rule与LLM Rubric，返回综合分和通过状态 | Office v1.0单XLSX任务、Docker、官方插件和模型端点 | [评分与回放](../../../examples/workbuddy/README.md) |
+| WorkBuddy Rule（`workbuddy_rule`） | 仅用于回归和消融，执行官方确定性检查 | Office v1.0单XLSX任务和Docker | [纯规则配置](../../../examples/workbuddy/README.md) |
 | PersonaMem-v2（`personamem`） | 16 轮 BM25 对话历史检索与阅读门控四选一个性化记忆评测（`reward`） | PersonaMem-v2 JSON 数据集与 `PersonaMemTarget` 工作区（`policy.md`） | [PersonaMem 实现](../../../corsi/adapters/benchmark/personamem/benchmark.py) |
 | 合作厨房（`kitchen`） | 四席团队得分、完成度与故障数，选择 `team` 或 `self-play` | 合作厨房策略工作区 | [厨房案例](../../../examples/kitchen_coop/README.md) |
 | 坦克竞技场（`tank`） | 局内名次、得分与策略故障数 | 坦克对战工作区 | [坦克案例](../../../examples/tank_arena/README.md) |

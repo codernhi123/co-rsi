@@ -210,7 +210,7 @@ def test_environment_flight_and_fire_events_match_public_schema():
 def test_movement_dash_contest_and_fault_latch():
     k = engine.Kitchen(2)
     k.chefs[0].update(x=3.5, y=4.5)
-    for expected in ((2, 15), (1, 14), (0, 13)):
+    for expected in ((2, 15), (1, 14), (0, 13)):  # test-lint: allow-loop (sequential ticks advance dash state)
         k.advance({0: dict(move=[1, 0], dash=True)})
         assert (k.chefs[0]["dash_ticks"], k.chefs[0]["dash_cooldown"]) == expected
     k = engine.Kitchen(2)

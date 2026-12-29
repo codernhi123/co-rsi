@@ -9,6 +9,7 @@ from functools import partial
 from pathlib import Path
 
 from corsi.application.broker_environment import connection
+
 from corsi.contracts.models import DiagnosisReport, OperatorContext
 from corsi.kernel.dispatch.worker import ExecutionUncertain
 from corsi.kernel.recipe import load_recipe

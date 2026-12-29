@@ -117,8 +117,16 @@ class WireLogger:
 class SubprocessStdioStream:
     """Managed POSIX-session subprocess implementing the StdioStream protocol."""
 
-    def __init__(self, process: asyncio.subprocess.Process) -> None:
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        *,
+        scope_record: Path | None = None,
+        identity: dict[str, Any] | None = None,
+    ) -> None:
         self.process = process
+        self._scope_record = scope_record
+        self._identity = identity
         self._closed = False
         self._write_lock = asyncio.Lock()
         self._stderr_tail = bytearray()
@@ -160,20 +168,39 @@ class SubprocessStdioStream:
         """Spawn a child process in its own POSIX session with piped stdio."""
         if not spawn_spec.command:
             raise ValueError("SpawnSpec.command must not be empty")
+        from corsi.substrate.process.process_scope import (
+            async_admission,
+            register_outer_scope,
+            safe_killpg,
+            safe_process_identity,
+        )
+
         env = dict(os.environ) if inherit_env else minimal_environment()
         env.update({str(k): str(v) for k, v in spawn_spec.env.items()})
         target_cwd = cwd or spawn_spec.cwd
-        process = await asyncio.create_subprocess_exec(
-            *spawn_spec.command,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(target_cwd) if target_cwd is not None else None,
-            env=env,
-            start_new_session=True,
-            limit=DEFAULT_STREAM_LIMIT,
-        )
-        return cls(process)
+        outer_scopes = Path(os.environ["CORSI_EXECUTION_SCOPES"]) if os.environ.get("CORSI_EXECUTION_SCOPES") else None
+        scope_record: Path | None = None
+        identity: dict[str, Any] | None = None
+        async with async_admission(outer_scopes):
+            process = await asyncio.create_subprocess_exec(
+                *spawn_spec.command,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(target_cwd) if target_cwd is not None else None,
+                env=env,
+                start_new_session=True,
+                limit=DEFAULT_STREAM_LIMIT,
+            )
+            identity = safe_process_identity(process.pid)
+            try:
+                scope_record = register_outer_scope(process.pid, source="acp-stdio")
+            except BaseException:
+                safe_killpg(process.pid, identity, signal.SIGKILL, reaped=process.returncode is not None)
+                with contextlib.suppress(OSError):
+                    await process.wait()
+                raise
+        return cls(process, scope_record=scope_record, identity=identity)
 
     @property
     def pid(self) -> int:
@@ -216,25 +243,33 @@ class SubprocessStdioStream:
         verify_timeout_sec: float = 1.0,
     ) -> None:
         """Force-terminate the POSIX process group and confirm process exit."""
+        from corsi.substrate.process.process_scope import (
+            confirm_outer_scope_empty,
+            safe_killpg,
+            safe_process_identity,
+        )
+
+        if self._identity is None and self.process.returncode is None:
+            self._identity = safe_process_identity(self.process.pid)
         if self.process.returncode is None and grace_timeout_sec > 0:
             try:
                 await asyncio.wait_for(self.process.wait(), timeout=grace_timeout_sec)
             except TimeoutError:
                 pass
         if self.process.returncode is None:
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            safe_killpg(self.process.pid, self._identity, signal.SIGKILL, reaped=False)
             try:
                 await asyncio.wait_for(self.process.wait(), timeout=verify_timeout_sec)
             except TimeoutError:
                 pass
         else:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.killpg(self.process.pid, signal.SIGKILL)
+            safe_killpg(self.process.pid, self._identity, signal.SIGKILL, reaped=True)
         deadline = time.monotonic() + max(0.0, verify_timeout_sec)
         while True:
+            if self.process.returncode is not None and self._identity is not None:
+                current = safe_process_identity(self.process.pid)
+                if current is not None and current.get("start") != self._identity.get("start"):
+                    return
             group_alive = False
             try:
                 os.killpg(self.process.pid, 0)
@@ -246,7 +281,10 @@ class SubprocessStdioStream:
             except OSError:
                 group_alive = False
             if not process_alive(self.process.pid) and not group_alive:
-                return
+                if self._scope_record is None or not self._scope_record.exists():
+                    return
+                if confirm_outer_scope_empty(self._scope_record):
+                    return
             if time.monotonic() >= deadline:
                 raise ExecutionUncertain(f"Failed to confirm termination of ACP subprocess pid={self.process.pid}")
             await asyncio.sleep(0.02)

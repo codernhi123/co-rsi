@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from corsi.contracts.benchmark import Task, metric, prepared_benchmark
-from corsi.contracts.models import DiagnosisReport, OperatorContext
+from corsi.contracts.models import DiagnoseInput, DiagnosisReport, OpSpec
 from corsi.substrate.configuration import fields
 from corsi.substrate.telemetry.runtime_logging import emit
 
@@ -39,15 +39,15 @@ class Orchestrator:
         runtime.evaluate("baseline", ctx.root, "val")
         runtime.start("attempt-0")
         report = runtime.evaluate("train-input", ctx.root, "train", "attempt-0")
-        inputs = [
-            dict(
-                attempt="attempt-0",
-                parent=ctx.root,
-                report=report,
-                ctx=OperatorContext(
-                    call_id="attempt-0",
-                    config=dict(marker=marker, directory=ctx.config["directory"]),
-                ),
+        specs = [
+            OpSpec(
+                key=marker,
+                operator=runtime.operator_spec("diagnose"),
+                request=DiagnoseInput(parent=runtime.view(ctx.root), rollout=report),
+                target_snapshot_id=ctx.root,
+                slot="diagnose",
+                role="diagnose",
+                config_override=dict(marker=marker, directory=ctx.config["directory"]),
             )
             for marker in ("A", "B")
         ]
@@ -56,11 +56,9 @@ class Orchestrator:
         (directory / "coordinator.pid").write_text(str(os.getpid()))
         previous = signal.signal(signal.SIGUSR1, interrupt_coordinator)
         try:
-            result = runtime.map(
-                ctx.operators.diagnose,
-                inputs=inputs,
-                keys=["A", "B"],
-                batch_key="lab-concurrent",
+            result = runtime.map_ops(
+                "lab-concurrent",
+                specs,
                 max_concurrency=1 if ctx.config["serial"] else 2,
             )
         finally:
@@ -91,8 +89,11 @@ class Diagnose:
             if time.monotonic() > until:
                 raise TimeoutError("Acceptance B was not released")
             time.sleep(0.05)
-        reply = asyncio.run(ctx.model.invoke(messages=[dict(role="user", content=f"Reply OK {marker}")]))
+        reply = asyncio.run(ctx.llm.invoke(messages=[dict(role="user", content=f"Reply OK {marker}")]))
         return DiagnosisReport(parent.snapshot_id, reply.content)
+
+    def run(self, request, ctx):
+        return self.diagnose(request.parent, request.rollout, ctx)
 
 
 class Usage:

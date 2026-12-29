@@ -10,7 +10,7 @@ from corsi.algorithm.evoprompt.prompt_templates import (
     render_paraphrase_prompt,
 )
 from corsi.contracts.interfaces import OptimizeOperator
-from corsi.contracts.models import validate_relative_path
+from corsi.contracts.models import EditReceipt, EditTask, validate_relative_path
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.worker_capability import invoke_worker
 from corsi.substrate.configuration import ConfigurationError, fields, text
@@ -33,21 +33,20 @@ def _normalize_optimization_object(value: object) -> dict | None:
     return dict(kind="instruction", paths=[paths[0]])
 
 
-def _build_request(payload: dict) -> str:
-    operation = payload.get("operation")
+def _build_request(operation: str, stage_notes: dict, *, template: str, demo_domain: str) -> str:
     if operation == "paraphrase":
-        prompt = payload.get("prompt")
+        prompt = stage_notes.get("prompt", "")
         if not isinstance(prompt, str) or not prompt.strip():
             raise InvalidOperatorOutput("EvoPrompt paraphrase requires a nonempty source prompt")
         return render_paraphrase_prompt(prompt)
     if operation == "ga":
-        prompt1 = payload.get("prompt1")
-        prompt2 = payload.get("prompt2")
+        prompt1 = stage_notes.get("prompt1", "")
+        prompt2 = stage_notes.get("prompt2", "")
         if not isinstance(prompt1, str) or not isinstance(prompt2, str):
             raise InvalidOperatorOutput("EvoPrompt GA requires prompt1 and prompt2")
-        return render_ga_prompt(prompt1, prompt2, demo_domain=str(payload.get("demo_domain", "cls")))
+        return render_ga_prompt(prompt1, prompt2, demo_domain=str(demo_domain or "cls"))
     if operation == "de":
-        prompts = tuple(payload.get(f"prompt{i}") for i in range(4))
+        prompts = tuple(stage_notes.get(f"prompt{i}", "") for i in range(4))
         if any(not isinstance(item, str) for item in prompts):
             raise InvalidOperatorOutput("EvoPrompt DE requires prompt0, prompt1, prompt2, and prompt3")
         return render_de_prompt(
@@ -55,8 +54,8 @@ def _build_request(payload: dict) -> str:
             prompts[1],
             prompts[2],
             prompts[3],
-            template=str(payload.get("template", "v1")),
-            demo_domain=str(payload.get("demo_domain", "sim")),
+            template=str(template or "v1"),
+            demo_domain=str(demo_domain or "sim"),
         )
     raise InvalidOperatorOutput(f"Unsupported EvoPrompt operation: {operation!r}")
 
@@ -107,10 +106,9 @@ class EvoPromptEvolver(OptimizeOperator):
         self.objective = objective
         self.optimization_object = optimization_object
 
-    def _resolve_target(self, candidate, payload: dict) -> str:
-        target_path = payload.get("target_path")
+    def _resolve_target(self, candidate, target_path: str) -> str:
         if not isinstance(target_path, str) or not target_path:
-            raise InvalidOperatorOutput("EvoPrompt requires a target_path in ctx.inputs['evoprompt']")
+            raise InvalidOperatorOutput("EvoPrompt requires a target path in focus_paths")
         validate_relative_path(target_path)
         if self.optimization_object is not None and target_path not in self.optimization_object["paths"]:
             raise InvalidOperatorOutput(f"Target path {target_path!r} is outside configured optimization_object")
@@ -118,18 +116,71 @@ class EvoPromptEvolver(OptimizeOperator):
             raise InvalidOperatorOutput(f"Target path {target_path!r} is not editable under Scope")
         return target_path
 
+    def edit(self, workspace, request, ctx):
+        if not isinstance(request, EditTask):
+            raise InvalidOperatorOutput("EvoPromptEvolver requires EditTask with target path")
+        self._apply_task(workspace, request, ctx)
+        summary = f"{request.instruction}\n" + "\n".join(request.feedback)
+        return EditReceipt(summary=summary.strip()[:200])
+
     def optimize(self, candidate, diagnosis, ctx):
-        payload = ctx.inputs.get("evoprompt")
-        if not isinstance(payload, dict):
-            raise InvalidOperatorOutput("EvoPromptEvolver requires ctx.inputs['evoprompt']")
-        operation = payload.get("operation")
-        if operation not in _OPERATIONS:
-            raise InvalidOperatorOutput(f"Unknown EvoPrompt operation: {operation!r}")
-        target_path = self._resolve_target(candidate, payload)
+        del candidate, diagnosis, ctx
+        raise InvalidOperatorOutput(
+            "EvoPromptEvolver requires EditTask with a target path and operation or instruction"
+        )
+
+    def _apply_generic_edit(self, candidate, target_path: str, current_bytes: bytes, task: EditTask, ctx):
+        if getattr(ctx, "llm", None) is None:
+            raise InvalidOperatorOutput("Generic EvoPrompt edit requires model capability")
+        current_text = current_bytes.decode("utf-8", errors="replace")
+        feedback_text = "\n".join(task.feedback).strip()
+        instruction = task.instruction.strip() or self.objective
+        parts = [f"Instruction:\n{instruction}"]
+        if feedback_text:
+            parts.append(f"Feedback:\n{feedback_text}")
+        parts.append(f"Current prompt ({target_path}):\n{current_text}")
+        parts.append("Return ONLY the revised prompt text bracketed with <prompt> and </prompt>.")
+        messages = [dict(role="user", content="\n\n".join(parts))]
+        if ctx.record is not None:
+            ctx.record("evoprompt-edit-input", dict(target_path=target_path, messages=messages))
+        raw_reply, _ = invoke_worker(
+            ctx,
+            "evoprompt-edit-response",
+            messages=messages,
+            error_artifact="evoprompt-edit-error",
+        )
+        extracted = extract_final_prompt(raw_reply)
+        if not extracted or "\0" in extracted:
+            if ctx.record is not None:
+                ctx.record("evoprompt-edit-parse-failed", dict(target_path=target_path))
+            return
+        current_norm = current_text.replace("\r\n", "\n").strip()
+        if extracted.replace("\r\n", "\n").strip() != current_norm:
+            trailing = "\n" if current_bytes.endswith(b"\n") else ""
+            candidate.write_bytes(target_path, (extracted + trailing).encode("utf-8"))
+
+    def _apply_task(self, candidate, task: EditTask, ctx):
+        notes = dict(task.stage_notes or {})
+        cfg = dict(getattr(ctx, "config", None) or {})
+        raw_target = (
+            task.focus_paths[0]
+            if task.focus_paths
+            else (self.optimization_object["paths"][0] if self.optimization_object is not None else "")
+        )
+        target_path = self._resolve_target(candidate, raw_target)
         current_bytes = candidate.read_bytes(target_path)
 
+        operation = notes.get("operation")
+        if operation is None:
+            operation = cfg.get("operation")
+        if operation is None:
+            self._apply_generic_edit(candidate, target_path, current_bytes, task, ctx)
+            return
+        if operation not in _OPERATIONS:
+            raise InvalidOperatorOutput(f"Unknown EvoPrompt operation: {operation!r}")
+
         if operation == "seed":
-            prompt_text = payload.get("prompt")
+            prompt_text = notes.get("prompt", "")
             if not isinstance(prompt_text, str) or not prompt_text.strip() or "\0" in prompt_text:
                 raise InvalidOperatorOutput("EvoPrompt seed prompt must be nonempty UTF-8 text")
             cleaned = prompt_text.strip()
@@ -141,8 +192,16 @@ class EvoPromptEvolver(OptimizeOperator):
                 candidate.write_bytes(target_path, (cleaned + trailing).encode("utf-8"))
             return
 
-        request_text = _build_request(payload)
-        max_retries = payload.get("max_generation_retries", 2)
+        template = str(cfg.get("template") if cfg.get("template") is not None else notes.get("template", "v1"))
+        demo_domain = str(
+            cfg.get("demo_domain") if cfg.get("demo_domain") is not None else notes.get("demo_domain", "cls")
+        )
+        request_text = _build_request(operation, notes, template=template, demo_domain=demo_domain)
+        max_retries = (
+            cfg.get("max_generation_retries")
+            if cfg.get("max_generation_retries") is not None
+            else notes.get("max_generation_retries", 2)
+        )
         if not isinstance(max_retries, int) or max_retries < 0:
             raise InvalidOperatorOutput("max_generation_retries must be a non-negative integer")
 

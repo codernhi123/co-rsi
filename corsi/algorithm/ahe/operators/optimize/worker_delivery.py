@@ -1,7 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Shared prompt and candidate delivery for managed AHE Worker editors."""
 
-import dataclasses
 import json
 
 from corsi.algorithm.ahe.operators.optimize.ahe_agentic_mutator import (
@@ -15,6 +14,7 @@ from corsi.algorithm.ahe.operators.optimize.prompt_templates import (
     WORKSPACE_MANIFEST_INSTRUCTIONS,
 )
 from corsi.algorithm.ahe.operators.optimize.workspace_policy import DEFAULT_DIAGNOSIS_CHARS, workspace_limits
+from corsi.contracts.models import to_plain_data
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.operator.optimize.agentic_mutator import PLATFORM_DELIVERY_RULES
 from corsi.orchestration.operator.shared.evidence import bounded_evidence
@@ -44,13 +44,13 @@ def normalize_editor_config(config):
 
 
 def editor_scope(ctx):
-    if ctx.model is None or ctx.record is None:
+    if ctx.llm is None or ctx.record is None:
         raise ValueError("AHE editor requires metered model and artifact capabilities")
     return json.loads(ctx.config["scope"])
 
 
 def worker_diagnosis_text(config, diagnosis):
-    diagnosis_data = dataclasses.asdict(diagnosis)
+    diagnosis_data = to_plain_data(diagnosis)
     if "workspace_rounds" not in config:
         return json.dumps(diagnosis_data, ensure_ascii=False)
     limit = config.get("workspace_diagnosis_chars", DEFAULT_DIAGNOSIS_CHARS)

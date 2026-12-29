@@ -1,8 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import pytest
 
-from corsi.contracts.interfaces import FilterContext
-from corsi.contracts.models import ScopeView
+from corsi.contracts.models import OperatorContext, ScopeView
 from examples.cannbench.src.checks import check_artifact
 from examples.cannbench.src.gate import admit, admit_exploration
 
@@ -49,5 +48,5 @@ def test_task_filter_checks_source_delivery(change, accepted):
     files = dict.fromkeys(paths, b"original")
     parent = ScopeView("parent", files)
     candidate = ScopeView("candidate", dict(files, **change))
-    context = FilterContext(call_id="source-delivery")
+    context = OperatorContext(call_id="source-delivery")
     assert check_artifact(parent, candidate, (), None, context).accepted is accepted

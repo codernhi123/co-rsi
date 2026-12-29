@@ -1,6 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Read and publish the format marker at the run entry point."""
 
+import copy
 import json
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -10,6 +11,7 @@ from filelock import lock_descriptor
 from corsi import __version__ as _CORSI_VERSION
 from corsi.contracts.recipe import ResolvedRecipe
 from corsi.substrate.diagnostics import PreflightError, failed
+from corsi.substrate.process.pythonpath import effective_pythonpath_override
 from corsi.substrate.storage._archive_storage import durable_publish, encode_json, read_regular
 
 FORMAT_FILE = "run-format.json"
@@ -70,6 +72,7 @@ def _open_run(
     cancelled=lambda: False,
     validated=None,
     execution_environment=None,
+    pythonpath_override=None,
 ):
     directory = Path(directory).resolve()
     from corsi.kernel.assembly import RunBusy, RunConflict, _assemble, recipe_identity_path
@@ -104,14 +107,17 @@ def _open_run(
             candidate = ResolvedRecipe(identity["config"], {})
     if candidate is None:
         raise RunConflict("Run configuration is unavailable")
+    candidate_config = copy.deepcopy(candidate.config)
+    effective_override = effective_pythonpath_override(pythonpath_override)
     checked = (
         validated
         if validated is not None
         else normalize_recipe(
-            candidate.config,
+            candidate_config,
             base_dir=candidate.base_dir or directory,
             cancelled=cancelled,
             frozen=True,
+            pythonpath_override=effective_override,
         )
     )
     if recipe is not None and recipe.implementations and recipe.implementations != checked.implementations:
@@ -158,6 +164,7 @@ def _open_run(
                 log_stack=log_stack,
                 validated=checked,
                 execution_environment=execution_environment,
+                pythonpath_override=effective_override,
             )
             try:
                 if not resume and execution_environment is not None:
@@ -173,6 +180,7 @@ def create_run(
     run_dir: str | Path,
     cancelled=lambda: False,
     execution_environment=None,
+    pythonpath_override=None,
 ):
     return _open_run(
         run_dir,
@@ -180,6 +188,7 @@ def create_run(
         resume=False,
         cancelled=cancelled,
         execution_environment=execution_environment,
+        pythonpath_override=pythonpath_override,
     )
 
 
@@ -189,6 +198,7 @@ def resume_run(
     recipe: ResolvedRecipe | None = None,
     cancelled=lambda: False,
     execution_environment=None,
+    pythonpath_override=None,
 ):
     return _open_run(
         run_dir,
@@ -196,6 +206,7 @@ def resume_run(
         resume=True,
         cancelled=cancelled,
         execution_environment=execution_environment,
+        pythonpath_override=pythonpath_override,
     )
 
 
@@ -206,6 +217,7 @@ def open_preflighted_run(
     resume: bool,
     cancelled=lambda: False,
     execution_environment=None,
+    pythonpath_override=None,
 ):
     """Open a run after the caller has preflighted its exact Recipe and inputs.
 
@@ -225,4 +237,5 @@ def open_preflighted_run(
         cancelled=cancelled,
         validated=checked_recipe,
         execution_environment=execution_environment,
+        pythonpath_override=pythonpath_override,
     )

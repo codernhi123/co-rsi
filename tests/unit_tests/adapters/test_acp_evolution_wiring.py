@@ -18,6 +18,7 @@ from corsi.adapters.target.agent import LocalTarget
 from corsi.adapters.target.sandbox_agent import SandboxAgentTarget
 from corsi.adapters.worker.agent import ACPWorker
 from corsi.adapters.worker.client import AgentClient
+from corsi.application.interactive_host import default_liteagent_spawn_spec
 from corsi.contracts.acp import TurnResult
 from corsi.contracts.environment import EnvironmentHandle, ToolCallEndpoint
 from corsi.harness.liteagent.acp_server import (
@@ -27,7 +28,6 @@ from corsi.harness.liteagent.acp_server import (
 )
 from corsi.harness.liteagent.core import CoreTurnResult, LiteAgentCore, LiteAgentCoreConfig, ToolDefinition
 from corsi.harness.transport.base import validate_metering_preflight
-from corsi.lab.interactive import LabInteractiveController, default_liteagent_spawn_spec
 from corsi.mcp.runs import default_run_command
 from corsi.mcp.tools import CorsiMcpService
 from corsi.substrate.storage.policy_guard import PolicyDegradationError, enforce_host_harness_trust
@@ -294,7 +294,13 @@ def test_sandbox_agent_target_egress_gateway_does_not_leak_host_key(tmp_path: Pa
     )
     assert cfg["candidate_network_mode"] == "egress-gateway"
     # Confirm default_liteagent_spawn_spec puts secrets in env, never argv.
-    spec = default_liteagent_spawn_spec(api_key="sk-secret-value", base_url="https://example.invalid/v1", model="m")
+    spec = default_liteagent_spawn_spec(
+        env={
+            "OPENAI_API_KEY": "sk-secret-value",
+            "OPENAI_BASE_URL": "https://example.invalid/v1",
+            "MODEL_NAME": "m",
+        }
+    )
     assert all("sk-secret-value" not in arg for arg in spec.command)
     assert spec.env["OPENAI_API_KEY"] == "sk-secret-value"
 
@@ -306,31 +312,17 @@ def test_sandbox_agent_target_egress_gateway_does_not_leak_host_key(tmp_path: Pa
         assert f'"{key}"' in sa_src
 
 
-def test_lab_interactive_controller_close_cancels_in_flight_start(tmp_path: Path) -> None:
+def test_interactive_host_close_cancels_in_flight_start() -> None:
+    from corsi.application.interactive_host import InteractiveHost
+
     async def _run() -> None:
-        ctrl = LabInteractiveController(tmp_path)
-        entered = asyncio.Event()
-
-        async def _hang_start(*_args, **_kwargs):
-            entered.set()
-            await asyncio.sleep(60)
-            return "never"
-
-        closed = False
-
-        async def _close():
-            nonlocal closed
-            closed = True
-
-        ctrl.host.start = _hang_start  # type: ignore[method-assign]
-        ctrl.host.close = _close  # type: ignore[method-assign]
-
-        task = asyncio.create_task(ctrl.start())
-        await entered.wait()
-        assert ctrl.busy is True
-        await ctrl.close()
-        assert closed is True
-        assert ctrl.busy is False
-        assert task.done()
+        host = InteractiveHost()
+        task = asyncio.create_task(asyncio.sleep(60))
+        host._starting_task = task
+        await asyncio.sleep(0)
+        await host.close()
+        assert task.cancelled()
+        assert host._starting_task is None
+        assert host.session_id is None
 
     asyncio.run(_run())

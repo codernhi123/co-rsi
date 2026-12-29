@@ -65,7 +65,7 @@ Co-RSI 采用**「策略归算子，调度归内核，机制归底座」**的分
 
 ![同一组算子，两种搜索流程](../images/architecture/orchestrator-search.svg)
 
-除 `default` 与 `multi_candidate` 外，仓库还内置 `tree_exploration`（多父本演化树探索）、`artifact_group`（群体协同优化）、`composite`（跨层组合）与 `evaluation`（纯评测），以及 GEPA、ACE、AHE、OPRO、RRSI、SkillOpt、AutoSaddler 等 17 个算法编排器与 `model_harness_rsi` 算子集（完整清单见[内置编排器与算法目录](../reference/orchestrator-catalog.md)），并支持通过 `corsi hotfix` 在轮间调整下一轮算子、Worker 与预算上限。[默认编排](../../../corsi/orchestration/orchestrator/default.py) · [多候选编排](../../../corsi/orchestration/orchestrator/multi_candidate.py) · [演化树编排](../../../corsi/orchestration/orchestrator/tree_exploration.py)
+除 `default` 与 `multi_candidate` 外，仓库还内置 `tree_exploration`（多父本演化树探索）、`artifact_group`（群体协同优化）、`composite`（跨层组合）与 `evaluation`（纯评测），以及 GEPA、ACE、AHE、OPRO、RRSI、SkillOpt、AutoSaddler 等 21 个算法编排器与 `model_harness_rsi` 算子集（完整清单见[内置编排器与算法目录](../reference/orchestrator-catalog.md)），并支持通过 `corsi hotfix` 在轮间调整下一轮算子、Worker 与预算上限。[默认编排](../../../corsi/orchestration/orchestrator/default.py) · [多候选编排](../../../corsi/orchestration/orchestrator/multi_candidate.py) · [演化树编排](../../../corsi/orchestration/orchestrator/tree_exploration.py)
 
 ### 2. 跨层级交替协同编排
 
@@ -127,7 +127,7 @@ Co-RSI 采用**「策略归算子，调度归内核，机制归底座」**的分
 | [`corsi/substrate/`](../../../corsi/substrate/) | Scope 校验、双线 CAS 快照存储（`storage/`）、V2 三边界沙箱（`sandbox/`）、容器构建（`container/`）、SQLite 租约（`leasing/`）、计量与观测 |
 | [`corsi/kernel/`](../../../corsi/kernel/) | 步骤执行、两阶段评测（`evaluation/`）、轮末检查点与历史分支（`checkpoint/`）、版本状态与断点恢复 |
 | [`corsi/orchestration/`](../../../corsi/orchestration/) | 通用六阶段算子（`operator/`）、通用编排流（`orchestrator/`）、受管运行时调用与注册表（`registry.py`） |
-| [`corsi/algorithm/`](../../../corsi/algorithm/) | GEPA、ACE、AHE、OPRO、RRSI、SkillOpt、AutoSaddler 等 18 个内置演进算法配方与专属算子 |
+| [`corsi/algorithm/`](../../../corsi/algorithm/) | GEPA、ACE、AHE、OPRO、RRSI、SkillOpt、AutoSaddler 等 22 个内置演进算法配方与专属算子 |
 | [`corsi/harness/`](../../../corsi/harness/) | LiteAgent、JiuwenSwarm、Codex、DSH、Pi、Claude Code 等 Harness 能力声明与运行环境 |
 | [`corsi/adapters/`](../../../corsi/adapters/) | 正式外部适配：`benchmark/`、`target/`、`worker/` 与共享桥接（`shared/`） |
 | [`corsi/application/`](../../../corsi/application/) | 实验装配、极简 Recipe 解析、`init`/`doctor`/`hotfix` 编排与官方案例目录（`catalog/`） |

@@ -23,10 +23,14 @@ from corsi.algorithm.autosaddler.evodag import (
     select_minibatch,
     verify_candidate_patch,
 )
-from corsi.algorithm.autosaddler.operators.diagnose.autosaddler_analyst import AutoSaddlerAnalyst
+from corsi.algorithm.autosaddler.operators.diagnose import (
+    AutoSaddlerDiagnoser,
+    AutoSaddlerEvolver,
+    AutoSaddlerReflector,
+)
 from corsi.algorithm.autosaddler.operators.optimize.autosaddler_editor import AutoSaddlerEditor
 from corsi.application.experiment import plan_experiment
-from corsi.contracts.models import DiagnosisReport, ScopeView
+from corsi.contracts.models import DiagnoseInput, DiagnosisReport, ScopeView
 from corsi.kernel.recipe import normalize_recipe
 from tests.support.paths import PROJECT
 
@@ -235,24 +239,23 @@ def test_evodag_ranking_ties_and_component_source_options():
     assert "C1" in summary and "C2" in summary and "0.7500" in summary
 
 
-def test_analyst_validation_and_retry_across_evolve_diagnose_reflect():
+def test_split_operators_validation_and_retry_across_evolve_diagnose_reflect():
     records: list[tuple[str, object]] = []
     replies: list[str] = []
 
     def fake_ask(_prompt: str) -> str:
         return replies.pop(0)
 
-    def fake_ctx(inputs: dict) -> SimpleNamespace:
+    def fake_ctx() -> SimpleNamespace:
         return SimpleNamespace(
             call_id="attempt-1",
             config={},
-            inputs=inputs,
-            model=None,
-            ask=fake_ask,
+            llm=SimpleNamespace(ask=fake_ask),
             record=lambda name, val: records.append((name, val)),
         )
 
-    analyst = AutoSaddlerAnalyst(max_evidence_chars=4000, session_retries=1)
+    evolver = AutoSaddlerEvolver(session_retries=1)
+    reflector = AutoSaddlerReflector(max_evidence_chars=4000, session_retries=1)
     parent_view = ScopeView("s0", {"prompts/system.md": b"Base prompt\n"})
 
     # 1. Evolve: first reply uses non-accepted candidate -> retried -> second reply valid composition
@@ -266,18 +269,16 @@ def test_analyst_validation_and_retry_across_evolve_diagnose_reflect():
             }
         ),
     ]
-    report = analyst.diagnose(
-        parent_view,
-        {},
-        fake_ctx(
-            {
-                "autosaddler_mode": "evolve",
-                "accepted_candidate_ids": ["C0", "C1", "C2"],
-                "component_source_options": {"tools/a.py": ["C1"], "prompts/system.md": ["C2"]},
-                "enable_composition": True,
-                "train_case_ids": ["t1"],
-            }
-        ),
+    report = evolver.run(
+        {
+            "parent": parent_view,
+            "rollout": {},
+            "accepted_candidate_ids": ("C0", "C1", "C2"),
+            "component_source_options": {"tools/a.py": ("C1",), "prompts/system.md": ("C2",)},
+            "enable_composition": True,
+            "train_case_ids": ("t1",),
+        },
+        fake_ctx(),
     )
     parsed = json.loads(report.plan)
     assert parsed["parent_ids"] == ["C1", "C2"]
@@ -310,16 +311,14 @@ def test_analyst_validation_and_retry_across_evolve_diagnose_reflect():
             }
         ),
     ]
-    ref_report = analyst.diagnose(
-        parent_view,
-        {},
-        fake_ctx(
-            {
-                "autosaddler_mode": "reflect",
-                "train_case_ids": ["t1", "t2"],
-                "case_outcomes": {"t1": "fixed", "t2": "still_passing"},
-            }
-        ),
+    ref_report = reflector.run(
+        {
+            "parent": parent_view,
+            "rollout": {},
+            "train_case_ids": ("t1", "t2"),
+            "case_outcomes": {"t1": "fixed", "t2": "still_passing"},
+        },
+        fake_ctx(),
     )
     ref_parsed = json.loads(ref_report.plan)
     assert len(ref_parsed["lessons"]) == 1
@@ -447,7 +446,7 @@ def test_finish_no_change_without_validation_report_avoids_invalid_decision():
     # 3. Always records terminal failure rather than leaving an orphan or candidate-less rejected_filter
     calls.clear()
     _finish_no_change(FakeRuntime(has_val=False), "attempt-1-reflect", "snap-declined", "reflection recorded", control=True)
-    assert calls == [("fail", ("attempt-1-reflect", "no_change: reflection recorded"), {})]
+    assert calls == [("fail", ("attempt-1-reflect", "no_change: reflection recorded"), {"stage": "diagnose"})]
 
     # 4. Validated parent records standard no_change
     calls.clear()
@@ -543,18 +542,12 @@ def test_analyst_consumes_sanitized_rollout_and_finalize_never_keeps_c1():
                 )
             )
 
-    analyst = AutoSaddlerAnalyst()
+    diagnoser = AutoSaddlerDiagnoser()
     parent_view = SimpleNamespace(snapshot_id="s0", files={"prompts/system.md": b"Base.\n"})
     ctx = SimpleNamespace(
-        model=RecordingModel(),
-        ask=None,
+        config={},
+        llm=RecordingModel(),
         record=lambda _k, _v: None,
-        inputs={
-            "autosaddler_mode": "diagnose_patch",
-            "primary_metric": "score",
-            "train_case_ids": ["t1"],
-            "editable_paths": ["prompts/system.md"],
-        },
     )
     rollout = {
         "split": "train",
@@ -573,7 +566,18 @@ def test_analyst_consumes_sanitized_rollout_and_finalize_never_keeps_c1():
             }
         ],
     }
-    analyst.diagnose(parent_view, rollout, ctx)
+    diagnoser.run(
+        DiagnoseInput(
+            parent=parent_view,
+            rollout=rollout,
+            stage_notes={
+                "primary_metric": "score",
+                "train_case_ids": ("t1",),
+                "editable_paths": ("prompts/system.md",),
+            },
+        ),
+        ctx,
+    )
     assert captured_prompts
     assert "ROLLOUT_OBSERVED_ANSWER" in captured_prompts[0]
     assert "ROLLOUT_TRACE" in captured_prompts[0]

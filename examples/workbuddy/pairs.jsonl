@@ -1,0 +1,5 @@
+{"task_id":"sheet","candidate_id":"a","reference":0,"reward":1}
+{"task_id":"sheet","candidate_id":"b","reference":0.5,"reward":0.5}
+{"task_id":"sheet","candidate_id":"c","reference":1,"reward":1}
+{"task_id":"sheet","candidate_id":"d","status":"missing"}
+{"task_id":"sheet","candidate_id":"e","status":"unavailable"}

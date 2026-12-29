@@ -23,6 +23,8 @@ pytestmark = pytest.mark.replay_e2e
 class SourceChangeResourceGuard(ResourceGuard):
     """Exercise an externally defined binding with the current resource guard."""
 
+    execution_mode = "subprocess"
+
 
 def prior_operator_dispatches(archive, stages):
     prefixes = tuple(f"attempt-0:{stage}:{phase}:" for stage in stages for phase in ("start", "execution"))
@@ -124,6 +126,6 @@ with resume_run(Path(directory)) as run:
         ("attempt-0:candidate-val", "val", candidate),
     ]
     assert journal.get("call:attempt-0:gate:identity") is not None
-    assert journal.get("attempt-0:gate:start:0") is not None
+    assert journal.get("call:attempt-0:gate:terminal") is not None
     assert journal.get("attempt-0:gate:start:1") is None
     assert (tmp_path / "model.jsonl").read_bytes() == model_log

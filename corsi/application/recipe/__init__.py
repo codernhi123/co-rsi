@@ -21,6 +21,7 @@ _EXPORTS = {
     "run_mode": ("loader", "run_mode"),
     "update_editable_recipe": ("editable", "update_editable_recipe"),
     "validate_action": ("composition", "validate_action"),
+    "validate_orthogonal_bindings": ("validation", "validate_orthogonal_bindings"),
     "verify_confirmed_recipe_hash": ("editable", "verify_confirmed_recipe_hash"),
     "verify_frozen": ("composition", "verify_frozen"),
 }

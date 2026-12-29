@@ -5,8 +5,17 @@ import json
 from dataclasses import replace
 from statistics import mean
 
-from corsi.contracts.models import ArtifactRef, OperatorContext, TrainTask
+from corsi.contracts.models import (
+    ArtifactRef,
+    DiagnoseInput,
+    EditTask,
+    FilterInput,
+    RolloutInput,
+    RolloutPlan,
+    TrainTask,
+)
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.orchestration.context import runtime_max_attempts, runtime_seed
 from corsi.orchestration.operator.shared.optimization_object import derive_instruction_defaults
 from corsi.substrate.metering.llm_meter import BudgetExhausted
@@ -33,23 +42,26 @@ def derive_operator_defaults(scope, operators):
     )
 
 
-def _update(runtime, attempt, parent, diagnosis, reflection, rollout, ctx, phase):
+def _update(runtime, attempt, parent, diagnosis, reflection, rollout, op_cfg, phase):
     runtime.start(attempt, parent=parent)
-    context = replace(ctx, call_id=attempt)
     try:
-        common = dict(attempt=attempt, parent=parent, ctx=context)
-        mutation = runtime.call(
-            runtime.operators.optimize,
-            key=f"{attempt}:optimize",
-            stage_input=dict(
-                common,
-                diagnosis=diagnosis,
-                history=(),
-                inputs=dict(operation=phase),
-                artifacts=dict(reflection=reflection),
+        cand_snap, _receipt = runtime.edit(
+            f"{attempt}:optimize",
+            parent,
+            runtime.operator_spec("optimize"),
+            request=EditTask(
+                instruction=diagnosis.summary,
+                stage_notes={
+                    "operation": phase,
+                    "reflection": reflection,
+                    "source_snapshot_id": diagnosis.parent_snapshot_id,
+                },
             ),
+            origin_parent_id=parent,
+            slot="optimize",
+            config_override=op_cfg,
         )
-        candidate = mutation["snapshot_id"]
+        candidate = cand_snap.snapshot_id if cand_snap.snapshot_id != parent else None
         if candidate is None:
             runtime.finish_attempt(
                 attempt,
@@ -59,11 +71,22 @@ def _update(runtime, attempt, parent, diagnosis, reflection, rollout, ctx, phase
                 require_parent_evaluation=False,
             )
             return parent
+        diff_obj = runtime.state.diff(candidate, against=parent)
+        mutation = {"snapshot_id": candidate, "diff": encode(diff_obj.files)}
         runtime.record_candidate(attempt, parent, mutation, rollout)
-        decision = runtime.call(
-            runtime.operators.filter,
-            key=f"{attempt}:filter",
-            stage_input=dict(common, mutation=mutation, report=rollout, history=()),
+        decision = runtime.compute(
+            f"{attempt}:filter",
+            runtime.operator_spec("filter"),
+            request=FilterInput(
+                parent=runtime.view(parent),
+                candidate=runtime.view(candidate),
+                diff=diff_obj.files,
+                rollout=rollout,
+            ),
+            target_snapshot_id=candidate,
+            slot="filter",
+            role="filter",
+            config_override=op_cfg,
         )
         if not decision.accepted:
             runtime.finish_attempt(attempt, "rejected_filter", decision.reason, parent=parent, candidate=candidate)
@@ -97,20 +120,24 @@ def _step(runtime, config, step, current):
         return saved["current_version"], saved["original_scores"]
     tally_attempt = f"attempt-{step}-tally"
     seed = runtime_seed(runtime, config)
-    ctx = OperatorContext(
-        call_id=tally_attempt,
-        config=dict(step=step, seed=seed + step, ace=json.dumps(dict(config, seed=seed), sort_keys=True)),
-    )
-    ops = runtime.operators
+    op_cfg = dict(step=step, seed=seed + step, ace=json.dumps(dict(config, seed=seed), sort_keys=True))
     tasks = tuple(TrainTask(t.task_id, json.dumps(t.public_input)) for t in runtime.tasks if t.split == "train")
     first_attempt = f"attempt-{step}-reflection-0"
     runtime.start(first_attempt, parent=current)
     try:
-        first_report = runtime.call(
-            ops.rollout,
-            key=f"{first_attempt}:rollout",
-            stage_input=dict(attempt=first_attempt, parent=current, tasks=tasks, cached=(), ctx=ctx),
+        plan = runtime.compute(
+            f"{first_attempt}:rollout",
+            runtime.operator_spec("rollout"),
+            request=RolloutInput(parent_id=current, tasks=tasks, cached_results=()),
+            target_snapshot_id=current,
+            slot="rollout",
+            role="rollout",
+            config_override=op_cfg,
         )
+        if isinstance(plan, RolloutPlan):
+            first_report = runtime.rollout(f"{first_attempt}:train", current, plan=plan, attempt=first_attempt).report
+        else:
+            first_report = plan
     except FAILURES as exc:
         runtime.fail(first_attempt, str(exc))
         runtime.record(key, dict(current_version=current, original_scores=[]))
@@ -139,16 +166,18 @@ def _step(runtime, config, step, current):
                 if t.split == "train"
             }
             evidence = ArtifactRef(f"{attempt}:diagnose", "ace-reflection")
-            diagnosis = runtime.call(
-                ops.diagnose,
-                key=evidence.call_key,
-                stage_input=dict(
-                    attempt=attempt,
-                    parent=current,
-                    ctx=replace(ctx, call_id=attempt),
-                    report=report,
-                    inputs=dict(train_inputs=train_inputs),
+            diagnosis = runtime.compute(
+                evidence.call_key,
+                runtime.operator_spec("diagnose"),
+                request=DiagnoseInput(
+                    parent=runtime.view(current),
+                    rollout=report,
+                    train_inputs=train_inputs,
                 ),
+                target_snapshot_id=current,
+                slot="diagnose",
+                role="diagnose",
+                config_override=op_cfg,
             )
             runtime.finish_attempt(
                 attempt,
@@ -167,7 +196,7 @@ def _step(runtime, config, step, current):
         ):
             break
     if diagnosis is not None:
-        current = _update(runtime, tally_attempt, current, diagnosis, evidence, report, ctx, "tally")
+        current = _update(runtime, tally_attempt, current, diagnosis, evidence, report, op_cfg, "tally")
         if (step + 1) % config["curator_frequency"] == 0:
             current = _update(
                 runtime,
@@ -176,7 +205,7 @@ def _step(runtime, config, step, current):
                 diagnosis,
                 evidence,
                 report,
-                ctx,
+                op_cfg,
                 "curate",
             )
     runtime.record(key, dict(current_version=current, original_scores=originals))

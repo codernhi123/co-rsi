@@ -150,11 +150,11 @@ corsi/
 
 ## 3 一次完整运行
 
-运行入口 `assembly.py` 先调用 `ProcessExecutor.reconcile()` 再清理孤儿工作区，随后捕获种子快照并加 Pin。进入优化阶段时，`Kernel._stage_steps` 放弃旧版“临时目录物化再 `copytree`”的双重复制，直接在 `workspaces/<lease_id>/` 实施分级低拷贝展开并提交增量差异：
+运行入口 `assembly.py` 先调用 `ProcessExecutor.reconcile()` 再清理孤儿工作区，随后捕获种子快照并加 Pin。进入编辑阶段时，`subprocess_exec` 放弃旧版“临时目录物化再 `copytree`”的双重复制，直接在 `workspaces/<lease_id>/` 实施分级低拷贝展开并提交增量差异：
 
 ```mermaid
 sequenceDiagram
-    participant K as Kernel._stage_steps
+    participant K as subprocess_exec
     participant W as SnapshotStore 与 WorkspaceManager
     participant P as ProcessExecutor 与 Worker
     participant C as CAS 与 TreeManifest

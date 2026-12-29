@@ -48,6 +48,7 @@ class JiuwenSwarmWorker(ACPWorker):
         *,
         source_dir=None,
         python_executable=None,
+        environment=None,
         max_turns=7,
         timeout=220,
         allow_create=False,
@@ -57,11 +58,15 @@ class JiuwenSwarmWorker(ACPWorker):
         gateway_url=None,
         **_ignored,
     ):
-        del source_dir, python_executable, allow_create, _ignored
+        from corsi.harness.runtime.jiuwenswarm import resolve_managed_bin_dir
+
+        del source_dir, allow_create, _ignored
+        bin_dir = resolve_managed_bin_dir(python_executable=python_executable, environment=environment)
         super().__init__(
             "jiuwenswarm",
             dict(llm_config, timeout=timeout),
             adapter_command=adapter_command,
+            bin_dir=bin_dir,
             home_dir=home_dir,
             run_dir=run_dir,
             max_turns=max_turns,

@@ -243,8 +243,9 @@ def test_searchqa_evo_harness_example_loads_cleanly(tmp_path):
 
 
 class _FakeWorkspace:
-    def __init__(self, files: dict[str, bytes]):
+    def __init__(self, files: dict[str, bytes], parent_id: str = ""):
         self._files = dict(files)
+        self.parent_id = parent_id
 
     def list_paths(self):
         return sorted(self._files)
@@ -291,11 +292,18 @@ class _FakeRuntime:
         from corsi.algorithm.evo_harness.operators.optimize.evo_harness_curator import EvoHarnessCurator
 
         self.model = model
-        self.operators = SimpleNamespace(
-            diagnose=EvoHarnessReflector(),
-            optimize=EvoHarnessCurator(),
-            filter=SimpleNamespace(check=lambda **kw: SimpleNamespace(accepted=True, reason="ok")),
-        )
+        self._operators = {
+            "diagnose": EvoHarnessReflector(),
+            "optimize": EvoHarnessCurator(),
+            "filter": SimpleNamespace(check=lambda **kw: SimpleNamespace(accepted=True, reason="ok")),
+        }
+        self.state = SimpleNamespace(diff=lambda cand, *, against: SimpleNamespace(files=()))
+
+    def operator_spec(self, slot):
+        return self._operators[slot]
+
+    def view(self, snapshot_id):
+        return SimpleNamespace(snapshot_id=snapshot_id, files=self.snapshots[snapshot_id])
 
     def stop_reason(self):
         return None
@@ -385,7 +393,7 @@ class _FakeRuntime:
             call_id: str
             config: dict
             inputs: dict
-            model: object
+            llm: object
             record: object
 
         artifacts = {}
@@ -393,33 +401,63 @@ class _FakeRuntime:
             call_id=attempt,
             config={"primary_metric": "score"},
             inputs={},
-            model=self.model,
+            llm=self.model,
             record=lambda name, value: artifacts.__setitem__(name, value),
         )
 
-    def call(self, operator, *, key, stage_input):
+    def compute(self, key, operator, *, request, target_snapshot_id=None, slot=None, role=None, config_override=None):
+        del target_snapshot_id, slot
         if key in self.records:
             return self.records[key]
-        if key.endswith(":diagnose"):
-            parent = SimpleNamespace(snapshot_id=stage_input["parent"], files=self.snapshots[stage_input["parent"]])
-            res = operator.diagnose(parent, stage_input["report"], stage_input["ctx"])
-        elif key.endswith(":optimize"):
-            ws = _FakeWorkspace(self.snapshots[stage_input["parent"]])
-            before = dict(ws._files)
-            operator.optimize(ws, stage_input["diagnosis"], stage_input["ctx"])
-            if ws._files == before:
-                res = {"snapshot_id": None}
-            else:
-                self._counter += 1
-                sid = f"snap-{self._counter}"
-                self.snapshots[sid] = dict(ws._files)
-                res = {"snapshot_id": sid}
-        elif key.endswith(":filter"):
-            res = operator.check(**stage_input)
+        ctx = self.context(key.split(":", 1)[0])
+        if config_override:
+            ctx.config.update(config_override)
+        if role == "diagnose":
+            res = operator.run(request, ctx)
+        elif role == "filter":
+            res = operator.check(
+                parent=request.parent,
+                candidate=request.candidate,
+                diff=request.diff,
+                rollout=request.rollout,
+                ctx=ctx,
+            )
         else:
-            raise AssertionError(f"Unexpected call key: {key}")
+            raise AssertionError(f"Unexpected compute call: {key} ({role})")
         self.records[key] = res
         return res
+
+    def edit(
+        self,
+        key,
+        base_snapshot,
+        editor,
+        *,
+        request,
+        origin_parent_id=None,
+        slot="optimize",
+        config_override=None,
+    ):
+        del origin_parent_id, slot
+        from corsi.contracts.models import EditReceipt
+
+        if key in self.records:
+            sid = self.records[key]
+            return SimpleNamespace(snapshot_id=sid), EditReceipt(summary="")
+        ctx = self.context(key.split(":", 1)[0])
+        if config_override:
+            ctx.config.update(config_override)
+        ws = _FakeWorkspace(self.snapshots[base_snapshot], parent_id=base_snapshot)
+        before = dict(ws._files)
+        receipt = editor.edit(ws, request, ctx)
+        if ws._files == before:
+            sid = base_snapshot
+        else:
+            self._counter += 1
+            sid = f"snap-{self._counter}"
+            self.snapshots[sid] = dict(ws._files)
+        self.records[key] = sid
+        return SimpleNamespace(snapshot_id=sid), receipt
 
     def record_candidate(self, attempt, parent, mutation, rollout):
         self.attempts[attempt]["candidate"] = mutation["snapshot_id"]
@@ -522,4 +560,21 @@ def test_orchestrator_offline_online_ablations_and_resume():
     np_files = rt_np.snapshots[res_np["selected_version"]]
     assert "skills/general--verify-before-submit/SKILL.md" in np_files
     assert not any(p.startswith("skills/topic--") for p in np_files)
+
+
+def test_evo_harness_curator_generic_edit_task_fallback():
+    from corsi.algorithm.evo_harness.operators.optimize.evo_harness_curator import EvoHarnessCurator
+    from corsi.contracts.models import EditTask, OperatorContext
+
+    path = "skills/seed-guide/SKILL.md"
+    ws = _FakeWorkspace({path: b"old\n"}, parent_id="snap-0")
+    model = _FakeModel(
+        lambda _msgs: json.dumps({"operations": [{"op": "write", "path": path, "content": "new\n"}]})
+    )
+    ctx = OperatorContext(call_id="generic", config={}, llm=model, record=lambda *_: None)
+    EvoHarnessCurator().edit(
+        ws, EditTask(focus_paths=(path,), instruction="Update seed guide skill"), ctx
+    )
+    assert ws.read_bytes(path) == b"new\n"
+    assert len(model.calls) == 1
 

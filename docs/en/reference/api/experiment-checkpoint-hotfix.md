@@ -9,7 +9,7 @@ This reference documents the stable Python entry points for scripting and platfo
 Loads a canonical YAML Experiment configuration (without top-level `schema_version`).
 
 ```python
-def load_experiment(path, *, content=None)
+def load_experiment(path, *, content=None, pythonpath_override=None)
 ```
 
 Raises: `ExperimentError` on invalid schema or removed legacy keys.
@@ -19,7 +19,7 @@ Raises: `ExperimentError` on invalid schema or removed legacy keys.
 Validates an Experiment configuration and resolves effective parameters and bindings.
 
 ```python
-def validate_experiment(path, destination, *, run_dir=None, dataset_cache=None, offline=False, cancelled=..., frozen=None, operation=None, transfer=None)
+def validate_experiment(path, destination, *, run_dir=None, dataset_cache=None, offline=False, cancelled=..., frozen=None, operation=None, transfer=None, pythonpath_override=None)
 ```
 
 ### plan_experiment
@@ -88,7 +88,7 @@ class BranchPlan:
 Previews effective config and inherited state for a branch without writing to disk.
 
 ```python
-def preview(directory, *, selection, overrides=None, output=None, base_dir=None)
+def preview(directory, *, selection, overrides=None, output=None, base_dir=None, pythonpath_override=None)
 ```
 
 ### create
@@ -96,7 +96,7 @@ def preview(directory, *, selection, overrides=None, output=None, base_dir=None)
 Creates a separate branch directory from a historical checkpoint while leaving the source run untouched.
 
 ```python
-def create(directory, output, *, selection, overrides=None, base_dir=None, cancelled=...)
+def create(directory, output, *, selection, overrides=None, base_dir=None, cancelled=..., pythonpath_override=None)
 ```
 
 Minimal example:
@@ -174,7 +174,7 @@ def configuration(directory, *, revisions=None)
 Validates a hotfix patch and returns before/after diffs without publishing.
 
 ```python
-def preview(directory, patch, *, expected_revision=None)
+def preview(directory, patch, *, expected_revision=None, pythonpath_override=None)
 ```
 
 ### submit
@@ -182,7 +182,7 @@ def preview(directory, patch, *, expected_revision=None)
 Enqueues a validated hotfix patch; invalid patches emit no request or archive record.
 
 ```python
-def submit(directory, patch, *, reason="", expected_revision=None)
+def submit(directory, patch, *, reason="", expected_revision=None, pythonpath_override=None)
 ```
 
 Minimal example:

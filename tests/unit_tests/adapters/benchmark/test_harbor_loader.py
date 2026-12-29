@@ -67,21 +67,24 @@ def _create_valid_harbor_task(root: Path) -> Path:
     return task_dir
 
 
-def test_harbor_loader_rejects_allow_internet_and_public_network(tmp_path: Path) -> None:
-    loader = HarborTaskLoader()
-    for bad_toml in (
-        '[verifier]\nallow_internet = true\n',
-        '[environment]\nallow_internet = true\n',
+@pytest.mark.parametrize(
+    "bad_toml",
+    [
+        "[verifier]\nallow_internet = true\n",
+        "[environment]\nallow_internet = true\n",
         '[environment]\nnetwork = "public"\n',
         '[verifier]\nnetwork_mode = "public"\n',
-        'allow_internet = true\n',
-    ):
-        task_dir = _create_valid_harbor_task(tmp_path / f"case-{abs(hash(bad_toml))}")
-        (task_dir / "task.toml").write_text(bad_toml, encoding="utf-8")
-        violations = validate_harbor_task_static(task_dir)
-        assert any("check-allow-internet" in v for v in violations)
-        with pytest.raises(HarborTaskValidationError, match="check-allow-internet"):
-            loader.load(task_dir)
+        "allow_internet = true\n",
+    ],
+)
+def test_harbor_loader_rejects_allow_internet_and_public_network(tmp_path: Path, bad_toml: str) -> None:
+    loader = HarborTaskLoader()
+    task_dir = _create_valid_harbor_task(tmp_path / "case")
+    (task_dir / "task.toml").write_text(bad_toml, encoding="utf-8")
+    violations = validate_harbor_task_static(task_dir)
+    assert any("check-allow-internet" in v for v in violations)
+    with pytest.raises(HarborTaskValidationError, match="check-allow-internet"):
+        loader.load(task_dir)
 
 
 @pytest.mark.parametrize(

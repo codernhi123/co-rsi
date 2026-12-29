@@ -4,17 +4,32 @@
 import hashlib
 import json
 import random
-from dataclasses import replace
 
 from corsi.contracts.benchmark import Task
-from corsi.contracts.models import AttemptStatus, AttemptSummary, DiagnosisReport
+from corsi.contracts.models import (
+    AttemptStatus,
+    AttemptSummary,
+    DiagnosisReport,
+    FilterInput,
+    GateInput,
+    OpSpec,
+)
 from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.evaluation.showcase import managed_showcase
 from corsi.orchestration.context import runtime_seed
 from corsi.orchestration.operator._artifact_task import roles
 from corsi.substrate.configuration import fields, integer
 from corsi.substrate.metering.llm_meter import BudgetExhausted
+
+
+def _unpack_edit_result(value, parent: str):
+    snap_or_id, receipt = value
+    snap_id = snap_or_id.snapshot_id if hasattr(snap_or_id, "snapshot_id") else snap_or_id
+    candidate = snap_id if snap_id != parent else None
+    tool_artifacts = tuple(getattr(receipt, "tool_artifacts", ()) or ())
+    return candidate, tool_artifacts
 
 configurable_operators = ("optimize", "filter", "gate")
 RETIRES_ORCHESTRATOR_SEED = True
@@ -101,7 +116,8 @@ def _complete(report):
 
 
 class Orchestrator:
-    def recover(self, ctx):
+    @staticmethod
+    def recover(ctx):
         # Round plans and runtime.map receipts are the recovery authority.
         # Do not run the default single-candidate recovery policy on group attempts.
         pass
@@ -197,70 +213,82 @@ class Orchestrator:
         if not _complete(baseline):
             raise InvalidEvaluationResult("Frozen parent lineup failed task evaluation")
         attempts = [f"attempt-{index}-agent-{name}" for name in names]
-        inputs, keys, contexts = [], [], {}
+        specs, spec_attempts, role_configs = [], [], {}
+        opt_spec = runtime.operator_spec("optimize")
+        flt_spec = runtime.operator_spec("filter")
+        gate_spec = runtime.operator_spec("gate")
+        parent_view = runtime.view(parent)
         for role, attempt in zip(entries, attempts, strict=True):
             runtime.start(attempt)
-            context = runtime.context(attempt, baseline=baseline)
-            context = replace(
-                context,
-                config=dict(
-                    context.config,
-                    agent_id=role["id"],
-                    num_agents=len(entries),
-                    group_round=index,
-                    group_history=json.dumps(history[role["id"]], default=lambda x: x.__dict__),
-                ),
+            role_cfg = dict(
+                agent_id=role["id"],
+                num_agents=len(entries),
+                group_round=index,
+                group_history=json.dumps(history[role["id"]], default=lambda x: x.__dict__),
             )
-            contexts[attempt] = context
+            role_configs[attempt] = role_cfg
             # Only committed public summaries are supplied, never private grading artifacts.
             diagnosis = DiagnosisReport(
                 parent,
                 json.dumps(dict(objective=role["objective"], previous_round=previous), ensure_ascii=False),
             )
             runtime.record_result(attempt, "diagnose", diagnosis)
-            inputs.append(
-                dict(
-                    attempt=attempt, parent=parent, diagnosis=diagnosis, ctx=context, history=tuple(history[role["id"]])
+            specs.append(
+                OpSpec(
+                    key=attempt + ":optimize",
+                    operator=opt_spec,
+                    request=diagnosis,
+                    base_snapshot_id=parent,
+                    origin_parent_id=parent,
+                    slot="optimize",
+                    config_override=role_cfg,
                 )
             )
-            keys.append(attempt + ":optimize")
-        # map uses the kernel's coordinator and durable call receipts, not Python threads.
-        if inputs:
-            results = runtime.map(
-                runtime.operators.optimize,
-                inputs=inputs,
-                keys=keys,
-                batch_key=key + ":proposals",
+            spec_attempts.append(attempt)
+        # map_ops uses the kernel's coordinator and durable primitive receipts, not Python threads.
+        if specs:
+            results = runtime.map_ops(
+                key + ":proposals",
+                specs,
                 max_concurrency=min(config["optimization_workers"], len(entries)),
             )
-            for item, result in zip(inputs, results, strict=True):
-                if result.failed and runtime.terminal(item["attempt"]) is None:
-                    runtime.fail(item["attempt"], str(result.error))
+            for attempt_id, result in zip(spec_attempts, results, strict=True):
+                if result.failed and runtime.terminal(attempt_id) is None:
+                    runtime.fail(attempt_id, str(result.error))
         runtime.checkpoint("group:all-proposals-recorded")
 
         def prepare_candidate(role, attempt):
             if runtime.terminal(attempt) is not None:
                 return None
             try:
-                mutation = runtime.result(attempt + ":optimize")
-                candidate = mutation["snapshot_id"]
-                if candidate is None and "benchmark_tool_artifacts" not in mutation:
+                candidate, tool_artifacts = _unpack_edit_result(runtime.result(attempt + ":optimize"), parent)
+                if candidate is None and not tool_artifacts:
                     runtime.finish_attempt(attempt, "no_change", "No role change", parent=parent, group_tasks=tasks)
                     return None
                 if candidate is not None:
                     runtime.validate_group_candidate(parent, candidate, role)
+                    diff = runtime.state.diff(candidate, against=parent)
+                    mutation = {"snapshot_id": candidate, "diff": encode(diff.files)}
                     runtime.record_candidate(attempt, parent, mutation, baseline)
-                common = dict(attempt=attempt, parent=parent, ctx=contexts[attempt])
-                check = runtime.call(
-                    runtime.operators.filter,
-                    key=attempt + ":filter",
-                    stage_input=dict(
-                        common,
-                        mutation=mutation,
-                        report=baseline,
-                        history=tuple(history[role["id"]]),
-                        group_validation=True,
+                    cand_view = runtime.view(candidate)
+                    filter_diff = diff
+                else:
+                    cand_view = parent_view
+                    filter_diff = ()
+                check = runtime.compute(
+                    attempt + ":filter",
+                    flt_spec,
+                    request=FilterInput(
+                        parent=parent_view,
+                        candidate=cand_view,
+                        diff=filter_diff,
+                        rollout=baseline,
+                        tool_artifacts=tuple(tool_artifacts or ()),
                     ),
+                    target_snapshot_id=candidate,
+                    slot="filter",
+                    role="filter",
+                    config_override={**role_configs[attempt], "group_validation": True},
                 )
                 if not check.accepted:
                     runtime.finish_attempt(attempt, "rejected_filter", check.reason, parent=parent, candidate=candidate)
@@ -268,7 +296,7 @@ class Orchestrator:
                 if candidate is None:
                     runtime.finish_attempt(attempt, "no_change", "No role change", parent=parent, group_tasks=tasks)
                     return None
-                return dict(attempt=attempt, candidate=candidate, common=common)
+                return dict(attempt=attempt, candidate=candidate, role_cfg=role_configs[attempt])
             except FAILURES as exc:
                 runtime.fail(attempt, str(exc))
                 return None
@@ -285,10 +313,17 @@ class Orchestrator:
                         candidate=candidate,
                     )
                 else:
-                    decision = runtime.call(
-                        runtime.operators.gate,
-                        key=attempt + ":gate",
-                        stage_input=dict(row["common"], parent_report=baseline, child_report=child),
+                    decision = runtime.compute(
+                        attempt + ":gate",
+                        gate_spec,
+                        request=GateInput(
+                            candidate_val=child,
+                            parent_val=baseline,
+                        ),
+                        target_snapshot_id=candidate,
+                        slot="gate",
+                        role="gate",
+                        config_override=row["role_cfg"],
                     )
                     runtime.conclude_group_gate(
                         attempt,

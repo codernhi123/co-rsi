@@ -68,3 +68,8 @@ CO-RSI/v1_mvp/examples/paper_refinement/.paper_cache/
 
 # Local testing handoffs
 /.agents/agent-docs/designs/testing/
+
+# Local frontend tooling artifacts (no CI, local-only)
+node_modules/
+playwright-report/
+test-results/

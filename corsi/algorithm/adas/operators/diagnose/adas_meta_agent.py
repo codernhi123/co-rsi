@@ -132,10 +132,10 @@ def _decode_visible_files(parent: Any) -> dict[str, str]:
 
 
 def _invoke_turn(ctx: Any, artifact: str, messages: list[dict[str, str]]) -> str:
-    if ctx.record is None or (ctx.ask is None and ctx.model is None):
+    if ctx.record is None or ctx.llm is None:
         raise ValueError("Managed model and artifact capabilities are required")
     ctx.record(f"{artifact}-input", {"messages": messages})
-    if ctx.model is not None:
+    if callable(getattr(ctx.llm, "invoke", None)):
         text, _ = invoke_worker(
             ctx,
             f"{artifact}-response",
@@ -144,7 +144,7 @@ def _invoke_turn(ctx: Any, artifact: str, messages: list[dict[str, str]]) -> str
         )
         return text
     joined = "\n\n".join(f"[{msg.get('role', 'user')}]\n{msg.get('content', '')}" for msg in messages)
-    reply = ctx.ask(joined)
+    reply = ctx.llm.ask(joined)
     text = reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
     ctx.record(f"{artifact}-response", {"content": text})
     return text
@@ -228,29 +228,56 @@ class ADASMetaAgent(DiagnoseOperator):
         self.reflection_rounds = reflection_rounds
         self.edit_budget = edit_budget
 
+    def run(self, request, ctx):
+        parent = request.parent
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        focus_paths = tuple(getattr(request, "focus_paths", ()) or ())
+        stage_notes = dict(getattr(request, "stage_notes", None) or {})
+        return self._diagnose_input(parent, report, ctx, focus_paths=focus_paths, stage_notes=stage_notes)
+
     def diagnose(self, parent, rollout, ctx):
-        adas = ctx.inputs.get("adas") or {}
-        mode = str(adas.get("mode") or "propose")
-        editable_paths = tuple(adas.get("editable_paths") or sorted(parent.files))
-        raw_retries = adas.get("proposal_max_retries")
+        return self._diagnose_input(parent, rollout, ctx, focus_paths=(), stage_notes={})
+
+    def _diagnose_input(
+        self,
+        parent: Any,
+        rollout: Any,
+        ctx: Any,
+        *,
+        focus_paths: tuple[str, ...],
+        stage_notes: dict[str, Any],
+    ) -> DiagnosisReport:
+        del rollout
+        cfg = dict(getattr(ctx, "config", None) or {})
+        mode = str(stage_notes.get("mode") or cfg.get("mode") or "propose")
+        editable_paths = tuple(focus_paths or sorted(parent.files))
+        raw_retries = cfg.get("proposal_max_retries")
+        if raw_retries is None:
+            raw_retries = stage_notes.get("proposal_max_retries")
         max_retries = int(self.proposal_max_retries if raw_retries is None else raw_retries)
         if mode == "debug":
-            return self._diagnose_debug(parent, ctx, adas, editable_paths, max_retries)
-        return self._diagnose_propose(parent, ctx, adas, editable_paths, max_retries)
+            return self._diagnose_debug(parent, ctx, stage_notes, cfg, editable_paths, max_retries)
+        return self._diagnose_propose(parent, ctx, stage_notes, cfg, editable_paths, max_retries)
 
     def _diagnose_propose(
         self,
         parent: Any,
         ctx: Any,
-        adas: dict[str, Any],
+        stage_notes: dict[str, Any],
+        cfg: dict[str, Any],
         editable_paths: tuple[str, ...],
         max_retries: int,
     ) -> DiagnosisReport:
-        raw_chars = adas.get("max_evidence_chars")
-        max_chars = int(self.max_evidence_chars if raw_chars is None else raw_chars)
-        raw_refl = adas.get("reflection_rounds")
-        reflection_rounds = int(self.reflection_rounds if raw_refl is None else raw_refl)
-        archive = list(adas.get("archive") or ())
+        raw_max_chars = cfg.get("max_evidence_chars")
+        if raw_max_chars is None:
+            raw_max_chars = stage_notes.get("max_evidence_chars")
+        max_chars = int(self.max_evidence_chars if raw_max_chars is None else raw_max_chars)
+        raw_reflection = cfg.get("reflection_rounds")
+        if raw_reflection is None:
+            raw_reflection = stage_notes.get("reflection_rounds")
+        reflection_rounds = int(self.reflection_rounds if raw_reflection is None else raw_reflection)
+        archive = list(stage_notes.get("archive") or ())
         visible_files = _decode_visible_files(parent)
 
         editable_chars = sum(len(visible_files.get(path, "")) + 80 for path in editable_paths if path in visible_files)
@@ -258,19 +285,30 @@ class ADASMetaAgent(DiagnoseOperator):
         workspace_budget = max(1000, int(max_chars * 0.4), min_workspace)
         archive_budget = max(1000, max_chars - workspace_budget)
         archive_json = format_archive_for_prompt(archive, archive_budget)
-        raw_edit_budget = adas.get("edit_budget")
+        raw_edit_budget = cfg.get("edit_budget")
+        if raw_edit_budget is None:
+            raw_edit_budget = stage_notes.get("edit_budget")
         edit_budget = self.edit_budget if raw_edit_budget is None else raw_edit_budget
 
+        objective = str(cfg.get("objective") or stage_notes.get("objective") or "Improve reusable task solving.")
+        domain_description = str(cfg.get("domain_description") or stage_notes.get("domain_description") or "")
+        include_ref = cfg.get("include_reference_patterns")
+        if include_ref is None:
+            include_ref = stage_notes.get("include_reference_patterns", True)
+        primary_metric = str(cfg.get("primary_metric") or stage_notes.get("primary_metric") or "score")
+        direction = str(cfg.get("direction") or stage_notes.get("direction") or "maximize")
+        generation = int(stage_notes.get("generation", cfg.get("generation", 1)))
+
         initial_prompt = build_initial_prompt(
-            objective=str(adas.get("objective") or "Improve reusable task solving."),
-            domain_description=str(adas.get("domain_description") or ""),
-            example_tasks=list(adas.get("example_tasks") or ()),
+            objective=objective,
+            domain_description=domain_description,
+            example_tasks=list(stage_notes.get("example_tasks") or ()),
             visible_files=visible_files,
             editable_paths=editable_paths,
             archive_json=archive_json,
-            include_reference_patterns=bool(adas.get("include_reference_patterns", True)),
-            primary_metric=str(adas.get("primary_metric") or "score"),
-            direction=str(adas.get("direction") or "maximize"),
+            include_reference_patterns=bool(include_ref),
+            primary_metric=primary_metric,
+            direction=direction,
             max_workspace_chars=workspace_budget,
             edit_budget=edit_budget,
         )
@@ -290,7 +328,7 @@ class ADASMetaAgent(DiagnoseOperator):
             raise InvalidOperatorOutput("ADAS Meta Agent failed to produce a valid JSON proposal")
 
         reflections: list[str] = []
-        previous_agent = clean_archive_entry(archive[-1]) if int(adas.get("generation") or 1) > 1 and archive else None
+        previous_agent = clean_archive_entry(archive[-1]) if generation > 1 and archive else None
 
         for round_idx in range(1, reflection_rounds + 1):
             msg_list.append({"role": "assistant", "content": json.dumps(proposal, ensure_ascii=False)})
@@ -340,13 +378,15 @@ class ADASMetaAgent(DiagnoseOperator):
         self,
         parent: Any,
         ctx: Any,
-        adas: dict[str, Any],
+        stage_notes: dict[str, Any],
+        cfg: dict[str, Any],
         editable_paths: tuple[str, ...],
         max_retries: int,
     ) -> DiagnosisReport:
-        saved_messages = list(adas.get("messages") or ())
-        last_proposal = adas.get("last_proposal") or {}
-        error_message = str(adas.get("error_message") or "Evaluation error occurred.")
+        del cfg
+        saved_messages = list(stage_notes.get("messages") or ())
+        last_proposal = dict(stage_notes.get("last_proposal") or {})
+        error_message = str(stage_notes.get("error_message") or "Evaluation error occurred.")
         if not saved_messages:
             saved_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         if not saved_messages or saved_messages[-1].get("role") != "assistant":
@@ -391,7 +431,7 @@ class ADASMetaAgent(DiagnoseOperator):
             observation=f"ADAS {mode}: {proposal.get('name', 'unnamed')}",
             hypothesis=str(proposal.get("thought") or proposal.get("name") or "ADAS proposal"),
             task_ids=(),
-            paths=tuple(sorted(path for path in editable_paths if path in parent.files)),
+            paths=tuple(sorted({path for path in editable_paths if path in parent.files})),
             components=(),
             insufficient_evidence="",
         )

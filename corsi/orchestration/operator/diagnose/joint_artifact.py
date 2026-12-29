@@ -2,7 +2,6 @@
 """One report-only Agent compares all selected parent workspaces and feedback."""
 
 import json
-from dataclasses import replace
 
 from corsi.contracts.models import DiagnosisReport, ScopeView
 from corsi.contracts.validation import InvalidOperatorOutput
@@ -39,10 +38,41 @@ class JointArtifactAgentDiagnoser(ArtifactAgentDiagnoser):
             "Correct and resubmit the entire joint JSON; there is only one repair round.\n\n"
         )
 
-    def diagnose(self, parent, rollout, ctx):
-        branches = ctx.inputs.get("joint_branches")
-        views = ctx.inputs.get("joint_parent_views")
-        if not branches or not isinstance(views, tuple) or not views:
+    def run(self, request, ctx):
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        return self.diagnose(
+            request.parent,
+            report,
+            ctx,
+            joint_branches=getattr(request, "joint_branches", ()),
+            joint_parent_views=getattr(request, "joint_parent_views", ()),
+            shared_workspace=getattr(request, "shared_workspace", None),
+            evolution_tree=getattr(request, "evolution_tree", None),
+            selected_parents=getattr(request, "selected_parents", ()),
+            diagnosis_repair=getattr(request, "diagnosis_repair", None),
+            stage_notes=getattr(request, "stage_notes", None),
+            coevolution_handoff=getattr(request, "coevolution_handoff", None),
+        )
+
+    def diagnose(
+        self,
+        parent,
+        rollout,
+        ctx,
+        *,
+        joint_branches=(),
+        joint_parent_views=(),
+        shared_workspace=None,
+        evolution_tree=None,
+        selected_parents=(),
+        diagnosis_repair=None,
+        stage_notes=None,
+        coevolution_handoff=None,
+    ):
+        branches = tuple(joint_branches or ())
+        views = tuple(joint_parent_views or ())
+        if not branches or not views:
             raise InvalidOperatorOutput("Joint diagnosis requires all parent Scope views and public feedback")
         if any(p == "joint-context" or p.startswith("joint-context/") for p in parent.files):
             raise InvalidOperatorOutput("Source conflicts with reserved joint diagnosis context")
@@ -58,11 +88,24 @@ class JointArtifactAgentDiagnoser(ArtifactAgentDiagnoser):
             prefix = f"joint-context/parents/{branch['branch_slot']}/"
             files.update({prefix + name: raw for name, raw in view.files.items()})
             metadata.append(dict(branch, source_prefix=prefix, shared_context_prefix="context/"))
-        inputs = {k: v for k, v in ctx.inputs.items() if k != "joint_parent_views"}
+        notes = dict(stage_notes or {})
+        notes["joint_branches"] = list(branches)
+        if selected_parents:
+            notes["selected_parents"] = list(selected_parents)
+        if diagnosis_repair is not None:
+            notes["diagnosis_repair"] = diagnosis_repair
         files["joint-context/manifest.json"] = json.dumps(
-            dict(branches=metadata, evolution_tree=inputs.get("evolution_tree")), ensure_ascii=False
+            dict(branches=metadata, evolution_tree=evolution_tree), ensure_ascii=False
         ).encode()
-        return super().diagnose(ScopeView(parent.snapshot_id, files), rollout, replace(ctx, inputs=inputs))
+        return super().diagnose(
+            ScopeView(parent.snapshot_id, files),
+            rollout,
+            ctx,
+            shared_workspace=shared_workspace,
+            evolution_tree=evolution_tree,
+            stage_notes=notes,
+            coevolution_handoff=coevolution_handoff,
+        )
 
     @staticmethod
     def parse_report(text, parent, rollout, ctx):

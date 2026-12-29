@@ -14,6 +14,7 @@ from corsi.application.harness import (
 from corsi.application.native_methods import METHOD_FLOWS, METHODS, configure, uses_method_flow
 from corsi.application.recipe.loader import infer_strategy
 from corsi.contracts.models import ScopeSpec
+from corsi.contracts.recipe import orchestrator_display_name
 from corsi.harness.components import component_for, read_component_file
 from corsi.harness.registry import harness, resolve
 from corsi.orchestration.scope_limit import load_scope_limit
@@ -89,7 +90,7 @@ def _compile(template, selected, declarations):
         warnings=None,
     )
     flow = template["orchestrator"]
-    _, fixed = operator_slots(flow.get("use", "default"))
+    _, fixed = operator_slots(flow)
     effective = {**operators, **fixed}
     from corsi.kernel.recipe import _operator_reference
     from corsi.orchestration.registry import builtin_registry
@@ -101,7 +102,7 @@ def _compile(template, selected, declarations):
         scope=scope,
         operators=effective,
         fixed_operator_stages=list(fixed),
-        orchestrator_use=flow.get("use", "default"),
+        orchestrator_use=orchestrator_display_name(flow),
         orchestrator_config=flow.get("config", {}),
         loop=template["loop"],
     )

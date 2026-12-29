@@ -58,9 +58,9 @@ def test_delivery_is_validated_before_any_candidate_write(case, tmp_path):
         write_bytes=write,
     )
     ctx = SimpleNamespace(
-        model=SimpleNamespace(invoke=invoke),
+        llm=SimpleNamespace(invoke=invoke),
         record=lambda k, v: records.update({k: v}),
-        history=("GATE_PRIVATE_SENTINEL",),
+        state=None,
         config=dict(scope=json.dumps(dict(editable_globs=editable))),
     )
     op = AHELiteAgentMutator(objective="Improve from Train", optimization_object=dict(kind="harness"))
@@ -97,7 +97,7 @@ def test_workspace_receives_bounded_structured_diagnosis(monkeypatch, limit):
 
     monkeypatch.setattr(workspace_editor, "invoke_worker", invoke)
     ctx = SimpleNamespace(
-        model=object(),
+        llm=object(),
         record=lambda *_: None,
         config=dict(scope=json.dumps(dict(editable_globs=["src/**"]))),
     )
@@ -190,7 +190,7 @@ def test_workspace_records_why_no_edit_was_delivered(monkeypatch, case):
         delete=writes.append,
     )
     ctx = SimpleNamespace(
-        model=object(),
+        llm=object(),
         record=records.__setitem__,
         config=dict(scope=json.dumps(dict(editable_globs=[path]))),
     )
@@ -277,7 +277,7 @@ def test_workspace_editor_uses_bounded_history_and_metered_rounds(tmp_path):
     )
     records = {}
     ctx = SimpleNamespace(
-        model=model,
+        llm=model,
         record=lambda k, v: records.update({k: v}),
         config=dict(scope=json.dumps(dict(editable_globs=[source, new], readonly_globs=[fixed]))),
     )

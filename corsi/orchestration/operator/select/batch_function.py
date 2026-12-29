@@ -50,15 +50,26 @@ class BatchFunctionSelector(SelectOperator):
         inspect.signature(self.function).bind((), (), count=count, ctx=None, **self.parameters)
         self.count = count
 
-    def select(self, versions, history, ctx):
-        result = self.function(versions, history, count=self.count, ctx=ctx, **self.parameters)
+    def select(self, versions, history, ctx, *, evolution_tree=None):
+        kwargs = dict(self.parameters)
+        if evolution_tree is not None and "evolution_tree" in inspect.signature(self.function).parameters:
+            kwargs["evolution_tree"] = evolution_tree
+        result = self.function(versions, history, count=self.count, ctx=ctx, **kwargs)
         validate_selection(result, versions, count=self.count)
         if getattr(ctx, "record", None):
             ctx.record(
                 "parent-selection",
                 dict(
                     selection=dict(parent_ids=result.parent_ids, reasons=result.reasons),
-                    tree_revision=ctx.inputs.get("evolution_tree", {}).get("revision"),
+                    tree_revision=(evolution_tree or {}).get("revision"),
                 ),
             )
         return result
+
+    def run(self, request, ctx):
+        versions = getattr(request, "versions", None)
+        if versions is None:
+            versions = tuple(ctx.state.records(tiers=("retained",))) if ctx.state is not None else ()
+        history = getattr(request, "history", ())
+        tree = getattr(request, "evolution_tree", None)
+        return self.select(versions, history, ctx, evolution_tree=tree)

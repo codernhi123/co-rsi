@@ -3,6 +3,13 @@
 from corsi.adapters.benchmark.registration import Registration
 
 BENCHMARKS = {
+    "webarena_verified": Registration(
+        "corsi.adapters.benchmark.webarena_verified.benchmark",
+        "WebArenaVerifiedBenchmark",
+        "interactive_env",
+    ),
+    "workbuddy": Registration("corsi.adapters.benchmark.workbuddy.benchmark", "CompositeOffice"),
+    "workbuddy_rule": Registration("corsi.adapters.benchmark.workbuddy.benchmark", "WorkBuddyOffice"),
     "alfworld": Registration(
         "corsi.adapters.benchmark.alfworld.benchmark",
         "ALFWorldBenchmark",

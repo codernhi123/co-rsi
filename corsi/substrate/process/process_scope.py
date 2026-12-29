@@ -225,6 +225,124 @@ def register(root, pid, *, source):
     return identity
 
 
+def safe_process_identity(pid: int) -> dict | None:
+    """Best-effort ProcessProbe identity snapshot for ``pid``."""
+    try:
+        return ProcessProbe().identity(pid)
+    except ExecutionUncertain:
+        return None
+
+
+def safe_killpg(
+    pid: int,
+    expected_identity: dict | None,
+    sig: int = signal.SIGKILL,
+    *,
+    reaped: bool = False,
+) -> bool:
+    """Send ``sig`` to process group ``pid`` without hitting a recycled PGID."""
+    if reaped:
+        if expected_identity is None:
+            return False
+        try:
+            current = ProcessProbe().identity(pid)
+        except ExecutionUncertain:
+            return False
+        if current is not None and (
+            current.get("start") != expected_identity.get("start") or current.get("pgid") != pid
+        ):
+            return False
+    elif expected_identity is not None:
+        try:
+            current = ProcessProbe().identity(pid)
+        except ExecutionUncertain:
+            current = None
+        if current is not None and (
+            current.get("start") != expected_identity.get("start") or current.get("pgid") != pid
+        ):
+            return False
+    try:
+        os.killpg(pid, sig)
+        return True
+    except OSError:
+        return False
+
+
+def register_outer_scope(pid: int, *, source: str) -> Path | None:
+    """Register a newly spawned process group with ``CORSI_EXECUTION_SCOPES`` if active."""
+    if os.name != "posix":
+        return None
+    outer = os.environ.get("CORSI_EXECUTION_SCOPES")
+    if not outer:
+        return None
+    directory = Path(outer)
+    identity = ProcessProbe().identity(pid)
+    if identity is None:
+        return None
+    try:
+        register(directory, pid, source=source)
+    except ExecutionUncertain:
+        if ProcessProbe().identity(pid) is None:
+            return None
+        safe_killpg(pid, identity, signal.SIGKILL)
+        raise
+    except BaseException:
+        safe_killpg(pid, identity, signal.SIGKILL)
+        raise
+    return directory / str(pid)
+
+
+def confirm_outer_scope_empty(
+    record_path: Path | None,
+    *,
+    probe: ProcessProbe | None = None,
+    interval_sec: float = 0.025,
+) -> bool:
+    """Mark an outer-scope record confirmed empty after two consecutive empty probes."""
+    if record_path is None or not record_path.exists():
+        return False
+    try:
+        row = json.loads(record_path.read_bytes())
+    except (OSError, ValueError):
+        return False
+    pgid = row.get("pgid")
+    if pgid is None:
+        return False
+    pid = row.get("pid")
+    start = row.get("start")
+    identities = {int(pid): start} if pid is not None and start else None
+    if probe is None:
+        try:
+            probe = ProcessProbe()
+        except ExecutionUncertain:
+            return False
+
+    def _is_empty() -> bool:
+        try:
+            observation = probe.observe({int(pgid)})
+        except Exception:
+            return False
+        if not observation.get("complete"):
+            return False
+        members = observation.get("members", ())
+        if identities:
+            for member in members:
+                if member.get("pid") in identities and member.get("start") != identities[member["pid"]]:
+                    return False
+        return not any(not member.get("zombie") for member in members)
+
+    if not _is_empty():
+        return False
+    time.sleep(max(0.0, interval_sec))
+    if not _is_empty():
+        return False
+    try:
+        write_record(record_path, dict(row, confirmed_empty=True), replace=True)
+    except OSError:
+        return False
+    return True
+
+
 def close_admission(root, deadline):
     import fcntl
 

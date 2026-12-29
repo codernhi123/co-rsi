@@ -37,7 +37,7 @@ from corsi.substrate.sandbox.backends.protocol import (
 from corsi.substrate.sandbox.control.ledger import LedgerStore
 from corsi.substrate.sandbox.egress.guard import SecretBinding
 from corsi.substrate.sandbox.egress.metering import LeaseProvider, MeteringReceipt
-from corsi.substrate.sandbox.errors import SandboxError
+from corsi.substrate.sandbox.errors import SandboxError, SandboxHandoffError
 from corsi.substrate.sandbox.payload import (
     extract_tar_to_bytes_map,
     pack_relative_tar,
@@ -605,6 +605,23 @@ class HarborTaskRunner:
                 stage_a_opts,
                 vault=self._vault,
                 ledger=self._ledger,
+            )
+        except SandboxHandoffError as exc:
+            return HarborExecutionReport(
+                outcome=_no_verdict(
+                    task_id=pkg.task_id,
+                    execution_id=options.execution_id,
+                    category=NoVerdictCategory.ARTIFACT_COLLECTION_FAILED,
+                    detail=f"Stage A artifact collection failed: {exc}",
+                ),
+                manifest=_empty_manifest(pkg, options),
+                verification_strategy=strategy,
+                metering_receipt=exc.metering_receipt,
+                public_feedback=(
+                    _build_train_feedback(options, exc.exec_result, None)
+                    if exc.exec_result is not None
+                    else None
+                ),
             )
         except SandboxUnavailableError as exc:
             if options.verification_mode == "two_stage":

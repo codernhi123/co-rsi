@@ -27,6 +27,7 @@ dependencies = [
     "python-dotenv>=1,<2",
     "filelock>=3.30,<4",
     "packaging>=24.2",
+    "socksio>=1,<2",
 ]
 
 [project.urls]
@@ -40,8 +41,9 @@ corsi = "corsi.cli:main"
 corsi-lab = "corsi.lab.server:main"
 
 [project.optional-dependencies]
+workbuddy = ["httpx>=0.27,<1"]
 openjiuwen = ["openjiuwen>=0.1.20.post1,<0.2"]
-cannbench = ["paramiko>=3.5,<5"]
+cannbench = ["paramiko>=5.0.0,<6"]
 spreadsheetbench = ["openpyxl>=3.1,<4"]
 
 [dependency-groups]
@@ -52,6 +54,7 @@ codecheck = ["pylint>=3"]
 include = [
     "/pyproject.toml",
     "/README.md",
+    "/CHANGELOG.md",
     "/LICENSE",
     "/Third_Party_Open_Source_Software_Notice.txt",
     "/README.zh.md",
@@ -59,7 +62,7 @@ include = [
     "/corsi",
     "/examples",
     "/docs",
-    "/compose.yaml",
+    "/containers",
     "/plugins",
     "/tests",
     "/scripts",
@@ -71,6 +74,12 @@ include = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["corsi"]
+exclude = [
+    "/corsi/harness/AGENTS.md",
+    "/corsi/harness/CLAUDE.md",
+    "corsi/lab/frontend",
+    "corsi/lab/frontend/**",
+]
 
 [tool.pytest.ini_options]
 markers = [
@@ -102,6 +111,7 @@ select = [
     "E306",     # G.FMT.03: blank line before nested def/class (preview)
     "N802",     # G.NAM.01: lowercase function/method name
     "PLR0916",  # too many boolean expressions
+    "PT012",    # pytest.raises() block should contain a single simple statement
     "S101",     # G.TES.01: forbid assert in production code
     "S110",     # G.ERR.07: try-except-pass
     "S112",     # G.ERR.07: try-except-continue
@@ -123,26 +133,31 @@ explicit-preview-rules = true
     "N802",
     "PLR0916",
     "S101",
-    "S110",
-    "S112",
     "S607",
     "SLF001",
     "T201",
     "TID251",
-    "TRY203",
     "UP",
 ]
 ".agents/skills/**" = ["T201"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "sys.stdout.write".msg = "Use logging for diagnostics. Preserve stdout for explicit output protocols."
+"sys.stderr.write".msg = "Use logging for diagnostics (G.LOG.02). Preserve stderr for explicit output protocols."
+
+[tool.ruff.lint.isort]
+known-third-party = ["tomllib"]
 
 [tool.ruff.lint.pylint]
 max-bool-expr = 3
 
 [tool.uv]
 # coverage 7.17.1 fails to combine worker data with SQLite < 3.34.
-constraint-dependencies = ["coverage!=7.17.1"]
+constraint-dependencies = [
+    "coverage!=7.17.1",
+    "lxml-html-clean>=0.4.7,<1",
+    "transformers>=5.25.0,<6",
+]
 
 [tool.hatch.version]
 path = "corsi/__init__.py"

@@ -1,6 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""DarwinX Diagnose-stage operators."""
+"""DarwinX Diagnose and readonly operators."""
 
-from corsi.algorithm.darwinx.operators.diagnose.darwinx_proposer import DarwinXProposer
+from corsi.algorithm.darwinx.operators.diagnose.darwinx_analyzer import DarwinXAnalyzer
+from corsi.algorithm.darwinx.operators.diagnose.darwinx_merge_planner import DarwinXMergePlanner
+from corsi.algorithm.darwinx.operators.diagnose.darwinx_verdict import DarwinXVerdictJudge
 
-__all__ = ["DarwinXProposer"]
+__all__ = ["DarwinXAnalyzer", "DarwinXMergePlanner", "DarwinXVerdictJudge"]

@@ -38,13 +38,19 @@ def test_diagnoser_keeps_model_checks_and_rejects_unknown_refs():
     summary = "Fix it.\n\nAcceptance checks:\n- the speedup matches\n"
     result, _ = diagnose(dict(summary=summary, findings=[finding()]))
     assert result.summary == summary
-    for bad in (
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
         dict(paths=["private/defects.json"]),
         dict(components=["style"]),
         dict(task_ids=["gate:paper"]),
-    ):
-        with pytest.raises(InvalidOperatorOutput):
-            diagnose(dict(summary="s", findings=[finding(**bad)]))
+    ],
+)
+def test_diagnoser_rejects_unknown_refs(bad):
+    with pytest.raises(InvalidOperatorOutput):
+        diagnose(dict(summary="s", findings=[finding(**bad)]))
 
 
 def test_diagnoser_config(tmp_path):

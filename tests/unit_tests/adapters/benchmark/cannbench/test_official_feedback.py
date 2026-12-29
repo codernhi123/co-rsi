@@ -117,8 +117,9 @@ def test_public_failure_logs_keep_stack_and_metrics_without_private_payload(monk
     else:
         assert "wrapper.py" in log["text"] and "507035" in log["text"]
     assert value["failure_log"]["timed_out"] is (stage == "timeout")
-    for forbidden in ("secret123", "987654", "/remote/project", "private checker payload"):
-        assert forbidden not in json.dumps(value)
+    dumped = json.dumps(value)
+    forbidden = ("secret123", "987654", "/remote/project", "private checker payload")
+    assert not [token for token in forbidden if token in dumped]
 
 
 @pytest.mark.parametrize("mode", ["success", "compile_failure"])

@@ -56,6 +56,7 @@ __all__ = [
 ]
 
 configurable_operators = ("diagnose", "optimize", "filter")
+ALLOW_EXTENDED_READONLY_ROLES = True
 required_training_splits = frozenset({"train"})
 RETIRES_ORCHESTRATOR_SEED = True
 

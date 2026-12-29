@@ -86,14 +86,35 @@ class Operators:
         time.sleep(delay)
         return "done"
 
+    def run(self, request, ctx):
+        from corsi.contracts.models import (
+            DiagnoseInput,
+            FilterInput,
+            GateInput,
+            RolloutInput,
+            SelectInput,
+            VersionSummary,
+        )
 
-class ProbeFilter(Operators):
-    def check(self, parent, candidate, diff, rollout, ctx):
-        self.record("filter")
-        report = ctx.probe.run(candidate.snapshot_id, ("train",))
-        assert report["snapshot_id"] == candidate.snapshot_id
-        assert report["complete"]
-        return Decision(True, "checked")
+        if isinstance(request, SelectInput):
+            return self.select(request.versions, request.history, ctx)
+        if isinstance(request, RolloutInput):
+            return self.plan_rollout(
+                VersionSummary(request.parent_id), request.tasks, request.cached_results, ctx
+            )
+        if isinstance(request, DiagnoseInput):
+            return self.diagnose(request.parent, request.rollout, ctx)
+        if isinstance(request, FilterInput):
+            return self.check(request.parent, request.candidate, request.diff, request.rollout, ctx)
+        if isinstance(request, GateInput):
+            return self.decide(request.candidate_val, request.parent_val, ctx)
+        raise TypeError(f"Unsupported request type: {type(request).__name__}")
+
+    def edit(self, workspace, request, ctx):
+        from corsi.contracts.models import EditReceipt
+
+        self.optimize(workspace, request, ctx)
+        return EditReceipt(changed_paths=())
 
 
 class Target:
@@ -157,7 +178,6 @@ def make_kernel(
     mode="normal",
     eval_crash=None,
     token_limit=None,
-    probe=False,
     root_path="main.py",
     **options,
 ):
@@ -185,8 +205,6 @@ def make_kernel(
     meter = None if token_limit is None else UsageMeter("run", UsageRecorder(archive), token_limit=token_limit)
     tasks = tuple(Task(split, split, split, {"input": split}) for split in ("train", "val", "test"))
     operators = {stage.value: spec("Operators", directory / "ops.log", mode=mode) for stage in Stage}
-    if probe:
-        operators["filter"] = spec("ProbeFilter", directory / "ops.log")
 
     kernel = Kernel(
         archive,

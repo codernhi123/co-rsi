@@ -112,7 +112,6 @@ class AgentClient:
         files=None,
         editable=None,
         scope=None,
-        history_query=None,
         worker_snapshot_id=None,
         worker_source_artifact=None,
         worker_source_files=None,
@@ -122,9 +121,6 @@ class AgentClient:
             instruction = format_messages_instruction(messages)
         text(instruction, "instruction")
         config = operation_config(self.config, operation)
-        if history_query is not None:
-            if operation != "edit" or config["backend"] != "liteagent" or not config.get("container_image"):
-                raise ValueError("Worker history queries require a Broker LiteAgent edit")
         if worker_source_artifact is not None or worker_source_files is not None:
             if operation != "edit":
                 raise ValueError("Candidate worker source requires operation='edit'")
@@ -139,8 +135,6 @@ class AgentClient:
 
             result = await asyncio.to_thread(workspace_turn, llm, config["timeout"], instruction)
             return redact(result, [llm.get("api_key"), llm.get("base_url")])
-        if history_query is not None:
-            scope_options["history_query"] = history_query
         if any(
             value is not None
             for value in (worker_snapshot_id, worker_source_artifact, worker_source_files, worker_entry)
@@ -214,7 +208,6 @@ class AgentClient:
         files,
         editable,
         scope=None,
-        history_query=None,
         candidate_worker=None,
     ):
         config = operation_config(self.config, operation)
@@ -308,7 +301,7 @@ class AgentClient:
                     worker_entry = candidate_worker.entry if candidate_worker else None
                     if worker_source_artifact is None and worker_source_files is not None and artifact_dir:
                         worker_source_artifact = pack_candidate_files(worker_source_files, artifact_dir)
-                    edit_kwargs = {"history_query": history_query} if history_query is not None else {}
+                    edit_kwargs = {}
                     for key, value in (
                         ("worker_snapshot_id", worker_snapshot_id),
                         ("worker_source_artifact", worker_source_artifact),

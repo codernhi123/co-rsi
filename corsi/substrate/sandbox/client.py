@@ -62,7 +62,6 @@ class BrokerClient:
                 "logs",
                 "artifact",
                 "release_artifacts",
-                "worker_history",
             }
             else 1
         )
@@ -93,7 +92,6 @@ class BrokerClient:
             "health",
             "artifact",
             "release_artifacts",
-            "worker_history",
         }:
             raise ValueError("Unsupported Broker operation")
         token = hmac.new(
@@ -278,7 +276,7 @@ def save_scope(path, record):
         os.fsync(stream.fileno())
     temporary.replace(path)
     if os.name == "posix":
-        descriptor = os.open(path.parent, os.O_RDONLY)
+        descriptor = os.open(path.parent, os.O_RDONLY, mode=0o700)
         try:
             os.fsync(descriptor)
         finally:

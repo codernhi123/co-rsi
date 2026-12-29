@@ -26,13 +26,10 @@ def test_yaml_components_modules_freeze_and_permissions(tmp_path):
         config["target"]["components"],
     )
     guard = ScopeGuard(ScopeSpec(scope["editable"], scope["readonly"], scope["no_access"]))
-    for path in (
-        "runtime/agent.py",
-        "tools/shell.py",
-        "agent.yaml",
-        "skills/main/SKILL.md",
-    ):
-        assert guard.resolve(path) == "editable"
+    assert guard.resolve("runtime/agent.py") == "editable"
+    assert guard.resolve("tools/shell.py") == "editable"
+    assert guard.resolve("agent.yaml") == "editable"
+    assert guard.resolve("skills/main/SKILL.md") == "editable"
     assert guard.resolve("components.yaml") == "no_access"
     assert guard.resolve("runtime/llm.py") == "hidden"  # Modules narrow the full code component.
     assert guard.resolve("tools/new.py") == "hidden"

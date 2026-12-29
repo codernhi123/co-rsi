@@ -11,28 +11,29 @@ Co-RSI composes evolution strategies, task scoring, and execution backends throu
 
 Paths below are relative to the repository root. Complete [source installation](setup/install.md#install-from-source) first; see [module reference](../reference/README.md) and [execution and recovery](../explanation/execution-and-recovery.md) for contracts and runtime mechanics.
 
-Default policies shipped in the package live under `config/defaults/`. Deployment configs are loaded by service entrypoints such as `config/broker.yaml`. Task members, model budgets, and source scopes are specified in scenario recipes under `examples/`, with SWE-bench research recipes under `examples/swebench/`. Backend seeds and resource manifests live alongside each backend. After editing default policies, verify from an installed wheel via real consumers.
+Default policies shipped in the package live under `corsi/substrate/defaults/`. Deployment configs are loaded by service entrypoints such as `corsi/substrate/sandbox/broker.yaml`. Task members, model budgets, and source scopes are specified in scenario recipes under `examples/`, with SWE-bench research recipes under `examples/swebench/`. Backend seeds and resource manifests live alongside each backend. After editing default policies, verify from an installed wheel via real consumers.
 
 ## 1. Add an algorithm: Operator and Orchestrator
 
 ```text
 corsi/orchestration/
-├── common/
-│   ├── operators/{select,rollout,diagnose,optimize,filter,gate}/
-│   ├── orchestrators/                  # Reusable stage compositions
-│   ├── experience/                     # Shared history utilities
-│   └── recipe.example.yaml             # Generic recipe example
-└── algorithms/gepa/
-    ├── config.py                       # Parameter and runtime validation
-    ├── orchestrator.py                 # Population, loop, and stopping rules
-    ├── checkpoint.py                   # Checkpoint state export, resume, and branching
-    ├── operators/
-    │   ├── select/gepa_pareto_selector.py
-    │   ├── rollout/gepa_minibatch_sampler.py
-    │   ├── diagnose/gepa_reflection_diagnoser.py
-    │   ├── optimize/gepa_instruction_mutator.py
-    │   ├── filter/gepa_minibatch_guard.py
-    │   └── gate/population_admission_gate.py
+├── operator/{select,rollout,diagnose,optimize,filter,gate}/
+├── orchestrator/                       # Reusable stage compositions
+├── experience/                         # Shared history utilities
+└── recipe.example.yaml                 # Generic recipe example
+corsi/algorithm/gepa/
+├── config.py                           # Parameter and runtime validation
+├── manifest.py                         # Algorithm metadata and capabilities
+├── orchestrator.py                     # Population, loop, and stopping rules
+├── checkpoint.py                       # Checkpoint state export, resume, and branching
+├── recipe.yaml                         # Algorithm preset recipe
+└── operators/
+    ├── select/gepa_pareto_selector.py
+    ├── rollout/gepa_minibatch_sampler.py
+    ├── diagnose/gepa_reflection_diagnoser.py
+    ├── optimize/gepa_instruction_mutator.py
+    ├── filter/gepa_minibatch_guard.py
+    └── gate/population_admission_gate.py
     └── recipe.yaml                     # scope_limit, default bindings, and loop defaults
 corsi/
 ├── contracts/interfaces.py             # Stage interfaces
@@ -106,14 +107,15 @@ Setting `retry_safe = True` declares that the operator reads only fixed inputs a
 The excerpt below shows GEPA's parent selection call dispatching a Recipe-bound operator through `runtime`:
 
 ```python
-choice = runtime.call(
-    runtime.operators.select,
-    key=f"{attempt}:select",
-    stage_input=dict(
-        attempt=attempt,
+ops = runtime.resolve_operators()
+choice = runtime.compute(
+    f"{attempt}:select",
+    ops["select"],
+    role="select",
+    slot="select",
+    request=SelectInput(
         versions=runtime.versions(versions),
         history=tuple(history),
-        ctx=ctx,
     ),
 )
 parent = choice.parent_id
@@ -126,7 +128,7 @@ When successors depend only on whichever branch completes first, use async handl
 
 ```python
 pending = {
-    runtime.submit_call(runtime.operators.select, key=key, stage_input=item)
+    runtime.submit_compute(key, ops["select"], role="select", slot="select", request=item)
     for key, item in jobs.items()
 }
 while pending:
@@ -134,7 +136,7 @@ while pending:
     pending.remove(handle)
     outcome = handle.result()
     if not outcome.failed:
-        # Dispatch follow-up submit_call or submit_evaluation calls here
+        # Dispatch follow-up submit_compute, submit_edit, or submit_evaluation calls here
         # and add new handles to pending.
         use_selection(outcome.value)
 ```
@@ -316,8 +318,8 @@ corsi/
             └── session.py               # Native continuous session driver
 tests/
 ├── unit_tests/
-│   ├── agents/jiuwenswarm/              # Resource loading, env, and backend runs
-│   └── adapters/workers/jiuwenswarm/    # Editing, Broker, and receipt behavior
+│   ├── harness/jiuwenswarm/             # Resource loading, env, and backend runs
+│   └── adapters/worker/jiuwenswarm/     # Editing, Broker, and receipt behavior
 └── system_tests/harness/jiuwenswarm/     # Assembly, real backend calls, and recovery
 ```
 
@@ -447,7 +449,7 @@ def broker_requirements(cls, config):
     }
 ```
 
-- Custom images must supply `/opt/corsi-env/bin/python` and be listed in host `CORSI_TRUSTED_TASK_IMAGES`.
+- Custom images must supply `/opt/corsi-env/bin/python` and be permitted by the target container runtime or external Broker configuration.
 - When calling `BrokerClient.execute(request, artifact_archive=archive)`, pass `CORSI_EXECUTION_ID` into `execution_id` and clamp timeouts to the earlier of the current timeout and `CORSI_EXECUTION_DEADLINE`.
 - Report container infrastructure failures via `AdapterError(..., fatal=True, facts=...)`, preserving known usage and published artifact references.
 

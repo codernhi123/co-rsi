@@ -117,7 +117,7 @@ def test_agent_invokes_cannforge_with_each_snapshot_brief(scene, tmp_path):
     changed_brief = b"# brief\nNew harness instructions.\n"
     edited = scene["store"].save(build_snapshot({"brief.md": FileState(changed_brief)}))
     bundles = set()
-    for snapshot_id, brief in ((scene["snapshot_id"], BRIEF), (edited.snapshot_id, changed_brief)):
+    for snapshot_id, brief in ((scene["snapshot_id"], BRIEF), (edited.snapshot_id, changed_brief)):  # test-lint: allow-loop (executes two snapshots and compares resulting bundle digests)
         receipt = target.execute(snapshot_id, task, timeout=60)
         result = _execution_result(receipt, task, snapshot_id, target)
         assert result["status"] == "completed" and result["elapsed"] >= 0

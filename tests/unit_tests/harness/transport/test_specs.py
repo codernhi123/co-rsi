@@ -11,7 +11,7 @@ from corsi.harness.transport.specs import build_acp_spawn_spec
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
+@pytest.mark.parametrize(  # test-lint: allow-large-table (all built-in ACP backends and aliases)
     ("backend", "expected_command"),
     [
         ("liteagent", ("corsi", "liteagent-acp")),

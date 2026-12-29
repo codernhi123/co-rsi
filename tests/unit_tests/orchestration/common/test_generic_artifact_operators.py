@@ -10,8 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
-from corsi.contracts.models import DiagnosisReport, ScopeView
+from corsi.contracts.models import DiagnosisReport, OperatorContext, ScopeView
 from corsi.orchestration.operator.diagnose.artifact import ArtifactAgentDiagnoser, ArtifactDiagnoser
 from corsi.orchestration.operator.optimize.artifact import ArtifactAgent, ArtifactPatch
 from corsi.orchestration.operator.optimize.artifact_single import (
@@ -73,12 +72,12 @@ def test_diagnosis_and_patch_use_task_owned_context():
     diagnosis = ArtifactDiagnoser().diagnose(
         ScopeView("parent", candidate.files),
         rollout,
-        DiagnoseContext(call_id="diagnose", model=model, record=records.__setitem__),
+        OperatorContext(call_id="diagnose", llm=model, record=records.__setitem__),
     )
     ArtifactPatch().optimize(
         candidate,
         diagnosis,
-        OptimizeContext(call_id="optimize", model=model, record=records.__setitem__),
+        OperatorContext(call_id="optimize", llm=model, record=records.__setitem__),
     )
     assert candidate.files[path] == b"improved"
     assert len(seen) == 2
@@ -158,10 +157,10 @@ def test_single_patch_shares_runtime_hooks_but_binds_each_role_objective():
         patch.optimize(
             candidate,
             DiagnosisReport(candidate.parent_id, "Review"),
-            OptimizeContext(
+            OperatorContext(
                 call_id=role,
                 config={"agent_id": role},
-                model=Model(),
+                llm=Model(),
                 record=lambda *_: None,
             ),
         )
@@ -215,7 +214,7 @@ assert f"USER OBJECTIVE:\\nObjective for {role}\\n" in Path(prompt).read_text()
         agent.optimize(
             candidate,
             DiagnosisReport(candidate.parent_id, "Review"),
-            OptimizeContext(call_id=role, config={"agent_id": role}, record=lambda *_: None),
+            OperatorContext(call_id=role, config={"agent_id": role}, record=lambda *_: None),
         )
         return candidate.read_bytes(f"{role}.py")
 
@@ -253,7 +252,7 @@ def test_single_session_isolates_concurrent_roles_and_reuses_their_turns(tmp_pat
         session.optimize(
             candidate,
             DiagnosisReport(candidate.parent_id, "Review"),
-            OptimizeContext(
+            OperatorContext(
                 call_id=f"attempt-{turn}-agent-{role}",
                 config={"agent_id": role, "run_id": "run",
                         "worker_session": '["run","optimize","optimize",0]'},
@@ -264,7 +263,7 @@ def test_single_session_isolates_concurrent_roles_and_reuses_their_turns(tmp_pat
         return records["session-continuity"]["sequence"]
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        for turn in (0, 1):
+        for turn in (0, 1):  # test-lint: allow-loop (sequential turns share session state to verify turn reuse)
             calls = [executor.submit(optimize, role, turn) for role in ("alpha", "beta")]
             assert [call.result() for call in calls] == [turn + 1] * 2
     for role in ("alpha", "beta"):
@@ -305,12 +304,12 @@ else:
     diagnosis = ArtifactAgentDiagnoser(**config).diagnose(
         ScopeView("parent", files),
         dict(split="train", snapshot_id="parent", items=[]),
-        DiagnoseContext(call_id="diagnosis", record=records.__setitem__),
+        OperatorContext(call_id="diagnosis", record=records.__setitem__),
     )
     assert "knowledge" in diagnosis.summary and files["main.py"] == b"old"
     candidate = Candidate(files)
     ArtifactAgent(**config).optimize(
-        candidate, diagnosis, OptimizeContext(call_id="modify", record=records.__setitem__)
+        candidate, diagnosis, OperatorContext(call_id="modify", record=records.__setitem__)
     )
     assert candidate.files["main.py"] == b"improved"
 

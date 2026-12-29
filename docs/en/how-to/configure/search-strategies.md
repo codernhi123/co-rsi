@@ -11,7 +11,7 @@ This guide explains how to choose and configure `default`, `rrsi` (quality-cost 
 | `tree_exploration` | Multi-parent parallel exploration with complementary directions | Batch parent selection → joint diagnosis → parallel implementation → unified formal commit |
 
 - **Prerequisites**: Complete [source installation](../setup/install.md#install-from-source) and prepare a runnable Target, Benchmark, Worker, model credentials, and a `Scope`-compliant initial snapshot.
-- **Not applicable**: Start with [First evolution](../../tutorial/01-first-evolution.md) for basic onboarding. For all 17 built-in algorithm orchestrators, see [Orchestrator catalog](../../reference/orchestrator-catalog.md).
+- **Not applicable**: Start with [First evolution](../../tutorial/01-first-evolution.md) for basic onboarding. For all 21 built-in algorithm orchestrators, see [Orchestrator catalog](../../reference/orchestrator-catalog.md).
 
 ## Steps
 

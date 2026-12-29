@@ -62,6 +62,8 @@ def method_recipe(method, path=None, *, sources=None):
 
 def configure(config, *, sources=None, method=None):
     """Resolve an Experiment's selected method overlay before validating bindings."""
+    import re
+
     from corsi.adapters.benchmark.pinned_data import full_pool
     from corsi.application.experiment import _merge
     from corsi.application.recipe.loader import infer_strategy
@@ -78,12 +80,16 @@ def configure(config, *, sources=None, method=None):
     if override["use"] not in ("default", use):
         raise ValueError(f"orchestrator.use conflicts with method Recipe {use}")
     roles, fixed = operator_slots(use)
+    allow_extended = load(use).allow_extended_readonly_roles
     if not isinstance(override["operators"], dict):
         raise ValueError("orchestrator.operators must be a mapping")
     for stage in override["operators"]:
-        if stage in fixed or stage not in roles:
-            reason = "fixed by this orchestrator" if stage in fixed else "not called by this orchestrator"
-            raise ValueError(f"orchestrator.operators.{stage}: {reason}")
+        if stage in fixed:
+            raise ValueError(f"orchestrator.operators.{stage}: fixed by this orchestrator")
+        if stage not in roles:
+            if allow_extended and isinstance(stage, str) and re.fullmatch(r"[a-z][a-z0-9_]*", stage):
+                continue
+            raise ValueError(f"orchestrator.operators.{stage}: not called by this orchestrator")
     flow_config = load(use).normalize_config(_merge(definition["config"], override["config"]))
     flow_config.pop("seed", None)
     scope_modules = (config.get("scope") or {}).get("modules")

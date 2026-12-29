@@ -80,7 +80,8 @@ def test_invalid_attempts_fail_before_state_creation(tmp_path, attempt):
 
 def test_predispatch_failure_is_safe_but_does_not_replay_attempt(tmp_path):
     m = manager(tmp_path)
-    with pytest.raises(RuntimeError, match="preflight"):
+
+    def fail_predispatch():
         with m.turn(attempt_id="attempt-0", parent_snapshot="a" * 64) as lease:
             receipt(
                 lease,
@@ -90,6 +91,9 @@ def test_predispatch_failure_is_safe_but_does_not_replay_attempt(tmp_path):
                 native_session_id=None,
             )
             raise RuntimeError("preflight")
+
+    with pytest.raises(RuntimeError, match="preflight"):
+        fail_predispatch()
     assert read_json(m.state_file)["status"] == "ready"
     assert read_json(m.state_file)["sequence"] == 0
     with pytest.raises(ValueError, match="already dispatched"):
@@ -101,10 +105,14 @@ def test_predispatch_failure_is_safe_but_does_not_replay_attempt(tmp_path):
 
 def test_completed_import_failure_records_failed_but_session_is_safe(tmp_path):
     m = manager(tmp_path)
-    with pytest.raises(RuntimeError, match="Scope"):
+
+    def fail_after_finish():
         with m.turn(attempt_id="attempt-0", parent_snapshot="a" * 64) as lease:
             finish(lease)
             raise RuntimeError("Scope")
+
+    with pytest.raises(RuntimeError, match="Scope"):
+        fail_after_finish()
     state = read_json(m.state_file)
     assert state["status"] == "ready"
     assert state["native_session_id"] == "native-1"
@@ -114,10 +122,14 @@ def test_completed_import_failure_records_failed_but_session_is_safe(tmp_path):
 @pytest.mark.parametrize("field,value", [("scope_id", "other-run")])
 def test_mismatched_receipt_blocks(tmp_path, field, value):
     m = manager(tmp_path)
-    with pytest.raises(ValueError, match="receipt identity"):
+
+    def deliver_mismatched():
         with m.turn(attempt_id="attempt-0", parent_snapshot="a" * 64) as lease:
             receipt(lease, **{field: value})
             lease.validate_delivery()
+
+    with pytest.raises(ValueError, match="receipt identity"):
+        deliver_mismatched()
     assert read_json(m.state_file)["status"] == "blocked"
 
 

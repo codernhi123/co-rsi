@@ -631,12 +631,18 @@ class ArtifactStageOptimizer:
     def __init__(self, log_file: str | None = None):
         self.log_file = log_file
 
-    def optimize(self, workspace, diagnosis, ctx):
+    def edit(self, workspace, request, ctx):
+        from corsi.contracts.models import EditReceipt
+
+        self.optimize(workspace, request, ctx, coevolution_handoff=getattr(request, "coevolution_handoff", None))
+        return EditReceipt(summary="artifact")
+
+    def optimize(self, workspace, diagnosis, ctx, *, coevolution_handoff=None):
         from corsi.orchestration.operator._artifact_task import files_of, harness_guidance
 
-        del diagnosis
+        del diagnosis, ctx
         guidance = harness_guidance(files_of(workspace), ["agent_harness/*.md"], access=workspace.access)
-        handoff = ctx.inputs.get("coevolution_handoff") if isinstance(ctx.inputs, Mapping) else None
+        handoff = coevolution_handoff
         if self.log_file:
             payload = dict(
                 stage="artifact",
@@ -665,9 +671,15 @@ class HarnessGuidanceOptimizer:
     def __init__(self, log_file: str | None = None):
         self.log_file = log_file
 
-    def optimize(self, workspace, diagnosis, ctx):
-        del diagnosis
-        handoff = ctx.inputs.get("coevolution_handoff") if isinstance(ctx.inputs, Mapping) else None
+    def edit(self, workspace, request, ctx):
+        from corsi.contracts.models import EditReceipt
+
+        self.optimize(workspace, request, ctx, coevolution_handoff=getattr(request, "coevolution_handoff", None))
+        return EditReceipt(summary="harness")
+
+    def optimize(self, workspace, diagnosis, ctx, *, coevolution_handoff=None):
+        del diagnosis, ctx
+        handoff = coevolution_handoff
         if self.log_file:
             with Path(self.log_file).open("a", encoding="utf-8") as fh:
                 fh.write(

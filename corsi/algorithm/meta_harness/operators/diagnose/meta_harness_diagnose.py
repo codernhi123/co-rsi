@@ -54,17 +54,19 @@ def _parse_json_reply(reply):
 
 
 def _invoke_messages(ctx, name, system_message, user_message):
-    if ctx.record is None or (ctx.ask is None and ctx.model is None):
+    if ctx.record is None or ctx.llm is None:
         raise ValueError("Managed model and artifact capabilities are required")
     messages = [
         dict(role="system", content=system_message),
         dict(role="user", content=user_message),
     ]
-    if ctx.ask is not None:
-        raw = ctx.ask(f"{system_message}\n\n{user_message}")
-    else:
-        response = asyncio.run(ctx.model.invoke(messages=messages))
+    if callable(getattr(ctx.llm, "invoke", None)):
+        response = asyncio.run(ctx.llm.invoke(messages=messages))
         raw = getattr(response, "content", response)
+    elif callable(getattr(ctx.llm, "ask", None)):
+        raw = ctx.llm.ask(f"{system_message}\n\n{user_message}")
+    else:
+        raise ValueError("Managed model client must provide invoke() or ask()")
     text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
     ctx.record(name, dict(system=system_message, user=user_message, reply=text))
     return text
@@ -99,23 +101,49 @@ class MetaHarnessDiagnose(DiagnoseOperator):
                 return parsed, last_reply
         return None, last_reply
 
+    def run(self, request, ctx):
+        parent = request.parent
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        stage_notes = dict(getattr(request, "stage_notes", None) or {})
+        return self._diagnose_input(parent, report, ctx, stage_notes=stage_notes)
+
     def diagnose(self, parent, rollout, ctx):
-        meta = dict(ctx.inputs) if getattr(ctx, "inputs", None) else {}
-        experience = meta.get("experience") or {}
-        iteration = int(meta.get("iteration", 1))
-        max_iterations = int(meta.get("max_iterations", 1))
-        slot_index = int(meta.get("slot_index", 1))
-        candidates_per_iteration = int(meta.get("candidates_per_iteration", 1))
-        recent_axes = list(meta.get("recent_axes") or ())
-        domain_profile = str(meta.get("domain_profile", "general"))
-        info_mode = str(meta.get("proposer_info_mode", experience.get("info_mode", "full")))
-        pareto_mode = str(meta.get("pareto_mode", experience.get("pareto_mode", "accuracy_cost")))
-        primary_metric = str(meta.get("primary_metric", "score"))
-        direction = str(meta.get("direction", experience.get("direction", "maximize")))
-        parent_name = str(meta.get("parent_name", "root"))
-        anti_param = bool(meta.get("anti_parameter_tuning", True))
-        anti_overfit = bool(meta.get("anti_overfitting", True))
-        max_attempts = int(meta.get("diagnose_max_attempts", self.max_attempts))
+        return self._diagnose_input(parent, rollout, ctx, stage_notes={})
+
+    def _diagnose_input(self, parent, rollout, ctx, *, stage_notes):
+        del rollout
+        cfg = dict(getattr(ctx, "config", None) or {})
+        experience = stage_notes.get("experience") or {}
+        iteration = int(stage_notes.get("iteration", cfg.get("iteration", 1)))
+        max_iterations = int(stage_notes.get("max_iterations", cfg.get("max_iterations", 1)))
+        slot_index = int(stage_notes.get("slot_index", cfg.get("slot_index", 1)))
+        candidates_per_iteration = int(
+            stage_notes.get("candidates_per_iteration", cfg.get("candidates_per_iteration", 1))
+        )
+        recent_axes = list(stage_notes.get("recent_axes") or ())
+        domain_profile = str(stage_notes.get("domain_profile") or cfg.get("domain_profile") or "general")
+        info_mode = str(
+            stage_notes.get("proposer_info_mode")
+            or cfg.get("proposer_info_mode")
+            or experience.get("info_mode", "full")
+        )
+        pareto_mode = str(
+            stage_notes.get("pareto_mode")
+            or cfg.get("pareto_mode")
+            or experience.get("pareto_mode", "accuracy_cost")
+        )
+        primary_metric = str(stage_notes.get("primary_metric") or cfg.get("primary_metric") or "score")
+        direction = str(
+            stage_notes.get("direction") or cfg.get("direction") or experience.get("direction", "maximize")
+        )
+        parent_name = str(stage_notes.get("parent_name") or cfg.get("parent_name") or "root")
+        anti_param = bool(stage_notes.get("anti_parameter_tuning", cfg.get("anti_parameter_tuning", True)))
+        anti_overfit = bool(stage_notes.get("anti_overfitting", cfg.get("anti_overfitting", True)))
+        raw_max_attempts = stage_notes.get("diagnose_max_attempts")
+        if raw_max_attempts is None:
+            raw_max_attempts = cfg.get("diagnose_max_attempts")
+        max_attempts = int(self.max_attempts if raw_max_attempts is None else raw_max_attempts)
 
         frontier = experience.get("frontier") or {}
         best_info = frontier.get("_best") or {}

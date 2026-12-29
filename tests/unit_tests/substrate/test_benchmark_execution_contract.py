@@ -50,16 +50,19 @@ def test_execution_spec_and_task_wire_preserve_text_defaults():
     )
 
 
-def test_execution_spec_rejects_invalid_descriptors():
-    for conditions in (
+@pytest.mark.parametrize(
+    "conditions",
+    [
         {"workspace": None},
         {"workspace": {"kind": "git", "mount": "/tmp"}},
         {"result": PATCH},
         {"result": {"kind": []}},
         {"result": {"kind": "unknown"}},
-    ):
-        with pytest.raises(ValueError):
-            execution_spec(conditions)
+    ],
+)
+def test_execution_spec_rejects_invalid_descriptors(conditions):
+    with pytest.raises(ValueError):
+        execution_spec(conditions)
 
 
 def test_preparation_validates_task_receipt_and_selected_target(tmp_path):
@@ -107,20 +110,26 @@ def test_preparation_validates_task_receipt_and_selected_target(tmp_path):
         _validate_prepared(prepared, tmp_path, config)
 
 
-def test_declared_text_requires_an_answer_and_does_not_collect_a_patch():
+@pytest.mark.parametrize("conditions", [{"result": TEXT}, {"workspace": GIT}])
+def test_declared_text_requires_an_answer_and_does_not_collect_a_patch(conditions):
     task = Task("id", "content", "test", {"prompt": "Inspect"})
     receipt = dict(output={}, status="completed", elapsed=0.1, answer="found")
     target = Target()
-    for conditions in ({"result": TEXT}, {"workspace": GIT}):
-        spec = execution_spec(conditions)
-        result = _execution_result(receipt, task, "snapshot", target, spec=spec)
-        assert result["answer"] == "found"
-        assert "result_artifacts" not in result
-        without_answer = dict(receipt)
-        del without_answer["answer"]
-        with pytest.raises(ValueError, match="requires a text result"):
-            _execution_result(without_answer, task, "snapshot", target, spec=spec)
-        assert _execution_result(without_answer, task, "snapshot", target)["payload"] == {}
+    spec = execution_spec(conditions)
+    result = _execution_result(receipt, task, "snapshot", target, spec=spec)
+    assert result["answer"] == "found"
+    assert "result_artifacts" not in result
+    without_answer = dict(receipt)
+    del without_answer["answer"]
+    with pytest.raises(ValueError, match="requires a text result"):
+        _execution_result(without_answer, task, "snapshot", target, spec=spec)
+    assert _execution_result(without_answer, task, "snapshot", target)["payload"] == {}
+
+
+def test_declared_patch_requires_named_git_patch():
+    task = Task("id", "content", "test", {"prompt": "Inspect"})
+    receipt = dict(output={}, status="completed", elapsed=0.1, answer="found")
+    target = Target()
     with pytest.raises(ValueError, match="requires a named Git patch"):
         _execution_result(
             receipt,

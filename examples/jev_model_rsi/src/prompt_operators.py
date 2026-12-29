@@ -1,7 +1,7 @@
 """Diagnose and revise the LiteAgent prompt during joint evolution."""
 
-from corsi.contracts.interfaces import DiagnoseContext, DiagnoseOperator, OptimizeContext, OptimizeOperator
-from corsi.contracts.models import DiagnosisReport, ScopeView
+from corsi.contracts.interfaces import DiagnoseOperator, OptimizeOperator
+from corsi.contracts.models import DiagnosisReport, OperatorContext, ScopeView
 from corsi.substrate.configuration import fields
 
 
@@ -12,7 +12,7 @@ class HybridHarnessPromptDiagnoser(DiagnoseOperator):
     def normalize_config(cls, config: dict, *, base_dir=None) -> dict:
         return fields(config, {})
 
-    def diagnose(self, parent: ScopeView, rollout: dict, ctx: DiagnoseContext) -> DiagnosisReport:
+    def diagnose(self, parent: ScopeView, rollout: dict, ctx: OperatorContext) -> DiagnosisReport:
         failed = [
             item["task_id"]
             for item in rollout.get("items") or ()
@@ -34,7 +34,7 @@ class HybridHarnessPromptOptimizer(OptimizeOperator):
     def __init__(self, *, mode: str = "add_verify_rule") -> None:
         self.mode = mode
 
-    def optimize(self, workspace, diagnosis: DiagnosisReport, ctx: OptimizeContext) -> None:
+    def optimize(self, workspace, diagnosis: DiagnosisReport, ctx: OperatorContext) -> None:
         assert workspace.access("prompts/system.md") == "editable"
         current = workspace.read_bytes("prompts/system.md").decode("utf-8")
         if self.mode == "add_verify_rule":

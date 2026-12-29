@@ -52,14 +52,14 @@ INIT: 评估初始主干 root (Train B_dev + Held-out Val 合并基线) -> 初�
 - **CO-RSI 角色映射**：
   - `Scope`：支持任意声明的可编辑组件与子树（`scope_limit: {editable: any, readonly: any}`，允许受控子树通配符），底座 `ScopeGuard` 强制替代原仓库的 `protected_paths` 篡改校验；
   - `Target`：冻结任务评估器与运行环境，在 Train（充当 `B_dev`）和 Held-out Validation（充当合并门禁 `B_test`）上独立评估候选快照；
-  - `Worker`：Coordinator 阶段使用 `arbor_coordinator`（受管文本模型调用，负责规划、提炼、洞见回传与决策）；Executor 阶段默认使用 `direct_llm_patch`（跨平台单步补丁），在 Linux/容器环境下亦可切换为 `arbor_executor`（基于 `AgenticMutator` 的 Coding Agent）。
+  - `Worker`：Coordinator 阶段拆分为 `arbor_planner`（`diagnose` 槽位，负责规划）、`arbor_distiller`（`distiller` 只读槽位，负责 LLM 提炼并写入 `Insight`）、`arbor_propagator`（`propagator` 只读槽位，负责洞见回传）与 `arbor_decider`（`decider` 只读槽位，负责剪枝/停止决策）；Executor 阶段默认使用 `direct_llm_patch`（跨平台单步补丁），在 Linux/容器环境下亦可切换为 `arbor_executor`（基于 `AgenticMutator` 的 Coding Agent）。
 
 ## 使用
 
 ### 接入方式
 
 - **Experiment 单文件配置（推荐）**：设置 `target.kind: agent`、`scope`（`editable` / `modules`）与 `orchestrator.use: arbor`，参见 SearchQA 对照示例 [liteagent-searchqa-arbor.yaml](../../../examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-arbor.yaml)。
-- **Recipe 组合**：将 [recipe.yaml](recipe.yaml) 合入完整 Recipe，默认绑定 `orchestrator.use: arbor`、`diagnose: arbor_coordinator`、`optimize: direct_llm_patch` 与 `filter: resource_guard`；需要 Coding Agent 编辑代码仓库时，可将 `optimize` 替换为 `arbor_executor`。
+- **Recipe 组合**：将 [recipe.yaml](recipe.yaml) 合入完整 Recipe，默认绑定 `orchestrator.use: arbor`、`diagnose: arbor_planner`、`distiller: arbor_distiller`、`propagator: arbor_propagator`、`decider: arbor_decider`、`optimize: direct_llm_patch` 与 `filter: resource_guard`；需要 Coding Agent 编辑代码仓库时，可将 `optimize` 替换为 `arbor_executor`。
 
 ### 前置约束
 
@@ -67,7 +67,7 @@ INIT: 评估初始主干 root (Train B_dev + Held-out Val 合并基线) -> 初�
    - `Train` 与 `Validation` 均必须非空：`Train` 承担 Arbor 的 `B_dev` 探索与反思反馈，`Validation` 承担 Held-out Merge Gate 准入验证（仅暴露标量分与是否晋升，不泄露逐题轨迹）；
    - `Test` 严格密封，仅在运行结束后由框架审计入口（`--audit-final`）执行。
 2. **Worker 能力要求**：
-   - 默认路径（`arbor_coordinator` + `direct_llm_patch`）仅需 OpenAI 兼容文本模型 Worker，跨 Windows/Linux 通用；
+   - 默认路径（`arbor_planner` / `arbor_distiller` / `arbor_propagator` / `arbor_decider` + `direct_llm_patch`）仅需 OpenAI 兼容文本模型 Worker，跨 Windows/Linux 通用；
    - Coding Agent 路径（`arbor_executor`）需配置对应的 Agentic Worker 后端与隔离执行环境；
    - 并发 `max_workers > 1` 时，`loop.scheduling.quotas.search.frontier` 与 `compute.slots` 均须 $\ge \text{max\_workers}$。
 3. **Target 与 Scope 边界**：
@@ -126,8 +126,8 @@ corsi report --output local_runs/searchqa/arbor --format json
 
 | 未对齐内容 | 原论文/官方仓库行为 | CO-RSI 现状 | 原因 | 对算法效果的影响 | 如果要对齐需要做的事情 |
 | --- | --- | --- | --- | --- | --- |
-| Executor 内部多轮「编辑 → 本地 `E_dev` 自测 → 诊断修复」闭环（含 `RunTraining`） | 论文 Algorithm 1 第 17–19 行与 `src/executor/prompts.py`：每个 Executor 在隔离 git worktree 内运行多轮 ReAct 工具循环，可先在少量样本 sanity check、再跑完整 `E_dev`，遇到报错或代码路径未生效时在同一次派发内反复调试修复，直至验证通过或触达 `executor_max_turns`。 | 受管 `Optimize`（`direct_llm_patch` / `arbor_executor`）完成编辑并提交快照后，由框架内核统一执行 `Filter`、可选 `smoke_eval_size` 预筛与全量 `Train` 评估；若失败则标记为 `needs_retry`，由编排器在后续轮次基于已有快照 `code_ref` 携带报错上下文发起受管重试（至多 `max_retries` 次）。 | 框架当前仅在 `Filter` 阶段提供 `TrainProbe`，尚未在 `Optimize` 阶段向 Executor 暴露可重复调用的受管 Train 试跑与长时训练探针接口（见 `GAP-003`）。 | 对于需要多轮编译/运行报错才能调通的复杂源码修改（如训练脚本或内核算子），单次提交失败率可能高于原版内循环自修复，需要依赖 `needs_retry` 跨轮修复从而多消耗少量 Coordinator 轮次。 | **底座能力补齐**：在 `OptimizeContext` 引入受管 `TrainProbe`（及可选长时任务进度回传），允许 Executor 在单次受管尝试内执行“编辑 → 冒烟/Train 试跑 → 修复”闭环并统一纳入计量与隔离。 |
-| Coordinator 跨轮持久单会话 ReAct 与 4 层上下文压缩（含 `prune_ideate_context`） | 原仓库 `src/coordinator/orchestrator.py` 用单一长生命周期 ReAct Agent 自主调用 `TreeView`/`TreeAddNode`/`TreePrune`/`RunExecutor`/`GitMergeBranch` 等 15+ 工具，依赖 4 层对话压缩并在每次 `TreeAddNode` 后原地裁剪 IDEATE 草稿。 | 由确定性 `ArborOrchestrator` 托管持久化 `IdeaTree`（随 `commit_round` 归档），按 6 步 Arbor Cycle 分阶段调用受管 `ArborCoordinator`（`plan` / `distill` / `propagate` / `decide`）执行结构化规划、提炼、洞见回传与决策。 | CO-RSI 编排内核采用确定性阶段调度与稳定调用键以保障 `--resume` 无重复扣费及严格计费归因，尚未提供带跨轮 KV-cache 与框架工具回调的持久会话型 Coordinator 运行时（见 `GAP-004`）。 | 原论文明确指出压缩后持久化 `IdeaTree` 本身即是权威状态，分阶段调用天然消除了 IDEATE 草稿膨胀且避免工具误用；但在极长视野探索中缺少 Coordinator 自主多次 `Read`/`Grep` 查码再决策的即兴灵活性。 | **底座能力补齐**：在编排运行时提供支持受管工具回调与状态检查点的长生命周期 Agentic Coordinator 协议，使工具调用与对话检查点原生兼容 `--resume` 与计量。 |
+| Executor 内部多轮「编辑 → 本地 `E_dev` 自测 → 诊断修复」闭环（含 `RunTraining`） | 论文 Algorithm 1 第 17–19 行与 `src/executor/prompts.py`：每个 Executor 在隔离 git worktree 内运行多轮 ReAct 工具循环，可先在少量样本 sanity check、再跑完整 `E_dev`，遇到报错或代码路径未生效时在同一次派发内反复调试修复，直至验证通过或触达 `executor_max_turns`。 | 受管 `Optimize`（`direct_llm_patch` / `arbor_executor`）完成编辑并提交快照后，由框架内核统一执行 `Filter`、可选 `smoke_eval_size` 预筛与全量 `Train` 评估；若失败则标记为 `needs_retry`，由编排器在后续轮次基于已有快照 `code_ref` 携带报错上下文发起受管重试（至多 `max_retries` 次）。 | 框架当前仅在 `Filter` 阶段提供 Train 子集探针，尚未在 `Optimize` 阶段向 Executor 暴露可重复调用的受管 Train 试跑与长时训练探针接口（见 `GAP-003`）。 | 对于需要多轮编译/运行报错才能调通的复杂源码修改（如训练脚本或内核算子），单次提交失败率可能高于原版内循环自修复，需要依赖 `needs_retry` 跨轮修复从而多消耗少量 Coordinator 轮次。 | **底座能力补齐**：在 `OperatorContext` 引入受管 Train 子集探针（及可选长时任务进度回传），允许 Executor 在单次受管尝试内执行“编辑 → 冒烟/Train 试跑 → 修复”闭环并统一纳入计量与隔离。 |
+| Coordinator 跨轮持久单会话 ReAct 与 4 层上下文压缩（含 `prune_ideate_context`） | 原仓库 `src/coordinator/orchestrator.py` 用单一长生命周期 ReAct Agent 自主调用 `TreeView`/`TreeAddNode`/`TreePrune`/`RunExecutor`/`GitMergeBranch` 等 15+ 工具，依赖 4 层对话压缩并在每次 `TreeAddNode` 后原地裁剪 IDEATE 草稿。 | 由确定性 `ArborOrchestrator` 托管持久化 `IdeaTree`（随 `commit_round` 归档），按 6 步 Arbor Cycle 分阶段调用受管 `ArborPlanner`（`plan`）、`ArborDistiller`（`distill`）、`ArborPropagator`（`propagate`）与 `ArborDecider`（`decide`）执行结构化规划、提炼、洞见回传与决策。 | CO-RSI 编排内核采用确定性阶段调度与稳定调用键以保障 `--resume` 无重复扣费及严格计费归因，尚未提供带跨轮 KV-cache 与框架工具回调的持久会话型 Coordinator 运行时（见 `GAP-004`）。 | 原论文明确指出压缩后持久化 `IdeaTree` 本身即是权威状态，分阶段调用天然消除了 IDEATE 草稿膨胀且避免工具误用；但在极长视野探索中缺少 Coordinator 自主多次 `Read`/`Grep` 查码再决策的即兴灵活性。 | **底座能力补齐**：在编排运行时提供支持受管工具回调与状态检查点的长生命周期 Agentic Coordinator 协议，使工具调用与对话检查点原生兼容 `--resume` 与计量。 |
 | 外部文献检索 `SearchAgent`（`SearchIdeaContext` / `ResearchSearch` / `alphaXiv`）与跨运行 `EXPERIENCE.md` | 官方仓库提供可选后台 `SearchAgent`（通过 `alphaXiv`/Web 检查新颖性与先验文献）及跨独立运行的 `EXPERIENCE.md` 经验召回。 | 未接入外网文献搜索与跨运行记忆复用；所有探索严格基于当前运行的 `IdeaTree` 与 Train 公开证据。 | CO-RSI 评测沙箱默认禁止外部互联网检索以防止 Benchmark 数据泄露/污染（且原仓库 `SearchConfig.grounded_ideation` 亦默认关闭以保证 benchmark 公平性）。 | 对受控 Benchmark 公平对比无负面影响（与原论文主实验关闭 `grounded_ideation` 一致）；开放式科研场景若需文献查新，则缺少外部先验。 | **刻意不对齐（隔离契约）**：保持基准测试离线防污染边界；开放式科研可按需通过受管外置只读工具或独立插件扩展。 |
 | Held-out Merge Gate 使用 `Validation` 替代 `B_test`（Test 严格密封） | 原论文在开发/测试二切分（`B_dev` / `B_test`）下由 `GitMergeBranch` 在合并门禁中直接跑 `B_test` 决定是否晋升主干，最终报告 `test_trunk_score`。 | 依据 CO-RSI S-05 三分评估契约，合并门禁改在独立 `Validation` 切分上执行（仅消费汇总标量分 `val_score` 决定晋升，绝不向模型暴露 Val 逐题轨迹），真正的 `Test` 严格密封留待 `--audit-final` 最终单次评测。 | 遵循 S-05 三分评估引擎规约，防止在最终报告测试集上因多次合并筛选产生选择偏差，保证仓库内所有算法公平可比。 | 与原论文“防 Dev 过拟合”的机制目标完全等价，且通过独立 Sealed Test 进一步消除多次 Merge Gate 对最终测试集的过拟合风险。 | **刻意不对齐（隔离契约）**：保持 Train / Validation / Sealed Test 三分隔离契约。 |
 | 原论文 AO Task Suite 6 个基准与 MLE-Bench Lite 专属适配器 | 论文评估覆盖 NanoGPT-Bench、autoresearch、Terminal-Bench 2.0、BrowseComp、Search-Agent/Math-Reasoning Data Synthesis 与 MLE-Bench Lite，并配带 `mle_kaggle.yaml` 等领域 Plugin。 | 算法包保持 Benchmark 无关，直接运行在 CO-RSI 已内置的 `searchqa`、`aime`、`swebench`、`hotpotqa`、`appworld` 等基准上；上述 7 个原论文基准尚未接入。 | 独立数据集与 Benchmark 适配器归属 `corsi-adapter` 单独维护，不耦合在算法包内。 | 不影响核心 HTR 算法在已接入 Harness/代码基准上的有效性与公平对照；若要直接复现论文表格原数值，需先补齐对应 Benchmark。 | **Benchmark 补齐**：按 `corsi-adapter` 规范分别接入 BrowseComp、Terminal-Bench 2.0、NanoGPT-Bench、autoresearch 或 MLE-Bench Lite 适配器。 |

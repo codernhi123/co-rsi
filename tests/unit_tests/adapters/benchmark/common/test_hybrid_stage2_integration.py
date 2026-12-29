@@ -630,7 +630,7 @@ def test_diagnoser_and_gate_operators_across_three_modes(tmp_path):
             }
         ],
     }
-    for diag_mode in ("official", "self", "hybrid"):
+    for diag_mode in ("official", "self", "hybrid"):  # test-lint: allow-loop (verifies leak filtering across all 3 modes on shared integrated rollout)
         summary_str = HybridCoPlayDiagnoser(mode=diag_mode).diagnose(parent, rollout_with_leak, ctx).summary
         assert "NL_ASSERTIONS" not in summary_str
         parsed_diag = json.loads(summary_str)
@@ -791,7 +791,7 @@ def test_equal_budget_excerpt_retains_middle_key_calls_and_receipts() -> None:
     }
 
     excerpts = {}
-    for mode in ("official", "self", "hybrid"):
+    for mode in ("official", "self", "hybrid"):  # test-lint: allow-loop (collects excerpts across all 3 modes to assert cross-mode equality)
         summary = json.loads(HybridCoPlayDiagnoser(mode=mode).diagnose(parent, rollout, ctx).summary)
         ex = summary["items"][0]["trajectory_excerpt"]
         excerpts[mode] = ex
@@ -1241,3 +1241,109 @@ def test_personamem_ablation_repro_preparation_and_mode_selection(tmp_path) -> N
     assert off_sel["snapshot_id"] == "s_high_off_low_q"
     assert self_sel["snapshot_id"] == "s_high_q_balanced"
     assert hyb_sel["snapshot_id"] == "s_high_q_balanced"
+
+    no_prior_meta = prepare_ablation_workspace(
+        tmp_path / "pm2_no_prior",
+        mock_dataset=True,
+        validate_recipes=True,
+        use_paradigm_priors=False,
+    )
+    assert no_prior_meta["use_paradigm_priors"] is False
+    np_rows, no_prior_info = unpack(json.loads(Path(no_prior_meta["manifest_path"]).read_bytes()))
+    assert no_prior_info["provenance"].startswith("no_prior:")
+    np_check_ids = {chk["id"] for row_item in np_rows for chk in row_item["plan"]["checks"]}
+    import yaml
+
+    np_hybrid_doc = yaml.safe_load(Path(no_prior_meta["recipes"]["hybrid"]).read_text(encoding="utf-8"))
+    assert set(np_hybrid_doc["reward"]["mechanism_check_ids"]) <= np_check_ids
+
+
+def test_propose_self_supervised_allows_disabling_paradigm_priors(tmp_path):
+    import pytest
+
+    from corsi.adapters.benchmark.judge.planning import propose_self_supervised
+
+    captured_prompts: list[str] = []
+
+    class _StubJudgeClient:
+        provider = "stub"
+        model = "compiler"
+
+        def complete(self, messages, timeout):
+            _ = timeout
+            captured_prompts.append(str(messages[0].get("content") or ""))
+            payload = json.dumps(
+                {
+                    "task_id": "t_np",
+                    "checks": [
+                        {
+                            "id": "chk_out",
+                            "source": "Write report.txt",
+                            "method": "contains",
+                            "evidence": ["priv_ev"],
+                            "required": True,
+                            "weight": 1,
+                            "params": {"text": "SUMMARY"},
+                            "feedback": True,
+                        }
+                    ],
+                }
+            )
+            return payload, attempt_usage(12, 8, 0)
+
+    ev_specs = [
+        {"id": "pub_ev", "source": "answer", "name": "answer", "format": "text", "selector": {}, "public": True},
+        {"id": "priv_ev", "source": "reference", "name": "secret", "format": "text", "selector": {}, "public": False},
+    ]
+    refs = {"secret": {"text": "gold", "public": False}}
+
+    with pytest.raises(ValueError, match="boolean"):
+        propose_self_supervised(
+            _StubJudgeClient(),
+            task_id="t_np",
+            requirements="Write report.txt",
+            evidence=ev_specs,
+            references=refs,
+            split="train",
+            use_paradigm_priors="false",
+        )
+
+    lessons_file = tmp_path / "lessons.jsonl"
+    lessons_file.write_text(
+        json.dumps({"task_id": "t_prev", "check_id": "chk_strict", "receipt": "over-strict"}) + "\n",
+        encoding="utf-8",
+    )
+    out_no_prior = propose_self_supervised(
+        _StubJudgeClient(),
+        task_id="t_np",
+        requirements="Write report.txt",
+        evidence=ev_specs,
+        references=refs,
+        split="train",
+        file_paths=("report.csv",),
+        false_kill_lessons_path=lessons_file,
+        use_paradigm_priors=False,
+    )
+    assert out_no_prior["status"] == "ok"
+    assert out_no_prior["draft"]["provenance"] == "no_prior_self_supervised"
+    # Public feedback sanitization still applies when priors are disabled
+    assert out_no_prior["draft"]["rows"][0]["plan"]["checks"][0]["feedback"] is False
+
+    out_with_prior = propose_self_supervised(
+        _StubJudgeClient(),
+        task_id="t_np",
+        requirements="Write report.txt",
+        evidence=ev_specs,
+        references=refs,
+        split="train",
+        file_paths=("report.csv",),
+        false_kill_lessons_path=lessons_file,
+        use_paradigm_priors=True,
+    )
+    assert out_with_prior["status"] == "ok"
+    assert out_with_prior["draft"]["provenance"] == "paradigm_self_supervised"
+    assert len(captured_prompts) == 2
+    assert "DOMAIN GRADER PARADIGM REFERENCE" not in captured_prompts[0]
+    assert "chk_strict" in captured_prompts[0]
+    assert "DOMAIN GRADER PARADIGM REFERENCE" in captured_prompts[1]
+    assert "chk_strict" in captured_prompts[1]

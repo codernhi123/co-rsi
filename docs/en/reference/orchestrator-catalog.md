@@ -1,6 +1,6 @@
 # Built-in orchestrators and algorithms
 
-This page is the single source of truth for Co-RSI's 29 built-in orchestrators (`corsi.orchestration.orchestrator.BUILTINS`) and 23 directories under `corsi/algorithm/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
+This page is the single source of truth for Co-RSI's 30 built-in orchestrators (`corsi.orchestration.orchestrator.BUILTINS`) and 23 directories under `corsi/algorithm/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
 
 ## General-purpose orchestrators
 
@@ -12,6 +12,7 @@ This page is the single source of truth for Co-RSI's 29 built-in orchestrators (
 | `artifact_group` | General | Coordinate collaborative optimization of group artifacts | [artifact_group.py](../../../corsi/orchestration/orchestrator/artifact_group.py) |
 | `tree_exploration` | General | Organize multi-parent tree exploration | [tree_exploration.py](../../../corsi/orchestration/orchestrator/tree_exploration.py) |
 | `composite` | General | Compose stages as a sequence, DAG, or agent router with per-stage Scope | [composite.py](../../../corsi/orchestration/orchestrator/composite.py) |
+| `six_stage` | General | Six-stage evolution orchestrator built on orthogonal primitives (`compute`/`edit`/`rollout`/`evaluate`/`retain`) and `RunState` | [six_stage.py](../../../corsi/orchestration/orchestrator/six_stage.py) |
 | `pipeline` | Compat | Compatibility entry for legacy pipeline Recipes (new runs use platform execution) | [pipeline.py](../../../corsi/orchestration/orchestrator/pipeline.py) |
 
 ## Algorithm orchestrators

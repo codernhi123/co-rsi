@@ -21,6 +21,7 @@ from corsi.algorithm.evo_harness.shared import (
     truncate,
 )
 from corsi.contracts.interfaces import OptimizeOperator
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, EditReceipt, EditTask
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.worker_capability import invoke_worker
 from corsi.substrate.configuration import fields
@@ -45,22 +46,67 @@ class EvoHarnessCurator(OptimizeOperator):
     retry_safe = False
     required_capabilities = ("model",)
     train_only_context = True
-    required_plan_format = PLAN
 
     @classmethod
     def normalize_config(cls, config, *, base_dir):
         return fields(config, {})
 
+    def edit(self, workspace, request, ctx):
+        if isinstance(request, EditTask):
+            feedback = "\n".join(request.feedback)
+            summary = f"{request.instruction}\n{feedback}".strip()
+            findings = (
+                (
+                    DiagnosticFinding(
+                        observation=request.instruction[:200] or "edit task",
+                        hypothesis=summary[:200] or "apply requested edit",
+                        task_ids=(),
+                        paths=tuple(request.focus_paths),
+                        components=(),
+                        insufficient_evidence="",
+                    ),
+                )
+                if request.focus_paths
+                else ()
+            )
+            diagnosis = DiagnosisReport(
+                parent_snapshot_id=workspace.parent_id,
+                summary=summary,
+                findings=findings,
+            )
+            notes = dict(request.stage_notes or {})
+        else:
+            diagnosis = request
+            notes = {}
+        self.optimize(workspace, diagnosis, ctx, evo_harness=notes.get("evo_harness"))
+        return EditReceipt(summary=diagnosis.summary[:200])
+
     @staticmethod
-    def optimize(candidate, diagnosis, ctx):
+    def optimize(candidate, diagnosis, ctx, *, evo_harness=None):
+        def _fallback():
+            from corsi.orchestration.operator.optimize.llm_patch_mutator import LLMPatchMutator
+
+            LLMPatchMutator("Update skills based on the edit instruction.").optimize(candidate, diagnosis, ctx)
+
         try:
             plan = json.loads(diagnosis.summary)
         except (TypeError, ValueError) as exc:
+            if getattr(ctx, "llm", None) is not None:
+                _fallback()
+                return
             raise InvalidOperatorOutput("Evo-Harness curator requires JSON diagnosis plan") from exc
         if not isinstance(plan, dict) or plan.get("schema") != PLAN:
+            if getattr(ctx, "llm", None) is not None:
+                _fallback()
+                return
             raise InvalidOperatorOutput("Evo-Harness curator requires its reflection plan")
+        if evo_harness is None:
+            if getattr(ctx, "llm", None) is not None:
+                _fallback()
+                return
+            raise InvalidOperatorOutput("EvoHarnessCurator requires evo_harness config in stage_notes")
 
-        config = ctx.inputs["evo_harness"]
+        config = evo_harness
         layout = config["skill_layout"]
         max_skills_per_topic = config["max_skills_per_topic"]
         max_general_skills = config["max_general_skills"]

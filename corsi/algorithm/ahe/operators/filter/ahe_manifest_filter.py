@@ -7,7 +7,7 @@ from corsi.orchestration.operator.filter.resource_guard import ResourceGuard
 
 def check_manifest_paths(paths, diff):
     """Require the AHE attribution paths to match the managed candidate diff."""
-    if not isinstance(paths, list):
+    if not isinstance(paths, (list, tuple)):
         return Decision(False, "AHE manifest must contain a list of changes")
     for path in paths:
         try:
@@ -26,8 +26,43 @@ def check_manifest_paths(paths, diff):
 class AHEManifestFilter(ResourceGuard):
     implementation_dependencies = (check_manifest_paths,)
 
-    def check(self, parent, candidate, diff, rollout, ctx):
-        result = super().check(parent, candidate, diff, rollout, ctx)
+    def run(self, request, ctx):
+        diff_obj = getattr(request, "diff", ())
+        diff = getattr(diff_obj, "files", diff_obj)
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        return self.check(
+            request.parent,
+            request.candidate,
+            diff,
+            report,
+            ctx,
+            candidate_values=getattr(request, "candidate_values", None),
+            reference_values=getattr(request, "reference_values", ()),
+            declared_paths=getattr(request, "declared_paths", None),
+        )
+
+    def check(
+        self,
+        parent,
+        candidate,
+        diff,
+        rollout,
+        ctx,
+        *,
+        candidate_values=None,
+        reference_values=(),
+        declared_paths=None,
+    ):
+        result = super().check(
+            parent,
+            candidate,
+            diff,
+            rollout,
+            ctx,
+            candidate_values=candidate_values,
+            reference_values=reference_values,
+        )
         if not result.accepted:
             return result
-        return check_manifest_paths(ctx.inputs.get("declared_paths"), diff)
+        return check_manifest_paths(declared_paths, diff)

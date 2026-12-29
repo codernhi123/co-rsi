@@ -12,15 +12,17 @@ from corsi.algorithm.meta_harness.experience_fs import (
     materialize_experience_dir,
     render_experience_for_prompt,
 )
-from corsi.algorithm.meta_harness.operators.diagnose.meta_harness_diagnose import MetaHarnessDiagnose
+from corsi.algorithm.meta_harness.operators.diagnose.meta_harness_diagnose import (
+    MetaHarnessDiagnose,
+)
 from corsi.algorithm.meta_harness.operators.optimize.meta_harness_agentic_proposer import (
     MetaHarnessAgenticProposer,
     parse_proposal_block,
 )
 from corsi.algorithm.meta_harness.pareto import build_frontier_document, compute_pareto_frontier
 from corsi.algorithm.meta_harness.prompt_templates import slot_focus_hint
-from corsi.contracts.interfaces import DiagnoseContext
-from corsi.contracts.models import ScopeView
+from corsi.contracts.models import DiagnoseInput, OperatorContext, ScopeView
+from corsi.contracts.validation import validate_diagnosis
 
 
 def test_config_validation_and_prepare():
@@ -148,10 +150,16 @@ def test_meta_harness_diagnose_retry_and_proposal_artifact():
         )
 
     parent = ScopeView(snapshot_id="root", files={"prompts/system.md": b"Original prompt"})
-    ctx = DiagnoseContext(
+    ctx = OperatorContext(
         call_id="c1",
         config={},
-        inputs=dict(
+        record=lambda name, value: recorded.__setitem__(name, value),
+        llm=SimpleNamespace(ask=fake_ask),
+    )
+    req = DiagnoseInput(
+        parent=parent,
+        rollout={},
+        stage_notes=dict(
             experience={"frontier": {}, "evolution_summary": [], "reports": {}, "candidates": [], "info_mode": "full"},
             iteration=1,
             max_iterations=3,
@@ -160,11 +168,10 @@ def test_meta_harness_diagnose_retry_and_proposal_artifact():
             parent_name="baseline_root",
             diagnose_max_attempts=2,
         ),
-        record=lambda name, value: recorded.__setitem__(name, value),
-        ask=fake_ask,
     )
     op = MetaHarnessDiagnose(max_evidence_chars=8000, max_attempts=2)
-    report = op.diagnose(parent, {}, ctx)
+    report = op.run(req, ctx)
+    validate_diagnosis(report, parent_id=parent.snapshot_id, task_ids=(), paths=tuple(parent.files))
     assert len(calls) == 2
     assert "checklist" in report.plan.lower()
     assert recorded["meta-harness-proposal"]["axis"] == "exploration"
@@ -177,21 +184,20 @@ def test_agentic_proposer_prepare_session_and_parse_block(tmp_path):
     prompt_file = state / "TASK.md"
     prompt_file.write_text("BASE TASK\n", encoding="utf-8")
 
-    ctx = SimpleNamespace(
-        inputs=dict(
-            experience={
-                "frontier": {"_best": {"candidate": "root", "score": 0.5}},
-                "evolution_summary": [],
-                "reports": {},
-                "candidates": [],
-            },
-            slot_index=2,
-            candidates_per_iteration=3,
-            recent_axes=["exploitation", "exploitation", "exploitation"],
-        )
+    ctx = OperatorContext(call_id="opt")
+    meta = dict(
+        experience={
+            "frontier": {"_best": {"candidate": "root", "score": 0.5}},
+            "evolution_summary": [],
+            "reports": {},
+            "candidates": [],
+        },
+        slot_index=2,
+        candidates_per_iteration=3,
+        recent_axes=["exploitation", "exploitation", "exploitation"],
     )
     proposer = MetaHarnessAgenticProposer()
-    proposer.prepare_session(tmp_path / "workspace", state, prompt_file, ctx)
+    proposer.prepare_session(tmp_path / "workspace", state, prompt_file, ctx, meta=meta)
     text = prompt_file.read_text(encoding="utf-8")
     assert "Meta-Harness proposer instructions" in text
     assert "Anti-parameter-tuning rules" in text
@@ -201,3 +207,27 @@ def test_agentic_proposer_prepare_session_and_parse_block(tmp_path):
     assert block == {"hypothesis": "h1", "axis": "exploration"}
     assert parse_proposal_block("no tag here") is None
     assert "exploration" in slot_focus_hint(1, 1, ["exploitation", "exploitation", "exploitation"])
+
+
+def test_meta_harness_diagnose_empty_stage_notes_fallback():
+    parent = ScopeView(snapshot_id="root", files={"prompts/system.md": b"Base prompt"})
+    reply = json.dumps(
+        dict(
+            hypothesis="Fallback hypothesis.",
+            axis="exploitation",
+            failure_evidence=["No traces available"],
+            components=["prompt"],
+            plan="Refine prompt clarity.",
+        )
+    )
+    ctx = OperatorContext(
+        call_id="c-empty",
+        config={},
+        record=lambda _name, _value: None,
+        llm=SimpleNamespace(ask=lambda _prompt: reply),
+    )
+    report = MetaHarnessDiagnose(max_evidence_chars=4000, max_attempts=1).run(
+        DiagnoseInput(parent=parent, rollout={}), ctx
+    )
+    validate_diagnosis(report, parent_id="root", task_ids=(), paths=("prompts/system.md",))
+    assert "Fallback hypothesis." in report.summary

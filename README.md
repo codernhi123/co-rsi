@@ -14,7 +14,7 @@
 
 ## Co-RSI engine architecture
 
-Artifacts, agent harnesses, and models can evolve independently or collaboratively within a unified lineage, `Train / Validation / Test` split isolation, and strict `ScopeGuard` writeback checks. Co-RSI `v0.1.0` converges on an **`Application + Kernel + Substrate`** 11-package layout (`corsi/`).
+Artifacts, agent harnesses, and models can evolve independently or collaboratively within a unified lineage, `Train / Validation / Test` split isolation, and strict `ScopeGuard` writeback checks. Co-RSI `v0.1.0` converges on an **`Application + Kernel + Substrate`** 12-package layout (`corsi/`).
 
 ![Co-RSI collaborative self-improvement architecture](docs/en/images/architecture/architecture-overview.svg)
 
@@ -28,8 +28,8 @@ Artifacts, agent harnesses, and models can evolve independently or collaborative
 
 ## Core features
 
-- **Zero-clone packaging & CLI.** `corsi doctor`, `corsi init`, `corsi plan`, `corsi evaluate`, `corsi run`, `corsi report`, `corsi example fetch`, `corsi harness`, and `corsi image`.
-- **Six GA algorithms + extensible registry.** Built-in `GEPA`, `ACE`, `AHE`, `OPRO`, `RRSI`, and `SkillOpt` via `orchestrator.preset`, plus 12 Experimental algorithms.
+- **Zero-clone packaging & CLI.** `corsi doctor`, `corsi init`, `corsi plan`, `corsi evaluate`, `corsi run`, `corsi report`, `corsi example fetch`, and `corsi harness` (optional OCI sandbox image: `containers/liteagent.Dockerfile`).
+- **Six GA algorithms + extensible registry.** Built-in `GEPA`, `ACE`, `AHE`, `OPRO`, `RRSI`, and `SkillOpt` via `orchestrator.preset`, plus 16 Experimental algorithms.
 - **Checkpoints & resume.** Persist `schema_version`, `corsi_version`, and frozen identities after every stage for idempotent `corsi run --resume`.
 - **Standalone RSI Lab.** Start `corsi-lab` in any working directory (including an empty directory) to inspect templates, runs, comparisons, and interactive ACP sessions in the browser.
 
@@ -50,7 +50,7 @@ cd co-rsi
 uv sync --locked
 ```
 
-See [Install Co-RSI](docs/en/how-to/setup/install.md) for mirror (`CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, `CORSI_APT_MIRROR`) and proxy setup.
+See [Install Co-RSI](docs/en/how-to/setup/install.md) for mirror (`UV_DEFAULT_INDEX`/`UV_INDEX_URL`/`PIP_INDEX_URL`) and proxy (`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`) setup when building the optional `liteagent` image from source.
 
 ---
 
@@ -84,7 +84,7 @@ Start from any workspace directory (including an empty directory) — the defaul
 corsi-lab
 ```
 
-Open **<http://127.0.0.1:8080>** for Co-RSI Agent (`#/agent`, backed by the unified `/api/interactive/*` ACP contract with the built-in LiteAgent or an external ACP command) or switch directly to the manual workbench (`#/lab`). Open **Model settings** (`#/settings`) to save a Chat Completions endpoint, model name, and key (shared across planner, Target, and Worker, or assigned separately). The built-in LiteAgent runs natively without requiring openJiuwen. See [Run in the Browser](docs/en/how-to/setup/run-in-browser.md), [Service & Assistant Configuration](corsi/lab/README.md), and [Optional WorkSwarm Integration](plugins/rsi-lab/README.md).
+Open **<http://127.0.0.1:8080>** for Co-RSI Agent (`#/agent`, backed by the unified `/api/experiment-assistant` API with SSE streaming and single-process `AcpPlannerDriver`, using built-in LiteAgent or an external ACP command) or switch directly to the manual workbench (`#/lab`). Open **Model settings** (`#/settings`) to save a Chat Completions endpoint, model name, and key (shared across planner, Target, and Worker, or assigned separately). The built-in LiteAgent runs natively without requiring openJiuwen. See [Run in the Browser](docs/en/how-to/setup/run-in-browser.md), [Service & Assistant Configuration](corsi/lab/README.md), and [Optional WorkSwarm Integration](plugins/rsi-lab/README.md).
 
 ---
 

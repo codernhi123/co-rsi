@@ -42,6 +42,8 @@ class CommandSession:
         self._cwd = cwd
         self._sandbox = sandbox
         self._active_stream: Any | None = None
+        self._active_proc: asyncio.subprocess.Process | None = None
+        self._active_proc_identity: dict[str, Any] | None = None
 
     @property
     def session_id(self) -> str:
@@ -58,22 +60,41 @@ class CommandSession:
         self._active_stream = stream
         chunks: list[bytes] = []
         try:
-            async def _exchange() -> int:
-                if text:
-                    await stream.write_line(text.encode("utf-8"))
-                finish = getattr(stream, "finish_stdin", None)
-                if callable(finish):
-                    await finish()
-                else:
-                    proc = getattr(stream, "process", None)
-                    stdin = getattr(proc, "stdin", None)
-                    if stdin is not None and not stdin.is_closing():
-                        stdin.close()
+            async def _write_stdin() -> None:
+                try:
+                    if text:
+                        await stream.write_line(text.encode("utf-8"))
+                except OSError:
+                    pass
+                finally:
+                    finish = getattr(stream, "finish_stdin", None)
+                    if callable(finish):
+                        with contextlib.suppress(OSError):
+                            await finish()
+                    else:
+                        proc = getattr(stream, "process", None)
+                        stdin = getattr(proc, "stdin", None)
+                        if stdin is not None and not stdin.is_closing():
+                            stdin.close()
+
+            async def _read_stdout() -> None:
                 while True:
                     line = await stream.read_line()
                     if line is None:
                         break
                     chunks.append(line)
+
+            async def _exchange() -> int:
+                writer = asyncio.create_task(_write_stdin())
+                reader = asyncio.create_task(_read_stdout())
+                try:
+                    await asyncio.gather(writer, reader)
+                except BaseException:
+                    for task in (writer, reader):
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(writer, reader, return_exceptions=True)
+                    raise
                 proc = getattr(stream, "process", None)
                 if proc is not None:
                     return int(await proc.wait())
@@ -129,17 +150,79 @@ class CommandSession:
                 stderr_text = result.stderr
                 returncode = result.exit_code
         else:
+            from corsi.substrate.process.process_scope import (
+                async_admission,
+                confirm_outer_scope_empty,
+                register_outer_scope,
+                safe_killpg,
+                safe_process_identity,
+            )
+
             env = minimal_environment()
             env.update({str(k): str(v) for k, v in self._spawn_spec.env.items()})
-            proc = await asyncio.create_subprocess_exec(
-                *self._spawn_spec.command,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(self._cwd),
-                env=env,
-                start_new_session=True,
-            )
+            outer_env = os.environ.get("CORSI_EXECUTION_SCOPES")
+            outer_scopes = Path(outer_env) if outer_env else None
+            scope_record: Path | None = None
+            proc_identity: dict[str, Any] | None = None
+            async with async_admission(outer_scopes):
+                proc = await asyncio.create_subprocess_exec(
+                    *self._spawn_spec.command,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(self._cwd),
+                    env=env,
+                    start_new_session=True,
+                )
+                proc_identity = safe_process_identity(proc.pid)
+                self._active_proc = proc
+                self._active_proc_identity = proc_identity
+                try:
+                    scope_record = register_outer_scope(proc.pid, source="command-transport")
+                except BaseException:
+                    safe_killpg(proc.pid, proc_identity, signal.SIGKILL, reaped=proc.returncode is not None)
+                    with contextlib.suppress(OSError):
+                        await proc.wait()
+                    self._active_proc = None
+                    self._active_proc_identity = None
+                    raise
+
+            async def _drain_and_confirm() -> None:
+                from corsi.substrate.process.supervision import process_alive
+
+                nonlocal proc_identity
+                if proc_identity is None and proc.returncode is None:
+                    proc_identity = safe_process_identity(proc.pid)
+                if proc.returncode is None:
+                    safe_killpg(proc.pid, proc_identity, signal.SIGTERM, reaped=False)
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    except TimeoutError:
+                        pass
+                safe_killpg(proc.pid, proc_identity, signal.SIGKILL, reaped=proc.returncode is not None)
+                if proc.returncode is None:
+                    with contextlib.suppress(TimeoutError, OSError):
+                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+                deadline = time.monotonic() + 2.0
+                while True:
+                    try:
+                        os.killpg(proc.pid, 0)
+                        group_alive = True
+                    except ProcessLookupError:
+                        group_alive = False
+                    except PermissionError:
+                        group_alive = True
+                    except OSError:
+                        group_alive = False
+                    if not process_alive(proc.pid) and not group_alive:
+                        if scope_record is None or not scope_record.exists():
+                            return
+                        if confirm_outer_scope_empty(scope_record):
+                            return
+                    if time.monotonic() >= deadline:
+                        return
+                    await asyncio.sleep(0.02)
+
             try:
                 if timeout_sec is not None:
                     stdout_b, stderr_b = await asyncio.wait_for(
@@ -149,19 +232,20 @@ class CommandSession:
                 else:
                     stdout_b, stderr_b = await proc.communicate(text.encode("utf-8"))
             except TimeoutError as exc:
-                with contextlib.suppress(ProcessLookupError, OSError):
-                    os.killpg(proc.pid, signal.SIGTERM)
-                try:
-                    await asyncio.wait_for(proc.wait(), timeout=2.0)
-                except TimeoutError:
-                    with contextlib.suppress(ProcessLookupError, OSError):
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    with contextlib.suppress(OSError):
-                        await proc.wait()
+                await _drain_and_confirm()
                 raise TransportInterruptedError(
                     f"Command prompt timed out after {timeout_sec}s",
                     timed_out=True,
                 ) from exc
+            except BaseException:
+                await _drain_and_confirm()
+                raise
+            else:
+                await _drain_and_confirm()
+            finally:
+                if self._active_proc is proc:
+                    self._active_proc = None
+                    self._active_proc_identity = None
             output = stdout_b.decode("utf-8", errors="replace")
             stderr_text = stderr_b.decode("utf-8", errors="replace")
             returncode = proc.returncode
@@ -182,11 +266,29 @@ class CommandSession:
         )
 
     async def cancel(self, *, grace_timeout_sec: float = 3.0) -> None:
-        del grace_timeout_sec
+        from corsi.substrate.process.process_scope import safe_killpg, safe_process_identity
+
         stream = self._active_stream
         if stream is not None:
             self._active_stream = None
             await stream.close()
+        proc = self._active_proc
+        proc_identity = self._active_proc_identity
+        if proc is not None:
+            self._active_proc = None
+            self._active_proc_identity = None
+            if proc_identity is None and proc.returncode is None:
+                proc_identity = safe_process_identity(proc.pid)
+            if proc.returncode is None:
+                safe_killpg(proc.pid, proc_identity, signal.SIGTERM, reaped=False)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=max(0.0, grace_timeout_sec))
+                except TimeoutError:
+                    pass
+            safe_killpg(proc.pid, proc_identity, signal.SIGKILL, reaped=proc.returncode is not None)
+            if proc.returncode is None:
+                with contextlib.suppress(TimeoutError, OSError):
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
 
     async def close(self) -> None:
         await self.cancel()

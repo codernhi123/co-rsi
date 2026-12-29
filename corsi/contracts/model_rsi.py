@@ -351,7 +351,7 @@ class ModelCatalogReadPort(Protocol):
 
 
 class TrainerPort(Protocol):
-    """Managed training & weight-merging capability injected into OptimizeContext."""
+    """Managed training & weight-merging capability injected into OperatorContext."""
 
     def train(
         self,

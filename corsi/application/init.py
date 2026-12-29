@@ -1,8 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Initialize a clean blank CO-RSI project directory with no bundled example dependency."""
+"""Initialize clean blank CO-RSI project directories for agent or custom workspace evolution."""
 
 from __future__ import annotations
 
+import keyword
 import re
 import shutil
 import tempfile
@@ -10,6 +11,16 @@ from pathlib import Path
 
 import yaml
 
+from corsi.application.custom_template import (
+    CUSTOM_ENV_EXAMPLE as CUSTOM_ENV_EXAMPLE,
+)
+from corsi.application.custom_template import (
+    CUSTOM_EVALUATOR,
+    CUSTOM_OPERATORS,
+    CUSTOM_ORCHESTRATOR,
+    CUSTOM_README,
+    CUSTOM_SEED_SOLUTION,
+)
 from corsi.application.plan import build_plan
 
 ENV_EXAMPLE = """\
@@ -45,12 +56,28 @@ corsi example fetch searchqa --dest ./examples/searchqa
 """
 
 _NAME_RE = re.compile(r"[^a-z0-9-]+")
+_PKG_RE = re.compile(r"[^a-z0-9_]+")
+_SUPPORTED_TEMPLATES = ("agent", "custom")
 
 
 def _project_name(target: Path) -> str:
     cleaned = _NAME_RE.sub("-", target.name.strip().lower()).strip("-")
     cleaned = re.sub(r"-{2,}", "-", cleaned)
     return cleaned or "my-corsi-project"
+
+
+def _package_name(project_name: str) -> str:
+    cleaned = _PKG_RE.sub("_", project_name.strip().lower()).strip("_")
+    cleaned = re.sub(r"_{2,}", "_", cleaned)
+    if not cleaned:
+        cleaned = "custom"
+    if cleaned[0].isdigit():
+        cleaned = f"ws_{cleaned}"
+    if not cleaned.endswith("_rsi"):
+        cleaned = f"{cleaned}_rsi"
+    if keyword.iskeyword(cleaned) or not cleaned.isidentifier():
+        cleaned = f"ws_{cleaned}"
+    return cleaned
 
 
 def _ensure_dir_writable(target: Path, *, force: bool) -> None:
@@ -74,39 +101,179 @@ def _promote_staging_dir(staging_dir: Path, dest: Path, *, force: bool) -> None:
     shutil.move(str(staging_dir), str(dest))
 
 
+def _custom_recipe_doc(project_name: str, package_name: str) -> dict:
+    return {
+        "name": project_name,
+        "pythonpath": ["."],
+        "target": {
+            "kind": "workspace",
+            "source": "seed",
+            "include": ["solution.py"],
+            "adapter": {
+                "module": "corsi.adapters.target.command",
+                "name": "LocalCommandTarget",
+                "config": {
+                    "command": ["python3", "solution.py"],
+                },
+            },
+        },
+        "worker": {
+            "client": {
+                "module": "corsi.substrate.metering.model_client",
+                "name": "AgentCoreClient",
+                "config": {
+                    "model": "gpt-4o-mini",
+                    "client_provider": "OpenAI",
+                    "api_base": "https://api.openai.com/v1",
+                    "api_key_env": "CORSI_MODEL_API_KEY",
+                },
+            },
+            "provider": "openai-compatible",
+            "model_name": "gpt-4o-mini",
+        },
+        "scope": {
+            "editable": ["solution.py"],
+            "readonly": [],
+            "no_access": [],
+        },
+        "orchestrator": {
+            "module": f"{package_name}.orchestrator",
+            "name": "TargetSeekingOrchestrator",
+            "config": {
+                "target_score": 1.0,
+            },
+            "operators": {
+                "rollout": {
+                    "use": "full_or_random_sampler",
+                    "config": {"sample_size": 4},
+                },
+                "optimize": {
+                    "module": f"{package_name}.operators",
+                    "name": "PromptedPatchMutator",
+                },
+                "filter": {
+                    "use": "resource_guard",
+                },
+                "gate": {
+                    "module": f"{package_name}.operators",
+                    "name": "StrictMarginGate",
+                    "config": {
+                        "primary_metric": "score",
+                        "min_margin": 0.0,
+                    },
+                },
+            },
+        },
+        "evaluation": {
+            "benchmark": {
+                "use": "local_command",
+                "config": {
+                    "script": "benchmarks/evaluator.py",
+                    "primary_metric": "score",
+                },
+            }
+        },
+        "loop": {
+            "max_attempts": 5,
+        },
+    }
+
+
+def _populate_custom_staging(staging: Path, project_name: str, package_name: str) -> Path:
+    recipe_doc = _custom_recipe_doc(project_name, package_name)
+    recipe_file = staging / "recipe.yaml"
+    recipe_file.write_text(yaml.safe_dump(recipe_doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    (staging / ".env.example").write_text(CUSTOM_ENV_EXAMPLE, encoding="utf-8")
+    (staging / "README.md").write_text(
+        CUSTOM_README.format(name=project_name, package=package_name),
+        encoding="utf-8",
+    )
+
+    seed_dir = staging / "seed"
+    seed_dir.mkdir(parents=True, exist_ok=True)
+    (seed_dir / "solution.py").write_text(CUSTOM_SEED_SOLUTION, encoding="utf-8")
+
+    bench_dir = staging / "benchmarks"
+    bench_dir.mkdir(parents=True, exist_ok=True)
+    (bench_dir / "evaluator.py").write_text(CUSTOM_EVALUATOR, encoding="utf-8")
+
+    pkg_dir = staging / package_name
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "__init__.py").write_text(
+        f'"""Custom CO-RSI orchestrator and operators for {project_name}."""\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "operators.py").write_text(CUSTOM_OPERATORS, encoding="utf-8")
+    (pkg_dir / "orchestrator.py").write_text(
+        CUSTOM_ORCHESTRATOR.replace("{package}", package_name),
+        encoding="utf-8",
+    )
+    return recipe_file
+
+
 def init_project(
     directory: Path = Path("corsi-project"),
     *,
     backend: str = "liteagent",
     preset: str = "gepa",
+    template: str = "agent",
     force: bool = False,
 ) -> dict:
     """Create a blank editable CO-RSI project directory with starter recipe, env template, and README."""
+    if template not in _SUPPORTED_TEMPLATES:
+        allowed = ", ".join(_SUPPORTED_TEMPLATES)
+        raise ValueError(f"Unsupported init template {template!r}; expected one of: {allowed}")
     resolved_dir = Path(directory).expanduser().resolve()
     _ensure_dir_writable(resolved_dir, force=force)
     project_name = _project_name(resolved_dir)
-    recipe_doc = {
-        "name": project_name,
-        "target": {
-            "kind": "agent",
-            "backend": backend,
-        },
-        "orchestrator": {
-            "preset": preset,
-        },
-        "evaluation": {
-            "benchmark": {
-                "use": "searchqa",
-                "profile": "smoke",
-            }
-        },
-    }
 
     resolved_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=resolved_dir.parent, prefix=".init-corsi-") as tmp_root:
         staging = Path(tmp_root) / "project"
         staging.mkdir(parents=True, exist_ok=True)
 
+        if template == "custom":
+            package_name = _package_name(project_name)
+            recipe_file = _populate_custom_staging(staging, project_name, package_name)
+            plan = build_plan(recipe_file)
+            created_files = sorted(
+                path.relative_to(staging).as_posix() for path in staging.rglob("*") if path.is_file()
+            )
+            _promote_staging_dir(staging, resolved_dir, force=force)
+            final_recipe = resolved_dir / "recipe.yaml"
+            return {
+                "name": project_name,
+                "template": template,
+                "package": package_name,
+                "directory": str(resolved_dir),
+                "recipe": str(final_recipe),
+                "backend": None,
+                "preset": None,
+                "orchestrator": plan["orchestrator"].get("display_name"),
+                "files": created_files,
+                "next_steps": [
+                    f"corsi plan --config {final_recipe}",
+                    f"corsi doctor --config {final_recipe} --components",
+                    f"corsi run --config {final_recipe} --output {resolved_dir / 'runs' / 'first'} --audit-final",
+                ],
+            }
+
+        recipe_doc = {
+            "name": project_name,
+            "target": {
+                "kind": "agent",
+                "backend": backend,
+            },
+            "orchestrator": {
+                "preset": preset,
+            },
+            "evaluation": {
+                "benchmark": {
+                    "use": "searchqa",
+                    "profile": "smoke",
+                }
+            },
+        }
         recipe_file = staging / "recipe.yaml"
         recipe_file.write_text(yaml.safe_dump(recipe_doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
         (staging / ".env.example").write_text(ENV_EXAMPLE, encoding="utf-8")

@@ -7,16 +7,16 @@ Co-RSI `v0.1.0` defines release commitments orthogonally across **Maturity (`GA`
 | Capability / Component | Maturity | Distribution | Dependencies | Platform & Release Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **Core CLI workflow** (`doctor`, `init`, `plan`, `prepare`, `evaluate`, `run`, `report`) | **GA** | Built-in | Core | Unified `--config` entrypoint and JSON/text output; works in empty dirs |
-| **Container bootstrap & Broker** (`image list/build/prune`, `framework`) | **GA** | Built-in | Core + Docker | Content-addressed tags; supports mirror/proxy build args |
-| **Standalone workbench** (`corsi-lab`) | **GA** | Built-in | Core | Runs in any workspace directory (including empty dirs) with bundled static UI and `/api/interactive/*` ACP host |
+| **Optional LiteAgent OCI image** (`containers/liteagent.Dockerfile`) | **GA** | Built-in template | Optional + OCI CLI | Built on demand via `docker`/`podman`/`nerdctl`; default zero-image ACP needs no image |
+| **Standalone workbench** (`corsi-lab`) | **GA** | Built-in | Core | Runs in any workspace directory (including empty dirs) with bundled static UI and `/api/experiment-assistant` ACP planner |
 | **Built-in `init` scaffold** (`SearchQA smoke` + `LiteAgent` + `GEPA`) | **GA** | Built-in | Core | `corsi init --dir <dir>` creates an offline-ready starter workspace with zero example archive dependency |
-| **GA examples** (`hello_world`, `searchqa`, `aime`, `workspace_quickstart`) | **GA** | Fetch (`SHA-256`) | Core | All 21 official examples are fetched and digest-verified on demand via `corsi example fetch` |
+| **GA examples** (`hello_world`, `searchqa`, `aime`, `workspace_quickstart`) | **GA** | Fetch (`SHA-256`) | Core | All 24 official examples are fetched and digest-verified on demand via `corsi example fetch` |
 | **Core QA benchmarks** (`hotpotqa`, `nq`, `triviaqa`, `musique`) | **GA** | Built-in | Core | Shared JSONL contract and EM/F1 metrics |
 | **GA algorithms** (`gepa`, `ace`, `ahe`, `opro`, `rrsi`, `skillopt`) | **GA** | Built-in | Core | 15-line `orchestrator.preset` assembly with pre-run compatibility checks |
 | **Agent Harness (GA)**: `liteagent` | **GA** | Built-in | Core | Native support on Linux x86_64 and Apple Silicon |
 | **Agent Harness (GA)**: `jiuwenswarm` | **GA** | Built-in + Setup | Core | Pinned `linux/amd64` + Python 3.12 (cross-arch emulation warning on Apple Silicon) |
-| **Experimental algorithms** (`adas`, `arbor`, `autosaddler`, `darwinx`, `dgm`, `evo_harness`, `evoprompt`, `hgm`, `hyperagents`, `meta_harness`, `model_harness_rsi`, `modular_rsi`) | Experimental | Built-in | Core / Optional | Included in package for research exploration |
-| **Experimental harnesses** (`codex`, `dsh`, `pi`, `claude`, `appworld`, `*-source`) | Experimental | Built-in + Builders | Optional | Install extras / build runtime images on demand |
+| **Experimental algorithms** (`adas`, `arbor`, `autosaddler`, `darwinx`, `dgm`, `dynamic_cheatsheet`, `evo_harness`, `evoprompt`, `harness2`, `hgm`, `hyperagents`, `memevolve`, `meta_harness`, `model_harness_rsi`, `modular_rsi`, `skilladam`) | Experimental | Built-in | Core / Optional | Included in package for research exploration |
+| **Experimental harnesses** (`codex`, `dsh`, `pi`, `claude`, `appworld`, `*-source`) | Experimental | Built-in + Host setup | Optional | Install extras on demand; `*-source` builds use host toolchains + `os_light` (`bwrap` / `sandbox-exec`) |
 | **Experimental commands & orchestrators** (`hotfix`, `meta-agent`, `artifact_group`, `tree_exploration`, `composite`) | Experimental | Built-in | Core | Marked `[Experimental]` in `--help` |
 | **Domain & judge benchmarks** (`configured`, `hybrid`, `humanevalplus`, `ppteval`, etc.) | Experimental | Built-in / Recipe | Core / Optional | Configurable item judges, hybrid checks, code execution, and PPT visual grading |
 | **Domain standalone examples** (`alfworld`, `appworld`, `cannbench`, `harbor`, `jev_model_rsi`, `paper_refinement`, `polyglot`, `spreadsheetbench`, `swebench`, `tau_bench`, `terminal_bench`, games) | Experimental | Fetch (`SHA-256`) | Optional | Self-contained external projects or sandboxed benchmark recipes |
@@ -32,11 +32,11 @@ Co-RSI `v0.1.0` defines release commitments orthogonally across **Maturity (`GA`
 
 ## 3. Mirrors, Proxy & Cross-Architecture FAQ
 
-- **Q1: How do I speed up `corsi image build` behind a mirror or proxy?**
-  Export `CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, `CORSI_APT_MIRROR`, and `HTTP_PROXY`/`HTTPS_PROXY` before running `corsi image build` or `corsi run`.
+- **Q1: How do I speed up building the optional `liteagent` OCI image behind a mirror or proxy?**
+  Pass standard `--build-arg` flags such as `UV_DEFAULT_INDEX`, `UV_INDEX_URL`, `PIP_INDEX_URL`, and `HTTP_PROXY`/`HTTPS_PROXY` to `docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .` (or `podman` / `nerdctl`). Default zero-image ACP runs require no image build.
 - **Q2: Why does `jiuwenswarm` request `linux/amd64` on Apple Silicon?**
   `JiuwenSwarm` pins `linux/amd64` + Python 3.12 runtime artifacts. Use `liteagent` or `workspace_quickstart` for native `arm64` execution, or enable Rosetta/QEMU emulation in Docker Desktop for `jiuwenswarm`.
 - **Q3: Does editing docs or UI copy rebuild container images?**
-  No. Image tags hash only container runtime and lockfile inputs with file-lock deduplication during concurrent builds, and `--resume` preserves the historical image tag.
+  No. Default zero-image ACP runs trigger no image builds at all; explicit `containers/liteagent.Dockerfile` builds copy `pyproject.toml` and `uv.lock` before source files to reuse OCI layer caching.
 - **Q4: How can I use `corsi example fetch` offline?**
   Pass `--source /path/to/archives` pointing to local `.tar.gz` archives and `SHA256SUMS.txt` to retain full `SHA-256` and overwrite checks offline.

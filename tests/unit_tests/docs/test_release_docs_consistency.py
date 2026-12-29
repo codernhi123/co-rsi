@@ -73,7 +73,6 @@ CLI_DOCUMENTED_COMMANDS = (
     "report",
     "example",
     "harness",
-    "image",
     "checkpoint",
     "agent",
     "hotfix",
@@ -149,15 +148,57 @@ def test_third_party_notice_clean_and_synced() -> None:
     assert "Third_Party_Open_Source_Software_Notice.txt" not in force_include
 
 
-def test_cli_reference_matches_live_parser() -> None:
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_cli_reference_matches_live_parser(lang: str) -> None:
     cli_mod = importlib.import_module("corsi.cli.main")
     parser = cli_mod._parser()
     subparsers_action = next(
         action for action in parser._actions if getattr(action, "choices", None) is not None
     )
     live_commands = set(subparsers_action.choices)
-    for lang in ("zh", "en"):
-        cli_doc = (PROJECT / "docs" / lang / "reference" / "cli.md").read_text(encoding="utf-8")
-        for command in CLI_DOCUMENTED_COMMANDS:
-            assert f"`corsi {command}`" in cli_doc, f"Missing `corsi {command}` in {lang}/reference/cli.md"
-            assert command in live_commands, f"Documented command {command!r} missing from live CLI parser"
+    cli_doc = (PROJECT / "docs" / lang / "reference" / "cli.md").read_text(encoding="utf-8")
+    missing_from_doc = [cmd for cmd in CLI_DOCUMENTED_COMMANDS if f"`corsi {cmd}`" not in cli_doc]
+    missing_from_parser = [cmd for cmd in CLI_DOCUMENTED_COMMANDS if cmd not in live_commands]
+    assert not missing_from_doc, f"Missing in {lang}/reference/cli.md: {missing_from_doc}"
+    assert not missing_from_parser, f"Missing from live CLI parser: {missing_from_parser}"
+
+
+def test_algorithm_and_example_counts_match_live_code() -> None:
+    from corsi.application.catalog.catalog import list_examples
+
+    ga_algos = {"gepa", "ace", "ahe", "opro", "rrsi", "skillopt"}
+    algo_dir = PROJECT / "corsi" / "algorithm"
+    actual_algos = sorted(p.name for p in algo_dir.iterdir() if p.is_dir() and not p.name.startswith("__"))
+    exp_algos = [name for name in actual_algos if name not in ga_algos]
+    exp_count = len(exp_algos)
+    fetch_count = len(list_examples(distribution="fetch"))
+
+    readme_en = (PROJECT / "README.md").read_text(encoding="utf-8")
+    readme_zh = (PROJECT / "README.zh.md").read_text(encoding="utf-8")
+    changelog = (PROJECT / "CHANGELOG.md").read_text(encoding="utf-8")
+    matrix_zh = (PROJECT / "docs" / "zh" / "reference" / "support-matrix.md").read_text(encoding="utf-8")
+    matrix_en = (PROJECT / "docs" / "en" / "reference" / "support-matrix.md").read_text(encoding="utf-8")
+
+    assert f"plus {exp_count} Experimental algorithms" in readme_en
+    assert f"保留 {exp_count} 个 Experimental 算法" in readme_zh
+    assert f"{fetch_count} official fetchable examples" in changelog
+    assert f"全量 {fetch_count} 个官方案例" in matrix_zh
+    assert f"All {fetch_count} official examples" in matrix_en
+
+
+@pytest.mark.parametrize(
+    ("label", "rel_path"),
+    [
+        ("CHANGELOG.md", "CHANGELOG.md"),
+        ("zh/support-matrix.md", "docs/zh/reference/support-matrix.md"),
+        ("en/support-matrix.md", "docs/en/reference/support-matrix.md"),
+    ],
+)
+def test_experimental_algorithms_listed_in_release_docs(label: str, rel_path: str) -> None:
+    ga_algos = {"gepa", "ace", "ahe", "opro", "rrsi", "skillopt"}
+    algo_dir = PROJECT / "corsi" / "algorithm"
+    actual_algos = sorted(p.name for p in algo_dir.iterdir() if p.is_dir() and not p.name.startswith("__"))
+    exp_algos = [name for name in actual_algos if name not in ga_algos]
+    text = (PROJECT / rel_path).read_text(encoding="utf-8")
+    missing = [name for name in exp_algos if f"`{name}`" not in text]
+    assert not missing, f"{label} missing Experimental algorithms: {missing}"

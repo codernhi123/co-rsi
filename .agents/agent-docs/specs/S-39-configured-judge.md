@@ -165,7 +165,7 @@ gateway_usage.receipts接收可信且已经settle的网关审计，将逐请求p
 ## 16. 批量检查计划与多题准入
 
 批量输入由任务清单 `tasks` 与按任务 ID 索引的 `matches` 组成。每条任务声明 `task_id`、`split`，
-匹配结果提供 `row`（标准计划、证据、引用、划分）及 `cards`（卡片 ID 到版本字符串）。
+匹配结果提供 `row`（标准计划、证据、引用、划分）及 `cards`（卡片 ID 到版本字符串；`propose_self_supervised` 与 `prepare_batch` 默认 `use_paradigm_priors=True`，显式设 `use_paradigm_priors=False` 时可省略先验卡并以 `no_prior:` provenance 冻结无先验自评批次）。
 调用方负责提供真实版本。批量准备按任务汇总校验错误，拒绝漏题、重题、错配或将私有证据授权给反馈。
 五类确定性检查统一登记输入格式、参数与执行函数。任务配置不能指定可执行导入路径。
 

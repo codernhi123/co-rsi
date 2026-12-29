@@ -7,8 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.algorithm.ahe.operators.filter.ahe_manifest_filter import AHEManifestFilter
-from corsi.contracts.interfaces import FilterContext
-from corsi.contracts.models import ScopeSpec
+from corsi.contracts.models import OperatorContext, ScopeSpec
 from corsi.harness.jiuwenswarm.runtime.skill_tools import checked_skill, skill_identity
 from corsi.orchestration.operator.filter.resource_guard import ResourceGuard
 
@@ -28,19 +27,31 @@ def test_selected_multiple_skill_resources_are_frozen_and_readable(skill_data):
     second.parent.mkdir()
     second.write_text("PUBLIC_REASONING")
     manifest = dict(data_dir=str(data), skill_files=skill_identity(data))
-    for path in (skill, second):
-        assert checked_skill(manifest, dict(file_path=str(path)))["relative"].startswith("skills/")
-    for path in (
-        "../private",
-        "skills/format_rules/SKILL.md",
-        str(data / "private"),
-        str(skill.parent / "../format_rules/SKILL.md"),
-    ):
-        with pytest.raises((ValueError, OSError)):
-            checked_skill(manifest, dict(file_path=path))
+    assert checked_skill(manifest, dict(file_path=str(skill)))["relative"].startswith("skills/")
+    assert checked_skill(manifest, dict(file_path=str(second)))["relative"].startswith("skills/")
     second.write_text("CHANGED")
     with pytest.raises(ValueError, match="identity"):
         checked_skill(manifest, dict(file_path=str(skill)))
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "../private",
+        "skills/format_rules/SKILL.md",
+        "{data}/private",
+        "{skill_parent}/../format_rules/SKILL.md",
+    ],
+)
+def test_checked_skill_rejects_invalid_paths(skill_data, bad_path):
+    data, skill = skill_data
+    second = skill.parents[1] / "reasoning_notes/reference.txt"
+    second.parent.mkdir()
+    second.write_text("PUBLIC_REASONING")
+    manifest = dict(data_dir=str(data), skill_files=skill_identity(data))
+    resolved = bad_path.format(data=data, skill_parent=skill.parent)
+    with pytest.raises((ValueError, OSError)):
+        checked_skill(manifest, dict(file_path=resolved))
 
 
 def test_skill_symlink_is_rejected(skill_data):
@@ -70,12 +81,15 @@ def test_named_skill_accepts_native_frontmatter_newlines(skill_data, newline):
         "skills/format_rules/SKILL.md": skill.read_bytes().replace(b"\n", newline),
     }
     source = SimpleNamespace(files=files)
-    ctx = FilterContext(
+    ctx = OperatorContext(
         call_id="filter",
-        scope=ScopeSpec(("skills/**",)),
-        inputs=dict(candidate_values=files, reference_values=[]),
+        state=SimpleNamespace(scope_spec=ScopeSpec(("skills/**",))),
     )
-    assert ResourceGuard(backend="jiuwenswarm").check(source, source, [], None, ctx).accepted
+    assert (
+        ResourceGuard(backend="jiuwenswarm")
+        .check(source, source, [], None, ctx, candidate_values=files, reference_values=[])
+        .accepted
+    )
 
 
 @pytest.mark.parametrize("failure", ["ahe_manifest"])
@@ -91,13 +105,15 @@ def test_invalid_native_resources_do_not_reach_task(skill_data, failure):
         files[selected] = b"---\nname: format_rules\ndescription: Format\n---\n"
     if failure == "unsafe_config":
         files["agent.yaml"] = b"mode: agent.work.normal\ntools: []\nskills: []\nmodels: {}\n"
-    ctx = FilterContext(
+    ctx = OperatorContext(
         call_id="filter",
-        scope=ScopeSpec(("skills/**", "agent.yaml")),
-        inputs=dict(candidate_values=files, reference_values=[], declared_paths=[]),
+        state=SimpleNamespace(scope_spec=ScopeSpec(("skills/**", "agent.yaml"))),
     )
     guard = AHEManifestFilter if failure == "ahe_manifest" else ResourceGuard
-    verdict = guard(backend="jiuwenswarm").check(parent, SimpleNamespace(files=files), [change], None, ctx)
+    kwargs = dict(candidate_values=files, reference_values=[])
+    if failure == "ahe_manifest":
+        kwargs["declared_paths"] = []
+    verdict = guard(backend="jiuwenswarm").check(parent, SimpleNamespace(files=files), [change], None, ctx, **kwargs)
     expected = {
         "name": "Invalid native Skill metadata or body",
         "empty": "Invalid native Skill metadata or body",

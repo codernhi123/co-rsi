@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from corsi.contracts.interfaces import OptimizeContext
+from corsi.contracts.models import OperatorContext
 from tests.support.paths import PROJECT
 
 
@@ -26,7 +26,7 @@ def config(tmp_path, mode="edit", **session_overrides):
 
 
 def context(scope, records, call_id):
-    return OptimizeContext(
+    return OperatorContext(
         call_id=call_id,
         config=dict(scope=json.dumps(dataclasses.asdict(scope)),
                     worker_session='["test-run","optimize","optimize",0]'),

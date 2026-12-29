@@ -107,19 +107,22 @@ def start(ledger, attempt_id="attempt"):
     return ledger.append(event("attempt_started", f"start-{attempt_id}", attempt_id=attempt_id))
 
 
-def test_readonly_archive_rejects_mutations(ledger):
+@pytest.mark.parametrize(
+    "action",
+    [
+        lambda archive: archive.write_artifact("new.txt", b"x"),
+        lambda archive: archive.append(event("attempt_started", "another-start", attempt_id="another")),
+        lambda archive: archive.repair_tail(),
+    ],
+)
+def test_readonly_archive_rejects_mutations(ledger, action):
     start(ledger)
     directory = ledger.directory
     before = {path.relative_to(directory): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
 
     archive = Archive(directory, "run", read_only=True)
-    for action in (
-        lambda: archive.write_artifact("new.txt", b"x"),
-        lambda: archive.append(event("attempt_started", "another-start", attempt_id="another")),
-        archive.repair_tail,
-    ):
-        with pytest.raises(ArchiveError, match="read-only"):
-            action()
+    with pytest.raises(ArchiveError, match="read-only"):
+        action(archive)
 
     after = {path.relative_to(directory): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
     assert after == before
@@ -206,7 +209,7 @@ def test_select_failure_preserves_partial_facts_and_missing_associations(tmp_pat
 
 def test_stage_facts_are_available_before_the_attempt_finishes(ledger, parent, candidate):
     start(ledger)
-    for stage in ("select", "rollout", "diagnose", "optimize", "filter", "gate"):
+    for stage in ("select", "rollout", "diagnose", "optimize", "filter", "gate"):  # test-lint: allow-loop (appends sequential stages before verifying aggregate count)
         ledger.append(
             event(
                 "stage_result",
@@ -412,10 +415,10 @@ def test_artifact_publication_precedes_reference_and_never_overwrites(ledger):
     assert ledger.get("diagnose")["event"]["artifacts"] == [artifact]
 
 
-def test_invalid_artifact_paths_are_rejected(ledger):
-    for path in ("../escape", "/absolute", "archive.jsonl", "a\\b"):
-        with pytest.raises(ArchiveError):
-            ledger.write_artifact(path, b"content")
+@pytest.mark.parametrize("path", ["../escape", "/absolute", "archive.jsonl", "a\\b"])
+def test_invalid_artifact_paths_are_rejected(ledger, path):
+    with pytest.raises(ArchiveError):
+        ledger.write_artifact(path, b"content")
     assert not ledger.path.exists()
 
 
@@ -449,15 +452,18 @@ def test_artifact_write_failure_leaves_no_success_record_and_retains_orphans(led
     assert storage.sync_directory is original
 
 
-def test_invalid_events_fail_before_append_without_becoming_corruption(ledger):
-    for changes in (
+@pytest.mark.parametrize(
+    "changes",
+    [
         {"record_id": ""},
         {"occurred_at": "2026-11-04"},
         {"kind": "unknown"},
         {"metrics": {"score": float("nan")}},
-    ):
-        with pytest.raises(EventValidationError):
-            ledger.append({**event("attempt_started", "start", attempt_id="a"), **changes})
+    ],
+)
+def test_invalid_events_fail_before_append_without_becoming_corruption(ledger, changes):
+    with pytest.raises(EventValidationError):
+        ledger.append({**event("attempt_started", "start", attempt_id="a"), **changes})
     assert not ledger.path.exists()
     assert ledger.history() == []
 
@@ -604,25 +610,31 @@ def test_partial_append_pauses_and_can_only_be_explicitly_repaired(ledger, monke
     assert ledger.append(terminal)["sequence"] == 3
 
 
-def test_repair_retains_raw_tail_and_never_invents_terminal_or_promotion(tmp_path):
-    for idx, tail in enumerate((b'{"kind":"attempt_finished","status":"promoted"', b'{"message":"unfinished\xe4\xb8')):
-        ledger = Archive(tmp_path / f"tail-{idx}", "run", snapshots={})
-        start(ledger)
-        prefix = ledger.path.read_bytes()
-        with ledger.path.open("ab") as stream:
-            stream.write(tail)
-        with pytest.raises(ArchiveCorruption):
-            ledger.reload()
-        wrapper = ledger.repair_tail()
-        raw = wrapper["event"]["raw"]
-        restored = raw["data"].encode("utf-8") if raw["encoding"] == "utf-8" else base64.b64decode(raw["data"])
-        assert restored == tail
-        assert ledger.path.read_bytes().startswith(prefix)
-        assert len(ledger.query(kind="corrupted_record")) == 1
-        assert ledger.attempt("attempt")["terminal"] is None
-        assert ledger.accepted_versions() == []
-        assert len(ledger.operator_history()) == 1
-        assert ledger.repair_tail() is None
+@pytest.mark.parametrize(
+    ("idx", "tail"),
+    [
+        (0, b'{"kind":"attempt_finished","status":"promoted"'),
+        (1, b'{"message":"unfinished\xe4\xb8'),
+    ],
+)
+def test_repair_retains_raw_tail_and_never_invents_terminal_or_promotion(tmp_path, idx, tail):
+    ledger = Archive(tmp_path / f"tail-{idx}", "run", snapshots={})
+    start(ledger)
+    prefix = ledger.path.read_bytes()
+    with ledger.path.open("ab") as stream:
+        stream.write(tail)
+    with pytest.raises(ArchiveCorruption):
+        ledger.reload()
+    wrapper = ledger.repair_tail()
+    raw = wrapper["event"]["raw"]
+    restored = raw["data"].encode("utf-8") if raw["encoding"] == "utf-8" else base64.b64decode(raw["data"])
+    assert restored == tail
+    assert ledger.path.read_bytes().startswith(prefix)
+    assert len(ledger.query(kind="corrupted_record")) == 1
+    assert ledger.attempt("attempt")["terminal"] is None
+    assert ledger.accepted_versions() == []
+    assert len(ledger.operator_history()) == 1
+    assert ledger.repair_tail() is None
 
 
 def test_middle_corruption_is_never_truncated_or_wrapped(ledger):
@@ -636,55 +648,55 @@ def test_middle_corruption_is_never_truncated_or_wrapped(ledger):
     assert ledger.path.read_bytes() == data
 
 
-def test_complete_invalid_json_event_is_not_tail_corruption(tmp_path):
-    for optimize in ("missing_field", "bad_type", "bad_reference", "bad_sequence"):
-        ledger = Archive(tmp_path / optimize, "run", snapshots={})
-        record = start(ledger)
-        if optimize == "missing_field":
-            del record["event"]["attempt_id"]
-        elif optimize == "bad_type":
-            record["event"]["attempt_id"] = 4
-        elif optimize == "bad_reference":
-            record["event"] = event(
-                "snapshot_recorded", "snapshot", snapshot={"run_id": "run", "snapshot_id": "0" * 64}
-            )
-        else:
-            record["sequence"] = True
-        data = storage.encode_json(record) + b"\n"
-        ledger.path.write_bytes(data)
-        with pytest.raises(EventValidationError):
-            ledger.reload()
-        with pytest.raises(EventValidationError):
+@pytest.mark.parametrize("optimize", ["missing_field", "bad_type", "bad_reference", "bad_sequence"])
+def test_complete_invalid_json_event_is_not_tail_corruption(tmp_path, optimize):
+    ledger = Archive(tmp_path / optimize, "run", snapshots={})
+    record = start(ledger)
+    if optimize == "missing_field":
+        del record["event"]["attempt_id"]
+    elif optimize == "bad_type":
+        record["event"]["attempt_id"] = 4
+    elif optimize == "bad_reference":
+        record["event"] = event(
+            "snapshot_recorded", "snapshot", snapshot={"run_id": "run", "snapshot_id": "0" * 64}
+        )
+    else:
+        record["sequence"] = True
+    data = storage.encode_json(record) + b"\n"
+    ledger.path.write_bytes(data)
+    with pytest.raises(EventValidationError):
+        ledger.reload()
+    with pytest.raises(EventValidationError):
+        ledger.repair_tail()
+    assert ledger.path.read_bytes() == data
+
+
+@pytest.mark.parametrize("point", ["before_replace", "after_replace"])
+def test_repair_failure_keeps_original_or_complete_replacement(tmp_path, monkeypatch, point):
+    ledger = Archive(tmp_path / point, "run", snapshots={})
+    start(ledger)
+    original_bytes = ledger.path.read_bytes() + b'{"unfinished":'
+    ledger.path.write_bytes(original_bytes)
+    original_replace = storage._replace_once
+
+    def fail_replace(source, destination, _orig=original_replace, _pt=point):
+        if _pt == "after_replace":
+            _orig(source, destination)
+        raise OSError("interrupted replacement")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_replace_once", fail_replace)
+        with pytest.raises(ArchiveError):
             ledger.repair_tail()
-        assert ledger.path.read_bytes() == data
-
-
-def test_repair_failure_keeps_original_or_complete_replacement(tmp_path, monkeypatch):
-    for point in ("before_replace", "after_replace"):
-        ledger = Archive(tmp_path / point, "run", snapshots={})
-        start(ledger)
-        original_bytes = ledger.path.read_bytes() + b'{"unfinished":'
-        ledger.path.write_bytes(original_bytes)
-        original_replace = storage._replace_once
-
-        def fail_replace(source, destination, _orig=original_replace, _pt=point):
-            if _pt == "after_replace":
-                _orig(source, destination)
-            raise OSError("interrupted replacement")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(storage, "_replace_once", fail_replace)
-            with pytest.raises(ArchiveError):
-                ledger.repair_tail()
-        with pytest.raises(ArchivePaused):
-            start(ledger, "next")
-        if point == "before_replace":
-            assert ledger.path.read_bytes() == original_bytes
-            ledger.repair_tail()
-        else:
-            ledger.reload()
-        assert len(ledger.query(kind="corrupted_record")) == 1
-        assert not list(ledger.directory.glob(".archive-*"))
+    with pytest.raises(ArchivePaused):
+        start(ledger, "next")
+    if point == "before_replace":
+        assert ledger.path.read_bytes() == original_bytes
+        ledger.repair_tail()
+    else:
+        ledger.reload()
+    assert len(ledger.query(kind="corrupted_record")) == 1
+    assert not list(ledger.directory.glob(".archive-*"))
 
 
 def test_success_response_lost_after_real_process_sync_is_idempotently_recovered(ledger):
@@ -788,12 +800,12 @@ def test_artifact_symlink_and_ancestor_symlink_are_rejected(ledger, tmp_path):
     assert not ledger.path.exists()
 
 
-def test_duplicate_fields_and_nonfinite_json_are_contract_errors_not_repairable_tails(ledger):
-    for payload in (b'{"sequence":1,"sequence":2,"event":{}}\n', b'{"sequence":NaN,"event":{}}\n'):
-        ledger.path.write_bytes(payload)
-        with pytest.raises(EventValidationError):
-            ledger.repair_tail()
-        assert ledger.path.read_bytes() == payload
+@pytest.mark.parametrize("payload", [b'{"sequence":1,"sequence":2,"event":{}}\n', b'{"sequence":NaN,"event":{}}\n'])
+def test_duplicate_fields_and_nonfinite_json_are_contract_errors_not_repairable_tails(ledger, payload):
+    ledger.path.write_bytes(payload)
+    with pytest.raises(EventValidationError):
+        ledger.repair_tail()
+    assert ledger.path.read_bytes() == payload
 
 
 def test_complete_raw_wrapper_with_bad_base64_cannot_be_repaired_into_a_valid_fact(ledger):

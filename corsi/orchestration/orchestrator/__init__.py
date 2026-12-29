@@ -11,6 +11,7 @@ BUILTINS = {
     "tree_exploration": "corsi.orchestration.orchestrator.tree_exploration",
     "artifact_group": "corsi.orchestration.orchestrator.artifact_group",
     "multi_candidate": "corsi.orchestration.orchestrator.multi_candidate",
+    "six_stage": "corsi.orchestration.orchestrator.six_stage",
     **discover_algorithm_orchestrators(),
 }
 

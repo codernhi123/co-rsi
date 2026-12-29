@@ -33,7 +33,13 @@ orchestrator:
     max_trace_chars: 3000
   operators:
     diagnose:
-      use: arbor_coordinator
+      use: arbor_planner
+    distiller:
+      use: arbor_distiller
+    propagator:
+      use: arbor_propagator
+    decider:
+      use: arbor_decider
     optimize:
       use: direct_llm_patch
       config:

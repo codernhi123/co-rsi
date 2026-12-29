@@ -54,15 +54,25 @@ def test_private_view_omits_opponents_and_preserves_supervisor_lineup():
     }
     view = PrivateView(Candidate(), files, dict(id="hunter", editable=["agents/hunter/**"]))
     assert set(view.list_paths()) == {"context/RULES.md", "agents/hunter/policy.js"}
-    for name in ("agents/collector/policy.js", "agents/collector/training.json"):
-        assert view.access(name) == "noaccess"
-        with pytest.raises(PermissionError):
-            view.read_bytes(name)
-        with pytest.raises(ValueError):
-            view.write_bytes(name, b"tampered")
     view.write_bytes("agents/hunter/weights.json", b"trained weights")
     assert files["agents/collector/policy.js"] == b"opponent secret"
     assert view.supervisor_files is files
+
+
+@pytest.mark.parametrize("name", ["agents/collector/policy.js", "agents/collector/training.json"])
+def test_private_view_denies_opponent_paths(name):
+    files = {
+        "context/RULES.md": b"public rules",
+        "agents/hunter/policy.js": b"my policy",
+        "agents/collector/policy.js": b"opponent secret",
+        "agents/collector/training.json": b"opponent trace",
+    }
+    view = PrivateView(Candidate(), files, dict(id="hunter", editable=["agents/hunter/**"]))
+    assert view.access(name) == "noaccess"
+    with pytest.raises(PermissionError):
+        view.read_bytes(name)
+    with pytest.raises(ValueError):
+        view.write_bytes(name, b"tampered")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Directory-capability mailbox requires Linux")
@@ -98,7 +108,7 @@ def test_practice_service_holds_opponents_outside_player_workspace(tmp_path, mon
     (service.mailbox / "bad.request.json").mkdir()
     service(None)
     assert not json.loads((service.mailbox / "bad.response.json").read_bytes())["complete"]
-    for request in (
+    for request in (  # test-lint: allow-loop (sends invalid requests sequentially over single mailbox)
         dict(command="cat /opponent/policy.js"),
         dict(source="function act(){return {}}", seed=101, seat=0, max_ticks=300),
     ):

@@ -9,7 +9,6 @@ import os
 import shutil
 import tempfile
 import time
-import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +16,13 @@ from pathlib import Path
 from corsi.contracts.evaluation import ExecutionUncertain
 from corsi.harness.project_source import apply_project_delta, file_identity, project_delta
 from corsi.harness.source_artifact import sha256_file
+from corsi.harness.source_sandbox import (
+    build_isolated_argv,
+    check_os_light_available,
+    host_platform,
+    parse_major_version,
+    require_host_tool,
+)
 from corsi.substrate.json_io import load_json_strict, write_json_atomic
 from corsi.substrate.process.command import run_supervised
 from corsi.substrate.process.supervision import ProcessRun
@@ -29,11 +35,11 @@ JOBS = 6
 class NodeSourceRecipe:
     name: str
     label: str
-    builder: str
     script: Path
     core_file: str
     release_identity: Callable
     load_environment: Callable
+    required_tools: tuple[tuple[str, int], ...] = (("node", 24),)
 
 
 def _disk(path, label):
@@ -60,92 +66,106 @@ def _publish(path, value):
     temporary.replace(path)
 
 
-async def _build(recipe, image, source, store, product, *, prepare, timeout, cancelled, project=False):
+def check_host_toolchain(recipe: NodeSourceRecipe) -> dict[str, object]:
+    """Verify host Node/package-manager tools and os_light sandbox availability."""
+    _, _, platform_str = host_platform()
+    check_os_light_available()
+    versions: list[str] = []
+    tool_dirs: set[str] = set()
+    for tool_name, expected_major in recipe.required_tools:
+        tool_bin, version_line = require_host_tool(
+            tool_name,
+            install_hint=f"install {tool_name} v{expected_major}.x for {recipe.label} source builds",
+        )
+        major = parse_major_version(version_line)
+        if major is None or major != expected_major:
+            raise ValueError(
+                f"{recipe.label} source builds require {tool_name} major version {expected_major} "
+                f"(found {version_line!r})"
+            )
+        versions.append(f"{tool_name}:{version_line}")
+        for candidate in (Path(tool_bin), Path(tool_bin).resolve()):
+            tool_parent = candidate.parent
+            tool_dirs.add(str(tool_parent))
+            if tool_parent.name == "bin" and tool_parent.parent not in {Path("/"), Path("/usr")}:
+                tool_dirs.add(str(tool_parent.parent))
+    builder_id = "host-" + "+".join(versions) if versions else "host"
+    return {
+        "platform": platform_str,
+        "builder": builder_id,
+        "tool_dirs": tuple(sorted(tool_dirs)),
+    }
+
+
+async def _build(recipe, toolchain_info, source, store, product, *, prepare, timeout, cancelled, project=False):
     if timeout <= 0:
         raise TimeoutError(f"{recipe.label} build deadline expired before launch")
-    docker = shutil.which("docker")
-    if docker is None:
-        raise RuntimeError(f"{recipe.label} source builds require Docker")
-    name = f"corsi-{recipe.name}-build-{uuid.uuid4().hex}"
-    argv = [
-        docker,
-        "run",
-        "--rm",
-        "--pull=never",
-        "--name",
-        name,
-        "--cpus",
-        str(JOBS),
-        "--memory",
-        "12g",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "--pids-limit=512",
-        "--user",
-        f"{os.getuid()}:{os.getgid()}",
-        "-w",
-        "/source",
-        "-e",
-        "HOME=/tmp",
-        "-e",
-        "CI=1",
-        "-e",
-        "XDG_CACHE_HOME=/store/cache",
-        "-e",
-        "NODE_OPTIONS=--max-old-space-size=8192",
-        "--mount",
-        f"type=bind,source={source},target=/source",
-        "--mount",
-        f"type=bind,source={store},target=/store",
-        "--mount",
-        f"type=bind,source={product},target=/product",
-        "--mount",
-        f"type=bind,source={recipe.script},target=/build.sh,readonly",
-    ]
+    sh_bin = shutil.which("sh") or "/bin/sh"
+    source_path = Path(source).resolve()
+    store_path = Path(store).resolve()
+    product_path = Path(product).resolve()
+    tmp_home = product_path / ".corsi-home"
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["HOME"] = str(tmp_home)
+    env["TMPDIR"] = str(tmp_home)
+    env["CI"] = "1"
+    env["XDG_CACHE_HOME"] = str(store_path / "cache")
+    env["NODE_OPTIONS"] = "--max-old-space-size=8192"
+    env["CORSI_SOURCE_DIR"] = str(source_path)
+    env["CORSI_STORE_DIR"] = str(store_path)
+    env["CORSI_PRODUCT_DIR"] = str(product_path)
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY"):
-        argv.extend(("-e", key + "=", "-e", key.lower() + "="))
+        env[key] = ""
+        env[key.lower()] = ""
     if not prepare:
-        argv += [
-            "--network",
-            "none",
-            "-e",
-            "npm_config_verify_deps_before_run=false",
-            "-e",
-            "npm_config_offline=true",
-        ]
-    argv += [image, "timeout", "--kill-after=10", str(max(1, int(timeout)))]
+        env["npm_config_verify_deps_before_run"] = "false"
+        env["npm_config_offline"] = "true"
+
+    script_path = Path(recipe.script).resolve()
     if project:
         install = {
-            "dsh": "pnpm install --offline --frozen-lockfile --store-dir /store",
-            "pi": "npm ci --offline --ignore-scripts --no-audit --no-fund --cache /store/npm",
+            "dsh": 'pnpm install --offline --frozen-lockfile --store-dir "$CORSI_STORE_DIR"',
+            "pi": 'npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$CORSI_STORE_DIR/npm"',
         }[recipe.name]
-        argv += ["sh", "-ec", install + "\nexec sh /build.sh"]
+        raw_argv = [sh_bin, "-ec", f'{install}\nexec sh "{script_path}"']
     else:
-        argv += ["sh", "/build.sh"]
-    if prepare:
-        argv.append("prepare")
+        raw_argv = [sh_bin, str(script_path)]
+        if prepare:
+            raw_argv.append("prepare")
+
+    task: asyncio.Task | None = None
     process = ProcessRun()
     started = time.monotonic()
-    free = minimum = _disk(source, recipe.label)
-    task = asyncio.create_task(
-        process.execute(
-            argv,
-            b"",
-            cwd=product,
-            env=os.environ.copy(),
-            timeout=timeout,
-            output_limit=2 * 1024 * 1024,
-        )
-    )
+    free = minimum = _disk(source_path, recipe.label)
     try:
+        wrapped_argv = build_isolated_argv(
+            raw_argv,
+            cwd=source_path,
+            writable_dirs=(source_path, store_path, product_path, tmp_home),
+            extra_read_paths=(script_path.parent, *toolchain_info.get("tool_dirs", ())),
+            online=prepare,
+        )
+        task = asyncio.create_task(
+            process.execute(
+                wrapped_argv,
+                b"",
+                cwd=source_path,
+                env=env,
+                timeout=timeout,
+                output_limit=2 * 1024 * 1024,
+            )
+        )
         while not task.done():
             if cancelled():
                 raise asyncio.CancelledError()
-            minimum = min(minimum, _disk(source, recipe.label))
+            minimum = min(minimum, _disk(source_path, recipe.label))
             await asyncio.wait({task}, timeout=1)
         stdout, stderr = await task
-        (product / "build.log").write_bytes(stdout + stderr)
-        if process.process.returncode or process.cleanup_error:
+        (product_path / "build.log").write_bytes(stdout + stderr)
+        if process.cleanup_error:
+            raise ExecutionUncertain(f"{recipe.label} source builder cleanup could not be confirmed")
+        if process.process.returncode:
             summary = (stdout[-2500:] + stderr[-1500:]).decode(errors="replace")
             raise RuntimeError(f"{recipe.label} source build failed: " + summary)
         return dict(
@@ -154,24 +174,10 @@ async def _build(recipe, image, source, store, product, *, prepare, timeout, can
             observed_peak_disk_delta_bytes=free - minimum,
         )
     finally:
-        if not task.done():
+        if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        cleanup = await asyncio.create_subprocess_exec(
-            docker,
-            "rm",
-            "-f",
-            name,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            _, error = await asyncio.wait_for(cleanup.communicate(), timeout=30)
-        except TimeoutError as exc:
-            cleanup.kill()
-            await cleanup.wait()
-            raise ExecutionUncertain(f"{recipe.label} source builder cleanup could not be confirmed") from exc
-        if cleanup.returncode and b"No such container" not in error:
+        if process.cleanup_error:
             raise ExecutionUncertain(f"{recipe.label} source builder cleanup could not be confirmed")
 
 
@@ -200,11 +206,7 @@ def setup_environment(recipe, directory, *, source_cache=None, offline=False, ca
             return dict(identity, directory=str(directory))
         if offline:
             raise ValueError(f"Offline setup requires an already prepared {recipe.label} source environment")
-        image_data = json.loads(_command(["docker", "image", "inspect", recipe.builder]))[0]
-        arch = _command(["docker", "info", "--format", "{{.Architecture}}"])
-        architecture = {"aarch64": "arm64", "x86_64": "amd64"}.get(arch)
-        if image_data["Os"] != "linux" or image_data["Architecture"] != architecture:
-            raise ValueError(f"{recipe.label} source builder must match the native Docker architecture")
+        toolchain_info = check_host_toolchain(recipe)
         release = recipe.release_identity()
         source = directory / "upstream"
         if not source.exists():
@@ -251,14 +253,21 @@ def setup_environment(recipe, directory, *, source_cache=None, offline=False, ca
             product.mkdir()
             metrics = asyncio.run(
                 _build(
-                    recipe, image_data["Id"], prepared, store, product, prepare=True, timeout=3600, cancelled=cancelled
+                    recipe,
+                    toolchain_info,
+                    prepared,
+                    store,
+                    product,
+                    prepare=True,
+                    timeout=3600,
+                    cancelled=cancelled,
                 )
             )
             artifact = product / "runtime.tar.gz"
             identity = dict(
                 release=release,
-                builder=image_data["Id"],
-                platform=f"linux/{architecture}",
+                builder=str(toolchain_info["builder"]),
+                platform=str(toolchain_info["platform"]),
                 build_script=sha256_file(recipe.script),
                 baseline_sha256=sha256_file(artifact),
             )
@@ -405,10 +414,16 @@ async def candidate_artifact(recipe, directory, identity, content, timeout):
                     (stage / "prepared").rename(source)
                     (source / recipe.core_file).write_bytes(content)
                 product.mkdir()
+                toolchain_info = check_host_toolchain(recipe)
+                if (
+                    toolchain_info["builder"] != identity.get("builder")
+                    or toolchain_info["platform"] != identity.get("platform")
+                ):
+                    raise ValueError(f"Host {recipe.label} toolchain differs from frozen environment identity")
                 build_options = {"project": True} if project else {}
                 metrics = await _build(
                     recipe,
-                    identity["builder"],
+                    toolchain_info,
                     source,
                     store,
                     product,

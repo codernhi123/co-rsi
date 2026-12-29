@@ -9,7 +9,7 @@
 加载单个规范 YAML 实验配置（不含顶层 `schema_version`）。
 
 ```python
-def load_experiment(path, *, content=None)
+def load_experiment(path, *, content=None, pythonpath_override=None)
 ```
 
 | 名称 | 类型 | 默认 / 必填 | 说明 |
@@ -24,7 +24,7 @@ def load_experiment(path, *, content=None)
 校验实验配置并准备运行所需的有效参数与组件绑定。
 
 ```python
-def validate_experiment(path, destination, *, run_dir=None, dataset_cache=None, offline=False, cancelled=..., frozen=None, operation=None, transfer=None)
+def validate_experiment(path, destination, *, run_dir=None, dataset_cache=None, offline=False, cancelled=..., frozen=None, operation=None, transfer=None, pythonpath_override=None)
 ```
 
 ### plan_experiment
@@ -93,7 +93,7 @@ class BranchPlan:
 预览从历史检查点分叉后的有效配置与继承状态，不写入目标目录。
 
 ```python
-def preview(directory, *, selection, overrides=None, output=None, base_dir=None)
+def preview(directory, *, selection, overrides=None, output=None, base_dir=None, pythonpath_override=None)
 ```
 
 | 名称 | 类型 | 默认 / 必填 | 说明 |
@@ -103,13 +103,14 @@ def preview(directory, *, selection, overrides=None, output=None, base_dir=None)
 | `overrides` | `Mapping \| None` | `None` | 新分支允许覆盖的配置映射 |
 | `output` | `str \| Path \| None` | `None` | 预估的新分支输出目录 |
 | `base_dir` | `str \| Path \| None` | `None` | 解析覆盖配置相对路径的基准目录 |
+| `pythonpath_override` | `Sequence[str \| Path] \| None` | `None` | 可选的临时工作区模块路径覆盖（不写入冻结身份） |
 
 ### create
 
 基于历史检查点创建独立分支目录，原运行字节保持不变。
 
 ```python
-def create(directory, output, *, selection, overrides=None, base_dir=None, cancelled=...)
+def create(directory, output, *, selection, overrides=None, base_dir=None, cancelled=..., pythonpath_override=None)
 ```
 
 最小示例：
@@ -191,7 +192,7 @@ def configuration(directory, *, revisions=None)
 在不发布请求或归档记录的前提下校验补丁并返回前后差异。
 
 ```python
-def preview(directory, patch, *, expected_revision=None)
+def preview(directory, patch, *, expected_revision=None, pythonpath_override=None)
 ```
 
 | 名称 | 类型 | 默认 / 必填 | 说明 |
@@ -199,13 +200,14 @@ def preview(directory, patch, *, expected_revision=None)
 | `directory` | `str \| Path` | 必填 | Experiment 根目录或 Recipe 运行目录 |
 | `patch` | `Mapping` | 必填 | 基于装配后 Recipe 字段的修订补丁 |
 | `expected_revision` | `int \| None` | `None` | 乐观锁期望修订号；不匹配时拒绝 |
+| `pythonpath_override` | `Sequence[str \| Path] \| None` | `None` | 可选的临时工作区模块路径覆盖 |
 
 ### submit
 
 提交经校验的热修复补丁；无效补丁不产生任何请求或归档记录。
 
 ```python
-def submit(directory, patch, *, reason="", expected_revision=None)
+def submit(directory, patch, *, reason="", expected_revision=None, pythonpath_override=None)
 ```
 
 最小示例：

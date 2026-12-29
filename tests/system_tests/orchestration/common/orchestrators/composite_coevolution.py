@@ -156,8 +156,8 @@ class HarnessStageDiagnoser:
         summary = json.dumps(
             dict(
                 stage_tag=self.tag,
-                phase=ctx.inputs.get("composite_phase"),
-                stage=ctx.inputs.get("composite_stage"),
+                phase=ctx.config.get("composite_phase"),
+                stage=ctx.config.get("composite_stage"),
                 jev_ece=float(feedback["metrics"].get("ece", 0.0)),
             )
         )
@@ -222,7 +222,7 @@ class ModelStageDiagnoser:
         pass
 
     def diagnose(self, view, feedback, ctx):
-        assert ctx.inputs.get("composite_phase") == "model"
+        assert ctx.config.get("composite_phase") == "model"
         assert "prompts/system.md" in view.files
         assert "model/checkpoint_ref.json" in view.files
         return DiagnosisReport(

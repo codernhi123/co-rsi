@@ -59,14 +59,14 @@ FINALIZE: 排空剩余延迟 Reflection -> 按 MeanDevelopmentRanking（同分�
 - **CO-RSI 角色映射**：
   - `Scope`：开放多组件边界（`scope_limit: {editable: any, readonly: any}`），由底座 `ScopeGuard` 强制执行编辑边界，并叠加 AutoSaddler 的 `verify_python_syntax`、`verify_json_and_hooks`、`enforce_steering_scope` 与 `anti_cheating` 静态校验；
   - `Target`：冻结任务评估器与运行环境，在 `Train` 小批次提供逐题得分与公开执行轨迹，在 `Validation` 仅输出汇总标量分用于 EvoDAG 泛化判断与最终选版（严守 `S-05` 隔离，绝不暴露 Validation 逐题轨迹或任何 Test 信息）；
-  - `Worker`：`diagnose/autosaddler_analyst` 承担 Evolution 父本与组合规划（`evolve`）、深度因果诊断（`diagnose_patch`）及对比反思（`reflect`）；`optimize/autosaddler_editor` 承担结构化补丁应用（`patch`）及确定性整文件多父本组合（`compose`）。
+  - `Worker`：`diagnose/autosaddler_diagnoser` 承担深度因果诊断（`diagnose_patch`）；只读扩展角色 `evolver/autosaddler_evolver` 承担 Evolution 父本与组合规划（`evolve`）、`reflector/autosaddler_reflector` 承担对比反思（`reflect`）；`optimize/autosaddler_editor` 承担结构化补丁应用（`patch`）及确定性整文件多父本组合（`compose`）。
 
 ## 使用
 
 ### 接入方式
 
 - **Experiment 单文件配置（推荐）**：设置 `target.kind: agent`、`scope` 与 `orchestrator.use: autosaddler`，参见 SearchQA 基础示例 [examples/searchqa/recipe.yaml](../../../examples/searchqa/recipe.yaml) 与算法模板 [recipe.yaml](recipe.yaml)。
-- **Recipe 组合**：将 [recipe.yaml](recipe.yaml) 合入完整 Recipe，默认绑定 `orchestrator.use: autosaddler`、`diagnose: autosaddler_analyst`、`optimize: autosaddler_editor` 与 `filter: resource_guard`。
+- **Recipe 组合**：将 [recipe.yaml](recipe.yaml) 合入完整 Recipe，默认绑定 `orchestrator.use: autosaddler`、`diagnose: autosaddler_diagnoser`、`evolver: autosaddler_evolver`、`reflector: autosaddler_reflector`、`optimize: autosaddler_editor` 与 `filter: resource_guard`。
 
 ### 前置约束
 
@@ -74,7 +74,7 @@ FINALIZE: 排空剩余延迟 Reflection -> 按 MeanDevelopmentRanking（同分�
    - `Train` 必须非空，用于每轮小批次采样（`epoch_shuffled` / `fixed`）、失败轨迹诊断与同批复测准入；
    - 当 `development_policy: full_on_accept`（默认）时，`Validation` 必须非空，仅向 EvoDAG、Evolution/Reflection 与最终选版暴露**汇总标量指标**（`dev_score`），严禁暴露 Validation 逐题输出/轨迹；当 `development_policy: never` 时允许纯 `Train` 切分运行，不触发 `baseline` 或末尾 `Validation` 评测，直接交付最新已接纳候选；`Test` 严格密封留待 `--audit-final` 最终审计。
 2. **Worker 能力要求**：
-   - 默认路径（`autosaddler_analyst` + `autosaddler_editor`）仅需标准 OpenAI 兼容文本模型 Worker，无需外部 Coding Agent CLI，跨 Linux/Windows 通用；
+   - 默认路径（`autosaddler_diagnoser` / `autosaddler_evolver` / `autosaddler_reflector` + `autosaddler_editor`）仅需标准 OpenAI 兼容文本模型 Worker，无需外部 Coding Agent CLI，跨 Linux/Windows 通用；
    - 如需多轮交互式文件编辑，可将 `orchestrator.operators.optimize` 替换为受管 `native_agent` 或 `agentic_mutator`（注意全文件多父本确定性组合依赖 `autosaddler_editor`，替换后建议设置 `enable_composition: false`）。
 3. **Target 与 Scope 边界**：
    - 当接入具体数据集或新 Benchmark 进行测试时，注意该算法属于**多组件全栈 Harness 演进算法**，适用于同时包含提示词、技能、工具、Hook 或控制循环代码的 Harness；
@@ -135,7 +135,7 @@ corsi report --output local_runs/searchqa/autosaddler --format json
 
 | 未对齐内容 | 原论文/官方仓库行为 | CO-RSI 现状 | 原因 | 对算法效果的影响 | 如果要对齐需要做的事情 |
 | --- | --- | --- | --- | --- | --- |
-| 三类优化会话内的多轮交互式文件浏览与命令执行（CA-SDK / Copilot SDK / Codex CLI） | 原实现通过外部 Coding Agent SDK 在隔离工作区挂载 `.autosaddler/history/` 与完整轨迹文件，允许模型按需多轮读文件、grep 长轨迹并运行 `patch-verification` 命令（如 `uv run python -c import_check`）后提交结构化输出与工作区 diff。 | 默认跨平台路径通过确定性编排器将有界 EvoDAG 历史（候选、边 diff、迭代记录与教训）、Train 轨迹与可见代码组装后交给受管 `autosaddler_analyst` + `autosaddler_editor` 执行，并由编排器执行静态语法/JSON/Hook/Steering/Anti-Cheating 校验及 CO-RSI `Filter` 与沙箱评估。 | CO-RSI 底座尚缺带会话压缩、受管工具回调与 `--resume` 精确计量的长生命周期 Agentic Coordinator/Editor 协议（见 `GAP-004`），且沙箱边界（`S-28`）不允许编排器在宿主机直接执行不受管 `subprocess` 命令。 | 对中小规模代码库与常规轨迹场景影响有限；对超长多文件轨迹（几十万字符）或需导入运行期依赖才能发现的复杂代码错误，单次有界上下文分析可能不如多轮按需 grep 与本地 import 探测深入。 | **底座能力补齐**：补齐 `GAP-004`（长生命周期受管 Agentic Coordinator/Editor 与容器内受管自检命令协议），在受管沙箱内直接承载 `.autosaddler/history/` 浏览与运行期 `import_check` 验证。 |
+| 三类优化会话内的多轮交互式文件浏览与命令执行（CA-SDK / Copilot SDK / Codex CLI） | 原实现通过外部 Coding Agent SDK 在隔离工作区挂载 `.autosaddler/history/` 与完整轨迹文件，允许模型按需多轮读文件、grep 长轨迹并运行 `patch-verification` 命令（如 `uv run python -c import_check`）后提交结构化输出与工作区 diff。 | 默认跨平台路径通过确定性编排器将有界 EvoDAG 历史（候选、边 diff、迭代记录与教训）、Train 轨迹与可见代码组装后交给受管 `autosaddler_diagnoser` / `autosaddler_evolver` / `autosaddler_reflector` + `autosaddler_editor` 执行，并由编排器执行静态语法/JSON/Hook/Steering/Anti-Cheating 校验及 CO-RSI `Filter` 与沙箱评估。 | CO-RSI 底座尚缺带会话压缩、受管工具回调与 `--resume` 精确计量的长生命周期 Agentic Coordinator/Editor 协议（见 `GAP-004`），且沙箱边界（`S-28`）不允许编排器在宿主机直接执行不受管 `subprocess` 命令。 | 对中小规模代码库与常规轨迹场景影响有限；对超长多文件轨迹（几十万字符）或需导入运行期依赖才能发现的复杂代码错误，单次有界上下文分析可能不如多轮按需 grep 与本地 import 探测深入。 | **底座能力补齐**：补齐 `GAP-004`（长生命周期受管 Agentic Coordinator/Editor 与容器内受管自检命令协议），在受管沙箱内直接承载 `.autosaddler/history/` 浏览与运行期 `import_check` 验证。 |
 | 论文实验基准 GAIA2（Meta-ARE）与 SWE-Bench Pro 适配器 | 论文在 GAIA2（Meta-ARE 默认 ReAct Agent）、SWE-Bench Pro（SWE-agent）和 Terminal-Bench 2.0（Terminus 2）三个基准上验证跨 Universe/跨仓库泛化。 | CO-RSI 已内置 `terminal_bench_2`、`swebench`、`searchqa`、`appworld` 等基准，可直接运行 AutoSaddler；GAIA2（Meta-ARE）与 SWE-Bench Pro 适配器尚未内置。 | 独立 Benchmark 与专用 Harness 适配器归属 `corsi-adapter` 单独管理，不耦合在算法包内。 | 不影响 AutoSaddler 在 CO-RSI 现有基准（如 SearchQA、Terminal-Bench 2.0、SWE-bench）上的演进与横向公平对比；若需完全复现论文表 2/表 3 数值需先接入对应基准。 | **Benchmark 补齐**：按 `corsi-adapter` 规范补齐 GAIA2（Meta-ARE）与 SWE-Bench Pro Benchmark 适配器及数据切分清单。 |
 
 ## 合理适配说明

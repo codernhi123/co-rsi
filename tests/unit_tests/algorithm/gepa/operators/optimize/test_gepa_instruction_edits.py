@@ -7,8 +7,7 @@ import pytest
 
 from corsi.algorithm.gepa.operators.diagnose.gepa_reflection_diagnoser import GEPAReflectionDiagnoser
 from corsi.algorithm.gepa.operators.optimize.gepa_instruction_mutator import GEPAInstructionMutator
-from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
-from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, ScopeView
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, OperatorContext, ScopeView
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.substrate.configuration import ConfigurationError
 from tests.support.rollout_report import report
@@ -78,12 +77,12 @@ def test_method_prompts_and_real_candidate_edits(solver_workspace):
     result = dc({"instructions": ["main.py"]}, obj(kind)).diagnose(
         view,
         rollout,
-        DiagnoseContext(call_id="a", model=model, record=records.__setitem__, history=History(), config=config),
+        OperatorContext(call_id="a", llm=model, record=records.__setitem__, state=History(), config=config),
     )
     with store.edit(root, scope) as candidate:
         candidate.write_bytes("main.py", old.encode())
         mc("Improve instructions", obj(kind)).optimize(
-            candidate, result, OptimizeContext(call_id="a", model=model, record=records.__setitem__)
+            candidate, result, OperatorContext(call_id="a", llm=model, record=records.__setitem__)
         )
         assert candidate.read_bytes("main.py").decode() == new
     assert len(model.messages) == 2
@@ -110,7 +109,7 @@ def test_object_failure_precedes_mutation_model(solver_workspace):
             GEPAInstructionMutator("Improve", obj(paths=paths)).optimize(
                 candidate,
                 diagnosis(),
-                OptimizeContext(call_id="a", model=model, record=lambda *a: None),
+                OperatorContext(call_id="a", llm=model, record=lambda *a: None),
             )
     assert model.messages == []
 
@@ -134,7 +133,7 @@ def test_invalid_batch_does_not_apply_any_operation(solver_workspace, ops):
             GEPAInstructionMutator("Improve", obj()).optimize(
                 candidate,
                 diagnosis(),
-                OptimizeContext(call_id="a", model=model, record=lambda *a: None),
+                OperatorContext(call_id="a", llm=model, record=lambda *a: None),
             )
         assert candidate.read_bytes("main.py") == before
 

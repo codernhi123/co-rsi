@@ -10,6 +10,7 @@ from corsi.contracts.validation import OperatorConfigurationError
 
 class FullOrRandomSampler(RolloutOperator):
     retry_safe = True
+    execution_mode = "in_process"
 
     @classmethod
     def normalize_config(cls, config, *, base_dir):
@@ -35,4 +36,26 @@ class FullOrRandomSampler(RolloutOperator):
         for cached in reversed(cached_results):
             if cached.snapshot_id == parent.snapshot_id and set(cached.task_ids) == set(ids):
                 return RolloutPlan(ids, cached.result_id)
+        return RolloutPlan(ids)
+
+    def run(self, request, ctx):
+        """Plan exploration sampling from RolloutInput without reading val_scores."""
+        if type(self).plan_rollout is not FullOrRandomSampler.plan_rollout:
+            return super().run(request, ctx)
+        ids = tuple(getattr(request, "task_ids", ()) or ())
+        if not ids:
+            tasks = tuple(getattr(request, "tasks", ()) or ())
+            ids = tuple(t.task_id if hasattr(t, "task_id") else str(t) for t in tasks)
+        if self.sample_size is not None and self.sample_size < len(ids):
+            chosen = set(random.Random(ctx.config.get("seed", 0)).sample(range(len(ids)), self.sample_size))
+            ids = tuple(task_id for index, task_id in enumerate(ids) if index in chosen)
+        parent_id = getattr(request, "parent_id", None)
+        if parent_id is None:
+            parent = getattr(request, "parent", None)
+            parent_id = getattr(parent, "snapshot_id", None)
+        cached_results = tuple(getattr(request, "cached_results", ()) or ())
+        if parent_id is not None:
+            for cached in reversed(cached_results):
+                if getattr(cached, "snapshot_id", None) == parent_id and set(cached.task_ids) == set(ids):
+                    return RolloutPlan(ids, cached.result_id)
         return RolloutPlan(ids)

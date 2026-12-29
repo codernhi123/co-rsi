@@ -11,8 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext
-from corsi.contracts.models import ScopeView
+from corsi.contracts.models import OperatorContext, ScopeView
 from corsi.kernel.dispatch.worker import ProcessExecutor, publish
 from corsi.kernel.dispatch.worker_model import collect_usage
 from corsi.substrate.metering.external_agent_meter import BoundExternalAgent
@@ -108,7 +107,7 @@ def test_supervised_hard_timeout_keeps_unknown_worker_receipt(tmp_path):
         [
             ScopeView("parent", {}),
             dict(snapshot_id="parent", split="train", metrics={}, items=[]),
-            DiagnoseContext(call_id="attempt", config={}),
+            OperatorContext(call_id="attempt", config={}),
         ],
         timeout=2,
         model=config,
@@ -158,7 +157,7 @@ def test_outer_timeout_reaps_detached_native_agent_group(tmp_path):
         [
             ScopeView("parent", {}),
             dict(snapshot_id="parent", split="train", metrics={}, items=[]),
-            DiagnoseContext(call_id="attempt", config={}),
+            OperatorContext(call_id="attempt", config={}),
         ],
         timeout=3,
         model=config,

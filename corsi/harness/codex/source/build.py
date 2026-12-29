@@ -13,20 +13,25 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
-import uuid
 from pathlib import Path
+
 from tomllib import loads as load_toml
 
 from corsi.contracts.evaluation import ExecutionUncertain
 from corsi.contracts.models import validate_relative_path
 from corsi.harness.codex import release_identity
 from corsi.harness.project_source import apply_project_delta, file_identity, project_delta
+from corsi.harness.source_sandbox import (
+    build_isolated_argv,
+    check_os_light_available,
+    host_platform,
+    require_host_tool,
+)
 from corsi.substrate.json_io import write_json_atomic
 from corsi.substrate.process.command import run_supervised
 from corsi.substrate.process.supervision import ProcessRun
 
 TOOLCHAIN = "1.99.1"
-BUILDER = f"corsi-codex-source-builder:{TOOLCHAIN}"
 PROFILE = "dev-small"
 MIN_FREE = 30 * 1024**3
 ARTIFACT_PATH = "/opt/corsi-source/codex"
@@ -42,11 +47,69 @@ def _disk(directory):
         raise RuntimeError("Codex source build requires at least 30 GiB free in its workspace")
 
 
-def _docker():
-    executable = shutil.which("docker")
-    if executable is None:
-        raise ValueError("Codex source preparation and builds require Docker")
-    return str(Path(executable).absolute())
+def check_host_toolchain() -> dict[str, object]:
+    """Verify host Rust/C++ build tools and os_light sandbox availability."""
+    os_name, arch_norm, platform_str = host_platform()
+    check_os_light_available()
+    cargo_bin, _ = require_host_tool(
+        "cargo",
+        install_hint=f"install Rust toolchain {TOOLCHAIN} via rustup",
+    )
+    rustc_bin, rustc_ver = require_host_tool(
+        "rustc",
+        install_hint=f"install Rust toolchain {TOOLCHAIN} via rustup",
+    )
+    clang_bin, _ = require_host_tool(
+        "clang",
+        install_hint="install clang (Xcode CLT on macOS or `apt install clang` on Linux)",
+    )
+    cmake_bin, _ = require_host_tool(
+        "cmake",
+        install_hint="install cmake (e.g. `brew install cmake` or `apt install cmake`)",
+    )
+
+    use_rustup_plus = False
+    try:
+        completed = subprocess.run(
+            [cargo_bin, "+" + TOOLCHAIN, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if completed.returncode == 0:
+            use_rustup_plus = True
+            rustc_plus = subprocess.run(
+                [rustc_bin, "+" + TOOLCHAIN, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if rustc_plus.returncode == 0 and rustc_plus.stdout.strip():
+                rustc_ver = rustc_plus.stdout.strip().splitlines()[0].strip()
+    except (OSError, subprocess.SubprocessError):
+        use_rustup_plus = False
+
+    if not use_rustup_plus and TOOLCHAIN not in rustc_ver:
+        raise ValueError(
+            f"Codex source builds require Rust toolchain {TOOLCHAIN} (found {rustc_ver!r}); "
+            f"run `rustup toolchain install {TOOLCHAIN}`"
+        )
+
+    rust_arch = "x86_64" if arch_norm == "amd64" else "aarch64"
+    target_triple = f"{rust_arch}-unknown-linux-gnu" if os_name == "linux" else f"{rust_arch}-apple-darwin"
+    tool_dirs = tuple(
+        sorted({str(Path(path).parent) for path in (cargo_bin, rustc_bin, clang_bin, cmake_bin)})
+    )
+    return {
+        "platform": platform_str,
+        "target_triple": target_triple,
+        "builder": f"host-rust:{rustc_ver}",
+        "cargo_bin": cargo_bin,
+        "use_rustup_plus": use_rustup_plus,
+        "tool_dirs": tool_dirs,
+    }
 
 
 def load_environment(directory):
@@ -94,9 +157,8 @@ def release_lock(source, release):
     return "[[package]]".join(blocks).encode()
 
 
-async def _container(
-    image,
-    platform,
+async def _build_source(
+    toolchain_info,
     source,
     cargo,
     target,
@@ -108,53 +170,32 @@ async def _container(
 ):
     if timeout <= 0:
         raise TimeoutError("Codex source build deadline expired before launch")
-    docker = _docker()
-    name = "corsi-codex-build-" + uuid.uuid4().hex
-    argv = [
-        docker,
-        "run",
-        "--rm",
-        "--pull=never",
-        "--name",
-        name,
-        "--platform",
-        platform,
-        "--cpus",
-        "4",
-        "--memory",
-        "8g",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "--pids-limit=512",
-        "--user",
-        f"{os.getuid()}:{os.getgid()}",
-        "--env",
-        "HOME=/tmp",
-        "--env",
-        "CARGO_HOME=/cargo",
-        "--env",
-        "CARGO_TARGET_DIR=/target",
-        "--env",
-        "CARGO_NET_GIT_FETCH_WITH_CLI=true",
-        "--env",
-        "CARGO_HTTP_TIMEOUT=120",
-        "--mount",
-        f"type=bind,src={source},dst=/work,readonly",
-        "--mount",
-        f"type=bind,src={cargo},dst=/cargo",
-        "--mount",
-        f"type=bind,src={target},dst=/target",
-        "--workdir",
-        "/work/codex-rs",
-    ]
+    source_path = Path(source).resolve()
+    cargo_path = Path(cargo).resolve()
+    target_path = Path(target).resolve()
+    workdir = source_path / "codex-rs"
+    lock_dest = workdir / "Cargo.lock"
+    saved_lock_bytes: bytes | None = None
+    lock_existed = False
     if lockfile is not None:
-        argv += ["--mount", f"type=bind,src={lockfile},dst=/work/codex-rs/Cargo.lock,readonly"]
-    argv += [
-        "--env",
-        "RUSTY_V8_ARCHIVE=/cargo/corsi-v8/archive.a.gz",
-        "--env",
-        "RUSTY_V8_SRC_BINDING_PATH=/cargo/corsi-v8/binding.rs",
-    ]
+        lock_existed = lock_dest.exists()
+        if lock_existed:
+            saved_lock_bytes = lock_dest.read_bytes()
+        lock_dest.write_bytes(Path(lockfile).read_bytes())
+
+    tmp_home = target_path / ".corsi-home"
+    tmp_home.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
+    env["HOME"] = str(tmp_home)
+    env["TMPDIR"] = str(tmp_home)
+    env["CARGO_HOME"] = str(cargo_path)
+    env["CARGO_TARGET_DIR"] = str(target_path)
+    env["CARGO_NET_GIT_FETCH_WITH_CLI"] = "true"
+    env["CARGO_HTTP_TIMEOUT"] = "120"
+    env["RUSTY_V8_ARCHIVE"] = str(cargo_path / "corsi-v8" / "archive.a.gz")
+    env["RUSTY_V8_SRC_BINDING_PATH"] = str(cargo_path / "corsi-v8" / "binding.rs")
+
     proxy = os.environ.get("CORSI_CODEX_BUILD_PROXY", "") if online else ""
     if proxy:
         url = urllib.parse.urlsplit(proxy)
@@ -162,78 +203,73 @@ async def _container(
             raise ValueError("Codex build proxy must be an HTTP(S) URL without credentials")
         if url.username or url.password:
             raise ValueError("Codex build proxy must be an HTTP(S) URL without credentials")
-    # Docker CLI can otherwise inject proxy values from its own user config.
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY"):
         value = proxy if key in ("HTTP_PROXY", "HTTPS_PROXY") else ""
-        argv += ["--env", f"{key}={value}", "--env", f"{key.lower()}={value}"]
+        env[key] = value
+        env[key.lower()] = value
+
+    cargo_bin = str(toolchain_info["cargo_bin"])
+    cargo_argv = [cargo_bin]
+    if toolchain_info.get("use_rustup_plus"):
+        cargo_argv.append("+" + TOOLCHAIN)
+    cargo_argv.extend(["build", "--locked", "--profile", PROFILE, "--jobs", "4", "--bin", "codex"])
     if not online:
-        argv += ["--network", "none"]
-    argv += [
-        image,
-        "timeout",
-        "--kill-after=10",
-        str(max(1, int(timeout))),
-        "cargo",
-        "+" + TOOLCHAIN,
-        "build",
-        "--locked",
-        "--profile",
-        PROFILE,
-        "--jobs",
-        "4",
-        "--bin",
-        "codex",
-    ]
-    if not online:
-        argv += ["--offline"]
-    started = time.monotonic()
-    initial_free = minimum_free = shutil.disk_usage(target).free
+        cargo_argv.append("--offline")
+
+    job: asyncio.Task | None = None
     process = ProcessRun()
-    job = asyncio.create_task(
-        process.execute(
-            argv,
-            b"",
-            cwd=target,
-            env=os.environ.copy(),
-            timeout=timeout,
-            output_limit=1024 * 1024,
-        )
-    )
+    started = time.monotonic()
+    initial_free = minimum_free = shutil.disk_usage(target_path).free
     try:
+        wrapped_argv = build_isolated_argv(
+            cargo_argv,
+            cwd=workdir,
+            writable_dirs=(cargo_path, target_path, tmp_home),
+            extra_read_paths=(source_path, *toolchain_info.get("tool_dirs", ())),
+            online=online,
+        )
+        job = asyncio.create_task(
+            process.execute(
+                wrapped_argv,
+                b"",
+                cwd=workdir,
+                env=env,
+                timeout=timeout,
+                output_limit=1024 * 1024,
+            )
+        )
         while not job.done():
             if cancelled():
                 raise asyncio.CancelledError()
-            _disk(target)
-            minimum_free = min(minimum_free, shutil.disk_usage(target).free)
+            _disk(target_path)
+            minimum_free = min(minimum_free, shutil.disk_usage(target_path).free)
             await asyncio.wait({job}, timeout=1)
         stdout, stderr = await job
-        (target / "corsi-build.log").write_bytes(stdout + stderr)
-        if process.process.returncode or process.cleanup_error:
-            raise RuntimeError("Codex source build failed: " + stderr.decode(errors="replace")[-4000:])
+        (target_path / "corsi-build.log").write_bytes(stdout + stderr)
+        if process.cleanup_error:
+            raise ExecutionUncertain(f"Codex source build cleanup could not be confirmed: {process.cleanup_error}")
+        if process.process.returncode:
+            detail = (stderr or stdout).decode(errors="replace")[-4000:]
+            raise RuntimeError("Codex source build failed: " + detail)
         return dict(
             elapsed_seconds=round(time.monotonic() - started, 3),
             observed_peak_disk_delta_bytes=initial_free - minimum_free,
             jobs=4,
         )
     finally:
-        if not job.done():
+        if job is not None and not job.done():
             job.cancel()
             await asyncio.gather(job, return_exceptions=True)
-        # Removing the CLI process alone does not stop a running Docker build.
-        cleanup = await asyncio.create_subprocess_exec(
-            docker, "rm", "-f", name, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-        try:
-            _, error = await asyncio.wait_for(cleanup.communicate(), timeout=30)
-        except TimeoutError as exc:
-            cleanup.kill()
-            await cleanup.wait()
-            raise ExecutionUncertain(f"Codex build container cleanup timed out: {name}") from exc
-        if cleanup.returncode and b"No such container" not in error:
-            raise ExecutionUncertain(f"Codex build container cleanup could not be confirmed: {name}")
+        if lockfile is not None and online:
+            if lock_existed and saved_lock_bytes is not None:
+                lock_dest.write_bytes(saved_lock_bytes)
+            elif lock_dest.exists():
+                lock_dest.unlink()
+        if process.cleanup_error:
+            raise ExecutionUncertain(f"Codex source build cleanup could not be confirmed: {process.cleanup_error}")
 
 
-def _stage_v8(source, cargo, architecture, cached=None):
+def _stage_v8(source, cargo, target_triple, cached=None):
     """Use the upstream release's verified V8 archive and bindings, also offline."""
     (index,) = (source / "third_party" / "v8").glob("rusty_v8_*_release_manifests.sha256")
     version = index.name.removeprefix("rusty_v8_").removesuffix("_release_manifests.sha256").replace("_", ".")
@@ -244,7 +280,7 @@ def _stage_v8(source, cargo, architecture, cached=None):
         checksums[name] = value
     output = cargo / "corsi-v8"
     output.mkdir(exist_ok=True)
-    suffix = f"ptrcomp_sandbox_release_{architecture}-unknown-linux-gnu"
+    suffix = f"ptrcomp_sandbox_release_{target_triple}"
     for asset, local in (
         (f"librusty_v8_{suffix}.a.gz", "archive.a.gz"),
         (f"src_binding_{suffix}.rs", "binding.rs"),
@@ -293,18 +329,9 @@ def setup_environment(directory, *, source_cache=None, offline=False, cancelled=
             raise ValueError("Prepare Codex source outside the CO-RSI checkout")
     _disk(directory.parent)
     release = release_identity()
-    docker = _docker()
-    architecture = _command(docker, "info", "--format", "{{.Architecture}}")
-    platform = {"aarch64": "linux/arm64", "x86_64": "linux/amd64"}.get(architecture)
-    if platform is None:
-        raise ValueError("Unsupported Docker architecture for Codex source builds")
-    try:
-        image = json.loads(_command(docker, "image", "inspect", BUILDER))[0]
-    except subprocess.CalledProcessError as exc:
-        raise ValueError("Build the dedicated Codex source builder image before agent setup") from exc
-    if image["Os"] + "/" + image["Architecture"] != platform:
-        raise ValueError("Local Codex builder platform differs from Docker's native platform")
-    image = image["Id"]
+    toolchain_info = check_host_toolchain()
+    platform = str(toolchain_info["platform"])
+    target_triple = str(toolchain_info["target_triple"])
     directory.mkdir(mode=0o700, exist_ok=True)
     source = directory / "upstream"
     if directory.stat().st_mode & 0o077:
@@ -334,7 +361,7 @@ def setup_environment(directory, *, source_cache=None, offline=False, cancelled=
     _stage_v8(
         source,
         directory / "cargo",
-        architecture,
+        target_triple,
         cached=source_cache / "cargo" / "corsi-v8" if source_cache is not None else None,
     )
     lockfile = directory / "release-Cargo.lock"
@@ -343,7 +370,7 @@ def setup_environment(directory, *, source_cache=None, offline=False, cancelled=
         release=release,
         toolchain=TOOLCHAIN,
         platform=platform,
-        builder_image=image,
+        builder=str(toolchain_info["builder"]),
         profile=PROFILE,
         lock_sha256=hashlib.sha256(lock_content).hexdigest(),
     )
@@ -361,9 +388,8 @@ def setup_environment(directory, *, source_cache=None, offline=False, cancelled=
         lockfile.write_bytes(lock_content)
         try:
             metrics = asyncio.run(
-                _container(
-                    image,
-                    platform,
+                _build_source(
+                    toolchain_info,
                     source,
                     directory / "cargo",
                     directory / "base-target",
@@ -569,9 +595,14 @@ async def candidate_artifact(directory, identity, files, content=None, *, timeou
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         destination.write_bytes(data)
                 _disk(directory)
-                build_metrics = await _container(
-                    identity["builder_image"],
-                    identity["platform"],
+                toolchain_info = check_host_toolchain()
+                if (
+                    toolchain_info["builder"] != identity.get("builder")
+                    or toolchain_info["platform"] != identity.get("platform")
+                ):
+                    raise ValueError("Host Codex build toolchain differs from frozen environment identity")
+                build_metrics = await _build_source(
+                    toolchain_info,
                     source,
                     cargo,
                     target,

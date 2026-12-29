@@ -28,7 +28,7 @@ def write(path, value):
         stream.flush()
         os.fsync(stream.fileno())
     temporary.replace(path)
-    fd = os.open(path.parent, os.O_RDONLY)
+    fd = os.open(path.parent, os.O_RDONLY, mode=0o700)
     try:
         os.fsync(fd)
     finally:

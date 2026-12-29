@@ -10,9 +10,15 @@ from tests.unit_tests.run.experiment_configurations import write_config
 
 @pytest.mark.parametrize("training", [dict(num_epochs=True, batch_size=8)])
 def test_invalid_training_rejected_before_execution(tmp_path, training):
-    config = tmp_path / "experiment.yaml"
+    config = write_config(tmp_path / "experiment.yaml", dataset="sampled")
+    value = yaml.safe_load(config.read_text())
+    value["orchestrator"]["operators"]["rollout"] = dict(
+        module="corsi.orchestration.operator.rollout.epoch_batch",
+        name="EpochBatchSampler",
+        config=training,
+    )
+    config.write_text(yaml.safe_dump(value))
     with pytest.raises(ValueError):
-        write_config(config, dataset="sampled", overrides=dict(training=training))
         load_experiment(config)
 
 

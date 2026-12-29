@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from corsi.algorithm.model_harness_rsi.operators.gate.agent_gate import AgentGate
-from corsi.contracts.interfaces import GateContext
+from corsi.contracts.models import OperatorContext
 
 
 def _val_report(
@@ -99,12 +99,26 @@ def test_gate_m_to_h_pareto_tie_requires_handoff_retention_and_token_cut() -> No
     )
     parent = _val_report([1, 0], 1000)
     qualifying = _val_report([1, 0], 800)
-    inactive = GateContext(call_id="gate")
-    active = GateContext(call_id="gate", inputs={"coevolution_handoff": {"m_to_h_pruning_active": True}})
+    from corsi.contracts.models import GateInput
+
+    inactive = OperatorContext(call_id="gate")
+    active_ctx = OperatorContext(call_id="gate")
+    handoff = {"m_to_h_pruning_active": True}
 
     assert gate.decide(qualifying, parent, inactive).accepted is False
-    assert gate.decide(_val_report([1, 0], 900), parent, active).accepted is False
-    assert gate.decide(_val_report([0, 1], 800), parent, active).accepted is False
-    decision = gate.decide(qualifying, parent, active)
+    assert (
+        gate.run(GateInput(candidate_val=_val_report([1, 0], 900), parent_val=parent, coevolution_handoff=handoff),
+                 active_ctx).accepted
+        is False
+    )
+    assert (
+        gate.run(GateInput(candidate_val=_val_report([0, 1], 800), parent_val=parent, coevolution_handoff=handoff),
+                 active_ctx).accepted
+        is False
+    )
+    decision = gate.run(
+        GateInput(candidate_val=qualifying, parent_val=parent, coevolution_handoff=handoff),
+        active_ctx,
+    )
     assert decision.accepted is True
     assert "mode=m_to_h_pareto_tie" in decision.reason

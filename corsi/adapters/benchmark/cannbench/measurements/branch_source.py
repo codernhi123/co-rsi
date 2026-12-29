@@ -30,7 +30,7 @@ def read_branch(root, branch, max_bytes):
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     root_fd = os.open(root, directory_flags, mode=0o700)
     try:
-        branch_fd = os.open(branch, directory_flags, dir_fd=root_fd)
+        branch_fd = os.open(branch, directory_flags, mode=0o700, dir_fd=root_fd)
         try:
             for folder, dirs, names, descriptor in os.fwalk(".", dir_fd=branch_fd):
                 for name in dirs:
@@ -41,7 +41,7 @@ def read_branch(root, branch, max_bytes):
                     relative = (Path(folder) / name).as_posix()
                     validate_relative_path(relative)
                     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                    with os.fdopen(os.open(name, flags, dir_fd=descriptor), "rb") as stream:
+                    with os.fdopen(os.open(name, flags, mode=0o600, dir_fd=descriptor), "rb") as stream:
                         info = os.fstat(stream.fileno())
                         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                             raise ValueError("Branch contains a non-regular or linked file")

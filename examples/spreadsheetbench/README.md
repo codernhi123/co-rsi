@@ -6,7 +6,7 @@
 
 ## 数据与口径
 
-- 归档取自 [KAKA22/SpreadsheetBench](https://huggingface.co/datasets/KAKA22/SpreadsheetBench/tree/ab0b742b0fc95b946f212d80ac7771b5531272e4)。[清单与校验和](../../adapters/benchmarks/spreadsheetbench/data.py) 固定原始压缩包、三份依赖 wheel 和 [题单](../../adapters/benchmarks/spreadsheetbench/assets/split.json)。按 SkillOpt 版本 `a192a6fb0ac343babb1d2a00226b0cef550aa2a9` 的公开划分取 80/40/280。
+- 归档取自 [KAKA22/SpreadsheetBench](https://huggingface.co/datasets/KAKA22/SpreadsheetBench/tree/ab0b742b0fc95b946f212d80ac7771b5531272e4)。[清单与校验和](../../corsi/adapters/benchmark/spreadsheetbench/data.py) 固定原始压缩包、三份依赖 wheel 和 [题单](../../corsi/adapters/benchmark/spreadsheetbench/assets/split.json)。按 SkillOpt 版本 `a192a6fb0ac343babb1d2a00226b0cef550aa2a9` 的公开划分取 80/40/280。
 - 默认仅取 2/1/1，各池按 SHA-256(`42:split:id`) 升序截取。正式版用全部 80/40/280，保留发布顺序。同改 `orchestrator.operators.rollout.config.batch_size` 为 40，使两轮覆盖 Train。单题 Val 仅验证链路。
 - 每题取第一对工作簿。5 道未编号题用 initial/golden。题 42930 的目录内参考文件名为 `1_43930_golden.xlsx`，按目录匹配并固定包摘要。该映射仍需上游确认。区域解析支持缩写和错位引号。这些兼容处理需在对外比较时披露。
 - 模型只接收题面、指定区域和有限的输入预览。一次提交 Python，读 `/job/input.xlsx`，写 `/tmp/output.xlsx`。写入计算后的值。独立判分容器用 openpyxl 3.1.5 的 data_only 模式，在指定区域逐格核对，数值保留两位、日期按序列日、时间按发布规则处理，忽略样式，不执行公式重算。全部相符记 hard=1。跨题取均值。此为本地单提交协议，尚无与论文成绩直接对比的依据。
@@ -18,13 +18,13 @@
 
 ## 从仓库根目录复验
 
-使用已同步的开发环境和本地 Docker。先预置 [评分器所列](../../adapters/benchmarks/spreadsheetbench/sandbox.py) 的本机架构 Python 镜像。命令不会拉取镜像或请求模型。已有缓存可跳过下载。
+使用已同步的开发环境和本地 Docker。先预置 [评分器所列](../../corsi/adapters/benchmark/spreadsheetbench/sandbox.py) 的本机架构 Python 镜像。命令不会拉取镜像或请求模型。已有缓存可跳过下载。
 
 ```bash
 export PYTHONPATH="$PWD/src:$PWD"
 export CORSI_SHEET_CACHE="$PWD/examples/spreadsheetbench/.audit.tmp/cache"
 # .venv/bin/python -c 'import os; from corsi.adapters.benchmark.spreadsheetbench.data import sources; sources(os.environ["CORSI_SHEET_CACHE"])'
-CORSI_SHEET_DOCKER=1 .venv/bin/python -m pytest -q tests/{unit_tests,system_tests}/adapters/benchmarks/spreadsheetbench
+CORSI_SHEET_DOCKER=1 .venv/bin/python -m pytest -q tests/{unit_tests,system_tests}/adapters/benchmark/spreadsheetbench
 ```
 
 真实演进需配置 OPENAI_API_KEY、OPENAI_BASE_URL、MODEL_NAME、WORKER_MODEL_NAME，并在提交前确认模型与预算。以下命令会调用模型。首次使用空输出目录。独立 Test 留到协议与候选冻结后执行。

@@ -1,14 +1,15 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Consolidated AHE manifest filter, capability wiring, and recipe binding tests."""
 
+from types import SimpleNamespace
+
 import pytest
 import yaml
 
 from corsi.algorithm.ahe.operators.filter.ahe_manifest_filter import AHEManifestFilter
 from corsi.algorithm.ahe.orchestrator import _filter_inputs
 from corsi.application.experiment import load_experiment, plan_experiment
-from corsi.contracts.interfaces import FilterContext
-from corsi.contracts.models import FileChange, ScopeSpec, ScopeView
+from corsi.contracts.models import FileChange, OperatorContext, ScopeSpec, ScopeView
 from corsi.harness.registry import harness
 from corsi.kernel.recipe import normalize_recipe
 from tests.unit_tests.harness.jiuwenswarm.planning_fixtures import _native
@@ -32,16 +33,21 @@ def _declared(path):
 def test_resource_and_manifest_checks(rows, source, expect):
     parent = ScopeView("p", {"solver.py": b"x = 1"})
     candidate = ScopeView("c", {"solver.py": source})
-    ctx = FilterContext(
+    ctx = OperatorContext(
         call_id="filter",
-        scope=ScopeSpec(("solver.py",)),
-        inputs=dict(
-            candidate_values=dict(candidate.files),
-            reference_values=[dict(parent.files)],
-            **_filter_inputs({"manifest": {"changes": rows}}),
-        ),
+        state=SimpleNamespace(scope_spec=ScopeSpec(("solver.py",))),
     )
-    verdict = AHEManifestFilter().check(parent, candidate, (FileChange("solver.py", "modified"),), {}, ctx)
+    manifest_inputs = _filter_inputs({"manifest": {"changes": rows}})
+    verdict = AHEManifestFilter().check(
+        parent,
+        candidate,
+        (FileChange("solver.py", "modified"),),
+        {},
+        ctx,
+        candidate_values=dict(candidate.files),
+        reference_values=(dict(parent.files),),
+        declared_paths=manifest_inputs["declared_paths"],
+    )
     assert verdict.accepted is (expect is None)
     if expect is not None:
         assert expect in verdict.reason
@@ -79,10 +85,9 @@ def test_jiuwen_ahe_accepts_shared_nullable_budget_without_expanding_permissions
     assert worker["config"]["edit_max_turns"] == 30 and worker["config"]["edit_timeout"] == 1200
 
 
-def test_jiuwen_ahe_compatibility_keeps_custom_operator_bindings_visible(tmp_path, monkeypatch):
+def _derived_ahe_config():
     from tests.unit_tests.run.experiment_configurations import configuration
 
-    _native(tmp_path, monkeypatch)
     config = configuration(
         benchmark="searchqa",
         method="ahe",
@@ -92,10 +97,16 @@ def test_jiuwen_ahe_compatibility_keeps_custom_operator_bindings_visible(tmp_pat
             "evaluation": {"benchmark": {"config": {"counts": {"train": 2, "val": 1, "test": 1}}}},
         },
     )
-    operators = config["orchestrator"]["operators"]
-    operators.pop("gate", None)
-    path = tmp_path / "derived-ahe.yaml"
+    config["orchestrator"]["operators"].pop("gate", None)
     config["name"] = "derived-ahe"
+    return config
+
+
+def test_jiuwen_ahe_compatibility_keeps_custom_operator_bindings_visible(tmp_path, monkeypatch):
+    _native(tmp_path, monkeypatch)
+    config = _derived_ahe_config()
+    operators = config["orchestrator"]["operators"]
+    path = tmp_path / "derived-ahe.yaml"
     plan = plan_experiment(
         path, tmp_path / "prepared", frozen=load_experiment(path, content=yaml.safe_dump(config).encode())
     )
@@ -105,11 +116,16 @@ def test_jiuwen_ahe_compatibility_keeps_custom_operator_bindings_visible(tmp_pat
     resolved_recipe = normalize_recipe(plan["recipe"], base_dir=plan["base_dir"], components=False)
     bindings = resolved_recipe.config["orchestrator"]["operators"]
     assert bindings["gate"]["name"] == "AHEAttributionGate"
-    for gate in ("ahe_attribution_gate", "simple_hillclimb_gate"):
-        operators["gate"] = {"use": gate}
-        with pytest.raises(ValueError, match=r"orchestrator\.operators\.gate: .*fixed"):
-            load_experiment(path, content=yaml.safe_dump(config).encode())
-    del operators["gate"]
     operators["rollout"]["config"] = {"batch_size": 2, "num_epochs": 1, "seed": 42}
     resolved = load_experiment(path, content=yaml.safe_dump(config).encode())
     assert resolved["config"]["orchestrator"]["operators"]["rollout"] == operators["rollout"]
+
+
+@pytest.mark.parametrize("gate", ["ahe_attribution_gate", "simple_hillclimb_gate"])
+def test_jiuwen_ahe_compatibility_rejects_fixed_gate_override(tmp_path, monkeypatch, gate):
+    _native(tmp_path, monkeypatch)
+    config = _derived_ahe_config()
+    config["orchestrator"]["operators"]["gate"] = {"use": gate}
+    path = tmp_path / "derived-ahe.yaml"
+    with pytest.raises(ValueError, match=r"orchestrator\.operators\.gate: .*fixed"):
+        load_experiment(path, content=yaml.safe_dump(config).encode())

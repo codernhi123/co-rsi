@@ -15,8 +15,7 @@ from corsi.algorithm.ace.operators.optimize.ace_playbook_mutator import ACEPlayb
 from corsi.algorithm.ace.operators.optimize.ace_playbook_updater import ACEPlaybookUpdater
 from corsi.algorithm.ace.playbook import MARKER
 from corsi.algorithm.gepa.operators.diagnose.gepa_reflection_diagnoser import GEPAReflectionDiagnoser
-from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
-from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, ScopeView
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, OperatorContext, ScopeView
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.operator.diagnose.component_rca import _train
 from corsi.orchestration.operator.shared.evidence import bounded_evidence, public_task_evidence
@@ -82,7 +81,7 @@ def test_invalid_diagnosis_object_fails_before_model():
         dc({"instructions": ["main.py"]}, obj(kind)).diagnose(
             ScopeView("p", {}),
             report(),
-            DiagnoseContext(call_id="a", model=model, record=lambda *a: None),
+            OperatorContext(call_id="a", llm=model, record=lambda *a: None),
         )
     assert model.messages == []
     wrong_kind = "instruction" if kind == "playbook" else "playbook"
@@ -161,12 +160,12 @@ def test_method_prompts_and_real_candidate_edits(solver_workspace):
     result = dc({"instructions": ["main.py"]}, obj(kind)).diagnose(
         view,
         report(),
-        DiagnoseContext(call_id="a", model=model, record=records.__setitem__, history=History()),
+        OperatorContext(call_id="a", llm=model, record=records.__setitem__, state=History()),
     )
     with store.edit(root, scope) as candidate:
         candidate.write_bytes("main.py", old.encode())
         mc("Improve instructions", obj(kind)).optimize(
-            candidate, result, OptimizeContext(call_id="a", model=model, record=records.__setitem__)
+            candidate, result, OperatorContext(call_id="a", llm=model, record=records.__setitem__)
         )
         assert candidate.read_bytes("main.py").decode() == new
     assert len(model.messages) == 2
@@ -195,7 +194,7 @@ def test_ace_cannot_remove_change_or_reorder_old_entries(solver_workspace):
             ACEPlaybookMutator("Improve", obj("playbook")).optimize(
                 candidate,
                 _diagnosis(),
-                OptimizeContext(call_id="a", model=model, record=lambda *a: None),
+                OperatorContext(call_id="a", llm=model, record=lambda *a: None),
             )
         assert candidate.read_bytes("main.py") == old
 
@@ -226,13 +225,14 @@ def test_native_ace_tally_is_model_free_and_curation_edits_only_alternate_prompt
     updater.optimize(
         candidate,
         diagnosis,
-        OptimizeContext(
+        OperatorContext(
             call_id="tally-empty",
-            model=model,
+            llm=model,
             record=lambda *_: None,
-            inputs=dict(operation="tally", reflection=dict(reflection, bullet_tags=[])),
             config=dict(step=0, ace=ace),
         ),
+        operation="tally",
+        reflection=dict(reflection, bullet_tags=[]),
     )
     assert not model.messages
     candidate.write_bytes.assert_not_called()
@@ -242,13 +242,14 @@ def test_native_ace_tally_is_model_free_and_curation_edits_only_alternate_prompt
             updater.optimize(
                 candidate,
                 diagnosis,
-                OptimizeContext(
+                OperatorContext(
                     call_id=phase,
-                    model=model,
+                    llm=model,
                     record=lambda *_: None,
-                    inputs=dict(operation=phase, reflection=reflection),
                     config=dict(step=step, ace=ace),
                 ),
+                operation=phase,
+                reflection=reflection,
             )
             if phase == "tally":
                 assert len(model.messages) == step
@@ -268,3 +269,39 @@ def test_native_ace_tally_is_model_free_and_curation_edits_only_alternate_prompt
     assert b"helpful=2" in files[path]
     assert b"Return exact format" in files[path] and b"Validate each field" in files[path]
     assert files["prompts/system.md"] == b"Unrelated"
+
+
+def test_ace_playbook_updater_generic_edit_task_fallback():
+    from corsi.contracts.models import EditTask
+
+    path = "prompts/alternate.md"
+    files = {path: b"old prompt\n"}
+
+    class _WS:
+        parent_id = "root"
+
+        @staticmethod
+        def list_paths():
+            return (path,)
+
+        @staticmethod
+        def access(p):
+            return "editable" if p == path else "readonly"
+
+        @staticmethod
+        def read_bytes(p):
+            return files[p]
+
+        @staticmethod
+        def write_bytes(p, data):
+            files[p] = data
+
+    model = Model(dict(operations=[dict(op="write", path=path, content="new prompt\n")]))
+    updater = ACEPlaybookUpdater("Improve", obj(paths=[path]))
+    updater.edit(
+        _WS(),
+        EditTask(focus_paths=(path,), instruction="Tighten alternate prompt"),
+        OperatorContext(call_id="generic", config={}, llm=model, record=lambda *_: None),
+    )
+    assert files[path] == b"new prompt\n"
+    assert len(model.messages) == 1

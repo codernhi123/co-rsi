@@ -153,18 +153,20 @@ def test_dgm_diagnose_parses_structured_json_and_respects_train_only():
     ctx = SimpleNamespace(
         call_id="a1",
         config={"primary_metric": "score"},
-        inputs={
-            "dgm": {
-                "entry": "t1",
-                "ancestor_patches": ["--- a/prompts/system.md\n+++ b/prompts/system.md\n+Check output."],
-                "max_evidence_chars": 4000,
-            }
-        },
-        model=FakeModel(),
-        ask=None,
+        llm=FakeModel(),
         record=lambda *_: None,
     )
-    report = diagnoser.diagnose(parent, rollout, ctx)
+    from corsi.contracts.models import DiagnoseInput
+
+    req = DiagnoseInput(
+        parent=parent,
+        rollout=rollout,
+        stage_notes=dict(
+            entry="t1",
+            ancestor_patches=("--- a/prompts/system.md\n+++ b/prompts/system.md\n+Check output.",),
+        ),
+    )
+    report = diagnoser.run(req, ctx)
     assert report.parent_snapshot_id == "v0"
     assert "self-check" in report.summary
     assert len(report.findings) == 1
@@ -200,3 +202,36 @@ def test_dgm_candidate_worker_error_classification():
         ExecutionFailed({"status": "failed", "failure_kind": "ValueError", "reason": "infra fail"})
     ) is False
     assert _is_candidate_worker_error(ValueError("bad format")) is False
+
+
+def test_dgm_diagnose_excludes_meta_entry_from_finding_task_ids():
+    from corsi.contracts.models import DiagnoseInput
+    from corsi.contracts.validation import validate_diagnosis
+
+    class FakeModel:
+        async def invoke(self, *, messages):
+            body = json.dumps(
+                dict(
+                    log_summarization="Stochastic failures observed.",
+                    improvement_proposal="Tighten instruction determinism.",
+                    implementation_suggestion="Update prompts/system.md.",
+                    problem_description="Reduce output variance.",
+                )
+            )
+            return SimpleNamespace(content=body, usage_metadata=None, response_model="fake")
+
+    parent = ScopeView(snapshot_id="v0", files={"prompts/system.md": b"Solve the task."})
+    rollout = {
+        "split": "train",
+        "conditions": {"tasks": [["t1", "h1"]]},
+        "items": [{"task_id": "t1", "status": "graded", "scores": {"score": 0.0}}],
+    }
+    ctx = SimpleNamespace(
+        call_id="a1",
+        config={"primary_metric": "score", "entry": "solve_stochasticity"},
+        llm=FakeModel(),
+        record=lambda *_: None,
+    )
+    report = DGMDiagnose(max_evidence_chars=4000).run(DiagnoseInput(parent=parent, rollout=rollout), ctx)
+    assert report.findings[0].task_ids == ()
+    validate_diagnosis(report, parent_id="v0", task_ids=("t1",), paths=("prompts/system.md",))

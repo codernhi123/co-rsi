@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "groups": {
+    "rsi-lab-frontend": {
+      "tier": "unit",
+      "sources": [
+        "corsi/lab/static/",
+        "plugins/rsi-lab/frontend/dist/host-bridge.js",
+        "tests/frontend/unit/rsi_lab_frontend.cjs"
+      ],
+      "tests": [
+        "tests/frontend/unit/rsi_lab_frontend.cjs"
+      ]
+    },
+    "rsi-lab-frontend-unit": {
+      "tier": "unit",
+      "sources": [
+        "corsi/lab/frontend/src/",
+        "corsi/lab/static/model-settings.js",
+        "tests/frontend/unit/"
+      ],
+      "tests": [
+        "tests/frontend/unit/format.test.mjs",
+        "tests/frontend/unit/store.test.mjs",
+        "tests/frontend/unit/model_settings.test.mjs"
+      ]
+    },
+    "rsi-lab-host-bridge-unit": {
+      "tier": "unit",
+      "sources": [
+        "plugins/rsi-lab/frontend/dist/host-bridge.js",
+        "tests/plugins/rsi_lab/unit/host_bridge.test.mjs"
+      ],
+      "tests": [
+        "tests/plugins/rsi_lab/unit/host_bridge.test.mjs"
+      ]
+    },
+    "rsi-lab-native-unit": {
+      "tier": "unit",
+      "sources": [
+        "plugins/rsi-lab/tools/rsi_lab_native.cjs",
+        "tests/plugins/rsi_lab/unit/rsi_lab_native.test.mjs"
+      ],
+      "tests": [
+        "tests/plugins/rsi_lab/unit/rsi_lab_native.test.mjs"
+      ]
+    },
+    "rsi-lab-cli": {
+      "tier": "integration",
+      "sources": [
+        "plugins/rsi-lab/tools/rsi_lab_cli.cjs",
+        "plugins/rsi-lab/tools/rsi_lab_native.cjs",
+        "tests/plugins/rsi_lab/rsi_lab_cli.cjs"
+      ],
+      "tests": [
+        "tests/plugins/rsi_lab/rsi_lab_cli.cjs"
+      ]
+    },
+    "rsi-lab-browser-smoke": {
+      "tier": "browser",
+      "sources": [
+        "corsi/lab/static/",
+        "corsi/lab/frontend/",
+        "plugins/rsi-lab/frontend/dist/host-bridge.js",
+        "tests/frontend/browser/"
+      ],
+      "tests": [
+        "tests/frontend/browser/smoke.test.mjs"
+      ]
+    }
+  }
+}

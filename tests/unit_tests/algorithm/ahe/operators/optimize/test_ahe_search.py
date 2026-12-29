@@ -85,10 +85,9 @@ def test_gate_records_and_retains_each_attribution(before, after, verdict, fixed
     artifacts = {}
     ctx = SimpleNamespace(
         config={"primary_metric": "score"},
-        inputs={"manifest": manifest},
         record=lambda key, value: artifacts.update({key: value}),
     )
-    decision = AHEAttributionGate().decide(report(after), report(before), ctx)
+    decision = AHEAttributionGate().decide(report(after), report(before), ctx, manifest=manifest)
     assert decision.accepted
     assert decision.reason == f"Retained evaluated AHE edit (1 {verdict})"
     (change,) = artifacts["ahe-attribution"]["changes"]

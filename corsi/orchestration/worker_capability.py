@@ -37,10 +37,11 @@ async def call_worker(
 ):
     """Archive the reply before validation. Candidate bytes use the workspace channel."""
     record = ctx.record
-    if ctx.model is None or (require_record and record is None):
+    model = getattr(ctx, "llm", None)
+    if model is None or (require_record and record is None):
         raise ValueError("Managed model and artifact capabilities are required")
     if system_prompt_suffix:
-        if isinstance(ctx.model, WorkerText):
+        if isinstance(model, WorkerText):
             # Apply the caller's suffix only after native wrappers finish.
             request = dict(
                 request,
@@ -61,7 +62,7 @@ async def call_worker(
                 record(effective_input_artifact, dict(messages=messages))
             request = dict(request, messages=messages)
     try:
-        receipt = await ctx.model.invoke(**request)
+        receipt = await model.invoke(**request)
     except Exception as exc:
         result = getattr(exc, "result", None)
         if result is None:

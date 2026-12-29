@@ -36,12 +36,11 @@ WORKER_MODEL_NAME=<演进模型名>
 
 ```sh
 corsi plan --config demo/recipe.yaml
-corsi image list
 # 仅在显式启用容器化 LiteAgent 隔离时需要：
-corsi image build --target liteagent
+docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
 ```
 
-默认演进经零镜像统一 ACP 执行，无需构建任何容器镜像；仅在启用容器隔离并构建 `liteagent` 镜像时，才需按需导出 `CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL` 与 `CORSI_APT_MIRROR`。
+默认演进经零镜像统一 ACP 执行，无需构建任何容器镜像；仅在启用容器隔离时按需通过 `--build-arg UV_DEFAULT_INDEX=...` / `HTTPS_PROXY=...` 透传代理或镜像源（亦可使用 `podman` / `nerdctl`）。
 
 ### 3. 启动演进运行并查看报告
 
@@ -62,7 +61,7 @@ corsi report --output ./runs/searchqa-gepa
 | 现象 | 原因 | 处理方式 |
 | --- | --- | --- |
 | `corsi plan` 报组件或 Scope 不兼容 | 例如选择了 `skillopt` 但目标未配置 Skill | 检查 `corsi plan --format json` 报错提示并补齐 `scope` 或切换 `orchestrator.preset` |
-| 构建镜像超时 | 上游基础镜像或 PyPI 访问受限 | 导出 `CORSI_BASE_IMAGE_MIRROR` 与 `CORSI_PIP_INDEX_URL` 后重跑 |
+| 构建镜像超时 | 上游镜像仓库或 PyPI 访问受限 | 向 `docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .` 传入 `--build-arg UV_DEFAULT_INDEX=...` 与 `--build-arg HTTPS_PROXY=...` 后重跑（亦支持 `podman` / `nerdctl`） |
 
 ## 相关参考
 

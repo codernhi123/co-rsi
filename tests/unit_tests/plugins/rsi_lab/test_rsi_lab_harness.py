@@ -3,6 +3,7 @@
 
 import importlib.util
 import shutil
+from pathlib import Path
 
 import yaml
 
@@ -59,7 +60,7 @@ def test_harness_template_drives_the_preview_and_run(tmp_path, monkeypatch):
     planned = core.start_run(tmp_path, {"run_name": "try-jiuwen", "experiment": saved["path"]})
     assert planned["image"] == "宿主 CLI"
     prepare = next(command for command in planned["commands"] if command["step"] == "prepare")
-    assert any(saved["path"] in arg for arg in prepare["argv"])
+    assert Path(prepare["argv"][prepare["argv"].index("--config") + 1]) == tmp_path / saved["path"]
     container_planned = core.start_run(
         tmp_path, {"run_name": "try-jiuwen-img", "experiment": saved["path"], "image": "corsi-liteagent:latest"}
     )

@@ -15,7 +15,7 @@ RUN /opt/rsi-agents/bin/python /tmp/pack_cannbot_index.py
 
 # Build context: the repository root. Credentials and host code are never baked into this image.
 FROM rsi-cannbench:clean@sha256:84c9a40c6083acbccaccbe0a0775a8a5b6ff71a1679bb143eabba77971217d00
-RUN /opt/rsi-agents/bin/pip install 'paramiko==4.0.0' 'invoke==3.0.3' 'pynacl==1.6.2' \
+RUN /opt/rsi-agents/bin/pip install 'paramiko==5.1.0' 'invoke==3.0.3' 'pynacl==1.6.2' \
     'openai>=3.45.0,<4' 'python-dotenv>=1,<2' 'PyYAML>=6,<7' 'requests>=2,<3'
 RUN groupadd -g 10001 corsi-agent && \
     useradd -u 10001 -g 10001 -m -s /bin/sh corsi-agent && \

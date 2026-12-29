@@ -63,6 +63,12 @@ def _parser():
     hotfix.add_argument("--patch", type=Path, help="Recipe-shaped component/resource YAML patch; omit to inspect.")
     hotfix.add_argument("--reason", default="")
     hotfix.add_argument("--expected-revision", type=int)
+    hotfix.add_argument(
+        "--pythonpath",
+        action="append",
+        default=None,
+        help="Workspace import root override for an existing relocated run (repeatable).",
+    )
     hotfix.add_argument("--format", choices=("text", "json"), default="json")
     checkpoint = commands.add_parser("checkpoint", help="List or branch from recorded history.")
     actions = checkpoint.add_subparsers(dest="checkpoint_action", required=True)
@@ -70,6 +76,12 @@ def _parser():
         sub = actions.add_parser(action)
         sub.add_argument("--source", type=Path, required=True)
         sub.add_argument("--format", choices=("text", "json"), default="json")
+        sub.add_argument(
+            "--pythonpath",
+            action="append",
+            default=None,
+            help="Workspace import root override for a relocated source run (repeatable).",
+        )
         if action != "list":
             sub.add_argument("--source-run-id", required=True)
             point = sub.add_mutually_exclusive_group(required=True)
@@ -185,6 +197,18 @@ def _parser():
                 action="store_true",
                 help="Use cached Experiment data only. Model access follows the configuration.",
             )
+            if name in ("run", "evaluate"):
+                pythonpath_help = (
+                    "Workspace import root override when resuming a relocated run with --resume (repeatable)."
+                    if name == "run"
+                    else "Workspace import root override for an existing run with --resume or --snapshot (repeatable)."
+                )
+                command.add_argument(
+                    "--pythonpath",
+                    action="append",
+                    default=None,
+                    help=pythonpath_help,
+                )
         if name in ("evaluate", "prepare"):
             command.add_argument(
                 "--from-run",
@@ -269,6 +293,12 @@ def _parser():
         help="Target backend in recipe.yaml (default: %(default)s).",
     )
     init_cmd.add_argument("--preset", default="gepa", help="Orchestrator preset in recipe.yaml (default: %(default)s).")
+    init_cmd.add_argument(
+        "--template",
+        choices=("agent", "custom"),
+        default="agent",
+        help="Starter project template (default: %(default)s).",
+    )
     init_cmd.add_argument("--force", action="store_true", help="Overwrite an existing non-empty destination.")
     init_cmd.add_argument("--format", choices=("text", "json"), default="text", help=format_help)
     doctor = commands.add_parser(
@@ -414,31 +444,6 @@ def _parser():
     hr_setup.add_argument("--offline", action="store_true", help="Use cached sources and dependencies only.")
     hr_setup.add_argument("--format", choices=("text", "json"), default="text", help=format_help)
 
-    image_cmd = commands.add_parser(
-        "image",
-        help="Inspect, locally build, or prune CO-RSI container runtime images.",
-        description="Manage local self-bootstrapped Docker images without external registries.",
-        epilog="Use corsi image ACTION --help for options.",
-    )
-    image_actions = image_cmd.add_subparsers(dest="image_action", required=True, title="actions")
-    img_list = image_actions.add_parser("list", help="List managed image targets and cached local builds.")
-    img_list.add_argument("--format", choices=("text", "json"), default="text", help=format_help)
-
-    img_build = image_actions.add_parser("build", help="Locally build a CO-RSI runtime image on demand.")
-    img_build.add_argument(
-        "target",
-        nargs="?",
-        default="liteagent",
-        help="Image target name or tag (default: liteagent).",
-    )
-    img_build.add_argument("--platform", choices=("linux/amd64", "linux/arm64"), help="Target container platform.")
-    img_build.add_argument("--offline", action="store_true", help="Fail instead of rebuilding when uncached.")
-    img_build.add_argument("--format", choices=("text", "json"), default="text", help=format_help)
-
-    img_prune = image_actions.add_parser("prune", help="Prune stale locally cached CO-RSI runtime images.")
-    img_prune.add_argument("--dry-run", action="store_true", help="Preview removable images without deleting.")
-    img_prune.add_argument("--format", choices=("text", "json"), default="text", help=format_help)
-
     mcp_cmd = commands.add_parser(
         "mcp",
         help="Run the CO-RSI MCP server for external or built-in ACP agents.",
@@ -548,8 +553,13 @@ def _print_plan(result):
             if limits:
                 _write_line(f"  {operation}: " + ", ".join(limits))
     effective = result["effective"]
-    if effective.get("orchestrator_use"):
-        _write_line("Orchestrator: " + effective["orchestrator_use"])
+    orch_info = result.get("orchestrator") or {}
+    orch_label = effective.get("orchestrator_use") or orch_info.get("display_name")
+    if orch_label:
+        suffix = " [custom]" if orch_info.get("custom") else ""
+        _write_line(f"Orchestrator: {orch_label}{suffix}")
+    if result.get("pythonpath"):
+        _write_line(f"PYTHONPATH: {result['pythonpath']}")
     for stage, operator in effective.get("operators", {}).items():
         label = (operator.get("use") or operator.get("name")) if isinstance(operator, dict) else operator
         _write_line(f"  {stage}: {label}")
@@ -588,6 +598,15 @@ def _format_example_text(action: str, result: dict) -> str:
 
 
 def _format_init_text(result: dict) -> str:
+    if result.get("template") == "custom":
+        lines = [
+            f"Initialized custom CO-RSI project in {result['directory']}",
+            f"  recipe: {result['recipe']}",
+            f"  package={result.get('package')}  orchestrator={result.get('orchestrator')}",
+            "Next steps:",
+            *(f"  {step}" for step in (result.get("next_steps") or [])),
+        ]
+        return "\n".join(lines)
     lines = [
         f"Initialized CO-RSI project in {result['directory']}",
         f"  recipe: {result['recipe']}",
@@ -693,7 +712,10 @@ def _execute(args, cancelled):
             if args.patch is None:
                 return inspect(args.output), 0
             patch = load_configuration(args.patch.read_bytes())
-            return submit(args.output, patch, reason=args.reason, expected_revision=args.expected_revision), 0
+            submit_kwargs = dict(reason=args.reason, expected_revision=args.expected_revision)
+            if args.pythonpath is not None:
+                submit_kwargs["pythonpath_override"] = args.pythonpath
+            return submit(args.output, patch, **submit_kwargs), 0
         except (ValueError, OSError, yaml.YAMLError) as exc:
             raise CliConfigurationError(str(exc)) from exc
     if args.command == "checkpoint":
@@ -727,6 +749,8 @@ def _execute(args, cancelled):
             )
             if args.checkpoint_action == "create":
                 options["cancelled"] = cancelled
+            if args.pythonpath is not None:
+                options["pythonpath_override"] = args.pythonpath
             return operation(args.source, **options), 0
         except (ValueError, OSError, yaml.YAMLError) as exc:
             raise CliConfigurationError(str(exc)) from exc
@@ -772,6 +796,7 @@ def _execute(args, cancelled):
                     directory=target_dir,
                     backend=args.backend,
                     preset=args.preset,
+                    template=args.template,
                     force=args.force,
                 ),
                 0,
@@ -808,34 +833,6 @@ def _execute(args, cancelled):
             offline=args.offline,
             cancelled=cancelled,
         ), 0
-    if args.command == "image":
-        import platform as _platform
-
-        from corsi.substrate.container import ensure_image, list_local_images, prune_unused_images
-
-        if args.image_action == "list":
-            items = list_local_images()
-            return {"images": items, "count": len(items)}, 0
-        if args.image_action == "build":
-            platform_arg = args.platform
-            if platform_arg is None:
-                arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(_platform.machine().lower(), _platform.machine())
-                platform_arg = f"linux/{arch}"
-            repo_root = Path(__file__).resolve().parents[2]
-            source_root = (
-                repo_root
-                if all((repo_root / name).is_file() for name in ("pyproject.toml", ".dockerignore"))
-                else None
-            )
-            built = ensure_image(
-                args.target,
-                platform=platform_arg,
-                root=source_root,
-                cancelled=cancelled,
-                offline=args.offline,
-            )
-            return built, 0
-        return prune_unused_images(dry_run=args.dry_run), 0
     if args.command == "agent":
         if args.agent_action == "plan":
             from corsi.application.experiment import load_experiment
@@ -845,9 +842,11 @@ def _execute(args, cancelled):
             except ValueError as exc:
                 raise CliConfigurationError(str(exc)) from exc
             from corsi.application.recipe.scope import query_experiment_scope
+            from corsi.substrate.process.pythonpath import WorkspaceImportScope, active_pythonpath_override
 
             try:
-                effective = query_experiment_scope(resolved["config"], {})["selection"]
+                with WorkspaceImportScope(active_pythonpath_override() or resolved["config"].get("pythonpath") or ()):
+                    effective = query_experiment_scope(resolved["config"], {})["selection"]
             except ValueError as exc:
                 raise CliConfigurationError(str(exc)) from exc
             worker = resolved["roles"].get("worker")
@@ -935,6 +934,11 @@ def _validate_args(parser, args):
                 parser.error("--from-run cannot be combined with --snapshot")
         elif not (args.config or args.resume):
             parser.error("baseline evaluation requires --config or --resume")
+        if args.pythonpath and args.config is not None:
+            parser.error(
+                "--pythonpath cannot be combined with --config; set pythonpath in recipe.yaml, "
+                "or use --pythonpath with --resume or --snapshot for an existing run"
+            )
     if args.command in ("evaluate", "prepare"):
         if args.resources is not None and args.from_run is None:
             parser.error("--resources requires --from-run")
@@ -951,6 +955,12 @@ def _validate_args(parser, args):
                 if not parse_transfer_resources(args.resources):
                     parser.error("--resources requires at least one category")
     if args.command in ("prepare", "run"):
+        if args.command == "run" and args.pythonpath:
+            if args.config is not None or args.recipe is not None or not args.resume:
+                parser.error(
+                    "--pythonpath requires --resume and cannot be combined with --config or --recipe; "
+                    "set pythonpath in recipe.yaml for new runs"
+                )
         if not (args.recipe or args.config or args.resume):
             parser.error(f"{args.command} requires --recipe, --config or --resume")
         if args.config and args.resume:
@@ -1095,8 +1105,17 @@ def main(argv=None):
                 return 1
     with _cancellation() as cancelled, _model_environment(args.command):
         try:
-            with redirect_stdout(sys.stderr):
-                result, code = _execute(args, cancelled)
+            from corsi.substrate.configuration import ConfigurationError
+            from corsi.substrate.process.pythonpath import override_pythonpath
+
+            try:
+                with (
+                    redirect_stdout(sys.stderr),
+                    override_pythonpath(getattr(args, "pythonpath", None), base_dir=Path.cwd()),
+                ):
+                    result, code = _execute(args, cancelled)
+            except ConfigurationError as exc:
+                raise CliConfigurationError(str(exc)) from exc
         except CliConfigurationError as exc:
             _write_line("corsi: " + _redact(str(exc)), stream=sys.stderr)
             if args.format == "json":
@@ -1135,28 +1154,6 @@ def main(argv=None):
                     _write_line(json.dumps(_clean(result), ensure_ascii=False))
                 return code
             reason = None
-            from corsi.substrate.container import ContainerBuildError
-
-            if isinstance(exc, ContainerBuildError):
-                _write_line("corsi: " + _redact(str(exc)), stream=sys.stderr)
-                if args.format == "json":
-                    _write_line(
-                        json.dumps(
-                            _clean(
-                                {
-                                    "status": "error",
-                                    "operation": args.command,
-                                    "stage": exc.stage,
-                                    "target": exc.target,
-                                    "platform": exc.platform,
-                                    "recovery_command": exc.recovery_command,
-                                    "error": str(exc),
-                                }
-                            ),
-                            ensure_ascii=False,
-                        )
-                    )
-                return 1
             if (
                 args.command in ("run", "evaluate")
                 and isinstance(exc, RuntimeError)

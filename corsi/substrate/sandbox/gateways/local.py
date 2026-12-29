@@ -40,6 +40,9 @@ async def run_chat_task(execute, source, prompt, working, config, *, broker_owne
         api_key=llm.get("api_key") or "",
     )
     upstream.setdefault("max_tokens", 4096)
+    # Retry only the rejected inference inside the gateway. Replaying an
+    # interactive task could otherwise repeat a tool action already applied.
+    interactive = config.get("runtime_tools") is not None
     gateway = Gateway(
         dict(
             llm=upstream,
@@ -50,6 +53,8 @@ async def run_chat_task(execute, source, prompt, working, config, *, broker_owne
             debug_llm_io=config.get("debug_llm_io", False),
             upstream_stream=config.get("upstream_stream", False),
             retry_upstream_timeout=True,
+            allow_rate_limit_retry=interactive,
+            rate_limit_backoff=(2, 4, 8, 16) if interactive else (),
         ),
         audit_path=None,
     )

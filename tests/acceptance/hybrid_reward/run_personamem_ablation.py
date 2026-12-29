@@ -319,7 +319,7 @@ def _build_eval_resources(work_dir: Path, meta: dict[str, Any], repetitions_para
         OpenAICompatJudge(
             model=str(ep.get("judge_model") or "gpt-6.3-astra"),
             base_url=judge_url,
-            api_key_env=str(ep.get("api_key_env") or "OPENAI_API_KEY"),
+            api_key_env=str(ep.get("judge_api_key_env") or ep.get("api_key_env") or "OPENAI_API_KEY"),
             temperature=None,
             max_tokens=16384,
             json_mode=True,

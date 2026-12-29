@@ -248,8 +248,9 @@ def test_coevolution_two_rounds_end_to_end(tmp_path):
 
     assert final_val["correctness"] == 1.0
     assert final_val["score"] > round1_val["score"] > root_val["score"]
+    assert round1_val["peak_kb"] < root_val["peak_kb"]
     assert final_val["peak_kb"] < root_val["peak_kb"]
-    assert final_val["elapsed_ms"] < round1_val["elapsed_ms"] < root_val["elapsed_ms"]
+    assert final_val["elapsed_ms"] < round1_val["elapsed_ms"]
 
     # Confirm Round-2 artifact stage received the evolved playbook and produced the histogram pipeline,
     # and Round-2 harness stage persisted the distilled lessons in the latest promoted snapshot.

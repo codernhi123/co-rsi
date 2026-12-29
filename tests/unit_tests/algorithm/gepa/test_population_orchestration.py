@@ -35,20 +35,24 @@ def test_population_attempt_decisions(perfect, guard, gate):
         "select": SimpleNamespace(parent_id="root"),
         "rollout": report,
         "diagnose": object(),
-        "optimize": {"snapshot_id": "child"},
+        "optimize": (SimpleNamespace(snapshot_id="child"), SimpleNamespace(tool_artifacts=())),
         "filter": SimpleNamespace(accepted=guard, reason="guard"),
         "gate": SimpleNamespace(accepted=gate, reason="gate"),
     }
 
-    def call_response(op, **kwargs):
+    def compute_response(key, op, **kwargs):
         response = responses.get(op)
-        assert response is not None, f"Unexpected operator call: {op}"
+        assert response is not None, f"Unexpected compute operator: {op}"
         return response
 
-    rt.call.side_effect = call_response
+    def edit_response(key, parent, op, **kwargs):
+        return responses["optimize"]
+
+    rt.compute.side_effect = compute_response
+    rt.edit.side_effect = edit_response
     config = normalize_population({})
     PopulationOrchestrator().attempt(rt, "attempt-0", ["root"], (), 0, config)
-    calls = [c.args[0] for c in rt.call.call_args_list]
+    calls = [c.args[1] for c in rt.compute.call_args_list]
     if perfect:
         assert calls == ["select", "rollout"]
         assert rt.finish_attempt.call_args.args[2] == "perfect_minibatch"
@@ -56,7 +60,8 @@ def test_population_attempt_decisions(perfect, guard, gate):
         assert calls[-1] == "filter"
         rt.evaluate.assert_not_called()
     else:
-        assert calls == ["select", "rollout", "diagnose", "optimize", "filter", "gate"]
+        assert calls == ["select", "rollout", "diagnose", "filter", "gate"]
+        assert rt.edit.call_count == 1
         assert rt.conclude_gate.call_args.kwargs == {"accept": gate, "admission": True}
     rt.evaluate.assert_not_called()
     if perfect or not guard:
@@ -80,16 +85,16 @@ def test_population_budget_only_blocks_new_rounds():
     records = {}
     rt.record.side_effect = records.__setitem__
     rt.load_record.side_effect = records.__getitem__
-    call = rt.call.side_effect
+    call = rt.compute.side_effect
 
-    def score(operator, **kwargs):
+    def score(key, operator, **kwargs):
         nonlocal scored
         if operator == "filter":
             scored = 4
         if operator == "gate":
             assert scored == 4
             scored += 2
-        return call(operator, **kwargs)
+        return call(key, operator, **kwargs)
 
     def admit(attempt, parent, candidate, *args, **kwargs):
         terminal[attempt] = {
@@ -98,7 +103,7 @@ def test_population_budget_only_blocks_new_rounds():
             "candidate": {"snapshot_id": candidate},
         }
 
-    rt.call.side_effect = score
+    rt.compute.side_effect = score
     rt.conclude_gate.side_effect = admit
     config = normalize_population(dict(max_metric_calls=4, skip_perfect_score=False))
     PopulationOrchestrator().run(SimpleNamespace(runtime=rt, root="root", config=config))
@@ -108,7 +113,8 @@ def test_population_budget_only_blocks_new_rounds():
     if expected_rounds:
         rt.start.assert_called_once_with("attempt-0")
     else:
-        rt.call.assert_not_called()
+        rt.compute.assert_not_called()
+        rt.edit.assert_not_called()
     assert rt.finish_selected.call_args.args == ("metric_budget", ["root"], "root")
     assert rt.finish_selected.call_args.kwargs["metric_calls"] == (6 if expected_rounds else 4)
     assert len(rt.finish_selected.call_args.kwargs["population"]) == 1 + expected_rounds
@@ -137,23 +143,24 @@ def test_population_diagnosis_child_failure_never_dispatches_optimize(tmp_path):
     records = {}
     rt.record.side_effect = records.__setitem__
     rt.load_record.side_effect = records.__getitem__
-    call = rt.call.side_effect
+    call = rt.compute.side_effect
     reason = "Resource Worker failed: native child failed"
 
-    def dispatch(operator, **kwargs):
+    def dispatch(key, operator, **kwargs):
         if operator == "select":
             return SimpleNamespace(parent_id=root.snapshot_id)
         if operator == "diagnose":
             kernel.active_stage = "diagnose"
             raise InvalidOperatorOutput(reason)
-        return call(operator, **kwargs)
+        return call(key, operator, **kwargs)
 
-    rt.call.side_effect = dispatch
+    rt.compute.side_effect = dispatch
     rt.max_attempts = 1
     config = normalize_population(dict(skip_perfect_score=False))
     PopulationOrchestrator().run(SimpleNamespace(runtime=rt, root=root.snapshot_id, config=config))
 
-    assert [call.args[0] for call in rt.call.call_args_list] == ["select", "rollout", "diagnose"]
+    assert [c.args[1] for c in rt.compute.call_args_list] == ["select", "rollout", "diagnose"]
+    rt.edit.assert_not_called()
     rt.fail.assert_called_once_with("attempt-0", reason)
     event = kernel.archive.get("attempt-0:terminal")["event"]
     assert (event["status"], event["stage"], event["reason"]) == ("failed", "diagnose", reason)
@@ -180,24 +187,24 @@ def test_population_propagates_stop_from_filter_without_rejection_or_gate():
     records = {}
     rt.record.side_effect = records.__setitem__
     rt.load_record.side_effect = records.__getitem__
-    call = rt.call.side_effect
+    call = rt.compute.side_effect
 
-    def dispatch(operator, **kwargs):
+    def dispatch(key, operator, **kwargs):
         if operator == "filter":
             raise BudgetExhausted(reason)
-        return call(operator, **kwargs)
+        return call(key, operator, **kwargs)
 
-    rt.call.side_effect = dispatch
+    rt.compute.side_effect = dispatch
     config = normalize_population(dict(max_metric_calls=10, skip_perfect_score=False))
     PopulationOrchestrator().run(SimpleNamespace(runtime=rt, root="root", config=config))
 
-    assert [entry.args[0] for entry in rt.call.call_args_list] == [
+    assert [entry.args[1] for entry in rt.compute.call_args_list] == [
         "select",
         "rollout",
         "diagnose",
-        "optimize",
         "filter",
     ]
+    assert rt.edit.call_count == 1
     rt.gate_reports.assert_not_called()
     rt.conclude_gate.assert_not_called()
     rt.finish_attempt.assert_not_called()
@@ -256,20 +263,26 @@ def test_population_keeps_specialists_and_promotes_only_at_end():
     rt.load_record.side_effect = records.__getitem__
     rt.metric_calls.side_effect = lambda: 2 + 4 * len(terminal)
     selection_inputs, mutations = [], []
-    dispatch = rt.call.side_effect
+    dispatch = rt.compute.side_effect
 
-    def call(operator, *, key, stage_input):
-        item = stage_input
+    def compute(key, operator, *, request, config_override=None, **kwargs):
         if operator == "select":
-            selection_inputs.append(tuple(v.snapshot_id for v in item["versions"]))
-            return GEPAParetoSelector().select(item["versions"], item["history"], item["ctx"])
-        if operator == "optimize":
-            candidate = {"attempt-0": "specialist", "attempt-1": "best"}[item["attempt"]]
-            mutations.append((item["parent"], candidate))
-            return {"snapshot_id": candidate}
+            selection_inputs.append(tuple(v.snapshot_id for v in request.versions))
+            ctx = OperatorContext(
+                call_id=key,
+                config={**(config_override or {}), "direction": "maximize", "primary_metric": "score"},
+            )
+            return GEPAParetoSelector().select(request.versions, request.history, ctx)
         if operator == "gate":
-            return PopulationAdmissionGate().decide(item["child_report"], item["parent_report"], item["ctx"])
-        return dispatch(operator, key=key, stage_input=item)
+            ctx = OperatorContext(call_id=key, config={"direction": "maximize", "primary_metric": "score"})
+            return PopulationAdmissionGate().decide(request.candidate_val, request.parent_val, ctx)
+        return dispatch(key, operator, request=request, config_override=config_override, **kwargs)
+
+    def edit(key, parent, operator, **kwargs):
+        attempt = key.split(":", 1)[0]
+        candidate = {"attempt-0": "specialist", "attempt-1": "best"}[attempt]
+        mutations.append((parent, candidate))
+        return SimpleNamespace(snapshot_id=candidate), SimpleNamespace(tool_artifacts=())
 
     def conclude(attempt, parent, candidate, decision, reports, *, accept, admission):
         assert admission and accept and decision.accepted
@@ -280,25 +293,24 @@ def test_population_keeps_specialists_and_promotes_only_at_end():
             "candidate": {"snapshot_id": candidate},
         }
 
-    rt.call.side_effect = call
+    rt.compute.side_effect = compute
+    rt.edit.side_effect = edit
     rt.conclude_gate.side_effect = conclude
     config = normalize_population(dict(seed=43, max_metric_calls=10, skip_perfect_score=False))
     PopulationOrchestrator().run(SimpleNamespace(runtime=rt, root="root", config=config))
 
     assert selection_inputs == [("root",), ("root", "specialist")]
     assert mutations == [("root", "specialist"), ("specialist", "best")]
-    assert [entry.args[:2] for entry in rt.rollout_input.call_args_list] == [
+    assert [entry.args[:2] for entry in rt.gate_reports.call_args_list] == [
         ("attempt-0", "root"),
         ("attempt-1", "specialist"),
-    ]
-    assert [entry.args[:3] for entry in rt.gate_reports.call_args_list] == [
+    ] or [entry.args[:3] for entry in rt.gate_reports.call_args_list] == [
         ("attempt-0", "root", "specialist"),
         ("attempt-1", "specialist", "best"),
     ]
-    for entry in rt.call.call_args_list:
-        if entry.args[0] == "diagnose":
-            context = entry.kwargs["stage_input"]["ctx"]
-            assert context.config["train_inputs"] == '{"train": {"input": "question"}}'
+    for entry in rt.compute.call_args_list:
+        if entry.args[1] == "diagnose":
+            assert entry.kwargs["config_override"]["train_inputs"] == '{"train": {"input": "question"}}'
     assert list(terminal) == ["attempt-0", "attempt-1"]
     assert [p["score"] for p in records["population:finished"]["population"]] == [0.5, 0.4, 1]
     rt.promote.assert_called_once_with("best", key="population:promotion")

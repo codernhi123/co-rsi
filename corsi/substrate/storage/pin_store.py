@@ -118,6 +118,49 @@ class PinRegistry:
             if (target_kind is None or row.target_kind == target_kind) and (run_id is None or row.run_id == run_id)
         )
 
+    def promote_pin(
+        self,
+        target_kind: PinTargetKind,
+        target_id: str,
+        *,
+        scratch_owner: str,
+        retained_owner: str,
+        run_id: str | None = None,
+    ) -> PinRecord:
+        """Atomically upgrade an active_scratch lease to a retained_lineage pin."""
+        effective_run = run_id if run_id is not None else self.run_id
+        retained_id = self._compute_pin_id(target_kind, target_id, "retained_lineage", retained_owner, effective_run)
+        candidate = PinRecord(
+            pin_id=retained_id,
+            target_kind=target_kind,
+            target_id=target_id,
+            reason="retained_lineage",
+            owner=retained_owner,
+            created_at=time.time(),
+            run_id=effective_run,
+        )
+        with self._lock():
+            records = self._load_unlocked()
+            kept: list[PinRecord] = []
+            for row in records:
+                is_matching_scratch = (
+                    row.target_kind == target_kind
+                    and row.target_id == target_id
+                    and row.reason == "active_scratch"
+                    and row.owner == scratch_owner
+                    and (effective_run is None or row.run_id == effective_run)
+                )
+                if not is_matching_scratch:
+                    kept.append(row)
+            for existing in kept:
+                if existing.pin_id == retained_id:
+                    if len(kept) != len(records):
+                        self._save_unlocked(kept)
+                    return existing
+            kept.append(candidate)
+            self._save_unlocked(kept)
+            return candidate
+
     def pinned_ids(
         self,
         target_kind: PinTargetKind,

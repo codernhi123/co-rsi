@@ -1,0 +1,28 @@
+name: mind2web
+target:
+  kind: workspace
+  source: seed
+  include: [run.py]
+  exclude: []
+  adapter:
+    module: corsi.adapters.target.command
+    name: LocalCommandTarget
+    config: {}
+scope:
+  editable: [run.py]
+  readonly: []
+  no_access: []
+orchestrator:
+  use: evaluation
+  operators: {}
+loop:
+  max_attempts: 0
+  run_seed: 42
+evaluation:
+  benchmark:
+    module: corsi.adapters.benchmark.mind2web.benchmark
+    name: Mind2Web
+    config:
+      train: ../../.cache/mind2web/train.jsonl
+      mode: cross_task
+      seed: 42

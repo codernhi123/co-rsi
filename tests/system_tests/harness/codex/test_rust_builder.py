@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Build and cancel Codex source artifacts in a real Rust builder container."""
+"""Build and cancel Codex source artifacts via host Rust toolchain + os_light sandbox."""
 
 import asyncio
 import json
@@ -13,15 +13,11 @@ from tests.support.codex_source import source_environment as source_environment
 pytestmark = pytest.mark.live_env
 
 
-def test_rust_builder_cancellation_removes_docker_container(tmp_path, monkeypatch):
-    import os
-    import subprocess
-    import uuid
-    from types import SimpleNamespace
-
-    image = os.environ.get("CORSI_CODEX_RUST_TEST_IMAGE")
-    if not image:
-        pytest.skip("Select a Rust builder image for the native cancellation fixture")
+def test_rust_builder_cancellation_terminates_process(tmp_path):
+    try:
+        toolchain_info = build.check_host_toolchain()
+    except ValueError as exc:
+        pytest.skip(f"Host Rust toolchain or os_light unavailable: {exc}")
     source, cargo, target = (tmp_path / name for name in ("source", "cargo", "target"))
     for path in (source, cargo, target):
         path.mkdir()
@@ -32,23 +28,16 @@ def test_rust_builder_cancellation_removes_docker_container(tmp_path, monkeypatc
     )
     (crate / "Cargo.lock").write_text('version = 4\n[[package]]\nname = "codex"\nversion = "0.1.0"\n')
     (crate / "src" / "main.rs").write_text("fn main() {}")
+    marker = target / "started"
     (crate / "build.rs").write_text(
-        'fn main() { std::fs::write("/target/started", b"started").unwrap();'
+        f'fn main() {{ std::fs::write({json.dumps(str(marker))}, b"started").unwrap();'
         " std::thread::sleep(std::time::Duration::from_secs(60)); }"
     )
-    token = uuid.uuid4()
-    monkeypatch.setattr(build, "uuid", SimpleNamespace(uuid4=lambda: token))
-    name = "corsi-codex-build-" + token.hex
-    platform = subprocess.check_output(
-        [build._docker(), "image", "inspect", image, "--format", "{{.Os}}/{{.Architecture}}"],
-        text=True,
-    ).strip()
 
     async def run():
         task = asyncio.create_task(
-            build._container(
-                image,
-                platform,
+            build._build_source(
+                toolchain_info,
                 source,
                 cargo,
                 target,
@@ -59,7 +48,7 @@ def test_rust_builder_cancellation_removes_docker_container(tmp_path, monkeypatc
         )
         try:
             async with asyncio.timeout(30):
-                while not (target / "started").exists():
+                while not marker.exists():
                     if task.done():
                         await task
                     await asyncio.sleep(0.1)
@@ -69,26 +58,19 @@ def test_rust_builder_cancellation_removes_docker_container(tmp_path, monkeypatc
                 await task
 
     asyncio.run(run())
-    result = subprocess.run([build._docker(), "container", "inspect", name], capture_output=True)
-    assert result.returncode and b"No such" in result.stderr
     assert not (target / build.PROFILE / "codex").exists()
 
 
 def test_native_rust_cold_and_incremental_cache_with_small_crate(
     source_environment,
 ):
-    import os
-    import subprocess
-
-    image = os.environ.get("CORSI_CODEX_RUST_TEST_IMAGE")
-    if not image:
-        pytest.skip("Select a Rust builder image for the build and cache fixture")
+    try:
+        toolchain_info = build.check_host_toolchain()
+    except ValueError as exc:
+        pytest.skip(f"Host Rust toolchain or os_light unavailable: {exc}")
     root, identity, source_file = source_environment
-    identity["builder_image"] = image
-    identity["platform"] = subprocess.check_output(
-        [build._docker(), "image", "inspect", image, "--format", "{{.Os}}/{{.Architecture}}"],
-        text=True,
-    ).strip()
+    identity["builder"] = toolchain_info["builder"]
+    identity["platform"] = toolchain_info["platform"]
     upstream = root / "upstream"
     crate = upstream / "codex-rs"
     (crate / "Cargo.toml").write_text(
@@ -103,9 +85,8 @@ def test_native_rust_cold_and_incremental_cache_with_small_crate(
     (baseline_target / build.PROFILE / "codex").unlink()
 
     async def run():
-        cold = await build._container(
-            image,
-            identity["platform"],
+        cold = await build._build_source(
+            toolchain_info,
             upstream,
             root / "cargo",
             baseline_target,

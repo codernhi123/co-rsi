@@ -18,6 +18,8 @@
 
 既有非不变量的伪集成与重 Mock 胶水单测可直接裁撤，无需等待 PR CI 补齐 1:1 替代，主链路交付由开发者本地提前验证与 Nightly `replay_e2e` 承接；参数化矩阵按代表性等价类与极端边界采样，避免跨字段/跨类别笛卡尔积重复展开。
 
+测试文件同时受轻量静态规范门禁约束：Ruff 对 `tests/` 启用 `F821`/`F823`/`F811`/`F401`/`B`/`S110`/`S112`/`TRY203`/`PT012`，AST 规则（`scripts/agent_lint/test_rules.py`，由 `python_rules.py` 与 Stop hook 自动触发）检查循环驱动断言或异常捕获（`T.PRM.01`）、叠放 `@pytest.mark.parametrize` 或 `product()` 笛卡尔积（`T.PRM.02`）以及超过 20 条的参数表（`T.PRM.03`）。确需保留全量枚举或循环的少数契约测试可就近标注 `# test-lint: allow-loop`、`# test-lint: allow-cartesian` 或 `# test-lint: allow-large-table`（并附原因说明）。
+
 Python UT 与 `replay_e2e` 必须能在没有 Node.js 的环境中运行。用例、fixture 和被测代码都不得直接或间接启动真实 Node.js，也不得以缺少 Node.js 为由跳过用例。验证 Python 如何构造请求、消费返回值或处理错误时，优先在网关或调用边界使用 `tests/support/replay/`。JavaScript 自身的行为由独立的 JavaScript 测试验证。
 
 为每个 ST 先确定场景承诺，包括触发条件、负责交接的组件和消费者应观察到的结果。保留证明承诺所需的最小真实边界。若承诺是下一轮使用上一轮的决策，让上一轮通过正式路径生成状态，再从下一轮实际读取的输入或调用记录验证选用结果。可替换边界之外的模型或服务。
@@ -43,6 +45,8 @@ Python UT 与 `replay_e2e` 必须能在没有 Node.js 的环境中运行。用�
 tests/
 ├── unit_tests/<模块>/      模块纯逻辑与不变量（unit）
 ├── system_tests/<模块>/    正式装配下的离线重放 E2E（replay_e2e）与真实环境测试（live_env）
+├── frontend/               CO-RSI 工作台前端测试（unit/ 行为与 ESM 单测，browser/ Playwright 冒烟；对应源码 corsi/lab/frontend/ 不进入 wheel/Docker）
+├── plugins/rsi_lab/        WorkSwarm 插件适配层测试（unit/ host-bridge 与 native，rsi_lab_cli.cjs）
 ├── cassettes/<领域>/       脱敏后的 JSONL 确定性重放盒带
 └── support/                稳定的跨模块辅助与统一重放代理（tests/support/replay/）
 ```
@@ -75,7 +79,7 @@ tests/
 
 ### 按变更选测与全量回退
 
-每个产品文件都命中自动关联或功能组时，UT CI 仅运行 `base` 与命中 UT 的去重合集；其中自动 `two-hop` 导入仅在同子系统（或 `tests/support/`）且中间模块直接 UT 扇出 `<= 15` 个文件时展开（高扇出枢纽自身变更仍会命中其全部 1-hop 直接 UT）。缺少关联的路径单独记录，继续执行已选范围。修改选例器或全局测试配置时执行全量 UT。规则无效时直接报告错误。PR CI 中的 UT 任务跑选中 UT，ST 任务通过 `scripts/select_st.py --ci-run` 校验盒带与 PR ST 报告并执行 `ci_smoke` 冒烟；开发者在本地运行其余未入 `ci_smoke` 的 ST 或 `live_env` 交接用例。
+每个产品文件（含 `corsi/`、`plugins/` 与 `scripts/`）都命中自动关联或功能组时，UT CI 仅运行 `base` 与命中 UT 的去重合集；其中自动 `two-hop` 导入仅在同子系统（或 `tests/support/`）且中间模块直接 UT 扇出 `<= 15` 个文件时展开（高扇出枢纽自身变更仍会命中其全部 1-hop 直接 UT）。缺少关联的路径输出告警并单独记录，继续执行已选范围；`pyproject.toml` 等全局测试配置或选例器变更时执行全量 UT。规则无效时直接报告错误。PR CI 中的 UT 任务跑选中 UT，ST 任务通过 `scripts/select_st.py --ci-run` 校验盒带与 PR ST 报告并执行 `ci_smoke` 冒烟；开发者在本地运行其余未入 `ci_smoke` 的 ST 或 `live_env` 交接用例。
 
 优先回放有真实失败记录的历史 PR。固定比较基线、受测提交、运行环境和 worker 配置，对照候选与全量的失败节点、跳过项、pytest 耗时及含选例开销的总耗时。全绿的对照用于计时，历史失败或受控负向验证用于核对漏选。审阅规则更新频率和每个功能组额外带出的 UT；漏选时查明具体依赖，再修复分析、补组或继续保留全量。
 

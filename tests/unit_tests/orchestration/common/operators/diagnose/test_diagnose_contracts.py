@@ -7,8 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
-from corsi.contracts.models import ScopeView
+from corsi.contracts.models import OperatorContext, ScopeView
 from corsi.orchestration.operator.diagnose.native_agent import NativeDiagnose
 from corsi.orchestration.operator.diagnose.raw_passthrough import RawPassthrough
 from corsi.orchestration.operator.optimize.direct_llm_patch import DirectLLMPatch
@@ -26,7 +25,7 @@ def test_diagnosis_keeps_complete_public_feedback_and_truncation_is_only_in_prom
             dict(task_id="bad", status="error", reason="failure"),
         ],
     )
-    diagnosis = RawPassthrough().diagnose(view, feedback, DiagnoseContext(call_id="a"))
+    diagnosis = RawPassthrough().diagnose(view, feedback, OperatorContext(call_id="a"))
     assert json.loads(diagnosis.summary) == feedback
     records = {}
 
@@ -38,7 +37,7 @@ def test_diagnosis_keeps_complete_public_feedback_and_truncation_is_only_in_prom
         DirectLLMPatch("Improve", evidence_chars=10).optimize(
             candidate,
             diagnosis,
-            OptimizeContext(call_id="a", model=Model(), record=records.__setitem__),
+            OperatorContext(call_id="a", llm=Model(), record=records.__setitem__),
         )
     data = json.loads(records["mutation-input"]["messages"][1]["content"])
     assert data["omissions"] and data["feedback"]["items"][0]["task_id"] == "ok"
@@ -72,10 +71,10 @@ class WorkerTrainProjectionTests(unittest.TestCase):
     def test_diagnose_only_projects_train_execution_facts(self):
         model, calls = self.model()
         artifacts = []
-        ctx = DiagnoseContext(
+        ctx = OperatorContext(
             call_id="one",
             config={},
-            model=model,
+            llm=model,
             record=lambda name, value: artifacts.append(value),
         )
         report = dict(
@@ -107,6 +106,6 @@ class WorkerTrainProjectionTests(unittest.TestCase):
             NativeDiagnose().diagnose(
                 ScopeView("parent", {}),
                 dict(split="val", snapshot_id="parent"),
-                DiagnoseContext(call_id="one", config={}, model=model),
+                OperatorContext(call_id="one", config={}, llm=model),
             )
         self.assertEqual(calls, [])

@@ -255,14 +255,16 @@ def _prepare(root, *, dataset_cache, offline, cancelled, plan, progress_factory=
     return destination / "recipe.yaml"
 
 
-def _validate_run_dataset(config, *, prepare_only, evaluate_only):
+def _validate_run_dataset(config, *, prepare_only, evaluate_only, pythonpath_override=None):
     if prepare_only or evaluate_only or config["evaluation"]["benchmark"]["config"].get("counts", {}).get("val"):
         return
     from corsi.orchestration.assembly import required_training_splits
+    from corsi.substrate.process.pythonpath import WorkspaceImportScope, effective_pythonpath_override
 
     flow = config.get("orchestrator") or {}
-    if "val" in required_training_splits(flow.get("use", "default")):
-        raise ValueError("Sealed-only datasets require corsi evaluate")
+    with WorkspaceImportScope(effective_pythonpath_override(pythonpath_override) or config.get("pythonpath") or ()):
+        if "val" in required_training_splits(flow):
+            raise ValueError("Sealed-only datasets require corsi evaluate")
 
 
 def execute(
@@ -280,6 +282,7 @@ def execute(
     recover_ahe_validation=None,
     transfer=None,
     progress_factory=None,
+    pythonpath_override=None,
 ):
     recovery = {}
     if recover_train is not None:
@@ -316,9 +319,15 @@ def execute(
             cancelled=cancelled,
             operation=_action(prepare_only, evaluate_only),
             transfer=transfer,
+            pythonpath_override=pythonpath_override,
         )
         _validate_action(plan["resolved"], _action(prepare_only, evaluate_only))
-        _validate_run_dataset(plan["resolved"]["config"], prepare_only=prepare_only, evaluate_only=evaluate_only)
+        _validate_run_dataset(
+            plan["resolved"]["config"],
+            prepare_only=prepare_only,
+            evaluate_only=evaluate_only,
+            pythonpath_override=pythonpath_override,
+        )
         root = _initialize(
             directory,
             config,
@@ -353,7 +362,12 @@ def execute(
         elif bool(evaluate_only) != recorded_evaluation:
             command = "evaluate" if recorded_evaluation else "run"
             raise ValueError(f"Frozen experiment operation requires corsi {command} --resume")
-    _validate_run_dataset(source_config, prepare_only=prepare_only, evaluate_only=evaluate_only)
+    _validate_run_dataset(
+        source_config,
+        prepare_only=prepare_only,
+        evaluate_only=evaluate_only,
+        pythonpath_override=pythonpath_override,
+    )
     if recovery:
         if evaluate_only or not source_evolves or not (root / "run/archive.jsonl").is_file():
             raise ValueError(f"{recovery_label} recovery requires a prepared evolution archive")
@@ -370,7 +384,15 @@ def execute(
         prepared_input = root / "input/recipe.yaml"
         if prepared_input.is_file():
             _check_prepared_recipe(root)
-            checked = load_recipe(prepared_input, cancelled=cancelled)
+            from corsi.substrate.process.pythonpath import effective_pythonpath_override
+
+            effective_override = effective_pythonpath_override(pythonpath_override)
+            checked = load_recipe(
+                prepared_input,
+                cancelled=cancelled,
+                frozen=bool(effective_override),
+                pythonpath_override=effective_override,
+            )
             env_config = checked.config
             captured_prices = root / "run/preparation/prices.yaml"
             if captured_prices.is_file():
@@ -395,6 +417,7 @@ def execute(
                 frozen=recorded,
                 operation=_action(prepare_only and not evaluate_only, evaluate_only),
                 transfer=meta.get("transfer"),
+                pythonpath_override=pythonpath_override,
             )
             if plan["profile"]["dataset_plan"] != meta.get("dataset_plan"):
                 raise ValueError("Benchmark data plan changed since the experiment was initialized")
@@ -459,11 +482,14 @@ def execute(
                 from corsi.application.native_methods import preflight
 
                 current = checked.config
-                if current["orchestrator"]["use"] == "ahe" and current["loop"]["max_attempts"]:
+                if current["orchestrator"].get("use") == "ahe" and current["loop"]["max_attempts"]:
                     with stage(root, "preflight", progress_factory=progress_factory):
                         preflight(current)
             from corsi.kernel.state.run import open_preflighted_run
 
+            override_kwargs = (
+                {"pythonpath_override": pythonpath_override} if pythonpath_override is not None else {}
+            )
             if has_archive:
                 context = open_preflighted_run(
                     run_dir,
@@ -471,15 +497,28 @@ def execute(
                     resume=True,
                     cancelled=cancelled,
                     execution_environment=environment,
+                    **override_kwargs,
                 )
             else:
                 with stage(root, "init", progress_factory=progress_factory):
                     if cancelled():
                         raise InterruptedError("Experiment initialization cancelled")
-                    with open_preflighted_run(run_dir, checked_recipe=checked, resume=False, cancelled=cancelled):
+                    with open_preflighted_run(
+                        run_dir,
+                        checked_recipe=checked,
+                        resume=False,
+                        cancelled=cancelled,
+                        **override_kwargs,
+                    ):
                         pass
                 summarize(root)
-                context = open_preflighted_run(run_dir, checked_recipe=checked, resume=True, cancelled=cancelled)
+                context = open_preflighted_run(
+                    run_dir,
+                    checked_recipe=checked,
+                    resume=True,
+                    cancelled=cancelled,
+                    **override_kwargs,
+                )
             raw_sandbox = source_config.get("sandbox")
             if raw_sandbox is not None and not (evaluate_only and prepared_view["final_complete"]):
                 from corsi.application.sandbox_environment import managed_sandbox_session, resolve_sandbox_environment

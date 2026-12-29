@@ -6,7 +6,6 @@ import importlib
 import json
 import math
 import statistics
-from dataclasses import replace
 
 from corsi.algorithm.rrsi.config import normalize_config, normalize_search
 from corsi.algorithm.rrsi.operators._rrsi import (
@@ -16,9 +15,18 @@ from corsi.algorithm.rrsi.operators._rrsi import (
     measurement,
     validate_edits,
 )
-from corsi.contracts.models import AttemptStatus, AttemptSummary, Stage
+from corsi.contracts.models import (
+    AttemptStatus,
+    AttemptSummary,
+    DiagnoseInput,
+    FilterInput,
+    GateInput,
+    RolloutInput,
+    SelectInput,
+    Stage,
+)
 from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
-from corsi.kernel.dispatch.worker import ExecutionFailed
+from corsi.kernel.dispatch.worker import ExecutionFailed, encode
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 from corsi.substrate.storage.snapshot_store import ScopeViolation
 
@@ -154,47 +162,69 @@ def _rejected_edits(runtime, attempt, parent_id, candidate_id, feedback):
 
 
 def _attempt(runtime, attempt, incumbent, history, context, parent_evaluation):
-    ctx = runtime.context(attempt)
-    ctx = replace(ctx, config=dict(ctx.config, **context))
-    ops = runtime.operators
-    choice = runtime.call(
-        ops.select,
-        key=f"{attempt}:select",
-        stage_input=dict(attempt=attempt, versions=runtime.versions([incumbent]), history=history, ctx=ctx),
+    choice = runtime.compute(
+        f"{attempt}:select",
+        runtime.operator_spec("select"),
+        request=SelectInput(versions=runtime.versions([incumbent]), history=history),
+        slot="select",
+        role="select",
+        config_override=context,
     )
     parent = choice.parent_id
-    report = runtime.call(
-        ops.rollout,
-        key=f"{attempt}:rollout",
-        stage_input=runtime.rollout_input(attempt, parent, ctx),
+    plan = runtime.compute(
+        f"{attempt}:rollout:plan",
+        runtime.operator_spec("rollout"),
+        request=RolloutInput(parent_id=parent),
+        slot="rollout",
+        role="rollout",
+        config_override=context,
     )
-    common = dict(attempt=attempt, parent=parent, ctx=ctx)
-    diagnosis = runtime.call(ops.diagnose, key=f"{attempt}:diagnose", stage_input=dict(common, report=report))
-    mutation = runtime.call(
-        ops.optimize,
-        key=f"{attempt}:optimize",
-        stage_input=dict(common, diagnosis=diagnosis, history=history),
+    report = runtime.rollout(f"{attempt}:train", parent, plan=plan, attempt=attempt).report
+    diagnosis = runtime.compute(
+        f"{attempt}:diagnose",
+        runtime.operator_spec("diagnose"),
+        request=DiagnoseInput(parent=runtime.view(parent), rollout=report),
+        slot="diagnose",
+        role="diagnose",
+        config_override=context,
     )
-    candidate = mutation["snapshot_id"]
-    if candidate is None:
+    new_snap, receipt = runtime.edit(
+        f"{attempt}:optimize",
+        parent,
+        runtime.operator_spec("optimize"),
+        request=diagnosis,
+        origin_parent_id=parent,
+        slot="optimize",
+        config_override=context,
+    )
+    candidate = new_snap.snapshot_id
+    if candidate == parent and not receipt.tool_artifacts:
         runtime.finish_attempt(attempt, "no_change", "No actual diff", parent=parent)
         return None
+    diff_obj = runtime.state.diff(candidate, against=parent)
+    mutation = dict(snapshot_id=candidate, diff=encode(diff_obj.files))
     runtime.record_candidate(attempt, parent, mutation, report)
-    guard_ctx = replace(
-        ctx,
-        config=dict(
-            ctx.config,
-            mutation_metadata=json.dumps(
-                _artifact(runtime, attempt, "optimize", "mutation-metadata"),
-                allow_nan=False,
-                sort_keys=True,
-            ),
+    guard_config = dict(
+        context,
+        mutation_metadata=json.dumps(
+            _artifact(runtime, attempt, "optimize", "mutation-metadata"),
+            allow_nan=False,
+            sort_keys=True,
         ),
     )
-    check = runtime.call(
-        ops.filter,
-        key=f"{attempt}:filter",
-        stage_input=dict(common, ctx=guard_ctx, mutation=mutation, report=report, history=history),
+    check = runtime.compute(
+        f"{attempt}:filter",
+        runtime.operator_spec("filter"),
+        request=FilterInput(
+            parent=runtime.view(parent),
+            candidate=runtime.view(candidate),
+            diff=diff_obj,
+            rollout=report,
+        ),
+        target_snapshot_id=candidate,
+        slot="filter",
+        role="filter",
+        config_override=guard_config,
     )
     if not check.accepted:
         runtime.finish_attempt(attempt, "rejected_filter", check.reason, parent=parent, candidate=candidate)
@@ -203,21 +233,22 @@ def _attempt(runtime, attempt, incumbent, history, context, parent_evaluation):
     if parent_report["snapshot_id"] != parent or parent_report["split"] != "val":
         raise InvalidEvaluationResult("Parent evaluation is not the frozen incumbent measurement")
     child_report, parent_report = runtime.gate_reports(attempt, parent, candidate, parent_report=parent_report)
-    gate_ctx = replace(
-        ctx,
-        config=dict(
-            ctx.config,
-            filter_metadata=json.dumps(
-                _artifact(runtime, attempt, "filter", "filter-metadata"),
-                allow_nan=False,
-                sort_keys=True,
-            ),
+    gate_config = dict(
+        context,
+        filter_metadata=json.dumps(
+            _artifact(runtime, attempt, "filter", "filter-metadata"),
+            allow_nan=False,
+            sort_keys=True,
         ),
     )
-    decision = runtime.call(
-        ops.gate,
-        key=f"{attempt}:gate",
-        stage_input=dict(common, ctx=gate_ctx, child_report=child_report, parent_report=parent_report),
+    decision = runtime.compute(
+        f"{attempt}:gate",
+        runtime.operator_spec("gate"),
+        request=GateInput(candidate_val=child_report, parent_val=parent_report),
+        target_snapshot_id=candidate,
+        slot="gate",
+        role="gate",
+        config_override=gate_config,
     )
     return dict(
         status="promoted" if decision.accepted else "rejected_gate",
@@ -348,6 +379,7 @@ def run_rrsi(runtime, root, baseline, config):
                     parent_measurement=current,
                     best_score=best,
                     feedback=feedback,
+                    experiences=(),
                 ),
             )
             outcomes = []

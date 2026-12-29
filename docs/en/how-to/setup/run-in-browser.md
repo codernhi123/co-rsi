@@ -23,7 +23,7 @@ On Windows WSL2, pass the native WSL2 Linux absolute path (avoid `/mnt/<drive>`)
 Browsing local records does not require a model call. SearchQA runs over zero-image unified ACP by default; if you want containerized LiteAgent isolation, optionally build the `liteagent` image:
 
 ```sh
-uv run corsi image build --target liteagent
+docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
 ```
 
 Open **Model settings** and save the answering model connection. The planner, Target and Worker share the default connection unless you assign separate ones. During plan review, select an editable Target or Worker on the loop to change it for this experiment only. Review the revised plan before confirming. Keep the same answering model and data splits for both baseline and evolution. The default SearchQA smoke sample ships with the framework. See [SearchQA setup](../../../../examples/searchqa/README.md) for dataset, image, and Worker settings.
@@ -95,7 +95,10 @@ Method comparisons and frozen transfers are grouped by research question under t
 - Use **Advanced options · Edit YAML** to inspect or adjust the generated config before launch.
 - **New experiment** also supports importing YAML, picking a method template, and narrowing editable scope. Empty concurrency limits inherit the template; check archived config details for effective values.
 - After clicking **Stop**, wait for **Stopping** to transition to **Stopped**. Return to the detail page to click **Resume**; if resume is unavailable, follow the displayed reason. [Execution and recovery](../../explanation/execution-and-recovery.md)
-- Opening `#/agent` connects to the built-in LiteAgent ACP assistant through the unified `/api/interactive/*` endpoints. Save a Chat Completions endpoint with tool support under **Model settings** to plan without Codex, or switch to an external ACP command (such as `codex-acp`). Planning itself makes model calls. Review the generated recipe and budget before confirming execution.
+- In standalone Lab, Agent Home and the New Experiment assistant share a conversation. Revise the plan in the same input. After launch, enter `进度` to read the run record. Start a new chat on Agent Home to plan another experiment. If the floating assistant cannot restore the session, choose **重试加载会话** to retry or **新建对话** to start a new chat. Existing experiments are preserved.
+- Save a tool-capable Chat Completions connection in Environment Settings. Automatic selection prefers a connected and ready JiuwenSwarm and falls back to LiteAgent. It follows registration changes until you send the first message. The home page and floating assistant share the selected planner, connection and model name. Start a new conversation to change the planner for an existing session. The template's Target and Worker stay unchanged.
+- To register JiuwenSwarm, open the Harness catalog in Environment Settings. Enter the managed environment directory or the root of an existing Python virtual environment on the Lab host, using an absolute path or a path starting with `~/`. Leave it blank to check the Lab process PATH. Recheck for `jiuwenswarm-app` and `jiuwenswarm-acp`, then connect or save the registration. Rechecking alone does not persist changes.
+- The SearchQA shortcut on Agent Home previews one GEPA epoch (`num_epochs: 1`), at most two rounds on the bundled sample. The safety cap stays at `max_attempts: 100`. The original recipe keeps its own settings. Check the YAML and budget before confirming execution.
 
 ## Run paper refinement
 
@@ -121,7 +124,7 @@ Both the manual workbench (`#/lab`) and the interactive ACP assistant (`#/agent`
 uv run corsi-lab
 ```
 
-Web listens on port `8080` and manages the interactive ACP subprocess lifecycle inside `LabInteractiveController` (closing the active subprocess cleanly on `POST /api/interactive/close`, `SIGINT`, or `SIGTERM`). Save a Chat Completions endpoint with tool support under **Model settings** for the built-in LiteAgent, or switch to an external ACP command in `#/agent`. Planning itself makes model calls; review the recipe and budget before confirming the experiment. See [service configuration](../../../../corsi/lab/README.md).
+Web listens on port `8080` and manages the read-only ACP planning subprocess lifecycle inside `AcpPlannerDriver` (closing active sessions cleanly on cancel, `SIGINT`, or `SIGTERM`, and supporting `--no-agent` and `--agent-command`). Save a Chat Completions endpoint with tool support under **Model settings** for the built-in LiteAgent, or switch to an external ACP command in `#/agent`. Planning itself makes model calls; review the recipe and budget before confirming the experiment. See [service configuration](../../../../corsi/lab/README.md).
 
 ## Optional: connect via the WorkSwarm plugin
 
@@ -135,4 +138,4 @@ The command assembles shared sources into a complete plugin under `~/.jiuwenswar
 
 Restart WorkSwarm, open **CO-RSI** in the sidebar, and connect the absolute platform checkout path (or pre-configure `platform_root` in the plugin `config.yaml`). Only one service should manage a workspace: stop the standalone Web service before connecting the plugin, and stop the old Gateway before switching back.
 
-Both entries share templates, experiment controls, and reports, but assistant sessions are separate: the plugin uses WorkSwarm native sessions, while the standalone app uses the local Agent service.
+Both entries share templates, experiment controls, and reports, and share the `/api/experiment-assistant` API contract, but assistant sessions are separate: the plugin uses WorkSwarm native sessions (and shows the floating bee shortcut on `#/new`), while the standalone app uses the in-process `AcpPlannerDriver` (and hides the floating bee on `#/new`).

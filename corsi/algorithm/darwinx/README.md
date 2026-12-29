@@ -56,14 +56,14 @@ FINALIZE: 从已确认引导集 S 选取 Top-K 候选执行独立 Held-out Valid
 - **CO-RSI 角色映射**：
   - `Scope`：多组件开放边界（`scope_limit: {editable: any, readonly: any}`，允许受控子树通配符），由底座 `ScopeGuard` 强制执行编辑边界，并配合 DarwinX 内置 `anti_cheat`、`overfit_guard` 与 `additive_scope` 局部修改预算检查；
   - `Target`：冻结任务评估器与运行环境，分别在 Train（承担 `mini-eval` 与 `confirmation probe`）与独立 Held-out Validation（仅用于最终选版）上评估快照；
-  - `Worker`：`diagnose/darwinx_proposer` 承担分支分析（`analyze`）、语义裁判（`verdict`）、重组规划（`merge_plan`）与可选 LLM 选父（`parent_select`）；`optimize` 默认复用 `direct_llm_patch`（亦可替换为受管 Coding Agent 算子）。
+  - `Worker`：`diagnose/darwinx_analyzer` 承担分支分析（`analyze`）；`select/darwinx_complementary_selector` 承担互补选父与可选 LLM 选父（`llm_first`）；只读扩展角色 `merge_planner/darwinx_merge_planner` 承担重组规划（`merge_plan`）、`verdict/darwinx_verdict` 承担语义裁判（`verdict`）；`optimize` 默认复用 `direct_llm_patch`（亦可替换为受管 Coding Agent 算子）。
 
 ## 使用
 
 ### 接入方式
 
 - **Experiment 单文件配置（推荐）**：设置 `target.kind: agent`、`scope`（`editable` / `modules`）与 `orchestrator.preset: darwinx`（例如基于 [searchqa/recipe.yaml](../../examples/searchqa/recipe.yaml) 组合 `scope.modules` 与 `target.runtime.trusted_model_gateway: true`）。
-- **Recipe 组合**：将 [recipe.yaml](recipe.yaml) 合入完整 Recipe，默认绑定 `orchestrator.use: darwinx`、`diagnose: darwinx_proposer`、`optimize: direct_llm_patch` 与 `filter: resource_guard`。
+- **Recipe 组合**：将 [recipe.yaml](recipe.yaml) 合入完整 Recipe，默认绑定 `orchestrator.use: darwinx`、`select: darwinx_complementary_selector`、`diagnose: darwinx_analyzer`、`merge_planner: darwinx_merge_planner`、`verdict: darwinx_verdict`、`optimize: direct_llm_patch` 与 `filter: resource_guard`。
 
 ### 前置约束
 
@@ -72,7 +72,7 @@ FINALIZE: 从已确认引导集 S 选取 Top-K 候选执行独立 Held-out Valid
    - `Validation` 仅用于初始基线和演进结束后 Top-K 已确认候选的最终选版；`Test` 严格密封留待 `--audit-final` 最终单次审计；
    - 主指标方向必须为 `maximize`（基于每题通过率与 `pass_threshold` 聚合增益与回归）；若基准声明 `direction: minimize`，编排器会在初始化阶段快速报错拒绝。
 2. **Worker 能力与并发配额**：
-   - 默认路径（`darwinx_proposer` + `direct_llm_patch`）仅需 OpenAI 兼容文本模型 Worker，跨 Windows/Linux 通用；
+   - 默认路径（`darwinx_analyzer` / `darwinx_complementary_selector` / `darwinx_merge_planner` / `darwinx_verdict` + `direct_llm_patch`）仅需 OpenAI 兼容文本模型 Worker，跨 Windows/Linux 通用；
    - 并发 `max_workers > 1` 时，`loop.scheduling.quotas.search.frontier` 与 `compute.slots` 均须 $\ge \text{max\_workers}$。
 3. **Target 与 Scope 边界**：
    - 当接入具体数据集或新 Benchmark 进行测试时，注意该算法属于**多组件 Harness 演进算法**，必须通过 `scope.modules`（必填非空，允许受控子树通配符）显式声明允许优化的组件路径（如 `prompts/**`、`skills/**`、工具或代码路径）；
@@ -139,7 +139,7 @@ corsi report --output local_runs/searchqa/darwinx --format json
 
 | 未对齐内容 | 原论文/官方仓库行为 | CO-RSI 现状 | 原因 | 对算法效果的影响 | 如果要对齐需要做的事情 |
 | --- | --- | --- | --- | --- | --- |
-| Proposer/Optimizer 阶段内多轮工具自测与单步内跨快照递增修改 | 原仓库 `pipeline.py` 中每个 Proposer 运行在多轮 Coding Agent 会话内，可反复查码、修改并在工作区本地运行单题验证后再提交。 | 受管 `Optimize`（默认 `direct_llm_patch`）产出单个快照后，由框架内核统一执行 `Filter`、静态门禁与受管 `Train` 评估；若 `max_loop_iters > 1` 且需重试，则在同一步内开启子尝试（`attempt-<step>-i<k>`）携带上一轮失败反馈重新基于 `parent` 发起提案与修改。 | 框架当前尚未在 `Optimize` 阶段向编辑算子暴露可重复调用的受管 `TrainProbe`（见 `GAP-003`），且单次 `attempt` 的候选留存契约要求候选以 `attempt` 父快照为直接 `edit_base`。 | 对纯 Prompt/Skill 演进影响极小；对复杂源码修改，单轮缺少编译/运行即时自修时需依赖 `max_loop_iters` 重试或后续演化步迭代完善。 | **底座能力补齐**：在 `OptimizeContext` 引入受管 `TrainProbe`（含次数上限与统一计量），支持编辑算子在单次尝试内执行“编辑 → 冒烟试跑 → 修复”闭环（见 `GAP-003`）。 |
+| Proposer/Optimizer 阶段内多轮工具自测与单步内跨快照递增修改 | 原仓库 `pipeline.py` 中每个 Proposer 运行在多轮 Coding Agent 会话内，可反复查码、修改并在工作区本地运行单题验证后再提交。 | 受管 `Optimize`（默认 `direct_llm_patch`）产出单个快照后，由框架内核统一执行 `Filter`、静态门禁与受管 `Train` 评估；若 `max_loop_iters > 1` 且需重试，则在同一步内开启子尝试（`attempt-<step>-i<k>`）携带上一轮失败反馈重新基于 `parent` 发起提案与修改。 | 框架当前尚未在 `Optimize` 阶段向编辑算子暴露可重复调用的受管 Train 子集探针（见 `GAP-003`），且单次 `attempt` 的候选留存契约要求候选以 `attempt` 父快照为直接 `edit_base`。 | 对纯 Prompt/Skill 演进影响极小；对复杂源码修改，单轮缺少编译/运行即时自修时需依赖 `max_loop_iters` 重试或后续演化步迭代完善。 | **底座能力补齐**：在 `OperatorContext` 引入受管 Train 子集探针（含次数上限与统一计量），支持编辑算子在单次尝试内执行“编辑 → 冒烟试跑 → 修复”闭环（见 `GAP-003`）。 |
 | 单次评估调用动态覆写 `repetitions` / `seed` 以支持不同阶段 `avg@k` | 原仓库 `mini-eval`（低 `k`）与 `confirmation probe`（高 `k`）在评估器单次调用内按参数直接指定重复次数并汇总为单份报告。 | 通过对同一快照连续发起 $k$ 次带稳定键（`...:s0..s{k-1}`）的受管 `runtime.evaluate` 调用，在编排器内聚合每题通过率实现 `avg@k`，确保计量与 `--resume` 完全一致。 | 当前 `runtime.evaluate` / `runtime.submit_evaluation` 尚未暴露单次调用级 `repetitions` 与 `seed` 覆写参数（见 `GAP-006`）。 | 当 $k > 1$ 时在统计语义上等价，但在报告事件流中表现为 $k$ 条独立评估记录而非单条合并记录，且无法按样本单独注入不同随机种子。 | **底座能力补齐**：为 `runtime.evaluate` 与 `runtime.submit_evaluation` 增加可选 `repetitions` / `seed` 覆写及聚合报告支持（见 `GAP-006`）。 |
 | 验证/测试集反馈与最终选版策略（S-05 三分隔离） | 原论文部分实验设置下在开发集上迭代后直接用终态或验证集辅助筛选并报告最终 Benchmark 分数。 | 严格遵守 CO-RSI S-05 三分隔离契约：全部演化、mini-eval、confirmation probe、Reasoned Verifier 与 Recombination 仅消费 `Train`；`Validation` 仅用于初始基线和演进结束后 Top-K 已确认节点的最终选版；`Test` 严格密封留待 `--audit-final`。 | 防止 Validation/Test 泄露导致选择偏差，确保仓库内所有内置算法在相同评估口径下公平可比。 | 消除对最终报告测试集的过拟合风险；最终选版时若 `max_val_candidates` 设置过小可能漏掉个别在 Train 排名靠后但泛化更好的专家，默认 `5` 在成本与稳健性间折中。 | **刻意不对齐（隔离契约）**：保持 Train / Validation / Sealed Test 三分隔离契约。 |
 | 外部强模型教师轨迹 $\pi^*$ 引导 | 论文 Section 2.1 提及可选离线教师策略 $\pi^*$ 轨迹参考（Beagle `v0.0.2` 公开配置本身亦未包含该开关）。 | 未引入外部教师模型轨迹，默认启用同源 `self_contrast`（基于本运行历史成功/失败轨迹做自对比）与 `collective_knowledge`。 | 避免引入未受管外部模型算力/数据泄露，保持与所有内置算法一致的公平基线（同时与 Beagle `v0.0.2` 源码一致）。 | 在无额外外部强模型特权下保持自包含与可复现性；若需对比外部示范收益，需作为独立受控实验变量引入。 | **刻意不对齐（隔离契约）**：不引入额外未计费外部教师轨迹，仅使用本运行受管 Train 轨迹。 |
@@ -149,5 +149,5 @@ corsi report --output local_runs/searchqa/darwinx --format json
 
 - **确定性混合父本选择与波次去重**：完整实现原版 `mixed_high_score`（`broaden_prob` 探索宽覆盖、`parent_deepest_p` 沿最深谱系深化、其余按高分引导）与 `llm_first`（失败自动回退 `mixed_high_score`），在 `max_workers > 1` 并发波次内通过 `active_claims` 确保兄弟分支认领互不重叠的目标失败题。
 - **单尝试单父本契约下的内循环重试**：当 `max_loop_iters > 1` 时，每次内迭代开启独立子尝试（`attempt-<step>` / `attempt-<step>-i<k>`）并以 `parent.snapshot_id` 为直接 `edit_base`，将先前迭代的门禁/裁判教训写入 `prior_feedback_block`；一旦 `PROMOTE` 且通过确认评测即以 `retain_update` 留存并提前结束内循环，既保留内循环自修正能力，又保证静态复杂度/局部修改预算精确对照 `parent` 且与 CO-RSI `retain_update` 留存谱系契约严格一致。
-- **跨平台零外部 CLI 依赖与严格续跑**：默认组合 `darwinx_proposer` + `direct_llm_patch` + `resource_guard`，无需外部 Coding Agent CLI 即可在 Windows 与 Linux 容器一致运行；全部 Archive 节点、长时记忆、失败主题与评估引用随 `commit_round` 持久化，所有阶段调用与评估使用确定性稳定键，`--resume` 会从已记录的 `eval_ids` 自动重建 `trials_by_task`，支持轮中中断后零重复扣费恢复。
+- **跨平台零外部 CLI 依赖与严格续跑**：默认组合 `darwinx_analyzer` / `darwinx_complementary_selector` / `darwinx_merge_planner` / `darwinx_verdict` + `direct_llm_patch` + `resource_guard`，无需外部 Coding Agent CLI 即可在 Windows 与 Linux 容器一致运行；全部 Archive 节点、长时记忆、失败主题与评估引用随 `commit_round` 持久化，所有阶段调用与评估使用确定性稳定键，`--resume` 会从已记录的 `eval_ids` 自动重建 `trials_by_task`，支持轮中中断后零重复扣费恢复。
 - **默认超参与内部辅助机制裁剪说明**：相较 Beagle `v0.0.2` 面向大型 Coding Benchmark（如 TB2）的长程默认配置，CO-RSI 采用更轻量的默认预算（如 `total_steps=6`、`max_loop_iters=2`、`mini_eval_k_samples=1`、`confirm_k_samples=1`），并在公开配置契约外未暴露 Beagle 内部的 `gate_escalate_k` 阶梯升级、合并失败后多轮 merge repair 与 `MergeGateConfig` 细粒度效用配对器，保留可配置 `avg@k`、QD 专家归档、风险类降级与核心互补并集重组路径。

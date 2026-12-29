@@ -2,7 +2,6 @@
 """Small shared checks for component-owned configuration."""
 
 import copy
-import math
 
 from corsi.contracts.recipe import (
     ConfigurationError as ConfigurationError,
@@ -14,51 +13,33 @@ from corsi.contracts.recipe import (
     dedupe_warnings as dedupe_warnings,
 )
 from corsi.contracts.recipe import (
+    fields as fields,
+)
+from corsi.contracts.recipe import (
     format_warning as format_warning,
+)
+from corsi.contracts.recipe import (
+    integer as integer,
 )
 from corsi.contracts.recipe import (
     json_copy as json_copy,
 )
+from corsi.contracts.recipe import (
+    number as number,
+)
+from corsi.contracts.recipe import (
+    text as text,
+)
 
 
-def fields(value, defaults, required=()):
-    if not isinstance(value, dict) or any(not isinstance(k, str) for k in value):
-        raise ConfigurationError("", "Expected a string-keyed mapping")
-    unknown = set(value) - set(defaults) - set(required)
-    if unknown:
-        raise ConfigurationError(sorted(unknown)[0], "Unknown field")
-    missing = set(required) - set(value)
-    if missing:
-        raise ConfigurationError(sorted(missing)[0], "Required field")
-    result = copy.deepcopy(defaults)
-    result.update(copy.deepcopy(value))
-    return result
-
-
-def integer(value, path, minimum=None):
-    if type(value) is not int or (minimum is not None and value < minimum):
-        raise ConfigurationError(path, "Invalid integer or range")
-    return value
-
-
-def number(value, path, minimum=0, *, inclusive=False):
-    if type(value) not in (int, float) or not math.isfinite(value):
-        raise ConfigurationError(path, "Expected a finite number")
-    if value < minimum or (not inclusive and value == minimum):
-        raise ConfigurationError(path, "Number outside allowed range")
-    return value
-
-
-def text(value, path):
-    if not isinstance(value, str) or not value.strip():
-        raise ConfigurationError(path, "Expected nonempty text")
-    return value
-
-
-def stage_overrides(value, default):
+def stage_overrides(value, default, *, extra_stages=()):
     """Validate overrides and canonicalize inherited timeouts."""
     number(default, "stage_timeout")
-    stages = {"select", "rollout", "diagnose", "optimize", "filter", "gate"}
+    if isinstance(extra_stages, (str, bytes)):
+        raise TypeError("extra_stages must be a collection of stage names, not a string")
+    stages = {"select", "rollout", "diagnose", "optimize", "filter", "gate"} | {
+        stage for stage in extra_stages if isinstance(stage, str) and stage.strip()
+    }
     if not isinstance(value, dict):
         raise ConfigurationError("stage_overrides", "Expected a mapping")
     result = {}

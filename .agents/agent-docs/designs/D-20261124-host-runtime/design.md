@@ -8,7 +8,7 @@ modules:
 - host-runtime
 files:
 - corsi/harness/runtime/protocol.py
-- compose.yaml
+- containers/liteagent.Dockerfile
 sources:
 - id: D-20261124-2216-corsi-host-runtime
   author: zhangzhongteng
@@ -36,12 +36,13 @@ sources:
 │   │   └── broker_environment.py  # 选择和准备 Broker 环境
 │   └── substrate/sandbox/
 │       └── local_broker.py  # 本地共享服务生命周期
-└── compose.yaml  # 容器部署入口
+└── containers/
+    └── liteagent.Dockerfile  # 可选 OCI 沙箱镜像定义
 ```
 
-> 注：旧版 `broker_environment.py` 与 `local_broker.py` 已随统一 ACP 架构退役，当前宿主机与容器运行时生命周期统一由 `RuntimeProvider` 与精简版 `compose.yaml` 管理。
+> 注：旧版 `broker_environment.py`、`local_broker.py` 与 `compose.yaml` 已随统一 ACP 架构退役，当前宿主机与容器运行时生命周期统一由 `RuntimeProvider` 管理，可选 OCI 镜像由 `containers/liteagent.Dockerfile` 提供。
 
-[runtime/protocol.py](../../../../corsi/harness/runtime/protocol.py) · [acp.py](../../../../corsi/harness/transport/acp.py) · [compose.yaml](../../../../compose.yaml)
+[runtime/protocol.py](../../../../corsi/harness/runtime/protocol.py) · [acp.py](../../../../corsi/harness/transport/acp.py) · [liteagent.Dockerfile](../../../../containers/liteagent.Dockerfile)
 
 ## 机制与交接
 

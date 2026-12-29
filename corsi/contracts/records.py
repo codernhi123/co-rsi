@@ -75,6 +75,7 @@ class ArchiveEvent(TypedDict):
         "version_activated",
         "attempt_started",
         "stage_result",
+        "op_result",
         "evaluation_recorded",
         "attempt_finished",
         "experience_recorded",
@@ -91,6 +92,8 @@ class ArchiveEvent(TypedDict):
     parent_span_id: NotRequired[str]
     attempt_id: NotRequired[str]
     stage: NotRequired[str]
+    op_kind: NotRequired[Literal["compute", "edit", "rollout", "evaluate", "retain"]]
+    slot: NotRequired[str]
     status: NotRequired[str]
     reason: NotRequired[str]
     failure_kind: NotRequired[Literal["operator", "infrastructure"]]

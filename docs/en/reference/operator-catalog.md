@@ -8,21 +8,21 @@ Stage operator names registered in `corsi.orchestration.registry.builtin_registr
 | diagnose | `ace_reflection` | [ACEReflectionDiagnoser](../../../corsi/algorithm/ace/operators/diagnose/ace_reflection_diagnoser.py) | Structured diagnosis template; subclasses supply method instructions. |
 | diagnose | `adas_meta_agent` | [ADASMetaAgent](../../../corsi/algorithm/adas/operators/diagnose/adas_meta_agent.py) | Meta Agent proposing, self-reflecting, and debugging agentic architec... |
 | diagnose | `ahe_debugger` | [AHEDebugger](../../../corsi/algorithm/ahe/operators/diagnose/ahe_debugger.py) | Interpret public Train evidence for the selected parent. |
-| diagnose | `arbor_coordinator` | [ArborCoordinator](../../../corsi/algorithm/arbor/operators/diagnose/arbor_coordinator.py) | Managed Arbor Coordinator covering Plan (Observe/Ideate/Select), Dist... |
+| diagnose | `arbor_planner` | [ArborPlanner](../../../corsi/algorithm/arbor/operators/diagnose/arbor_planner.py) | Managed Arbor planner covering Observe/Ideate/Select planning. |
 | diagnose | `artifact_agent_diagnoser` | [ArtifactAgentDiagnoser](../../../corsi/orchestration/operator/diagnose/artifact.py) | Optional UID-isolated Worker protocol, independent of the task domain. |
 | diagnose | `artifact_diagnoser` | [ArtifactDiagnoser](../../../corsi/orchestration/operator/diagnose/artifact.py) | Structured diagnosis template; subclasses supply method instructions. |
 | diagnose | `artifact_joint_agent_diagnoser` | [JointArtifactAgentDiagnoser](../../../corsi/orchestration/operator/diagnose/joint_artifact.py) | Optional UID-isolated Worker protocol, independent of the task domain. |
-| diagnose | `autosaddler_analyst` | [AutoSaddlerAnalyst](../../../corsi/algorithm/autosaddler/operators/diagnose/autosaddler_analyst.py) | Managed DiagnoseOperator serving AutoSaddler's evolve, diagnose_patch... |
-| diagnose | `darwinx_proposer` | [DarwinXProposer](../../../corsi/algorithm/darwinx/operators/diagnose/darwinx_proposer.py) | Managed DarwinX Diagnose operator covering analyze, merge_plan, verdi... |
+| diagnose | `autosaddler_diagnoser` | [AutoSaddlerDiagnoser](../../../corsi/algorithm/autosaddler/operators/diagnose/autosaddler_diagnoser.py) | Managed DiagnoseOperator serving AutoSaddler patch diagnosis. |
+| diagnose | `darwinx_analyzer` | [DarwinXAnalyzer](../../../corsi/algorithm/darwinx/operators/diagnose/darwinx_analyzer.py) | Managed DarwinX DiagnoseOperator covering candidate analysis. |
 | diagnose | `dgm_reflection` | [DGMDiagnose](../../../corsi/algorithm/dgm/operators/diagnose/dgm_reflection.py) | Reflect on a selected DGM archive parent (or post-improve comparison)... |
 | diagnose | `evo_harness_reflection` | [EvoHarnessReflector](../../../corsi/algorithm/evo_harness/operators/diagnose/evo_harness_reflection.py) | Reflect on completed Train executions and emit candidate topic propos... |
 | diagnose | `gepa_reflection` | [GEPAReflectionDiagnoser](../../../corsi/algorithm/gepa/operators/diagnose/gepa_reflection_diagnoser.py) | Structured diagnosis template; subclasses supply method instructions. |
-| diagnose | `harness2_improver` | [Harness2Improver](../../../corsi/algorithm/harness2/operators/diagnose/harness2_improver.py) | Managed DiagnoseOperator serving Harness² Propose, Compose, Blind Select, Reflect, and Consolidate. |
+| diagnose | `harness2_proposer` | [Harness2Proposer](../../../corsi/algorithm/harness2/operators/diagnose/harness2_proposer.py) | Managed DiagnoseOperator serving Harness² Propose. |
 | diagnose | `hybrid_coplay_diagnose` | [HybridCoPlayDiagnoser](../../../corsi/orchestration/operator/diagnose/hybrid_coplay_diagnose.py) | Train-only attribution across official, self, and hybrid modes with false-kill masking. |
 | diagnose | `hyperagents_meta_reflect` | [HyperAgentsMetaDiagnose](../../../corsi/algorithm/hyperagents/operators/diagnose/hyperagents_meta_reflect.py) | Self-referential Meta Agent reflection operator for HyperAgents (DGM-H). |
 | diagnose | `jev_slice_diagnoser` | [JevSliceDiagnoser](../../../corsi/algorithm/model_harness_rsi/operators/diagnose/jev_slice_diagnoser.py) | Blinded evidence analyzer synthesizing Piccolo KL/flip guards, Self-H... |
 | diagnose | `meta_harness_diagnose` | [MetaHarnessDiagnose](../../../corsi/algorithm/meta_harness/operators/diagnose/meta_harness_diagnose.py) | Analyze the Meta-Harness experience filesystem and produce a structur... |
-| diagnose | `modular_rsi_analyzer` | [ModularRSIAnalyzer](../../../corsi/algorithm/modular_rsi/operators/diagnose/modular_rsi_analyzer.py) | Multi-mode managed DiagnoseOperator for ModularRSI. |
+| diagnose | `modular_rsi_diagnoser` | [ModularRSIContrastDiagnoser](../../../corsi/algorithm/modular_rsi/operators/diagnose/modular_rsi_diagnoser.py) | Contrast diagnosis operator for ModularRSI. |
 | diagnose | `opro_history` | [OPROHistoryDiagnoser](../../../corsi/algorithm/opro/operators/diagnose/opro_history_diagnoser.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `raw_passthrough` | [RawPassthrough](../../../corsi/orchestration/operator/diagnose/raw_passthrough.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `skillopt_reflection` | [SkillOptDiagnose](../../../corsi/algorithm/skillopt/operators/diagnose/skillopt_reflection.py) | Interpret public Train evidence for the selected parent. |
@@ -86,6 +86,7 @@ Stage operator names registered in `corsi.orchestration.registry.builtin_registr
 | select | `agent_tree_selector` | [AgentTreeSelector](../../../corsi/orchestration/operator/select/agent_tree_selector.py) | Optional UID-isolated Worker protocol, independent of the task domain. |
 | select | `ahe_current_selector` | [AHECurrentSelector](../../../corsi/algorithm/ahe/operators/select/ahe_current_selector.py) | Helper class that provides a standard way to create an ABC using |
 | select | `batch_function_selector` | [BatchFunctionSelector](../../../corsi/orchestration/operator/select/batch_function.py) | Call function(versions, history, *, count, ctx, **parameters). |
+| select | `darwinx_complementary_selector` | [DarwinXComplementarySelector](../../../corsi/algorithm/darwinx/operators/select/darwinx_complementary_selector.py) | Select single or complementary parent pair from RunState retained records. |
 | select | `dgm_archive_selector` | [DGMArchiveSelector](../../../corsi/algorithm/dgm/operators/select/dgm_archive_selector.py) | Select one parent from the DGM archive using score and child-count we... |
 | select | `gepa_pareto_selector` | [GEPAParetoSelector](../../../corsi/algorithm/gepa/operators/select/gepa_pareto_selector.py) | Helper class that provides a standard way to create an ABC using |
 | select | `greedy_best` | [GreedyBest](../../../corsi/orchestration/operator/select/greedy_best.py) | Helper class that provides a standard way to create an ABC using |

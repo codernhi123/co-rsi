@@ -24,12 +24,22 @@ class ACEPlaybookReflector(ACEReflectionDiagnoser):
 
     object_kind = "instruction"
 
-    def diagnose(self, parent, rollout, ctx):
+    def run(self, request, ctx):
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        return self.diagnose(
+            request.parent,
+            report,
+            ctx,
+            train_inputs=getattr(request, "train_inputs", None),
+        )
+
+    def diagnose(self, parent, rollout, ctx, *, train_inputs=None):
         self.prepare_input(parent, rollout, ctx)
         path = self.optimization_object["paths"][0]
         _, book = split(parent.files[path].decode("utf-8"))
         config = json.loads(ctx.config["ace"])
-        inputs = ctx.inputs["train_inputs"]
+        inputs = {} if train_inputs is None else train_inputs
         evidence = bounded_evidence(
             public_task_evidence(rollout["items"], inputs),
             config["max_evidence_chars"],

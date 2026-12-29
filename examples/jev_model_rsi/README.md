@@ -43,7 +43,7 @@ python -m examples.jev_model_rsi.official_eval.run_official_blind_eval \
 在已安装 CO-RSI 且可以访问 Docker 的宿主机上，使用当前 CO-RSI LiteAgent Task 镜像。若从源码构建，可在仓库根目录执行以下命令。
 
 ```sh
-docker build --target liteagent -f corsi/substrate/container/runtime/Dockerfile -t corsi-hybrid-liteagent:local .
+docker build --target liteagent -f containers/liteagent.Dockerfile -t corsi-hybrid-liteagent:local .
 ```
 
 准备可用的模型服务，并在环境中设置 `CORSI_EXAMPLE_API_KEY`、`CORSI_EXAMPLE_BASE_URL` 和 `CORSI_EXAMPLE_MODEL`。Broker 需允许所选 Task 镜像及模型，并启用 `liteagent_jev_service`。将 `CORSI_BROKER_JEV_HOST` 设为容器能访问的模型宿主地址，使用已有 Broker 时设置 `CORSI_BROKER_URL` 和 `CORSI_BROKER_SECRET_FILE`。[运行环境说明](../../docs/zh/how-to/operations/manage-runs.md)

@@ -29,10 +29,13 @@ def result_archive(entries):
     return stream.getvalue()
 
 
-def test_rejects_nonportable_and_escaping_paths():
-    for name in ("/etc/passwd", "../escape", "a/../b", "C:/data", "a\\b", "a//b", "./file", "file\x00"):
-        with pytest.raises(ValueError):
-            relative_path(name)
+@pytest.mark.parametrize(
+    "name",
+    ["/etc/passwd", "../escape", "a/../b", "C:/data", "a\\b", "a//b", "./file", "file\x00"],
+)
+def test_rejects_nonportable_and_escaping_paths(name):
+    with pytest.raises(ValueError):
+        relative_path(name)
 
 
 def test_round_trip_regular_files_without_host_extraction():

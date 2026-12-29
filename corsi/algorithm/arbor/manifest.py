@@ -10,6 +10,30 @@ CHECKPOINTS = {
 }
 
 OPERATORS = (
-    ("diagnose", "arbor_coordinator", "corsi.algorithm.arbor.operators.diagnose.arbor_coordinator", "ArborCoordinator"),
+    ("diagnose", "arbor_planner", "corsi.algorithm.arbor.operators.diagnose.arbor_planner", "ArborPlanner"),
     ("optimize", "arbor_executor", "corsi.algorithm.arbor.operators.optimize.arbor_executor", "ArborAgenticExecutor"),
+)
+
+READONLY_ROLES = (
+    (
+        "distiller",
+        "arbor_distiller",
+        "corsi.algorithm.arbor.operators.diagnose.arbor_distiller",
+        "ArborDistiller",
+        True,
+    ),
+    (
+        "propagator",
+        "arbor_propagator",
+        "corsi.algorithm.arbor.operators.diagnose.arbor_propagator",
+        "ArborPropagator",
+        False,
+    ),
+    (
+        "decider",
+        "arbor_decider",
+        "corsi.algorithm.arbor.operators.diagnose.arbor_decider",
+        "ArborDecider",
+        False,
+    ),
 )

@@ -125,8 +125,8 @@ def _apply_mode_and_policy(result, method_doc, method_id, mode, descriptor):
         return result
 
     use = (overrides.get("orchestrator") or {}).get("use") or _STRATEGY_TO_USE.get(strategy, "default")
-    entry_mod = load(use)
-    if getattr(entry_mod, "RETIRES_ORCHESTRATOR_SEED", False) and "seed" in flow_cfg:
+    entry = load(use)
+    if entry.retires_orchestrator_seed and "seed" in flow_cfg:
         result["loop"].setdefault("run_seed", flow_cfg.pop("seed"))
     if use == "default":
         for field in ("edit_budget", "max_evidence_chars", "objective"):
@@ -183,11 +183,11 @@ def _apply_mode_and_policy(result, method_doc, method_id, mode, descriptor):
         for field in ("edit_budget", "max_evidence_chars", "objective"):
             if field in merged_cfg and merged_cfg[field] is None:
                 merged_cfg.pop(field)
-    if getattr(entry_mod, "RETIRES_ORCHESTRATOR_SEED", False):
+    if entry.retires_orchestrator_seed:
         merged_cfg.pop("seed", None)
     result["orchestrator"] = {
         "use": use,
-        "config": entry_mod.normalize_config(merged_cfg),
+        "config": entry.normalize_config(merged_cfg),
         "operators": filtered_ops,
     }
     counts = result["evaluation"]["benchmark"].get("config", {}).get("counts") or {}

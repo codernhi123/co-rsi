@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import random
-from dataclasses import replace
 from typing import Any
 
 from corsi.algorithm.adas.archive import (
@@ -31,8 +30,10 @@ from corsi.algorithm.adas.archive import (
     snapshot_editable_files,
 )
 from corsi.algorithm.adas.config import normalize_config, prepare, validate_loop
+from corsi.contracts.models import DiagnoseInput, FilterInput
 from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.orchestration.context import runtime_seed
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
@@ -227,41 +228,45 @@ def _execute_single_try(
     if runtime.stop_reason() and not runtime.started(attempt):
         return {}, True
 
-    ops = runtime.operators
     runtime.start(attempt, parent=edit_base, round_number=gen)
     editable_paths = _editable_paths(runtime, edit_base)
     mode = "propose" if debug_step == 1 else "debug"
     diagnose_cfg = ((runtime.config.get("operators") or {}).get("diagnose") or {}).get("config") or {}
     edit_budget = diagnose_cfg.get("edit_budget")
     effective_evidence_chars = diagnose_cfg.get("max_evidence_chars") or config["max_evidence_chars"]
-    adas_inputs: dict[str, Any] = dict(
-        mode=mode,
-        generation=gen,
-        debug_step=debug_step,
-        archive=archive,
-        editable_paths=list(editable_paths),
-        example_tasks=example_tasks,
-        objective=objective,
-        domain_description=config["domain_description"],
-        include_reference_patterns=config["include_reference_patterns"],
-        primary_metric=metric,
-        direction=direction,
-        reflection_rounds=config["reflection_rounds"],
-        proposal_max_retries=config["proposal_max_retries"],
-        max_evidence_chars=effective_evidence_chars,
-        edit_budget=edit_budget,
-        messages=prev_messages,
-        last_proposal=prev_proposal,
-        error_message=prev_error or "",
-    )
-    ctx = replace(runtime.context(attempt, baseline=edit_base_report), inputs=dict(adas=adas_inputs))
-
     # 1. Meta Agent propose (with self-reflection) or debug-reflection
     try:
-        diagnosis = runtime.call(
-            ops.diagnose,
-            key=f"{attempt}:diagnose",
-            stage_input=dict(attempt=attempt, parent=edit_base, report=edit_base_report, ctx=ctx),
+        diagnosis = runtime.compute(
+            f"{attempt}:diagnose",
+            runtime.operator_spec("diagnose"),
+            request=DiagnoseInput(
+                parent=runtime.view(edit_base),
+                rollout=edit_base_report,
+                focus_paths=tuple(editable_paths),
+                stage_notes=dict(
+                    mode=mode,
+                    generation=gen,
+                    debug_step=debug_step,
+                    archive=tuple(archive),
+                    example_tasks=tuple(example_tasks),
+                    messages=tuple(prev_messages),
+                    last_proposal=dict(prev_proposal),
+                    error_message=prev_error or "",
+                ),
+            ),
+            config_override=dict(
+                objective=objective,
+                domain_description=config["domain_description"],
+                include_reference_patterns=config["include_reference_patterns"],
+                primary_metric=metric,
+                direction=direction,
+                reflection_rounds=config["reflection_rounds"],
+                proposal_max_retries=config["proposal_max_retries"],
+                max_evidence_chars=effective_evidence_chars,
+                edit_budget=edit_budget,
+            ),
+            slot="diagnose",
+            role="diagnose",
         )
     except BudgetExhausted:
         if runtime.terminal(attempt) is None:
@@ -292,10 +297,13 @@ def _execute_single_try(
 
     # 2. Apply operations to CandidateWorkspace
     try:
-        mutation = runtime.call(
-            ops.optimize,
-            key=f"{attempt}:optimize",
-            stage_input=dict(attempt=attempt, parent=edit_base, diagnosis=diagnosis, history=(), ctx=ctx),
+        new_snap, _receipt = runtime.edit(
+            f"{attempt}:optimize",
+            edit_base,
+            runtime.operator_spec("optimize"),
+            request=diagnosis,
+            origin_parent_id=edit_base,
+            slot="optimize",
         )
     except BudgetExhausted:
         if runtime.terminal(attempt) is None:
@@ -319,7 +327,7 @@ def _execute_single_try(
             False,
         )
 
-    candidate_id = mutation.get("snapshot_id")
+    candidate_id = new_snap.snapshot_id if new_snap.snapshot_id != edit_base else None
     if candidate_id is None:
         reason = "Candidate produced no changes relative to the base workspace."
         try:
@@ -342,21 +350,24 @@ def _execute_single_try(
             False,
         )
 
+    diff_obj = runtime.state.diff(candidate_id, against=edit_base)
+    mutation = dict(snapshot_id=candidate_id, diff=encode(diff_obj.files))
     runtime.record_candidate(attempt, edit_base, mutation, edit_base_report)
 
     # 3. Filter validation
     try:
-        check = runtime.call(
-            ops.filter,
-            key=f"{attempt}:filter",
-            stage_input=dict(
-                attempt=attempt,
-                parent=edit_base,
-                mutation=mutation,
-                report=edit_base_report,
-                history=(),
-                ctx=ctx,
+        check = runtime.compute(
+            f"{attempt}:filter",
+            runtime.operator_spec("filter"),
+            request=FilterInput(
+                parent=runtime.view(edit_base),
+                candidate=runtime.view(candidate_id),
+                diff=diff_obj,
+                rollout=edit_base_report,
             ),
+            target_snapshot_id=candidate_id,
+            slot="filter",
+            role="filter",
         )
     except BudgetExhausted:
         if runtime.terminal(attempt) is None:

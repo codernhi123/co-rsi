@@ -279,21 +279,21 @@ def test_harness2_online_no_entry_ablations_and_mid_round_resume(recipe_config, 
         enable_library=False,
         consolidate_library=False,
     )
-    original_call = OrchestrationRuntime.call
+    original_edit = OrchestrationRuntime.edit
     opt_tripped = {"done": False}
 
-    def crash_optimize_once(self, operator, *, key, stage_input, **kwargs):
+    def crash_optimize_once(self, key, *args, **kwargs):
         if str(key).endswith("agg1-a1:optimize") and not opt_tripped["done"]:
             opt_tripped["done"] = True
             raise RuntimeError("simulated crash before retain_update")
-        return original_call(self, operator, key=key, stage_input=stage_input, **kwargs)
+        return original_edit(self, key, *args, **kwargs)
 
-    monkeypatch.setattr(OrchestrationRuntime, "call", crash_optimize_once)
+    monkeypatch.setattr(OrchestrationRuntime, "edit", crash_optimize_once)
     with pytest.raises(RuntimeError, match="simulated crash before retain_update"):
         with create_run(normalize_recipe(mid_cfg, base_dir=mid_dir), run_dir=mid_dir / "run") as run:
             run.run()
 
-    monkeypatch.setattr(OrchestrationRuntime, "call", original_call)
+    monkeypatch.setattr(OrchestrationRuntime, "edit", original_edit)
     with resume_run(mid_dir / "run") as resumed_mid:
         mid_res = resumed_mid.run()
 

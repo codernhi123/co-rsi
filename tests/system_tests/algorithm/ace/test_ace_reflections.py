@@ -78,7 +78,7 @@ def test_offline_ace_tallies_committed_reflection_and_reopens_without_calls(reci
         assert run._kernel.journal.get(f"call:{reflect}:terminal") == saved_reflection
         inputs = decode(run._kernel.journal.get(f"call:{tally}:identity")["input"])
         assert inputs["parent"] == root
-        assert inputs["artifacts"]["reflection"].call_key == reflect
+        assert inputs["diagnosis"].stage_notes["reflection"].call_key == reflect
         terminal = run._kernel.archive.get(f"{curate}:terminal")["event"]
         assert (terminal["status"], terminal["reason"]) == ("updated", "ACE curate")
         selected = terminal["candidate"]["snapshot_id"]
@@ -209,8 +209,8 @@ def test_online_ace_retries_train_with_committed_legacy_reflection(recipe_config
         tally = archive.get("attempt-0-tally:activate")["event"]["snapshot"]["snapshot_id"]
         update = decode(journal.get(f"call:{curate}:optimize:identity")["input"])
         assert update["parent"] == tally
-        assert update["diagnosis"].parent_snapshot_id == root
-        assert update["artifacts"]["reflection"].call_key == "attempt-0-reflection-1:diagnose"
+        assert update["diagnosis"].stage_notes["source_snapshot_id"] == root
+        assert update["diagnosis"].stage_notes["reflection"].call_key == "attempt-0-reflection-1:diagnose"
         latest = run.version_state()["current_version"]
         assert run.version_state()["selected_version"] is None
         book = run._kernel.snapshots.load(latest).files["prompts/system.md"].content

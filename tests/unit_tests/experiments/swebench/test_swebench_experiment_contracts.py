@@ -306,8 +306,13 @@ def test_reference_is_read_only_and_requires_committed_evidence(
         reference()
 
 
-@pytest.mark.parametrize("error, status", [("transient target failure", "completed"), (None, "failed")])
-@pytest.mark.parametrize("stop_event", ["workspace_stop", "swebench_stop"])
+@pytest.mark.parametrize(
+    ("error", "status", "stop_event"),
+    [
+        ("transient target failure", "completed", "workspace_stop"),
+        (None, "failed", "swebench_stop"),
+    ],
+)
 def test_scored_pair_uses_only_final_successful_calls(error, status, stop_event):
     old_ref = dict(path="agent-outputs/failed.json", sha256="old")
     old_grade = dict(path="grading-evidence/call/swebench-grades/failed.json", sha256="old")
@@ -581,8 +586,8 @@ def test_source_component_archive_binds_only_dsh(source_component_config, monkey
     if source_reference:
         config["trace_reference"]["source"] = {}
     validate(config)
+    config["trace_reference"]["reuse_initial_train"] = True
     with pytest.raises(ValueError, match="archive environment reference"):
-        config["trace_reference"]["reuse_initial_train"] = True
         validate(config)
     del config["trace_reference"]["reuse_initial_train"]
     monkeypatch.setenv("CORSI_COMPONENT_ARCHIVE", str(tmp_path))
@@ -609,8 +614,7 @@ def test_source_component_archive_binds_only_dsh(source_component_config, monkey
     monkeypatch.setattr("corsi.kernel.recipe.normalize_recipe", lambda recipe, **_kwargs: recipe)
     source = dict(path="reference.gz", sha256="dsh-source-digest", commit="release") if source_reference else None
     preparation.bind_reference(plan, frozen, cancelled=lambda: False, source=source)
-    for definition in (plan["profile"], plan["recipe"]):
-        flow = definition["orchestrator"]
-        assert "archived_initial_train" not in flow.get("config", {})
-        assert flow["operators"]["diagnose"]["config"]["reference"] == reference
-        assert flow["operators"]["optimize"]["config"].get("reference_source") == source
+    flows = (plan["profile"]["orchestrator"], plan["recipe"]["orchestrator"])
+    assert all("archived_initial_train" not in flow.get("config", {}) for flow in flows)
+    assert [flow["operators"]["diagnose"]["config"]["reference"] for flow in flows] == [reference, reference]
+    assert [flow["operators"]["optimize"]["config"].get("reference_source") for flow in flows] == [source, source]

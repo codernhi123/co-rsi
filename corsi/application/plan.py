@@ -8,8 +8,10 @@ from pathlib import Path
 
 from corsi.application.recipe.loader import infer_strategy, load_config
 from corsi.application.recipe.scope import query_experiment_scope
+from corsi.contracts.recipe import orchestrator_display_name
 from corsi.orchestration.presets import preset_maturity
 from corsi.orchestration.scope_limit import load_scope_limit
+from corsi.substrate.process.pythonpath import WorkspaceImportScope, active_pythonpath_override
 from corsi.substrate.storage.scope_guard import advisory_high_risk_editable_patterns
 
 _MODEL_KEYS = (
@@ -39,17 +41,42 @@ def _worker_models_summary(worker: dict | None) -> dict[str, dict]:
     return {str(name): _model_summary(cfg) for name, cfg in sorted(models.items()) if isinstance(cfg, dict)}
 
 
+def _orchestrator_summary(orchestrator: dict, operators: dict, *, normal_endings=None) -> dict:
+    is_custom = bool(orchestrator.get("module"))
+    summary = {
+        "use": orchestrator.get("use"),
+        "display_name": orchestrator_display_name(orchestrator),
+        "custom": is_custom,
+        "config": deepcopy(orchestrator.get("config") or {}),
+        "operators": deepcopy(operators),
+    }
+    if is_custom:
+        summary["module"] = orchestrator["module"]
+        summary["name"] = orchestrator.get("name")
+    endings = orchestrator.get("normal_endings") if orchestrator.get("normal_endings") else normal_endings
+    if endings:
+        summary["normal_endings"] = list(endings)
+    return summary
+
+
 def _agent_plan_payload(loaded) -> dict:
     resolved = loaded.resolved
     config = deepcopy(loaded.config)
-    effective = query_experiment_scope(config, {})["selection"]
+    with WorkspaceImportScope(active_pythonpath_override() or config.get("pythonpath") or ()):
+        effective = query_experiment_scope(config, {})["selection"]
     preset_meta = resolved.get("preset") or {}
     orchestrator = config.get("orchestrator") or {}
-    strategy = preset_meta.get("strategy") or infer_strategy(orchestrator) or orchestrator.get("use", "default")
+    display_name = orchestrator_display_name(orchestrator)
+    is_custom = bool(orchestrator.get("module"))
+    strategy = preset_meta.get("strategy") or infer_strategy(orchestrator) or display_name
     preset_name = preset_meta.get("preset")
     maturity = (
         preset_meta.get("maturity")
-        or (preset_maturity(strategy) if orchestrator.get("use") != "evaluation" else "GA")
+        or (
+            "Custom"
+            if is_custom
+            else (preset_maturity(strategy) if orchestrator.get("use") != "evaluation" else "GA")
+        )
     )
     target = config.get("target") or {}
     runtime = target.get("runtime") or {}
@@ -58,7 +85,13 @@ def _agent_plan_payload(loaded) -> dict:
     worker_role = roles.get("worker") or {}
     benchmark = (config.get("evaluation") or {}).get("benchmark") or {}
     images = [img for img in (target_role.get("image"), worker_role.get("image")) if img]
-    scope_limit = load_scope_limit(orchestrator.get("use"))
+    extra_normal_endings = None
+    with WorkspaceImportScope(active_pythonpath_override() or config.get("pythonpath") or ()):
+        scope_limit = load_scope_limit(orchestrator)
+        if is_custom and not orchestrator.get("normal_endings"):
+            from corsi.orchestration.assembly import load
+
+            extra_normal_endings = list(getattr(load(orchestrator), "normal_endings", ()))
 
     algorithm = {
         "preset": preset_name,
@@ -107,17 +140,17 @@ def _agent_plan_payload(loaded) -> dict:
         warnings.append(
             "High-risk or broad editable scope patterns detected: " + ", ".join(high_risk_editable)
         )
-    return {
+    payload = {
         "status": "planned",
         "kind": "agent",
         "name": config.get("name", "unnamed"),
         "model_calls": 0,
         "algorithm": algorithm,
-        "orchestrator": {
-            "use": orchestrator.get("use"),
-            "config": deepcopy(orchestrator.get("config") or {}),
-            "operators": deepcopy(effective.get("operators") or orchestrator.get("operators") or {}),
-        },
+        "orchestrator": _orchestrator_summary(
+            orchestrator,
+            effective.get("operators") or orchestrator.get("operators") or {},
+            normal_endings=extra_normal_endings,
+        ),
         "target": {
             "kind": "agent",
             "backend": target.get("backend"),
@@ -136,25 +169,36 @@ def _agent_plan_payload(loaded) -> dict:
         "warnings": warnings,
         **extra_roles,
     }
+    if config.get("pythonpath"):
+        payload["pythonpath"] = list(config["pythonpath"])
+    return payload
 
 
 def _workspace_plan_payload(loaded) -> dict:
     config = deepcopy(loaded.config)
     orchestrator = config.get("orchestrator") or {}
-    use = orchestrator.get("use", "default")
+    display_name = orchestrator_display_name(orchestrator)
+    is_custom = bool(orchestrator.get("module"))
+    use = orchestrator.get("use", "default") if not is_custom else None
     scope_cfg = config.get("scope") or {}
     editable = list(scope_cfg.get("editable") or [])
     high_risk_editable = list(advisory_high_risk_editable_patterns(editable))
     benchmark = (config.get("evaluation") or {}).get("benchmark") or {}
-    scope_limit = load_scope_limit(use)
-    strategy = infer_strategy(orchestrator) or use
+    extra_normal_endings = None
+    with WorkspaceImportScope(active_pythonpath_override() or config.get("pythonpath") or ()):
+        scope_limit = load_scope_limit(orchestrator)
+        if is_custom and not orchestrator.get("normal_endings"):
+            from corsi.orchestration.assembly import load
+
+            extra_normal_endings = list(getattr(load(orchestrator), "normal_endings", ()))
+    strategy = infer_strategy(orchestrator) or display_name
     warnings = list(loaded.warnings)
     if high_risk_editable:
         warnings.append(
             "High-risk or broad editable scope patterns detected: " + ", ".join(high_risk_editable)
         )
 
-    return {
+    payload = {
         "status": "planned",
         "kind": "workspace",
         "name": config.get("name", "unnamed"),
@@ -162,13 +206,13 @@ def _workspace_plan_payload(loaded) -> dict:
         "algorithm": {
             "preset": None,
             "strategy": strategy,
-            "maturity": preset_maturity(strategy) if use != "default" else "GA",
+            "maturity": "Custom" if is_custom else (preset_maturity(strategy) if use != "default" else "GA"),
         },
-        "orchestrator": {
-            "use": use,
-            "config": deepcopy(orchestrator.get("config") or {}),
-            "operators": deepcopy(orchestrator.get("operators") or {}),
-        },
+        "orchestrator": _orchestrator_summary(
+            orchestrator,
+            orchestrator.get("operators") or {},
+            normal_endings=extra_normal_endings,
+        ),
         "target": {
             "kind": "workspace",
             **deepcopy(config.get("target") or {}),
@@ -209,6 +253,9 @@ def _workspace_plan_payload(loaded) -> dict:
         "config": config,
         "warnings": warnings,
     }
+    if config.get("pythonpath"):
+        payload["pythonpath"] = list(config["pythonpath"])
+    return payload
 
 
 def build_plan(config_path: str | Path, *, content: bytes | str | None = None) -> dict:
@@ -233,10 +280,13 @@ def format_plan_text(plan: dict) -> str:
         f"{stage}={val.get('use') or val.get('name')}" if isinstance(val, dict) else f"{stage}={val}"
         for stage, val in orch["operators"].items()
     )
+    orch_label = orch.get("display_name") or orchestrator_display_name(orch)
+    if orch.get("custom"):
+        orch_label = f"{orch_label} [custom]"
     lines = [
         f"Plan: {plan['name']} ({plan['kind']})",
         f"1. Algorithm: {algo['strategy']} (preset={algo['preset'] or 'custom'}, maturity={algo['maturity']})",
-        f"2. Orchestrator: {orch['use']} | operators: {ops_summary or 'none'}",
+        f"2. Orchestrator: {orch_label} | operators: {ops_summary or 'none'}",
         f"3. Target: kind={target['kind']}, backend={target.get('backend') or 'workspace'}, "
         f"resources={target.get('resources') or 'default'}",
         f"4. Scope: editable={scope['editable']}, readonly={scope['readonly']}, limit={scope['scope_limit']}",
@@ -257,6 +307,8 @@ def format_plan_text(plan: dict) -> str:
         f"budget={budget['budget'] or 'unlimited'}",
         "8. Field Provenance:",
     ]
+    if plan.get("pythonpath"):
+        lines.insert(3, f"   pythonpath: {plan['pythonpath']}")
     for path, source in plan["provenance"].items():
         lines.append(f"   - {path}: {source}")
     lines.append("Model calls: 0")

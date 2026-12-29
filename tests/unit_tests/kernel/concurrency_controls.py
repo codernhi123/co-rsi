@@ -24,13 +24,15 @@ class CrashSelect:
             time.sleep(60)
         return Selection(versions[0].snapshot_id)
 
+    def run(self, request, ctx):
+        return self.select(request.versions, request.history, ctx)
+
 
 def crash_driver(directory):
     import os
 
-    from corsi.contracts.models import OperatorContext, VersionSummary
-    from corsi.contracts.validation import validate_selection
-    from corsi.orchestration.runtime import BoundOperator, OrchestrationRuntime
+    from corsi.contracts.models import OpSpec, SelectInput, VersionSummary
+    from corsi.orchestration.runtime import OrchestrationRuntime
     from tests.unit_tests.kernel.runtime_scenarios import make_kernel
 
     directory = Path(directory)
@@ -43,35 +45,34 @@ def crash_driver(directory):
         retry_safe=True,
     )
     runtime = OrchestrationRuntime(kernel)
-    inputs = []
+    spec = kernel.operators["select"]
+    specs = []
     for slot in range(3):
-        attempt = f"attempt-{slot}"
+        attempt = f"select-{slot}"
         runtime.start(attempt)
-        inputs.append(
-            dict(
-                attempt=attempt,
-                versions=(VersionSummary(root.snapshot_id),),
-                ctx=OperatorContext(call_id=attempt, config=dict(directory=str(directory), slot=slot)),
+        specs.append(
+            OpSpec(
+                key=attempt,
+                operator=spec,
+                request=SelectInput(versions=(VersionSummary(root.snapshot_id),)),
+                slot="select",
+                role="select",
+                config_override=dict(directory=str(directory), slot=slot),
             )
         )
 
     def checkpoint(label):
-        if label == "call:committed" and kernel.journal.get("call:select-0:terminal") is not None:
+        if label == "compute:committed" and kernel.journal.get("select-0") is not None:
             (directory / "select-0-committed").touch()
         if (
-            label == "select:result"
-            and kernel.journal.get("call:select-0:terminal") is not None
+            label == "compute:saved"
+            and kernel.journal.get("select-0") is not None
             and kernel.journal.get("select-1:execution:0") is not None
         ):
             os._exit(79)
 
     kernel.checkpoint = checkpoint
-    operator = BoundOperator(
-        "select",
-        lambda i: (i["attempt"], [i["versions"], (), i["ctx"]], None),
-        lambda v, i: validate_selection(v, i["versions"]),
-    )
-    runtime.map(operator, inputs=inputs, keys=[f"select-{i}" for i in range(3)], batch_key="crash-round")
+    runtime.map_ops("crash-round", specs)
 
 
 def rollout_kernel(directory, crash=False):
@@ -91,23 +92,12 @@ def rollout_kernel(directory, crash=False):
 
 
 def rollout_driver(directory):
-    from corsi.contracts.models import OperatorContext, TrainTask
     from corsi.orchestration.runtime import OrchestrationRuntime
 
     kernel, root = rollout_kernel(directory, crash=True)
     runtime = OrchestrationRuntime(kernel)
     runtime.start("attempt-0")
-    runtime.call(
-        runtime.operators.rollout,
-        key="rollout",
-        stage_input=dict(
-            attempt="attempt-0",
-            parent=root.snapshot_id,
-            ctx=OperatorContext(call_id="attempt-0"),
-            cached=(),
-            tasks=(TrainTask("train", "Observe"), TrainTask("train-2", "Observe")),
-        ),
-    )
+    runtime.rollout("rollout", root.snapshot_id, task_ids=("train", "train-2"), attempt="attempt-0")
 
 
 if __name__ == "__main__":

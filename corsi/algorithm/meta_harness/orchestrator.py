@@ -2,7 +2,6 @@
 """Meta-Harness outer-loop orchestrator for CO-RSI."""
 
 import random
-from dataclasses import replace
 
 from corsi.algorithm.meta_harness.config import normalize_config, prepare, validate_loop
 from corsi.algorithm.meta_harness.experience_fs import (
@@ -15,7 +14,9 @@ from corsi.algorithm.meta_harness.pareto import (
     compute_pareto_frontier,
     normalized_score,
 )
+from corsi.contracts.models import DiagnoseInput, EditTask, FilterInput
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.orchestration.context import runtime_max_attempts, runtime_seed
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
@@ -110,7 +111,6 @@ def _collect_slot_outcomes(outcomes, iteration, k):
 
 def _run_iteration_slots(runtime, config, iteration, archive, experience_payload, train_tasks, direction, rng):
     """Propose, validate, smoke-test, and evaluate k candidates for one Meta-Harness iteration."""
-    ops = runtime.operators
     k = config["candidates_per_iteration"]
     max_workers = min(config["max_workers"], max(1, k))
     metric = runtime.config["primary_metric"]
@@ -147,7 +147,6 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
         parent_id = parent_entry["snapshot_id"]
         parent_report = runtime.evaluation_report(parent_entry["train_eval_id"])
         runtime.start(attempt, parent=parent_id)
-        ctx = runtime.context(attempt, baseline=parent_report)
         raw_max = getattr(runtime, "max_attempts", 0)
         slot_inputs = dict(
             experience=experience_payload,
@@ -166,7 +165,6 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
             anti_overfitting=config["anti_overfitting"],
             diagnose_max_attempts=config["diagnose_max_attempts"],
         )
-        ctx = replace(ctx, inputs=slot_inputs)
         stage_items.append(
             dict(
                 attempt=attempt,
@@ -175,7 +173,7 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
                 parent_entry=parent_entry,
                 parent_id=parent_id,
                 parent_report=parent_report,
-                ctx=ctx,
+                slot_inputs=slot_inputs,
             )
         )
 
@@ -186,15 +184,16 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
             if runtime.stop_reason():
                 return None
             try:
-                diag = runtime.call(
-                    ops.diagnose,
-                    key=f"{item['attempt']}:diagnose",
-                    stage_input=dict(
-                        attempt=item["attempt"],
-                        parent=item["parent_id"],
-                        report=item["parent_report"],
-                        ctx=item["ctx"],
+                diag = runtime.compute(
+                    f"{item['attempt']}:diagnose",
+                    runtime.operator_spec("diagnose"),
+                    request=DiagnoseInput(
+                        parent=runtime.view(item["parent_id"]),
+                        rollout=item["parent_report"],
+                        stage_notes=dict(item["slot_inputs"]),
                     ),
+                    slot="diagnose",
+                    role="diagnose",
                 )
             except FAILURES as exc:
                 runtime.fail(item["attempt"], str(exc))
@@ -209,15 +208,16 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
             runtime,
             [(item["attempt"], item) for item in stage_items],
             max_workers,
-            lambda attempt, item: runtime.submit_call(
-                ops.diagnose,
-                key=f"{attempt}:diagnose",
-                stage_input=dict(
-                    attempt=attempt,
-                    parent=item["parent_id"],
-                    report=item["parent_report"],
-                    ctx=item["ctx"],
+            lambda attempt, item: runtime.submit_compute(
+                f"{attempt}:diagnose",
+                runtime.operator_spec("diagnose"),
+                request=DiagnoseInput(
+                    parent=runtime.view(item["parent_id"]),
+                    rollout=item["parent_report"],
+                    stage_notes=dict(item["slot_inputs"]),
                 ),
+                slot="diagnose",
+                role="diagnose",
             ),
         )
         for item in stage_items:
@@ -234,22 +234,32 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
             diagnosed.append(item)
 
     # 2. Optimize
+    opt_spec = runtime.operator_spec("optimize")
+    use_edit_task = (
+        opt_spec.get("name") == "MetaHarnessAgenticProposer"
+        or opt_spec.get("use") == "meta_harness_agentic_proposer"
+    )
     mutated = []
     if max_workers <= 1 or len(diagnosed) == 1:
         for item in diagnosed:
             if runtime.stop_reason():
                 return None
+            edit_req = (
+                EditTask(
+                    instruction=item["diagnosis"].plan or item["diagnosis"].summary,
+                    stage_notes=dict(item["slot_inputs"]),
+                )
+                if use_edit_task
+                else item["diagnosis"]
+            )
             try:
-                mutation = runtime.call(
-                    ops.optimize,
-                    key=f"{item['attempt']}:optimize",
-                    stage_input=dict(
-                        attempt=item["attempt"],
-                        parent=item["parent_id"],
-                        diagnosis=item["diagnosis"],
-                        history=(),
-                        ctx=item["ctx"],
-                    ),
+                new_snap, _receipt = runtime.edit(
+                    f"{item['attempt']}:optimize",
+                    item["parent_id"],
+                    opt_spec,
+                    request=edit_req,
+                    origin_parent_id=item["parent_id"],
+                    slot="optimize",
                 )
             except FAILURES as exc:
                 runtime.fail(item["attempt"], str(exc))
@@ -257,23 +267,27 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
                     runtime, item["attempt"], item["name"], item["parent_id"], "failed", str(exc)
                 )
                 continue
-            item["mutation"] = mutation
+            item["new_snap"] = new_snap
             mutated.append(item)
     else:
         opt_results = _run_parallel_jobs(
             runtime,
             [(item["attempt"], item) for item in diagnosed],
             max_workers,
-            lambda attempt, item: runtime.submit_call(
-                ops.optimize,
-                key=f"{attempt}:optimize",
-                stage_input=dict(
-                    attempt=attempt,
-                    parent=item["parent_id"],
-                    diagnosis=item["diagnosis"],
-                    history=(),
-                    ctx=item["ctx"],
+            lambda attempt, item: runtime.submit_edit(
+                f"{attempt}:optimize",
+                item["parent_id"],
+                opt_spec,
+                request=(
+                    EditTask(
+                        instruction=item["diagnosis"].plan or item["diagnosis"].summary,
+                        stage_notes=dict(item["slot_inputs"]),
+                    )
+                    if use_edit_task
+                    else item["diagnosis"]
                 ),
+                origin_parent_id=item["parent_id"],
+                slot="optimize",
             ),
         )
         for item in diagnosed:
@@ -286,7 +300,7 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
                     runtime, item["attempt"], item["name"], item["parent_id"], "failed", str(res.error)
                 )
                 continue
-            item["mutation"] = res.value
+            item["new_snap"] = res.value[0]
             mutated.append(item)
 
     # 3. Record candidate + Filter validation
@@ -295,8 +309,8 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
         if runtime.stop_reason():
             return None
         attempt = item["attempt"]
-        mutation = item["mutation"]
-        candidate_id = mutation["snapshot_id"]
+        new_snap = item["new_snap"]
+        candidate_id = new_snap.snapshot_id if new_snap.snapshot_id != item["parent_id"] else None
         if candidate_id is None:
             runtime.finish_attempt(attempt, "no_change", "No actual diff", parent=item["parent_id"])
             outcomes[attempt] = _save_outcome(
@@ -304,19 +318,22 @@ def _run_iteration_slots(runtime, config, iteration, archive, experience_payload
             )
             continue
         item["candidate_id"] = candidate_id
+        diff_obj = runtime.state.diff(candidate_id, against=item["parent_id"])
+        mutation = dict(snapshot_id=candidate_id, diff=encode(diff_obj.files))
         runtime.record_candidate(attempt, item["parent_id"], mutation, item["parent_report"])
         try:
-            check = runtime.call(
-                ops.filter,
-                key=f"{attempt}:filter",
-                stage_input=dict(
-                    attempt=attempt,
-                    parent=item["parent_id"],
-                    mutation=mutation,
-                    report=item["parent_report"],
-                    history=(),
-                    ctx=item["ctx"],
+            check = runtime.compute(
+                f"{attempt}:filter",
+                runtime.operator_spec("filter"),
+                request=FilterInput(
+                    parent=runtime.view(item["parent_id"]),
+                    candidate=runtime.view(candidate_id),
+                    diff=diff_obj,
+                    rollout=item["parent_report"],
                 ),
+                target_snapshot_id=candidate_id,
+                slot="filter",
+                role="filter",
             )
         except FAILURES as exc:
             runtime.fail(attempt, str(exc))

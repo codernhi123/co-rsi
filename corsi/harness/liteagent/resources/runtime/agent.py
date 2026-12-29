@@ -381,7 +381,6 @@ async def run(
     editable_paths=None,
     conversation_history=None,
     session_id=None,
-    worker_history_deadline=None,
     persistent_shell=False,
     runtime_tools=None,
 ):
@@ -394,10 +393,6 @@ async def run(
         from corsi.harness.liteagent.runtime.env_tools import attach_liteagent_tools
 
         attach_liteagent_tools(resources, runtime_tools)
-    if worker_history_deadline is not None:
-        from corsi.harness.liteagent.runtime.history_tool import attach_history
-
-        attach_history(resources, worker_history_deadline)
     history = conversation_history or []
     if conversation_history is not None and any(
         not isinstance(row, dict)

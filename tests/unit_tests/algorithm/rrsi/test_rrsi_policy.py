@@ -262,14 +262,14 @@ def test_two_failed_diagnoses_stop_at_attempt_limit():
     class RecordingRuntime:
         max_attempts = 1
         config = {"primary_metric": "score"}
-        operators = SimpleNamespace(
-            select="select",
-            rollout="rollout",
-            diagnose="diagnose",
-            optimize="optimize",
-            filter="filter",
-            gate="gate",
-        )
+        _operators = {
+            "select": "select",
+            "rollout": "rollout",
+            "diagnose": "diagnose",
+            "optimize": "optimize",
+            "filter": "filter",
+            "gate": "gate",
+        }
 
         def __init__(self):
             self.calls = []
@@ -310,18 +310,27 @@ def test_two_failed_diagnoses_stop_at_attempt_limit():
         def versions(self, versions):
             return versions
 
-        def rollout_input(self, attempt, parent, ctx):
-            return dict(parent=parent)
+        def operator_spec(self, slot):
+            return self._operators[slot]
 
-        def call(self, operator, *, key, stage_input):
+        def view(self, snapshot_id):
+            return SimpleNamespace(snapshot_id=snapshot_id, files={})
+
+        def compute(self, key, operator, *, request, target_snapshot_id=None, slot=None, role=None, config_override=None):
+            del target_snapshot_id, slot, role, config_override
             self.calls.append((operator, key))
             if operator == "select":
-                return SimpleNamespace(parent_id=stage_input["versions"][0])
+                return SimpleNamespace(parent_id=request.versions[0])
             if operator == "rollout":
-                return {"split": "train", "snapshot_id": stage_input["parent"]}
+                return SimpleNamespace(parent_id=request.parent_id)
             assert operator == "diagnose"
-            assert stage_input["report"] == {"split": "train", "snapshot_id": "root"}
+            assert request.rollout == {"split": "train", "snapshot_id": "root"}
             return checked_response(dict(output="{}", agent_usage={"complete": False}))
+
+        def rollout(self, key, snapshot_id, *, plan=None, attempt=None):
+            del plan, attempt
+            self.calls.append(("rollout", key))
+            return SimpleNamespace(report={"split": "train", "snapshot_id": snapshot_id})
 
         def fail(self, attempt, reason):
             self.terminals[attempt] = dict(status="failed", reason=reason)
@@ -343,7 +352,14 @@ def test_two_failed_diagnoses_stop_at_attempt_limit():
     assert result == ("attempt_limit", ["root"], "root")
     assert runtime.started == [("attempt-0", 1), ("attempt-1", 1)]
     assert runtime.calls == [
-        (stage, f"attempt-{index}:{stage}") for index in range(2) for stage in ("select", "rollout", "diagnose")
+        (stage, key)
+        for index in range(2)
+        for stage, key in (
+            ("select", f"attempt-{index}:select"),
+            ("rollout", f"attempt-{index}:rollout:plan"),
+            ("rollout", f"attempt-{index}:train"),
+            ("diagnose", f"attempt-{index}:diagnose"),
+        )
     ]
     assert list(runtime.terminals) == ["attempt-0", "attempt-1"]
     assert all(

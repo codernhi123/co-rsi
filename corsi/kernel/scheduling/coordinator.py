@@ -63,6 +63,7 @@ class _Execution:
     driver_dirty: bool = False
     resource_request: ResourceRequest | None = None
     resource_lease_gen: int | None = None
+    logical_resource_acquired: bool = False
     assigned_resources: tuple[str, ...] = ()
 
 
@@ -427,6 +428,13 @@ class Coordinator:
             teardown_timeout_sec=base.teardown_timeout_sec,
         )
 
+    def _uses_hardware_exclusive(self, req: ResourceRequest) -> bool:
+        """Return True when req should be routed to the configured hardware lease manager."""
+        if req.logical:
+            return False
+        exclusive = self.quota_scope.exclusive
+        return exclusive is not None and exclusive.lease_manager is not None
+
     def _submit(self, request: ExecutionRequest):
         owner = self._current_call
         if owner is not None:
@@ -446,10 +454,20 @@ class Coordinator:
         res_req = request.kwargs.get("resource_request")
         model_ep = _extract_model_endpoint(request)
 
-        # Infeasible exclusive requests fail immediately without entering the waiting queue.
-        if isinstance(res_req, ResourceRequest) and self.quota_scope.exclusive is not None:
+        # Infeasible exclusive or logical mutex requests fail immediately without entering the waiting queue.
+        if isinstance(res_req, ResourceRequest):
+            exclusive = self.quota_scope.exclusive
+            use_hw = self._uses_hardware_exclusive(res_req) and exclusive is not None
+            check_exclusive_bounds = (
+                not res_req.logical and exclusive is not None and not use_hw and res_req.domain in exclusive.probes
+            )
+            checker = (
+                exclusive.check_feasible
+                if (use_hw or check_exclusive_bounds) and exclusive is not None
+                else self.quota_scope.logical_mutex.check_feasible
+            )
             try:
-                self.quota_scope.exclusive.check_feasible(res_req)
+                checker(res_req)
             except InfeasibleRequestError as exc:
                 lifecycle.set_wait_reason("infeasible")
                 self.lifecycles[exec_id] = lifecycle
@@ -565,6 +583,10 @@ class Coordinator:
             work.model_acquired = False
         if clear_endpoint:
             work.model_endpoint = None
+        if work.logical_resource_acquired:
+            if work.resource_request is not None:
+                self.quota_scope.logical_mutex.release(exec_id, work.resource_request)
+            work.logical_resource_acquired = False
         if work.resource_lease_gen is not None and work.resource_request is not None:
             exclusive = self.quota_scope.exclusive
             if exclusive is not None and exclusive.lease_manager is not None:
@@ -724,29 +746,49 @@ class Coordinator:
             if work.lifecycle is not None:
                 self._ledger_transition(work, ExecutionStage.ACQUIRING)
 
-        # Dimension 4: Exclusive Resource Pool (optional hardware/node lease).
-        if work.resource_request is not None and work.resource_lease_gen is None:
-            exclusive = self.quota_scope.exclusive
-            if exclusive is not None and exclusive.lease_manager is not None:
+        # Dimension 4: Exclusive Resource Pool (hardware lease or logical mutex).
+        if work.resource_request is not None:
+            if self._uses_hardware_exclusive(work.resource_request):
+                if work.resource_lease_gen is None:
+                    exclusive = self.quota_scope.exclusive
+                    if exclusive is not None and exclusive.lease_manager is not None:
+                        try:
+                            gen, assigned = exclusive.lease_manager.acquire(
+                                exec_id,
+                                self._owner_id,
+                                work.resource_request,
+                                ttl_sec=max(60.0, self.clock_budget.wall_timeout_sec),
+                            )
+                        except ResourceBusyError:
+                            self._release_work_quotas(work, success=False, clear_endpoint=False)
+                            if work.lifecycle is not None:
+                                work.lifecycle.set_wait_reason("resource_lease_busy")
+                                self._ledger_transition(
+                                    work, ExecutionStage.ACQUIRING, wait_reason="resource_lease_busy"
+                                )
+                            return False
+                        except (InfeasibleRequestError, ProbeError) as exc:
+                            work.error, work.done = exc, True
+                            self._complete_work_lifecycle(
+                                work, ExecutionStage.FAILED, error_reason=str(exc), success=False
+                            )
+                            return False
+                        work.resource_lease_gen = gen
+                        work.assigned_resources = assigned
+            elif not work.logical_resource_acquired:
                 try:
-                    gen, assigned = exclusive.lease_manager.acquire(
-                        exec_id,
-                        self._owner_id,
-                        work.resource_request,
-                        ttl_sec=max(60.0, self.clock_budget.wall_timeout_sec),
-                    )
-                except ResourceBusyError:
+                    acquired = self.quota_scope.logical_mutex.try_acquire(exec_id, work.resource_request)
+                except InfeasibleRequestError as exc:
+                    work.error, work.done = exc, True
+                    self._complete_work_lifecycle(work, ExecutionStage.FAILED, error_reason=str(exc), success=False)
+                    return False
+                if not acquired:
                     self._release_work_quotas(work, success=False, clear_endpoint=False)
                     if work.lifecycle is not None:
                         work.lifecycle.set_wait_reason("resource_lease_busy")
                         self._ledger_transition(work, ExecutionStage.ACQUIRING, wait_reason="resource_lease_busy")
                     return False
-                except (InfeasibleRequestError, ProbeError) as exc:
-                    work.error, work.done = exc, True
-                    self._complete_work_lifecycle(work, ExecutionStage.FAILED, error_reason=str(exc), success=False)
-                    return False
-                work.resource_lease_gen = gen
-                work.assigned_resources = assigned
+                work.logical_resource_acquired = True
 
         # Launch during ACQUIRING so launch failures roll back quotas and commit ledger cleanly.
         try:

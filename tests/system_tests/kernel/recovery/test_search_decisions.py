@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Interrupt the run owner while real supervised search work is in flight."""
+"""Interrupt the run owner while real supervised WorkStream work is in flight."""
 
 import asyncio
 import hashlib
@@ -14,11 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext
-from corsi.contracts.models import DiagnosisReport, OperatorContext, Selection, VersionSummary
+from corsi.contracts.models import DiagnoseInput, DiagnosisReport, SelectInput, Selection
 from corsi.kernel.dispatch.worker import decode
 from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder
-from corsi.orchestration.runtime import BoundOperator, OrchestrationRuntime
+from corsi.orchestration.runtime import OrchestrationRuntime
 from corsi.substrate.metering.llm_meter import UsageRecorder
 from tests.unit_tests.kernel.runtime_scenarios import Target, make_kernel
 
@@ -37,7 +36,10 @@ def wait_for(path, timeout=10):
 
 
 class SearchSelect:
-    def select(self, versions, history, ctx):
+    execution_mode = "subprocess"
+
+    def run(self, request, ctx):
+        del request
         directory = Path(ctx.config["directory"])
         child = ctx.config["child"]
         with (directory / "selections").open("a") as stream:
@@ -47,11 +49,10 @@ class SearchSelect:
             wait_for(directory / "B-started")
         if child == "C":
             wait_for(directory / "release-C")
-        return Selection(versions[0].snapshot_id)
+        return Selection(child)
 
 
 class LateTarget(Target):
-    # This execution waits across A's dispatch and a separate decision model process.
     execution_timeout = 20
 
     @contextmanager
@@ -64,15 +65,16 @@ class LateTarget(Target):
         (self.log.parent / "B-started").touch()
         wait_for(self.log.parent / "release-B")
         if (self.log.parent / "pause-B-exit").exists():
-            # Keep the Worker alive after execute has returned and published its receipt.
             threading.Thread(target=time.sleep, args=(60,), daemon=False).start()
         return super().execute(snapshot_id, task, timeout=timeout)
 
 
 class DecisionWorker:
-    def diagnose(self, parent, rollout, ctx):
-        reply = asyncio.run(ctx.model.invoke(messages=[dict(role="user", content="Choose C")]))
-        return DiagnosisReport(parent.snapshot_id, reply.content)
+    execution_mode = "subprocess"
+
+    def run(self, request, ctx):
+        reply = asyncio.run(ctx.llm.invoke(messages=[dict(role="user", content="Choose C")]))
+        return DiagnosisReport(request.parent.snapshot_id, reply.content)
 
 
 def make_search_kernel(directory, fault):
@@ -112,7 +114,8 @@ class DecisionScenario:
         self.directory = directory
         self.fault = fault
 
-    def recover(self, runtime, root):
+    @staticmethod
+    def recover(runtime, root):
         return True
 
     def run(self, runtime, root):
@@ -120,44 +123,35 @@ class DecisionScenario:
 
         def request(key):
             return dict(
-                kind="call",
+                kind="compute",
                 key=key,
-                operator="select",
-                stage_input=dict(
-                    attempt="attempt-0",
-                    versions=(VersionSummary(root),),
-                    history=(),
-                    ctx=OperatorContext(
-                        call_id="attempt-0",
-                        config=dict(directory=str(self.directory), child=key),
-                    ),
-                ),
+                slot="select",
+                role="select",
+                request=SelectInput(),
+                config_override=dict(directory=str(self.directory), child=key),
             )
 
-        search = runtime.search(
+        stream = runtime.work_stream(
             "tree",
             [
                 request("A"),
-                dict(kind="evaluation", key="B", snapshot_id=root, split="train"),
+                dict(kind="evaluate", key="B", snapshot_id=root, split="train"),
             ],
         )
-        if search.index == 0:
-            assert [row.key for row in search.wait_completed()] == ["A"]
-            operator = BoundOperator(
-                "diagnose",
-                lambda item: (
-                    item["attempt"],
-                    [VersionSummary(root), {}, DiagnoseContext(call_id=item["attempt"])],
-                    None,
-                ),
-                lambda value, item: value,
+        assert not hasattr(stream, "state")
+        if stream.index == 0:
+            assert [row.key for row in stream.wait_completed()] == ["A"]
+            advice = runtime.compute(
+                f"{PREFIX}:compute:0:6:choose",
+                runtime.resolve_operators()["diagnose"],
+                request=DiagnoseInput(parent=runtime.view(root)),
+                slot="diagnose",
+                role="diagnose",
+                target_snapshot_id=root,
             )
-            advice = search.call_for_decision("choose", operator, stage_input=dict(attempt="attempt-0"))
-            # Give B a completed worker receipt while its scheduler has not yet
-            # consumed the result, then retire it in the same commit as C.
             (self.directory / "release-B").touch()
             kernel = runtime._kernel
-            records = EvaluationRecorder(kernel.archive).load(search.managed_key("B"))
+            records = EvaluationRecorder(kernel.archive).load(stream.managed_key("B"))
             started = next(fact for fact in records if fact["kind"] == "call_started")
             token = hashlib.sha256(started["execution_id"].encode()).hexdigest()
             execution = kernel.executor.directory / token
@@ -178,17 +172,16 @@ class DecisionScenario:
             }
             if self.fault == "calculating":
                 os._exit(81)
-            search.commit(
-                state=dict(tree=["A"], rng=(3, 8)),
-                successors=[request(advice.summary)],
-                cancel=["B"],
-            )
-        if search.index == 1:
-            assert search.pending == ("C",)
-            assert [row.key for row in search.wait_completed()] == ["C"]
-            search.commit(state=dict(tree=[*search.state["tree"], "C"], rng=search.state["rng"]))
-        assert search.state == dict(tree=["A", "C"], rng=(3, 8))
-        search.drain_cancelled()
+            runtime.save_state(key="tree:state:0", value=dict(tree=["A"], rng=(3, 8)))
+            stream.commit(successors=[request(advice.summary)], cancel=["B"])
+        if stream.index == 1:
+            assert stream.pending == ("C",)
+            assert [row.key for row in stream.wait_completed()] == ["C"]
+            prior = runtime.load_state("tree:state:0")
+            runtime.save_state(key="tree:state:1", value=dict(tree=[*prior["tree"], "C"], rng=prior["rng"]))
+            stream.commit()
+        assert runtime.load_state("tree:state:1") == dict(tree=["A", "C"], rng=(3, 8))
+        stream.drain_cancelled()
         return runtime.finish_selected("search_done", [], None)
 
 
@@ -217,21 +210,21 @@ def test_search_restarts_at_the_committed_decision_boundary(tmp_path, fault):
     decisions = kernel.scheduling_ledger.load_decisions(PREFIX)
     assert (len(decisions) == 1) == (fault != "calculating")
     assert kernel.journal.get(f"{PREFIX}:decision:0") is None
-    assert kernel.journal.get(f"call:{PREFIX}:work:1:C:terminal") is None
+    assert kernel.journal.get(f"{PREFIX}:work:1:C") is None
     assert (tmp_path / "C-started").exists() == (fault == "started")
 
     (tmp_path / "release-C").touch()
     result = subprocess.run([*args, "resume"], env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["reason"] == "search_done"
+    assert json.loads(result.stdout.strip().splitlines()[-1])["reason"] == "search_done"
     recovered, _ = make_search_kernel(tmp_path, "resume")
     decisions = recovered.scheduling_ledger.load_decisions(PREFIX)
     assert len(decisions) == 2
     decision, final = decisions
     assert decision["consumed"] == ["A"] and decision["cancelled"] == ["B"]
+    assert decision["state"] is None and final["state"] is None
     assert [request["key"] for request in decode(decision["successors"])] == ["C"]
     assert final["consumed"] == ["C"]
-    assert decode(final["state"]) == dict(tree=["A", "C"], rng=(3, 8))
     assert recovered.journal.get(f"{PREFIX}:decision:0") is None
     assert recovered.archive.get(f"search_decision:{PREFIX}:0") is not None
     calls = (tmp_path / "selections").read_text().splitlines()
@@ -246,19 +239,13 @@ def test_search_restarts_at_the_committed_decision_boundary(tmp_path, fault):
     assert model_usage["usage"]["known_tokens"] == 30
     assert late_usage["usage"]["known_tokens"] == 5
     c_key = f"{PREFIX}:work:1:C"
-    c_start = recovered.journal.get(f"{c_key}:start:0")
-    assert c_start["execution_id"] == f"run:{c_key}:0"
+    c_exec_id = f"run:{c_key}:0"
     if fault == "started":
-        cancelled = recovered.journal.get(f"{c_key}:execution:0")
-        assert cancelled["execution"]["termination_reason"] == "scheduler_exited"
-        token = hashlib.sha256(c_start["execution_id"].encode()).hexdigest()
+        token = hashlib.sha256(c_exec_id.encode()).hexdigest()
         proof = json.loads((recovered.executor.directory / token / "finished.json").read_text())["termination"]
         assert proof["confirmed"] and not proof["residual"]
-        assert recovered.journal.get(f"{c_key}:start:1")["execution_id"] == f"run:{c_key}:1"
-    else:
-        assert recovered.journal.get(f"{c_key}:start:1") is None
-    assert recovered.journal.get(f"call:{PREFIX}:compute:0:6:choose:terminal")["status"] == "completed"
-    assert recovered.journal.get(f"call:{PREFIX}:work:1:C:terminal")["status"] == "completed"
+    assert recovered.journal.get(f"{PREFIX}:compute:0:6:choose") is not None
+    assert recovered.journal.get(c_key) is not None
     assert recovered.journal.get(f"{PREFIX}:decision:2") is None
 
 
@@ -285,51 +272,44 @@ def test_cancelled_execution_settles_published_usage_without_expanding(tmp_path)
 
 
 def test_delivers_multiple_completed_keys_in_observed_order_and_replays(tmp_path):
-    kernel, root = make_search_kernel(tmp_path, "resume")
+    kernel, _root = make_search_kernel(tmp_path, "resume")
     runtime = OrchestrationRuntime(kernel)
     runtime.start("attempt-0")
     (tmp_path / "B-started").touch()
 
     def request(key):
         return dict(
-            kind="call",
+            kind="compute",
             key=key,
-            operator="select",
-            stage_input=dict(
-                attempt="attempt-0",
-                versions=(VersionSummary(root.snapshot_id),),
-                history=(),
-                ctx=OperatorContext(
-                    call_id="attempt-0",
-                    config=dict(directory=str(tmp_path), child=key),
-                ),
-            ),
+            slot="select",
+            role="select",
+            request=SelectInput(),
+            config_override=dict(directory=str(tmp_path), child=key),
         )
 
     # C is first in the request order, but A returns before C is released.
     initial = [request("C"), request("A")]
-    search = runtime.search("order", initial)
-    runtime.wait_any((search._pending["A"],))
+    stream = runtime.work_stream("order", initial)
+    kernel.coordinator.wait_any((stream._pending["A"],))
     (tmp_path / "release-C").touch()
-    runtime.wait_any((search._pending["C"],))
-    assert [row.key for row in search.wait_completed()] == ["A", "C"]
+    kernel.coordinator.wait_any((stream._pending["C"],))
+    assert [row.key for row in stream.wait_completed()] == ["A", "C"]
 
     rebuilt, _ = make_search_kernel(tmp_path, "resume")
-    search = OrchestrationRuntime(rebuilt).search("order", initial)
-    assert [row.key for row in search.wait_completed()] == ["A", "C"]
+    stream = OrchestrationRuntime(rebuilt).work_stream("order", initial)
+    assert [row.key for row in stream.wait_completed()] == ["A", "C"]
     assert (tmp_path / "selections").read_text().splitlines().count("A") == 1
     assert (tmp_path / "selections").read_text().splitlines().count("C") == 1
 
     # This logical key resembles an execution fact of A, but cannot alias it.
-    search.commit(state={}, successors=[request("A:start:0")])
-    assert [row.key for row in search.wait_completed()] == ["A:start:0"]
-    search.commit(state={"done": True})
-    assert not search.pending
+    stream.commit(successors=[request("A:start:0")])
+    assert [row.key for row in stream.wait_completed()] == ["A:start:0"]
+    stream.commit()
+    assert not stream.pending
 
 
 if __name__ == "__main__":
     kernel, root = make_search_kernel(Path(sys.argv[1]), sys.argv[2])
-    # After an owner SIGKILL the supervisor may still be publishing its proof.
     from corsi.kernel.dispatch.worker import ExecutionUncertain
 
     deadline = time.monotonic() + 10

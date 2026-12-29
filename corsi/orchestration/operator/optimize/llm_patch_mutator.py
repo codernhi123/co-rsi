@@ -109,7 +109,7 @@ class LLMPatchMutator(OptimizeOperator):
     def optimize(self, candidate, diagnosis, ctx):
         if not self.prepare(candidate, diagnosis, ctx):
             return
-        if ctx.model is None or ctx.record is None:
+        if ctx.llm is None or ctx.record is None:
             raise ValueError("Optimize requires managed model and artifact capabilities")
         files = []
         for path in self.prompt_paths(candidate):

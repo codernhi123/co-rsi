@@ -10,6 +10,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from corsi.substrate.process.pythonpath import filtered_pythonpath_value
+
 
 class AcpConversation:
     """Keep a single persistent ACP session; never silently reset on failure."""
@@ -57,8 +59,9 @@ class AcpConversation:
             env["OPENAI_BASE_URL"] = str(base_url)
         if model_name:
             env["OPENAI_MODEL"] = str(model_name)
-        if os.environ.get("PYTHONPATH"):
-            env.setdefault("PYTHONPATH", os.environ["PYTHONPATH"])
+        pythonpath = filtered_pythonpath_value()
+        if pythonpath:
+            env.setdefault("PYTHONPATH", pythonpath)
         return env
 
     async def _start(self) -> None:

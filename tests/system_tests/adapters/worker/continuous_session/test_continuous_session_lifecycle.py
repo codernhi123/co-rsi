@@ -17,8 +17,7 @@ from pathlib import Path
 import pytest
 
 from corsi.adapters.worker.continuous_session.manager import read_json
-from corsi.contracts.interfaces import OptimizeContext
-from corsi.contracts.models import DiagnosisReport, ScopeSpec
+from corsi.contracts.models import DiagnosisReport, OperatorContext, ScopeSpec
 from corsi.orchestration.operator.optimize.agentic_mutator import AgenticMutator
 from corsi.substrate.storage.scope_guard import ScopeGuard
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
@@ -180,7 +179,7 @@ def exercise(root, source, core, *, image=None):
             records = {}
             if image:
                 os.environ["CORSI_EXECUTION_ID"] = f"{nonce}-turn-{index}"
-            ctx = OptimizeContext(
+            ctx = OperatorContext(
                 call_id=f"attempt-{index - 1}",
                 config=dict(
                     run_id=nonce,

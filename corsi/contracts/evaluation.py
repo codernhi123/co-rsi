@@ -1,9 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """S_05 JSON-interoperable reports shared by operators and substrate."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import StrEnum
 from math import isfinite
+from types import MappingProxyType
 from typing import NotRequired, TypedDict
 
 from corsi.contracts.benchmark import GradingMetering, MetricDefinition, validate_metrics
@@ -321,3 +323,55 @@ def validate_comparable(candidate: dict, parent: dict) -> None:
             raise ValueError("Gate requires complete Validation results")
     if candidate["conditions"] != parent["conditions"]:
         raise ValueError("Incomparable evaluation conditions")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RolloutBatch:
+    """Result envelope produced by the exploration sampling channel ``rt.rollout``."""
+
+    key: str
+    snapshot_ids: tuple[str, ...]
+    evaluation_id: str | None = None
+    items: tuple[dict, ...] = ()
+    metrics: Mapping[str, float] = field(default_factory=dict)
+    per_task_scores: Mapping[str, float] = field(default_factory=dict)
+    primary_metric: str = "score"
+    rl_dataset_ref: str | None = None
+    report: EvalReport | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "snapshot_ids", tuple(self.snapshot_ids))
+        object.__setattr__(self, "items", tuple(self.items))
+        object.__setattr__(self, "metrics", MappingProxyType(dict(self.metrics)))
+        object.__setattr__(self, "per_task_scores", MappingProxyType(dict(self.per_task_scores)))
+
+    def primary_score(self) -> float:
+        value = self.metrics.get(self.primary_metric)
+        if value is not None:
+            return float(value)
+        if self.per_task_scores:
+            return sum(self.per_task_scores.values()) / len(self.per_task_scores)
+        return 0.0
+
+    def hardest_task_ids(self, k: int, *, direction: str = "maximize") -> tuple[str, ...]:
+        if k <= 0 or not self.per_task_scores:
+            return ()
+        sign = -1.0 if direction == "minimize" else 1.0
+        ordered = sorted(self.per_task_scores.items(), key=lambda pair: (sign * pair[1], pair[0]))
+        return tuple(task_id for task_id, _ in ordered[:k])
+
+    def select_evidence(self, *, max_traces: int = 2, direction: str = "maximize") -> str:
+        if max_traces <= 0 or not self.items:
+            return ""
+        sign = -1.0 if direction == "minimize" else 1.0
+        scored = sorted(
+            self.items,
+            key=lambda item: sign * float((item.get("scores") or {}).get(self.primary_metric, 0.0)),
+        )
+        lines: list[str] = []
+        for item in scored[:max_traces]:
+            task_id = item.get("task_id", "")
+            score = (item.get("scores") or {}).get(self.primary_metric, 0.0)
+            feedback = item.get("public_feedback") or {}
+            lines.append(f"task={task_id} score={score} feedback={feedback}")
+        return "\n".join(lines)

@@ -58,15 +58,6 @@ def test_metric_projection_step_timing_and_request_boundaries(tmp_path, monkeypa
     assert {r["kernel"] for r in result["counters"]} == {"load", "reduce"}
     assert not any(s in json.dumps(result) for s in ("SECRET", "golden", "Address", "Input Shapes", "raw_log"))
     assert not public_measurement(value, request, "level1/other_1")["available"]
-    for bad in (
-        {"case_id": "2"},
-        {"case_id": "../1"},
-        {"case_id": "1", "command": "ssh"},
-        {"case_id": "1", "metric_group": "unknown"},
-        {"case_id": "1", "steps": {"bad": ["load", "load"]}},
-    ):
-        with pytest.raises(ValueError):
-            validate_request(bad, {"1": "level1/exp_1"})
     assert select_representatives(
         [
             dict(case_id="small", status="success", elapsed_us=1, inputs=dict(dtype="fp16")),
@@ -74,6 +65,21 @@ def test_metric_projection_step_timing_and_request_boundaries(tmp_path, monkeypa
             dict(case_id="failed", status="failed", elapsed_us=99),
         ]
     ) == ["large", "small"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"case_id": "2"},
+        {"case_id": "../1"},
+        {"case_id": "1", "command": "ssh"},
+        {"case_id": "1", "metric_group": "unknown"},
+        {"case_id": "1", "steps": {"bad": ["load", "load"]}},
+    ],
+)
+def test_validate_request_rejects_invalid_profiling_requests(bad):
+    with pytest.raises(ValueError):
+        validate_request(bad, {"1": "level1/exp_1"})
 
 
 @pytest.mark.parametrize("group", ["PipeUtilization"])

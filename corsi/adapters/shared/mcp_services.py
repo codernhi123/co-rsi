@@ -113,12 +113,75 @@ class BenchmarkMCPAdapter:
         return make_error(request_id, ERR_METHOD_NOT_FOUND, f"Method not found: {method}")  # type: ignore[arg-type]
 
 
+_HIDDEN_SPLITS = frozenset(("val", "validation", "test"))
+_HIDDEN_KINDS = frozenset(("val_score", "validation_score", "test_score"))
+_HIDDEN_VAL_KEYS = frozenset(("val_score", "val_scores", "val_metrics", "val_task_scores"))
+
+
+def _is_val_event(event: Mapping[str, Any]) -> bool:
+    for field in ("purpose", "split"):
+        if str(event.get(field) or "").lower() in _HIDDEN_SPLITS:
+            return True
+    if str(event.get("kind") or "").lower() in _HIDDEN_KINDS:
+        return True
+    eval_id = str(event.get("evaluation_id") or "").lower()
+    if any(token in eval_id for token in (":val:", ":test:")) or eval_id.endswith((":val", ":test")):
+        return True
+    metadata = event.get("metadata")
+    if isinstance(metadata, Mapping):
+        for field in ("purpose", "split"):
+            if str(metadata.get(field) or "").lower() in _HIDDEN_SPLITS:
+                return True
+    return False
+
+
+def _strip_val_payload(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        cleaned: dict[str, Any] = {}
+        for key, item in value.items():
+            if key in _HIDDEN_VAL_KEYS:
+                continue
+            if key == "gate_summary":
+                if isinstance(item, Mapping):
+                    cleaned[key] = {
+                        gk: _strip_val_payload(gv) for gk, gv in item.items() if gk != "reason"
+                    }
+                continue
+            cleaned[key] = _strip_val_payload(item)
+        return cleaned
+    if isinstance(value, list):
+        return [_strip_val_payload(item) for item in value]
+    if isinstance(value, tuple):
+        return [_strip_val_payload(item) for item in value]
+    return value
+
+
+def _filter_history_page(page: Mapping[str, Any], *, allow_val: bool) -> dict[str, Any]:
+    if allow_val:
+        return dict(page)
+    filtered_events = [
+        _strip_val_payload(ev)
+        for ev in page.get("events", ())
+        if isinstance(ev, Mapping) and not _is_val_event(ev)
+    ]
+    result = dict(page)
+    result["events"] = filtered_events
+    return result
+
+
 class WorkerHistoryMCP:
     """Expose read-only paginated evolution history records to any ACP Worker."""
 
-    def __init__(self, run_dir: str | Path, *, server_name: str = "corsi-worker-history") -> None:
+    def __init__(
+        self,
+        run_dir: str | Path,
+        *,
+        server_name: str = "corsi-worker-history",
+        allow_val: bool = False,
+    ) -> None:
         self.run_dir = Path(run_dir).resolve()
         self.server_name = server_name
+        self.allow_val = allow_val
 
     async def handle_jsonrpc(self, message: Mapping[str, Any]) -> dict[str, Any] | None:
         """Handle one MCP JSON-RPC 2.0 request querying paginated archive slices."""
@@ -180,9 +243,10 @@ class WorkerHistoryMCP:
                     )
                 except (ValueError, TypeError, OSError) as exc:
                     return make_error(request_id, ERR_INVALID_PARAMS, str(exc))  # type: ignore[arg-type]
+                filtered = _filter_history_page(page, allow_val=self.allow_val)
                 return make_result(
                     request_id,  # type: ignore[arg-type]
-                    {"content": [{"type": "text", "text": json.dumps(page, ensure_ascii=False)}]},
+                    {"content": [{"type": "text", "text": json.dumps(filtered, ensure_ascii=False)}]},
                 )
             if name == "history_summary":
                 try:
@@ -190,16 +254,64 @@ class WorkerHistoryMCP:
                     page = records.page(self.run_dir, stream="archive", limit=limit)
                 except (ValueError, TypeError, OSError) as exc:
                     return make_error(request_id, ERR_INVALID_PARAMS, str(exc))  # type: ignore[arg-type]
+                filtered = _filter_history_page(page, allow_val=self.allow_val)
                 summary = {
-                    "count": len(page.get("events", ())),
-                    "has_more": bool(page.get("has_more")),
-                    "record_ids": [ev.get("record_id") for ev in page.get("events", ())],
+                    "count": len(filtered.get("events", ())),
+                    "has_more": bool(filtered.get("has_more")),
+                    "record_ids": [ev.get("record_id") for ev in filtered.get("events", ())],
                 }
                 return make_result(
                     request_id,  # type: ignore[arg-type]
                     {"content": [{"type": "text", "text": json.dumps(summary, ensure_ascii=False)}]},
                 )
             return make_error(request_id, ERR_INVALID_PARAMS, f"Unknown history tool: {name}")  # type: ignore[arg-type]
+        return make_error(request_id, ERR_METHOD_NOT_FOUND, f"Method not found: {method}")  # type: ignore[arg-type]
+
+
+class StageToolsMCP:
+    """Expose authorized stage Benchmark tools and ``platform_checkpoint`` as stdio MCP."""
+
+    def __init__(self, endpoint: str | Path, *, server_name: str = "corsi_stage") -> None:
+        self.endpoint = str(endpoint)
+        self.server_name = server_name
+
+    async def handle_jsonrpc(self, message: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Handle one MCP JSON-RPC 2.0 request relayed to the owning stage Unix socket."""
+        if "id" not in message:
+            return None
+        request_id = message.get("id")
+        method = str(message.get("method") or "")
+        params = message.get("params")
+        body = params if isinstance(params, Mapping) else {}
+        if method == "initialize":
+            protocol_version = str(body.get("protocolVersion") or "2024-11-05")
+            return make_result(
+                request_id,  # type: ignore[arg-type]
+                {
+                    "protocolVersion": protocol_version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": self.server_name, "version": "1"},
+                },
+            )
+        if method == "ping":
+            return make_result(request_id, {})  # type: ignore[arg-type]
+        if method in ("tools/list", "tools/call"):
+            from corsi.adapters.worker.agentic.tool_relay import exchange
+
+            try:
+                result = await asyncio.to_thread(exchange, self.endpoint, dict(message))
+            except (OSError, ValueError, KeyError) as exc:
+                return make_error(request_id, ERR_INVALID_PARAMS, str(exc))  # type: ignore[arg-type]
+            if isinstance(result, Mapping) and "error" in result:
+                err = result["error"]
+                if isinstance(err, Mapping):
+                    code = err.get("code", ERR_INVALID_PARAMS)
+                    msg = str(err.get("message") or err)
+                else:
+                    code = ERR_INVALID_PARAMS
+                    msg = str(err)
+                return make_error(request_id, code, msg)  # type: ignore[arg-type]
+            return make_result(request_id, result)  # type: ignore[arg-type]
         return make_error(request_id, ERR_METHOD_NOT_FOUND, f"Method not found: {method}")  # type: ignore[arg-type]
 
 
@@ -233,7 +345,7 @@ async def _serve_jsonrpc_stdio(handler: Callable[[Mapping[str, Any]], Awaitable[
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Stdio CLI entrypoint for host-mode WorkerHistoryMCP and BenchmarkMCPAdapter."""
+    """Stdio CLI entrypoint for host-mode WorkerHistoryMCP, BenchmarkMCPAdapter, and StageToolsMCP."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="corsi-mcp-services")
@@ -242,9 +354,13 @@ def main(argv: list[str] | None = None) -> int:
     hist.add_argument("run_dir", type=Path)
     bench = sub.add_parser("benchmark-http")
     bench.add_argument("--endpoint-file", type=Path, required=True)
+    stage = sub.add_parser("stage-tools")
+    stage.add_argument("endpoint", type=Path)
     args = parser.parse_args(argv)
     if args.service == "worker-history":
-        adapter: WorkerHistoryMCP | BenchmarkMCPAdapter = WorkerHistoryMCP(args.run_dir)
+        adapter: WorkerHistoryMCP | BenchmarkMCPAdapter | StageToolsMCP = WorkerHistoryMCP(args.run_dir)
+    elif args.service == "stage-tools":
+        adapter = StageToolsMCP(args.endpoint)
     else:
         data = json.loads(args.endpoint_file.read_text(encoding="utf-8"))
         endpoint = ToolCallEndpoint(

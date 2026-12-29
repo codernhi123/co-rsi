@@ -9,17 +9,17 @@ import json
 import subprocess
 import sys
 import threading
-import tomllib
 import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
 
 import pytest
+import tomllib
 import yaml
 
 import corsi
 from corsi.adapters.benchmark.registry import BENCHMARKS
-from corsi.application.catalog.catalog import get_example, list_examples
+from corsi.application.catalog.catalog import get_example, list_examples, load_catalog
 from corsi.application.catalog.fetch import fetch_example
 from corsi.application.doctor import diagnose
 from corsi.application.init import init_project
@@ -31,14 +31,6 @@ from corsi.harness.registry import HARNESSES
 from corsi.kernel.state import run as run_state
 from corsi.lab.server import make_server
 from corsi.lab.tools import rsi_lab_api
-from corsi.substrate.container import (
-    TARGETS,
-    collect_build_args,
-    image_ref,
-    input_digest,
-    resolve_target,
-)
-from corsi.substrate.container.builder import classify_build_failure
 from corsi.substrate.telemetry.log_redaction import redact, redact_text
 from tests.support.paths import PROJECT
 
@@ -57,9 +49,22 @@ def test_suite1_single_version_source_and_catalog_tiers() -> None:
     assert isinstance(corsi.__version__, str) and corsi.__version__.startswith("0.1.0")
 
     assert list_examples(distribution="builtin") == []
-    fetched = {entry["name"] for entry in list_examples(distribution="fetch")}
-    assert len(fetched) == 24
-    assert {"hello_world", "searchqa", "aime", "workspace_quickstart"} <= fetched
+    catalog = load_catalog()
+    expected_examples = {
+        name for name, meta in (catalog.get("examples") or {}).items() if isinstance(meta, dict)
+    }
+    fetched_entries = list_examples(distribution="fetch")
+    fetched = {entry["name"] for entry in fetched_entries}
+    assert len(fetched) > 0
+    assert fetched == expected_examples
+
+    ga_kinds = {
+        str(entry.get("target_kind"))
+        for entry in fetched_entries
+        if str(entry.get("maturity", "")).upper() == "GA"
+    }
+    assert {"agent", "workspace"} <= ga_kinds
+    assert "workspace_quickstart" in fetched
 
     ws = get_example("workspace_quickstart")
     assert ws["maturity"] == "GA"
@@ -129,7 +134,6 @@ def test_suite2_unified_qa_and_local_command_benchmarks_registered() -> None:
         "report",
         "example",
         "harness",
-        "image",
         "checkpoint",
         "hotfix",
         "meta-agent",
@@ -139,41 +143,19 @@ def test_suite2_all_public_cli_commands_exit_zero_on_help(command: str) -> None:
     assert cli_entry([command, "--help"]) == 0
 
 
-def test_suite2_harness_default_images_match_container_registry() -> None:
+def test_suite2_harness_default_images_are_empty_for_zero_image_acp() -> None:
     for backend in HARNESSES:
         _, runtime_defaults = harness_defaults(backend, raw_target={}, evaluation_only=False, minimal_mode=True)
         image = runtime_defaults.get("container_image")
-        if image is None:
-            continue
-        assert image in TARGETS, f"Backend {backend} default image {image!r} missing from container.registry.TARGETS"
+        assert image is None, f"Backend {backend} unexpectedly sets default container_image={image!r}"
 
 
 # ---------------------------------------------------------------------------
-# Suite 3: Self-bootstrapping containers, mirrors, staged recovery
+# Suite 3: Optional OCI Dockerfile boundary & clean packaging
 # ---------------------------------------------------------------------------
 
 
-def test_suite3_container_digest_mirror_and_staged_diagnostics() -> None:
-    digest = input_digest(PROJECT)
-    ref = image_ref("liteagent", digest=digest, platform="linux/amd64")
-    assert ref == f"corsi-runtime/liteagent:{digest[:32]}-linux-amd64"
-    assert resolve_target("liteagent") == "liteagent"
-
-    build_args = collect_build_args(
-        {
-            "UV_INDEX_URL": "https://pypi.tuna.tsinghua.edu.cn/simple",
-            "HTTPS_PROXY": "http://127.0.0.1:7890",
-        }
-    )
-    assert build_args["UV_INDEX_URL"] == "https://pypi.tuna.tsinghua.edu.cn/simple"
-    assert build_args["HTTPS_PROXY"] == "http://127.0.0.1:7890"
-
-    stage, recovery = classify_build_failure("uv sync failed to fetch from PyPI", target="liteagent", platform="linux/amd64")
-    assert stage == "uv_sync"
-    assert "corsi image build liteagent --platform linux/amd64" in recovery
-
-
-def test_suite3_dockerfiles_and_compose_have_no_legacy_paths() -> None:
+def test_suite3_dockerfiles_have_no_legacy_paths_and_stay_outside_corsi() -> None:
     forbidden_markers = (
         "COPY src ",
         "COPY library ",
@@ -190,17 +172,24 @@ def test_suite3_dockerfiles_and_compose_have_no_legacy_paths() -> None:
         "../../config:",
     )
     candidates = [
-        PROJECT / "compose.yaml",
+        *sorted((PROJECT / "containers").glob("*.Dockerfile")),
         *sorted((PROJECT / "examples").glob("*/docker/Dockerfile")),
         *sorted((PROJECT / "examples").glob("*/docker/compose.yaml")),
         *sorted((PROJECT / "plugins").glob("*/docker/*Dockerfile")),
-        *sorted((PROJECT / "corsi/substrate/container").rglob("Dockerfile")),
     ]
-    assert candidates
+    assert (PROJECT / "containers" / "liteagent.Dockerfile").is_file()
+    assert not (PROJECT / "compose.yaml").exists()
+    assert not (PROJECT / "corsi" / "substrate" / "container").exists()
+    assert not list((PROJECT / "corsi").rglob("*Dockerfile*"))
+    hits = []
     for path in candidates:
         content = path.read_text(encoding="utf-8")
-        for marker in forbidden_markers:
-            assert marker not in content, f"{path.relative_to(PROJECT)} still references removed layout marker {marker!r}"
+        hits.extend(
+            (str(path.relative_to(PROJECT)), marker)
+            for marker in forbidden_markers
+            if marker in content
+        )
+    assert not hits, f"Removed layout markers still referenced: {hits}"
 
 
 # ---------------------------------------------------------------------------

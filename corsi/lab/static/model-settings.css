@@ -2,32 +2,32 @@
 /* Isolated styles for the standalone RSI Lab environment settings view (.ms-* prefix). */
 
 .ms-root {
-  --ms-font-sans: "Space Grotesk", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  --ms-font-mono: var(--font-mono, "JetBrains Mono", "Cascadia Code", "Microsoft YaHei UI", "PingFang SC", Consolas, ui-monospace, monospace);
-  --ms-bg: var(--bg, #f8faff);
-  --ms-surface: var(--surface, #ffffff);
-  --ms-surface-soft: var(--surface-2, #f1f5fe);
-  --ms-surface-hover: var(--surface-3, #e6edfc);
-  --ms-ink: var(--ink, #141f38);
-  --ms-ink-2: var(--ink-2, #4c5d78);
-  --ms-ink-3: var(--ink-3, #65758f);
-  --ms-border: var(--border, #dce4f2);
-  --ms-border-hot: var(--border-hot, #c2cfe5);
-  --ms-code-bg: var(--code-bg, #f1f5fc);
-  --ms-accent: var(--accent, #305fe6);
-  --ms-blue: var(--blue, #347cff);
-  --ms-violet: var(--violet, #5849ec);
+  --ms-font-sans: var(--font-sans);
+  --ms-font-mono: var(--font-mono);
+  --ms-bg: var(--bg);
+  --ms-surface: var(--surface);
+  --ms-surface-soft: var(--surface-2);
+  --ms-surface-hover: var(--surface-3);
+  --ms-ink: var(--ink);
+  --ms-ink-2: var(--ink-2);
+  --ms-ink-3: var(--ink-3);
+  --ms-border: var(--border);
+  --ms-border-hot: var(--border-hot);
+  --ms-code-bg: var(--code-bg);
+  --ms-accent: var(--accent);
+  --ms-blue: var(--blue);
+  --ms-violet: var(--violet);
   --ms-brand: color-mix(in srgb, var(--ms-blue) 58%, var(--ms-violet));
   --ms-brand-grad: linear-gradient(120deg, #347cff, #5849ec);
   --ms-brand-grad-hover: linear-gradient(120deg, #2769ea, #4a3bd9);
   --ms-wash: color-mix(in srgb, var(--ms-brand) 12%, var(--ms-surface));
-  --ms-warn: var(--warn, #9a5b00);
+  --ms-warn: var(--warn);
   --ms-warn-bg: color-mix(in srgb, var(--ms-warn) 13%, var(--ms-surface));
   --ms-warn-line: color-mix(in srgb, var(--ms-warn) 38%, var(--ms-border));
-  --ms-bad: var(--bad, #b4233c);
+  --ms-bad: var(--bad);
   --ms-bad-bg: color-mix(in srgb, var(--ms-bad) 12%, var(--ms-surface));
   --ms-bad-line: color-mix(in srgb, var(--ms-bad) 38%, var(--ms-border));
-  --ms-ok: var(--ok, #047867);
+  --ms-ok: var(--ok);
   --ms-ok-bg: color-mix(in srgb, var(--ms-ok) 12%, var(--ms-surface));
   --ms-ok-line: color-mix(in srgb, var(--ms-ok) 35%, var(--ms-border));
   --ms-shadow: 0 8px 28px rgba(4, 10, 28, 0.28);
@@ -50,27 +50,27 @@
 
 :root[data-theme="light"] .ms-root {
   --ms-shadow: 0 8px 26px rgba(36, 85, 165, 0.08);
-  --ms-wash: #ebf2ff;
+  --ms-wash: var(--wash);
 }
 
 :root[data-theme="dark"] .ms-root,
 .dark .ms-root {
-  --ms-bg: var(--bg, #0a1122);
-  --ms-surface: var(--surface, #111d34);
-  --ms-surface-soft: var(--surface-2, #152440);
-  --ms-surface-hover: var(--surface-3, #1b3058);
-  --ms-ink: var(--ink, #edf4ff);
-  --ms-ink-2: var(--ink-2, #bac9e6);
-  --ms-ink-3: var(--ink-3, #93a7c8);
-  --ms-border: var(--border, #283a5a);
-  --ms-border-hot: var(--border-hot, #39507a);
-  --ms-code-bg: var(--code-bg, #080f1e);
-  --ms-accent: var(--accent, #8fb0ff);
-  --ms-blue: var(--blue, #5c85ff);
-  --ms-violet: var(--violet, #a97bff);
-  --ms-ok: var(--ok, #46e0b9);
-  --ms-warn: var(--warn, #ffc46b);
-  --ms-bad: var(--bad, #ff7c92);
+  --ms-bg: var(--bg);
+  --ms-surface: var(--surface);
+  --ms-surface-soft: var(--surface-2);
+  --ms-surface-hover: var(--surface-3);
+  --ms-ink: var(--ink);
+  --ms-ink-2: var(--ink-2);
+  --ms-ink-3: var(--ink-3);
+  --ms-border: var(--border);
+  --ms-border-hot: var(--border-hot);
+  --ms-code-bg: var(--code-bg);
+  --ms-accent: var(--accent);
+  --ms-blue: var(--blue);
+  --ms-violet: var(--violet);
+  --ms-ok: var(--ok);
+  --ms-warn: var(--warn);
+  --ms-bad: var(--bad);
 }
 
 .ms-root *,
@@ -192,7 +192,11 @@
   font-size: 13.5px;
   font-weight: 550;
   cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  transition:
+    background 0.16s ease,
+    color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
 }
 
 .ms-tab:hover {
@@ -331,9 +335,7 @@
 
 :root[data-theme="light"] .ms-profiles-card,
 :root[data-theme="light"] .ms-harness-card {
-  background:
-    radial-gradient(ellipse 55% 80% at 100% 0%, rgba(52, 124, 255, 0.055), transparent),
-    var(--ms-surface);
+  background: radial-gradient(ellipse 55% 80% at 100% 0%, rgba(52, 124, 255, 0.055), transparent), var(--ms-surface);
 }
 
 .ms-card-head {
@@ -401,7 +403,12 @@
   font-weight: 550;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.12s ease;
 }
 
 .ms-btn:hover:not(:disabled) {
@@ -536,7 +543,10 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    background 0.16s ease;
 }
 
 .ms-profile-item:hover {
@@ -787,7 +797,10 @@
   color: var(--ms-ink);
   font-size: 13.5px;
   outline: none;
-  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease,
+    box-shadow 0.16s ease;
 }
 
 .ms-input.is-mono {
@@ -879,7 +892,9 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
 }
 
 .ms-harness-item.is-catalog {

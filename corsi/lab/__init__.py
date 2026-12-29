@@ -1,8 +1,7 @@
 """Shared RSI Lab application and standalone services."""
 
-from corsi.lab.interactive import LabInteractiveController, default_liteagent_spawn_spec
+from corsi.lab.acp_planner import AcpPlannerDriver
 
 __all__ = [
-    "LabInteractiveController",
-    "default_liteagent_spawn_spec",
+    "AcpPlannerDriver",
 ]

@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import threading
 from datetime import UTC, datetime
 
 from corsi.kernel.component_identity import discard_digest, recipe_identity, runtime_identity
@@ -15,8 +16,13 @@ class Journal:
 
         self.archive = archive
         self.events = for_archive(archive)
+        self._lock = threading.RLock()
 
     def get(self, key):
+        with self._lock:
+            return self._get_unlocked(key)
+
+    def _get_unlocked(self, key):
         record = self.archive.get(f"runtime:{key}")
         if record is None:
             token = hashlib.sha256(key.encode()).hexdigest()
@@ -47,16 +53,17 @@ class Journal:
         return value
 
     def put(self, key, value):
-        value = json.loads(json.dumps(value, allow_nan=False))
-        old = self.get(key)
-        if old is not None:
-            if old != value:
-                raise ValueError(f"Runtime identity conflict: {key}")
-            return old
-        token = hashlib.sha256(key.encode()).hexdigest()
-        artifact = self.archive.write_json_artifact(f"runtime/{token}.json", value)
-        self._commit(key, artifact["path"])
-        return value
+        with self._lock:
+            value = json.loads(json.dumps(value, allow_nan=False))
+            old = self._get_unlocked(key)
+            if old is not None:
+                if old != value:
+                    raise ValueError(f"Runtime identity conflict: {key}")
+                return old
+            token = hashlib.sha256(key.encode()).hexdigest()
+            artifact = self.archive.write_json_artifact(f"runtime/{token}.json", value)
+            self._commit(key, artifact["path"])
+            return value
 
     def _commit(self, key, path):
         from corsi.substrate.storage._archive_storage import artifact_digest
@@ -84,27 +91,28 @@ class Journal:
         )
 
     def event(self, record_id, kind, **fields):
-        existing = self.archive.get(record_id)
-        if existing is not None:
-            if existing["event"]["kind"] != kind or any(existing["event"].get(k) != v for k, v in fields.items()):
-                raise ValueError(f"Event identity conflict: {record_id}")
-            return existing
-        from corsi.substrate.storage.run_events import event_context
+        with self._lock:
+            existing = self.archive.get(record_id)
+            if existing is not None:
+                if existing["event"]["kind"] != kind or any(existing["event"].get(k) != v for k, v in fields.items()):
+                    raise ValueError(f"Event identity conflict: {record_id}")
+                return existing
+            from corsi.substrate.storage.run_events import event_context
 
-        common = {
-            key: value
-            for key, value in event_context.get().items()
-            if key in ("call_id", "execution_id", "trace_id", "span_id", "parent_span_id")
-        }
-        common.update(fields)
-        event = dict(
-            record_id=record_id,
-            run_id=self.archive.run_id,
-            occurred_at=datetime.now(UTC).isoformat(),
-            kind=kind,
-            **common,
-        )
-        frozen = self.get(f"event:{record_id}")
-        if frozen is None:
-            frozen = self.put(f"event:{record_id}", event)
-        return self.events.append_fact(frozen)
+            common = {
+                key: value
+                for key, value in event_context.get().items()
+                if key in ("call_id", "execution_id", "trace_id", "span_id", "parent_span_id")
+            }
+            common.update(fields)
+            event = dict(
+                record_id=record_id,
+                run_id=self.archive.run_id,
+                occurred_at=datetime.now(UTC).isoformat(),
+                kind=kind,
+                **common,
+            )
+            frozen = self._get_unlocked(f"event:{record_id}")
+            if frozen is None:
+                frozen = self.put(f"event:{record_id}", event)
+            return self.events.append_fact(frozen)

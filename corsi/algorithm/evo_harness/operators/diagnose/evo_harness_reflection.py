@@ -50,10 +50,24 @@ class EvoHarnessReflector(DiagnoseOperator):
     def normalize_config(cls, config, *, base_dir):
         return fields(config, {})
 
+    def run(self, request, ctx):
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        notes = getattr(request, "stage_notes", None) or {}
+        return self.diagnose(
+            request.parent,
+            report,
+            ctx,
+            evo_harness=notes.get("evo_harness"),
+            train_inputs=getattr(request, "train_inputs", None),
+        )
+
     @staticmethod
-    def diagnose(parent, rollout, ctx):
-        config = ctx.inputs["evo_harness"]
-        train_inputs = ctx.inputs.get("train_inputs", {})
+    def diagnose(parent, rollout, ctx, *, evo_harness=None, train_inputs=None):
+        if evo_harness is None:
+            raise ValueError("EvoHarnessReflector requires evo_harness config in stage_notes")
+        config = evo_harness
+        train_inputs = {} if train_inputs is None else train_inputs
         primary_metric = ctx.config["primary_metric"]
         threshold = config["success_threshold"]
         feedback_level = config["feedback_level"]

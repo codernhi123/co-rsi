@@ -643,16 +643,18 @@ def test_ahe_debugger_exposes_paired_traces_and_previous_attribution(monkeypatch
                 )
             ),
         ),
-        inputs=dict(
-            train_inputs={},
-            declined_edits=[],
-            previous_attribution=dict(changes=["prior"]),
-            previous_manifest=dict(edits=["source.py"]),
-            rollback_sources={"source.py": "old"},
-        ),
         record=stored.__setitem__,
     )
-    report = debugger.diagnose(SimpleNamespace(snapshot_id="root", files={}), {"items": []}, ctx)
+    report = debugger.diagnose(
+        SimpleNamespace(snapshot_id="root", files={}),
+        {"items": []},
+        ctx,
+        train_inputs={},
+        declined_edits=[],
+        previous_attribution=dict(changes=["prior"]),
+        previous_manifest=dict(edits=["source.py"]),
+        rollback_sources={"source.py": "old"},
+    )
     assert "agent.code.normal" in requests["ahe-task-0"][0]
     assert "git_patch" in requests["ahe-task-0"][0]
     assert "scored_answers" not in requests["ahe-task-0"][0]
@@ -810,7 +812,7 @@ def test_formal_ahe_editor_keeps_direct_scores_patches_and_action_offsets(monkey
             rollback_sources={},
         ),
         record=stored.__setitem__,
-        model=object(),
+        llm=object(),
     )
     monkeypatch.setattr(ahe_debugger, "invoke", lambda *_: "Debugger report " * 500)
     report = debugger.diagnose(SimpleNamespace(snapshot_id="a" * 64), {"items": items}, ctx)
@@ -1049,14 +1051,26 @@ def test_ahe_trace_preview_never_raises_the_caller_budget_and_counts_omissions()
     limited = debugger.editor_execution_evidence(row, trace_chars=32)["trace_pairs"][0]["jiuwenswarm"]
     assert limited["events"] == [] and limited["omitted_events"] == 6
     assert limited["behavior"]["full_read_write_rejections"] == 1
-    encoded_size = len(json.dumps(trace, ensure_ascii=False))
-    for budget in (encoded_size - 1, encoded_size):
-        preview = debugger.editor_execution_evidence(row, trace_chars=budget)["trace_pairs"][0]["jiuwenswarm"]
-        assert len(json.dumps(preview["events"], ensure_ascii=False)) <= budget
-        assert preview["omitted_events"] + len(preview["events"]) == 6
-    assert preview["events"] == trace
     summary = debugger.editor_summary({"rollouts": {}}, 80, parent_snapshot_id="a" * 64)
     assert json.loads(summary) == {}
+
+
+@pytest.mark.parametrize(("offset", "expects_full"), [(-1, False), (0, True)])
+def test_ahe_trace_preview_respects_budget_boundary(offset, expects_full):
+    from corsi.algorithm.ahe.swebench.operators.diagnose.swebench_ahe import SwebenchAHEDebugger
+
+    debugger = SwebenchAHEDebugger.__new__(SwebenchAHEDebugger)
+    debugger.evidence_options = PAIRED_EVIDENCE
+    trace = [dict(trace_index=2, phase="result", tool="write_file", failure_reason="full_file_read_required")]
+    side = dict(resolved=0, patch_empty=True, patch_sha256="sha", behavior=dict(full_read_write_rejections=1))
+    side["events"] = json.dumps(dict(events=trace, omitted_events=5))
+    row = dict(trace_pairs=[dict(repetition=0, jiuwenswarm=side)])
+    encoded_size = len(json.dumps(trace, ensure_ascii=False))
+    budget = encoded_size + offset
+    preview = debugger.editor_execution_evidence(row, trace_chars=budget)["trace_pairs"][0]["jiuwenswarm"]
+    assert len(json.dumps(preview["events"], ensure_ascii=False)) <= budget
+    assert preview["omitted_events"] + len(preview["events"]) == 6
+    assert (preview["events"] == trace) is expects_full
 
 
 def test_ahe_trace_preview_keeps_omissions_when_diagnose_cannot_include_an_event():
@@ -1110,11 +1124,12 @@ def test_ahe_control_and_paired_arms_share_evaluation_and_candidate_scope(scale)
     assert paired_sources["dsh_bash"]["workspace_root"] == paired_editor["config"]["reference_workspace_root"]
     guard = paired["orchestrator"]["operators"]["filter"]["config"]["prompt_source"]
     assert {"path": guard["path"], "symbol": guard["symbols"][0]} in paired_sources["read_coverage"]
-    for config, name in ((paired, "SwebenchAHEDebugger"), (control, "SwebenchPatchDebugger")):
-        config.pop("name")
-        flow = config["orchestrator"]
-        assert flow["operators"].pop("diagnose")["name"] == name
-        assert flow["operators"]["rollout"]["config"]["num_epochs"] == config["loop"]["max_attempts"]
+    paired.pop("name")
+    control.pop("name")
+    assert paired["orchestrator"]["operators"].pop("diagnose")["name"] == "SwebenchAHEDebugger"
+    assert control["orchestrator"]["operators"].pop("diagnose")["name"] == "SwebenchPatchDebugger"
+    assert paired["orchestrator"]["operators"]["rollout"]["config"]["num_epochs"] == paired["loop"]["max_attempts"]
+    assert control["orchestrator"]["operators"]["rollout"]["config"]["num_epochs"] == control["loop"]["max_attempts"]
     assert paired == control
 
 

@@ -49,7 +49,7 @@ corsi doctor
 Notes:
 
 - `corsi doctor` follows a **check-only, never build** contract: it inspects Python, Docker/Buildx, CPU architecture (Linux `x86_64` or Apple Silicon `arm64`), local image cache, and `.env` credential hints.
-- Default runs execute over zero-image unified ACP without building container images. Only the optional `liteagent` isolation image (`corsi image build --target liteagent`, tag `corsi-liteagent:latest`) is managed by Co-RSI; legacy per-harness fat images (`framework`, `corsi-codex`, `corsi-claude`, `corsi-dsh`, `corsi-pi`, `corsi-jiuwenswarm`, `corsi-corsi`) are retired. In restricted networks or behind domestic mirrors, export build-arg env vars first: `CORSI_BASE_IMAGE_MIRROR`, `CORSI_PIP_INDEX_URL`, `CORSI_APT_MIRROR`, and `HTTP_PROXY`/`HTTPS_PROXY`.
+- Default runs execute over zero-image unified ACP without building container images. An optional slim `liteagent` OCI image (`docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .`, or `podman`/`nerdctl`) is provided for containerized isolation; legacy per-harness fat images (`framework`, `corsi-codex`, `corsi-claude`, `corsi-dsh`, `corsi-pi`, `corsi-jiuwenswarm`, `corsi-corsi`) are retired. In restricted networks or behind domestic mirrors, pass `--build-arg UV_DEFAULT_INDEX=...`, `--build-arg UV_INDEX_URL=...`, and `--build-arg HTTPS_PROXY=...`.
 - Initialize an editable workspace with `corsi init --dir demo`, or fetch an official example on demand with `corsi example fetch <name> --dest DIR` (`SHA-256` verified).
 
 ## Configure models and check the environment
@@ -66,7 +66,7 @@ Pip users run the commands below in the activated environment; source users pref
 
 | Command | Expected output | What it verifies |
 | --- | --- | --- |
-| `corsi --help` | Lists `doctor`, `init`, `plan`, `prepare`, `run`, `evaluate`, `report`, `example`, `harness`, `image`, and other subcommands | The CLI starts cleanly |
+| `corsi --help` | Lists `doctor`, `init`, `plan`, `prepare`, `run`, `evaluate`, `report`, `example`, `harness`, and other subcommands | The CLI starts cleanly |
 | `corsi harness list` | Built-in Harness capabilities and maturity tiers (`LiteAgent`, `JiuwenSwarm` as `GA`) | Registry and backend declarations load |
 | `corsi agent check --backend liteagent --format json` | `ready: true` and `model_calls: 0` | Local LiteAgent resources load without calling a model |
 | `corsi plan --config demo/recipe.yaml --format json` | Expanded recipe plan, field-level provenance, and `Scope` boundaries | Installation resolves recipes and validates operator compatibility |
@@ -105,11 +105,9 @@ Use the steps below to build and evaluate modified Harness kernels. Run build co
 
 ### Codex kernel source experiments
 
-Select `codex-source` explicitly. Setup checks out the locked upstream source outside the repo, verifies V8 dependencies, and builds the baseline inside a dedicated Rust builder image. Evaluation containers keep the official SDK and launch the candidate binary by absolute path.
+Select `codex-source` explicitly. Setup checks host `cargo`, `rustc` (`1.99.1`), `clang`, `cmake`, and `os_light` sandbox availability (`bwrap` on Linux or `/usr/bin/sandbox-exec` on macOS), checks out the locked upstream source outside the repo, verifies V8 dependencies, and builds the baseline. Offline candidate builds run inside the `os_light` sandbox with network disabled.
 
 ```bash
-docker build -t corsi-codex-source-builder:1.99.1 \
-  -f corsi/harness/codex/source/Dockerfile corsi/harness/codex/source
 corsi agent setup --backend codex-source --directory /absolute/external/codex-source
 ```
 
@@ -121,10 +119,9 @@ The current source scope is `codex-rs/core/src/session/world_state.rs`. Identica
 
 ### DSH kernel source experiments
 
-Build the dedicated builder image on the native Linux Docker architecture and prepare a private directory outside the checkout:
+Ensure host `node` (v24), `pnpm` (v11), and `os_light` sandbox (`bwrap` on Linux or `/usr/bin/sandbox-exec` on macOS) are installed, then prepare a private directory outside the checkout:
 
 ```sh
-docker build -t corsi-dsh-node-builder:0.2.2rc2 corsi/harness/dsh/source
 corsi agent setup --backend dsh-source --directory /absolute/private/dsh-source --format json
 ```
 
@@ -132,10 +129,9 @@ Copy [examples/hello_world/recipe.yaml](../../../../examples/hello_world/recipe.
 
 ### Pi kernel source experiments
 
-Build the dedicated builder image on the native Linux Docker architecture and prepare a private directory outside the checkout:
+Ensure host `node` (v24), `npm` (v11), and `os_light` sandbox (`bwrap` on Linux or `/usr/bin/sandbox-exec` on macOS) are installed, then prepare a private directory outside the checkout:
 
 ```sh
-docker build -t corsi-pi-node-builder:1.6.0 corsi/harness/pi/source
 corsi agent setup --backend pi-source --directory /absolute/private/pi-source --format json
 ```
 
@@ -145,7 +141,7 @@ Public Claude Code releases include SDK and CLI; closed-source `claude-source` f
 
 ### JiuwenSwarm source and Worker
 
-When building a JiuwenSwarm Task image locally, set `CORSI_JIUWENSWARM_SOURCE_CACHE` to a local Git cache accepted by `corsi agent setup --source-cache`. Each cached repository must contain its pinned commit. The build reads the cache through a read-only context and installs locked dependencies.
+For offline or cached JiuwenSwarm source preparation, run `corsi agent setup --backend jiuwenswarm-source --source-cache <DIR>` directly on the host (each cached repository must contain its pinned commit), and point `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` to the built artifacts directory when needed.
 
 Fixed-kernel Targets reuse existing JiuwenSwarm environments and native resources. JiuwenSwarm Workers execute over unified ACP (`execution: acp`, or `execution: process` with a managed `environment`). Legacy `execution: broker` and the retired `corsi-jiuwenswarm:latest` fat image are no longer used. Override budget settings under top-level `worker`:
 

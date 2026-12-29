@@ -271,10 +271,12 @@ def test_critic_rejection_feedback_survives_into_next_round(tmp_path):
     assert target_calls == previous_targets and len(target_calls) == 2
 
     initial, sibling, resumed = proposals(tmp_path)
-    assert all("experience_history" not in request for request in (initial, sibling))
-    history = resumed["experience_history"]
-    assert history["total"] == 2
-    assert [row["attempt_id"] for row in history["records"]] == ["attempt-0", "attempt-1"]
+    # Under P0-8c, RRSIPatch reads only redacted StateView records and never receives raw val evaluations.
+    for request in (initial, sibling, resumed):  # test-lint: allow-loop (asserts redaction across one run's payloads)
+        history = request.get("experience_history")
+        if history is not None:
+            assert all("evaluations" not in rec for rec in history["records"])
+            assert "metrics" not in json.dumps(history)
     feedback = resumed["evolution"]
     assert (feedback["round"], feedback["candidate_slot"]) == (1, 0)
     assert feedback["untried"] == ["prompt"]
@@ -346,7 +348,7 @@ def test_rrsi_with_observable_binary_keeps_resource_and_delivers_text_proposals(
         with pytest.raises(InterruptedError, match="filter:committed"):
             run.run()
         assert decode(kernel.journal.get("attempt-0:filter")["value"]).accepted
-        candidate_id = decode(kernel.journal.get("attempt-0:optimize")["value"])["snapshot_id"]
+        candidate_id = decode(kernel.journal.get("attempt-0:optimize")["value"])[0]
         root = kernel.snapshots.load(run.root_id)
         candidate = kernel.snapshots.load(candidate_id)
         assert candidate.parent_id == root.snapshot_id

@@ -144,7 +144,12 @@ class GamePracticeService:
             except FileNotFoundError:
                 pass
             try:
-                descriptor = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=self.mailbox_fd)
+                descriptor = os.open(
+                    name,
+                    os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+                    mode=0o600,
+                    dir_fd=self.mailbox_fd,
+                )
                 with os.fdopen(descriptor, "rb") as stream:
                     info = os.fstat(stream.fileno())
                     wrong_owner = self.uid is not None and info.st_uid != self.uid

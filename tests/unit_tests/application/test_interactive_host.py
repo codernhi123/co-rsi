@@ -1,10 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Offline tests for InteractiveHost and LabInteractiveController dual-mode convergence."""
+"""Offline tests for InteractiveHost dual-mode convergence."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 from pathlib import Path
 
@@ -16,7 +15,6 @@ from corsi.application.interactive_host import (
     InteractiveHost,
 )
 from corsi.contracts.acp import PermissionDecision, PermissionRequest, SpawnSpec, ToolSideEffect
-from corsi.lab import LabInteractiveController
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 
@@ -72,13 +70,6 @@ def _mock_spec(label: str, recipe_path: Path | None = None) -> SpawnSpec:
     return SpawnSpec(command=tuple(args), env={"PYTHONPATH": str(_WORKTREE_ROOT)})
 
 
-def _write_archive(run_dir: Path) -> None:
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "manifest.json").write_text(json.dumps({"run_id": "run-handoff-1"}), encoding="utf-8")
-    row = {"event": {"run_id": "run-handoff-1", "record_id": "ev-1", "type": "step"}}
-    (run_dir / "archive.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
-
-
 @pytest.mark.unit
 def test_frontend_permission_handler_single_card_approve_and_reject(tmp_path):
     cards: list[ConfirmationCard] = []
@@ -109,43 +100,43 @@ def test_interactive_host_dual_mode_cas_and_disk_sync(tmp_path):
         "name: dual-mode\ntarget:\n  kind: workspace\n  source: ./seed\nloop:\n  max_attempts: 1\n",
         encoding="utf-8",
     )
-    controller = LabInteractiveController(tmp_path)
-    initial = controller.attach_recipe(recipe)
+    host = InteractiveHost()
+    initial = host.attach_recipe(recipe)
 
     # UI manual edit advances sha256.
-    updated = controller.save_recipe_from_ui(
+    updated = host.apply_manual_edit(
         expected_sha256=initial.sha256,
         patch={"name": "dual-mode-ui"},
         validate=False,
     )
-    assert updated["status"] == "updated"
+    assert updated.sha256 != initial.sha256
 
-    # Stale CAS returns hash_conflict preserving UI edit.
-    conflict = controller.save_recipe_from_ui(
-        expected_sha256=initial.sha256,
-        patch={"name": "stale-overwrite"},
-        validate=False,
-    )
-    assert conflict["status"] == "hash_conflict"
-    assert conflict["current_sha256"] == updated["sha256"]
+    # Stale CAS raises RecipeHashConflictError preserving UI edit.
+    from corsi.application.interactive_host import RecipeHashConflictError
 
-    # External agent disk write is detected after send_turn.
+    with pytest.raises(RecipeHashConflictError) as exc_info:
+        host.apply_manual_edit(
+            expected_sha256=initial.sha256,
+            patch={"name": "stale-overwrite"},
+            validate=False,
+        )
+    assert exc_info.value.current_sha256 == updated.sha256
+
+    # External agent disk write is detected after send_message.
     async def scenario():
-        await controller.start(_mock_spec("agentA", recipe), inject_corsi_mcp=False)
+        await host.start(_mock_spec("agentA", recipe), cwd=tmp_path, inject_corsi_mcp=False)
         try:
-            turn = await controller.send_turn("edit_disk")
-            assert turn["recipe_changed"] is True
-            assert "max_attempts: 7" in controller.read_recipe()["content"]
+            _turn, changed, latest = await host.send_message("edit_disk")
+            assert changed is True
+            assert latest is not None and "max_attempts: 7" in latest.content
         finally:
-            await controller.close()
+            await host.close()
 
     asyncio.run(scenario())
 
 
 @pytest.mark.unit
 def test_interactive_host_switch_backend_preserves_run_id_and_reject_feedback(tmp_path):
-    run_dir = tmp_path / "run-out"
-    _write_archive(run_dir)
     decisions = iter(
         [
             PermissionDecision(outcome="cancelled", reason="Budget too high"),
@@ -159,26 +150,21 @@ def test_interactive_host_switch_backend_preserves_run_id_and_reject_feedback(tm
         return next(decisions)
 
     host = InteractiveHost(on_confirm=confirm, inherit_env=False)
-    controller = LabInteractiveController(tmp_path, on_confirm=confirm)
-    controller.host.set_active_run("run-handoff-1")
+    host.set_active_run("run-handoff-1")
 
     async def scenario():
-        s1 = await controller.start(_mock_spec("lite"), inject_corsi_mcp=False)
+        s1 = await host.start(_mock_spec("lite"), cwd=tmp_path, inject_corsi_mcp=False)
         try:
-            denied = await controller.send_turn("ask_run")
-            assert denied["output_text"] == "denied:Budget too high"
+            denied, _, _ = await host.send_message("ask_run")
+            assert denied.output_text == "denied:Budget too high"
 
-            s2 = await controller.switch_harness(_mock_spec("codex"), inject_corsi_mcp=False)
+            s2 = await host.switch_backend(_mock_spec("codex"), inject_corsi_mcp=False)
             assert s2 != s1
-            assert controller.active_run_id == "run-handoff-1"
-            approved = await controller.send_turn("ask_run")
-            assert approved["output_text"] == "approved"
+            assert host.active_run_id == "run-handoff-1"
+            approved, _, _ = await host.send_message("ask_run")
+            assert approved.output_text == "approved"
             assert len(cards) == 2
-
-            records = controller.get_run_records(run_dir)
-            assert records["events"][0]["record_id"] == "ev-1"
         finally:
-            await controller.close()
             await host.close()
 
     asyncio.run(scenario())

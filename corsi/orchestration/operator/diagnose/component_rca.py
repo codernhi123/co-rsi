@@ -42,15 +42,15 @@ class _ComponentText(WorkerText):
 
 
 def _context(ctx, diagnosis_components=None, patch_envelope=False):
-    if ctx.model is None or ctx.record is None:
+    if ctx.llm is None or ctx.record is None:
         raise ValueError("Component evolution requires bound model and artifact capabilities")
     # A can consume sanitized attempt history. This scene deliberately supplies
     # only current Train evidence, without Gate-derived attempt feedback.
     return SimpleNamespace(
-        model=_ComponentText(ctx, diagnosis_components, patch_envelope),
+        llm=_ComponentText(ctx, diagnosis_components, patch_envelope),
         record=ctx.record,
         config=ctx.config,
-        history=(),
+        state=getattr(ctx, "state", None),
     )
 
 

@@ -70,7 +70,16 @@ orchestrator:
     primary_metric: null
   operators:
     diagnose:
-      use: autosaddler_analyst
+      use: autosaddler_diagnoser
+      config:
+        max_evidence_chars: 60000
+        session_retries: 2
+    evolver:
+      use: autosaddler_evolver
+      config:
+        session_retries: 2
+    reflector:
+      use: autosaddler_reflector
       config:
         max_evidence_chars: 60000
         session_retries: 2

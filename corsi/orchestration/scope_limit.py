@@ -1,12 +1,14 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Algorithm-level scope_limit loading and unified enforcement."""
 
+from collections.abc import Mapping
 from functools import cache
 from importlib.resources import files
 
 import yaml
 
 from corsi.contracts.models import ScopeSpec
+from corsi.contracts.recipe import orchestrator_ref
 from corsi.harness.components import CATEGORIES, evolution_categories
 from corsi.orchestration.orchestrator import BUILTINS
 from corsi.substrate.configuration import ConfigurationError, fields
@@ -57,8 +59,7 @@ def validate_scope_limit_declaration(raw, *, source="scope_limit"):
 
 
 @cache
-def load_scope_limit(use: str) -> dict | None:
-    """Return the registered scope_limit for an algorithm orchestrator, or None."""
+def _load_builtin_scope_limit(use: str) -> dict | None:
     algo = ALGORITHM_RECIPES.get(use)
     if algo is None:
         return None
@@ -69,14 +70,28 @@ def load_scope_limit(use: str) -> dict | None:
     return validate_scope_limit_declaration(doc["scope_limit"], source=f"{algo}.scope_limit")
 
 
-def allows_open_scope(use: str) -> bool:
+def load_scope_limit(ref) -> dict | None:
+    """Return the registered scope_limit for an algorithm orchestrator, or None."""
+    parsed = orchestrator_ref(ref)
+    if parsed.is_external:
+        from corsi.orchestration.assembly import load
+
+        entry = load(parsed)
+        raw = getattr(entry, "scope_limit", None)
+        if isinstance(raw, Mapping):
+            return validate_scope_limit_declaration(dict(raw), source=f"{parsed.display_name}.scope_limit")
+        return None
+    return _load_builtin_scope_limit(parsed.use)
+
+
+def allows_open_scope(ref) -> bool:
     """Return True if the orchestrator recipe permits arbitrary editable categories and subtrees."""
-    limit = load_scope_limit(use)
+    limit = load_scope_limit(ref)
     return limit is not None and limit["editable"] == "any"
 
 
 def validate_scope_limit(
-    use,
+    ref,
     scope,
     *,
     declarations=None,
@@ -85,7 +100,9 @@ def validate_scope_limit(
     readonly_categories=None,
 ):
     """Validate an effective scope against the algorithm's registered scope_limit."""
-    limit = load_scope_limit(use)
+    parsed = orchestrator_ref(ref)
+    label = parsed.display_name
+    limit = load_scope_limit(parsed)
     if limit is None:
         return
 
@@ -106,7 +123,7 @@ def validate_scope_limit(
                 names = ", ".join(str(c) for c in disallowed)
                 raise ConfigurationError(
                     "scope.editable",
-                    f"{names} exceeds {use} scope_limit {limit['editable']}",
+                    f"{names} exceeds {label} scope_limit {limit['editable']}",
                 )
         if limit["readonly"] != "any":
             disallowed = [c for c in ro_cats if c is None or c not in limit["readonly"]]
@@ -114,18 +131,18 @@ def validate_scope_limit(
                 names = ", ".join(str(c) for c in disallowed)
                 raise ConfigurationError(
                     "scope.readonly",
-                    f"{names} exceeds {use} scope_limit {limit['readonly']}",
+                    f"{names} exceeds {label} scope_limit {limit['readonly']}",
                 )
         return
 
     # Direct Recipe path (no Harness declarations)
     if limit["readonly"] == [] and scope.get("readonly"):
-        raise ConfigurationError("scope.readonly", f"{use} does not permit readonly resources")
+        raise ConfigurationError("scope.readonly", f"{label} does not permit readonly resources")
 
     if limit["editable"] != "any" and any(p == "**" for p in scope.get("editable", ())):
         raise ConfigurationError(
             "scope.editable",
-            f"{use} scope_limit {limit['editable']} does not permit unbounded '**' patterns",
+            f"{label} scope_limit {limit['editable']} does not permit unbounded '**' patterns",
         )
 
     guard = ScopeGuard(

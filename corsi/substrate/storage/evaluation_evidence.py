@@ -19,8 +19,8 @@ def manual_evaluation_key(evaluation_id):
     return "manual-evaluation:" + hashlib.sha256(evaluation_id.encode()).hexdigest()
 
 
-def verified_managed_report(archive, event):
-    """Check an indexed report against its committed managed plan and terminal items."""
+def verified_evaluation_facts(archive, event):
+    """Match the committed plan, terminal items and report before applying a completeness policy."""
     report_path = event.get("metadata", {}).get("report_path")
     directory = PurePosixPath(report_path).parent if report_path else None
     facts = []
@@ -55,6 +55,12 @@ def verified_managed_report(archive, event):
             items[item["task_id"], item["repetition"]] = item
     if items != {(item["task_id"], item["repetition"]): item for item in report["items"]}:
         raise InvalidEvaluationResult("Evaluation report differs from its committed items")
+    return plan, report
+
+
+def verified_managed_report(archive, event):
+    """Only complete formal reports are eligible for managed decisions."""
+    plan, report = verified_evaluation_facts(archive, event)
     return validate_formal_evaluation(
         report,
         snapshot_id=event["snapshot"]["snapshot_id"],

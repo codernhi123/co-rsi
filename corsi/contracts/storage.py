@@ -4,16 +4,22 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 LeaseState = Literal["provisioning", "active", "releasing", "released", "abandoned"]
 PinTargetKind = Literal["snapshot", "blob"]
-PinReason = Literal["seed", "promoted", "evaluation", "merge_pool", "manual"]
+PinReason = Literal["seed", "promoted", "evaluation", "merge_pool", "manual", "active_scratch", "retained_lineage"]
+SnapshotTier = Literal["scratch", "retained"]
+AttemptOutcome = Literal["in_progress", "rejected_by_filter", "failed_rollout", "rejected_by_gate", "retained"]
+InsightKind = Literal["pitfall", "pattern", "hypothesis"]
 
 _VALID_LEASE_STATES = frozenset({"provisioning", "active", "releasing", "released", "abandoned"})
 _VALID_PIN_KINDS = frozenset({"snapshot", "blob"})
-_VALID_PIN_REASONS = frozenset({"seed", "promoted", "evaluation", "merge_pool", "manual"})
+_VALID_PIN_REASONS = frozenset(
+    {"seed", "promoted", "evaluation", "merge_pool", "manual", "active_scratch", "retained_lineage"}
+)
 
 
 def _require_nonempty_str(value: object, field: str) -> str:
@@ -146,3 +152,64 @@ class PinRecord:
             created_at=float(mapping["created_at"]),
             run_id=mapping.get("run_id"),
         )
+
+
+@runtime_checkable
+class StateView(Protocol):
+    """Role-scoped read-only projection of RunState mounted on ``ctx.state``."""
+
+    def record(self, snapshot_id: str) -> Any:
+        ...
+
+    def records(
+        self,
+        *,
+        tiers: tuple[SnapshotTier, ...] = ("scratch", "retained"),
+        origin_parent_id: str | None = None,
+        outcomes: tuple[AttemptOutcome, ...] | None = None,
+        limit: int | None = None,
+    ) -> tuple[Any, ...]:
+        ...
+
+    def seen_diff_fingerprints(self) -> frozenset[str]:
+        ...
+
+    def insights(
+        self,
+        *,
+        focus_paths: Sequence[str] = (),
+        kinds: tuple[InsightKind, ...] = ("pitfall", "pattern", "hypothesis"),
+        limit: int = 12,
+    ) -> tuple[Any, ...]:
+        ...
+
+    def view(self, snapshot_id: str) -> Any:
+        ...
+
+    def diff(self, snapshot_id: str, *, against: str | None = None) -> Any:
+        ...
+
+    def artifacts(self, evaluation_id: str, task_id: str, *, repetition: int = 0) -> Mapping[str, str]:
+        ...
+
+    def train_evaluations(self, snapshot_id: str | None = None, *, limit: int = 20) -> tuple[Mapping[str, Any], ...]:
+        ...
+
+    def train_report(self, evaluation_id: str) -> Mapping[str, Any] | None:
+        ...
+
+    def val_score(self, snapshot_id: str) -> Any:
+        ...
+
+    def top_retained_ids(
+        self,
+        limit: int = 1,
+        *,
+        primary_metric: str | None = None,
+        direction: str = "maximize",
+    ) -> tuple[str, ...]:
+        ...
+
+    @property
+    def scope_spec(self) -> Any:
+        ...

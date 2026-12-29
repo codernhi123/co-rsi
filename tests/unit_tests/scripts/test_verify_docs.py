@@ -6,6 +6,8 @@ from pathlib import Path
 from scripts.verify_docs import (
     _check_api_refs,
     _check_catalogs_and_support,
+    _check_cli_coverage,
+    _check_cli_examples,
     _check_legacy_syntax,
     _check_links,
     _check_navigation_and_stubs,
@@ -211,3 +213,35 @@ def test_svg_assets_validate_xml_and_symmetry(tmp_path: Path) -> None:
     assert any("broken.svg" in err and "invalid SVG XML" in err for err in errors)
     assert any("diagram.svg" in err and "missing English SVG mirror" in err for err in errors)
     assert any("broken.svg" in err and "missing Chinese SVG source" in err for err in errors)
+
+
+def test_cli_examples_catch_invalid_flags_and_ignore_inline(tmp_path: Path) -> None:
+    doc = tmp_path / "docs" / "zh" / "guide.md"
+    doc.parent.mkdir(parents=True)
+    doc.write_text(
+        "Use `corsi run --resume` to continue.\n"
+        "Counter-example inline: `corsi run --run-dir runs/x`.\n\n"
+        "```sh\n"
+        "corsi example fetch --target framework\n"
+        "corsi run --output runs/x --bad-flag 1\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    errors = _check_cli_examples(tmp_path)
+    assert any("unrecognized arguments: --target" in err for err in errors)
+    assert any("unrecognized arguments: --bad-flag" in err for err in errors)
+    assert not any("--resume" in err for err in errors)
+    assert not any("--run-dir" in err for err in errors)
+
+
+def test_cli_coverage_catches_invalid_table_flag_and_backend(tmp_path: Path) -> None:
+    cli_doc = tmp_path / "docs" / "zh" / "reference" / "cli.md"
+    cli_doc.parent.mkdir(parents=True)
+    cli_doc.write_text(
+        "| `corsi evaluate` | eval | `--output`, `--recipe` |\n"
+        "- `corsi agent check [--backend NAME]`: `alfworld`, `liteagent`\n",
+        encoding="utf-8",
+    )
+    errors = _check_cli_coverage(tmp_path)
+    assert any("`corsi evaluate` documents unknown flag `--recipe`" in err for err in errors)
+    assert any("`corsi agent check` documents invalid backend(s) ['alfworld']" in err for err in errors)

@@ -236,8 +236,9 @@ def main():
     )
     try:
         if sys.argv[1:] == ["--workspace-agentos"]:
-            raise SystemExit(_run_workspace_agentos(machine_entry))
+            return _run_workspace_agentos(machine_entry)
         upstream_main()
+        return 0
     finally:
         # Lazy imports must satisfy the same origin constraint as startup imports.
         verify_origins()
@@ -257,4 +258,4 @@ if __name__ == "__main__":
         package = importlib.util.module_from_spec(spec)
         sys.modules["runtime"] = package
         spec.loader.exec_module(package)
-    main()
+    raise SystemExit(main())

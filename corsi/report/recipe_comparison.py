@@ -92,7 +92,11 @@ def check_recipe_runtime(arms, output):
 def _arm(report):
     if report is None:
         return None, {}
-    final = _final(report, {"method": recipe_method(report.get("recipe", {}).get("orchestrator"))})
+    recipe = report.get("recipe", {})
+    config = {"method": recipe_method(recipe.get("orchestrator"))}
+    if recipe.get("orchestrator_normal_endings"):
+        config["orchestrator_normal_endings"] = list(recipe["orchestrator_normal_endings"])
+    final = _final(report, config)
     context = dict(run_id=report["run_id"], selected_version=report.get("selected_version"))
     if "branch" in report:
         context["branch"] = report["branch"]

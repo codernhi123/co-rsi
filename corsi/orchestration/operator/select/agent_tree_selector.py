@@ -1,18 +1,18 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Agent selection of a diverse frontier using substrate-owned tree evidence."""
 
-import dataclasses
 import json
 
 from corsi.contracts.interfaces import SelectOperator
-from corsi.contracts.models import DiagnosisReport, ParentSelection
+from corsi.contracts.models import DiagnosisReport, ParentSelection, to_plain_data
 from corsi.contracts.validation import InvalidOperatorOutput, validate_selection
+from corsi.orchestration.operator._agent_workspace import _AgentWorkspaceOperator
 from corsi.orchestration.operator._artifact_task import TaskAgentIsolation
 from corsi.orchestration.operator.diagnose.agentic_diagnoser import _DiagnosisWorkspace
-from corsi.orchestration.operator.optimize.agentic_mutator import AgenticMutator
 
 
-class AgentTreeSelector(TaskAgentIsolation, AgenticMutator, SelectOperator):
+class AgentTreeSelector(TaskAgentIsolation, _AgentWorkspaceOperator, SelectOperator):
+    execution_mode = "subprocess"
     session_scope = None
 
     multiple_parents = True
@@ -69,13 +69,21 @@ class AgentTreeSelector(TaskAgentIsolation, AgenticMutator, SelectOperator):
             f"Return exactly {self.count} ordered entries, then exit.\n\n"
         )
 
-    def select(self, versions, history, ctx):
-        if not versions or "evolution_tree" not in ctx.inputs:
+    def run(self, request, ctx):
+        versions = getattr(request, "versions", None)
+        if versions is None:
+            versions = tuple(ctx.state.records(tiers=("retained",))) if ctx.state is not None else ()
+        history = getattr(request, "history", ())
+        tree = getattr(request, "evolution_tree", None)
+        return self.select(versions, history, ctx, evolution_tree=tree)
+
+    def select(self, versions, history, ctx, *, evolution_tree=None):
+        if not versions or evolution_tree is None:
             raise InvalidOperatorOutput("Tree selection requires eligible versions and the public evolution tree")
         evidence = dict(
-            versions=[dataclasses.asdict(v) for v in versions],
+            versions=[to_plain_data(v) for v in versions],
             direction=ctx.config.get("direction"),
-            **dict(ctx.inputs),
+            evolution_tree=evolution_tree,
         )
         parent = type(
             "SelectionInput",
@@ -86,7 +94,7 @@ class AgentTreeSelector(TaskAgentIsolation, AgenticMutator, SelectOperator):
         diagnosis = DiagnosisReport(
             versions[0].snapshot_id, "Select a diverse frontier; do not diagnose implementations."
         )
-        AgenticMutator.optimize(self, workspace, diagnosis, ctx)
+        self.run_workspace(workspace, diagnosis, ctx, evolution_tree=evolution_tree)
         try:
             raw = json.loads(workspace.files[workspace.report_path].decode("utf-8"))
             if set(raw) != {"parents"} or any(set(r) != {"snapshot_id", "reason"} for r in raw["parents"]):
@@ -99,6 +107,6 @@ class AgentTreeSelector(TaskAgentIsolation, AgenticMutator, SelectOperator):
         validate_selection(result, versions, count=self.count)
         ctx.record(
             "parent-selection",
-            dict(tree_revision=ctx.inputs["evolution_tree"]["revision"], selection=dataclasses.asdict(result)),
+            dict(tree_revision=evolution_tree["revision"], selection=to_plain_data(result)),
         )
         return result

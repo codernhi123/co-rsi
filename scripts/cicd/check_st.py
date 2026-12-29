@@ -27,9 +27,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 try:
-    import common
-except ModuleNotFoundError:
     from scripts.cicd import common
+except ModuleNotFoundError:
+    import common
 
 LOG = common.LOG
 

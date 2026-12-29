@@ -4,12 +4,13 @@
 import difflib
 import json
 import random
-from dataclasses import replace
 
 from corsi.adapters.worker.agent import CandidateWorkerError
 from corsi.algorithm.dgm.config import normalize_config, prepare, staged_task_subsets, validate_loop
 from corsi.algorithm.dgm.operators import choose_entry, choose_parents
+from corsi.contracts.models import DiagnoseInput, FilterInput
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.orchestration.context import runtime_seed
 from corsi.substrate.metering.llm_meter import BudgetExhausted
@@ -236,18 +237,13 @@ def _run_generation_branches(runtime, config, branches, by_id, subsets, full_thr
         runtime.start(attempt, parent=parent_id)
         parent_report = runtime.evaluation_report(parent_node["primary_eval_id"])
         patches = _ancestor_patches(runtime, by_id, parent_id)
-        context = replace(
-            runtime.context(attempt),
-            inputs=dict(
-                dgm=dict(
-                    mode="self_improve",
-                    entry=branch["entry"],
-                    parent_score=parent_node["score"],
-                    ancestor_patches=patches,
-                    diagnose_max_attempts=config["diagnose_max_attempts"],
-                    max_evidence_chars=config["max_evidence_chars"],
-                )
-            ),
+        dgm_ctx = dict(
+            mode="self_improve",
+            entry=branch["entry"],
+            parent_score=parent_node["score"],
+            ancestor_patches=patches,
+            diagnose_max_attempts=config["diagnose_max_attempts"],
+            max_evidence_chars=config["max_evidence_chars"],
         )
         active.append(
             dict(
@@ -255,7 +251,7 @@ def _run_generation_branches(runtime, config, branches, by_id, subsets, full_thr
                 parent_id=parent_id,
                 parent_report=parent_report,
                 entry=branch["entry"],
-                ctx=context,
+                dgm_ctx=dgm_ctx,
             )
         )
 
@@ -267,10 +263,27 @@ def _run_generation_branches(runtime, config, branches, by_id, subsets, full_thr
         runtime,
         [(item["attempt"], item) for item in active],
         workers,
-        lambda attempt, item: runtime.submit_call(
-            runtime.operators.diagnose,
-            key=f"{attempt}:diagnose",
-            stage_input=dict(attempt=attempt, parent=item["parent_id"], ctx=item["ctx"], report=item["parent_report"]),
+        lambda attempt, item: runtime.submit_compute(
+            f"{attempt}:diagnose",
+            runtime.operator_spec("diagnose"),
+            request=DiagnoseInput(
+                parent=runtime.view(item["parent_id"]),
+                rollout=item["parent_report"],
+                stage_notes=dict(
+                    mode=item["dgm_ctx"]["mode"],
+                    entry=item["dgm_ctx"]["entry"],
+                    parent_score=item["dgm_ctx"]["parent_score"],
+                ),
+            ),
+            target_snapshot_id=item["parent_id"],
+            slot="diagnose",
+            role="diagnose",
+            config_override=dict(
+                mode=item["dgm_ctx"]["mode"],
+                entry=item["dgm_ctx"]["entry"],
+                diagnose_max_attempts=int(item["dgm_ctx"]["diagnose_max_attempts"]),
+                max_evidence_chars=int(item["dgm_ctx"]["max_evidence_chars"]),
+            ),
         ),
         settle_failures=True,
     )
@@ -293,20 +306,17 @@ def _run_generation_branches(runtime, config, branches, by_id, subsets, full_thr
             active_after_diag.append(item)
 
     # Stage 2: Optimize (parallel)
-    mutations, opt_errors = _run_parallel_jobs_settled(
+    edit_results, opt_errors = _run_parallel_jobs_settled(
         runtime,
         [(item["attempt"], item) for item in active_after_diag],
         workers,
-        lambda attempt, item: runtime.submit_call(
-            runtime.operators.optimize,
-            key=f"{attempt}:optimize",
-            stage_input=dict(
-                attempt=attempt,
-                parent=item["parent_id"],
-                ctx=item["ctx"],
-                diagnosis=diagnoses[attempt],
-                history=(),
-            ),
+        lambda attempt, item: runtime.submit_edit(
+            f"{attempt}:optimize",
+            item["parent_id"],
+            runtime.operator_spec("optimize"),
+            request=diagnoses[attempt],
+            origin_parent_id=item["parent_id"],
+            slot="optimize",
         ),
         settle_failures=True,
     )
@@ -334,16 +344,19 @@ def _run_generation_branches(runtime, config, branches, by_id, subsets, full_thr
             runtime.record(f"dgm:{attempt}:result", outcome)
             outcomes[attempt] = outcome
             continue
-        mutation = mutations[attempt]
-        candidate = mutation["snapshot_id"]
+        cand_snap, _receipt = edit_results[attempt]
+        candidate = cand_snap.snapshot_id if cand_snap.snapshot_id != parent_id else None
         if candidate is None:
             runtime.finish_attempt(attempt, "no_change", "Empty or unchanged DGM proposal", parent=parent_id)
             outcome = dict(admitted=False, candidate_id=None, parent_id=parent_id)
             runtime.record(f"dgm:{attempt}:result", outcome)
             outcomes[attempt] = outcome
             continue
+        diff_obj = runtime.state.diff(candidate, against=parent_id)
+        mutation = {"snapshot_id": candidate, "diff": encode(diff_obj.files)}
         runtime.record_candidate(attempt, parent_id, mutation, item["parent_report"])
         item["mutation"] = mutation
+        item["diff_files"] = diff_obj.files
         item["candidate_id"] = candidate
         filter_items.append(item)
 
@@ -351,17 +364,18 @@ def _run_generation_branches(runtime, config, branches, by_id, subsets, full_thr
         runtime,
         [(item["attempt"], item) for item in filter_items],
         workers,
-        lambda attempt, item: runtime.submit_call(
-            runtime.operators.filter,
-            key=f"{attempt}:filter",
-            stage_input=dict(
-                attempt=attempt,
-                parent=item["parent_id"],
-                ctx=item["ctx"],
-                mutation=item["mutation"],
-                report=item["parent_report"],
-                history=(),
+        lambda attempt, item: runtime.submit_compute(
+            f"{attempt}:filter",
+            runtime.operator_spec("filter"),
+            request=FilterInput(
+                parent=runtime.view(item["parent_id"]),
+                candidate=runtime.view(item["candidate_id"]),
+                diff=item["diff_files"],
+                rollout=item["parent_report"],
             ),
+            target_snapshot_id=item["candidate_id"],
+            slot="filter",
+            role="filter",
         ),
     )
 
@@ -429,32 +443,40 @@ def _run_generation_branches(runtime, config, branches, by_id, subsets, full_thr
         for item in compiled_items:
             attempt = item["attempt"]
             candidate_patch = _snapshot_diff(runtime, item["parent_id"], item["candidate_id"])
-            post_ctx = replace(
-                runtime.context(attempt),
-                inputs=dict(
-                    dgm=dict(
-                        mode="post_improve",
-                        entry=item["entry"],
-                        candidate_patch=candidate_patch,
-                        before_rollout=operator_feedback(item["parent_report"]),
-                        diagnose_max_attempts=config["diagnose_max_attempts"],
-                        max_evidence_chars=config["max_evidence_chars"],
-                    )
-                ),
+            post_dgm = dict(
+                mode="post_improve",
+                entry=item["entry"],
+                candidate_patch=candidate_patch,
+                before_rollout=operator_feedback(item["parent_report"]),
+                diagnose_max_attempts=config["diagnose_max_attempts"],
+                max_evidence_chars=config["max_evidence_chars"],
             )
-            post_jobs.append((attempt, (item, post_ctx)))
+            post_jobs.append((attempt, (item, post_dgm)))
         raw_post = _run_parallel_jobs(
             runtime,
             post_jobs,
             workers,
-            lambda attempt, pair: runtime.submit_call(
-                runtime.operators.diagnose,
-                key=f"{attempt}:post-diagnose",
-                stage_input=dict(
-                    attempt=attempt,
-                    parent=pair[0]["candidate_id"],
-                    ctx=pair[1],
-                    report=pair[0]["reports"][0],
+            lambda attempt, pair: runtime.submit_compute(
+                f"{attempt}:post-diagnose",
+                runtime.operator_spec("diagnose"),
+                request=DiagnoseInput(
+                    parent=runtime.view(pair[0]["candidate_id"]),
+                    rollout=pair[0]["reports"][0],
+                    stage_notes=dict(
+                        mode=pair[1]["mode"],
+                        entry=pair[1]["entry"],
+                        parent_id=pair[0]["parent_id"],
+                        before_eval_id=pair[0]["parent_report"].get("evaluation_id"),
+                    ),
+                ),
+                target_snapshot_id=pair[0]["candidate_id"],
+                slot="diagnose",
+                role="diagnose",
+                config_override=dict(
+                    mode=pair[1]["mode"],
+                    entry=pair[1]["entry"],
+                    diagnose_max_attempts=int(pair[1]["diagnose_max_attempts"]),
+                    max_evidence_chars=int(pair[1]["max_evidence_chars"]),
                 ),
             ),
         )

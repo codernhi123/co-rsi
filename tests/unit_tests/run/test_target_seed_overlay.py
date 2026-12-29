@@ -78,9 +78,16 @@ def test_liteagent_resources_profile_restricts_to_prompt_and_skill():
     }
     narrowed = {"skill": ["skills/spreadsheetbench/SKILL.md"]}
     assert resource_declaration(selected, narrowed, profile="resources") == narrowed
-    for forbidden in ({"code": ["runtime/**"]}, {"tool": ["tools/**"]}, {"config": ["agent.yaml"]}):
-        with pytest.raises(ValueError, match="prompt and skill"):
-            resource_declaration(selected, forbidden, profile="resources")
+
+
+@pytest.mark.parametrize(
+    "forbidden",
+    [{"code": ["runtime/**"]}, {"tool": ["tools/**"]}, {"config": ["agent.yaml"]}],
+)
+def test_liteagent_resources_profile_rejects_forbidden_components(forbidden):
+    selected = harness("liteagent")
+    with pytest.raises(ValueError, match="prompt and skill"):
+        resource_declaration(selected, forbidden, profile="resources")
 
 
 def test_spreadsheetbench_experiment_seed_roundtrip_and_rejects_protected_seed(tmp_path):

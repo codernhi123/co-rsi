@@ -133,6 +133,7 @@ class HyperAgentsParentSelector(SelectOperator):
     """Select one parent from the HyperAgents archive using dynamic top-k midpoint weighting."""
 
     retry_safe = True
+    execution_mode = "in_process"
 
     @classmethod
     def normalize_config(cls, config, *, base_dir):
@@ -169,14 +170,91 @@ class HyperAgentsParentSelector(SelectOperator):
         self.sigmoid_scale = sigmoid_scale
         self.seed = seed
 
-    def select(self, versions, history, ctx):
-        if not versions:
-            raise ValueError("HyperAgentsParentSelector requires at least one version")
-        ha = ctx.inputs.get("hyperagents", {})
-        archive = ha.get("archive")
+    def run(self, request, ctx):
+        """Orthogonal parent selection backed by RunState."""
+        if ctx.state is None:
+            return super().run(request, ctx)
+        from corsi.orchestration.search.queries import lineage_tree
+
+        all_records = ctx.state.records()
+        all_retained = [rec for rec in all_records if rec.tier == "retained"]
+        explicit_versions = getattr(request, "versions", None)
+        if explicit_versions is not None:
+            allowed_ids = {
+                v.snapshot_id if hasattr(v, "snapshot_id") else str(v)
+                for v in explicit_versions
+            }
+            retained = [rec for rec in all_retained if rec.snapshot_id in allowed_ids]
+        else:
+            retained = all_retained
+        if not retained:
+            raise ValueError("HyperAgentsParentSelector requires at least one retained record")
+        tree = lineage_tree(all_retained)
+        primary_metric = ctx.config.get("primary_metric")
+        direction = str(ctx.config.get("direction", "maximize"))
+        sign = -1.0 if direction == "minimize" else 1.0
+        entries = []
+        for rec in retained:
+            val = ctx.state.val_score(rec.snapshot_id)
+            val_num = None
+            if val is not None and val.metrics:
+                val_num = (
+                    val.metrics.get(primary_metric)
+                    if isinstance(primary_metric, str) and primary_metric in val.metrics
+                    else next(iter(val.metrics.values()))
+                )
+            train_num = None
+            if rec.train_task_scores:
+                train_num = sum(rec.train_task_scores.values()) / len(rec.train_task_scores)
+            elif rec.train_metrics:
+                train_num = (
+                    rec.train_metrics.get(primary_metric)
+                    if isinstance(primary_metric, str) and primary_metric in rec.train_metrics
+                    else next(iter(rec.train_metrics.values()))
+                )
+            score = sign * float(val_num if val_num is not None else (train_num or 0.0))
+            entries.append(
+                dict(
+                    snapshot_id=rec.snapshot_id,
+                    score=score,
+                    val_score=sign * float(val_num) if val_num is not None else None,
+                    children_count=len(tree.get(rec.snapshot_id, ()))
+                    + int(getattr(rec, "child_scratch_count", 0) or 0),
+                    valid_parent=True,
+                    run_full_eval=True,
+                    val_full_eval=True,
+                )
+            )
+        step = int(getattr(request, "step", 0) or 0)
+        parent_id = choose_parent(
+            entries,
+            method=self.method,
+            rng=random.Random(self.seed + len(all_records) + step),
+            top_k_midpoint=self.top_k_midpoint,
+            sigmoid_scale=self.sigmoid_scale,
+            child_penalty_mode=self.child_penalty_mode,
+            score_split="val" if any(item["val_score"] is not None for item in entries) else "train",
+        )
+        return Selection(parent_id=parent_id)
+
+    def select(
+        self,
+        versions,
+        history,
+        ctx,
+        *,
+        archive=(),
+        parent_selection=None,
+        selection_seed=None,
+        top_k_midpoint=None,
+        sigmoid_scale=None,
+        child_penalty_mode=None,
+    ):
         if archive:
             entries = list(archive)
         else:
+            if not versions:
+                raise ValueError("HyperAgentsParentSelector requires at least one version")
             children = {}
             for item in history:
                 if item.parent_id is not None:
@@ -191,14 +269,17 @@ class HyperAgentsParentSelector(SelectOperator):
                 )
                 for version in versions
             ]
-        method = ha.get("parent_selection", self.method)
-        seed = ha.get("selection_seed", self.seed + len(history))
+        method = parent_selection if parent_selection is not None else self.method
+        seed = selection_seed if selection_seed is not None else self.seed + len(history)
+        top_k = top_k_midpoint if top_k_midpoint is not None else self.top_k_midpoint
+        sigmoid = sigmoid_scale if sigmoid_scale is not None else self.sigmoid_scale
+        penalty = child_penalty_mode if child_penalty_mode is not None else self.child_penalty_mode
         parent_id = choose_parent(
             entries,
             method=method,
             rng=random.Random(seed),
-            top_k_midpoint=ha.get("top_k_midpoint", self.top_k_midpoint),
-            sigmoid_scale=ha.get("sigmoid_scale", self.sigmoid_scale),
-            child_penalty_mode=ha.get("child_penalty_mode", self.child_penalty_mode),
+            top_k_midpoint=top_k,
+            sigmoid_scale=sigmoid,
+            child_penalty_mode=penalty,
         )
         return Selection(parent_id=parent_id)

@@ -233,7 +233,7 @@ RRSI 最终 selected_version 为最后 incumbent；search.best_version 与 best_
 
 ### 7.1 派发与提交
 
-Coordinator 在同一个线程推进状态与四阶段生命周期（`Queued -> Acquiring -> Running -> Teardown`）及双时钟预算（`wall_deadline` / `working_limit`）。Kernel._stage_steps 先保存身份、固定 deadline 和执行开始事实，再交出 ExecutionRequest；外部工作在受管进程中并发，正式记录、校验、用量结算、候选生成和后处理均回到协调者线程串行执行。call 与 map 共用这一调度路径。待执行请求的窗口受 `SearchFrontierQuota`（`quotas.search.frontier`）限制，不能一次创建全部外部执行。
+Coordinator 在同一个线程推进状态与四阶段生命周期（`Queued -> Acquiring -> Running -> Teardown`）及双时钟预算（`wall_deadline` / `working_limit`）。`subprocess_exec.run_subprocess_steps` 先保存身份、固定 deadline 和执行开始事实，再交出 ExecutionRequest；外部工作在受管进程中并发，正式记录、校验、用量结算、候选生成和后处理均回到协调者线程串行执行。`compute`/`edit`、`map_ops` 与 `work_stream` 共用这一调度路径。待执行请求的窗口受 `SearchFrontierQuota`（`quotas.search.frontier`）限制，不能一次创建全部外部执行。
 
 ### 7.2 停止与恢复
 

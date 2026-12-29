@@ -344,18 +344,35 @@ def propose_self_supervised(
     false_kill_lessons_path=None,
     allow_public_feedback=True,
     initial_evidence_reader=None,
+    use_paradigm_priors=True,
     timeout=60,
 ):
-    """Propose paradigm-guided self-supervised checks with public feedback gating and no-op filtering."""
-    from .paradigm_cards import render_paradigm_guidance_for_compiler
-
+    """Propose self-supervised checks (with optional paradigm priors), public feedback gating, and no-op filtering."""
+    if not isinstance(use_paradigm_priors, bool):
+        raise ValueError("use_paradigm_priors must be a boolean")
     for source in evidence:
         validate_source(source)
-    guidance = render_paradigm_guidance_for_compiler(
-        requirements,
-        file_paths,
-        false_kill_lessons_path=false_kill_lessons_path,
-    )
+    guidance = None
+    if use_paradigm_priors:
+        from .paradigm_cards import render_paradigm_guidance_for_compiler
+
+        guidance = render_paradigm_guidance_for_compiler(
+            requirements,
+            file_paths,
+            false_kill_lessons_path=false_kill_lessons_path,
+        )
+    else:
+        from .paradigm_cards import render_false_kill_lessons
+
+        fmt_pairs = ", ".join(f"{src.get('id')}:{src.get('format')}" for src in evidence)
+        guidance = (
+            f"Declared evidence formats: [{fmt_pairs}]. "
+            "Note: method 'contains' only supports format='text'; for format='json' evidence use 'llm' "
+            "or 'json_state_confirmation_guard'."
+        )
+        lessons_block = render_false_kill_lessons(false_kill_lessons_path, matched_ids=None)
+        if lessons_block:
+            guidance = f"{guidance}\n\n{lessons_block}"
     ev_ids = [s.get("id") for s in evidence]
     result = propose_plan(
         client,
@@ -393,11 +410,12 @@ def propose_self_supervised(
             dropped_noop_checks=dropped,
         )
     row = dict(plan=proposal, split=split, evidence=evidence, references=references)
+    provenance = "paradigm_self_supervised" if use_paradigm_priors else "no_prior_self_supervised"
     return dict(
         status="ok",
         error=None,
         usage=result.get("usage"),
-        draft=draft([row], provenance="paradigm_self_supervised", usage=result.get("usage")),
+        draft=draft([row], provenance=provenance, usage=result.get("usage")),
         dropped_noop_checks=dropped,
     )
 

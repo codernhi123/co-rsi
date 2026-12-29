@@ -9,11 +9,7 @@ _PACKAGE = _AGENT.parent
 _LOCATIONS = {
     "sources": _AGENT / "jiuwenswarm/sources.json",
     "jiuwen-lock": _AGENT / "jiuwenswarm/requirements-linux-py312.lock",
-    "framework-project": (
-        _PACKAGE.parent / "pyproject.toml"
-        if (_PACKAGE.parent / "pyproject.toml").is_file()
-        else _PACKAGE / "substrate/container/runtime/pyproject.toml"
-    ),
+    "framework-project": _PACKAGE.parent / "pyproject.toml",
 }
 
 

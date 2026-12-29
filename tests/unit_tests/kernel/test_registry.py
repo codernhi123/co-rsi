@@ -30,20 +30,20 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("diagnose", "ace_reflection"),
             ("diagnose", "adas_meta_agent"),
             ("diagnose", "ahe_debugger"),
-            ("diagnose", "arbor_coordinator"),
+            ("diagnose", "arbor_planner"),
             ("diagnose", "artifact_diagnoser"),
             ("diagnose", "artifact_agent_diagnoser"),
             ("diagnose", "artifact_joint_agent_diagnoser"),
-            ("diagnose", "autosaddler_analyst"),
-            ("diagnose", "darwinx_proposer"),
+            ("diagnose", "autosaddler_diagnoser"),
+            ("diagnose", "darwinx_analyzer"),
             ("diagnose", "dgm_reflection"),
             ("diagnose", "evo_harness_reflection"),
             ("diagnose", "gepa_reflection"),
-            ("diagnose", "harness2_improver"),
+            ("diagnose", "harness2_proposer"),
             ("diagnose", "hybrid_coplay_diagnose"),
             ("diagnose", "hyperagents_meta_reflect"),
             ("diagnose", "meta_harness_diagnose"),
-            ("diagnose", "modular_rsi_analyzer"),
+            ("diagnose", "modular_rsi_diagnoser"),
             ("diagnose", "opro_history"),
             ("diagnose", "raw_passthrough"),
             ("diagnose", "skillopt_reflection"),
@@ -104,6 +104,7 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("select", "agent_tree_selector"),
             ("select", "ahe_current_selector"),
             ("select", "batch_function_selector"),
+            ("select", "darwinx_complementary_selector"),
             ("select", "dgm_archive_selector"),
             ("select", "gepa_pareto_selector"),
             ("select", "greedy_best"),
@@ -127,14 +128,19 @@ def test_custom_registration_conflicts_and_instance_ownership():
     first.register("gate", "custom", module="my_plugin", implementation="Gate")
     assert first.resolve("select", "custom").implementation == "Outer.Select"
     assert len(first.list()) == len(second.list()) + 2
-    for implementation in ("Outer.Select", "Other"):
-        with pytest.raises(RegistryError, match="already registered: select/custom"):
-            first.register("select", "custom", module="my_plugin", implementation=implementation)
     assert first.resolve("select", "custom").implementation == "Outer.Select"
     with pytest.raises(RegistryError, match="Unknown operator: select/custom"):
         second.resolve("select", "custom")
     with pytest.raises(RegistryError, match="Unknown operator: rollout/custom"):
         first.resolve("rollout", "custom")
+
+
+@pytest.mark.parametrize("implementation", ["Outer.Select", "Other"])
+def test_custom_registration_rejects_duplicate_name(implementation):
+    first = builtin_registry()
+    first.register("select", "custom", module="my_plugin", implementation="Outer.Select")
+    with pytest.raises(RegistryError, match="already registered: select/custom"):
+        first.register("select", "custom", module="my_plugin", implementation=implementation)
 
 
 def test_invalid_registration_scope_is_rejected():
@@ -165,12 +171,27 @@ def test_invalid_names_are_rejected(name):
     assert registry.list() == ()
 
 
-@pytest.mark.parametrize("field", ["module", "implementation"])
-def test_invalid_implementation_reference_is_not_registered(field):
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("module", ""),
+        ("module", ".plugin"),
+        ("module", "plugin."),
+        ("module", "a..b"),
+        ("module", "a-b"),
+        ("module", None),
+        ("module", []),
+        ("implementation", ""),
+        ("implementation", ".plugin"),
+        ("implementation", "a-b"),
+        ("implementation", None),
+        ("implementation", []),
+    ],
+)
+def test_invalid_implementation_reference_is_not_registered(field, value):
     registry = OperatorRegistry()
-    for value in ("", ".plugin", "plugin.", "a..b", "a-b", None, []):
-        reference = dict(module="plugin", implementation="Select")
-        reference[field] = value
-        with pytest.raises(RegistryError, match=field):
-            registry.register("select", "custom", **reference)
+    reference = dict(module="plugin", implementation="Select")
+    reference[field] = value
+    with pytest.raises(RegistryError, match=field):
+        registry.register("select", "custom", **reference)
     assert registry.list() == ()

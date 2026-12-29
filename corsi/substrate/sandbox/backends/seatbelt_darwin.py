@@ -36,10 +36,14 @@ _SYSTEM_READ_PATHS: tuple[str, ...] = (
 )
 
 
-def _sbpl_escape(value: str) -> str:
+def sbpl_escape(value: str) -> str:
+    """Escape a path string for safe inclusion in a Seatbelt SBPL profile."""
     if any(ch in value for ch in ("\x00", "\n", "\r")):
         raise ValueError(f"Unsafe control character in SBPL path: {value!r}")
     return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+_sbpl_escape = sbpl_escape
 
 
 def _python_read_prefixes() -> list[str]:

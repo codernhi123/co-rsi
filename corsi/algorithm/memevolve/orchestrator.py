@@ -2,11 +2,12 @@
 """Offline adaptation of https://github.com/bingreeky/MemEvolve at 6035d5659d7a092dbfa6a87b1a32a3cee652ba54."""
 
 import json
-from dataclasses import replace
 from random import Random
 
 from corsi.algorithm.memevolve.config import normalize_config, prepare, validate_loop, validate_scope
 from corsi.algorithm.memevolve.policy import MEMORY, POLICY, objective, rank, valid_memory, valid_policy
+from corsi.contracts.models import EditTask
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.orchestration.operator.shared.evidence import latest_public_task_evidence
 from corsi.substrate.metering.llm_meter import BudgetExhausted
@@ -37,14 +38,20 @@ def _round(runtime, config, index, state, batch, final_batch):
     for slot in range(config.get("candidates")):
         attempt = f"attempt-{index * config.get('candidates') + slot}"
         runtime.start(attempt, parent=parent, evolution_round=index)
-        context = replace(runtime.context(attempt), inputs=dict(slot=slot, train=train))
-        mutation = runtime.call(runtime.operators.optimize, key=f"{attempt}:optimize", stage_input=dict(
-            attempt=attempt, parent=parent, ctx=context, diagnosis=None, history=(),
-        ))
-        candidate = mutation.get("snapshot_id")
-        if candidate is None or candidate in snapshots.values():
+        new_snap, receipt = runtime.edit(
+            f"{attempt}:optimize",
+            parent,
+            runtime.operator_spec("optimize"),
+            request=EditTask(focus_paths=(MEMORY, POLICY), stage_notes=dict(slot=slot, train=train)),
+            origin_parent_id=parent,
+            slot="optimize",
+        )
+        candidate = new_snap.snapshot_id
+        if (candidate == parent and not receipt.tool_artifacts) or candidate in snapshots.values():
             runtime.finish_attempt(attempt, "no_change", "No distinct valid memory architecture")
             continue
+        diff_obj = runtime.state.diff(candidate, against=parent)
+        mutation = dict(snapshot_id=candidate, diff=encode(diff_obj.files))
         runtime.record_candidate(attempt, parent, mutation, source, reference_evaluations=[source.get("evaluation_id")])
         snapshots[attempt] = candidate
 

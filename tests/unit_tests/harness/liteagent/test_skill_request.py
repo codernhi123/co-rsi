@@ -384,7 +384,8 @@ def test_chat_tool_result_keeps_call_id_after_rail_copies_history(tmp_path, copy
     assert "Locate the passage that establishes it" in tool["content"]
 
 
-def test_debug_model_io_is_redacted_and_opt_in(tmp_path):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_debug_model_io_is_redacted_and_opt_in(tmp_path, enabled):
     import asyncio
     import json
 
@@ -398,13 +399,12 @@ def test_debug_model_io_is_redacted_and_opt_in(tmp_path):
 
     source = materialize_benchmark(tmp_path / "candidate", profile="benchmark-evolution")
     with provider(transform=reply) as (config, _):
-        for enabled in (False, True):
-            agent = LiteAgent({"source_dir": source, "llm": dict(config, api_key=secret), "debug_llm_io": enabled})
-            result = asyncio.run(agent.run(f"question {secret}"))
-            assert result.output == "answer [REDACTED]"
-            record = result.audit["records"][0]
-            assert ("debug_request" in record and "debug_response" in record) == enabled
-            assert secret not in json.dumps(record)
+        agent = LiteAgent({"source_dir": source, "llm": dict(config, api_key=secret), "debug_llm_io": enabled})
+        result = asyncio.run(agent.run(f"question {secret}"))
+        assert result.output == "answer [REDACTED]"
+        record = result.audit["records"][0]
+        assert ("debug_request" in record and "debug_response" in record) == enabled
+        assert secret not in json.dumps(record)
 
 
 def test_cancelled_delegation_keeps_parent_bill_and_child_lineage(tmp_path):
@@ -508,7 +508,7 @@ def test_candidate_tools_are_validated_without_import_and_selected_by_name(tmp_p
     validate_candidate(files(), {})
     assert not imported.exists()
     collision = candidate / "tools/conflict.py"
-    for name, error in (
+    for name, error in (  # test-lint: allow-loop (checks conflict error across names in shared candidate)
         ("chosen", "Duplicate LiteAgent tool"),
         ("read_skill", "Reserved LiteAgent tool"),
         ("write_file", "Reserved LiteAgent tool"),

@@ -86,7 +86,22 @@ orchestrator:
     deliverable_word: answer
   operators:
     diagnose:
-      use: harness2_improver
+      use: harness2_proposer
+      config:
+        max_evidence_chars: 24000
+    composer:
+      use: harness2_composer
+      config:
+        max_evidence_chars: 24000
+    blind_selector:
+      use: harness2_blind_selector
+      config: {}
+    reflector:
+      use: harness2_reflector
+      config:
+        max_evidence_chars: 24000
+    consolidator:
+      use: harness2_consolidator
       config:
         max_evidence_chars: 24000
     optimize:

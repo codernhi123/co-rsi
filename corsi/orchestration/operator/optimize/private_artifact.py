@@ -7,7 +7,7 @@ import json
 import shutil
 from pathlib import Path
 
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.models import DiagnosisReport, to_plain_data
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.operator._artifact_task import files_of, instructions, matches, roles
 from corsi.orchestration.operator.optimize.agentic_mutator import AgenticMutator
@@ -165,10 +165,12 @@ class PrivateArtifactAgent(AgenticMutator):
         for path in target.rglob("*"):
             path.chmod(0o555 if path.is_dir() else 0o444)
         target.chmod(0o555)
+        state_view = getattr(ctx, "state", None)
+        records = [to_plain_data(h) for h in state_view.records()] if state_view is not None else []
         return (
             f"YOUR OWN READONLY HISTORY: {target}. Read index.json for all attempt outcomes and "
             "the latest complete attempts/practices. Use Python gzip to read .gz files. "
-            + json.dumps([dataclasses.asdict(h) for h in ctx.history], ensure_ascii=False)
+            + json.dumps(records, ensure_ascii=False)
         )
 
     def record_delivery(self, candidate, before, workspace, state, log, result, ctx):
@@ -228,7 +230,17 @@ class PrivateArtifactAgent(AgenticMutator):
             )
         )
 
-    def optimize(self, candidate, diagnosis, ctx):
+    def optimize(
+        self,
+        candidate,
+        diagnosis,
+        ctx,
+        *,
+        shared_workspace=None,
+        evolution_tree=None,
+        stage_notes=None,
+        coevolution_handoff=None,
+    ):
         files = files_of(candidate)
         entries = roles(files, ctx.config.get("num_agents"), access=candidate.access)
         index = next(i for i, r in enumerate(entries) if r["id"] == ctx.config["agent_id"])
@@ -266,10 +278,21 @@ class PrivateArtifactAgent(AgenticMutator):
                     )
                 ),
             ),
-            inputs={"agent_id": role["id"], "group_round": ctx.config.get("group_round")},
         )
         try:
-            AgenticMutator.optimize(bound, view, safe_diagnosis, safe_ctx)
+            merged_notes = {"agent_id": role["id"], "group_round": ctx.config.get("group_round")}
+            if stage_notes:
+                merged_notes = {**stage_notes, **merged_notes}
+            AgenticMutator.optimize(
+                bound,
+                view,
+                safe_diagnosis,
+                safe_ctx,
+                shared_workspace=shared_workspace,
+                evolution_tree=evolution_tree,
+                stage_notes=merged_notes,
+                coevolution_handoff=coevolution_handoff,
+            )
         except BaseException as error:
             failed = bound.role_history / ctx.call_id.replace(":", "_")
             failed.mkdir(parents=True, exist_ok=True)

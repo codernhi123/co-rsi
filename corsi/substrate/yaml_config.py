@@ -5,8 +5,10 @@ from importlib.resources import files
 
 import yaml
 
+_BASE_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
-class ConfigurationLoader(yaml.SafeLoader):
+
+class ConfigurationLoader(_BASE_SAFE_LOADER):
     def construct_mapping(self, node, deep=False):
         # Check the author's keys before flattening merges. Keys inherited
         # through << may be overridden explicitly, as in standard YAML.

@@ -23,7 +23,7 @@ from corsi.substrate.sandbox.control.ledger import ExecutionLedger, LedgerStore
 from corsi.substrate.sandbox.control.session import active_sandbox_session
 from corsi.substrate.sandbox.egress.metering import LeaseProvider
 from corsi.substrate.sandbox.egress.vault import EgressVaultServer
-from corsi.substrate.sandbox.errors import SandboxError, SandboxUnavailableError
+from corsi.substrate.sandbox.errors import SandboxError, SandboxHandoffError, SandboxUnavailableError
 from corsi.substrate.sandbox.payload import extract_tar_to_bytes_map, relative_path
 from corsi.substrate.sandbox.target_runner import SandboxStageAOptions, run_sandbox_stage_a
 from corsi.substrate.storage.archive import Archive
@@ -36,6 +36,32 @@ _HANDOFF_MODES = ("auto", "snapshot", "bundle")
 _NETWORK_MODES = ("no-network", "egress-gateway")
 _WIRE_APIS = ("chat", "responses", "messages")
 _TRANSPORTS = ("command", "acp")
+
+
+def _build_stage_a_summary(
+    exec_res: Any,
+    *,
+    handoff_mode: str,
+    cleanup_confirmed: bool,
+    timed_out: bool,
+    backend_type: str,
+    node_id: str | None,
+    secrets: tuple[str, ...],
+) -> dict[str, Any]:
+    summary = {
+        "exit_code": exec_res.exit_code,
+        "timed_out": timed_out,
+        "duration_ms": exec_res.duration_ms,
+        "handoff_mode": handoff_mode,
+        "cleanup_confirmed": cleanup_confirmed,
+        "stdout": redact_text(exec_res.stdout or "", secrets)[:4000],
+        "stderr": redact_text(exec_res.stderr or "", secrets)[:4000],
+    }
+    if backend_type:
+        summary["backend_type"] = backend_type
+    if node_id:
+        summary["node_id"] = node_id
+    return summary
 
 
 def _validate_string_list(value: Any, name: str, *, allow_empty: bool) -> list[str]:
@@ -561,6 +587,7 @@ class SandboxAgentTarget:
         if self.config.get("transport") == "acp":
             executor = self._make_acp_executor(task, execution_id, base_url, api_key, model)
 
+        secrets = tuple(s for s in (*secrets_from(), api_key or "") if s)
         try:
             with ExitStack() as stack:
                 backend, ledger, vault, admission = self._acquire_runtime(stack, isolation_level)
@@ -574,26 +601,41 @@ class SandboxAgentTarget:
                         executor=executor,
                     )
                 )
+        except SandboxHandoffError as exc:
+            handoff_facts: dict[str, Any] = {"failure_kind": "handoff_failed"}
+            if exc.exec_result is not None:
+                handoff_facts["stage_a"] = _build_stage_a_summary(
+                    exc.exec_result,
+                    handoff_mode=exc.handoff_mode,
+                    cleanup_confirmed=exc.cleanup_confirmed,
+                    timed_out=False,
+                    backend_type=exc.backend_type,
+                    node_id=exc.node_id,
+                    secrets=secrets,
+                )
+            if exc.token_usage is not None:
+                handoff_facts["token_usage"] = exc.token_usage
+            raise AdapterError(
+                str(exc),
+                retryable=exc.retryable,
+                fatal=not exc.retryable,
+                facts=handoff_facts,
+            ) from exc
         except SandboxUnavailableError as exc:
             raise AdapterError(f"Sandbox unavailable during Stage A: {exc}", retryable=True) from exc
-        except (SandboxError, ValueError, RuntimeError) as exc:
+        except (SandboxError, ValueError, RuntimeError, OSError) as exc:
             raise AdapterError(f"Stage A execution failed: {exc}", fatal=True) from exc
 
-        secrets = tuple(s for s in (*secrets_from(), api_key or "") if s)
         exec_res = stage_a.exec_result
-        stage_a_summary = {
-            "exit_code": exec_res.exit_code,
-            "timed_out": stage_a.timed_out,
-            "duration_ms": exec_res.duration_ms,
-            "handoff_mode": stage_a.handoff_mode,
-            "cleanup_confirmed": stage_a.cleanup_confirmed,
-            "stdout": redact_text(exec_res.stdout or "", secrets)[:4000],
-            "stderr": redact_text(exec_res.stderr or "", secrets)[:4000],
-        }
-        if stage_a.backend_type:
-            stage_a_summary["backend_type"] = stage_a.backend_type
-        if stage_a.node_id:
-            stage_a_summary["node_id"] = stage_a.node_id
+        stage_a_summary = _build_stage_a_summary(
+            exec_res,
+            handoff_mode=stage_a.handoff_mode,
+            cleanup_confirmed=stage_a.cleanup_confirmed,
+            timed_out=stage_a.timed_out,
+            backend_type=stage_a.backend_type,
+            node_id=stage_a.node_id,
+            secrets=secrets,
+        )
         failure_facts: dict[str, Any] = {"stage_a": stage_a_summary}
         if stage_a.token_usage is not None:
             failure_facts["token_usage"] = stage_a.token_usage

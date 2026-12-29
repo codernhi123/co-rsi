@@ -30,7 +30,7 @@ class EpochBatchSampler(RolloutOperator):
         ids = [task.task_id for task in train_tasks]
         if not ids or len(ids) != len(set(ids)):
             raise ValueError("Epoch traversal requires nonempty distinct Train tasks")
-        match = re.fullmatch(r"attempt-(\d+)", ctx.call_id)
+        match = re.fullmatch(r"attempt-(\d+)(?::.+)?", ctx.call_id)
         if not match:
             raise ValueError("Epoch traversal requires Runner attempt-N identity")
         size = self.config["batch_size"]

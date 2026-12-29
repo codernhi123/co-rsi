@@ -9,7 +9,7 @@ files:
 - corsi/lab/static/app.js
 - corsi/lab/tools/rsi_lab_core.py
 - corsi/report/records.py
-- tests/plugins/rsi_lab/rsi_lab_frontend.cjs
+- tests/frontend/unit/rsi_lab_frontend.cjs
 - tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py
 ---
 

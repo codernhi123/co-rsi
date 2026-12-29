@@ -127,10 +127,29 @@ class ArtifactPatch(LLMPatchMutator):
 
 
 class ArtifactAgent(TaskAgentIsolation, AgenticMutator):
-    def optimize(self, candidate, diagnosis, ctx):
+    def optimize(
+        self,
+        candidate,
+        diagnosis,
+        ctx,
+        *,
+        shared_workspace=None,
+        evolution_tree=None,
+        stage_notes=None,
+        coevolution_handoff=None,
+    ):
         check_readonly(candidate)
         bound = self.bind_task_instructions(files_of(candidate), access=candidate.access)
-        return AgenticMutator.optimize(bound, candidate, diagnosis, ctx)
+        return AgenticMutator.optimize(
+            bound,
+            candidate,
+            diagnosis,
+            ctx,
+            shared_workspace=shared_workspace,
+            evolution_tree=evolution_tree,
+            stage_notes=stage_notes,
+            coevolution_handoff=coevolution_handoff,
+        )
 
     def delivery_instructions(self, ctx):
         return "\n".join(filter(None, (super().delivery_instructions(ctx), self.task_instructions)))

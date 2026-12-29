@@ -58,19 +58,27 @@ def test_unvalidated_selection_is_rejected_before_rollout_or_parent_registration
 
 def test_candidate_evaluation_limit_does_not_prevent_generation():
     rt = Mock()
-    rt.operators.optimize = "optimizer"
+    rt.operator_spec.side_effect = lambda slot: "optimizer" if slot == "optimize" else slot
+    diagnosis = SimpleNamespace(summary="improve")
     state = dict(
         jobs={
             "attempt-0": dict(phase="evaluation", candidate="first"),
             "attempt-1": dict(phase="evaluation", candidate="queued"),
-            "attempt-2": dict(phase="optimize", inputs={"parent": "verified"}),
+            "attempt-2": dict(phase="optimize", parent="verified", diagnosis=diagnosis, history=(), extra={}),
         }
     )
     handles = {}
     PipelineOrchestrator._dispatch(rt, state, handles, 1)
     assert set(handles) == {"attempt-0", "attempt-2"}
     rt.submit_evaluation.assert_called_once_with("attempt-0:candidate-val", "first", "val", attempt="attempt-0")
-    rt.submit_call.assert_called_once_with("optimizer", key="attempt-2:optimize", stage_input={"parent": "verified"})
+    rt.submit_edit.assert_called_once_with(
+        "attempt-2:optimize",
+        "verified",
+        "optimizer",
+        request=diagnosis,
+        origin_parent_id="verified",
+        slot="optimize",
+    )
 
 
 def test_rejected_candidate_never_enters_parent_pool():
@@ -139,10 +147,10 @@ def test_summary_tracks_pending_direction_and_finished_state_without_private_res
 
 def test_frozen_delivery_counts_before_gate_and_records_bounded_implementation():
     from corsi.contracts.models import FileChange
-    from corsi.kernel.dispatch.worker import encode
 
     rt = Mock()
     rt.artifact.return_value = dict(implementation="Replaced the gather staging; kept Cube routing")
+    rt.state.diff.return_value = SimpleNamespace(files=tuple(FileChange(f"file-{i}.py", "modified") for i in range(20)))
     state = dict(
         delivered=99,
         nodes={"attempt-100": {}},
@@ -152,7 +160,7 @@ def test_frozen_delivery_counts_before_gate_and_records_bounded_implementation()
         rt,
         state,
         "attempt-100",
-        dict(snapshot_id="frozen", diff=encode(tuple(FileChange(f"file-{i}.py", "modified") for i in range(20)))),
+        (SimpleNamespace(snapshot_id="frozen"), SimpleNamespace(tool_artifacts=())),
     )
     assert state["delivered"] == 100
     assert state["jobs"]["attempt-100"]["phase"] == "filter"

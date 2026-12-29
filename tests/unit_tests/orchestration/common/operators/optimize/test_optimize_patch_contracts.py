@@ -9,8 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import OptimizeContext
-from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, FileState, ScopeSpec
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, FileState, OperatorContext, ScopeSpec
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.operator.optimize.native_agent import NativeOptimize
 from corsi.orchestration.operator.optimize.resource_evolution import BoundedPatchOptimize
@@ -102,7 +101,7 @@ def test_target_scope_is_checked_before_any_operation_is_applied():
     ]
     model = Model(operations)
     artifacts = {}
-    ctx = OptimizeContext(call_id="a", model=model, record=artifacts.__setitem__)
+    ctx = OperatorContext(call_id="a", llm=model, record=artifacts.__setitem__)
     mutator = TargetedComponentMutator("Improve", {"solver": ["main.py"]})
     with pytest.raises(InvalidOperatorOutput, match="exceeds"):
         mutator.optimize(workspace, diagnosis, ctx)
@@ -118,8 +117,24 @@ def test_target_scope_is_checked_before_any_operation_is_applied():
 def test_plain_diagnosis_does_not_silently_expand_to_all_files():
     with pytest.raises(InvalidOperatorOutput, match="structured"):
         TargetedComponentMutator("Improve", {"solver": ["main.py"]}).optimize(
-            Workspace(), DiagnosisReport("parent", "plain"), OptimizeContext(call_id="a")
+            Workspace(), DiagnosisReport("parent", "plain"), OperatorContext(call_id="a")
         )
+
+
+@pytest.mark.unit
+def test_focus_paths_without_components_targets_only_editable_paths():
+    workspace = Workspace()
+    diagnosis = DiagnosisReport(
+        "parent",
+        "update main",
+        (DiagnosticFinding("observed", "hypothesis", (), ("main.py",), (), ""),),
+    )
+    model = Model([dict(op="write", path="main.py", content="focused")])
+    artifacts = {}
+    ctx = OperatorContext(call_id="a", llm=model, record=artifacts.__setitem__)
+    TargetedComponentMutator("Improve", {"solver": ["main.py"]}).optimize(workspace, diagnosis, ctx)
+    assert workspace.files == {"main.py": b"focused", "other.py": b"unchanged"}
+    assert model.data["targets"] == ["main.py"]
 
 
 class WorkerPromptWritebackTests(unittest.TestCase):
@@ -150,7 +165,7 @@ class WorkerPromptWritebackTests(unittest.TestCase):
                 (root / "hidden.txt").write_bytes(b"private")
                 candidate = CandidateDirectory(root, "parent", ScopeGuard(ScopeSpec(("prompts/system.md",))))
                 model, calls = self.model(complete)
-                ctx = OptimizeContext(call_id="one", config={}, model=model)
+                ctx = OperatorContext(call_id="one", config={}, llm=model)
                 if complete:
                     NativeOptimize().optimize(candidate, DiagnosisReport("parent", "train only"), ctx)
                 else:

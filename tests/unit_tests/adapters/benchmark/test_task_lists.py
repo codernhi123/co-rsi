@@ -68,9 +68,14 @@ def test_stratification_and_bounds():
     assert sample == lists.sample(ids, 5, 42, "train", strata)
     assert sum(strata[i] == "a" for i in sample) == 3
     assert lists.sample(ids, 10, 42, "train", strata) == ids
-    for count in (0, -1, 11):
-        with pytest.raises(ValueError, match="eligible"):
-            lists.sample(ids, count, 42, "train", strata)
+
+
+@pytest.mark.parametrize("count", [0, -1, 11])
+def test_stratification_rejects_out_of_bounds_counts(count):
+    ids = [str(i) for i in range(10)]
+    strata = {key: "a" if int(key) < 6 else "b" for key in ids}
+    with pytest.raises(ValueError, match="eligible"):
+        lists.sample(ids, count, 42, "train", strata)
 
 
 @pytest.mark.parametrize("content", ["id,split\nx,train\n", "split,id\ntrain,a,extra", "split,id\nfoo,bar"])
@@ -91,7 +96,7 @@ def test_cli_uses_released_ids_and_roundtrips(tmp_path, monkeypatch):
     original = json.loads((folder / "members.json").read_bytes())
     assert lists.sizes(original) == dict(train=20, val=10, test=30)
     assert lists.sizes(lists.read_ids(folder / "reference.json")) == dict(optimization=120, test=280)
-    for ext in ("json", "csv"):
+    for ext in ("json", "csv"):  # test-lint: allow-loop (roundtrips both json and csv exports generated from the same run)
         out = tmp_path / ext
         lists.main([*args, "--output", str(out), "--ids", str(folder / f"members.{ext}")])
         assert lists.read_ids(out / "members.json") == original

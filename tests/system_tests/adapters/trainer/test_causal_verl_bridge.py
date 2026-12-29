@@ -59,7 +59,7 @@ def test_local_causal_target_gateway_capture_and_verl_adapter_bridge(tmp_path: P
     rewards = {}
     task_ids = {}
     with target.bind_snapshot(seed_snap.snapshot_id, "train"):
-        for rep, r_val in ((0, 1.0), (1, 0.0)):
+        for rep, r_val in ((0, 1.0), (1, 0.0)):  # test-lint: allow-loop (accumulates two repetitions into one GRPO rollout batch)
             task = Task("q1", "addition", "train", {"prompt": "What is 2+2?"}, repetition=rep)
             res = target.execute(seed_snap.snapshot_id, task, timeout=10.0)
             out = res["output"]

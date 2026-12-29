@@ -128,6 +128,6 @@ def test_worker_receipt_feeds_structured_diagnosis_and_rrsi_proposal(tmp_path, m
         assert groups["worker_diagnose"]["known_calls"] == 1
         assert groups["worker_optimize"]["known_calls"] == 1
         assert groups["unclassified"]["known_calls"] == 0
-        for field in ("known_calls", "known_tokens"):
+        for field in ("known_calls", "known_tokens"):  # test-lint: allow-loop (asserts usage totals on one report)
             assert sum(group[field] for group in groups.values()) == report["usage"][field]
         assert GROUPS["worker_filter"] == "候选审查"

@@ -32,6 +32,8 @@ def requests(directory):
 
 def state_binding(binding, directory, revision):
     """Isolate bundled persistent resources without classifying operator state."""
+    if isinstance(binding, list):
+        return [state_binding(item, Path(directory) / str(idx), revision) for idx, item in enumerate(binding)]
     result = copy.deepcopy(binding)
     if not revision:
         return result
@@ -191,11 +193,9 @@ class RoundConfiguration:
     def worker(self, role):
         return self.workers.get(role, self.kernel.model)
 
-    def context(self, role, context):
-        """Only revised components receive new fields, preserving old call identities."""
-        from dataclasses import replace
-
-        revision = self.components.get(role, 0)
+    def context_fields(self, role, *, slot=None, ensure_dir=True, include_baseline=False):
+        """Compute round/hotfix config fields for a component role or slot."""
+        fields = {}
         original_limit = self.base_config.get("max_attempts")
         extended = (
             type(original_limit) is int
@@ -203,20 +203,29 @@ class RoundConfiguration:
             and self.attempt_limit_override > original_limit
         )
         if role == "rollout" and extended:
-            context = replace(context, config=dict(context.config, run_max_attempts=self.attempt_limit_override))
-        if not revision:
+            fields["run_max_attempts"] = self.attempt_limit_override
+        key = slot if (slot is not None and slot in self.components) else role
+        revision = int(self.components.get(key, 0))
+        if not revision and not include_baseline:
+            return fields
+        dir_key = slot or role
+        directory = self.kernel.archive.directory / "component-state" / dir_key / str(revision)
+        if ensure_dir:
+            directory.mkdir(parents=True, exist_ok=True)
+        fields["component_revision"] = revision
+        fields["component_state_dir"] = str(directory)
+        if revision:
+            fields["component_step"] = self.steps.get(key, self.steps.get(role, 0))
+        return fields
+
+    def context(self, role, context):
+        """Only revised components receive new fields, preserving old call identities."""
+        from dataclasses import replace
+
+        fields = self.context_fields(role)
+        if not fields:
             return context
-        directory = self.kernel.archive.directory / "component-state" / role / str(revision)
-        directory.mkdir(parents=True, exist_ok=True)
-        return replace(
-            context,
-            config=dict(
-                context.config,
-                component_revision=revision,
-                component_state_dir=str(directory),
-                component_step=self.steps[role],
-            ),
-        )
+        return replace(context, config=dict(context.config, **fields))
 
     def call_identity(self, role):
         revision = self.components.get(role, 0)

@@ -6,8 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from corsi.contracts.interfaces import DiagnoseContext
-from corsi.contracts.models import SurfaceView
+from corsi.contracts.models import OperatorContext, SurfaceView
 from corsi.contracts.validation import InvalidOperatorOutput
 from tests.unit_tests.examples.paper_refinement.revision_cases import (
     CONCL,
@@ -35,7 +34,7 @@ class Sequence:
 
 def run(model, **kw):
     artifacts = {}
-    ctx = DiagnoseContext(call_id="a", model=model, record=artifacts.__setitem__, config={})
+    ctx = OperatorContext(call_id="a", llm=model, record=artifacts.__setitem__, config={})
     return diagnose_operator(**kw).diagnose(SurfaceView("parent", case_files()), rollout(), ctx), artifacts
 
 
@@ -63,7 +62,7 @@ def test_binary_and_style_files_are_listed_not_decoded():
         }
     )
     model = Recording(GOOD)
-    ctx = DiagnoseContext(call_id="a", model=model, record={}.__setitem__, config={})
+    ctx = OperatorContext(call_id="a", llm=model, record={}.__setitem__, config={})
     result = diagnose_operator().diagnose(SurfaceView("parent", files), rollout(), ctx)
     assert result.findings[0].paths == (CONCL,)
     assert set(model.data["files"]) == set(case_files())

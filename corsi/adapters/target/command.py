@@ -4,12 +4,12 @@
 import asyncio
 import hashlib
 import json
-import os
 import sys
 import uuid
 
 from corsi.adapters.target.base import SnapshotTarget
 from corsi.substrate.configuration import ConfigurationError, fields, text
+from corsi.substrate.process.environment import clean_child_environment
 from corsi.substrate.process.supervision import ProcessRun
 
 
@@ -41,10 +41,12 @@ class LocalCommandTarget(SnapshotTarget):
         ), ensure_ascii=False).encode("utf-8")
         process = ProcessRun()
         timed_out = False
+        env = clean_child_environment(preserve_host_pythonpath=False)
+        env["PYTHONIOENCODING"] = "utf-8"
         try:
             asyncio.run(process.execute(
                 self.config["command"], payload, cwd=candidate,
-                env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=timeout,
+                env=env, timeout=timeout,
                 output_limit=4 * 1024 * 1024, fail_on_output_limit=True,
             ))
         except TimeoutError:

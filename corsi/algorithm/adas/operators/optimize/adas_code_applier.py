@@ -7,6 +7,7 @@ import json
 
 from corsi.algorithm.adas.config import PLAN
 from corsi.contracts.interfaces import OptimizeOperator
+from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, EditReceipt, EditTask
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.orchestration.operator.shared.file_operations import (
     FileOperationError,
@@ -21,7 +22,6 @@ class ADASCodeApplier(OptimizeOperator):
 
     retry_safe = True
     required_capabilities = ()
-    required_plan_format = PLAN
 
     @classmethod
     def normalize_config(cls, config, *, base_dir):
@@ -33,13 +33,54 @@ class ADASCodeApplier(OptimizeOperator):
     def __init__(self, objective: str = ""):
         self.objective = objective
 
-    @staticmethod
-    def optimize(candidate, diagnosis, ctx):
+    def edit(self, workspace, request, ctx):
+        if isinstance(request, EditTask):
+            feedback = "\n".join(request.feedback)
+            summary = f"{request.instruction}\n{feedback}".strip()
+            findings = (
+                (
+                    DiagnosticFinding(
+                        observation=request.instruction[:200] or "edit task",
+                        hypothesis=summary[:200] or "apply requested edit",
+                        task_ids=(),
+                        paths=tuple(request.focus_paths),
+                        components=(),
+                        insufficient_evidence="",
+                    ),
+                )
+                if request.focus_paths
+                else ()
+            )
+            diagnosis = DiagnosisReport(
+                parent_snapshot_id=workspace.parent_id,
+                summary=summary,
+                findings=findings,
+            )
+        else:
+            diagnosis = request
+        self.optimize(workspace, diagnosis, ctx)
+        return EditReceipt(summary=diagnosis.summary[:200])
+
+    def optimize(self, candidate, diagnosis, ctx):
         try:
             payload = json.loads(diagnosis.summary)
         except (TypeError, ValueError) as exc:
+            if getattr(ctx, "llm", None) is not None:
+                from corsi.orchestration.operator.optimize.llm_patch_mutator import LLMPatchMutator
+
+                LLMPatchMutator(self.objective or "Apply the requested edit to the workspace.").optimize(
+                    candidate, diagnosis, ctx
+                )
+                return
             raise InvalidOperatorOutput("ADAS code applier requires JSON diagnosis payload") from exc
         if not isinstance(payload, dict) or payload.get("schema") != PLAN:
+            if getattr(ctx, "llm", None) is not None:
+                from corsi.orchestration.operator.optimize.llm_patch_mutator import LLMPatchMutator
+
+                LLMPatchMutator(self.objective or "Apply the requested edit to the workspace.").optimize(
+                    candidate, diagnosis, ctx
+                )
+                return
             raise InvalidOperatorOutput(f"ADAS code applier requires diagnosis schema {PLAN!r}")
 
         raw_ops = payload.get("operations")

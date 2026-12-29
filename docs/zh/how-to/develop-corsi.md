@@ -11,28 +11,29 @@ Co-RSI 通过 Recipe 组合演进策略、任务评分和执行后端。新增�
 
 以下路径相对仓库根目录。先按[安装指南](setup/install.md#从源码安装)准备开发环境；接口与执行机制可查阅[模块参考](../reference/README.md)和[受管执行与恢复](../explanation/execution-and-recovery.md)。
 
-框架随发行包提供的默认策略放在 `config/defaults/`。部署配置由服务入口读取，例如 `config/broker.yaml`。在 `examples/` 的场景配方中指定任务成员、模型预算和源码范围。SWE-bench 专项研究配方位于 `examples/swebench/`。后端的种子和资源清单随对应后端维护。修改默认策略后，从安装包运行实际消费者，核对配置已经随 wheel 发布。
+框架随发行包提供的默认策略放在 `corsi/substrate/defaults/`。部署配置由服务入口读取，例如 `corsi/substrate/sandbox/broker.yaml`。在 `examples/` 的场景配方中指定任务成员、模型预算和源码范围。SWE-bench 专项研究配方位于 `examples/swebench/`。后端的种子和资源清单随对应后端维护。修改默认策略后，从安装包运行实际消费者，核对配置已经随 wheel 发布。
 
 ## 1 新增算法：Operator 与 Orchestrator
 
 ```text
 corsi/orchestration/
-├── common/
-│   ├── operators/{select,rollout,diagnose,optimize,filter,gate}/
-│   ├── orchestrators/                  # 通用阶段组合
-│   ├── experience/                     # 共用历史整理能力
-│   └── recipe.example.yaml             # 通用配方示例
-└── algorithms/gepa/
-    ├── config.py                       # 参数和运行条件校验
-    ├── orchestrator.py                 # 种群、循环和停止条件
-    ├── checkpoint.py                   # 断点状态导出、恢复与分支兼容
-    ├── operators/
-    │   ├── select/gepa_pareto_selector.py
-    │   ├── rollout/gepa_minibatch_sampler.py
-    │   ├── diagnose/gepa_reflection_diagnoser.py
-    │   ├── optimize/gepa_instruction_mutator.py
-    │   ├── filter/gepa_minibatch_guard.py
-    │   └── gate/population_admission_gate.py
+├── operator/{select,rollout,diagnose,optimize,filter,gate}/
+├── orchestrator/                       # 通用阶段组合
+├── experience/                         # 共用历史整理能力
+└── recipe.example.yaml                 # 通用配方示例
+corsi/algorithm/gepa/
+├── config.py                           # 参数和运行条件校验
+├── manifest.py                         # 算法元数据与能力声明
+├── orchestrator.py                     # 种群、循环和停止条件
+├── checkpoint.py                       # 断点状态导出、恢复与分支兼容
+├── recipe.yaml                         # 算法预设配方
+└── operators/
+    ├── select/gepa_pareto_selector.py
+    ├── rollout/gepa_minibatch_sampler.py
+    ├── diagnose/gepa_reflection_diagnoser.py
+    ├── optimize/gepa_instruction_mutator.py
+    ├── filter/gepa_minibatch_guard.py
+    └── gate/population_admission_gate.py
     └── recipe.yaml                     # scope_limit、默认策略绑定与 loop 默认值
 corsi/
 ├── contracts/interfaces.py             # 各阶段接口
@@ -107,14 +108,15 @@ class PromptLengthLimit(FilterOperator):
 下面摘录 GEPA 的父本选择调用。编排使用 Recipe 绑定的阶段对象，并把本轮输入交给 runtime：
 
 ```python
-choice = runtime.call(
-    runtime.operators.select,
-    key=f"{attempt}:select",
-    stage_input=dict(
-        attempt=attempt,
+ops = runtime.resolve_operators()
+choice = runtime.compute(
+    f"{attempt}:select",
+    ops["select"],
+    role="select",
+    slot="select",
+    request=SelectInput(
         versions=runtime.versions(versions),
         history=tuple(history),
-        ctx=ctx,
     ),
 )
 parent = choice.parent_id
@@ -127,7 +129,7 @@ runtime.register_parent(attempt, parent)
 
 ```python
 pending = {
-    runtime.submit_call(runtime.operators.select, key=key, stage_input=item)
+    runtime.submit_compute(key, ops["select"], role="select", slot="select", request=item)
     for key, item in jobs.items()
 }
 while pending:
@@ -135,7 +137,7 @@ while pending:
     pending.remove(handle)
     outcome = handle.result()
     if not outcome.failed:
-        # 可在这里根据 outcome.value 调用 submit_call 或 submit_evaluation，
+        # 可在这里根据 outcome.value 调用 submit_compute、submit_edit 或 submit_evaluation，
         # 并把新的句柄加到 pending。
         use_selection(outcome.value)
 ```
@@ -322,8 +324,8 @@ corsi/
             └── session.py               # 原生连续会话驱动
 tests/
 ├── unit_tests/
-│   ├── agents/jiuwenswarm/              # 资源加载、环境和后端运行
-│   └── adapters/workers/jiuwenswarm/    # 编辑、Broker 和回执行为
+│   ├── harness/jiuwenswarm/             # 资源加载、环境和后端运行
+│   └── adapters/worker/jiuwenswarm/     # 编辑、Broker 和回执行为
 └── system_tests/harness/jiuwenswarm/     # 正式装配、实际后端调用和恢复
 ```
 
@@ -341,7 +343,7 @@ tests/
 
 Target 执行被评估的候选，Worker 接受诊断或修改任务并返回结果。一个 Harness 可以支持其中一个角色，也可以同时支持两个。JiuwenSwarm 的注册项同时提供任务 runner 和 Worker，因此做题者与修改者可以分别选择后端。
 
-新增 Harness 时，先复用公共 `AgentTarget` 和现有 Worker 执行设施，再补充后端实际需要的入口。角色接口的绑定由适配器处理，后端资源与环境逻辑随 `agents/<后端>/` 维护。具体约定见 [Harness 模块规范](../../../corsi/harness/AGENTS.md)。
+新增 Harness 时，先复用公共 `AgentTarget` 和现有 Worker 执行设施，再补充后端实际需要的入口。角色接口的绑定由适配器处理，后端资源与环境逻辑随 `corsi/harness/<后端>/` 维护。具体约定见 [Harness 模块规范](../../../corsi/harness/AGENTS.md)。
 
 ### 3.2 从初始资源到候选执行
 
@@ -463,7 +465,7 @@ def broker_requirements(cls, config):
     }
 ```
 
-- 自备镜像需提供 `/opt/corsi-env/bin/python` 并加入宿主 `CORSI_TRUSTED_TASK_IMAGES`。
+- 自备镜像需提供 `/opt/corsi-env/bin/python`，并经目标容器运行时或外部 Broker 配置放行。
 - 调用 `BrokerClient.execute(request, artifact_archive=archive)` 时，将受管环境提供的 `CORSI_EXECUTION_ID` 传入 `execution_id`，并在当前超时与 `CORSI_EXECUTION_DEADLINE` 之间取较早值。
 - 容器设施故障通过 `AdapterError(..., fatal=True, facts=...)` 报告，保留已知用量与已发布产物引用。
 

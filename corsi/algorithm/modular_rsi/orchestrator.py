@@ -28,7 +28,6 @@ import difflib
 import json
 import math
 import random
-from dataclasses import replace
 from typing import Any
 
 from corsi.algorithm.modular_rsi import prompt_templates
@@ -65,17 +64,18 @@ from corsi.algorithm.modular_rsi.state import (
     route_batch,
     run_program_check,
 )
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.models import DiagnoseInput, DiagnosisReport, FilterInput, ScopeSpec
 from corsi.contracts.validation import InvalidEvaluationResult
 from corsi.kernel.batching import FAILURES
+from corsi.kernel.dispatch.worker import encode
 from corsi.orchestration.context import runtime_seed
-from corsi.orchestration.operators import OperatorBindings
 from corsi.orchestration.runtime import CallResult
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 from corsi.substrate.storage.scope_guard import ScopeGuard, narrow_scope_spec
 
 __all__ = ["ModularRSIOrchestrator", "Orchestrator", "normalize_config", "prepare", "validate_loop"]
 configurable_operators = ("diagnose", "optimize", "filter")
+ALLOW_EXTENDED_READONLY_ROLES = True
 RETIRES_ORCHESTRATOR_SEED = True
 
 
@@ -149,11 +149,19 @@ def _build_unified_diff(
     return combined, changed_paths
 
 
-def _resolve_module_bindings(
+def _mutation_from_edit(runtime, base_snapshot: str, cand_snap, receipt) -> tuple[dict[str, Any], Any]:
+    cand_id = cand_snap.snapshot_id
+    if cand_id == base_snapshot and not getattr(receipt, "tool_artifacts", ()):
+        return {"snapshot_id": None, "diff": encode(())}, None
+    diff_obj = runtime.state.diff(cand_id, against=base_snapshot)
+    return {"snapshot_id": cand_id, "diff": encode(diff_obj.files)}, diff_obj
+
+
+def _resolve_module_scopes(
     runtime,
     config: dict[str, Any],
     root: str,
-) -> tuple[dict[str, list[str]], dict[str, OperatorBindings]]:
+) -> tuple[dict[str, list[str]], dict[str, ScopeSpec], dict[str, ScopeGuard]]:
     root_paths = sorted(runtime.view(root).files)
     raw_modules = config.get("modules") or {}
     if raw_modules:
@@ -168,26 +176,31 @@ def _resolve_module_bindings(
             raise ValueError(f"locked_module {locked!r} is not in declared modules {sorted(module_globs)}")
         module_globs = {locked: module_globs[locked]}
 
-    bindings: dict[str, OperatorBindings] = {}
-    kernel = runtime.operators.kernel
+    scopes: dict[str, ScopeSpec] = {}
+    guards: dict[str, ScopeGuard] = {}
+    guardrail_globs = getattr(getattr(getattr(runtime, "_kernel", None), "scope", None), "guardrail_globs", None)
     for mod_name, globs in module_globs.items():
         mod_scope = narrow_scope_spec(
             runtime.scope_spec,
             {"editable": globs},
             snapshot_paths=root_paths,
         )
-        bindings[mod_name] = OperatorBindings(kernel, scope_spec=mod_scope)
-    return module_globs, bindings
+        scopes[mod_name] = mod_scope
+        guards[mod_name] = (
+            ScopeGuard(mod_scope, guardrail_globs=guardrail_globs)
+            if guardrail_globs is not None
+            else ScopeGuard(mod_scope)
+        )
+    return module_globs, scopes, guards
 
 
 def _module_editable_paths(
     runtime,
     snapshot_id: str,
-    mod_bindings: OperatorBindings,
+    scope_guard: ScopeGuard,
 ) -> list[str]:
-    guard = mod_bindings.scope_guard
     files = runtime.view(snapshot_id).files
-    return sorted(path for path in files if guard.resolve(path) == "editable")
+    return sorted(path for path in files if scope_guard.resolve(path) == "editable")
 
 
 def _finish_no_change(runtime, attempt: str, parent: str, reason: str) -> None:
@@ -465,12 +478,19 @@ class _ModularRSIRunner:
         self.root = ctx.root
         self.train_ids = [task.task_id for task in self.runtime.tasks if task.split == "train"]
         self.val_ids = [task.task_id for task in self.runtime.tasks if task.split == "val"]
-        self.module_globs, self.module_bindings = _resolve_module_bindings(
+        self.module_globs, self.module_scopes, self.module_guards = _resolve_module_scopes(
             self.runtime,
             self.config,
             self.root,
         )
-        self.full_bindings = self.runtime.operators
+        self.full_guard = ScopeGuard(
+            self.runtime.scope_spec,
+            guardrail_globs=getattr(
+                getattr(getattr(self.runtime, "_kernel", None), "scope", None),
+                "guardrail_globs",
+                (),
+            ),
+        )
         self.metric: str | None = None
         self.direction: str | None = None
         self.baseline_report: dict[str, Any] = {}
@@ -629,27 +649,28 @@ class _ModularRSIRunner:
         size = self.config["batch_size"]
         return [tuple(ordered[i:i + size]) for i in range(0, len(ordered), size)]
 
-    def _call_analyzer(
+    def _call_role(
         self,
         *,
+        slot: str,
         attempt: str,
         call_key: str,
         parent: str,
         report: dict[str, Any],
-        bindings: OperatorBindings,
-        inputs: dict[str, Any],
+        request: dict[str, Any],
     ) -> DiagnosisReport:
         report_parent = str(report.get("snapshot_id") or parent)
-        diag_attempt = attempt
         if self.runtime.parent(attempt) != report_parent:
             diag_attempt = self._next_attempt("diag")
             _start_control(self.runtime, diag_attempt, parent=report_parent)
-        base_ctx = self.runtime.context(diag_attempt, baseline=self.baseline_report or report)
-        ctx = replace(base_ctx, inputs=inputs)
-        return self.runtime.call(
-            bindings.diagnose,
-            key=call_key,
-            stage_input=dict(attempt=diag_attempt, parent=report_parent, report=report, ctx=ctx),
+        bound_request = {**request, "parent": self.runtime.state.view(report_parent), "rollout": report}
+        return self.runtime.compute(
+            call_key,
+            self.runtime.operator_spec(slot),
+            request=bound_request,
+            target_snapshot_id=report_parent,
+            slot=slot,
+            role=slot,
         )
 
     def _run_batch_diagnoses(
@@ -659,10 +680,10 @@ class _ModularRSIRunner:
         step_label: str,
         parent: str,
         rollout_report: dict[str, Any],
-        bindings: OperatorBindings,
+        scope_guard: ScopeGuard,
         routed,
     ) -> list[FindingRecord]:
-        mod_files = _module_editable_paths(self.runtime, parent, bindings)
+        mod_files = _module_editable_paths(self.runtime, parent, scope_guard)
         contrast_jobs: list[tuple[str, dict[str, Any]]] = [
             (f"c{idx}", {"kind": "contrast", "item": item, "index": idx})
             for idx, item in enumerate(routed.contrast_items)
@@ -678,6 +699,8 @@ class _ModularRSIRunner:
         _start_control(self.runtime, diag_attempt, parent=parent)
         direction = self.direction or "maximize"
         pass_threshold = self.config["pass_threshold"]
+        diagnose_spec = self.runtime.operator_spec("diagnose")
+        efficiency_spec = self.runtime.operator_spec("efficiency_analyzer")
 
         def submit_diag(job_id: str, payload: dict[str, Any], *, sync: bool):
             item: DiagnosisTask = payload["item"]
@@ -700,18 +723,24 @@ class _ModularRSIRunner:
                     pass_threshold=pass_threshold,
                     direction=direction,
                 )
-                inputs = {
-                    "modular_rsi_mode": "contrast",
-                    "module": module,
-                    "task_id": item.task_id,
-                    "bucket": item.bucket,
-                    "contrast_source": item.contrast_source,
-                    "pass_block": pass_block,
-                    "fail_block": fail_block,
-                    "module_files": mod_files,
-                    "max_evidence_chars": self.config["max_evidence_chars"],
-                    "analyzer_max_attempts": self.config["analyzer_max_attempts"],
-                }
+                slot = "diagnose"
+                spec = diagnose_spec
+                req: Any = DiagnoseInput(
+                    parent=self.runtime.state.view(parent),
+                    rollout=rollout_report,
+                    focus_paths=tuple(mod_files),
+                    stage_notes={
+                        "module": module,
+                        "task_id": item.task_id,
+                        "bucket": item.bucket,
+                        "contrast_source": item.contrast_source,
+                        "pass_block": pass_block,
+                        "fail_block": fail_block,
+                        "module_files": list(mod_files),
+                        "max_evidence_chars": self.config["max_evidence_chars"],
+                        "analyzer_max_attempts": self.config["analyzer_max_attempts"],
+                    },
+                )
             else:
                 roll_block = item.fail_obs.render_markdown(
                     include_reward=True,
@@ -719,29 +748,39 @@ class _ModularRSIRunner:
                     pass_threshold=pass_threshold,
                     direction=direction,
                 )
-                inputs = {
-                    "modular_rsi_mode": "efficiency",
+                slot = "efficiency_analyzer"
+                spec = efficiency_spec
+                req = {
+                    "parent": self.runtime.state.view(parent),
+                    "rollout": rollout_report,
                     "module": module,
                     "task_id": item.task_id,
                     "roll_block": roll_block,
-                    "module_files": mod_files,
+                    "module_files": tuple(mod_files),
                     "max_evidence_chars": self.config["max_evidence_chars"],
                     "analyzer_max_attempts": self.config["analyzer_max_attempts"],
                 }
-            base_ctx = self.runtime.context(diag_attempt, baseline=self.baseline_report or rollout_report)
-            stage_input = dict(
-                attempt=diag_attempt,
-                parent=parent,
-                report=rollout_report,
-                ctx=replace(base_ctx, inputs=inputs),
-            )
             if sync:
                 try:
-                    val = self.runtime.call(bindings.diagnose, key=call_key, stage_input=stage_input)
+                    val = self.runtime.compute(
+                        call_key,
+                        spec,
+                        request=req,
+                        target_snapshot_id=parent,
+                        slot=slot,
+                        role=slot,
+                    )
                     return CallResult(call_key, value=val)
                 except FAILURES as exc:
                     return CallResult(call_key, error=exc)
-            return self.runtime.submit_call(bindings.diagnose, key=call_key, stage_input=stage_input)
+            return self.runtime.submit_compute(
+                call_key,
+                spec,
+                request=req,
+                target_snapshot_id=parent,
+                slot=slot,
+                role=slot,
+            )
 
         def collect_records(jobs: list[tuple[str, dict[str, Any]]]) -> list[FindingRecord]:
             if not jobs:
@@ -791,7 +830,7 @@ class _ModularRSIRunner:
         step_label: str,
         parent: str,
         rollout_report: dict[str, Any],
-        bindings: OperatorBindings,
+        scope_guard: ScopeGuard,
         records: list[FindingRecord],
     ) -> None:
         # Include both newly diagnosed findings and previously unplaced (e.g. unresolved cluster) findings.
@@ -811,22 +850,38 @@ class _ModularRSIRunner:
         if not culprits:
             return
 
-        active_files = _module_editable_paths(self.runtime, parent, bindings)
+        active_files = _module_editable_paths(self.runtime, parent, scope_guard)
         route_attempt = self._next_attempt(f"{module}-route")
         _start_control(self.runtime, route_attempt, parent=parent)
+        if active_files:
+            from corsi.algorithm.modular_rsi.operators.diagnose.modular_rsi_module_router import (
+                ModularRSIModuleRouter,
+            )
+
+            routed_files = self.runtime.compute(
+                f"{route_attempt}:module-router",
+                ModularRSIModuleRouter(max_paths=max(1, len(active_files)), allowed_globs=tuple(active_files)),
+                request={
+                    "parent_view": self.runtime.view(parent),
+                    "allowed_globs": tuple(active_files),
+                },
+                slot="module_router",
+                role="module_router",
+            )
+            if routed_files:
+                active_files = list(routed_files)
 
         for idx, rec in enumerate(culprits):
-            route_diag = self._call_analyzer(
+            route_diag = self._call_role(
+                slot="module_router",
                 attempt=route_attempt,
                 call_key=f"{route_attempt}:route-{idx}",
                 parent=parent,
                 report=rollout_report,
-                bindings=bindings,
-                inputs={
-                    "modular_rsi_mode": "route",
+                request={
                     "module": module,
                     "finding": rec.raw_finding,
-                    "active_files": active_files,
+                    "active_files": tuple(active_files),
                     "analyzer_max_attempts": self.config["analyzer_max_attempts"],
                 },
             )
@@ -858,14 +913,13 @@ class _ModularRSIRunner:
             linked = False
             unresolved = False
             for c_idx, existing in enumerate(pool):
-                cmp_diag = self._call_analyzer(
+                cmp_diag = self._call_role(
+                    slot="proposal_clusterer",
                     attempt=route_attempt,
                     call_key=f"{route_attempt}:cmp-{idx}-{c_idx}",
                     parent=parent,
                     report=rollout_report,
-                    bindings=bindings,
-                    inputs={
-                        "modular_rsi_mode": "cluster_same",
+                    request={
                         "module": module,
                         "delta": decision.behavioral_delta,
                         "hypothesis": decision.causal_hypothesis,
@@ -904,7 +958,6 @@ class _ModularRSIRunner:
         action: str,
         target_file: str,
         rollout_report: dict[str, Any],
-        bindings: OperatorBindings,
     ) -> list[str]:
         gate1_failures: list[str] = []
         if self.config["enable_program_check"]:
@@ -913,20 +966,23 @@ class _ModularRSIRunner:
                 gate1_failures.extend(prog_issues)
         if action:
             gate1_failures.extend(check_action_gate(action, target_file, changed_paths, before_files, after_files))
-        if "filter" in self.runtime.config.get("operators", {}):
-            flt_ctx = self.runtime.context(attempt, baseline=self.baseline_report or rollout_report)
+        filter_spec = self.runtime.operator_spec("filter")
+        if filter_spec is not None:
+            cand_id = str(mutation["snapshot_id"])
+            diff_obj = self.runtime.state.diff(cand_id, against=parent)
             try:
-                decision = self.runtime.call(
-                    bindings.filter,
-                    key=f"{attempt}:filter",
-                    stage_input=dict(
-                        attempt=attempt,
-                        parent=parent,
-                        mutation=mutation,
-                        report=rollout_report,
-                        history=(),
-                        ctx=flt_ctx,
+                decision = self.runtime.compute(
+                    f"{attempt}:filter",
+                    filter_spec,
+                    request=FilterInput(
+                        parent=self.runtime.state.view(parent),
+                        candidate=self.runtime.state.view(cand_id),
+                        diff=diff_obj,
+                        rollout=rollout_report,
                     ),
+                    target_snapshot_id=cand_id,
+                    slot="filter",
+                    role="filter",
                 )
             except BudgetExhausted:
                 _finish_failed(self.runtime, attempt, self.runtime.stop_reason() or "budget_exhausted")
@@ -946,7 +1002,8 @@ class _ModularRSIRunner:
         rollout_report: dict[str, Any],
         batch_ids: tuple[str, ...],
         batch_obs: list[RolloutObservation],
-        bindings: OperatorBindings,
+        scope_spec: ScopeSpec | None,
+        scope_guard: ScopeGuard,
         action: str = "",
         target_file: str = "",
         skip_diff_review: bool = False,
@@ -987,7 +1044,6 @@ class _ModularRSIRunner:
                     action=action,
                     target_file=target_file,
                     rollout_report=rollout_report,
-                    bindings=bindings,
                 )
 
             if gate1_failures:
@@ -1003,7 +1059,8 @@ class _ModularRSIRunner:
                         failure_details="\n".join(gate1_failures),
                         diff_text=diff_text,
                         rollout_report=rollout_report,
-                        bindings=bindings,
+                        scope_spec=scope_spec,
+                        scope_guard=scope_guard,
                         repair_idx=repairs_used,
                     )
                     if repaired is not None:
@@ -1038,14 +1095,13 @@ class _ModularRSIRunner:
                         for obs in batch_obs[:6]
                     )
                     try:
-                        review_diag = self._call_analyzer(
+                        review_diag = self._call_role(
+                            slot="diff_reviewer",
                             attempt=cur_attempt,
                             call_key=f"{cur_attempt}:diff-review",
                             parent=cur_parent,
                             report=rollout_report,
-                            bindings=bindings,
-                            inputs={
-                                "modular_rsi_mode": "diff_review",
+                            request={
                                 "module": module,
                                 "intent": intent,
                                 "diff_text": diff_text,
@@ -1145,7 +1201,8 @@ class _ModularRSIRunner:
                             failure_details="\n".join(crashes),
                             diff_text=diff_text,
                             rollout_report=rollout_report,
-                            bindings=bindings,
+                            scope_spec=scope_spec,
+                            scope_guard=scope_guard,
                             repair_idx=repairs_used,
                         )
                         if repaired is not None:
@@ -1197,7 +1254,8 @@ class _ModularRSIRunner:
         failure_details: str,
         diff_text: str,
         rollout_report: dict[str, Any],
-        bindings: OperatorBindings,
+        scope_spec: ScopeSpec | None,
+        scope_guard: ScopeGuard,
         repair_idx: int,
     ) -> tuple[str, str, dict[str, Any], str] | None:
         self.runtime.finish_attempt(
@@ -1221,19 +1279,18 @@ class _ModularRSIRunner:
             summary=repair_prompt,
             plan=json.dumps({"mode": "gate_repair", "module": module, "gate": gate_name}, ensure_ascii=False),
         )
-        rep_ctx = self.runtime.context(rep_attempt, baseline=self.baseline_report or rollout_report)
+        optimize_spec = self.runtime.operator_spec("optimize")
         try:
-            rep_mut = self.runtime.call(
-                bindings.optimize,
-                key=f"{rep_attempt}:optimize",
-                stage_input=dict(
-                    attempt=rep_attempt,
-                    parent=cur_cand,
-                    diagnosis=rep_diag,
-                    history=(),
-                    ctx=rep_ctx,
-                ),
+            rep_snap, rep_receipt = self.runtime.edit(
+                f"{rep_attempt}:optimize",
+                cur_cand,
+                optimize_spec,
+                request=rep_diag,
+                origin_parent_id=cur_cand,
+                slot="optimize",
+                scope_override=scope_spec,
             )
+            rep_mut, _ = _mutation_from_edit(self.runtime, cur_cand, rep_snap, rep_receipt)
         except BudgetExhausted:
             _finish_failed(self.runtime, rep_attempt, self.runtime.stop_reason() or "budget_exhausted")
             raise
@@ -1249,13 +1306,12 @@ class _ModularRSIRunner:
         # so Gate 1/2 Filter/Diff Review inspect the complete diff and retain_update preserves base_parent lineage.
         base_files = _snapshot_files(self.runtime, base_parent)
         repaired_files = _snapshot_files(self.runtime, str(new_cand))
-        guard = bindings.scope_guard
         writes: dict[str, bytes] = {}
         deletes: list[str] = []
         for path in sorted(set(base_files) | set(repaired_files)):
             if base_files.get(path) == repaired_files.get(path):
                 continue
-            if guard.resolve(path) != "editable":
+            if scope_guard.resolve(path) != "editable":
                 continue
             if path in repaired_files:
                 writes[path] = repaired_files[path]
@@ -1280,19 +1336,17 @@ class _ModularRSIRunner:
             deletes,
             f"Consolidate {gate_name} repair onto {base_parent[:12]}",
         )
-        squash_ctx = self.runtime.context(squash_attempt, baseline=self.baseline_report or rollout_report)
         try:
-            squash_mut = self.runtime.call(
-                bindings.optimize,
-                key=f"{squash_attempt}:optimize",
-                stage_input=dict(
-                    attempt=squash_attempt,
-                    parent=base_parent,
-                    diagnosis=squash_diag,
-                    history=(),
-                    ctx=squash_ctx,
-                ),
+            squash_snap, squash_receipt = self.runtime.edit(
+                f"{squash_attempt}:optimize",
+                base_parent,
+                optimize_spec,
+                request=squash_diag,
+                origin_parent_id=base_parent,
+                slot="optimize",
+                scope_override=scope_spec,
             )
+            squash_mut, _ = _mutation_from_edit(self.runtime, base_parent, squash_snap, squash_receipt)
         except BudgetExhausted:
             _finish_failed(self.runtime, squash_attempt, self.runtime.stop_reason() or "budget_exhausted")
             raise
@@ -1316,7 +1370,8 @@ class _ModularRSIRunner:
         rollout_report: dict[str, Any],
         batch_ids: tuple[str, ...],
         batch_obs: list[RolloutObservation],
-        bindings: OperatorBindings,
+        scope_spec: ScopeSpec | None,
+        scope_guard: ScopeGuard,
         repair_brief: str = "",
         retry_tag: str = "",
     ) -> dict[str, Any]:
@@ -1346,13 +1401,17 @@ class _ModularRSIRunner:
                 ensure_ascii=False,
             ),
         )
-        ctx = self.runtime.context(attempt, baseline=self.baseline_report or rollout_report)
         try:
-            mutation = self.runtime.call(
-                bindings.optimize,
-                key=f"{attempt}:optimize",
-                stage_input=dict(attempt=attempt, parent=parent, diagnosis=diag, history=(), ctx=ctx),
+            cand_snap, receipt = self.runtime.edit(
+                f"{attempt}:optimize",
+                parent,
+                self.runtime.operator_spec("optimize"),
+                request=diag,
+                origin_parent_id=parent,
+                slot="optimize",
+                scope_override=scope_spec,
             )
+            mutation, _ = _mutation_from_edit(self.runtime, parent, cand_snap, receipt)
         except BudgetExhausted:
             _finish_failed(self.runtime, attempt, self.runtime.stop_reason() or "budget_exhausted")
             raise
@@ -1395,7 +1454,8 @@ class _ModularRSIRunner:
             rollout_report=rollout_report,
             batch_ids=batch_ids,
             batch_obs=batch_obs,
-            bindings=bindings,
+            scope_spec=scope_spec,
+            scope_guard=scope_guard,
             action=proposal.action,
             target_file=proposal.target_file,
             seed_offset=int(attempt.split("-")[1]) * 17,
@@ -1414,7 +1474,8 @@ class _ModularRSIRunner:
         rollout_report: dict[str, Any],
         batch_ids: tuple[str, ...],
         batch_obs: list[RolloutObservation],
-        bindings: OperatorBindings,
+        scope_spec: ScopeSpec | None,
+        scope_guard: ScopeGuard,
     ) -> dict[str, dict[str, Any]]:
         """Run Optimize + Gate 2 Diff Review + Gate 3 Execution Validation concurrently across lanes."""
         outcomes: dict[str, dict[str, Any]] = {}
@@ -1430,13 +1491,14 @@ class _ModularRSIRunner:
                     rollout_report=rollout_report,
                     batch_ids=batch_ids,
                     batch_obs=batch_obs,
-                    bindings=bindings,
+                    scope_spec=scope_spec,
+                    scope_guard=scope_guard,
                     repair_brief=repair_brief,
                     retry_tag=retry_tag,
                 )
             return outcomes
 
-        prepared_attempts: dict[str, tuple[str, ProposalRecord, DiagnosisReport, Any]] = {}
+        prepared_attempts: dict[str, tuple[str, ProposalRecord, DiagnosisReport]] = {}
         lane_jobs: list[tuple[str, ProposalRecord]] = []
         history_text = self.evo_history.render_for_module(module)
         for prop, repair_brief, retry_tag in items:
@@ -1465,29 +1527,45 @@ class _ModularRSIRunner:
                     ensure_ascii=False,
                 ),
             )
-            opt_ctx = self.runtime.context(att, baseline=self.baseline_report or rollout_report)
-            prepared_attempts[prop.proposal_id] = (att, prop, diag, opt_ctx)
+            prepared_attempts[prop.proposal_id] = (att, prop, diag)
             lane_jobs.append((prop.proposal_id, prop))
 
+        optimize_spec = self.runtime.operator_spec("optimize")
+
         def submit_opt(pid: str, prop: ProposalRecord, *, sync: bool):
-            att, _, diag, opt_ctx = prepared_attempts[pid]
-            stage_input = dict(attempt=att, parent=parent, diagnosis=diag, history=(), ctx=opt_ctx)
+            att, _, diag = prepared_attempts[pid]
             if sync:
                 try:
-                    val = self.runtime.call(bindings.optimize, key=f"{att}:optimize", stage_input=stage_input)
+                    val = self.runtime.edit(
+                        f"{att}:optimize",
+                        parent,
+                        optimize_spec,
+                        request=diag,
+                        origin_parent_id=parent,
+                        slot="optimize",
+                        scope_override=scope_spec,
+                    )
                     return CallResult(f"{att}:optimize", value=val)
                 except BudgetExhausted:
                     _finish_failed(self.runtime, att, self.runtime.stop_reason() or "budget_exhausted")
                     raise
                 except FAILURES as exc:
                     return CallResult(f"{att}:optimize", error=exc)
-            return self.runtime.submit_call(bindings.optimize, key=f"{att}:optimize", stage_input=stage_input)
+            return self.runtime.submit_edit(
+                f"{att}:optimize",
+                parent,
+                optimize_spec,
+                request=diag,
+                origin_parent_id=parent,
+                slot="optimize",
+                scope_override=scope_spec,
+            )
 
         try:
             opt_results = _run_parallel_calls(self.runtime, lane_jobs, self.config["max_lanes"], submit_opt)
         except BudgetExhausted:
             stop_msg = self.runtime.stop_reason() or "budget_exhausted"
-            for att, _, _, _ in prepared_attempts.values():
+            for att, _, _ in prepared_attempts.values():
                 _finish_failed(self.runtime, att, stop_msg)
             raise
 
@@ -1519,7 +1597,8 @@ class _ModularRSIRunner:
                     "attempt": att,
                 }
                 continue
-            mut = res.value
+            cand_snap, receipt = res.value
+            mut, _ = _mutation_from_edit(self.runtime, parent, cand_snap, receipt)
             cand_id = mut.get("snapshot_id")
             if cand_id is None:
                 _finish_no_change(self.runtime, att, parent, f"No edits for {pid}")
@@ -1548,7 +1627,6 @@ class _ModularRSIRunner:
                 action=prop.action,
                 target_file=prop.target_file,
                 rollout_report=rollout_report,
-                bindings=bindings,
             )
             candidates[pid] = (att, prop, mut, g1_failures, diff_text)
 
@@ -1561,39 +1639,47 @@ class _ModularRSIRunner:
             )
             review_jobs = [(pid, candidates[pid]) for pid in g1_clean_pids]
             report_parent = str(rollout_report.get("snapshot_id") or parent)
+            reviewer_spec = self.runtime.operator_spec("diff_reviewer")
 
             def submit_review(pid: str, payload, *, sync: bool):
                 att, prop, _, _, diff_text = payload
-                diag_att = att
                 if self.runtime.parent(att) != report_parent:
                     diag_att = self._next_attempt("diag")
                     _start_control(self.runtime, diag_att, parent=report_parent)
-                base_ctx = self.runtime.context(diag_att, baseline=self.baseline_report or rollout_report)
-                inputs = {
-                    "modular_rsi_mode": "diff_review",
+                req = {
+                    "parent": self.runtime.state.view(report_parent),
+                    "rollout": rollout_report,
                     "module": module,
                     "intent": f"{prop.behavioral_delta} | {prop.causal_hypothesis}",
                     "diff_text": diff_text,
                     "reward_blind_trajectories": blind_summaries,
                     "analyzer_max_attempts": self.config["analyzer_max_attempts"],
                 }
-                stage_input = dict(
-                    attempt=diag_att,
-                    parent=report_parent,
-                    report=rollout_report,
-                    ctx=replace(base_ctx, inputs=inputs),
-                )
                 key = f"{att}:diff-review"
                 if sync:
                     try:
-                        val = self.runtime.call(bindings.diagnose, key=key, stage_input=stage_input)
+                        val = self.runtime.compute(
+                            key,
+                            reviewer_spec,
+                            request=req,
+                            target_snapshot_id=report_parent,
+                            slot="diff_reviewer",
+                            role="diff_reviewer",
+                        )
                         return CallResult(key, value=val)
                     except BudgetExhausted:
                         _finish_failed(self.runtime, att, self.runtime.stop_reason() or "budget_exhausted")
                         raise
                     except FAILURES as exc:
                         return CallResult(key, error=exc)
-                return self.runtime.submit_call(bindings.diagnose, key=key, stage_input=stage_input)
+                return self.runtime.submit_compute(
+                    key,
+                    reviewer_spec,
+                    request=req,
+                    target_snapshot_id=report_parent,
+                    slot="diff_reviewer",
+                    role="diff_reviewer",
+                )
 
             rev_results = _run_parallel_calls(self.runtime, review_jobs, self.config["max_lanes"], submit_review)
             for pid, res in rev_results.items():
@@ -1647,7 +1733,8 @@ class _ModularRSIRunner:
                 rollout_report=rollout_report,
                 batch_ids=batch_ids,
                 batch_obs=batch_obs,
-                bindings=bindings,
+                scope_spec=scope_spec,
+                scope_guard=scope_guard,
                 action=prop.action,
                 target_file=prop.target_file,
                 seed_offset=int(att.split("-")[1]) * 17,
@@ -1670,7 +1757,8 @@ class _ModularRSIRunner:
         rollout_report: dict[str, Any],
         batch_ids: tuple[str, ...],
         batch_obs: list[RolloutObservation],
-        bindings: OperatorBindings,
+        scope_spec: ScopeSpec | None,
+        scope_guard: ScopeGuard,
     ) -> str:
         remaining = self._remaining_edit_attempts()
         if remaining is not None and remaining <= 0:
@@ -1702,7 +1790,8 @@ class _ModularRSIRunner:
             rollout_report=rollout_report,
             batch_ids=batch_ids,
             batch_obs=batch_obs,
-            bindings=bindings,
+            scope_spec=scope_spec,
+            scope_guard=scope_guard,
         )
 
         # Bounded Second Implementer loop strictly for Diff Review implementation rejections
@@ -1748,7 +1837,8 @@ class _ModularRSIRunner:
                 rollout_report=rollout_report,
                 batch_ids=batch_ids,
                 batch_obs=batch_obs,
-                bindings=bindings,
+                scope_spec=scope_spec,
+                scope_guard=scope_guard,
             )
             for pid, retry_outcome in retried.items():
                 retry_outcome["retried"] = True
@@ -1809,6 +1899,13 @@ class _ModularRSIRunner:
             prop: ProposalRecord = outcome["proposal"]
             if idx == 0:
                 cand_id = str(outcome["candidate_id"])
+                self.runtime.retain(
+                    f"modular_rsi:{outcome['attempt']}:retain",
+                    cand_id,
+                    parents=(str(outcome["parent_id"]),),
+                    kind="promoted",
+                    reason=f"ModularRSI promoted {prop.proposal_id} ({lane})",
+                )
                 self.runtime.retain_update(
                     str(outcome["attempt"]),
                     str(outcome["parent_id"]),
@@ -1888,12 +1985,16 @@ class _ModularRSIRunner:
                 rebase_plan.merged_deletes,
                 f"Rebase {prop.proposal_id} ({lane}) onto {current_head}",
             )
-            rb_ctx = self.runtime.context(rb_attempt, baseline=self.baseline_report or rollout_report)
-            rb_mut = self.runtime.call(
-                bindings.optimize,
-                key=f"{rb_attempt}:optimize",
-                stage_input=dict(attempt=rb_attempt, parent=current_head, diagnosis=rb_diag, history=(), ctx=rb_ctx),
+            rb_snap, rb_receipt = self.runtime.edit(
+                f"{rb_attempt}:optimize",
+                current_head,
+                self.runtime.operator_spec("optimize"),
+                request=rb_diag,
+                origin_parent_id=current_head,
+                slot="optimize",
+                scope_override=scope_spec,
             )
+            rb_mut, _ = _mutation_from_edit(self.runtime, current_head, rb_snap, rb_receipt)
             rb_cand = rb_mut.get("snapshot_id")
             if rb_cand is None:
                 _finish_no_change(self.runtime, rb_attempt, current_head, "Rebase produced no diff")
@@ -1916,7 +2017,8 @@ class _ModularRSIRunner:
                 rollout_report=rollout_report,
                 batch_ids=batch_ids,
                 batch_obs=batch_obs,
-                bindings=bindings,
+                scope_spec=scope_spec,
+                scope_guard=scope_guard,
                 skip_diff_review=skip_review,
                 allow_repair=False,
                 seed_offset=int(rb_attempt.split("-")[1]) * 19,
@@ -1999,7 +2101,8 @@ class _ModularRSIRunner:
         rollout_report: dict[str, Any],
         batch_ids: tuple[str, ...],
         batch_obs: list[RolloutObservation],
-        bindings: OperatorBindings,
+        scope_spec: ScopeSpec | None,
+        scope_guard: ScopeGuard,
         epoch: int,
     ) -> str:
         if not self.config["enable_function_merge"] or current_snapshot == self.root:
@@ -2011,7 +2114,7 @@ class _ModularRSIRunner:
         audit_attempt = self._next_attempt(f"{module}-merge-audit")
         audit_parent = str(rollout_report.get("snapshot_id") or current_snapshot)
         _start_control(self.runtime, audit_attempt, parent=audit_parent)
-        mod_files = _module_editable_paths(self.runtime, current_snapshot, bindings)
+        mod_files = _module_editable_paths(self.runtime, current_snapshot, scope_guard)
         cur_files_raw = _snapshot_files(self.runtime, current_snapshot)
         current_module_files: dict[str, str] = {}
         for path in mod_files:
@@ -2022,16 +2125,15 @@ class _ModularRSIRunner:
                 current_module_files[path] = raw_bytes.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-        merge_diag = self._call_analyzer(
+        merge_diag = self._call_role(
+            slot="merge_analyzer",
             attempt=audit_attempt,
             call_key=f"{audit_attempt}:merge-analyze",
             parent=current_snapshot,
             report=rollout_report,
-            bindings=bindings,
-            inputs={
-                "modular_rsi_mode": "merge_analyze",
+            request={
                 "module": module,
-                "module_files": mod_files,
+                "module_files": tuple(mod_files),
                 "current_module_files": current_module_files,
                 "max_evidence_chars": self.config["max_evidence_chars"],
                 "diff_text": diff_text,
@@ -2053,19 +2155,17 @@ class _ModularRSIRunner:
             summary=edit_prompt,
             plan=json.dumps({"mode": "function_merge", "module": module}, ensure_ascii=False),
         )
-        opt_ctx = self.runtime.context(merge_attempt, baseline=self.baseline_report or rollout_report)
         try:
-            mut = self.runtime.call(
-                bindings.optimize,
-                key=f"{merge_attempt}:optimize",
-                stage_input=dict(
-                    attempt=merge_attempt,
-                    parent=current_snapshot,
-                    diagnosis=edit_diag,
-                    history=(),
-                    ctx=opt_ctx,
-                ),
+            mut_snap, mut_receipt = self.runtime.edit(
+                f"{merge_attempt}:optimize",
+                current_snapshot,
+                self.runtime.operator_spec("optimize"),
+                request=edit_diag,
+                origin_parent_id=current_snapshot,
+                slot="optimize",
+                scope_override=scope_spec,
             )
+            mut, _ = _mutation_from_edit(self.runtime, current_snapshot, mut_snap, mut_receipt)
         except BudgetExhausted:
             _finish_failed(self.runtime, merge_attempt, self.runtime.stop_reason() or "budget_exhausted")
             raise
@@ -2086,7 +2186,8 @@ class _ModularRSIRunner:
             rollout_report=rollout_report,
             batch_ids=batch_ids,
             batch_obs=batch_obs,
-            bindings=bindings,
+            scope_spec=scope_spec,
+            scope_guard=scope_guard,
             skip_diff_review=True,
             allow_repair=False,
             seed_offset=int(merge_attempt.split("-")[1]) * 23,
@@ -2114,9 +2215,10 @@ class _ModularRSIRunner:
         if self.state.get("module_done", {}).get(module):
             return str(self.state["module_snapshots"].get(module, self.root))
 
-        bindings = self.module_bindings.get(module)
-        if bindings is None:
-            raise ValueError(f"Unknown module bindings: {module}")
+        scope_spec = self.module_scopes.get(module)
+        scope_guard = self.module_guards.get(module)
+        if scope_guard is None:
+            raise ValueError(f"Unknown module scope: {module}")
         current_snap = str(self.state["module_snapshots"].get(module, self.root))
         completed_windows = set(self.state.get("completed_windows") or ())
         windows_by_mod = self.state.setdefault("module_windows_run", {})
@@ -2214,7 +2316,7 @@ class _ModularRSIRunner:
                         step_label=window_key,
                         parent=current_snap,
                         rollout_report=rollout_report,
-                        bindings=bindings,
+                        scope_guard=scope_guard,
                         routed=routed,
                     )
                     self._route_and_cluster_findings(
@@ -2222,7 +2324,7 @@ class _ModularRSIRunner:
                         step_label=window_key,
                         parent=current_snap,
                         rollout_report=rollout_report,
-                        bindings=bindings,
+                        scope_guard=scope_guard,
                         records=records,
                     )
                 if has_work or self.backlog.open_proposals(module):
@@ -2234,7 +2336,8 @@ class _ModularRSIRunner:
                         rollout_report=rollout_report,
                         batch_ids=batch_ids,
                         batch_obs=observations,
-                        bindings=bindings,
+                        scope_spec=scope_spec,
+                        scope_guard=scope_guard,
                     )
                     if next_snap != current_snap:
                         current_snap = next_snap
@@ -2251,7 +2354,8 @@ class _ModularRSIRunner:
                         rollout_report=rollout_report,
                         batch_ids=batch_ids,
                         batch_obs=observations,
-                        bindings=bindings,
+                        scope_spec=scope_spec,
+                        scope_guard=scope_guard,
                         epoch=epoch,
                     )
                     if merged != current_snap:
@@ -2287,7 +2391,8 @@ class _ModularRSIRunner:
                 rollout_report=last_report,
                 batch_ids=last_batch_ids,
                 batch_obs=last_obs,
-                bindings=bindings,
+                scope_spec=scope_spec,
+                scope_guard=scope_guard,
                 epoch=self.config["epochs"] - 1,
             )
             if merged != current_snap:
@@ -2319,10 +2424,9 @@ class _ModularRSIRunner:
                 continue
             changed_modules.append(mod_name)
             module_diff_blocks.append(f"### Module `{mod_name}` (snapshot={snap_id[:12]})\n```diff\n{diff_text}\n```")
-            guard = self.module_bindings.get(mod_name)
-            if guard is None:
+            scope_guard = self.module_guards.get(mod_name)
+            if scope_guard is None:
                 continue
-            scope_guard: ScopeGuard = guard.scope_guard
             for path in changed:
                 if scope_guard.resolve(path) != "editable":
                     continue
@@ -2360,13 +2464,16 @@ class _ModularRSIRunner:
             deletes,
             f"Compose independently evolved modules: {', '.join(changed_modules)}",
         )
-        comp_ctx = self.runtime.context(comp_attempt, baseline=self.baseline_report or None)
         try:
-            comp_mut = self.runtime.call(
-                self.full_bindings.optimize,
-                key=f"{comp_attempt}:optimize",
-                stage_input=dict(attempt=comp_attempt, parent=self.root, diagnosis=comp_diag, history=(), ctx=comp_ctx),
+            comp_snap, comp_receipt = self.runtime.edit(
+                f"{comp_attempt}:optimize",
+                self.root,
+                self.runtime.operator_spec("optimize"),
+                request=comp_diag,
+                origin_parent_id=self.root,
+                slot="optimize",
             )
+            comp_mut, comp_diff = _mutation_from_edit(self.runtime, self.root, comp_snap, comp_receipt)
         except BudgetExhausted:
             _finish_failed(self.runtime, comp_attempt, self.runtime.stop_reason() or "budget_exhausted")
             raise
@@ -2400,19 +2507,20 @@ class _ModularRSIRunner:
             self._record_eval_id(ref_report["evaluation_id"])
             self.state["root_train_eval_id"] = ref_report["evaluation_id"]
         self.runtime.record_candidate(comp_attempt, self.root, comp_mut, ref_report)
-        if "filter" in self.runtime.config.get("operators", {}):
-            flt_ctx = self.runtime.context(comp_attempt, baseline=self.baseline_report or ref_report)
-            decision = self.runtime.call(
-                self.full_bindings.filter,
-                key=f"{comp_attempt}:filter",
-                stage_input=dict(
-                    attempt=comp_attempt,
-                    parent=self.root,
-                    mutation=comp_mut,
-                    report=ref_report,
-                    history=(),
-                    ctx=flt_ctx,
+        filter_spec = self.runtime.operator_spec("filter")
+        if filter_spec is not None:
+            decision = self.runtime.compute(
+                f"{comp_attempt}:filter",
+                filter_spec,
+                request=FilterInput(
+                    parent=self.runtime.state.view(self.root),
+                    candidate=self.runtime.state.view(str(comp_cand)),
+                    diff=comp_diff,
+                    rollout=ref_report,
                 ),
+                target_snapshot_id=str(comp_cand),
+                slot="filter",
+                role="filter",
             )
             if not decision.accepted:
                 self.runtime.finish_attempt(
@@ -2489,14 +2597,13 @@ class _ModularRSIRunner:
                     )
                     for obs in observations[:8]
                 )
-                int_diag = self._call_analyzer(
+                int_diag = self._call_role(
+                    slot="integration_analyzer",
                     attempt=int_roll_att,
                     call_key=f"{int_roll_att}:integration-analyze",
                     parent=current_snap,
                     report=rollout_report,
-                    bindings=self.full_bindings,
-                    inputs={
-                        "modular_rsi_mode": "integration_analyze",
+                    request={
                         "module_diffs": module_diffs,
                         "trajectories": trajectories_md,
                         "analyzer_max_attempts": self.config["analyzer_max_attempts"],
@@ -2523,19 +2630,16 @@ class _ModularRSIRunner:
                     summary=repair_prompt,
                     plan=json.dumps({"mode": "integration_repair"}, ensure_ascii=False),
                 )
-                rep_ctx = self.runtime.context(rep_attempt, baseline=self.baseline_report or rollout_report)
                 try:
-                    mut = self.runtime.call(
-                        self.full_bindings.optimize,
-                        key=f"{rep_attempt}:optimize",
-                        stage_input=dict(
-                            attempt=rep_attempt,
-                            parent=current_snap,
-                            diagnosis=rep_diag,
-                            history=(),
-                            ctx=rep_ctx,
-                        ),
+                    mut_snap, mut_receipt = self.runtime.edit(
+                        f"{rep_attempt}:optimize",
+                        current_snap,
+                        self.runtime.operator_spec("optimize"),
+                        request=rep_diag,
+                        origin_parent_id=current_snap,
+                        slot="optimize",
                     )
+                    mut, _ = _mutation_from_edit(self.runtime, current_snap, mut_snap, mut_receipt)
                 except BudgetExhausted:
                     _finish_failed(self.runtime, rep_attempt, self.runtime.stop_reason() or "budget_exhausted")
                     raise
@@ -2562,7 +2666,8 @@ class _ModularRSIRunner:
                     rollout_report=rollout_report,
                     batch_ids=batch_ids,
                     batch_obs=observations,
-                    bindings=self.full_bindings,
+                    scope_spec=None,
+                    scope_guard=self.full_guard,
                     seed_offset=int(rep_attempt.split("-")[1]) * 29,
                 )
                 if gate_res.get("passed"):

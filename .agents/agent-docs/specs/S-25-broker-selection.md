@@ -8,8 +8,7 @@ modules:
 - host-runtime
 files:
 - corsi/harness/runtime/protocol.py
-- corsi/substrate/container/runtime/Dockerfile
-- compose.yaml
+- containers/liteagent.Dockerfile
 ---
 
 

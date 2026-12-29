@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
-export npm_config_cache=/store/npm
+STORE_DIR="${CORSI_STORE_DIR:-/store}"
+PRODUCT_DIR="${CORSI_PRODUCT_DIR:-/product}"
+export npm_config_cache="$STORE_DIR/npm"
 if [ "${1:-}" = prepare ]; then
     npm ci --ignore-scripts --no-audit --no-fund
     npm run hydrate:model-data
@@ -18,4 +20,4 @@ for package in telemetry schema chord tui codemode mcp ai durable env agent codi
     )
 done
 node packages/coding-agent/dist/bundle/cli.js --version
-tar -czf /product/runtime.tar.gz -C packages/coding-agent package.json dist
+tar -czf "$PRODUCT_DIR/runtime.tar.gz" -C packages/coding-agent package.json dist

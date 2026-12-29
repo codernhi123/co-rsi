@@ -1164,7 +1164,10 @@ def summary(run_dir: Path, *, lightweight=False):
     primary = (config.get("evaluation") or {}).get("primary_metric") or config.get("primary_metric")
     result["round_progress"] = round_progress(result["attempts"], list(calls.values()), runtime, config)
     result["selected_version"] = overview(run_dir).get("selected_version")
-    result["optimization_flow"] = (config.get("orchestrator") or {}).get("use")
+    from corsi.contracts.recipe import orchestrator_display_name
+
+    flow = config.get("orchestrator") or {}
+    result["optimization_flow"] = orchestrator_display_name(flow, default=None)
     result["evolution_tree"] = evolution_tree_view(
         result["attempts"],
         runtime,

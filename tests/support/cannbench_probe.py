@@ -97,7 +97,14 @@ def check_delivery(service, files, policy="ablation"):
     receipts = [row for key, row in service.records.items() if key.endswith("-result")]
     parent = SimpleNamespace(files=service.original, snapshot_id="parent")
     delivered = SimpleNamespace(files=files, snapshot_id="parent" if files == service.original else "delivered")
-    ctx = SimpleNamespace(inputs={"benchmark_tool_receipts": receipts})
-    result = check_artifact(parent, delivered, None, None, ctx, validation=policy)
+    result = check_artifact(
+        parent,
+        delivered,
+        None,
+        None,
+        SimpleNamespace(),
+        validation=policy,
+        benchmark_tool_receipts=receipts,
+    )
     if not result.accepted:
         raise InvalidOperatorOutput(result.reason)

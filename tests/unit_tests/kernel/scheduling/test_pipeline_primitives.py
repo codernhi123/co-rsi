@@ -12,11 +12,10 @@ import pytest
 
 from corsi.contracts.models import Decision, OperatorContext
 from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
-from corsi.kernel.scheduling import Coordinator, ExecutionRequest
+from corsi.kernel.scheduling import Coordinator, ExecutionRequest, WorkStream
 from corsi.kernel.state.journal import Journal
 from corsi.orchestration.orchestrator.multi_candidate import MultiCandidateOrchestrator
-from corsi.orchestration.runtime import BoundOperator, CallResult, OrchestrationRuntime
-from corsi.orchestration.search import Search
+from corsi.orchestration.runtime import CallResult, OrchestrationRuntime
 from corsi.substrate.leasing import SqliteLedger
 from corsi.substrate.storage.archive import Archive
 
@@ -79,12 +78,7 @@ class _PipelinedFakeRuntime:
         order_log: list[tuple[str, str]] | None = None,
         eval_parent_after_child: bool = False,
     ):
-        self.operators = SimpleNamespace(
-            optimize="opt_op",
-            filter="flt_op",
-            gate="gate_op",
-            compares_candidate_values=lambda: False,
-        )
+        self.config = {"primary_metric": "score"}
         self.fail_stage = fail_stage or {}
         self.reject_filter = reject_filter or set()
         self.reject_gate = reject_gate or set()
@@ -93,6 +87,13 @@ class _PipelinedFakeRuntime:
         self.eval_parent_after_child = eval_parent_after_child
         self.terminals: dict[str, tuple[str, str]] = {}
         self.records: dict[str, object] = {}
+        self.state = SimpleNamespace(diff=lambda cand, against=None: SimpleNamespace(files=()))
+
+    def operator_spec(self, slot: str) -> str:
+        return f"{slot}_op"
+
+    def view(self, snapshot_id: str) -> str:
+        return snapshot_id
 
     def start(self, attempt: str) -> None:
         self.order_log.append((attempt, "start"))
@@ -113,14 +114,17 @@ class _PipelinedFakeRuntime:
     def record_candidate(self, attempt: str, parent: str, mutation: dict, rollout: object) -> None:
         self.order_log.append((attempt, "record_candidate"))
 
-    def submit_call(self, op: str, *, key: str, stage_input: dict):
-        attempt = stage_input["attempt"]
-        if op == "opt_op":
-            self.order_log.append((attempt, "optimize_submitted"))
-            err = self.fail_stage.get(f"{attempt}:optimize")
-            val = None if err else {"snapshot_id": None if attempt in self.no_change else f"snap-{attempt}"}
-            return _FakeHandle(key, "optimize", value=val, error=err)
-        if op == "flt_op":
+    def submit_edit(self, key: str, parent: str, op: str, **kwargs):
+        attempt = key.split(":", 1)[0]
+        self.order_log.append((attempt, "optimize_submitted"))
+        err = self.fail_stage.get(f"{attempt}:optimize")
+        snap_id = parent if attempt in self.no_change else f"snap-{attempt}"
+        val = None if err else (SimpleNamespace(snapshot_id=snap_id), SimpleNamespace(tool_artifacts=()))
+        return _FakeHandle(key, "optimize", value=val, error=err)
+
+    def submit_compute(self, key: str, op: str, *, role: str | None = None, slot: str | None = None, **kwargs):
+        attempt = key.split(":", 1)[0]
+        if op == "filter_op" or role == "filter":
             self.order_log.append((attempt, "filter_submitted"))
             err = self.fail_stage.get(f"{attempt}:filter")
             accepted = attempt not in self.reject_filter
@@ -168,10 +172,15 @@ class _PipelinedFakeRuntime:
 
 def test_l0_multi_candidate_default_pipeline_false_unaffected() -> None:
     rt = Mock()
-    rt.operators = SimpleNamespace(
-        compares_candidate_values=lambda: False,
-        **{name: name for name in ("select", "rollout", "diagnose", "optimize", "filter", "gate")},
-    )
+    rt.config = {"primary_metric": "score"}
+    rt.resolve_operators.return_value = {
+        name: name for name in ("select", "rollout", "diagnose", "optimize", "filter", "gate")
+    }
+    rt.operator_spec.side_effect = lambda s: s
+    rt.view.side_effect = lambda sid: sid
+    rt.state = SimpleNamespace(view=lambda sid: sid, diff=lambda c, against=None: SimpleNamespace(files=()))
+    rt.versions.side_effect = lambda ids: tuple(ids)
+    rt.rollout_input.return_value = {"tasks": (), "cached": ()}
     rt.context.return_value = OperatorContext(call_id="batch")
     rt.load_record.return_value = None
     rt.load_state.return_value = None
@@ -179,16 +188,25 @@ def test_l0_multi_candidate_default_pipeline_false_unaffected() -> None:
     rt.terminal.return_value = None
     rt.record.side_effect = lambda key, value: value
     rt.gate_reports.return_value = ({}, {})
-    rt.result.side_effect = lambda key: {"snapshot_id": key.removesuffix(":optimize")}
-    rt.call.side_effect = lambda op, *, key, stage_input: {
+    rt.result.side_effect = lambda key: (
+        SimpleNamespace(snapshot_id=key.removesuffix(":optimize")),
+        SimpleNamespace(summary="", changed_paths=("a.py",), tool_artifacts=()),
+    )
+    rt.compute.side_effect = lambda key, op, *, request, **kw: {
         "select": SimpleNamespace(parent_id="root"),
         "filter": SimpleNamespace(accepted=True),
         "gate": SimpleNamespace(accepted=True),
     }.get(op)
+    rt.edit.side_effect = lambda key, parent, op, **kw: (
+        SimpleNamespace(snapshot_id=key.removesuffix(":optimize")),
+        SimpleNamespace(summary="", changed_paths=("a.py",), tool_artifacts=()),
+    )
+    rt.rollout.return_value = SimpleNamespace(report={"complete": True, "metrics": {"score": 1.0}})
 
     attempts = MultiCandidateOrchestrator.round(rt, 0, ["root"], [], {"candidate_count": 2, "pipeline": False})
     assert attempts == ["attempt-0-candidate-0", "attempt-0-candidate-1"]
-    rt.submit_call.assert_not_called()
+    rt.submit_compute.assert_not_called()
+    rt.submit_edit.assert_not_called()
     rt.submit_evaluation.assert_not_called()
     rt.checkpoint.assert_called_once_with("multi_candidate:generated")
 
@@ -262,90 +280,87 @@ def test_l1_pipelined_round_streaming_overlap_and_all_failure_paths(monkeypatch)
     }
 
 
-def _make_search(kernel, name: str, initial, *, window_size=None, max_staleness=None, exec_tag: str = "0"):
+def _make_stream(kernel, name: str, initial, *, window_size=None, max_staleness=None, exec_tag: str = "0"):
     open_streams: set[str] = set()
-    rt = SimpleNamespace(
-        operators=SimpleNamespace(
-            select=BoundOperator("select", lambda x: (x["attempt"], [x], None), lambda v, _i: v)
-        ),
-        wait_any=kernel.coordinator.wait_any,
-        cancel=kernel.coordinator.cancel,
-    )
 
-    def submit_call(operator, *, key, stage_input, settle_cancelled=False):
-        ticks = stage_input.get("ticks", 1)
-        exec_id = f"{key}:{exec_tag}"
+    def submit_work(work_key, request, settle_cancelled=False):
+        ticks = request.get("ticks", 1)
+        exec_id = f"{work_key}:{exec_tag}"
 
         def steps():
             rep = yield ExecutionRequest((exec_id,), {"ticks": ticks})
             if isinstance(rep, dict) and rep.get("cancelled"):
-                raise CancelledError(key)
-            return CallResult(key, value={"choice": stage_input.get("value", key)})
+                raise CancelledError(work_key)
+            return CallResult(work_key, value={"choice": request.get("value", request["key"])})
 
-        return kernel.coordinator.submit(key, steps, settle_cancelled=settle_cancelled)
+        return kernel.coordinator.submit(work_key, steps, settle_cancelled=settle_cancelled)
 
-    return Search(
-        rt,
+    return WorkStream(
         name,
         initial,
         kernel=kernel,
         open_streams=open_streams,
-        submit_call=submit_call,
-        submit_evaluation=lambda *a, **k: None,
+        submit_work=submit_work,
+        is_started=lambda _managed, _req: False,
+        validate_request=lambda req: req,
         window_size=window_size,
         max_staleness=max_staleness,
     )
 
 
-def _call_req(key: str, *, ticks: int = 1, value=None, parent_generation: int | None = None):
+def _work_req(key: str, *, ticks: int = 1, value=None, parent_generation: int | None = None):
     req = {
-        "kind": "call",
+        "kind": "compute",
         "key": key,
-        "operator": "select",
-        "stage_input": {"attempt": "attempt-0", "ticks": ticks, "value": value or key},
+        "slot": "select",
+        "ticks": ticks,
+        "value": value or key,
     }
     if parent_generation is not None:
         req["parent_generation"] = parent_generation
     return req
 
 
-def test_l2_search_max_staleness_proactive_cancel_and_sqlite_replay(tmp_path: Path) -> None:
+def test_l2_work_stream_max_staleness_proactive_cancel_and_sqlite_replay(tmp_path: Path) -> None:
     cancelled_execs: list[str] = []
     kernel1 = _make_tick_kernel(tmp_path, on_cancel=cancelled_execs.append)
     initial = [
-        _call_req("b0", ticks=1),
-        _call_req("b1", ticks=10),
-        _call_req("b2", ticks=2),
-        _call_req("b3", ticks=4),
+        _work_req("b0", ticks=1),
+        _work_req("b1", ticks=10),
+        _work_req("b2", ticks=2),
+        _work_req("b3", ticks=4),
     ]
-    search1 = _make_search(kernel1, "l2", initial, window_size=3, max_staleness=1, exec_tag="0")
-    assert search1.pending == ("b0", "b1", "b2")
+    stream1 = _make_stream(kernel1, "l2", initial, window_size=3, max_staleness=1, exec_tag="0")
+    assert not hasattr(stream1, "state")
+    assert stream1.pending == ("b0", "b1", "b2")
 
     # b0 completes first -> champion advances to gen 1, b3 enters active window at gen 1
-    completed0 = search1.wait_completed()
+    completed0 = stream1.wait_completed()
     assert [row.key for row in completed0] == ["b0"]
-    search1.commit(state={"best": "b0"}, champion_advanced=True)
-    assert search1.champion_generation == 1
-    assert set(search1.pending) == {"b1", "b2", "b3"}
+    stream1.commit(champion_advanced=True)
+    assert stream1.champion_generation == 1
+    assert set(stream1.pending) == {"b1", "b2", "b3"}
 
     # b2 completes next -> champion advances to gen 2 -> b1 (gen 0, lag 2 > max_staleness=1) is cancelled!
     # b3 (gen 1) has lag 1 <= 1 so it stays pending!
-    completed1 = search1.wait_completed()
+    completed1 = stream1.wait_completed()
     assert [row.key for row in completed1] == ["b2"]
-    search1.commit(state={"best": "b2"}, champion_advanced=True)
-    assert search1.champion_generation == 2
-    assert search1.pending == ("b3",)
+    stream1.commit(champion_advanced=True)
+    assert stream1.champion_generation == 2
+    assert stream1.pending == ("b3",)
 
     # Verify SQLite single-source-of-truth: no primary decision in Journal, only read-only audit event!
-    assert kernel1.journal.get(f"{search1._prefix}:decision:0") is None
-    assert kernel1.journal.get(f"{search1._prefix}:decision:1") is None
-    assert kernel1.archive.get(f"search_decision:{search1._prefix}:0") is not None
-    decisions = kernel1.scheduling_ledger.load_decisions(search1._prefix)
+    assert kernel1.journal.get(f"{stream1._prefix}:decision:0") is None
+    assert kernel1.journal.get(f"{stream1._prefix}:decision:1") is None
+    assert kernel1.archive.get(f"search_decision:{stream1._prefix}:0") is not None
+    decisions = kernel1.scheduling_ledger.load_decisions(stream1._prefix)
     assert len(decisions) == 2
     assert decisions[0]["champion_generation"] == 1
     assert decisions[1]["champion_generation"] == 2
     assert decisions[1]["cancelled"] == ["b1"]
-    search1.drain_cancelled()
+    assert decisions[0]["state"] is None
+    assert decisions[1]["state"] is None
+    stream1.drain_cancelled()
     assert any(exec_id.endswith(":b1:0") for exec_id in cancelled_execs)
 
     # Simulate crash recovery on fresh kernel/Coordinator reading purely from SQLite decision_records
@@ -353,75 +368,74 @@ def test_l2_search_max_staleness_proactive_cancel_and_sqlite_replay(tmp_path: Pa
     kernel1.scheduling_ledger.close()
 
     kernel2 = _make_tick_kernel(tmp_path)
-    search2 = _make_search(kernel2, "l2", initial, window_size=3, max_staleness=1, exec_tag="1")
-    assert search2.index == 2
-    assert search2.champion_generation == 2
-    assert search2.state == {"best": "b2"}
-    assert search2.pending == ("b3",)
-    done = search2.wait_completed()
+    stream2 = _make_stream(kernel2, "l2", initial, window_size=3, max_staleness=1, exec_tag="1")
+    assert stream2.index == 2
+    assert stream2.champion_generation == 2
+    assert stream2.pending == ("b3",)
+    done = stream2.wait_completed()
     assert [row.key for row in done] == ["b3"]
-    search2.commit(state={"best": "b2", "done": True})
-    assert not search2.pending
-    search2.drain_cancelled()
+    stream2.commit()
+    assert not stream2.pending
+    stream2.drain_cancelled()
     kernel2.scheduling_ledger.close()
 
 
-def test_l2_search_legacy_journal_bootstrap(tmp_path: Path) -> None:
-    # Phase A: Create an archive using legacy Journal-only Search (scheduling_ledger=None)
+def test_l2_work_stream_legacy_journal_bootstrap(tmp_path: Path) -> None:
+    # Phase A: Create an archive using legacy Journal-only WorkStream (scheduling_ledger=None)
     legacy_kernel = _make_tick_kernel(tmp_path, with_ledger=False)
-    initial = [_call_req("a", ticks=1)]
-    legacy_search = _make_search(legacy_kernel, "legacy", initial)
-    assert [row.key for row in legacy_search.wait_completed()] == ["a"]
-    legacy_search.commit(state={"step": 1}, successors=[_call_req("b", ticks=1)])
-    assert legacy_kernel.journal.get(f"{legacy_search._prefix}:decision:0") is not None
+    initial = [_work_req("a", ticks=1)]
+    legacy_stream = _make_stream(legacy_kernel, "legacy", initial)
+    assert [row.key for row in legacy_stream.wait_completed()] == ["a"]
+    legacy_stream.commit(successors=[_work_req("b", ticks=1)])
+    assert legacy_kernel.journal.get(f"{legacy_stream._prefix}:decision:0") is not None
 
-    # Phase B: Reopen with active SqliteLedger -> Search.__init__ bootstraps Journal decisions into SQLite once
+    # Phase B: Reopen with active SqliteLedger -> WorkStream.__init__ bootstraps Journal decisions into SQLite once
     new_kernel = _make_tick_kernel(tmp_path, with_ledger=True)
-    resumed = _make_search(new_kernel, "legacy", initial)
+    resumed = _make_stream(new_kernel, "legacy", initial)
     assert resumed.index == 1
-    assert resumed.state == {"step": 1}
     assert resumed.pending == ("b",)
     bootstrapped = new_kernel.scheduling_ledger.load_decisions(resumed._prefix)
     assert len(bootstrapped) == 1
     assert bootstrapped[0]["consumed"] == ["a"]
 
     assert [row.key for row in resumed.wait_completed()] == ["b"]
-    resumed.commit(state={"step": 2})
+    resumed.commit()
     assert len(new_kernel.scheduling_ledger.load_decisions(resumed._prefix)) == 2
     assert new_kernel.journal.get(f"{resumed._prefix}:decision:1") is None
     new_kernel.scheduling_ledger.close()
 
 
-def test_l3_search_early_stop_cancel_and_drain(tmp_path: Path) -> None:
+def test_l3_work_stream_early_stop_cancel_and_drain(tmp_path: Path) -> None:
     cancelled_execs: list[str] = []
     kernel = _make_tick_kernel(tmp_path, on_cancel=cancelled_execs.append)
     initial = [
-        _call_req("fast-winner", ticks=1),
-        _call_req("slow-loser-1", ticks=20),
-        _call_req("slow-loser-2", ticks=20),
+        _work_req("fast-winner", ticks=1),
+        _work_req("slow-loser-1", ticks=20),
+        _work_req("slow-loser-2", ticks=20),
     ]
-    search = _make_search(kernel, "l3", initial)
-    completed = search.wait_completed()
+    stream = _make_stream(kernel, "l3", initial)
+    completed = stream.wait_completed()
     assert [row.key for row in completed] == ["fast-winner"]
 
-    search.commit(state={"winner": "fast-winner"}, cancel=["slow-loser-1", "slow-loser-2"])
-    assert not search.pending
-    search.drain_cancelled()
+    stream.commit(cancel=["slow-loser-1", "slow-loser-2"])
+    assert not stream.pending
+    stream.drain_cancelled()
     assert sorted(exec_id.rsplit(":", 2)[1] for exec_id in cancelled_execs) == ["slow-loser-1", "slow-loser-2"]
-    decisions = kernel.scheduling_ledger.load_decisions(search._prefix)
+    decisions = kernel.scheduling_ledger.load_decisions(stream._prefix)
     assert decisions[0]["cancelled"] == ["slow-loser-1", "slow-loser-2"]
     kernel.scheduling_ledger.close()
 
 
-def test_runtime_search_rejects_invalid_l2_params(tmp_path: Path) -> None:
+def test_runtime_work_stream_rejects_invalid_l2_params(tmp_path: Path) -> None:
     kernel = _make_tick_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
     with pytest.raises(ValueError, match="window_size"):
-        runtime.search("bad-win", [], window_size=0)
+        runtime.work_stream("bad-win", [], window_size=0)
     with pytest.raises(ValueError, match="max_staleness"):
-        runtime.search("bad-stale", [], max_staleness=-1)
-    stream = runtime.search("ok", [], window_size=2, max_staleness=1)
+        runtime.work_stream("bad-stale", [], max_staleness=-1)
+    stream = runtime.work_stream("ok", [], window_size=2, max_staleness=1)
     assert stream.window_size == 2
     assert stream.max_staleness == 1
     assert stream.champion_generation == 0
+    assert not hasattr(stream, "state")
     kernel.scheduling_ledger.close()

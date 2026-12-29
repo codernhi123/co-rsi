@@ -61,7 +61,16 @@ class AgentGate(GateOperator):
     def __init__(self, **config):
         self.config = self.normalize_config(config, base_dir=None)
 
-    def decide(self, candidate_val, parent_val, ctx):
+    def run(self, request, ctx):
+        handoff = getattr(request, "coevolution_handoff", None)
+        return self.decide(
+            request.candidate_val,
+            request.parent_val,
+            ctx,
+            coevolution_handoff=handoff,
+        )
+
+    def decide(self, candidate_val, parent_val, ctx, *, coevolution_handoff=None):
         if any(report["split"] != "val" or not report["complete"] for report in (candidate_val, parent_val)):
             raise ValueError("Agent Gate requires complete formal Validation evaluations")
         enforce_usage = not self.config["allow_recovered_incomplete_usage"]
@@ -103,8 +112,7 @@ class AgentGate(GateOperator):
 
         pareto_ratio = self.config["pareto_tie_token_ratio"]
         if pareto_ratio is not None:
-            raw_inputs = getattr(ctx, "inputs", None) if ctx is not None else None
-            handoff = raw_inputs.get("coevolution_handoff") if isinstance(raw_inputs, Mapping) else None
+            handoff = coevolution_handoff if isinstance(coevolution_handoff, Mapping) else None
             m_to_h_active = isinstance(handoff, Mapping) and bool(handoff.get("m_to_h_pruning_active"))
             gate_enabled = m_to_h_active if self.config["pareto_tie_only_after_model_promotion"] else True
             pareto_cost_ok = (

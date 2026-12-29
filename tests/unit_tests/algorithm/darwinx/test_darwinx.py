@@ -26,7 +26,12 @@ from corsi.algorithm.darwinx.guards import (
     summarize_task_deltas,
     tier_tasks,
 )
-from corsi.algorithm.darwinx.operators.diagnose.darwinx_proposer import DarwinXProposer
+from corsi.algorithm.darwinx.operators.diagnose import (
+    DarwinXAnalyzer,
+    DarwinXMergePlanner,
+    DarwinXVerdictJudge,
+)
+from corsi.algorithm.darwinx.operators.select.darwinx_complementary_selector import DarwinXComplementarySelector
 from corsi.algorithm.darwinx.orchestrator import (
     _can_qd_archive,
     _confirm_plan,
@@ -36,6 +41,7 @@ from corsi.algorithm.darwinx.orchestrator import (
 from corsi.application.evolution import compile_policy
 from corsi.application.experiment import load_experiment
 from corsi.application.native_methods import completed, method_recipe
+from corsi.contracts.models import DiagnoseInput
 from tests.support.paths import PROJECT
 
 pytestmark = pytest.mark.unit
@@ -555,11 +561,14 @@ def test_task_delta_summary():
     assert info["solved_tasks"] == ["t-1", "t-2"]
 
 
-# ── Proposer Operator (analyze / verdict / parent_select / merge_plan) ──────
+# ── Split Operators (analyzer / verdict / parent_select / merge_plan) ──────
 
 
-def test_darwinx_proposer_modes_and_json_retry():
-    proposer = DarwinXProposer(max_evidence_chars=4000, max_attempts=3)
+def test_darwinx_split_operators_modes_and_json_retry():
+    analyzer = DarwinXAnalyzer(max_evidence_chars=4000, max_attempts=3)
+    verdict_judge = DarwinXVerdictJudge(max_attempts=3)
+    selector = DarwinXComplementarySelector(max_attempts=3)
+    merge_planner = DarwinXMergePlanner(max_evidence_chars=4000, max_attempts=3)
     parent = SimpleNamespace(snapshot_id="snap-0", files={"prompts/system.md": b"Base prompt."})
     recorded = []
 
@@ -575,11 +584,13 @@ def test_darwinx_proposer_modes_and_json_retry():
     )
     replies = iter(["not json", json.dumps({"decision": "INVALID_ENUM"}), verdict_json])
     ctx = SimpleNamespace(
-        model=None,
-        ask=lambda _prompt: next(replies),
+        config={},
+        llm=SimpleNamespace(ask=lambda _prompt: next(replies)),
         record=lambda name, payload: recorded.append((name, payload)),
-        inputs={
-            "darwinx_mode": "verdict",
+    )
+    report = verdict_judge.run(
+        {
+            "parent": parent,
             "variant_kind": "ADDITIVE",
             "surface": "skill",
             "k_samples": 3,
@@ -591,82 +602,98 @@ def test_darwinx_proposer_modes_and_json_retry():
             "analysis_summary": "Add verification rule",
             "proposer_max_attempts": 3,
         },
+        ctx,
     )
-    report = proposer.diagnose(parent, None, ctx)
     parsed = json.loads(report.plan)
     assert parsed["available"] is True
     assert parsed["decision"] == "PROMOTE"
     assert parsed["lesson"] == "works"
 
-    # 2. parent_select retries on unknown node_id until valid card node_id returned
+    # 2. llm_first parent_select retries on unknown node_id until valid card node_id returned
     ps_replies = iter([json.dumps({"node_id": "nonexistent"}), json.dumps({"node_id": "node-1", "rationale": "best"})])
     ps_ctx = SimpleNamespace(
-        model=None,
-        ask=lambda _prompt: next(ps_replies),
+        config={},
+        state=None,
+        llm=SimpleNamespace(ask=lambda _prompt: next(ps_replies)),
         record=lambda name, payload: recorded.append((name, payload)),
-        inputs={
-            "darwinx_mode": "parent_select",
+    )
+    ps_sel = selector.run(
+        {
+            "mode": "llm_first",
             "step_idx": 2,
-            "archive_cards": [{"node_id": "root"}, {"node_id": "node-1"}],
+            "archive_cards": ({"node_id": "root"}, {"node_id": "node-1"}),
             "proposer_max_attempts": 2,
         },
+        ps_ctx,
     )
-    ps_report = proposer.diagnose(parent, None, ps_ctx)
-    assert json.loads(ps_report.plan)["node_id"] == "node-1"
+    assert ps_sel.parent_id == "node-1"
 
     # 3. analyze embeds preserve_extend_block into DiagnosisReport.summary & passes lineage_diff_block for PRUNE
     seen_prompts: list[str] = []
     an_ctx = SimpleNamespace(
-        model=None,
-        ask=lambda prompt: (seen_prompts.append(prompt), "Concrete plan: add verification step.")[1],
+        config={},
+        llm=SimpleNamespace(
+            ask=lambda prompt: (seen_prompts.append(prompt), "Concrete plan: add verification step.")[1]
+        ),
         record=lambda name, payload: recorded.append((name, payload)),
-        inputs={
-            "darwinx_mode": "analyze",
-            "variant_kind": "ADDITIVE",
-            "preserve_extend_block": "## Preserve-and-Extend Contract\nPRESERVE t-1",
-            "routed_code_block": "## Routed-Code Contract",
-            "claimed_tasks": ["t-2"],
-        },
     )
-    an_report = proposer.diagnose(parent, None, an_ctx)
+    an_report = analyzer.run(
+        DiagnoseInput(
+            parent=parent,
+            stage_notes={
+                "variant_kind": "ADDITIVE",
+                "preserve_extend_block": "## Preserve-and-Extend Contract\nPRESERVE t-1",
+                "routed_code_block": "## Routed-Code Contract",
+                "claimed_tasks": ("t-2",),
+            },
+        ),
+        an_ctx,
+    )
     assert "Preserve-and-Extend Contract" in an_report.summary
     assert "Routed-Code Contract" in an_report.summary
 
     prune_ctx = SimpleNamespace(
-        model=None,
-        ask=lambda prompt: (seen_prompts.append(prompt), "Prune dead branch.")[1],
+        config={},
+        llm=SimpleNamespace(ask=lambda prompt: (seen_prompts.append(prompt), "Prune dead branch.")[1]),
         record=lambda name, payload: recorded.append((name, payload)),
-        inputs={
-            "darwinx_mode": "analyze",
-            "variant_kind": "PRUNE",
-            "lineage_diff_block": "## Accumulated Diff Since Root\n+dead rule",
-        },
     )
-    proposer.diagnose(parent, None, prune_ctx)
+    analyzer.run(
+        DiagnoseInput(
+            parent=parent,
+            stage_notes={
+                "variant_kind": "PRUNE",
+                "lineage_diff_block": "## Accumulated Diff Since Root\n+dead rule",
+            },
+        ),
+        prune_ctx,
+    )
     assert "Accumulated Diff Since Root" in seen_prompts[-1]
 
-    # 4. merge_plan embeds merge_contract_block and empty analyze raises ValueError after retries
+    # 4. merge_plan uses MERGE_PLAN prompt and empty analyze raises ValueError after retries
     mp_ctx = SimpleNamespace(
-        model=None,
-        ask=lambda _prompt: "Merge secondary skill cleanly.",
+        config={},
+        state=None,
+        llm=SimpleNamespace(ask=lambda _prompt: "Merge secondary skill cleanly."),
         record=lambda name, payload: recorded.append((name, payload)),
-        inputs={
-            "darwinx_mode": "merge_plan",
+    )
+    mp_task = merge_planner.run(
+        {
+            "mode": "merge_plan",
+            "parent": parent,
             "primary_id": "node-1",
             "merge_contract_block": "## Preserve-and-Extend Contract (recombination)",
         },
+        mp_ctx,
     )
-    mp_report = proposer.diagnose(parent, None, mp_ctx)
-    assert "Preserve-and-Extend Contract (recombination)" in mp_report.summary
+    assert "Merge secondary skill cleanly." in mp_task.instruction
 
     empty_ctx = SimpleNamespace(
-        model=None,
-        ask=lambda _prompt: "   ",
+        config={},
+        llm=SimpleNamespace(ask=lambda _prompt: "   "),
         record=lambda name, payload: recorded.append((name, payload)),
-        inputs={"darwinx_mode": "analyze", "proposer_max_attempts": 2},
     )
     with pytest.raises(ValueError, match="empty plan"):
-        proposer.diagnose(parent, None, empty_ctx)
+        analyzer.run(DiagnoseInput(parent=parent, stage_notes={"proposer_max_attempts": 2}), empty_ctx)
 
 
 # ── Built-in Registration, Policy Compilation & Example Experiment ──────────
@@ -745,8 +772,7 @@ def test_darwinx_policy_and_searchqa_example_compile(tmp_path):
 
 
 def test_darwinx_scope_rejects_unauthorized_write_via_candidate_workspace(tmp_path):
-    from corsi.contracts.interfaces import OptimizeContext
-    from corsi.contracts.models import DiagnosisReport, FileState, ScopeSpec
+    from corsi.contracts.models import DiagnosisReport, FileState, OperatorContext, ScopeSpec
     from corsi.orchestration.operator.optimize.direct_llm_patch import DirectLLMPatch
     from corsi.substrate.storage.scope_guard import ScopeGuard
     from corsi.substrate.storage.snapshot_store import FileRules, ScopeViolation, SnapshotStore, build_snapshot
@@ -786,9 +812,9 @@ def test_darwinx_scope_rejects_unauthorized_write_via_candidate_workspace(tmp_pa
             DirectLLMPatch("Improve harness").optimize(
                 candidate,
                 diagnosis,
-                OptimizeContext(
+                OperatorContext(
                     call_id="c-ro",
-                    model=_model_returning([{"op": "write", "path": "runtime/agent.py", "content": "hacked"}]),
+                    llm=_model_returning([{"op": "write", "path": "runtime/agent.py", "content": "hacked"}]),
                     record=records.__setitem__,
                 ),
             )
@@ -801,9 +827,9 @@ def test_darwinx_scope_rejects_unauthorized_write_via_candidate_workspace(tmp_pa
             DirectLLMPatch("Improve harness").optimize(
                 candidate,
                 diagnosis,
-                OptimizeContext(
+                OperatorContext(
                     call_id="c-noaccess",
-                    model=_model_returning([{"op": "write", "path": "secret/answers.json", "content": "{}"}]),
+                    llm=_model_returning([{"op": "write", "path": "secret/answers.json", "content": "{}"}]),
                     record=records.__setitem__,
                 ),
             )
@@ -814,9 +840,9 @@ def test_darwinx_scope_rejects_unauthorized_write_via_candidate_workspace(tmp_pa
         DirectLLMPatch("Improve harness").optimize(
             candidate,
             diagnosis,
-            OptimizeContext(
+            OperatorContext(
                 call_id="c-ok",
-                model=_model_returning([{"op": "write", "path": "skills/verify/SKILL.md", "content": "# Verify\n"}]),
+                llm=_model_returning([{"op": "write", "path": "skills/verify/SKILL.md", "content": "# Verify\n"}]),
                 record=records.__setitem__,
             ),
         )

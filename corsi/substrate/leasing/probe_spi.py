@@ -36,6 +36,7 @@ class ResourceRequest:
     gang_size: int | None = None
     topology_hint: str | None = None
     preemptible: bool = False
+    logical: bool = False
 
 
 @dataclass(frozen=True)

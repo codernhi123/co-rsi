@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Build context: repository root. Build the framework target in corsi/substrate/container/runtime first.
+# Build context: repository root. Build containers/liteagent.Dockerfile first.
 ARG BASE_IMAGE=corsi-runtime-base:local
 FROM ${BASE_IMAGE}
 USER root

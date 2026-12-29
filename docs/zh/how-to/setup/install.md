@@ -49,7 +49,7 @@ corsi doctor
 说明：
 
 - `corsi doctor` 遵循**只检不建**原则：检查 Python、Docker/Buildx、CPU 架构（Linux `x86_64` 与 Apple Silicon `arm64`）、本机镜像缓存与 `.env` 凭据指引。
-- 默认运行经零镜像统一 ACP 执行，无需构建任何容器镜像。Co-RSI 仅保留可选的精简隔离镜像 `liteagent`（`corsi image build --target liteagent`，标签 `corsi-liteagent:latest`）；旧版 `framework` 与各 Harness 重型镜像（`corsi-codex`、`corsi-claude`、`corsi-dsh`、`corsi-pi`、`corsi-jiuwenswarm`、`corsi-corsi`）均已退役。处于国内源或代理环境时，先导出构建透传变量：`CORSI_BASE_IMAGE_MIRROR`、`CORSI_PIP_INDEX_URL`、`CORSI_APT_MIRROR` 与 `HTTP_PROXY`/`HTTPS_PROXY`。
+- 默认运行经零镜像统一 ACP 执行，无需构建任何容器镜像。需要容器隔离时，可使用标准 OCI CLI 构建可选精简镜像（`docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .`，亦支持 `podman`、`nerdctl`）；旧版 `framework` 与各 Harness 重型镜像（`corsi-codex`、`corsi-claude`、`corsi-dsh`、`corsi-pi`、`corsi-jiuwenswarm`、`corsi-corsi`）均已退役。国内源或代理环境可传入标准参数：`--build-arg UV_DEFAULT_INDEX=...`、`--build-arg UV_INDEX_URL=...` 与 `--build-arg HTTPS_PROXY=...`。
 - 通过 `corsi init --dir demo` 初始化空白可编辑工作区，或用 `corsi example fetch <name> --dest DIR` 按需拉取官方案例（含 `SHA-256` 校验）。
 
 ## 配置模型并检查运行环境
@@ -66,7 +66,7 @@ pip 用户在已激活的环境执行下表的命令。源码用户把命令开�
 
 | 命令 | 预期输出 | 这项检查说明什么 |
 | --- | --- | --- |
-| `corsi --help` | 列出 `doctor`、`init`、`plan`、`prepare`、`run`、`evaluate`、`report`、`example`、`harness`、`image` 等命令 | 当前环境可以启动 CLI |
+| `corsi --help` | 列出 `doctor`、`init`、`plan`、`prepare`、`run`、`evaluate`、`report`、`example`、`harness` 等命令 | 当前环境可以启动 CLI |
 | `corsi harness list` | 列出内置 Harness 能力与支持成熟度（`LiteAgent`、`JiuwenSwarm` 为 GA） | 注册表与后端声明可加载 |
 | `corsi agent check --backend liteagent --format json` | `ready: true` 和 `model_calls: 0` | LiteAgent 的本地资源可以加载。检查只在本地执行，模型变量可以仍显示为未配置。 |
 | `corsi plan --config demo/recipe.yaml --format json` | 显示展开后的计划、字段来源溯源及 `Scope` 边界 | 安装环境可以解析配方并校验算子兼容 |
@@ -105,11 +105,9 @@ Claude Code Task 镜像通过 `corsi[claude]` 安装官方 Agent SDK `0.2.189` �
 
 ### Codex 内核源码实验
 
-源码实验显式选择 `codex-source`。准备命令在仓外目录检出锁定的官方源码、核对 V8 依赖并编译基线。准备过程使用专用 Rust 镜像。评测容器继续使用官方 SDK，并以绝对路径启动候选的二进制。
+源码实验显式选择 `codex-source`。准备命令先检查宿主机 `cargo`、`rustc`（`1.99.1`）、`clang`、`cmake` 及 `os_light` 沙箱（Linux `bwrap` 或 macOS `/usr/bin/sandbox-exec`），随后在仓外目录检出锁定的官方源码、核对 V8 依赖并编译基线；候选构建在断网 `os_light` 沙箱内隔离执行。
 
 ```bash
-docker build -t corsi-codex-source-builder:1.99.1 \
-  -f corsi/harness/codex/source/Dockerfile corsi/harness/codex/source
 corsi agent setup --backend codex-source --directory /absolute/external/codex-source
 ```
 
@@ -121,10 +119,9 @@ corsi agent setup --backend codex-source --directory /absolute/external/codex-so
 
 ### DSH 内核源码实验
 
-在 Docker 原生 Linux 架构上构建专用镜像，并在仓外私有目录显式准备。
+确认宿主机已安装 `node`（v24）、`pnpm`（v11）及 `os_light` 沙箱（Linux `bwrap` 或 macOS `/usr/bin/sandbox-exec`），并在仓外私有目录显式准备。
 
 ```sh
-docker build -t corsi-dsh-node-builder:0.2.2rc2 corsi/harness/dsh/source
 corsi agent setup --backend dsh-source --directory /absolute/private/dsh-source --format json
 ```
 
@@ -132,10 +129,9 @@ corsi agent setup --backend dsh-source --directory /absolute/private/dsh-source 
 
 ### Pi 内核源码实验
 
-在 Docker 原生 Linux 架构上构建专用镜像，并在仓外私有目录显式准备。
+确认宿主机已安装 `node`（v24）、`npm`（v11）及 `os_light` 沙箱（Linux `bwrap` 或 macOS `/usr/bin/sandbox-exec`），并在仓外私有目录显式准备。
 
 ```sh
-docker build -t corsi-pi-node-builder:1.6.0 corsi/harness/pi/source
 corsi agent setup --backend pi-source --directory /absolute/private/pi-source --format json
 ```
 
@@ -145,7 +141,7 @@ Claude Code 的公开发行物包含 SDK 和 CLI。闭源内核的 `claude-sourc
 
 ### JiuwenSwarm 源码与 Worker
 
-从源码自动构建 JiuwenSwarm 镜像时，可设置 `CORSI_JIUWENSWARM_SOURCE_CACHE`，指向符合 `corsi agent setup --source-cache` 约定的本机 Git 缓存目录。各仓库须包含后端锁定的提交。镜像构建通过只读上下文使用缓存，依赖安装仍受锁文件约束。
+离线或复用本地 Git 缓存准备 JiuwenSwarm 源码环境时，直接在宿主机执行 `corsi agent setup --backend jiuwenswarm-source --source-cache <DIR>`（各仓库须包含后端锁定的提交），并在需要时通过 `CORSI_JIUWENSWARM_SOURCE_ARTIFACTS` 指向构建产物目录。
 
 固定内核 Target 沿用已有 JiuwenSwarm 环境和原生资源。JiuwenSwarm Worker 统一通过 ACP（`execution: acp`）或托管环境进程（`execution: process`）执行，旧版 `execution: broker` 与 `corsi-jiuwenswarm:latest` 镜像已退役。可在顶层 `worker` 下覆盖预算配置。
 

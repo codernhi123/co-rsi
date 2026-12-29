@@ -5,6 +5,7 @@ import importlib.metadata
 import os
 import re
 import sys
+
 import tomllib
 
 from corsi.harness.assets import asset
@@ -24,12 +25,28 @@ def _openjiuwen_requirement(dependencies):
     raise ValueError("Project declaration is missing openjiuwen dependency")
 
 
+def _load_project_metadata() -> dict:
+    try:
+        return tomllib.loads(asset("framework-project").read_text(encoding="utf-8"))["project"]
+    except FileNotFoundError:
+        meta = importlib.metadata.metadata("corsi")
+        requires_python = meta.get("Requires-Python") or ">=3.11,<3.14"
+        all_reqs = list(meta.get_all("Requires-Dist") or ())
+        core_deps = [raw for raw in all_reqs if "; extra ==" not in raw]
+        opt_deps = [raw.split(";", 1)[0].strip() for raw in all_reqs if "openjiuwen" in raw and "; extra ==" in raw]
+        return {
+            "requires-python": requires_python,
+            "dependencies": core_deps,
+            "optional-dependencies": {"openjiuwen": opt_deps},
+        }
+
+
 def check(backend="liteagent", *, environment=None, cancelled=lambda: False):
     from corsi.harness.registry import harness, resolve
     from corsi.substrate.diagnostics import host_checks
 
     selected = harness(backend)
-    project = tomllib.loads(asset("framework-project").read_text(encoding="utf-8"))["project"]
+    project = _load_project_metadata()
     all_deps = list(project.get("dependencies", ())) + list(
         project.get("optional-dependencies", {}).get("openjiuwen", ())
     )

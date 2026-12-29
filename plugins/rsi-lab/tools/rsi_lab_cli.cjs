@@ -7,22 +7,33 @@ const { parseArgs } = require("node:util");
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function request(argv) {
-  const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    root: { type: "string" }, port: { type: "string", default: "19000" },
-    timeout: { type: "string", default: "180000" },
-    name: { type: "string" }, experiment: { type: "string" },
-    image: { type: "string" }, "env-file": { type: "string" }, steps: { type: "string" },
-    container: { type: "string" }, "run-dir": { type: "string" },
-    execute: { type: "boolean", default: false }, confirm: { type: "boolean", default: false },
-    help: { type: "boolean", default: false },
-  } });
+  const { values: v, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      root: { type: "string" },
+      port: { type: "string", default: "19000" },
+      timeout: { type: "string", default: "180000" },
+      name: { type: "string" },
+      experiment: { type: "string" },
+      image: { type: "string" },
+      "env-file": { type: "string" },
+      steps: { type: "string" },
+      container: { type: "string" },
+      "run-dir": { type: "string" },
+      execute: { type: "boolean", default: false },
+      confirm: { type: "boolean", default: false },
+      help: { type: "boolean", default: false },
+    },
+  });
   if (v.help) return null;
   const action = positionals[0];
-  const routes = { start: "/api/start", adopt: "/api/adopt", list: "/api/runs",
-    detail: "/api/run", stop: "/api/stop" };
-  if (positionals.length !== 1 || !Object.hasOwn(routes, action)) throw new Error("需要指定 start、adopt、list、detail 或 stop");
+  const routes = { start: "/api/start", adopt: "/api/adopt", list: "/api/runs", detail: "/api/run", stop: "/api/stop" };
+  if (positionals.length !== 1 || !Object.hasOwn(routes, action))
+    throw new Error("需要指定 start、adopt、list、detail 或 stop");
   if (!v.root) throw new Error("需要 --root 指定平台绝对路径");
-  const port = Number(v.port), timeout = Number(v.timeout);
+  const port = Number(v.port);
+  const timeout = Number(v.timeout);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port 必须为有效端口");
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > MAX_TIMEOUT_MS) {
     throw new Error(`--timeout 必须为 1..${MAX_TIMEOUT_MS} 之间的整数毫秒`);
@@ -40,11 +51,16 @@ function request(argv) {
     if (v["env-file"]) body.env_file = v["env-file"];
     if (v.steps) {
       body.steps = v.steps.split(",");
-      if (body.steps.some(step => !["prepare", "init", "run"].includes(step))) throw new Error("--steps 使用 prepare,init,run 的子集");
+      if (body.steps.some((step) => !["prepare", "init", "run"].includes(step)))
+        throw new Error("--steps 使用 prepare,init,run 的子集");
     }
   }
   if (action === "adopt") Object.assign(body, { container: v.container, run_dir: v["run-dir"] });
-  return { port, timeout, params: { method: ["list", "detail"].includes(action) ? "GET" : "POST", path: routes[action], body } };
+  return {
+    port,
+    timeout,
+    params: { method: ["list", "detail"].includes(action) ? "GET" : "POST", path: routes[action], body },
+  };
 }
 
 function isObject(value) {
@@ -62,18 +78,24 @@ function callGateway({ port, timeout, params }) {
       clearTimeout(timer);
       // Do not wait for a broken peer's close handshake to finish the CLI.
       ws.close();
-      if (error) reject(error); else resolve(payload);
+      if (error) reject(error);
+      else resolve(payload);
     };
     const timer = setTimeout(() => finish(new Error("Gateway 请求超时；请先查询运行状态再重试变更")), timeout);
     ws.addEventListener("open", () => {
       ws.send(JSON.stringify({ type: "req", id, method: "plugin.rsi_lab.http", params }));
     });
-    ws.addEventListener("message", message => {
+    ws.addEventListener("message", (message) => {
       let frame;
-      try { frame = JSON.parse(message.data); } catch { return; }
+      try {
+        frame = JSON.parse(message.data);
+      } catch {
+        return;
+      }
       if (!isObject(frame) || frame.type !== "res" || frame.id !== id) return;
       if (!frame.ok) finish(new Error(frame.error || frame.code || "Gateway 拒绝请求"));
-      else if (!isObject(frame.payload) || typeof frame.payload.success !== "boolean") finish(new Error("Gateway 响应格式无效"));
+      else if (!isObject(frame.payload) || typeof frame.payload.success !== "boolean")
+        finish(new Error("Gateway 响应格式无效"));
       else finish(null, frame.payload);
     });
     ws.addEventListener("error", () => finish(new Error("无法连接本地 WorkSwarm Gateway；请确认已启动并加载 RSI Lab")));
@@ -85,10 +107,12 @@ async function main(argv) {
   try {
     const operation = request(argv);
     if (!operation) {
-      process.stdout.write("Usage: node rsi_lab_cli.cjs --root <absolute-path> [--port 19000] <start|adopt|list|detail|stop> [options]\n"
-        + "start --name NAME --experiment YAML [--image IMAGE] [--env-file PATH] [--steps prepare,init,run] [--execute --confirm]\n"
-        + "adopt --name NAME --container NAME_OR_ID --run-dir /absolute/container/run\n"
-        + `detail/stop --name NAME; --timeout MILLISECONDS (1..${MAX_TIMEOUT_MS}, default 180000)\n`);
+      process.stdout.write(
+        "Usage: node rsi_lab_cli.cjs --root <absolute-path> [--port 19000] <start|adopt|list|detail|stop> [options]\n" +
+          "start --name NAME --experiment YAML [--image IMAGE] [--env-file PATH] [--steps prepare,init,run] [--execute --confirm]\n" +
+          "adopt --name NAME --container NAME_OR_ID --run-dir /absolute/container/run\n" +
+          `detail/stop --name NAME; --timeout MILLISECONDS (1..${MAX_TIMEOUT_MS}, default 180000)\n`,
+      );
       return 0;
     }
     const result = await callGateway(operation);
@@ -100,8 +124,9 @@ async function main(argv) {
   }
 }
 
-if (require.main === module) main(process.argv.slice(2)).then(code => {
-  // Flush the JSON before exiting; a dead peer must not prolong close handshake.
-  process.stdout.write("", () => process.exit(code));
-});
+if (require.main === module)
+  main(process.argv.slice(2)).then((code) => {
+    // Flush the JSON before exiting; a dead peer must not prolong close handshake.
+    process.stdout.write("", () => process.exit(code));
+  });
 module.exports = { request, callGateway, main };

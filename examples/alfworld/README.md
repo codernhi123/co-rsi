@@ -4,7 +4,7 @@
 
 [配方](tsi.yaml) 仅编辑 `skills/alfworld/SKILL.md`。按 SkillOpt `a192a6fb0ac343babb1d2a00226b0cef550aa2a9` 的 `data/alfworld_path_split` 发布顺序固定 Train 39、Val 18、Test 134。[SkillOpt 论文 §4](https://arxiv.org/html/2605.23904v2) 写明选版 140 题，测试 134 题。本配方采用[作者发布清单](https://github.com/microsoft/SkillOpt/tree/a192a6fb0ac343babb1d2a00226b0cef550aa2a9/data/alfworld_path_split)的 18 题选版和 134 题测试，与 [SkillAdam 主实验清单](https://github.com/ruc-datalab/SkillAdam/blob/b6c9640f7a9e0d5e3a500c25bc4e6369eeca78f1/skilladam/data/profiles/alfworld_main_results.json) 逐项同序。不能据此声称复现了论文的 140 题选版。训练一轮分 20 和 19 题两批，seed 42。Val 仅做基线和准入，Test 仅对最终版本审计。
 
-[官方游戏包](https://github.com/alfworld/alfworld/releases/download/0.4.2/json_2.1.3_tw-pddl.zip) 内部目录为 `json_2.1.1/{train,valid_seen,valid_unseen}`。[pins.txt](../../adapters/benchmarks/alfworld/pins.txt) 依次保存发布 ID、包内路径 SHA-256、仅保留 grammar 和 PDDL 域及问题的规范 JSON SHA-256。准备阶段丢弃 walkthrough。执行侧给模型注入候选 Skill 和初始观察，仅开放动作工具及内置 Skill 读取。每题最多 50 次环境动作，评分独立重放并取 TextWorld 的 `won`。证据损坏、模拟器异常或用量缺失会中止。Gate 按 `success` 严格提升、已解题全部保留、观测 `tokens` 不超过两倍判断。
+[官方游戏包](https://github.com/alfworld/alfworld/releases/download/0.4.2/json_2.1.3_tw-pddl.zip) 内部目录为 `json_2.1.1/{train,valid_seen,valid_unseen}`。[pins.txt](../../corsi/adapters/benchmark/alfworld/pins.txt) 依次保存发布 ID、包内路径 SHA-256、仅保留 grammar 和 PDDL 域及问题的规范 JSON SHA-256。准备阶段丢弃 walkthrough。执行侧给模型注入候选 Skill 和初始观察，仅开放动作工具及内置 Skill 读取。每题最多 50 次环境动作，评分独立重放并取 TextWorld 的 `won`。证据损坏、模拟器异常或用量缺失会中止。Gate 按 `success` 严格提升、已解题全部保留、观测 `tokens` 不超过两倍判断。
 
 ## 准备
 
@@ -16,7 +16,7 @@ mkdir -p "$D"
 curl -fL --max-filesize 40000000 https://github.com/alfworld/alfworld/releases/download/0.4.2/json_2.1.3_tw-pddl.zip -o "$D/games.zip"
 echo "5df77ea759f2211a4106082839ddbbb790f1ba4e7d097ed732cf453f72aa36cf  $D/games.zip" | shasum -a 256 -c -
 python3.12 -m venv "$D/venv"
-"$D/venv/bin/python" -m pip install -r adapters/benchmarks/alfworld/requirements.txt
+"$D/venv/bin/python" -m pip install -r corsi/adapters/benchmark/alfworld/requirements.txt
 ```
 
 上述安装步骤适用于 Linux。Apple Silicon 用户需另行准备兼容的 TextWorld PDDL 环境，并将 `evaluation.benchmark.config.alfworld_python` 指向该环境的解释器。
@@ -34,7 +34,7 @@ python3.12 -m venv "$D/venv"
   P="$PWD/.venv/bin/python"
   C=examples/alfworld/tsi.yaml
   R="$(mktemp -d)"
-  "$P" -m pytest -q tests/{unit_tests,system_tests}/adapters/benchmarks/alfworld
+  "$P" -m pytest -q tests/{unit_tests,system_tests}/adapters/benchmark/alfworld
   "$P" -m corsi doctor --experiment "$C" --components --format json
   "$P" -m corsi prepare --config "$C" --output "$R/experiment" --offline
   "$P" -m corsi doctor --recipe "$R/experiment/input/recipe.yaml" --components --format json

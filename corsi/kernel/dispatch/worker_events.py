@@ -20,7 +20,7 @@ from corsi.substrate.telemetry.observation_stream import (
 
 
 def collect_worker_events(events, directory, context):
-    if events is None or context is None:
+    if events is None or context is None or getattr(events, "archive", None) is None:
         return
     execution_id = context["execution_id"]
     token = hashlib.sha256(execution_id.encode()).hexdigest()

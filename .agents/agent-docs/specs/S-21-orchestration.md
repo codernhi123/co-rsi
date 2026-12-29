@@ -13,8 +13,9 @@ files:
 - corsi/orchestration/orchestrator/default.py
 - corsi/orchestration/orchestrator/composite.py
 - corsi/orchestration/runtime.py
-- corsi/orchestration/search.py
-- corsi/orchestration/operators.py
+- corsi/kernel/scheduling/stream.py
+- corsi/orchestration/primitives.py
+- corsi/orchestration/lifecycle.py
 - corsi/algorithm/gepa/orchestrator.py
 - corsi/algorithm/skillopt/orchestrator.py
 - corsi/algorithm/skillopt/config.py
@@ -105,7 +106,7 @@ Optimize 通过候选工作区接口写入独立副本。框架按冻结的 `wor
 
 ## 5 受管调用身份与批量结果
 
-OrchestrationRuntime 已提供 call、map、load_state 和 save_state。BoundOperator 绑定阶段、输入适配及结果校验，供内置编排调用既有算子接口。
+OrchestrationRuntime 已提供 `compute`、`edit`、`rollout`、`evaluate`、`retain`、`submit_compute`、`submit_edit`、`map_ops`、`work_stream`、`load_state` 和 `save_state`，统一收口到单轨正交原语与 `RunState`；旧 `BoundOperator` / `OperatorBindings` / `runtime.call` / `runtime.map` 已移除。
 
 call 在执行前检查尝试已开始，并保存调用标识、输入及实现身份。同一标识对应不同输入时报冲突，已提交结果可复用。输入字典的键顺序不影响身份，列表顺序、元组和模型类型仍参与身份比较。map 按冻结计划调度并按输入顺序返回 CallResult（默认并发度为 1）；普通执行或输出错误保存在对应结果中，并记录独立调用的失败事实，预算及运行级异常继续传播。批量长度不匹配、重复标识及保留前缀标识在执行前拒绝。每次 Optimize 按逻辑调用键创建独立工作区，至多返回一个候选；内容相同的候选可以拥有相同快照身份，调用与工作区仍相互独立。
 
@@ -170,7 +171,7 @@ map(operator, *, inputs, keys, batch_key=None, max_concurrency=None) 在执行�
 
 每个逻辑调用先核对原输入及实现，再读取 call:<key>:terminal。成功终态保存反序列化所需的最终值；失败终态保存结构化错误类别、原因及适用的执行结果或 Scope 违规细节。Runtime 重建原错误对象，不重新调用算子、重复执行后处理或再次消耗恢复次数。预算、取消、记录故障和执行状态未知属于运行控制或基础设施异常，不冻结为业务失败。
 
-BoundOperator.complete 是逻辑调用的一部分。算子阶段结果已经保存但后处理尚未完成时，复用阶段输出并继续同一 evaluation_id 的逐项恢复；后处理完成后才保存调用终态。call_result 正式事实引用该终态产物，阶段与角色保存在 metadata，不能与 stage_result 混为同一个完成边界。按 stage 查询保持阶段事实的既有语义，算法历史不直接读取调用终态和管理轨迹。
+正交原语调用通过 `prim:compute:{key}`、`prim:edit:{key}` 与 `prim:meta:{key}` 持久化完成边界，并在 `call_result` 中引用终态产物；阶段与角色保存在 metadata，按 stage 查询保持阶段事实的既有语义，算法历史不直接读取调用终态和管理轨迹。
 
 ### 12.2 调度与兼容
 

@@ -21,17 +21,15 @@ from corsi.contracts.models import (
     CachedRollout,
     RolloutPlan,
     ScopeSpec,
-    Stage,
     VersionSummary,
 )
+from corsi.contracts.recipe import orchestrator_ref
 from corsi.contracts.validation import (
     InvalidEvaluationResult,
     InvalidOperatorOutput,
-    validate_optimize_result,
 )
 from corsi.kernel.dispatch.worker import (
     ExecutionFailed,
-    ExecutionUncertain,
     ProcessExecutor,
     decode,
     encode,
@@ -41,15 +39,12 @@ from corsi.kernel.evaluation.evaluation_records import EvaluationRecorder, manua
 from corsi.kernel.evaluation.evaluator import Evaluator, operator_feedback
 from corsi.kernel.state.journal import Journal
 from corsi.substrate.metering.llm_meter import BudgetExhausted, UsageMeter, UsageRecorder
-from corsi.substrate.storage._archive_storage import artifact_digest
 from corsi.substrate.storage.change_summary import conditions_id
 from corsi.substrate.storage.run_events import event_operation, for_archive
 from corsi.substrate.storage.scope_guard import ScopeGuard
-from corsi.substrate.storage.snapshot_store import CandidateDirectory, ScopeViolation
-from corsi.substrate.storage.workspace_manager import force_rmtree
 from corsi.substrate.telemetry.runtime_logging import emit, logged_run
 
-from .scheduling import CallBatch, ExecutionRequest
+from .scheduling import CallBatch
 
 _TRAIN_RECOVERY_SOURCE = re.compile(r"(attempt-(?:0|[1-9][0-9]*)):train")
 _TRAIN_RECOVERY_DESTINATION = re.compile(r"attempt-(?:0|[1-9][0-9]*):train:recovery:[1-9][0-9]*")
@@ -98,6 +93,49 @@ def operator_class(spec):
     for name in spec["name"].split("."):
         cls = getattr(cls, name)
     return cls
+
+
+def _should_record_val_score(split: object, report: object) -> bool:
+    if split != "val" or not isinstance(report, dict):
+        return False
+    return report.get("complete") is True and report.get("metrics") is not None
+
+
+def _validate_operator_specs(operators, operator_kinds=None):
+    legacy_methods = dict(
+        select="select",
+        rollout="plan_rollout",
+        diagnose="diagnose",
+        optimize="optimize",
+        filter="check",
+        gate="decide",
+    )
+    kinds = operator_kinds or {}
+    validated = {}
+    for key, spec in operators.items():
+        base_key = kinds.get(key) or (key.rsplit(".", 1)[-1] if key.startswith("stage.") else key)
+        if isinstance(spec, list):
+            if base_key != "filter":
+                raise ValueError(f"Only 'filter' accepts a list of operators, got {key!r}")
+            items = []
+            for item in spec:
+                cls = operator_class(item)
+                method = "check" if callable(getattr(cls, "check", None)) else "run"
+                items.append(implementation(item, method))
+            validated[key] = items
+            continue
+        cls = operator_class(spec)
+        if base_key not in legacy_methods:
+            validated[key] = implementation(spec, "run")
+            continue
+        legacy = legacy_methods[base_key]
+        if callable(getattr(cls, legacy, None)):
+            validated[key] = implementation(spec, legacy)
+        elif base_key == "optimize" and callable(getattr(cls, "edit", None)):
+            validated[key] = implementation(spec, "edit")
+        else:
+            validated[key] = implementation(spec, "run")
+    return validated
 
 
 def implementation(spec, method):
@@ -153,7 +191,10 @@ class Kernel:
         checkpoint=lambda _: None,
         validate_candidate=None,
     ):
-        operators = {k: dict(v) for k, v in operators.items()}
+        operators = {
+            k: ([dict(item) for item in v] if isinstance(v, list) else dict(v))
+            for k, v in operators.items()
+        }
         from corsi.orchestration.assembly import operator_slots
         from corsi.orchestration.orchestrator import legacy_flow
 
@@ -164,28 +205,36 @@ class Kernel:
             if orchestrator is not None
             else legacy_flow(multi_candidate=multi_candidate, population=population, ace=ace, ahe=ahe)
         )
-        configurable, fixed = operator_slots(flow["use"])
-        required_roles = (set(configurable) & {stage.value for stage in Stage}) | set(fixed)
+        orch_ref = orchestrator_ref(flow)
+        configurable, fixed = operator_slots(orch_ref)
+        required_roles = set(configurable) | set(fixed)
         from corsi.orchestration.assembly import load as load_orchestrator
 
-        entry = load_orchestrator(flow["use"])
+        entry = load_orchestrator(orch_ref)
+        allow_extended = entry.allow_extended_readonly_roles
         extract_extra = getattr(entry, "extract_stage_operators", None)
-        extra_roles = set(extract_extra(flow.get("config", {}))[0]) if extract_extra else set()
+        extra_ops, extra_kinds = extract_extra(flow.get("config", {})) if extract_extra else ({}, {})
+        extra_roles = set(extra_ops)
+        all_operator_kinds = {**(getattr(entry, "operator_kinds", None) or {}), **extra_kinds}
         expected_roles = required_roles | extra_roles
-        if set(operators) != expected_roles:
-            raise ValueError(f"{flow['use']} requires operator bindings {sorted(expected_roles)}")
+        if allow_extended:
+            if not (expected_roles <= set(operators)):
+                raise ValueError(f"{orch_ref.display_name} requires operator bindings {sorted(expected_roles)}")
+        elif set(operators) != expected_roles:
+            raise ValueError(f"{orch_ref.display_name} requires operator bindings {sorted(expected_roles)}")
         if fixed:
             from corsi.orchestration.registry import builtin_registry
 
             for stage, binding in fixed.items():
-                entry = builtin_registry().resolve(stage, binding["use"])
                 stage_op = operators.get(stage)
                 if stage_op is None:
                     raise KeyError(stage)
-                if (stage_op["module"], stage_op["name"]) != (
-                    entry.module,
-                    entry.implementation,
-                ):
+                if "use" in binding:
+                    fixed_entry = builtin_registry().resolve(stage, binding["use"])
+                    expected_pair = (fixed_entry.module, fixed_entry.implementation)
+                else:
+                    expected_pair = (binding.get("module"), binding.get("name") or "Orchestrator")
+                if (stage_op["module"], stage_op["name"]) != expected_pair:
                     raise ValueError(f"orchestrator.operators.{stage} implementation is fixed")
         if not implementation_id or type(max_attempts) is not int or max_attempts < 0:
             raise ValueError("Invalid run identity or attempt limit")
@@ -193,7 +242,11 @@ class Kernel:
             raise ValueError("Invalid recovery limit")
         from corsi.substrate.configuration import stage_overrides as normalize_overrides
 
-        overrides = normalize_overrides({} if stage_overrides is None else stage_overrides, stage_timeout)
+        overrides = normalize_overrides(
+            {} if stage_overrides is None else stage_overrides,
+            stage_timeout,
+            extra_stages=tuple(operators),
+        )
         if total_timeout is not None and (not math.isfinite(total_timeout) or total_timeout <= 0):
             raise ValueError("Invalid run timeout")
         if type(run_seed) is not int:
@@ -241,20 +294,7 @@ class Kernel:
             primary_metric=primary_metric,
             run_seed=run_seed,
             model=None if model is None else dict(model, client=implementation(model["client"], "invoke")),
-            operators={
-                k: implementation(
-                    v,
-                    dict(
-                        select="select",
-                        rollout="plan_rollout",
-                        diagnose="diagnose",
-                        optimize="optimize",
-                        filter="check",
-                        gate="decide",
-                    )[k.rsplit(".", 1)[-1] if k.startswith("stage.") else k],
-                )
-                for k, v in operators.items()
-            },
+            operators=_validate_operator_specs(operators, operator_kinds=all_operator_kinds),
             target=implementation(target, "execute"),
             benchmark=implementation(benchmark, "grade"),
             tasks=encode(tasks),
@@ -342,8 +382,21 @@ class Kernel:
         self.executor.run_id = archive.run_id
         self.deadline = None
         self.active_stage = "select"
+        from corsi.kernel.hooks import GovernanceHooks
         from corsi.kernel.hotfix import RoundConfiguration
+        from corsi.kernel.state.run_state import RunState
 
+        slot_timeouts: dict[str, float] = {}
+        for slot_name, override in overrides.items():
+            if isinstance(override, dict) and override.get("timeout") is not None:
+                slot_timeouts[slot_name] = float(override["timeout"])
+        self.hooks = GovernanceHooks(default_timeout=float(stage_timeout), slot_timeouts=slot_timeouts)
+        self.run_state = RunState(
+            archive=self.archive,
+            journal=self.journal,
+            snapshots=self.snapshots,
+            scope=self.scope,
+        )
         self.round_configuration = RoundConfiguration(self)
 
     def close(self):
@@ -356,6 +409,28 @@ class Kernel:
             coordinator = getattr(self, "coordinator", None)
             if coordinator is not None:
                 coordinator.close()
+
+    def budget_snapshot(self):
+        """Return a read-only point-in-time snapshot of the metering budget."""
+        from corsi.contracts.models import BudgetSnapshot
+
+        stop = self._stop()
+        if self.meter is None:
+            return BudgetSnapshot(exhausted=stop == "budget_exhausted", stop_reason=stop)
+        summary = self.meter.summary()
+        cost_limit = (
+            float(self.meter.cost_limit)
+            if self.meter.cost_limit is not None and not self.meter.cost_limit_ignored_reason
+            else None
+        )
+        return BudgetSnapshot(
+            tokens_used=int(summary.get("known_tokens", 0)),
+            token_limit=self.meter.token_limit,
+            cost_used=float(summary.get("complete_cost", 0.0)),
+            cost_limit=cost_limit,
+            exhausted=stop == "budget_exhausted",
+            stop_reason=stop,
+        )
 
     def stop_reason(self):
         """Return the current cancellation or budget stop reason."""
@@ -373,443 +448,6 @@ class Kernel:
                 return "budget_exhausted"
         return None
 
-    @event_operation
-    def _stage(self, *args, **kwargs):
-        return self.coordinator.run_calls([lambda: self._stage_steps(*args, **kwargs)])[0]
-
-    def operator_steps(
-        self,
-        attempt,
-        stage,
-        args,
-        validate,
-        *,
-        parent=None,
-        call_key=None,
-        role=None,
-        scope_spec=None,
-    ):
-        """Drive one bound operator through the managed stage scheduler."""
-        return self._stage_steps(
-            attempt,
-            stage,
-            args,
-            validate,
-            parent=parent,
-            call_key=call_key,
-            role=role,
-            scope_spec=scope_spec,
-        )
-
-    def _stage_steps(
-        self,
-        attempt,
-        stage,
-        args,
-        validate,
-        *,
-        parent=None,
-        call_key=None,
-        role=None,
-        scope_spec=None,
-    ):
-        self.active_stage = stage
-        role = role or stage
-        effective_scope_guard = ScopeGuard(ScopeSpec(**scope_spec)) if scope_spec is not None else self.scope
-        effective_scope_dict = scope_spec if scope_spec is not None else self.config["scope"]
-        key = call_key or f"{attempt}:{stage}"
-        committed = self.journal.get(key)
-        if committed is not None:
-            emit("stage_reused", attempt_id=attempt, stage=stage)
-            self._record_stage(attempt, stage, decode(committed["value"]), call_key=key, role=role)
-            if stage == "optimize":
-                for ordinal in range(self.config["max_retries"] + 1):
-                    started = self.journal.get(f"{key}:start:{ordinal}")
-                    if started is not None and started["workspace"]:
-                        ws = started["workspace"]
-                        if Path(ws["path"]).exists() or ws.get("lease_id"):
-                            self.executor.recover(started["execution_id"])
-                            self._release_optimize_workspace(ws)
-            return decode(committed["value"])
-        emit("stage_started", attempt_id=attempt, stage=stage, call_id=key)
-        environment = self.component_environment(role) if hasattr(self, "component_environment") else None
-        # Initial bindings also get stable state storage. Keep this out of the
-        # public call input identity so pre-hotfix archives remain replayable.
-        if args and dataclasses.is_dataclass(args[-1]) and hasattr(args[-1], "config"):
-            revision = self.round_configuration.components.get(role, 0)
-            directory = self.archive.directory / "component-state" / role / str(revision)
-            directory.mkdir(parents=True, exist_ok=True)
-            context_config = dict(args[-1].config, component_state_dir=str(directory), component_revision=revision)
-            session = self.operators[role].get("config", {}).get("session")
-            if isinstance(session, dict) and session.get("enabled") is True:
-                context_config.update(
-                    run_id=self.archive.run_id,
-                    worker_session=json.dumps([self.archive.run_id, stage, role, revision]),
-                    worker_session_call=key,
-                    worker_session_attempt=attempt,
-                )
-            args = [*args[:-1], dataclasses.replace(args[-1], config=context_config)]
-        probe_service = None
-        history_service = None
-        if stage == "diagnose" and self.operators[role].get("config", {}).get("history_enabled", False):
-            from corsi.kernel.state.history import HistoryService
-
-            binding = self.operators[role]
-            diagnoser = operator_class(binding)
-            proposal_only = getattr(diagnoser, "comparable_train_history", False)
-            if proposal_only or not getattr(diagnoser, "train_only_context", False):
-                paths = binding["config"]["optimization_object"]["paths"] if proposal_only else None
-                history_service = HistoryService(
-                    self,
-                    parent_id=parent.snapshot_id,
-                    proposal_paths=paths,
-                    experiences=args[-1].experiences,
-                    config=binding["config"],
-                )
-        if stage == "optimize" and self.operators[role].get("config", {}).get("history_enabled", False):
-            from corsi.kernel.state.history import HistoryService
-
-            boundary_key = f"{key}:history-boundary"
-            boundary = self.journal.get(boundary_key)
-            if boundary is None:
-                records = self.archive.history()
-                boundary = self.journal.put(boundary_key, {"sequence": records[-1]["sequence"] if records else 0})
-            history_service = HistoryService(
-                self,
-                parent_id=parent.snapshot_id,
-                config=self.operators[role]["config"],
-                train_feedback_only=True,
-                snapshot_scope=effective_scope_guard,
-                through_sequence=boundary["sequence"],
-            )
-        effective_timeout = (
-            self.config.get("stage_overrides", {}).get(stage, {}).get("timeout", self.config["stage_timeout"])
-        )
-        timing = self.journal.get(f"{key}:deadline")
-        if timing is None:
-            previous = self.journal.get(f"{key}:start:0")
-            started_at = time.time() if previous is None else previous.get("started_at")
-            if type(started_at) not in (int, float) or not math.isfinite(started_at) or started_at <= 0:
-                # A completed, terminated result can still be committed; only
-                # new dispatch requires recoverable timing evidence.
-                started_at = None
-            timing = (
-                None
-                if started_at is None
-                else self.journal.put(
-                    f"{key}:deadline",
-                    dict(
-                        started_at=started_at,
-                        effective_timeout=effective_timeout,
-                        deadline=min(
-                            started_at + effective_timeout,
-                            self.deadline if self.deadline is not None else math.inf,
-                        ),
-                    ),
-                )
-            )
-        stage_deadline = timing["deadline"] if timing is not None else None
-        if stage == "filter":
-            from corsi.kernel.evaluation.probe import ProbeService
-
-            probe_service = ProbeService(self, attempt, args[0].snapshot_id, args[1].snapshot_id, stage_deadline)
-        for ordinal in range(self.config["max_retries"] + 1):
-            execution_id = f"{self.archive.run_id}:{key}:{ordinal}"
-            start_key = f"{key}:start:{ordinal}"
-            started = self.journal.get(start_key)
-            workspace = None
-            fresh = started is None
-            if fresh:
-                if self.coordinator.cancellation_requested():
-                    raise BudgetExhausted("cancelled")
-                if stage_deadline is None:
-                    raise ExecutionUncertain("Stage start time cannot be established")
-                if time.time() >= stage_deadline:
-                    raise ExecutionFailed(dict(status="timeout", reason="Stage deadline reached", retryable=False))
-                stop = self._stop()
-                if stop:
-                    raise BudgetExhausted(stop)
-                if stage == "optimize":
-                    lease_id = hashlib.sha256(execution_id.encode()).hexdigest()
-                    existing_lease = self.snapshots.workspaces.get_lease(lease_id)
-                    if existing_lease is not None and existing_lease.state in ("provisioning", "active", "releasing"):
-                        self.snapshots.release_workspace(
-                            lease_id,
-                            archive_callback=lambda ws_dir, lease: archive_workspace_artifacts(
-                                self.archive, ws_dir, lease
-                            ),
-                        )
-                    legacy_path = self.archive.directory / "workspaces" / lease_id
-                    if legacy_path.exists():
-                        force_rmtree(legacy_path)
-                    managed = self.snapshots.provision_workspace(
-                        parent,
-                        effective_scope_guard,
-                        workspace_parent=self.archive.directory / "workspaces",
-                        lease_id=lease_id,
-                        execution_id=execution_id,
-                    )
-                    workspace = dict(
-                        path=str(managed.path),
-                        lease_id=managed.lease.lease_id,
-                        parent_id=parent.snapshot_id,
-                        scope=effective_scope_dict,
-                    )
-                    if self.operators[role].get("workspace") is not None:
-                        workspace["policy"] = self.operators[role]["workspace"]
-                started = self.journal.put(
-                    start_key,
-                    dict(
-                        execution_id=execution_id,
-                        ordinal=ordinal,
-                        started_at=time.time(),
-                        args=encode(args),
-                        workspace=workspace,
-                    ),
-                )
-                self.checkpoint(f"{stage}:started")
-            else:
-                workspace = started["workspace"]
-            recovered = None if fresh else self.executor.recover(execution_id)
-            if not fresh and recovered is None:
-                result = dict(
-                    execution_id=execution_id,
-                    status="failed",
-                    reason="Launch was not confirmed",
-                    retryable=True,
-                )
-            else:
-                result = (
-                    recovered
-                    if recovered is not None
-                    else (
-                        yield ExecutionRequest(
-                            (
-                                execution_id,
-                                self.operators[role],
-                                self._gate_method(stage, role)
-                                or {
-                                    "select": "select",
-                                    "rollout": "plan_rollout",
-                                    "diagnose": "diagnose",
-                                    "optimize": "optimize",
-                                    "filter": "check",
-                                    "gate": "decide",
-                                }[stage],
-                                decode(started["args"]),
-                            ),
-                            dict(
-                                timeout=effective_timeout,
-                                deadline=stage_deadline,
-                                event_context=dict(
-                                    run_id=self.archive.run_id,
-                                    call_id=key,
-                                    attempt_id=attempt,
-                                    execution_id=execution_id,
-                                    trace_id=hashlib.sha256(self.archive.run_id.encode()).hexdigest()[:32],
-                                    span_id=hashlib.sha256(execution_id.encode()).hexdigest()[:16],
-                                    parent_span_id=hashlib.sha256(key.encode()).hexdigest()[:16],
-                                ),
-                                probe_service=probe_service,
-                                **({"history_service": history_service} if history_service is not None else {}),
-                                workspace=workspace,
-                                model=self._model_configuration(
-                                    attempt,
-                                    stage,
-                                    parent,
-                                    execution_id,
-                                    role=role,
-                                ),
-                                **({"environment": environment} if environment else {}),
-                                **(
-                                    {"trainer": self._trainer_configuration(attempt, stage, parent, execution_id)}
-                                    if self.trainer is not None and stage in ("diagnose", "optimize")
-                                    else {}
-                                ),
-                                cancelled=self.cancelled,
-                            ),
-                        )
-                    )
-                )
-            collect_usage(self.executor, self.archive, self.meter)
-            execution_path = self.executor.directory / hashlib.sha256(execution_id.encode()).hexdigest()
-            artifacts = [
-                dict(
-                    path=path.relative_to(self.archive.directory).as_posix(),
-                    sha256=artifact_digest(self.archive.directory, path.relative_to(self.archive.directory).as_posix()),
-                )
-                for path in sorted((execution_path / "artifacts").glob("*.json"))
-            ]
-            if artifacts:
-                self.journal.event(
-                    f"{key}:artifacts:{ordinal}",
-                    "runtime_recorded",
-                    artifacts=artifacts,
-                    metadata=dict(execution_id=execution_id),
-                )
-            saved_result = self.journal.get(f"{key}:execution:{ordinal}")
-            if saved_result is not None:
-                result = saved_result
-            self.journal.put(f"{key}:execution:{ordinal}", result)
-            self.checkpoint(f"{stage}:result")
-            if result["status"] != "completed":
-                if workspace:
-                    self._release_optimize_workspace(workspace)
-                if stage_deadline is None:
-                    raise ExecutionUncertain("Stage start time cannot be established")
-                if result.get("budget_exhausted"):
-                    raise BudgetExhausted("budget_exhausted")
-                if result.get("fatal"):
-                    raise RuntimeError(result["reason"])
-                if result.get("cancelled") or self.coordinator.cancellation_requested() or self._stop():
-                    raise BudgetExhausted(self._stop() or "cancelled")
-                decision = self.coordinator.retry_policy.classify_result(result, attempt=ordinal)
-                excluded = decision.reason.startswith("excluded:") or decision.reason == "working_limit"
-                can_retry = (
-                    not excluded
-                    and (bool(result.get("retryable")) or decision.retryable)
-                    and self._can_retry_stage(role)
-                )
-                if can_retry and "timeout" not in (result.get("status"), result.get("reason")):
-                    can_retry = time.time() < stage_deadline and ordinal < self.config["max_retries"]
-                else:
-                    can_retry = False
-                if can_retry:
-                    recovery_key = f"{key}:recovery:{ordinal}"
-                    if (
-                        self.journal.get(recovery_key) is None
-                        and self.journal.get(f"{key}:start:{ordinal + 1}") is None
-                    ):
-                        self.journal.put(
-                            recovery_key,
-                            dict(
-                                previous_execution_id=execution_id,
-                                next_ordinal=ordinal + 1,
-                                reason=result.get("reason"),
-                                decided_at=time.time(),
-                            ),
-                        )
-                    emit(
-                        "stage_retry",
-                        attempt_id=attempt,
-                        stage=stage,
-                        execution_id=execution_id,
-                        ordinal=ordinal,
-                        next_ordinal=ordinal + 1,
-                        reason=result.get("reason"),
-                    )
-                    continue
-                if getattr(self, "scheduling_ledger", None) is not None:
-                    self.scheduling_ledger.record_dead_letter(
-                        execution_id,
-                        self.archive.run_id,
-                        failure_kind=str(result.get("failure_kind") or result.get("status") or "ExecutionFailed"),
-                        reason=str(result.get("reason") or decision.reason or "execution failed"),
-                        retryable=bool(result.get("retryable", False)) and not excluded,
-                        attempts=ordinal + 1,
-                        payload={
-                            "stage": stage,
-                            "attempt_id": attempt,
-                            "call_key": key,
-                            "decision_reason": decision.reason,
-                        },
-                    )
-                raise ExecutionFailed(result)
-            try:
-                value = decode(result["value"])
-            except (ValueError, TypeError, KeyError) as exc:
-                raise InvalidOperatorOutput(f"Invalid {stage} wire result: {exc}") from exc
-            if stage == "optimize":
-                path = Path(workspace["path"])
-                try:
-                    validate_optimize_result(value)
-
-                    def _validate_all(files):
-                        if scope_spec is not None:
-                            from corsi.substrate.storage.snapshot_store import actual_diff
-
-                            before_vis = {
-                                p: parent.files[p] for p in self.scope.visible_paths(parent.files, warn=False)
-                            }
-                            after_vis = {p: files[p] for p in self.scope.visible_paths(files, warn=False)}
-                            root_violations = self.scope.violations(actual_diff(before_vis, after_vis))
-                            if root_violations:
-                                raise ScopeViolation(
-                                    tuple(v.path for v in root_violations),
-                                    violations=root_violations,
-                                    unmanaged_paths=(),
-                                )
-                        if self.validate_candidate:
-                            self._validate_candidate_resources(files)
-
-                    candidate = self.snapshots.create_candidate(
-                        parent,
-                        CandidateDirectory(
-                            path,
-                            parent.snapshot_id,
-                            effective_scope_guard,
-                            lease_id=workspace.get("lease_id"),
-                        ),
-                        validate=_validate_all if (scope_spec is not None or self.validate_candidate) else None,
-                    )
-                except (InvalidOperatorOutput, ScopeViolation):
-                    if workspace:
-                        self._release_optimize_workspace(workspace)
-                    raise
-                value = dict(
-                    snapshot_id=candidate.snapshot.snapshot_id if candidate.snapshot else None,
-                    diff=encode(candidate.diff),
-                )
-                if self.operators[role]["config"].get("benchmark_tools") and getattr(
-                    operator_class(self.operators[role]), "benchmark_tools_for_filter", True
-                ):
-                    tool_artifacts = []
-                    for ref in artifacts:
-                        name = Path(ref["path"]).name
-                        if name.startswith("benchmark-tool-") and name.endswith("-result.json"):
-                            tool_artifacts.append(ref)
-                    value["benchmark_tool_artifacts"] = tool_artifacts
-                if self.trainer is not None and candidate.snapshot is not None:
-                    self._bind_candidate_model_snapshot(attempt, candidate.snapshot)
-            else:
-                value = validate(value)
-            self.journal.put(key, dict(value=encode(value)))
-            self.checkpoint(f"{stage}:saved")
-            self._record_stage(attempt, stage, value, call_key=key, role=role)
-            self.checkpoint(f"{stage}:committed")
-            if workspace:
-                self._release_optimize_workspace(workspace)
-            return value
-        raise AssertionError("Unreachable recovery state")
-
-    def _release_optimize_workspace(self, workspace: dict | None) -> None:
-        if not workspace:
-            return
-        lease_id = workspace.get("lease_id")
-        if lease_id and self.snapshots.workspaces.get_lease(lease_id) is not None:
-            self.snapshots.release_workspace(
-                lease_id,
-                archive_callback=lambda ws_dir, lease: archive_workspace_artifacts(self.archive, ws_dir, lease),
-            )
-        else:
-            path = Path(workspace["path"])
-            if path.exists() or path.is_symlink():
-                force_rmtree(path)
-
-    def _can_retry_stage(self, role):
-        binding = self.operators[role]
-        if not binding.get("retry_safe", False):
-            return False
-        # Preserve the native method execution policy for external Worker calls.
-        # A lost Worker receipt does not establish that the call can be issued again.
-        model = self.round_configuration.worker(role)
-        stage_kind = role.rsplit(".", 1)[-1] if role.startswith("stage.") else role
-        if stage_kind in ("diagnose", "optimize") and model is not None:
-            if getattr(operator_class(binding), "train_only_context", False):
-                worker = operator_class(model["client"])
-                return getattr(worker, "usage_protocol", None) != "corsi.external-agent.v1"
-        return True
-
     def validate_candidate_resources(self, files):
         """Validate candidate files using the run-bound resource contract."""
         return self._validate_candidate_resources(files)
@@ -819,17 +457,6 @@ class Kernel:
             self.validate_candidate(files)
         except ValueError as exc:
             raise InvalidOperatorOutput(f"Invalid candidate resources: {exc}") from exc
-
-    def _gate_method(self, stage, role):
-        "Formal Gate uses decide_paired only when a pairwise port is configured and implemented."
-        paired = self.config.get("pairwise")
-        if stage == "gate" and paired is not None:
-            if role == "gate":
-                return paired["gate_method"]
-            if role.startswith("stage.") and role.endswith(".gate"):
-                gate_cls = operator_class(self.operators[role])
-                return "decide_paired" if callable(getattr(gate_cls, "decide_paired", None)) else "decide"
-        return None
 
     def pairwise(self, attempt, parent_id, candidate_id, *, gates=None):
         """Run the optional pairwise evaluator once per attempt; the journal makes it idempotent.
@@ -962,7 +589,39 @@ class Kernel:
         )
         limit = options.get("parallelism") or decode(self.config["evaluation_options"]).get("parallelism", 1)
         with self.coordinator.logical_call("evaluation", evaluation_id):
-            return self._drive_evaluations([request], limit)[0]
+            report = self._drive_evaluations([request], limit)[0]
+        return report
+
+    def record_val_score(self, report: dict) -> None:
+        """Record a completed formal validation report in RunState."""
+        self._record_val_score(report)
+
+    def _record_val_score(self, report: dict) -> None:
+        from corsi.contracts.models import ValScore
+
+        metrics = {str(k): float(v) for k, v in (report.get("metrics") or {}).items()}
+        cond = report.get("conditions") or {}
+        primary = cond.get("primary_metric")
+        grouped: dict[str, list[float]] = {}
+        for item in report.get("items") or ():
+            task_id = item.get("task_id")
+            scores = item.get("scores") or {}
+            if not task_id or not scores:
+                continue
+            value = scores.get(primary) if primary in scores else next(iter(scores.values()))
+            if value is not None:
+                grouped.setdefault(str(task_id), []).append(float(value))
+        per_task = {task_id: sum(vals) / len(vals) for task_id, vals in grouped.items()}
+        cond_id = conditions_id(cond) if cond else ""
+        val_row = ValScore(
+            snapshot_id=str(report.get("snapshot_id", "")),
+            evaluation_id=str(report.get("evaluation_id", "")),
+            conditions_id=str(cond_id),
+            metrics=metrics,
+            per_task_scores=per_task,
+        )
+        if val_row.snapshot_id and val_row.evaluation_id:
+            self.run_state.record_val_score(val_row.evaluation_id, val_row)
 
     def evaluate_many(self, requests, *, parallelism):
         """Drive a group of managed evaluations under the requested parallelism."""
@@ -987,7 +646,8 @@ class Kernel:
         with contextlib.ExitStack() as stack:
             for evaluation_id in ids:
                 stack.enter_context(self.coordinator.logical_call("evaluation", evaluation_id))
-            return self._drive_evaluations(requests, parallelism)
+            reports = self._drive_evaluations(requests, parallelism)
+        return reports
 
     def _drive_evaluations(self, requests, limit):
         from corsi.kernel.evaluation.managed import evaluation_waves, plan_dispatch
@@ -1028,13 +688,16 @@ class Kernel:
             try:
                 batch = next(steps)
             except StopIteration as completed:
-                return completed.value
-            items = yield CallBatch(batch, limit)
-            try:
-                steps.send(items)
-            except StopIteration as completed:
-                return completed.value
-            raise RuntimeError("Evaluation yielded more than one item batch")
+                report = completed.value
+            else:
+                items = yield CallBatch(batch, limit)
+                try:
+                    steps.send(items)
+                except StopIteration as completed:
+                    report = completed.value
+                else:
+                    raise RuntimeError("Evaluation yielded more than one item batch")
+        return report
 
     def _drive_evaluation_wave(self, requests, limit):
         from corsi.substrate.storage.run_events import event_context
@@ -1140,8 +803,16 @@ class Kernel:
         evaluation_dispatch=None,
         accept_completed_on_stop=False,
         recover_from=None,
+        repetitions=None,
+        seed=None,
+        temperature=None,
+        grade=True,
+        capture_rl_tokens=False,
+        raise_on_stop=None,
         _cooperative=False,
     ):
+        # Reserved exploration parameters: Evaluator.iterate does not yet consume these.
+        del temperature, grade, capture_rl_tokens
         from corsi.kernel.checkpoint.restore import report_for
 
         if _TRAIN_RECOVERY_DESTINATION.fullmatch(evaluation_id):
@@ -1194,6 +865,10 @@ class Kernel:
 
             evaluator.halt_callback = halt
         options = decode(self.config["evaluation_options"])
+        if repetitions is not None:
+            options = dict(options, repetitions=int(repetitions))
+        if seed is not None:
+            options = dict(options, seed=int(seed))
         if recover_from is not None:
             options["recover_from"] = recover_from
         if parallelism is not None:
@@ -1216,6 +891,9 @@ class Kernel:
             )
             if inherited is not None:
                 _require_evaluation_facility(inherited)
+                full_auto = invocation != "manual" and task_ids is None and tasks_override is None
+                if full_auto and _should_record_val_score(split, inherited):
+                    self._record_val_score(inherited)
                 return inherited
         report = yield from evaluator.iterate(
             run_id=self.archive.run_id,
@@ -1232,9 +910,13 @@ class Kernel:
         )
         _require_evaluation_facility(report)
         self._pin_evaluated_snapshot(snapshot_id, evaluation_id)
+        full_auto = invocation != "manual" and task_ids is None and tasks_override is None
+        if full_auto and _should_record_val_score(split, report):
+            self._record_val_score(report)
         if split == "val" and recover_from is not None and not report["complete"]:
             raise RuntimeError(f"AHE Validation recovery is incomplete: {evaluation_id}")
-        if attempt is not None and not (accept_completed_on_stop and report["complete"]):
+        should_raise = (attempt is not None) if raise_on_stop is None else bool(raise_on_stop)
+        if should_raise and not (accept_completed_on_stop and report["complete"]):
             stop = self._stop()
             if stop:
                 raise BudgetExhausted(stop)
@@ -1310,6 +992,7 @@ class Kernel:
             key, binding = recovery
             self.journal.put(key, binding)
         self.snapshots.save(root)
+        self.run_state.register_root(root.snapshot_id)
         if self.trainer is not None:
             self._ensure_model_catalog_seed(root)
         try:
@@ -1388,11 +1071,7 @@ class Kernel:
             or self.archive.get(f"{attempt}:start") is None
             or self.archive.get(f"{attempt}:terminal") is not None
         )
-        if (
-            attempt_unavailable
-            or self.journal.get(f"call:{rollout}:terminal") is not None
-            or self.journal.get(f"call:{attempt}:diagnose:identity") is not None
-        ):
+        if attempt_unavailable or self.journal.get(f"call:{attempt}:diagnose:identity") is not None:
             raise ValueError("Train recovery requires a pending managed Rollout")
 
         indexed = self.archive.evaluation(source)
@@ -1586,7 +1265,9 @@ class Kernel:
             or _AHE_VALIDATION_DESTINATION.fullmatch(evaluation_id)
         ):
             raise ValueError("Evaluation ID is reserved for kernel evaluations")
-        if not self.archive.query(kind="snapshot_recorded", snapshot=self._ref(snapshot_id)):
+        in_archive = bool(self.archive.query(kind="snapshot_recorded", snapshot=self._ref(snapshot_id)))
+        in_state = hasattr(self, "run_state") and self.run_state.has_record(snapshot_id)
+        if not (in_archive or in_state):
             raise ValueError("Snapshot is not recorded in this run")
         self.snapshots.load(snapshot_id)
         if not any(task.split == split for task in self.tasks):
@@ -1897,16 +1578,21 @@ class Kernel:
             config["entry"] = client_cfg["worker_entry"]
         return config
 
-    def _model_configuration(self, attempt, stage, parent, execution_id, *, role=None):
+    def _model_configuration(self, attempt, stage, parent, execution_id, *, role=None, spec_override=None):
         role = role or stage
         model = self.round_configuration.worker(role)
-        guarded_model = (
-            stage == "filter"
-            and model is not None
-            and role in self.operators
-            and "model" in getattr(operator_class(self.operators[role]), "required_capabilities", ())
-        )
-        if (stage not in ("optimize", "diagnose") and not guarded_model) or model is None:
+        if model is None:
+            return None
+        binding = spec_override if spec_override is not None else self.operators.get(role)
+        required_caps: set[str] = set()
+        if isinstance(binding, list):
+            for item in binding:
+                if isinstance(item, dict):
+                    required_caps.update(getattr(operator_class(item), "required_capabilities", ()))
+        elif isinstance(binding, dict):
+            required_caps.update(getattr(operator_class(binding), "required_capabilities", ()))
+        wants_model = bool({"model", "llm", "agent"} & required_caps)
+        if stage not in ("optimize", "diagnose") and not wants_model:
             return None
         self.meter.check_budget()
         budget = dict(self.config["budget"])

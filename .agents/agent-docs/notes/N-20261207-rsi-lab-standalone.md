@@ -6,7 +6,7 @@ author: guoyork
 author_email: yongkang_guo@pku.edu.cn
 modules: [rsi-lab]
 files:
-- tests/plugins/rsi_lab/rsi_lab_frontend.cjs
+- tests/frontend/unit/rsi_lab_frontend.cjs
 - corsi/lab/static/experiment-assistant.js
 - corsi/lab/static/index.html
 - corsi/lab/static/app.js

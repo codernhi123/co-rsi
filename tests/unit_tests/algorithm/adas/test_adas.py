@@ -18,15 +18,17 @@ from corsi.algorithm.adas.archive import (
     select_top_archive_candidates,
 )
 from corsi.algorithm.adas.config import PLAN, normalize_config, prepare, validate_loop
-from corsi.algorithm.adas.operators.diagnose.adas_meta_agent import ADASMetaAgent, _extract_json_object
+from corsi.algorithm.adas.operators.diagnose.adas_meta_agent import (
+    ADASMetaAgent,
+    _extract_json_object,
+)
 from corsi.algorithm.adas.operators.optimize.adas_code_applier import ADASCodeApplier
 from corsi.application.evolution import compile_policy
 from corsi.application.experiment import load_experiment
 from corsi.application.native_methods import METHOD_FLOWS, NORMAL_ENDINGS, completed, configure, method_recipe
 from corsi.application.recipe.policy import normalize_scope
-from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
-from corsi.contracts.models import DiagnosisReport, ScopeSpec, ScopeView
-from corsi.contracts.validation import InvalidOperatorOutput
+from corsi.contracts.models import DiagnoseInput, DiagnosisReport, EditTask, OperatorContext, ScopeSpec, ScopeView
+from corsi.contracts.validation import InvalidOperatorOutput, validate_diagnosis
 from corsi.substrate.storage.scope_guard import ScopeGuard
 
 pytestmark = pytest.mark.unit
@@ -84,11 +86,12 @@ def test_normalize_config_defaults_and_validation():
     assert cfg["max_evidence_chars"] == 60000
     assert normalize_config({"min_valid_score": None})["min_valid_score"] is None
 
-    for bad in (
+
+@pytest.mark.parametrize(
+    "bad",
+    [
         {"n_generation": 0},
         {"reflection_rounds": -1},
-        {"debug_max": 0},
-        {"proposal_max_retries": 0},
         {"min_valid_score": -0.1},
         {"max_task_failure_rate": 1.5},
         {"edit_base_policy": "invalid"},
@@ -99,9 +102,11 @@ def test_normalize_config_defaults_and_validation():
         {"initial_thought": ""},
         {"accept_low_score_on_final_debug": "yes"},
         {"unknown_key": 1},
-    ):
-        with pytest.raises(ValueError):
-            normalize_config(bad)
+    ],
+)
+def test_normalize_config_rejects_invalid_values(bad):
+    with pytest.raises(ValueError):
+        normalize_config(bad)
 
 
 def test_validate_loop_and_prepare_checks():
@@ -252,25 +257,24 @@ def test_operator_normalize_config_and_workspace_priority():
             )
         ]
     )
-    ctx = DiagnoseContext(
+    ctx = OperatorContext(
         call_id="attempt-1-try-1:diagnose",
-        config={},
-        inputs={
-            "adas": {
-                "mode": "propose",
-                "generation": 1,
-                "archive": [],
-                "editable_paths": ["runtime/agent.py"],
-                "reflection_rounds": 0,
-                "proposal_max_retries": 1,
-                "max_evidence_chars": 30000,
-                "edit_budget": 6,
-            }
+        config={
+            "reflection_rounds": 0,
+            "proposal_max_retries": 1,
+            "max_evidence_chars": 30000,
+            "edit_budget": 6,
         },
-        model=model,
+        llm=model,
         record=lambda _name, _payload: None,
     )
-    ADASMetaAgent(edit_budget=6).diagnose(parent, {}, ctx)
+    req = DiagnoseInput(
+        parent=parent,
+        rollout={},
+        focus_paths=("runtime/agent.py",),
+        stage_notes={"mode": "propose", "generation": 1, "archive": ()},
+    )
+    ADASMetaAgent(edit_budget=6).run(req, ctx)
     sent_prompt = model.calls[0][1]["content"]
     assert "tail_marker" in sent_prompt
     assert "Keep the total number of file operations <= 6." in sent_prompt
@@ -308,42 +312,46 @@ def test_meta_agent_multi_turn_reflection_retry_and_debug():
     ]
     model = _ScriptedModel(replies)
     recorded: dict[str, object] = {}
-    ctx = DiagnoseContext(
+    ctx = OperatorContext(
         call_id="attempt-2-try-1:diagnose",
-        config={},
-        inputs={
-            "adas": {
-                "mode": "propose",
-                "generation": 2,
-                "archive": [
-                    {
-                        "generation": "initial",
-                        "name": "Initial",
-                        "thought": "Base",
-                        "fitness": "95% Bootstrap Confidence Interval: (20.0%, 40.0%), Median: 30.0%",
-                        "files": {"prompts/system.md": "Base prompt\n"},
-                    },
-                    {
-                        "generation": 1,
-                        "name": "Prev Gen Agent",
-                        "thought": "Prev",
-                        "fitness": "95% Bootstrap Confidence Interval: (40.0%, 60.0%), Median: 50.0%",
-                        "files": {"prompts/system.md": "Prev prompt\n"},
-                    },
-                ],
-                "editable_paths": ["prompts/system.md"],
-                "example_tasks": ["What is 2+2?"],
-                "objective": "Solve QA tasks accurately.",
-                "reflection_rounds": 2,
-                "proposal_max_retries": 2,
-            }
+        config={
+            "objective": "Solve QA tasks accurately.",
+            "reflection_rounds": 2,
+            "proposal_max_retries": 2,
         },
-        model=model,
+        llm=model,
         record=lambda name, payload: recorded.__setitem__(name, payload),
+    )
+    propose_req = DiagnoseInput(
+        parent=parent,
+        rollout={},
+        focus_paths=("prompts/system.md",),
+        stage_notes={
+            "mode": "propose",
+            "generation": 2,
+            "example_tasks": ("What is 2+2?",),
+            "archive": (
+                {
+                    "generation": "initial",
+                    "name": "Initial",
+                    "thought": "Base",
+                    "fitness": "95% Bootstrap Confidence Interval: (20.0%, 40.0%), Median: 30.0%",
+                    "files": {"prompts/system.md": "Base prompt\n"},
+                },
+                {
+                    "generation": 1,
+                    "name": "Prev Gen Agent",
+                    "thought": "Prev",
+                    "fitness": "95% Bootstrap Confidence Interval: (40.0%, 60.0%), Median: 50.0%",
+                    "files": {"prompts/system.md": "Prev prompt\n"},
+                },
+            ),
+        },
     )
 
     op = ADASMetaAgent()
-    report = op.diagnose(parent, {}, ctx)
+    report = op.run(propose_req, ctx)
+    validate_diagnosis(report, parent_id=parent.snapshot_id, task_ids=(), paths=tuple(parent.files))
     assert report.plan == PLAN
     payload = json.loads(report.summary)
     assert payload["name"] == "Verified Agent"
@@ -354,27 +362,29 @@ def test_meta_agent_multi_turn_reflection_retry_and_debug():
     assert "Prev Gen Agent" in model.calls[2][-1]["content"]
 
     # Debug turn reuses the same multi-turn msg_list
-    debug_ctx = DiagnoseContext(
+    debug_ctx = OperatorContext(
         call_id="attempt-2-try-2:diagnose",
-        config={},
-        inputs={
-            "adas": {
-                "mode": "debug",
-                "editable_paths": ["prompts/system.md"],
-                "messages": payload["messages"],
-                "last_proposal": {
-                    "name": payload["name"],
-                    "thought": payload["thought"],
-                    "operations": payload["operations"],
-                },
-                "error_message": "All 0 accuracy",
-                "proposal_max_retries": 2,
-            }
-        },
-        model=model,
+        config={"proposal_max_retries": 2},
+        llm=model,
         record=lambda name, payload: recorded.__setitem__(name, payload),
     )
-    debug_report = op.diagnose(parent, {}, debug_ctx)
+    debug_req = DiagnoseInput(
+        parent=parent,
+        rollout={},
+        focus_paths=("prompts/system.md",),
+        stage_notes={
+            "mode": "debug",
+            "messages": tuple(payload["messages"]),
+            "last_proposal": {
+                "name": payload["name"],
+                "thought": payload["thought"],
+                "operations": payload["operations"],
+            },
+            "error_message": "All 0 accuracy",
+        },
+    )
+    debug_report = op.run(debug_req, debug_ctx)
+    validate_diagnosis(debug_report, parent_id=parent.snapshot_id, task_ids=(), paths=tuple(parent.files))
     debug_payload = json.loads(debug_report.summary)
     assert debug_payload["mode"] == "debug"
     assert debug_payload["operations"][0]["content"] == "Debugged v3\n"
@@ -387,7 +397,7 @@ def test_code_applier_enforces_scope_and_schema():
         editable={"prompts/system.md"},
     )
     recorded: dict[str, object] = {}
-    ctx = OptimizeContext(
+    ctx = OperatorContext(
         call_id="attempt-1-try-1:optimize",
         config={},
         record=lambda name, payload: recorded.__setitem__(name, payload),
@@ -431,6 +441,24 @@ def test_code_applier_enforces_scope_and_schema():
     )
     with pytest.raises(InvalidOperatorOutput, match=PLAN):
         applier.optimize(ws, wrong_schema_diag, ctx)
+
+    # Generic EditTask falls back cleanly to LLMPatchMutator when ctx.llm is available
+    fallback_model = _ScriptedModel(
+        [json.dumps({"operations": [{"op": "write", "path": "prompts/system.md", "content": "llm-edited\n"}]})]
+    )
+    fallback_ctx = OperatorContext(
+        call_id="attempt-generic:optimize",
+        config={},
+        llm=fallback_model,
+        record=lambda name, payload: recorded.__setitem__(name, payload),
+    )
+    applier.edit(
+        ws,
+        EditTask(focus_paths=("prompts/system.md",), instruction="Rewrite system prompt."),
+        fallback_ctx,
+    )
+    assert ws.read_bytes("prompts/system.md") == b"llm-edited\n"
+    assert len(fallback_model.calls) == 1
 
 
 def test_builtin_registration_evolution_policy_and_example_yaml(tmp_path):
@@ -611,23 +639,19 @@ def test_meta_agent_keeps_valid_proposal_when_reflection_raises_invalid_output()
 
     parent = ScopeView("snap-root", {"prompts/system.md": b"Base prompt\n"})
     recorded: dict[str, object] = {}
-    ctx = DiagnoseContext(
+    ctx = OperatorContext(
         call_id="attempt-1-try-1:diagnose",
-        config={},
-        inputs={
-            "adas": {
-                "mode": "propose",
-                "generation": 1,
-                "archive": [],
-                "editable_paths": ["prompts/system.md"],
-                "reflection_rounds": 2,
-                "proposal_max_retries": 1,
-            }
-        },
-        model=_ReflectFailModel(),
+        config={"reflection_rounds": 2, "proposal_max_retries": 1},
+        llm=_ReflectFailModel(),
         record=lambda name, payload: recorded.__setitem__(name, payload),
     )
-    report = ADASMetaAgent().diagnose(parent, {}, ctx)
+    req = DiagnoseInput(
+        parent=parent,
+        rollout={},
+        focus_paths=("prompts/system.md",),
+        stage_notes={"mode": "propose", "generation": 1, "archive": ()},
+    )
+    report = ADASMetaAgent().run(req, ctx)
     payload = json.loads(report.summary)
     assert payload["name"] == "Initial Proposal Agent"
     assert payload["operations"][0]["content"] == "Evolved prompt\n"

@@ -66,9 +66,9 @@ node plugins/rsi-lab/tools/rsi_lab_cli.cjs --root /absolute/co-rsi stop --name i
 
 ## 验证入口
 
-从仓库根目录 在已有 Python 环境中执行 `python -m pytest tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py tests/unit_tests/run/test_experiment_config.py`，以及 `node --test tests/plugins/rsi_lab/rsi_lab_frontend.cjs`。前者检查固定记录和控制状态，后者执行发布脚本的表单、调用展示和宿主桥接行为。
+从仓库根目录 在已有 Python 环境中执行 `python -m pytest tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py tests/unit_tests/run/test_experiment_config.py`，以及 `node --test tests/frontend/unit/rsi_lab_frontend.cjs`。前者检查固定记录和控制状态，后者执行发布脚本的表单、调用展示和宿主桥接行为。
 
-真实 Docker 验收使用 `CORSI_LAB_TEST_IMAGE=<已构建的框架镜像> python -m pytest tests/unit_tests/plugins/rsi_lab/test_rsi_lab_docker.py`。测试在临时目录安装确定性组件，通过 Lab 请求入口运行 A/B 并发、中断、恢复和冷 Gateway 读取，再独立执行 CLI report 核对结果及用量；不读取真实凭据或调用模型。宿主页面和真实适配器的实际验收记录见仓库的 RSI Lab feature 文档。
+真实 Docker 验收使用 `CORSI_LAB_TEST_IMAGE=<已构建的框架镜像> python -m pytest tests/system_tests/plugins/rsi_lab/test_rsi_lab_docker.py`。测试在临时目录安装确定性组件，通过 Lab 请求入口运行 A/B 并发、中断、恢复和冷 Gateway 读取，再独立执行 CLI report 核对结果及用量；不读取真实凭据或调用模型。宿主页面和真实适配器的实际验收记录见仓库的 RSI Lab feature 文档。
 
 
 ## 可选运行镜像
@@ -76,14 +76,14 @@ node plugins/rsi-lab/tools/rsi_lab_cli.cjs --root /absolute/co-rsi stop --name i
 默认采用零镜像宿主 ACP 执行路径，无需预先构建各 Harness 运行镜像。仅在需要隔离容器内运行内置 `liteagent` 时，在 Co-RSI 仓库根目录构建可选瘦身镜像：
 
 ```sh
-docker build --platform linux/amd64 --target liteagent -f corsi/substrate/container/runtime/Dockerfile -t corsi-liteagent:latest .
+docker build --platform linux/amd64 --target liteagent -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
 ```
 
 ## 产物模板维护
 
 ### 注册新产物任务
 
-在 Co-RSI 的 `examples/<id>/` 下提供一个可运行的 Recipe，添加 `rsi-lab-artifact.yaml`，并将模板加入 `corsi/examples/official_cases.json` 的 `artifacts`。Gateway 从 `platform_root` 发现模板，也可通过插件的 `artifact_runtime_root` 指向另一份 Co-RSI checkout。同名模板使用 `platform_root` 下的声明。
+在 Co-RSI 的 `examples/<id>/` 下提供一个可运行的 Recipe，添加 `rsi-lab-artifact.yaml`，并将模板加入 `corsi/application/catalog/catalog.yaml` 的 `artifacts`。Gateway 从 `platform_root` 发现模板，也可通过插件的 `artifact_runtime_root` 指向另一份 Co-RSI checkout。同名模板使用 `platform_root` 下的声明。
 
 | 声明字段 | 含义 |
 | --- | --- |

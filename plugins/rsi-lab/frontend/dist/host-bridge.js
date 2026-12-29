@@ -8,8 +8,6 @@
  * Web proxy rejects opaque iframe origins, so that layout uses Gateway directly.
  */
 (function bridge(window, document) {
-  "use strict";
-
   const WS_PATH = "/ws";
   const RPC_HTTP = "plugin.rsi_lab.http";
   const RPC_META = "plugin.rsi_lab.meta";
@@ -27,6 +25,7 @@
     "/api/artifact/export",
     "/api/start",
     "/api/dataset-import",
+    "/api/experiment-assistant",
     "/api/stop",
     "/api/resume",
     "/api/checkpoints",
@@ -38,13 +37,6 @@
     "/api/overview",
     "/api/compare",
     "/api/settings",
-    "/api/interactive/status",
-    "/api/interactive/start",
-    "/api/interactive/turn",
-    "/api/interactive/switch",
-    "/api/interactive/recipe",
-    "/api/interactive/records",
-    "/api/interactive/close",
   ]);
 
   const pending = new Map();
@@ -242,6 +234,9 @@
 
   async function defaultRoot() {
     const meta = await rpc(RPC_META, {});
+    if (window.rsiLabHost) {
+      window.rsiLabHost.capabilities = meta?.capabilities || { assistant: true, dataset_agent: true };
+    }
     return meta?.default_root || "";
   }
 

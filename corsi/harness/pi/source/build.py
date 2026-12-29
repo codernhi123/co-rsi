@@ -10,11 +10,11 @@ from corsi.harness.pi.source import CORE_FILE, SCRIPT, load_environment
 RECIPE = NodeSourceRecipe(
     "pi",
     "Pi",
-    "corsi-pi-node-builder:1.6.0",
     SCRIPT,
     CORE_FILE,
     release_identity,
     load_environment,
+    required_tools=(("node", 24), ("npm", 11)),
 )
 
 

@@ -5,8 +5,7 @@ import dataclasses
 import json
 import sys
 
-from corsi.contracts.interfaces import OptimizeContext
-from corsi.contracts.models import ScopeSpec
+from corsi.contracts.models import Insight, OperatorContext, ScopeSpec
 from corsi.substrate.storage.scope_guard import ScopeGuard
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 
@@ -44,19 +43,31 @@ def candidate(tmp_path):
     return store, parent, ScopeGuard(scope), scope
 
 
+class _FakeState:
+    def __init__(self, scope_spec=None, insights=()):
+        self.scope_spec = scope_spec
+        self._insights = tuple(insights)
+
+    @staticmethod
+    def records():
+        return ()
+
+    def insights(self):
+        return self._insights
+
+
 def context(scope, records):
-    return OptimizeContext(
+    return OperatorContext(
         call_id="attempt-1",
         config=dict(scope=json.dumps(dataclasses.asdict(scope))),
-        experiences=(
-            dict(
-                attempt_id="attempt-0",
-                parent_id="p",
-                candidate_id="c",
-                status="rejected_gate",
-                evaluations=[],
-                summary_source="operator",
-                summary="Previous mechanism failed; try another approach.",
+        state=_FakeState(
+            scope_spec=scope,
+            insights=(
+                Insight(
+                    kind="pitfall",
+                    summary="Previous mechanism failed; try another approach.",
+                    evidence_ids=("attempt-0",),
+                ),
             ),
         ),
         record=lambda name, value: records.setdefault(name, value),

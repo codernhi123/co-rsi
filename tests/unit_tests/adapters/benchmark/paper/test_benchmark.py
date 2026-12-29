@@ -184,9 +184,6 @@ def test_pairwise_evaluator_from_runtime_and_cache(run):
     assert PaperPairwiseEvaluator.normalize_config({}, base_dir=run["dir"]) == dict(
         skip_when_l1_rejects=True, l1_min_delta=0.0
     )
-    for bad in (dict(x=1), dict(skip_when_l1_rejects="yes"), dict(l1_min_delta=-1)):
-        with pytest.raises(ConfigurationError):
-            PaperPairwiseEvaluator.normalize_config(bad, base_dir=run["dir"])
     ev = PaperPairwiseEvaluator.from_runtime({}, runtime)
     assert ev.benchmark.grading == run["prepared"]["conditions"]["grading"]
     with pytest.raises(ValueError, match="l1_samples"):
@@ -196,6 +193,12 @@ def test_pairwise_evaluator_from_runtime_and_cache(run):
     b2, _, pc2 = bench(run)
     second = compare(b2, run)
     assert second["outcome"] == first["outcome"] and pc2.prompts == [] and "token_usage" not in second
+
+
+@pytest.mark.parametrize("bad", [dict(x=1), dict(skip_when_l1_rejects="yes"), dict(l1_min_delta=-1)])
+def test_pairwise_evaluator_rejects_invalid_config(tmp_path, bad):
+    with pytest.raises(ConfigurationError):
+        PaperPairwiseEvaluator.normalize_config(bad, base_dir=tmp_path)
 
 
 def test_invalid_or_noisy_rubric_reports_status_and_dispersion(run):

@@ -139,6 +139,9 @@ def test_normalize_config(tmp_path):
     assert decision.accepted and "build" not in json.loads(decision.reason)
     with pytest.raises(ConfigurationError):
         normalize({"compile": False, "compile_latex": True})
-    for bad in ({"max_diff_ratio": 1.5}, {"compile": "yes"}, {"image": 3}, {"nope": 1}):
-        with pytest.raises(ConfigurationError):
-            normalize(bad)
+
+
+@pytest.mark.parametrize("bad", [{"max_diff_ratio": 1.5}, {"compile": "yes"}, {"image": 3}, {"nope": 1}])
+def test_normalize_config_rejects_invalid_values(tmp_path, bad):
+    with pytest.raises(ConfigurationError):
+        TaskFunctionFilter.normalize_config(dict(function=FILTER, parameters=bad), base_dir=tmp_path)

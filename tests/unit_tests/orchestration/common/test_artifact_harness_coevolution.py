@@ -111,7 +111,7 @@ def test_harness_policy_guard_enforces_scope_size_and_regex_rules():
     assert HarnessPolicyGuard.normalize_config(norm, base_dir=None) == norm
 
     scope = ScopeSpec(editable_globs=("agent_harness/**",), readonly_globs=("src/**",))
-    ctx = SimpleNamespace(scope=scope)
+    ctx = SimpleNamespace(state=SimpleNamespace(scope_spec=scope))
     parent = SimpleNamespace(files={"agent_harness/guide.md": b"## Checklist\nKeep tests green.\n"})
     good = SimpleNamespace(files={"agent_harness/guide.md": b"## Checklist\nProfile memory before editing.\n"})
     diff = (FileChange(path="agent_harness/guide.md", kind="modified"),)

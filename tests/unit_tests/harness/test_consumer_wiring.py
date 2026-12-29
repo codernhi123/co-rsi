@@ -282,13 +282,11 @@ def test_validate_experiment_enforces_host_harness_trust(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
-def test_lab_server_interactive_routes_round_trip(tmp_path):
-    workspace = tmp_path / "lab-ws"
-    workspace.mkdir()
-    recipe = workspace / "recipe.yaml"
-    recipe.write_text("name: lab-demo\nloop:\n  max_attempts: 1\n", encoding="utf-8")
+def test_lab_server_assistant_meta_and_no_agent_wiring(tmp_path):
+    for part in ("corsi", "examples"):
+        (tmp_path / part).mkdir(parents=True)
 
-    server = make_server(workspace, port=0)
+    server = make_server(tmp_path, port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
@@ -304,44 +302,28 @@ def test_lab_server_interactive_routes_round_trip(tmp_path):
             return exc.code, json.loads(exc.read().decode("utf-8"))
 
     try:
-        st, started = _call(
-            "POST",
-            "/api/interactive/start",
-            {
-                "recipe_path": str(recipe),
-                "command": _acp_argv(),
-                "env": {"PYTHONPATH": _WORKTREE_ROOT},
-                "inject_corsi_mcp": False,
-            },
-        )
-        assert st == 200 and started["success"] is True, started
-        sha = started["recipe"]["sha256"]
-
-        st, turn = _call("POST", "/api/interactive/turn", {"text": "lab hello"})
-        assert st == 200 and turn["output_text"].startswith("ACK:lab hello")
-
-        st, read_res = _call("GET", "/api/interactive/recipe")
-        assert st == 200 and read_res["sha256"] == sha
-
-        st, saved = _call(
-            "POST",
-            "/api/interactive/recipe",
-            {"expected_sha256": sha, "patch": {"loop": {"max_attempts": 2}}, "validate": False},
-        )
-        assert st == 200 and saved["status"] == "updated"
-
-        st, conflict = _call(
-            "POST",
-            "/api/interactive/recipe",
-            {"expected_sha256": sha, "patch": {"loop": {"max_attempts": 3}}, "validate": False},
-        )
-        assert st == 409 and conflict["status"] == "hash_conflict"
-
-        st, closed = _call("POST", "/api/interactive/close", {})
-        assert st == 200 and closed["success"] is True
+        st, meta = _call("GET", "/api/meta")
+        assert st == 200 and meta["success"] is True
+        assert meta["capabilities"]["assistant"] is True
+        assert meta["capabilities"]["planners"]["default"] == "liteagent"
+        st, bad = _call("POST", "/api/experiment-assistant", {"action": "plan", "prompt": ""})
+        assert st == 400 and bad["success"] is False
     finally:
         server.shutdown()
         server.server_close()
+
+    disabled = make_server(tmp_path, port=0, agent_enabled=False)
+    thread_d = threading.Thread(target=disabled.serve_forever, daemon=True)
+    thread_d.start()
+    base = f"http://127.0.0.1:{disabled.server_port}"
+    try:
+        st, meta = _call("GET", "/api/meta")
+        assert st == 200 and meta["capabilities"]["assistant"] is False
+        st, denied = _call("POST", "/api/experiment-assistant", {"action": "plan", "prompt": "跑一轮"})
+        assert st == 400 and denied["success"] is False
+    finally:
+        disabled.shutdown()
+        disabled.server_close()
 
 
 @pytest.mark.unit
@@ -423,15 +405,10 @@ def test_validate_experiment_enforces_metering_preflight(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
-def test_lab_server_interactive_rejects_path_escape(tmp_path):
-    workspace = tmp_path / "lab-ws"
-    workspace.mkdir()
-    outside = tmp_path / "outside.yaml"
-    outside.write_text("name: escape\n", encoding="utf-8")
-    outside_run = tmp_path / "outside-run"
-    outside_run.mkdir()
-
-    server = make_server(workspace, port=0)
+def test_lab_server_rejects_path_escape_and_unknown_assistant_job(tmp_path):
+    for part in ("corsi", "examples"):
+        (tmp_path / part).mkdir(parents=True)
+    server = make_server(tmp_path, port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
@@ -447,20 +424,12 @@ def test_lab_server_interactive_rejects_path_escape(tmp_path):
             return exc.code, json.loads(exc.read().decode("utf-8"))
 
     try:
-        st, bad_start = _call(
-            "POST",
-            "/api/interactive/start",
-            {"recipe_path": str(outside), "inject_corsi_mcp": False},
-        )
-        assert st == 400 and bad_start["success"] is False
-        assert "escapes" in bad_start["error"]
-
-        st, bad_records = _call(
-            "GET",
-            f"/api/interactive/records?run_dir={outside_run}",
-        )
-        assert st == 400 and bad_records["success"] is False
-        assert "escapes" in bad_records["error"]
+        st, bad = _call("GET", "/api/experiment-assistant?id=../escape")
+        assert st == 400 and bad["success"] is False
+        st, missing = _call("GET", f"/api/experiment-assistant?id={'b' * 32}")
+        assert st == 400 and missing["success"] is False
+        st, bad_root = _call("GET", f"/api/experiment-assistant?root={tmp_path.parent}&id={'a' * 32}")
+        assert st == 400 and bad_root["success"] is False
     finally:
         server.shutdown()
         server.server_close()

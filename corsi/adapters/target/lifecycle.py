@@ -4,7 +4,15 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from corsi.adapters.target.games.finish import selected_game, showcase
+from corsi.adapters.target.games import finish as _game_finish
+
+
+def _game_applies(directory, result) -> bool:
+    return _game_finish.selected_game(directory, result)
+
+
+def _game_finalize(directory, snapshot_id):
+    return _game_finish.showcase(directory, snapshot_id)
 
 
 @dataclass(frozen=True)
@@ -17,8 +25,8 @@ class TargetLifecycleHooks:
 _REGISTERED_HOOKS = (
     TargetLifecycleHooks(
         artifact_key="game_showcase",
-        applies=selected_game,
-        finalize=showcase,
+        applies=_game_applies,
+        finalize=_game_finalize,
     ),
 )
 

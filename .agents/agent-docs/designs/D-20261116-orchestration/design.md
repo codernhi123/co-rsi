@@ -8,8 +8,9 @@ modules:
 - orchestration
 files:
 - corsi/orchestration/runtime.py
-- corsi/orchestration/search.py
-- corsi/orchestration/operators.py
+- corsi/kernel/scheduling/stream.py
+- corsi/orchestration/primitives.py
+- corsi/orchestration/lifecycle.py
 - corsi/orchestration/orchestrator/default.py
 - corsi/orchestration/orchestrator/composite.py
 - corsi/orchestration/orchestrator/tree_exploration.py
@@ -69,8 +70,9 @@ Orchestrator 安排演进步骤，Operator 执行阶段策略，框架通过受�
 ```text
 .
 ├── corsi/orchestration/runtime.py
-├── corsi/orchestration/search.py
-├── corsi/orchestration/operators.py
+├── corsi/kernel/scheduling/stream.py
+├── corsi/orchestration/primitives.py
+├── corsi/orchestration/lifecycle.py
 ├── corsi/orchestration/orchestrator/default.py
 ├── corsi/orchestration/orchestrator/tree_exploration.py
 ├── corsi/algorithm/gepa/orchestrator.py

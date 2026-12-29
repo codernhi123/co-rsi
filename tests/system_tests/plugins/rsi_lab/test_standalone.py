@@ -76,7 +76,7 @@ def test_http_reads_existing_plugin_records_without_conversion(root, monkeypatch
     legacy = load("legacy_parity", PLUGIN / "tools/rsi_lab_api.py")
     assert legacy.load_core() is core
     with serving(server) as base:
-        for path, query in (
+        for path, query in (  # test-lint: allow-loop (sweeps read-only API endpoints on one live server)
             ("/api/runs", {}),
             ("/api/run", {"name": "old-plugin"}),
             ("/api/events", {"name": "old-plugin"}),
@@ -98,7 +98,15 @@ def test_http_reads_existing_plugin_records_without_conversion(root, monkeypatch
         assert detail["execution"]["status"] == "stopped"
         assert request(base + "/")[1] == (PROJECT / "corsi/lab/static/index.html").read_bytes()
         assert b"native fetch" in request(base + "/host-bridge.js")[1]
-        for game in ("tank", "kitchen", "tetris", "werewolf"):
+        for asset in (  # test-lint: allow-loop (checks assets on one live server)
+            "/agent-view.js",
+            "/agent-view.css",
+            "/assistant-store.js",
+            "/agent.js",
+            "/experiment-assistant.js",
+        ):
+            assert request(base + asset)[0] == 200
+        for game in ("tank", "kitchen", "tetris", "werewolf"):  # test-lint: allow-loop (checks assets on one live server)
             assert request(base + f"/games/{game}.html")[0] == 200
         assert request(base + "/games/player.js")[0] == 200
         assert request(base + "/api/meta")[1]["capabilities"]["assistant"] is True
@@ -214,6 +222,13 @@ def test_plugin_package_contains_shared_sources_and_installs_idempotently(tmp_pa
     assert deploy.install(destination, upgrade=True)["status"] == "unchanged"
     assert (destination / "frontend/dist/app.js").read_bytes() == (
         PROJECT / "corsi/lab/static/app.js"
+    ).read_bytes()
+    for asset in ("agent-view.js", "agent-view.css", "assistant-store.js", "agent.js", "experiment-assistant.js"):  # test-lint: allow-loop (checks installed assets in one destination dir)
+        assert (destination / f"frontend/dist/{asset}").read_bytes() == (
+            PROJECT / f"corsi/lab/static/{asset}"
+        ).read_bytes()
+    assert (destination / "tools/rsi_lab_experiment_assistant.py").read_bytes() == (
+        PROJECT / "corsi/lab/tools/rsi_lab_experiment_assistant.py"
     ).read_bytes()
     assert (destination / "frontend/dist/host-bridge.js").read_bytes() == (
         PLUGIN / "frontend/dist/host-bridge.js"
@@ -631,3 +646,78 @@ def test_http_local_model_runner_subprocess_stop_and_resume(root, monkeypatch):
             assert row["has_archive"] is True
     finally:
         local_model.unregister_runner("live-e2e-model")
+
+
+def test_standalone_assistant_disabled_flag_and_sse_stream(root, monkeypatch):
+    with serving(make_server(root, 0, agent_enabled=False)) as base:
+        status, meta = request(base + "/api/meta")
+        assert status == 200 and meta["capabilities"]["assistant"] is False
+        post_status, post_body = request(
+            base + "/api/experiment-assistant",
+            body={"action": "plan", "prompt": "跑一轮 SearchQA"},
+        )
+        assert post_status == 400 and post_body["success"] is False
+
+    import yaml
+
+    exp = root / "examples/searchqa/recipe.yaml"
+    exp.parent.mkdir(parents=True, exist_ok=True)
+    exp.write_text(
+        yaml.safe_dump(
+            {
+                "name": "searchqa-pilot",
+                "target": {"kind": "agent", "backend": "liteagent"},
+                "evaluation": {
+                    "benchmark": {
+                        "use": "searchqa",
+                        "variant": "skillopt-hard-f1",
+                        "config": {"counts": {"train": 8, "val": 4, "test": 4}},
+                    }
+                },
+                "loop": {"max_attempts": 3, "budget": {"token_limit": 10000}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    for skill in ("corsi-experiment", "corsi-adapter"):
+        folder = root / ".agents" / "skills" / skill
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "SKILL.md").write_text(skill, encoding="utf-8")
+
+    def fake_launcher(
+        directory: Path,
+        _port: int,
+        *,
+        action: str = "run",
+        runtime: str = "",
+        model: str = "",
+        revision: int = 1,
+        on_update=None,
+    ) -> int:
+        if on_update is not None:
+            on_update(
+                {
+                    "steps": [{"id": "s1", "kind": "tool", "label": "查询模板", "status": "done"}],
+                    "stream": {"seq": 1, "text": "规划中", "reasoning": "", "reply": "规划完成"},
+                }
+            )
+        (directory / "workspace/plan.json").write_text(
+            json.dumps({"base": "examples/searchqa/recipe.yaml", "max_attempts": 1}),
+            encoding="utf-8",
+        )
+        return 0
+
+    server = make_server(root, 0, launcher=fake_launcher, agent_enabled=True)
+    core = server.api.load_core()
+    monkeypatch.setattr(core, "_check_yaml_schema", lambda *args, **kwargs: {})
+    with serving(server) as base:
+        status, created = request(
+            f"{base}/api/experiment-assistant",
+            body={"root": str(root), "action": "plan", "prompt": "跑一轮 SearchQA"},
+        )
+        assert status == 200 and created["success"] and created["id"]
+        status, body = request(f"{base}/api/experiment-assistant/stream?root={root}&id={created['id']}")
+        assert status == 200
+        text = body.decode("utf-8") if isinstance(body, bytes) else str(body)
+        assert "event: done" in text and "查询模板" in text

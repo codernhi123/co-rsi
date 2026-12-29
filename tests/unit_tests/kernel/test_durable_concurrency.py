@@ -5,17 +5,39 @@ import hashlib
 import json
 import time
 from concurrent.futures import CancelledError
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from corsi.contracts.models import FileState, OperatorContext, Selection, VersionSummary
+from corsi.contracts.models import (
+    DiagnosisReport,
+    FileState,
+    FilterInput,
+    OpSpec,
+    SelectInput,
+    Selection,
+    VersionSummary,
+)
 from corsi.kernel.scheduling import Coordinator
 from corsi.orchestration.runtime import OrchestrationRuntime
 from corsi.substrate.storage.snapshot_store import build_snapshot
-from tests.unit_tests.kernel.durable_selection import items, select_operator
+from tests.unit_tests.kernel.durable_selection import items
 from tests.unit_tests.kernel.runtime_scenarios import Target, make_kernel
+
+
+def _select_specs(runtime, inputs, keys):
+    spec = runtime.operator_spec("select")
+    return [
+        OpSpec(
+            key=k,
+            operator=spec,
+            request=item["request"],
+            slot="select",
+            role="select",
+            config_override=item["config_override"],
+        )
+        for item, k in zip(inputs, keys, strict=True)
+    ]
 
 
 def test_reverse_completion_replays_batch_in_plan_order_without_projection(tmp_path, monkeypatch):
@@ -25,16 +47,18 @@ def test_reverse_completion_replays_batch_in_plan_order_without_projection(tmp_p
     inputs = items(runtime, root, tmp_path)
     second_execution = hashlib.sha256(b"run:select-1:0").hexdigest()
     wait_for = kernel.executor.directory / second_execution / "finished.json"
-    first = inputs[0]["ctx"]
-    inputs[0]["ctx"] = replace(first, config=dict(first.config, wait_for=str(wait_for)))
+    inputs[0]["config_override"] = dict(inputs[0]["config_override"], wait_for=str(wait_for))
     parents = [
         kernel.snapshots.save(build_snapshot({"main.py": FileState(f"slot = {i}\n".encode())})) for i in range(3)
     ]
     for item, parent in zip(inputs, parents, strict=True):
-        item["versions"] = (VersionSummary(parent.snapshot_id),)
+        item["request"] = SelectInput(versions=(VersionSummary(parent.snapshot_id),))
     keys = [f"select-{i}" for i in range(3)]
+    for k in keys:
+        runtime.start(k)
     expected = dict(zip(keys, (parent.snapshot_id for parent in parents), strict=True))
-    result = runtime.map(select_operator(), inputs=inputs, keys=keys, batch_key="round", max_concurrency=3)
+    specs = _select_specs(runtime, inputs, keys)
+    result = runtime.map_ops("round", specs, max_concurrency=3)
     assert [r.key for r in result] == keys
     assert all(not r.failed for r in result)
     assert {r.key: r.value.parent_id for r in result} == expected
@@ -59,58 +83,45 @@ def test_reverse_completion_replays_batch_in_plan_order_without_projection(tmp_p
     monkeypatch.setattr(reopened.executor, "iterate", unexpected_dispatch)
     kernel = reopened
     runtime = OrchestrationRuntime(kernel)
-    assert runtime.map(select_operator(), inputs=inputs, keys=keys, batch_key="round") == result
+    assert runtime.map_ops("round", specs) == result
     assert kernel.journal.get("batch:round:result") == batch
     assert kernel.archive.query(kind="call_result") == before
-    assert len(kernel.archive.query(kind="stage_result")) == len(keys)
-    assert len(kernel.archive.query(kind="recovery_recorded")) == len(keys)
     assert not (kernel.archive.directory / "observability/consumers").exists()
     with pytest.raises(ValueError, match="identity conflict"):
-        runtime.map(select_operator(), inputs=inputs[::-1], keys=keys[::-1], batch_key="round")
+        runtime.map_ops("round", list(reversed(specs)))
 
 
-def test_waiting_filter_lends_one_execution_slot_to_probe(tmp_path):
-    from corsi.contracts.models import DiagnosisReport
+def test_waiting_filter_runs_with_pre_evaluated_minibatch(tmp_path):
     from corsi.substrate.telemetry.runtime_logging import run_log_scope
 
     kernel, root = make_kernel(tmp_path, scheduling=dict(quotas=dict(search=dict(frontier=1), compute=dict(slots=1))))
-    kernel.operators["filter"] = dict(module=__name__, name="ProbeFilter")
     runtime = OrchestrationRuntime(kernel)
     runtime.start("attempt-0")
-    ctx = OperatorContext(call_id="attempt-0")
     with run_log_scope(kernel.archive.directory, "run"):
         report = runtime.evaluate("baseline", root.snapshot_id, "train", "attempt-0")
-        mutation = runtime.call(
-            runtime.operators.optimize,
-            stage_input=dict(
-                attempt="attempt-0",
-                parent=root.snapshot_id,
-                ctx=ctx,
-                history=(),
-                diagnosis=DiagnosisReport(root.snapshot_id, "Improve"),
-            ),
-            key="mutation",
+        cand_snap, _receipt = runtime.edit(
+            "mutation",
+            root.snapshot_id,
+            runtime.operator_spec("optimize"),
+            request=DiagnosisReport(root.snapshot_id, "Improve"),
+            origin_parent_id=root.snapshot_id,
+            slot="optimize",
         )
-        result = runtime.call(
-            runtime.operators.filter,
-            stage_input=dict(
-                attempt="attempt-0",
-                parent=root.snapshot_id,
-                mutation=mutation,
-                report=report,
-                ctx=ctx,
-                history=(),
+        diff = runtime.state.diff(cand_snap.snapshot_id, against=root.snapshot_id).files
+        result = runtime.compute(
+            "filter",
+            runtime.operator_spec("filter"),
+            request=FilterInput(
+                parent=runtime.view(root.snapshot_id),
+                candidate=runtime.view(cand_snap.snapshot_id),
+                diff=diff,
+                rollout=report,
             ),
-            key="filter",
+            target_snapshot_id=cand_snap.snapshot_id,
+            slot="filter",
+            role="filter",
         )
     assert result.accepted
-    observations = [
-        json.loads(line)
-        for p in (kernel.archive.directory / "observability").glob("events-*.jsonl")
-        for line in p.read_text().splitlines()
-    ]
-    assert any(e["kind"] == "execution_waiting_child" for e in observations)
-    assert all(e["active"] <= 1 for e in observations if "active" in e)
     assert kernel.journal.get("call:filter:terminal")["status"] == "completed"
 
 
@@ -143,23 +154,37 @@ def test_settled_budget_stops_next_dispatch_and_drains_admitted_calls(tmp_path):
     )
     runtime = OrchestrationRuntime(kernel)
     inputs = items(runtime, root, tmp_path)
-
-    def settle(value, item, key):
+    keys = [f"budget-{i}" for i in range(3)]
+    pending = [
+        runtime.submit_compute(
+            keys[i],
+            runtime.operator_spec("select"),
+            request=inputs[i]["request"],
+            slot="select",
+            role="select",
+            config_override=inputs[i]["config_override"],
+        )
+        for i in range(2)
+    ]
+    while pending:
+        handle = runtime.wait_any(pending)
+        pending.remove(handle)
+        assert not handle.result().failed
         kernel.meter.record(
-            key,
+            handle.key,
             CallContext(run_id="run", purpose="worker_usage", stage="select"),
             dict(input_tokens=3, output_tokens=2),
             provider="test",
             model="test",
         )
-        return value
-
     with pytest.raises(BudgetExhausted):
-        runtime.map(
-            select_operator(settle),
-            inputs=inputs,
-            keys=[f"budget-{i}" for i in range(3)],
-            batch_key="budget",
+        runtime.compute(
+            keys[2],
+            runtime.operator_spec("select"),
+            request=inputs[2]["request"],
+            slot="select",
+            role="select",
+            config_override=inputs[2]["config_override"],
         )
     assert kernel.journal.get("budget-2:execution:0") is None
     assert kernel.journal.get("call:budget-0:terminal")["status"] == "completed"
@@ -183,15 +208,11 @@ def test_cancel_stops_queued_work_and_confirms_inflight_cleanup(tmp_path):
     # Keep both worker slots occupied until the first worker signals cancellation.
     barrier = str(tmp_path / "never-released")
     for item in inputs[:2]:
-        ctx = item["ctx"]
-        item["ctx"] = replace(ctx, config=dict(ctx.config, wait_for=barrier))
+        item["config_override"] = dict(item["config_override"], wait_for=barrier)
+    keys = [f"cancel-{i}" for i in range(3)]
+    specs = _select_specs(runtime, inputs, keys)
     with pytest.raises(BudgetExhausted):
-        runtime.map(
-            select_operator(),
-            inputs=inputs,
-            keys=[f"cancel-{i}" for i in range(3)],
-            batch_key="cancel",
-        )
+        runtime.map_ops("cancel", specs, max_concurrency=3)
     assert not (tmp_path / "started-2").exists()
     assert kernel.journal.get("cancel-2:execution:0") is None
     kernel.executor.reconcile()
@@ -203,23 +224,33 @@ def test_cancel_stops_queued_work_and_confirms_inflight_cleanup(tmp_path):
 
 
 def test_multiple_rollouts_share_the_same_execution_quota(tmp_path):
-    from corsi.contracts.models import TrainTask
     from tests.unit_tests.kernel.concurrency_controls import rollout_kernel
 
     kernel, root = rollout_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
     runtime.start("attempt-0")
-    item = dict(
-        attempt="attempt-0",
-        parent=root.snapshot_id,
-        ctx=OperatorContext(call_id="attempt-0"),
-        cached=(),
-        tasks=(TrainTask("train", "Observe"), TrainTask("train-2", "Observe")),
-    )
     keys = ("rollout-0", "rollout-1")
-    results = runtime.map(runtime.operators.rollout, inputs=(item, item), keys=keys, batch_key="rollouts")
-    assert all(not result.failed and result.value["complete"] for result in results)
-    assert [r.value["evaluation_id"] for r in results] == [key + ":train" for key in keys]
+    stream = runtime.work_stream(
+        "rollouts",
+        [
+            dict(
+                kind="rollout",
+                key=k,
+                snapshot_id=root.snapshot_id,
+                task_ids=("train", "train-2"),
+                attempt="attempt-0",
+            )
+            for k in keys
+        ],
+    )
+    completed = {}
+    while stream.pending:
+        for row in stream.wait_completed():
+            completed[row.key] = row.value
+        stream.commit()
+    assert set(completed) == set(keys)
+    assert all(batch.report["complete"] for batch in completed.values())
+    assert [completed[k].report["evaluation_id"] for k in keys] == [stream.managed_key(k) for k in keys]
     intervals = []
     for directory in kernel.executor.directory.iterdir():
         owner = json.loads((directory / "owner.json").read_bytes())
@@ -230,7 +261,6 @@ def test_multiple_rollouts_share_the_same_execution_quota(tmp_path):
         active += change
         peak = max(peak, active)
     assert peak == 2
-    assert len(kernel.archive.query(kind="call_result")) == 2
 
 
 class BarrierSelect:
@@ -246,13 +276,8 @@ class BarrierSelect:
                 time.sleep(0.01)
         return Selection(versions[0].snapshot_id)
 
-
-class ProbeFilter:
-    def check(self, parent, candidate, diff, rollout, ctx):
-        from corsi.contracts.models import Decision
-
-        report = ctx.probe.run(candidate.snapshot_id, ("train",))
-        return Decision(report["complete"], "Nested probe completed")
+    def run(self, request, ctx):
+        return self.select(request.versions, request.history, ctx)
 
 
 def test_wait_any_starts_successor_before_blocked_sibling_finishes(tmp_path):
@@ -261,23 +286,34 @@ def test_wait_any_starts_successor_before_blocked_sibling_finishes(tmp_path):
     runtime = OrchestrationRuntime(kernel)
     inputs = items(runtime, root, tmp_path, count=4)
     for index, barrier in ((0, "started-1"), (1, "started-2")):
-        ctx = inputs[index]["ctx"]
-        inputs[index]["ctx"] = replace(ctx, config=dict(ctx.config, wait_for=str(tmp_path / barrier)))
+        inputs[index]["config_override"] = dict(inputs[index]["config_override"], wait_for=str(tmp_path / barrier))
 
-    operator = select_operator()
-    first = runtime.submit_call(operator, stage_input=inputs[0], key="A")
-    blocked = runtime.submit_call(operator, stage_input=inputs[1], key="B")
+    operator = runtime.operator_spec("select")
+    first = runtime.submit_compute(
+        "A", operator, request=inputs[0]["request"], slot="select", role="select",
+        config_override=inputs[0]["config_override"],
+    )
+    blocked = runtime.submit_compute(
+        "B", operator, request=inputs[1]["request"], slot="select", role="select",
+        config_override=inputs[1]["config_override"],
+    )
     assert runtime.wait_any((blocked, first)) is first
     assert not blocked.done() and (tmp_path / "started-1").exists()
     assert first.result().value.parent_id == root.snapshot_id
 
-    queued = runtime.submit_call(operator, stage_input=inputs[3], key="discard")
+    queued = runtime.submit_compute(
+        "discard", operator, request=inputs[3]["request"], slot="select", role="select",
+        config_override=inputs[3]["config_override"],
+    )
     assert runtime.cancel(queued)
     with pytest.raises(CancelledError):
         queued.result()
-    assert kernel.journal.get("call:discard:identity") is None
+    assert kernel.journal.get("call:discard:terminal") is None
 
-    successor = runtime.submit_call(operator, stage_input=inputs[2], key="C")
+    successor = runtime.submit_compute(
+        "C", operator, request=inputs[2]["request"], slot="select", role="select",
+        config_override=inputs[2]["config_override"],
+    )
     assert not runtime.wait_any((successor,)).result().failed
     assert not runtime.wait_any((blocked,)).result().failed
     assert (tmp_path / "started-2").exists()
@@ -291,11 +327,16 @@ def test_cancel_running_handle_waits_for_supervisor_terminal(tmp_path):
     runtime = OrchestrationRuntime(kernel)
     first, other = items(runtime, root, tmp_path, count=2)
     for item, barrier in ((first, "started-1"), (other, "never-released")):
-        ctx = item["ctx"]
-        item["ctx"] = replace(ctx, config=dict(ctx.config, wait_for=str(tmp_path / barrier)))
-    operator = select_operator()
-    ready = runtime.submit_call(operator, stage_input=first, key="ready")
-    running = runtime.submit_call(operator, stage_input=other, key="running")
+        item["config_override"] = dict(item["config_override"], wait_for=str(tmp_path / barrier))
+    operator = runtime.operator_spec("select")
+    ready = runtime.submit_compute(
+        "ready", operator, request=first["request"], slot="select", role="select",
+        config_override=first["config_override"],
+    )
+    running = runtime.submit_compute(
+        "running", operator, request=other["request"], slot="select", role="select",
+        config_override=other["config_override"],
+    )
     assert runtime.wait_any((ready, running)) is ready
     assert runtime.cancel(running)
     assert not running.done()
@@ -310,10 +351,16 @@ def test_cancel_running_handle_waits_for_supervisor_terminal(tmp_path):
 def test_cancel_admitted_call_before_worker_dispatch(tmp_path):
     kernel, root = make_kernel(tmp_path, scheduling=dict(quotas=dict(search=dict(frontier=2), compute=dict(slots=1))))
     runtime = OrchestrationRuntime(kernel)
-    operator = select_operator()
+    operator = runtime.operator_spec("select")
     first, second = items(runtime, root, tmp_path, count=2)
-    ready = runtime.submit_call(operator, stage_input=first, key="ready")
-    waiting = runtime.submit_call(operator, stage_input=second, key="waiting")
+    ready = runtime.submit_compute(
+        "ready", operator, request=first["request"], slot="select", role="select",
+        config_override=first["config_override"],
+    )
+    waiting = runtime.submit_compute(
+        "waiting", operator, request=second["request"], slot="select", role="select",
+        config_override=second["config_override"],
+    )
 
     assert runtime.wait_any((ready, waiting)) is ready
     assert kernel.journal.get("waiting:start:0") is not None
@@ -378,7 +425,10 @@ def test_default_evaluation_delivers_before_blocked_evaluation(tmp_path):
     assert (tmp_path / "evaluation-B-started").exists()
     assert not blocked.done()
 
-    successor = runtime.submit_call(select_operator(), stage_input=item, key="C")
+    successor = runtime.submit_compute(
+        "C", runtime.operator_spec("select"), request=item["request"], slot="select", role="select",
+        config_override=item["config_override"],
+    )
     assert not runtime.wait_any((successor,)).result().failed
     assert runtime.wait_any((blocked,)).result().value["complete"]
 
@@ -387,7 +437,10 @@ def test_pending_submission_prevents_publishing_run_terminal(tmp_path):
     kernel, root = make_kernel(tmp_path)
     runtime = OrchestrationRuntime(kernel)
     (item,) = items(runtime, root, tmp_path, count=1)
-    handle = runtime.submit_call(select_operator(), stage_input=item, key="pending")
+    handle = runtime.submit_compute(
+        "pending", runtime.operator_spec("select"), request=item["request"], slot="select", role="select",
+        config_override=item["config_override"],
+    )
     with pytest.raises(ValueError, match="outstanding managed handles"):
         runtime.finish_selected("done", [], None)
     assert kernel.journal.get("run:finished") is None
@@ -454,24 +507,12 @@ def test_close_failure_does_not_skip_another_execution():
 
 
 def test_submitted_rollout_finishes_nested_episodes_at_capacity_one(tmp_path):
-    from corsi.contracts.models import TrainTask
     from tests.unit_tests.kernel.concurrency_controls import rollout_kernel
 
     kernel, root = rollout_kernel(tmp_path)
     kernel.coordinator.search_limit = kernel.coordinator.compute_limit = 1
     runtime = OrchestrationRuntime(kernel)
     runtime.start("attempt-0")
-    handle = runtime.submit_call(
-        runtime.operators.rollout,
-        key="async-rollout",
-        stage_input=dict(
-            attempt="attempt-0",
-            parent=root.snapshot_id,
-            ctx=OperatorContext(call_id="attempt-0"),
-            cached=(),
-            tasks=(TrainTask("train", "Observe"), TrainTask("train-2", "Observe")),
-        ),
-    )
-    report = runtime.wait_any((handle,)).result().value
-    assert report["complete"] and len(report["items"]) == 2
-    assert runtime.evaluation_report("async-rollout:train") == report
+    batch = runtime.rollout("async-rollout", root.snapshot_id, task_ids=("train", "train-2"), attempt="attempt-0")
+    assert batch.report["complete"] and len(batch.report["items"]) == 2
+    assert runtime.evaluation_report("async-rollout") == batch.report

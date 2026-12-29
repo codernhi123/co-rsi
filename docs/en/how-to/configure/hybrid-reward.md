@@ -26,7 +26,7 @@ This guide explains how to compile and freeze self-supervised verification manif
 
 Build and freeze a `judge.confirmed-manifest.v1` manifest solely from public task requirements (such as task prompts or public `policy.md` rules, never private user scenarios or answer keys):
 
-1. Call `match_paradigm_cards` and `render_paradigm_guidance_for_compiler` to inject anti-false-kill guardrails and mandatory invariants into check generation.
+1. By default, call `match_paradigm_cards` and `render_paradigm_guidance_for_compiler` to inject anti-false-kill guardrails and mandatory invariants into check generation; pass `use_paradigm_priors=False` to `planning.propose_self_supervised` and `reward_batch.prepare_batch` to disable Grader Priors for unfamiliar domains or zero-prior Self-Reward ablations while preserving public-feedback sanitization and vacuous-check filtering.
 2. Enable `feedback: true` only when every `evidence` source referenced by a check has `public: true`, keeping Train `public_feedback` free of private references.
 3. Validate candidate checks with `reward_batch.prepare_batch` and `validation_cases.py` (positive, negative, equivalent-permutation, and initial empty-state cases) before calling `freeze_batch`.
 

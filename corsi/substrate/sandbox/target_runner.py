@@ -31,9 +31,10 @@ from corsi.substrate.sandbox.control.admission import (
     resolve_ticket_backend,
 )
 from corsi.substrate.sandbox.control.ledger import LedgerStore
+from corsi.substrate.sandbox.docker_api import DockerError
 from corsi.substrate.sandbox.egress.guard import SecretBinding
 from corsi.substrate.sandbox.egress.metering import EgressLease, LeaseProvider, MeteringReceipt
-from corsi.substrate.sandbox.errors import SandboxError
+from corsi.substrate.sandbox.errors import SandboxError, SandboxHandoffError
 from corsi.substrate.sandbox.payload import (
     extract_tar_to_bytes_map,
     pack_relative_tar,
@@ -285,6 +286,36 @@ async def _capture_bundle_manifest(
     return manifest, clean_tar
 
 
+def _is_retryable_handoff_error(exc: Exception) -> bool:
+    if isinstance(exc, (SandboxUnavailableError, TimeoutError, OSError)):
+        return True
+    return isinstance(exc, DockerError) and exc.status >= 500
+
+
+async def _perform_stage_a_handoff(
+    active_backend: SandboxBackend,
+    handle_id: str,
+    options: SandboxStageAOptions,
+    handoff_mode: ResolvedHandoffMode,
+) -> tuple[ArtifactManifest, bytes | None]:
+    if handoff_mode == "snapshot":
+        if not isinstance(active_backend, SnapshotCapable):
+            raise SandboxUnavailableError("Backend does not implement SnapshotCapable")
+        snapshot_ref = await active_backend.snapshot(handle_id)
+        manifest = ArtifactManifest(
+            schema_version="1.0",
+            run_id=options.run_id,
+            execution_id=options.execution_id,
+            snapshot_id=options.snapshot_id,
+            task_id=options.task_id,
+            handoff_mode="snapshot",
+            snapshot_ref=snapshot_ref,
+            working_dir=options.working_dir,
+        )
+        return manifest, None
+    return await _capture_bundle_manifest(active_backend, handle_id, options)
+
+
 async def _destroy_and_record(
     backend: SandboxBackend,
     ledger: LedgerStore | None,
@@ -359,6 +390,7 @@ async def run_sandbox_stage_a(
     handoff_mode: ResolvedHandoffMode = "bundle"
     backend_type = ""
     manifest = _empty_stage_a_manifest(options, handoff_mode)
+    handoff_error: Exception | None = None
     body_completed = False
 
     try:
@@ -438,23 +470,16 @@ async def run_sandbox_stage_a(
         )
         if not timed_out and not oom_killed:
             _transition_ledger(ledger, options, ExecutionState.COLLECTING_ARTIFACTS)
-            if handoff_mode == "snapshot":
-                if not isinstance(active_backend, SnapshotCapable):
-                    raise SandboxUnavailableError("Backend does not implement SnapshotCapable")
-                snapshot_ref = await active_backend.snapshot(handle_id)
-                manifest = ArtifactManifest(
-                    schema_version="1.0",
-                    run_id=options.run_id,
-                    execution_id=options.execution_id,
-                    snapshot_id=options.snapshot_id,
-                    task_id=options.task_id,
-                    handoff_mode="snapshot",
-                    snapshot_ref=snapshot_ref,
-                    working_dir=options.working_dir,
+            try:
+                manifest, bundle_tar = await _perform_stage_a_handoff(
+                    active_backend,
+                    handle_id,
+                    options,
+                    handoff_mode,
                 )
-            else:
-                manifest, bundle_tar = await _capture_bundle_manifest(active_backend, handle_id, options)
-        body_completed = True
+            except Exception as exc:  # noqa: BLE001
+                handoff_error = exc
+        body_completed = handoff_error is None
     finally:
         cleanup_errors: list[Exception] = []
         try:
@@ -489,6 +514,19 @@ async def run_sandbox_stage_a(
         if receipt is not None
         else None
     )
+    if handoff_error is not None:
+        raise SandboxHandoffError(
+            f"Stage A {handoff_mode} handoff failed: {handoff_error}",
+            handoff_mode=handoff_mode,
+            token_usage=token_usage,
+            metering_receipt=receipt,
+            exec_result=exec_result,
+            cleanup_confirmed=cleanup_confirmed,
+            retryable=_is_retryable_handoff_error(handoff_error),
+            backend_type=backend_type,
+            node_id=ticket.node_id if ticket is not None else None,
+            ticket_id=ticket.ticket_id if ticket is not None else None,
+        ) from handoff_error
     return SandboxStageAResult(
         manifest=manifest,
         bundle_tar=bundle_tar,

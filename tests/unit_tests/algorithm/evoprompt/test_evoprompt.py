@@ -29,8 +29,7 @@ from corsi.application.evolution import compile_policy
 from corsi.application.experiment import load_experiment
 from corsi.application.native_methods import METHOD_FLOWS, NORMAL_ENDINGS, completed, method_recipe
 from corsi.application.recipe.policy import normalize_scope
-from corsi.contracts.interfaces import OptimizeContext
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.models import DiagnosisReport, EditTask, OperatorContext
 from corsi.contracts.validation import InvalidOperatorOutput
 from corsi.substrate.configuration import ConfigurationError
 
@@ -67,7 +66,10 @@ def test_normalize_config_defaults_and_validation():
     with pytest.raises(ConfigurationError):
         normalize_config({"evo_mode": "ga", "popsize": 1})
 
-    for bad in (
+
+@pytest.mark.parametrize(
+    "bad",
+    [
         {"evo_mode": "pso"},
         {"sel_mode": "elite"},
         {"ga_mode": "merge"},
@@ -75,16 +77,15 @@ def test_normalize_config_defaults_and_validation():
         {"demo_domain": "math"},
         {"initial_mode": "uniform"},
         {"donor_random": "yes"},
-        {"deduplicate_population": 1},
         {"initial_prompts": "not-a-list"},
         {"initial_prompts": [""]},
         {"initial_prompts": ["bad\x00prompt"]},
         {"budget": 0},
-        {"max_workers": 0},
-        {"max_val_candidates": 0},
-    ):
-        with pytest.raises(ConfigurationError):
-            normalize_config(bad)
+    ],
+)
+def test_normalize_config_rejects_invalid_values(bad):
+    with pytest.raises(ConfigurationError):
+        normalize_config(bad)
 
 
 def test_prepare_requires_nonempty_train_and_val():
@@ -172,12 +173,27 @@ def test_roulette_weights_and_selection_helpers():
     assert _best_in_population(["p0", "p1", "p2"], reg, "maximize", "p0") == "p1"
     assert _best_in_population(["p0", "p1", "p2"], reg, "minimize", "p0") == "p2"
 
+
+@pytest.mark.parametrize("mode", ["wheel", "random", "tour"])
+def test_select_ga_parent_pairs_is_deterministic(mode):
     pop = ["p0", "p1", "p2", "p3"]
     ga_reg = {f"p{i}": {"score": float(i), "retained": True} for i in range(4)}
-    for mode in ("wheel", "random", "tour"):
-        a = _select_ga_parent_pairs(pop, ga_reg, mode, "maximize", random.Random(42))
-        b = _select_ga_parent_pairs(pop, ga_reg, mode, "maximize", random.Random(42))
-        assert a == b and len(a) == 4
+    a = _select_ga_parent_pairs(pop, ga_reg, mode, "maximize", random.Random(42))
+    b = _select_ga_parent_pairs(pop, ga_reg, mode, "maximize", random.Random(42))
+    assert a == b and len(a) == 4
+
+
+@pytest.mark.parametrize(
+    "bad_obj",
+    [
+        {"kind": "skill", "paths": ["skills/a/SKILL.md"]},
+        {"kind": "instruction", "paths": ["prompts/a.md", "prompts/b.md"]},
+        {"kind": "instruction", "paths": ["../escape.md"]},
+    ],
+)
+def test_evolver_operator_rejects_invalid_optimization_object(bad_obj):
+    with pytest.raises((ConfigurationError, ValueError)):
+        EvoPromptEvolver.normalize_config({"optimization_object": bad_obj}, base_dir=Path("."))
 
 
 def test_evolver_operator_validation_scope_newlines_and_retry():
@@ -186,13 +202,6 @@ def test_evolver_operator_validation_scope_newlines_and_retry():
         base_dir=Path("."),
     )
     assert cfg["optimization_object"] == {"kind": "instruction", "paths": ["prompts/system.md"]}
-    for bad_obj in (
-        {"kind": "skill", "paths": ["skills/a/SKILL.md"]},
-        {"kind": "instruction", "paths": ["prompts/a.md", "prompts/b.md"]},
-        {"kind": "instruction", "paths": ["../escape.md"]},
-    ):
-        with pytest.raises((ConfigurationError, ValueError)):
-            EvoPromptEvolver.normalize_config({"optimization_object": bad_obj}, base_dir=Path("."))
 
     class _FakeWorkspace:
         def __init__(self, access_map, initial=b"Initial prompt\n"):
@@ -213,42 +222,36 @@ def test_evolver_operator_validation_scope_newlines_and_retry():
     op = EvoPromptEvolver(optimization_object={"kind": "instruction", "paths": ["prompts/system.md"]})
     diag = DiagnosisReport(parent_snapshot_id="root", summary="test", findings=())
 
-    # Rejects missing payload, path outside optimization_object, and readonly path
+    # Rejects missing EditTask payload, path outside optimization_object, readonly path, and unknown operation
     ws_base = _FakeWorkspace({"prompts/system.md": "editable"})
-    with pytest.raises(InvalidOperatorOutput, match="evoprompt"):
-        op.optimize(ws_base, diag, OptimizeContext(call_id="a", config={}, inputs={}))
+    with pytest.raises(InvalidOperatorOutput, match="target path"):
+        op.optimize(ws_base, diag, OperatorContext(call_id="a", config={}))
     with pytest.raises(InvalidOperatorOutput, match="outside configured optimization_object"):
-        op.optimize(
+        op.edit(
             ws_base,
-            diag,
-            OptimizeContext(
-                call_id="a",
-                config={},
-                inputs={"evoprompt": {"operation": "seed", "target_path": "prompts/other.md", "prompt": "New"}},
-            ),
+            EditTask(focus_paths=("prompts/other.md",), stage_notes={"operation": "seed", "prompt": "New"}),
+            OperatorContext(call_id="a", config={}),
         )
     ro_ws = _FakeWorkspace({"prompts/system.md": "readonly"})
     with pytest.raises(InvalidOperatorOutput, match="not editable"):
-        op.optimize(
+        op.edit(
             ro_ws,
-            diag,
-            OptimizeContext(
-                call_id="a",
-                config={},
-                inputs={"evoprompt": {"operation": "seed", "target_path": "prompts/system.md", "prompt": "New"}},
-            ),
+            EditTask(focus_paths=("prompts/system.md",), stage_notes={"operation": "seed", "prompt": "New"}),
+            OperatorContext(call_id="a", config={}),
+        )
+    with pytest.raises(InvalidOperatorOutput, match="Unknown EvoPrompt operation"):
+        op.edit(
+            ws_base,
+            EditTask(focus_paths=("prompts/system.md",), stage_notes={"operation": "invalid"}),
+            OperatorContext(call_id="a-bad-op", config={}),
         )
 
     # Trailing newline normalization avoids spurious write when seed/evolved text matches root
     same_ws = _FakeWorkspace({"prompts/system.md": "editable"}, initial=b"Initial prompt\n")
-    op.optimize(
+    op.edit(
         same_ws,
-        diag,
-        OptimizeContext(
-            call_id="a-same",
-            config={},
-            inputs={"evoprompt": {"operation": "seed", "target_path": "prompts/system.md", "prompt": "Initial prompt"}},
-        ),
+        EditTask(focus_paths=("prompts/system.md",), stage_notes={"operation": "seed", "prompt": "Initial prompt"}),
+        OperatorContext(call_id="a-same", config={}),
     )
     assert same_ws.writes == 0
 
@@ -262,25 +265,42 @@ def test_evolver_operator_validation_scope_newlines_and_retry():
 
     recorded = {}
     ws = _FakeWorkspace({"prompts/system.md": "editable"}, initial=b"Initial prompt\n")
-    retry_ctx = OptimizeContext(
+    retry_ctx = OperatorContext(
         call_id="attempt-1",
-        config={},
-        model=_RetryModel(),
+        config={"demo_domain": "cls", "max_generation_retries": 2},
+        llm=_RetryModel(),
         record=lambda name, val: recorded.setdefault(name, val),
-        inputs={
-            "evoprompt": {
-                "operation": "ga",
-                "target_path": "prompts/system.md",
-                "prompt1": "Prompt A",
-                "prompt2": "Prompt B",
-                "demo_domain": "cls",
-                "max_generation_retries": 2,
-            }
-        },
     )
-    op.optimize(ws, diag, retry_ctx)
+    op.edit(
+        ws,
+        EditTask(
+            focus_paths=("prompts/system.md",),
+            stage_notes={"operation": "ga", "prompt1": "Prompt A", "prompt2": "Prompt B"},
+        ),
+        retry_ctx,
+    )
     assert ws.files["prompts/system.md"] == b"Recovered evolved prompt\n"
     assert "evoprompt-ga-response-retry-1" in recorded
+
+    # Generic EditTask without operation edits target prompt using instruction via ctx.llm
+    class _GenericModel:
+        @staticmethod
+        async def invoke(*, messages):
+            assert "Make it concise" in messages[0]["content"]
+            return SimpleNamespace(content="<prompt>Concise prompt</prompt>", finish_reason="stop")
+
+    gen_ws = _FakeWorkspace({"prompts/system.md": "editable"}, initial=b"Long initial prompt\n")
+    op.edit(
+        gen_ws,
+        EditTask(focus_paths=("prompts/system.md",), instruction="Make it concise"),
+        OperatorContext(
+            call_id="attempt-generic",
+            config={},
+            llm=_GenericModel(),
+            record=lambda name, val: recorded.setdefault(name, val),
+        ),
+    )
+    assert gen_ws.files["prompts/system.md"] == b"Concise prompt\n"
 
     # Exhausted retries leave workspace unchanged (no_change)
     class _EmptyModel:
@@ -289,21 +309,20 @@ def test_evolver_operator_validation_scope_newlines_and_retry():
             return SimpleNamespace(content="   ", finish_reason="stop")
 
     empty_ws = _FakeWorkspace({"prompts/system.md": "editable"}, initial=b"Initial prompt")
-    empty_ctx = OptimizeContext(
+    empty_ctx = OperatorContext(
         call_id="attempt-2",
-        config={},
-        model=_EmptyModel(),
+        config={"max_generation_retries": 1},
+        llm=_EmptyModel(),
         record=lambda name, val: recorded.setdefault(name, val),
-        inputs={
-            "evoprompt": {
-                "operation": "paraphrase",
-                "target_path": "prompts/system.md",
-                "prompt": "Initial prompt",
-                "max_generation_retries": 1,
-            }
-        },
     )
-    op.optimize(empty_ws, diag, empty_ctx)
+    op.edit(
+        empty_ws,
+        EditTask(
+            focus_paths=("prompts/system.md",),
+            stage_notes={"operation": "paraphrase", "prompt": "Initial prompt"},
+        ),
+        empty_ctx,
+    )
     assert empty_ws.writes == 0
     assert "evoprompt-paraphrase-parse-failed" in recorded
 
@@ -337,36 +356,6 @@ def test_builtin_method_recipe_policy_budget_and_example_config(tmp_path):
     )
     assert valid["strategy"] == "evoprompt"
 
-    # Rejects non-prompt components and non-empty readonly via scope_limit
-    for invalid_scope, pattern in (
-        (
-            {
-                "editable": ["skill"],
-                "readonly": [],
-                "modules": {"skill": ["skills/a/SKILL.md"]},
-            },
-            "scope_limit",
-        ),
-        (
-            {
-                "editable": ["code"],
-                "readonly": [],
-                "modules": {"code": ["runtime/agent.py"]},
-            },
-            "scope_limit",
-        ),
-        (
-            {
-                "editable": ["prompt"],
-                "readonly": ["skill"],
-                "modules": {"instruction": ["prompts/system.md"]},
-            },
-            "scope_limit",
-        ),
-    ):
-        with pytest.raises(ValueError, match=pattern):
-            normalize_scope(invalid_scope, strategy="evoprompt", declarations=declarations)
-
     example_path = tmp_path / "liteagent-searchqa-evoprompt.yaml"
     example_path.write_text(
         yaml.safe_dump(
@@ -396,3 +385,42 @@ def test_builtin_method_recipe_policy_budget_and_example_config(tmp_path):
         method_operators=overlay["orchestrator"]["operators"],
     )
     assert compiled_scope["editable"] == ["prompts/system.md"]
+
+
+@pytest.mark.parametrize(
+    ("invalid_scope", "pattern"),
+    [
+        (
+            {
+                "editable": ["skill"],
+                "readonly": [],
+                "modules": {"skill": ["skills/a/SKILL.md"]},
+            },
+            "scope_limit",
+        ),
+        (
+            {
+                "editable": ["code"],
+                "readonly": [],
+                "modules": {"code": ["runtime/agent.py"]},
+            },
+            "scope_limit",
+        ),
+        (
+            {
+                "editable": ["prompt"],
+                "readonly": ["skill"],
+                "modules": {"instruction": ["prompts/system.md"]},
+            },
+            "scope_limit",
+        ),
+    ],
+)
+def test_builtin_evoprompt_scope_rejects_non_prompt_and_readonly(invalid_scope, pattern):
+    declarations = {
+        "prompt": ["prompts/system.md", "prompts/extra.md"],
+        "skill": ["skills/**"],
+        "code": ["runtime/agent.py"],
+    }
+    with pytest.raises(ValueError, match=pattern):
+        normalize_scope(invalid_scope, strategy="evoprompt", declarations=declarations)

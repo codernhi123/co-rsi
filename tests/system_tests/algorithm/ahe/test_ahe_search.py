@@ -130,7 +130,7 @@ print("<MANIFEST>" + json.dumps(manifest) + "</MANIFEST>")
         assert rejected["event"]["reason"] == "AHE manifest paths differ from actual diff"
         assert not archive.evaluation("attempt-0:candidate-train")
 
-        edit = decode(journal.get("attempt-1:optimize")["value"])["snapshot_id"]
+        edit = decode(journal.get("attempt-1:optimize")["value"])[0]
         inputs = decode(journal.get("call:attempt-1:optimize:identity")["input"])
         assert inputs["ctx"].config["run_id"] == run_id
         assert inputs["parent"] == root
@@ -141,11 +141,12 @@ print("<MANIFEST>" + json.dumps(manifest) + "</MANIFEST>")
             "solver.py": b"def solve():\n    return 3\n",
         }
         filter_input = decode(journal.get("call:attempt-1:filter:identity")["input"])
-        assert filter_input["artifacts"]["manifest"] == ArtifactRef("attempt-1:optimize", "ahe-manifest")
-        parent_view, candidate_view, _, _, filter_context = decode(journal.get("attempt-1:filter:start:0")["args"])
-        assert filter_context.inputs["declared_paths"] == ["solver.py"]
-        assert filter_context.inputs["candidate_values"] == dict(candidate_view.files)
-        assert dict(parent_view.files) in filter_context.inputs["reference_values"]
+        assert filter_input["artifacts"]["stage_notes.manifest"] == ArtifactRef("attempt-1:optimize", "ahe-manifest")
+        assert journal.get("attempt-1:filter:start:0") is None
+        assert filter_input["declared_paths"] == ["solver.py"]
+        parent_snap = kernel.snapshots.load(root)
+        assert filter_input["candidate_values"] == {p: f.content for p, f in candidate.files.items()}
+        assert {p: f.content for p, f in parent_snap.files.items()} in filter_input["reference_values"]
         assert run.version_state()["current_version"] == edit
         assert run.version_state()["selected_version"] is None
         activation = archive.get("attempt-1:activate")
@@ -265,8 +266,8 @@ print("<MANIFEST>" + json.dumps(manifest) + "</MANIFEST>")
         key = "attempt-2:diagnose"
         identity = decode(journal.get(f"call:{key}:identity")["input"])
         assert identity["artifacts"] == {
-            "previous_manifest": ArtifactRef("attempt-1:optimize", "ahe-manifest"),
-            "previous_attribution": ArtifactRef("attempt-1:gate", "ahe-attribution"),
+            "stage_notes.previous_manifest": ArtifactRef("attempt-1:optimize", "ahe-manifest"),
+            "stage_notes.previous_attribution": ArtifactRef("attempt-1:gate", "ahe-attribution"),
         }
         assert identity["report"]["evaluation_id"] == "attempt-1:candidate-train"
         assert identity["report"]["snapshot_id"] == edit
@@ -533,8 +534,16 @@ def test_ahe_selects_committed_candidate_on_validation(
 
 
 @pytest.mark.usefixtures("direct_evaluation")
-@pytest.mark.parametrize("changes", [[], [{"path": "other.py"}]])
-@pytest.mark.parametrize("source_guard", [True, False])
+@pytest.mark.parametrize(
+    "changes,source_guard",
+    [
+        ([], True),
+        ([{"path": "other.py"}], True),
+        ([], False),
+        ([{"path": "other.py"}], False),
+    ],
+    ids=["empty-source-guard", "wrong-path-source-guard", "empty-resource-guard", "wrong-path-resource-guard"],
+)
 def test_ahe_rejects_manifest_mismatch_before_candidate_train(recipe_config, tmp_path, changes, source_guard):
     overlay = yaml.safe_load((PROJECT / "corsi/algorithm/ahe/recipe.yaml").read_text())
     recipe_config["orchestrator"] = orchestrator = overlay["orchestrator"]
@@ -720,12 +729,11 @@ def test_ahe_does_not_select_when_recovered_validation_stays_incomplete(tmp_path
         ),
     )
     with pytest.raises(RuntimeError, match="AHE Validation recovery is incomplete"):
-        selected = _select_on_validation(
+        _select_on_validation(
             OrchestrationRuntime(kernel),
             [root.snapshot_id, candidate.snapshot_id],
             "score",
         )
-        kernel.evaluate("test-audit", selected, "test")
     restored = EvaluationRecorder(kernel.archive).load(destination)[-1]["report"]
     assert not restored["complete"] and restored["items"][1]["failure_kind"] == "retry_exhausted"
     assert restored["items"][0] == original["items"][0]

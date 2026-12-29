@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
+import inspect
 import sys
 import threading
 from collections.abc import Callable
@@ -29,6 +30,16 @@ def load_core() -> Any:
     """Import ``rsi_lab_core`` once per process without touching ``sys.path``."""
     with _CORE_MODULE_LOCK:
         return _load_core()
+
+
+def _supports_standalone_planner(launcher: Any) -> bool:
+    if launcher is None:
+        return False
+    try:
+        sig = inspect.signature(launcher)
+    except (TypeError, ValueError):
+        return False
+    return "runtime" in sig.parameters
 
 
 def _load_core() -> Any:
@@ -68,6 +79,11 @@ def _dataset_module() -> Any:
 def load_ownership() -> Any:
     """Return the shared workspace lease manager for local service lifecycles."""
     return _plugin_module("rsi_lab_ownership")
+
+
+def load_experiment_assistant() -> Any:
+    """Return the shared experiment assistant handler module."""
+    return _plugin_module("rsi_lab_experiment_assistant")
 
 
 def build_native_launcher(
@@ -240,6 +256,34 @@ def dispatch(
             if params.get("action") == "import-template":
                 return core.import_experiment_template(root, params)
             return core.create_experiment(root, params)
+        if route == "/api/experiment-assistant":
+            assistant = _plugin_module("rsi_lab_experiment_assistant")
+            job_id = _text(params.get("id"))
+            if verb == "GET":
+                return assistant.status(core, root, job_id)
+            if verb == "POST" and params.get("action") == "plan":
+                if not _supports_standalone_planner(native_agent) and any(
+                    params.get(k) for k in ("planner_runtime", "planner_model", "planner_profile")
+                ):
+                    raise ValueError("插件规划由宿主管理，请在独立版选择规划后端")
+                return assistant.plan_experiment(
+                    core,
+                    native_agent or _dataset_module().launch_native_chat,
+                    root,
+                    _text(params.get("prompt")),
+                    gateway_port,
+                    job_id,
+                    params.get("revision"),
+                    planner_runtime=params.get("planner_runtime", ""),
+                    planner_model=params.get("planner_model", ""),
+                    planner_profile=params.get("planner_profile", ""),
+                    template_path=params.get("template_path", ""),
+                )
+            if verb == "POST" and params.get("action") == "role":
+                return assistant.change_role(core, root, job_id, params)
+            if verb == "POST" and params.get("action") == "start":
+                return assistant.start_experiment(core, root, job_id, params.get("confirm"), params.get("revision"))
+            raise ValueError("未知的实验助手操作")
         if route == "/api/dataset-import":
             dataset = _dataset_module()
             job_id = _text(params.get("id"))

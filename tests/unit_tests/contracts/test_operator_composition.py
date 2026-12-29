@@ -1,15 +1,14 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Six operator implementations compose through the public contracts."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from corsi.contracts.interfaces import (
-    DiagnoseContext,
     DiagnoseOperator,
-    FilterContext,
     FilterOperator,
     GateOperator,
-    OptimizeContext,
     OptimizeOperator,
     RolloutOperator,
     SelectOperator,
@@ -53,7 +52,7 @@ class FullRollout(RolloutOperator):
 
 class FeedbackDiagnose(DiagnoseOperator):
     def diagnose(self, parent, rollout, ctx):
-        return DiagnosisReport(parent.snapshot_id, ctx.ask(str(rollout["items"][0]["scores"])))
+        return DiagnosisReport(parent.snapshot_id, ctx.llm.ask(str(rollout["items"][0]["scores"])))
 
 
 class RewriteOptimize(OptimizeOperator):
@@ -118,12 +117,15 @@ def test_six_operator_implementations_compose_through_the_contracts():
         FeedbackDiagnose().diagnose(
             parent,
             feedback,
-            DiagnoseContext(call_id="diagnose", ask=lambda _: "return value is wrong"),
+            OperatorContext(
+                call_id="diagnose",
+                llm=SimpleNamespace(ask=lambda _: "return value is wrong"),
+            ),
         ),
         parent_id="parent",
     )
     workspace = RecordingCandidate(parent.files)
-    validate_optimize_result(RewriteOptimize().optimize(workspace, diagnosis, OptimizeContext(call_id="optimize")))
+    validate_optimize_result(RewriteOptimize().optimize(workspace, diagnosis, OperatorContext(call_id="optimize")))
     assert workspace.files["operator.py"] == b"def solve(): return 2\n"
     assert parent.files["operator.py"] == b"def solve(): return 1\n"
 
@@ -131,7 +133,7 @@ def test_six_operator_implementations_compose_through_the_contracts():
     candidate = ScopeView("candidate", workspace.files)
     diff = (FileChange("operator.py", "modified"),)
     assert validate_decision(
-        DiffFilter().check(parent, candidate, diff, feedback, FilterContext(call_id="filter"))
+        DiffFilter().check(parent, candidate, diff, feedback, OperatorContext(call_id="filter"))
     ).accepted
 
     import copy

@@ -15,14 +15,25 @@ import copy
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import replace
 from types import MappingProxyType
 
-from corsi.contracts.models import AttemptStatus, AttemptSummary, Stage
+from corsi.contracts.models import (
+    AttemptStatus,
+    AttemptSummary,
+    DiagnoseInput,
+    FilterInput,
+    GateInput,
+    RolloutInput,
+    SelectInput,
+    Stage,
+)
 from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
-from corsi.kernel.dispatch.worker import ExecutionFailed
+from corsi.kernel.dispatch.worker import ExecutionFailed, encode
 from corsi.kernel.recipe import _patterns, validate_operator_binding
-from corsi.orchestration.assembly import load
+from corsi.orchestration.assembly import (
+    load,
+    validate_orchestrator_ref_mapping,
+)
 from corsi.orchestration.context import OrchestrationContext
 from corsi.orchestration.runtime import ScopedRuntime
 from corsi.substrate.configuration import ConfigurationError, fields, integer, number, text
@@ -44,7 +55,6 @@ _TOOL_ERROR_MARKERS = (
     '"exit_code": 127',
 )
 _STAGE_ID_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
-_ALLOWED_SUB_ORCHESTRATORS = ("default", "population", "ace", "ahe")
 _ALLOWED_STAGE_OPS = frozenset(stage.value for stage in Stage)
 ALLOWED_TRANSITION_METRICS = frozenset(
     {
@@ -505,6 +515,7 @@ class CompositeOrchestrator:
                     InvalidOperatorOutput,
                     InvalidEvaluationResult,
                     ScopeViolation,
+                    TimeoutError,
                 ) as exc:
                     runtime.fail(attempt, str(exc))
                 event = runtime.terminal(attempt)
@@ -765,7 +776,7 @@ class CompositeOrchestrator:
         )
 
         sub_entry = load(stage_cfg["sub_orchestrator"])
-        sub_orch = sub_entry.Orchestrator()
+        sub_orch = sub_entry.orchestrator_cls()
         sub_ctx = OrchestrationContext(
             MappingProxyType(copy.deepcopy(stage_cfg["sub_config"])),
             scoped.operators,
@@ -849,52 +860,96 @@ class CompositeOrchestrator:
     @staticmethod
     def _attempt(runtime, attempt: str, phase: str, versions: list[str], history: list) -> None:
         base_ctx = runtime.context(attempt)
-        ctx = replace(
-            base_ctx,
-            inputs=dict(base_ctx.inputs, composite_phase=phase),
-        )
-        ops = runtime.operators
-        choice = runtime.call(
-            ops.select,
-            key=f"{attempt}:select",
-            stage_input=dict(
-                attempt=attempt,
-                versions=runtime.versions(versions),
+        ctx = base_ctx
+        phase_extra = {"composite_phase": phase}
+        choice = runtime.compute(
+            f"{attempt}:select",
+            runtime.operator_spec("select"),
+            request=SelectInput(
+                versions=tuple(runtime.versions(versions)),
                 history=tuple(history),
-                ctx=ctx,
             ),
+            slot="select",
+            role="select",
+            config_override=phase_extra,
         )
         parent = choice.parent_id
-        report = runtime.call(
-            ops.rollout,
-            key=f"{attempt}:rollout",
-            stage_input=runtime.rollout_input(attempt, parent, ctx),
+        rollout_in = runtime.rollout_input(attempt, parent, ctx)
+        plan = runtime.compute(
+            f"{attempt}:rollout",
+            runtime.operator_spec("rollout"),
+            request=RolloutInput(
+                parent_id=parent,
+                tasks=rollout_in["tasks"],
+                cached_results=rollout_in["cached"],
+            ),
+            slot="rollout",
+            role="rollout",
+            config_override=phase_extra,
         )
-        common = dict(attempt=attempt, parent=parent, ctx=ctx)
-        diagnosis = runtime.call(ops.diagnose, key=f"{attempt}:diagnose", stage_input=dict(common, report=report))
-        mutation = runtime.call(
-            ops.optimize,
-            key=f"{attempt}:optimize",
-            stage_input=dict(common, diagnosis=diagnosis, history=tuple(history)),
+        report = runtime.rollout(f"{attempt}:train", parent, plan=plan, attempt=attempt).report
+        parent_view = runtime.view(parent)
+        diagnosis = runtime.compute(
+            f"{attempt}:diagnose",
+            runtime.operator_spec("diagnose"),
+            request=DiagnoseInput(parent=parent_view, rollout=report),
+            slot="diagnose",
+            role="diagnose",
+            config_override=phase_extra,
         )
-        candidate = mutation["snapshot_id"]
-        if candidate is None:
+        cand_snap, receipt = runtime.edit(
+            f"{attempt}:optimize",
+            parent,
+            runtime.operator_spec("optimize"),
+            request=diagnosis,
+            origin_parent_id=parent,
+            slot="optimize",
+            config_override=phase_extra,
+        )
+        candidate = cand_snap.snapshot_id if cand_snap.snapshot_id != parent else None
+        tool_artifacts = tuple(getattr(receipt, "tool_artifacts", ()) or ())
+        if candidate is None and not tool_artifacts:
             runtime.finish_attempt(attempt, "no_change", "No actual diff", parent=parent)
             return
-        runtime.record_candidate(attempt, parent, mutation, report)
-        check = runtime.call(
-            ops.filter,
-            key=f"{attempt}:filter",
-            stage_input=dict(common, mutation=mutation, report=report, history=tuple(history)),
+        if candidate is not None:
+            diff = runtime.state.diff(candidate, against=parent)
+            mutation = {"snapshot_id": candidate, "diff": encode(diff.files)}
+            runtime.record_candidate(attempt, parent, mutation, report)
+            cand_view = runtime.view(candidate)
+            filter_diff = diff
+        else:
+            cand_view = parent_view
+            filter_diff = ()
+        check = runtime.compute(
+            f"{attempt}:filter",
+            runtime.operator_spec("filter"),
+            request=FilterInput(
+                parent=parent_view,
+                candidate=cand_view,
+                diff=filter_diff,
+                rollout=report,
+                tool_artifacts=tuple(tool_artifacts or ()),
+            ),
+            target_snapshot_id=candidate,
+            slot="filter",
+            role="filter",
+            config_override=phase_extra,
         )
         if not check.accepted:
             runtime.finish_attempt(attempt, "rejected_filter", check.reason, parent=parent, candidate=candidate)
             return
         child_report, parent_report = runtime.gate_reports(attempt, parent, candidate)
-        decision = runtime.call(
-            ops.gate,
-            key=f"{attempt}:gate",
-            stage_input=dict(common, child_report=child_report, parent_report=parent_report),
+        decision = runtime.compute(
+            f"{attempt}:gate",
+            runtime.operator_spec("gate"),
+            request=GateInput(
+                candidate_val=child_report,
+                parent_val=parent_report,
+            ),
+            target_snapshot_id=candidate,
+            slot="gate",
+            role="gate",
+            config_override=phase_extra,
         )
         runtime.conclude_gate(
             attempt,
@@ -921,7 +976,7 @@ def _normalize_stage_scope(raw_scope, path_prefix: str) -> dict:
     return dict(editable=editable, readonly=readonly, no_access=no_access)
 
 
-def _normalize_stage(raw_stage, idx: int, seen_ids: set[str]) -> dict:
+def _normalize_stage(raw_stage, idx: int, seen_ids: set[str], *, base_dir=None) -> dict:
     prefix = f"stages[{idx}]"
     if not isinstance(raw_stage, Mapping):
         raise ConfigurationError(prefix, "Expected a stage mapping")
@@ -957,17 +1012,21 @@ def _normalize_stage(raw_stage, idx: int, seen_ids: set[str]) -> dict:
     else:
         phase = text(phase, f"{prefix}.phase")
 
-    sub_orch = text(st["sub_orchestrator"], f"{prefix}.sub_orchestrator")
-    if sub_orch not in _ALLOWED_SUB_ORCHESTRATORS:
+    raw_sub = st["sub_orchestrator"]
+    if isinstance(raw_sub, Mapping):
+        sub_orch = validate_orchestrator_ref_mapping(raw_sub, path=f"{prefix}.sub_orchestrator")
+    else:
+        sub_orch = text(raw_sub, f"{prefix}.sub_orchestrator")
+    if sub_orch in ("composite", "evaluation"):
         raise ConfigurationError(
             f"{prefix}.sub_orchestrator",
-            f"Expected one of {_ALLOWED_SUB_ORCHESTRATORS}",
+            f"Orchestrator {sub_orch!r} cannot be used as a composite sub_orchestrator",
         )
-    sub_entry = load(sub_orch)
+    sub_entry = load(sub_orch, base_dir=base_dir)
     if not isinstance(st["sub_config"], Mapping):
         raise ConfigurationError(f"{prefix}.sub_config", "Expected a mapping")
     try:
-        sub_cfg = sub_entry.normalize_config(dict(st["sub_config"]))
+        sub_cfg = sub_entry.normalize_config(dict(st["sub_config"]), base_dir=base_dir)
     except ConfigurationError as exc:
         sub_path = f"{prefix}.sub_config" + (f".{exc.path}" if exc.path else "")
         raise ConfigurationError(sub_path, exc.reason) from None
@@ -1028,7 +1087,7 @@ def _normalize_stage(raw_stage, idx: int, seen_ids: set[str]) -> dict:
     return normalized_stage
 
 
-def normalize_config(config):
+def normalize_config(config, *, base_dir=None):
     if not isinstance(config, Mapping):
         raise ConfigurationError("", "Expected a mapping")
     if "stages" not in config or config["stages"] is None:
@@ -1080,7 +1139,7 @@ def normalize_config(config):
     if not isinstance(raw_stages, list) or not raw_stages:
         raise ConfigurationError("stages", "Expected a non-empty list of stages")
     seen_ids: set[str] = set()
-    stages = [_normalize_stage(item, i, seen_ids) for i, item in enumerate(raw_stages)]
+    stages = [_normalize_stage(item, i, seen_ids, base_dir=base_dir) for i, item in enumerate(raw_stages)]
     if mode == "agent_router":
         unsupported = [stage["id"] for stage in stages if stage["phase"] not in ("harness", "model")]
         if unsupported:
@@ -1162,12 +1221,25 @@ def validate_scope(config: dict, root_scope: Mapping) -> None:
 def extract_stage_operators(config: dict) -> tuple[dict[str, dict], dict[str, str]]:
     extra_ops: dict[str, dict] = {}
     extra_kinds: dict[str, str] = {}
-    for stage in config.get("stages") or ():
+    for idx, stage in enumerate(config.get("stages") or ()):
         stage_id = stage["id"]
-        for op_stage, spec in (stage.get("operators") or {}).items():
+        stage_ops = stage.get("operators") or {}
+        for op_stage, spec in stage_ops.items():
             role_key = f"stage.{stage_id}.{op_stage}"
             extra_ops[role_key] = copy.deepcopy(spec)
             extra_kinds[role_key] = op_stage
+        sub_orch = stage.get("sub_orchestrator")
+        if isinstance(sub_orch, Mapping) and "module" in sub_orch:
+            sub_entry = load(sub_orch)
+            for op_stage, binding in (getattr(sub_entry, "fixed_operators", None) or {}).items():
+                if op_stage in stage_ops:
+                    raise ConfigurationError(
+                        f"orchestrator.config.stages[{idx}].operators.{op_stage}",
+                        f"Operator slot {op_stage!r} is fixed by external sub_orchestrator",
+                    )
+                role_key = f"stage.{stage_id}.{op_stage}"
+                extra_ops[role_key] = copy.deepcopy(binding)
+                extra_kinds[role_key] = op_stage
     return extra_ops, extra_kinds
 
 

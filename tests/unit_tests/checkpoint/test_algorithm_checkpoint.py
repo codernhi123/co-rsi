@@ -127,7 +127,7 @@ def test_dump_protocol_accepts_publish_keywords():
     assert parameters["baseline"].default == "baseline"
 
 
-@pytest.mark.parametrize(
+@pytest.mark.parametrize(  # test-lint: allow-large-table (built-in algorithm registry sweep)
     "method,state,snapshots,evaluations",
     [
         ("default", dict(versions=["root", "child"], history=[]), ("root", "child"), ()),
@@ -252,7 +252,7 @@ def test_scoring_change_is_rejected_by_dependent_methods(method, state):
         checkpoint_for(method).plan_import(state, _context(scoring=True))
 
 
-@pytest.mark.parametrize(
+@pytest.mark.parametrize(  # test-lint: allow-large-table (built-in algorithm registry sweep)
     "method,state",
     [
         ("tree_exploration", dict(versions=["root"], current="leaf")),

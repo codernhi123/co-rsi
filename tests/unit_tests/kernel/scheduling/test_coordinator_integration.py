@@ -587,10 +587,13 @@ def test_coordinator_unacquired_and_double_model_release_safety() -> None:
 
 
 def test_kernel_and_evaluator_retry_policy_blocks_compilation_error_and_records_dlq(tmp_path: Path) -> None:
+    from corsi.contracts.models import OperatorContext
+    from corsi.orchestration.subprocess_exec import execute_read_subprocess_steps
     from tests.unit_tests.kernel.runtime_scenarios import make_kernel
 
-    # 1. Kernel._stage_steps blocks CompilationError even when retryable=True and records DLQ.
-    kernel, root = make_kernel(tmp_path / "k-retry", max_retries=2)
+    # 1. subprocess_exec blocks CompilationError even when retryable=True and records DLQ.
+    kernel, _root = make_kernel(tmp_path / "k-retry", max_retries=2)
+    kernel.operators["diagnose"]["retry_safe"] = True
     dispatched: list[str] = []
 
     def fake_iterate(execution_id, operator, method, args, **kwargs):
@@ -608,7 +611,19 @@ def test_kernel_and_evaluator_retry_policy_blocks_compilation_error_and_records_
     try:
         with pytest.raises(ExecutionFailed):
             kernel.coordinator.run_calls(
-                [lambda: kernel._stage_steps("attempt-0", "diagnose", (root, None, {"config": {}}), lambda v: v)]
+                [
+                    lambda: execute_read_subprocess_steps(
+                        kernel,
+                        "attempt-0:diagnose",
+                        kernel.operators["diagnose"],
+                        method="diagnose",
+                        request=None,
+                        ctx=OperatorContext(call_id="attempt-0:diagnose"),
+                        role="diagnose",
+                        slot="diagnose",
+                        timeout_s=30.0,
+                    )
+                ]
             )
         assert len(dispatched) == 1
         dlq = kernel.scheduling_ledger.list_dead_letters(kernel.archive.run_id)

@@ -41,7 +41,33 @@ orchestrator:
     max_trace_chars: 3000
   operators:
     diagnose:
-      use: modular_rsi_analyzer
+      use: modular_rsi_diagnoser
+      config:
+        max_evidence_chars: 24000
+        max_attempts: 3
+    efficiency_analyzer:
+      use: modular_rsi_efficiency_analyzer
+      config:
+        max_evidence_chars: 24000
+        max_attempts: 3
+    module_router:
+      use: modular_rsi_module_router
+      config:
+        max_attempts: 3
+    proposal_clusterer:
+      use: modular_rsi_proposal_clusterer
+      config:
+        max_attempts: 3
+    diff_reviewer:
+      use: modular_rsi_diff_reviewer
+      config:
+        max_attempts: 3
+    integration_analyzer:
+      use: modular_rsi_integration_analyzer
+      config:
+        max_attempts: 3
+    merge_analyzer:
+      use: modular_rsi_merge_analyzer
       config:
         max_evidence_chars: 24000
         max_attempts: 3

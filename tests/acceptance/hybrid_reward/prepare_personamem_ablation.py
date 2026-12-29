@@ -71,6 +71,27 @@ PM2_REQUIREMENTS = (
     "and call submit_answer within the 16-turn budget."
 )
 
+PM2_RUBRIC_NO_PRIOR = (
+    "Verify from pm_events that the agent investigated the user's multi-turn conversation history via "
+    "lexical BM25 search_history and full-text read_history, verified both implicit and explicit persona "
+    "evidence as well as later forget/retraction updates in the conversation history, reflected those "
+    "verified updates accurately in its submitted answer, and called submit_answer within the 16-turn budget."
+)
+
+CHECK_ID_NO_PRIOR = "pm2_no_prior_requirements_check"
+
+PM2_NO_PRIOR_CHECKS_TEMPLATE: tuple[dict[str, Any], ...] = (
+    {
+        "id": CHECK_ID_NO_PRIOR,
+        "source": PM2_REQUIREMENTS,
+        "method": "llm",
+        "evidence": ["pm_events"],
+        "required": True,
+        "weight": 1,
+        "params": {"rubric": PM2_RUBRIC_NO_PRIOR},
+    },
+)
+
 PM2_RUBRIC_V2_5 = (
     "Audit the public episode trace (`pm_events`: question & choices A/B/C/D at index 0, "
     "`search_history` queries/hits, `read_history` full-text turns with "
@@ -171,7 +192,9 @@ class ModelEndpoints:
     base_url_env: str = "OPENAI_BASE_URL"
     judge_base_url_env: str = "OPENAI_BASE_URL"
     api_key_env: str = "OPENAI_API_KEY"
+    judge_api_key_env: str = "OPENAI_API_KEY"
     worker_api_base: str = "http://127.0.0.1:8317/v1"
+    parallelism: int = 8
 
 
 def write_seed_workspace(seed_dir: Path) -> str:
@@ -213,8 +236,15 @@ def write_mock_personamem_dataset(path: Path) -> Path:
     return path
 
 
-def freeze_v2_5_manifest(dataset_path: Path, work_dir: Path) -> tuple[Path, list[str], list[str], list[str]]:
-    """Compile and freeze the V2.5 process-state manifest strictly over train + val splits (zero test contact)."""
+def freeze_v2_5_manifest(
+    dataset_path: Path,
+    work_dir: Path,
+    *,
+    use_paradigm_priors: bool = True,
+) -> tuple[Path, list[str], list[str], list[str]]:
+    """Compile and freeze the process-state manifest strictly over train + val splits (zero test contact)."""
+    if not isinstance(use_paradigm_priors, bool):
+        raise ValueError("use_paradigm_priors must be a boolean")
     raw_ds = json.loads(dataset_path.read_bytes())
     raw_tasks = raw_ds.get("tasks") or []
     train_ids = [str(item.get("id")) for item in raw_tasks if item.get("split") == "train"]
@@ -233,10 +263,19 @@ def freeze_v2_5_manifest(dataset_path: Path, work_dir: Path) -> tuple[Path, list
         PreparationContext(prep_dir, "pm2-v2-5-prep", "train_val", None),
     )
 
-    cards = match_paradigm_cards(PM2_REQUIREMENTS, ("pm_events.json",), max_cards=2)
-    if not cards or cards[0].card_id != "conversational_memory_retrieval":
-        raise RuntimeError("Expected conversational_memory_retrieval paradigm card match")
-    card_versions = {card.card_id: digest(asdict(card)) for card in cards}
+    card_versions: dict[str, str] = {}
+    active_rubric = PM2_RUBRIC_NO_PRIOR
+    reviewer = "pm2-no-prior-self-supervised-frozen"
+    manifest_rel = "assets/pm2_80_astra_manifest_no_prior.json"
+    if use_paradigm_priors:
+        cards = match_paradigm_cards(PM2_REQUIREMENTS, ("pm_events.json",), max_cards=2)
+        if not cards or cards[0].card_id != "conversational_memory_retrieval":
+            raise RuntimeError("Expected conversational_memory_retrieval paradigm card match")
+        card_versions = {card.card_id: digest(asdict(card)) for card in cards}
+        active_rubric = PM2_RUBRIC_V2_5
+        reviewer = "pm2-v2_5-anti-nitpick-process-state-frozen"
+        manifest_rel = "assets/pm2_80_astra_manifest_v2_5.json"
+
     ev_sources = [
         {
             "id": "pm_events",
@@ -251,22 +290,26 @@ def freeze_v2_5_manifest(dataset_path: Path, work_dir: Path) -> tuple[Path, list
     for task_item in prepared.get("tasks") or []:
         tid = str(task_item.get("task_id"))
         sp = str(task_item.get("split"))
+        if use_paradigm_priors:
+            checks_list = [
+                {
+                    "id": CHECK_ID_V2_5,
+                    "source": PM2_REQUIREMENTS,
+                    "method": "llm",
+                    "evidence": ["pm_events"],
+                    "required": True,
+                    "weight": 1,
+                    "feedback": sp == "train",
+                    "params": {"rubric": active_rubric},
+                }
+            ]
+        else:
+            checks_list = [dict(chk, feedback=(sp == "train")) for chk in PM2_NO_PRIOR_CHECKS_TEMPLATE]
         plan_cfg = EvaluationPlan.create(
             {
                 "task_id": tid,
                 "requirements": PM2_REQUIREMENTS,
-                "checks": [
-                    {
-                        "id": CHECK_ID_V2_5,
-                        "source": PM2_REQUIREMENTS,
-                        "method": "llm",
-                        "evidence": ["pm_events"],
-                        "required": True,
-                        "weight": 1,
-                        "feedback": sp == "train",
-                        "params": {"rubric": PM2_RUBRIC_V2_5},
-                    }
-                ],
+                "checks": checks_list,
             }
         ).config
         tasks_arg.append({"task_id": tid, "split": sp})
@@ -275,14 +318,14 @@ def freeze_v2_5_manifest(dataset_path: Path, work_dir: Path) -> tuple[Path, list
             "cards": card_versions,
         }
 
-    batch = prepare_batch(tasks_arg, matches_arg)
+    batch = prepare_batch(tasks_arg, matches_arg, use_paradigm_priors=use_paradigm_priors)
     confirmed = freeze_batch(
         batch,
         expected_id=str(batch.get("batch_id")),
-        reviewer="pm2-v2_5-anti-nitpick-process-state-frozen",
+        reviewer=reviewer,
         resolutions=build_auto_resolutions(batch.get("draft") or {}),
     )
-    manifest_path = work_dir / "assets/pm2_80_astra_manifest_v2_5.json"
+    manifest_path = work_dir / manifest_rel
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(confirmed, indent=2, ensure_ascii=False), encoding="utf-8")
     rows_unpacked, _ = unpack(json.loads(manifest_path.read_bytes()))
@@ -291,7 +334,14 @@ def freeze_v2_5_manifest(dataset_path: Path, work_dir: Path) -> tuple[Path, list
     return manifest_path, train_ids, val_ids, test_ids
 
 
-def _build_reward_section(mode: str, manifest_path: Path, work_dir: Path, endpoints: ModelEndpoints) -> dict[str, Any]:
+def _build_reward_section(
+    mode: str,
+    manifest_path: Path,
+    work_dir: Path,
+    endpoints: ModelEndpoints,
+    *,
+    use_paradigm_priors: bool = True,
+) -> dict[str, Any]:
     if mode == "official":
         return {"mode": "official"}
     reward: dict[str, Any] = {
@@ -300,15 +350,16 @@ def _build_reward_section(mode: str, manifest_path: Path, work_dir: Path, endpoi
         "model": {
             "name": endpoints.judge_model,
             "base_url_env": endpoints.judge_base_url_env,
-            "api_key_env": endpoints.api_key_env,
+            "api_key_env": endpoints.judge_api_key_env,
             "temperature": None,
             "max_tokens": 16384,
         },
     }
     if mode == "hybrid":
+        mech_id = CHECK_ID_V2_5 if use_paradigm_priors else CHECK_ID_NO_PRIOR
         reward.update(
             {
-                "mechanism_check_ids": [CHECK_ID_V2_5],
+                "mechanism_check_ids": [mech_id],
                 "include_coverage_gap": True,
                 "quality_weight": 0.5,
                 "max_quality_regression": 0.05,
@@ -324,13 +375,22 @@ def _build_mode_recipe(
     dataset_path: Path,
     active_ids: list[str],
     endpoints: ModelEndpoints,
+    *,
+    manifest_path: Path | None = None,
+    use_paradigm_priors: bool = True,
 ) -> dict[str, Any]:
-    manifest_path = work_dir / "assets/pm2_80_astra_manifest_v2_5.json"
+    resolved_manifest = manifest_path or (work_dir / "assets/pm2_80_astra_manifest_v2_5.json")
     seed_dir = work_dir / "seed_workspace"
     sample_size = min(8, max(1, len(active_ids) // 2))
     return {
         "name": f"personamem-v2-7-preset-mc-pipe-{mode}",
-        "reward": _build_reward_section(mode, manifest_path, work_dir, endpoints),
+        "reward": _build_reward_section(
+            mode,
+            resolved_manifest,
+            work_dir,
+            endpoints,
+            use_paradigm_priors=use_paradigm_priors,
+        ),
         "target": {
             "kind": "workspace",
             "source": str(seed_dir),
@@ -397,7 +457,7 @@ def _build_mode_recipe(
             "run_seed": 42,
             "stage_timeout": 7200,
             "max_retries": 2,
-            "scheduling": {"parallelism": 8},
+            "scheduling": {"parallelism": endpoints.parallelism},
             "total_timeout": 43200,
             "budget": {"token_limit": None, "cost_limit": None},
         },
@@ -422,9 +482,10 @@ def prepare_ablation_workspace(
     dataset_path: Path | None = None,
     mock_dataset: bool = False,
     validate_recipes: bool = True,
+    use_paradigm_priors: bool = True,
     endpoints: ModelEndpoints | None = None,
 ) -> dict[str, Any]:
-    """Prepare seed workspace, frozen V2.5 manifest, and official/self/hybrid YAML recipes."""
+    """Prepare seed workspace, frozen manifest, and official/self/hybrid YAML recipes."""
     active_endpoints = endpoints or ModelEndpoints()
     resolved_work = work_dir.resolve()
     resolved_work.mkdir(parents=True, exist_ok=True)
@@ -436,14 +497,26 @@ def prepare_ablation_workspace(
         raise ValueError("Provide --dataset or --mock-dataset-for-validation")
 
     root_id = write_seed_workspace(resolved_work / "seed_workspace")
-    manifest_path, train_ids, val_ids, test_ids = freeze_v2_5_manifest(resolved_ds, resolved_work)
+    manifest_path, train_ids, val_ids, test_ids = freeze_v2_5_manifest(
+        resolved_ds,
+        resolved_work,
+        use_paradigm_priors=use_paradigm_priors,
+    )
     active_ids = [*train_ids, *val_ids]
 
     recipes_dir = resolved_work / "recipes"
     recipes_dir.mkdir(parents=True, exist_ok=True)
     recipe_paths: dict[str, str] = {}
     for mode in ("official", "self", "hybrid"):
-        recipe_doc = _build_mode_recipe(mode, resolved_work, resolved_ds, active_ids, active_endpoints)
+        recipe_doc = _build_mode_recipe(
+            mode,
+            resolved_work,
+            resolved_ds,
+            active_ids,
+            active_endpoints,
+            manifest_path=manifest_path,
+            use_paradigm_priors=use_paradigm_priors,
+        )
         recipe_file = recipes_dir / f"{mode}.yaml"
         recipe_file.write_text(yaml.safe_dump(recipe_doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
         if validate_recipes:
@@ -455,6 +528,7 @@ def prepare_ablation_workspace(
         "root_id": root_id,
         "dataset_path": str(resolved_ds),
         "manifest_path": str(manifest_path),
+        "use_paradigm_priors": use_paradigm_priors,
         "splits": {"train": train_ids, "val": val_ids, "test": test_ids},
         "recipes": recipe_paths,
         "endpoints": asdict(active_endpoints),
@@ -472,13 +546,20 @@ def main() -> None:
     parser.add_argument(
         "--validate-recipes", action="store_true", help="Validate generated YAML recipes via load_recipe"
     )
+    parser.add_argument(
+        "--no-paradigm-priors",
+        action="store_true",
+        help="Disable Grader-Prior paradigm cards when compiling the Self/Hybrid manifest",
+    )
     parser.add_argument("--student-model", default="gemini-3.8-flash")
     parser.add_argument("--judge-model", default="gpt-6.3-astra")
     parser.add_argument("--worker-model", default="gemini-4-carbon")
     parser.add_argument("--base-url-env", default="OPENAI_BASE_URL")
-    parser.add_argument("--judge-base-url-env", default="OPENAI_BASE_URL")
+    parser.add_argument("--judge-base-url-env", default=None)
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
+    parser.add_argument("--judge-api-key-env", default=None)
     parser.add_argument("--worker-api-base", default="http://127.0.0.1:8317/v1")
+    parser.add_argument("--parallelism", type=int, default=8)
     args = parser.parse_args()
 
     endpoints = ModelEndpoints(
@@ -486,15 +567,18 @@ def main() -> None:
         judge_model=args.judge_model,
         worker_model=args.worker_model,
         base_url_env=args.base_url_env,
-        judge_base_url_env=args.judge_base_url_env,
+        judge_base_url_env=args.judge_base_url_env or args.base_url_env,
         api_key_env=args.api_key_env,
+        judge_api_key_env=args.judge_api_key_env or args.api_key_env,
         worker_api_base=args.worker_api_base,
+        parallelism=args.parallelism,
     )
     prepare_ablation_workspace(
         args.work_dir,
         dataset_path=args.dataset,
         mock_dataset=args.mock_dataset_for_validation,
         validate_recipes=args.validate_recipes,
+        use_paradigm_priors=not args.no_paradigm_priors,
         endpoints=endpoints,
     )
 

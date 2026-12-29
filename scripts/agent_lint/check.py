@@ -858,7 +858,8 @@ _FORBIDDEN_VENDOR_SDK_DEPS = frozenset(
 )
 _DEP_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
 _DOCKER_FROM_FRAMEWORK_RE = re.compile(r"^\s*FROM\s+(?:--[^\s]+\s+)*framework(?::|\s|@|$)", re.IGNORECASE)
-_RUNTIME_DOCKER_PATH = "corsi/substrate/container/runtime"
+_RUNTIME_DOCKER_PATH = "containers"
+_ALLOWED_CONTAINERS_FILES = frozenset({"README.md"})
 _ALLOWED_HARNESS_TRANSPORTS = frozenset({"acp", "command"})
 _RETIRED_BROKER_HARNESS_KWARGS = frozenset(
     {
@@ -882,6 +883,7 @@ _RETIRED_BROKER_HARNESS_KWARGS = frozenset(
     }
 )
 _RETIRED_BROKER_PATHS = (
+    "corsi/substrate/container",
     "corsi/adapters/target/harness",
     "corsi/substrate/sandbox/broker.py",
     "corsi/substrate/sandbox/broker.yaml",
@@ -1111,17 +1113,41 @@ def vendor_sdk_import_diagnostics(root):
 
 
 def container_no_framework_base_diagnostics(root):
-    """Forbid FROM framework stages in runtime Dockerfile and wheel force-include."""
+    """Enforce containers/ boundary, forbid FROM framework, and keep Dockerfiles out of corsi/ and wheel."""
     issues = []
-    dockerfile = root / _RUNTIME_DOCKER_PATH / "Dockerfile"
-    if dockerfile.is_file():
-        rel = dockerfile.relative_to(root).as_posix()
-        for lineno, line in enumerate(dockerfile.read_text(encoding="utf-8").splitlines(), 1):
-            if _DOCKER_FROM_FRAMEWORK_RE.match(line):
+    containers_dir = root / _RUNTIME_DOCKER_PATH
+    if containers_dir.is_dir():
+        for entry in sorted(containers_dir.iterdir()):
+            rel = entry.relative_to(root).as_posix()
+            if entry.is_dir():
                 issues.append(
-                    f"{rel}:{lineno} CONTAINER_NO_FRAMEWORK_BASE "
-                    f"禁止基于 framework 阶段构建镜像：{line.strip()}"
+                    f"{rel} CONTAINER_NO_FRAMEWORK_BASE "
+                    "containers/ 只允许放置框架级 *.Dockerfile 与 README.md，案例镜像请置于 examples/<case>/docker/"
                 )
+                continue
+            if entry.name.endswith(".Dockerfile"):
+                for lineno, line in enumerate(entry.read_text(encoding="utf-8").splitlines(), 1):
+                    if _DOCKER_FROM_FRAMEWORK_RE.match(line):
+                        issues.append(
+                            f"{rel}:{lineno} CONTAINER_NO_FRAMEWORK_BASE "
+                            f"禁止基于 framework 阶段构建镜像：{line.strip()}"
+                        )
+            elif entry.name not in _ALLOWED_CONTAINERS_FILES:
+                issues.append(
+                    f"{rel} CONTAINER_NO_FRAMEWORK_BASE "
+                    "containers/ 只允许放置框架级 *.Dockerfile 与 README.md"
+                )
+
+    corsi_dir = root / "corsi"
+    if corsi_dir.is_dir():
+        for path in sorted(corsi_dir.rglob("*Dockerfile*")):
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            issues.append(
+                f"{rel}:1 CONTAINER_NO_FRAMEWORK_BASE "
+                "禁止在 corsi/ 包内放置 Dockerfile，请移至 containers/ 或 examples/<case>/docker/"
+            )
 
     pyproject_raw, pyproject = _load_toml(root / "pyproject.toml")
     if pyproject is not None:
@@ -1138,11 +1164,14 @@ def container_no_framework_base_diagnostics(root):
                 if not isinstance(dst, str):
                     continue
                 normalized_dst = dst.replace("\\", "/")
-                if _RUNTIME_DOCKER_PATH in normalized_dst:
+                if (
+                    "corsi/substrate/container" in normalized_dst
+                    or normalized_dst.startswith("containers/")
+                ):
                     lineno = _find_line(pyproject_raw, dst)
                     issues.append(
                         f"pyproject.toml:{lineno} CONTAINER_NO_FRAMEWORK_BASE "
-                        f"禁止 wheel force-include 打包运行时容器目录：{src} -> {dst}"
+                        f"禁止 wheel force-include 打包容器定义目录：{src} -> {dst}"
                     )
     return issues
 

@@ -322,6 +322,98 @@ class ExclusiveResourceQuota:
             )
 
 
+class LogicalMutexPool:
+    """Thread-safe logical mutual-exclusion pool for non-hardware resource domains."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._whole_pool_holders: dict[tuple[str, str | None], str] = {}
+        self._slot_holders: dict[tuple[str, str | None], dict[str, str]] = {}
+
+    @staticmethod
+    def _normalize_allowed_ids(req: ResourceRequest) -> tuple[str, ...]:
+        if not req.allowed_ids:
+            return ()
+        if isinstance(req.allowed_ids, (str, bytes)):
+            raise InfeasibleRequestError("Resource request allowed_ids must be a sequence of IDs, not a string")
+        return tuple(dict.fromkeys(str(item) for item in req.allowed_ids))
+
+    def check_feasible(self, req: ResourceRequest) -> None:
+        """Validate logical mutex request feasibility and fail fast on invalid requests."""
+        if isinstance(req.count, bool) or not isinstance(req.count, int) or req.count < 1:
+            raise InfeasibleRequestError("Resource request count must be positive")
+        allowed = self._normalize_allowed_ids(req)
+        if allowed and len(allowed) < req.count:
+            raise InfeasibleRequestError(
+                f"Requested {req.count} {req.domain} logical slots, only {len(allowed)} unique allowed_ids"
+            )
+
+    def _try_acquire_whole_pool(self, owner_id: str, pool_key: tuple[str, str | None]) -> bool:
+        holder = self._whole_pool_holders.get(pool_key)
+        if holder is not None:
+            return holder == owner_id
+        slots = self._slot_holders.get(pool_key)
+        if slots and any(slot_owner != owner_id for slot_owner in slots.values()):
+            return False
+        self._whole_pool_holders[pool_key] = owner_id
+        return True
+
+    def try_acquire(self, owner_id: str, req: ResourceRequest) -> bool:
+        """Attempt non-blocking exclusive acquisition; idempotent for the current owner."""
+        self.check_feasible(req)
+        pool_key = (req.domain, req.claim_pool)
+        allowed = self._normalize_allowed_ids(req)
+        with self._lock:
+            if not allowed:
+                return self._try_acquire_whole_pool(owner_id, pool_key)
+            whole_holder = self._whole_pool_holders.get(pool_key)
+            if whole_holder is not None and whole_holder != owner_id:
+                return False
+            slots = self._slot_holders.setdefault(pool_key, {})
+            owned = [sid for sid in allowed if slots.get(sid) == owner_id]
+            if len(owned) >= req.count:
+                return True
+            free = [sid for sid in allowed if sid not in slots]
+            needed = req.count - len(owned)
+            if len(free) < needed:
+                if not slots:
+                    del self._slot_holders[pool_key]
+                return False
+            for sid in free[:needed]:
+                slots[sid] = owner_id
+            return True
+
+    def release(self, owner_id: str, req: ResourceRequest) -> None:
+        """Release any logical mutex or slots held by owner_id for req."""
+        pool_key = (req.domain, req.claim_pool)
+        allowed = self._normalize_allowed_ids(req)
+        with self._lock:
+            if not allowed:
+                if self._whole_pool_holders.get(pool_key) == owner_id:
+                    del self._whole_pool_holders[pool_key]
+                return
+            slots = self._slot_holders.get(pool_key)
+            if slots is None:
+                return
+            for sid in allowed:
+                if slots.get(sid) == owner_id:
+                    del slots[sid]
+            if not slots:
+                del self._slot_holders[pool_key]
+
+    def active_holders(self, domain: str | None = None) -> tuple[str, ...]:
+        """Return a snapshot of active holder owner IDs, optionally filtered by domain."""
+        with self._lock:
+            holders: list[str] = []
+            for (entry_domain, _), owner_id in self._whole_pool_holders.items():
+                if domain is None or entry_domain == domain:
+                    holders.append(owner_id)
+            for (entry_domain, _), slots in self._slot_holders.items():
+                if domain is None or entry_domain == domain:
+                    holders.extend(slots.values())
+            return tuple(dict.fromkeys(holders))
+
+
 @dataclass
 class RunQuotaScope:
     """Run-scoped isolation container holding all four orthogonal quota dimensions."""
@@ -331,6 +423,7 @@ class RunQuotaScope:
     model: ModelEndpointPool
     compute: ComputeSandboxPool
     exclusive: ExclusiveResourceQuota | None = None
+    logical_mutex: LogicalMutexPool = field(default_factory=LogicalMutexPool)
     _last_bottleneck: dict[str, object] = field(default_factory=dict)
 
     def apply_resolved(self, resolved: ResolvedSchedulingConfig) -> None:
