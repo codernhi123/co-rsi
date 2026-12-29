@@ -132,7 +132,28 @@ class _Run:
             wrapper=None,
             checkpoint_index=0,
         )
-        initial = self._start_measurement(SEED, self.root)
+        self._checkpoint_dirty = False
+        imported_state = None
+        import_round = getattr(self.runtime, "import_round", None)
+        if callable(import_round):
+            start_idx, imported = import_round("wallace")
+            if isinstance(imported, dict) and imported:
+                imported_state = dict(imported)
+                imported_state["checkpoint_index"] = max(
+                    int(imported_state.get("checkpoint_index") or 0),
+                    int(start_idx or 0),
+                )
+        if imported_state is not None:
+            merged = dict(self.state)
+            merged.update(imported_state)
+            merged["work"] = {}
+            merged["digest_in_flight"] = {}
+            merged["digest_sync_failures"] = 0
+            self.state = merged
+            self.tree = SearchTree.from_state(self.state.get("tree"))
+            initial = self._refill() if self.state.get("phase", "train") == "train" else []
+        else:
+            initial = self._start_measurement(SEED, self.root)
         self.search = self.runtime.search("wallace", initial, window_size=self.options.get("window_size"))
         if self.search.state is not None:
             self.state = self.search.state
@@ -216,6 +237,9 @@ class _Run:
                 self.state["tree"] = self.tree.to_state()
                 self.search.commit(state=self.state, successors=successors)
                 self.state = self.search.state
+                if self._checkpoint_dirty:
+                    self._checkpoint_dirty = False
+                    self._publish_checkpoint()
             while (
                 self.state.get("phase") == "held_out"
                 and self.state.get("held_out_failures")
@@ -524,7 +548,7 @@ class _Run:
             self.tree.plant_seed(job.get("snapshot"), observations)
             if self.state.get("wrapper") is None:
                 self.state["wrapper"] = self._compute_wrapper_from_seed()
-            self._publish_checkpoint()
+            self._checkpoint_dirty = True
             return
         attempt = self.state.get("attempts").get(node_id)
         outcome = self.tree.place(
@@ -547,7 +571,7 @@ class _Run:
         # Upstream Wallace hybrid digestion (42d8b996): eagerly digest each placed candidate's
         # own focus tasks (live or dead) at background priority 1.
         self._enqueue_node_digests(node_id, list(attempt.get("focus") or ()), priority=1)
-        self._publish_checkpoint()
+        self._checkpoint_dirty = True
 
     def _commit_decision(self, node_id: str) -> None:
         committed = self.state.setdefault("committed_decisions", [])
@@ -610,10 +634,7 @@ class _Run:
         idx = int(self.state.get("checkpoint_index") or 0) + 1
         self.state["checkpoint_index"] = idx
         snapshots = list(collect_wallace_snapshots(self.state))
-        try:
-            commit_fn("wallace", idx, self.state, snapshots)
-        except Exception as exc:
-            logger.debug("[wallace] checkpoint publish skipped at index %d: %s", idx, exc)
+        commit_fn("wallace", idx, self.state, snapshots)
 
     def _node_episode_targets(self, node_id: str, task_ids: Sequence[str]) -> list[dict[str, Any]]:
         """Select first failed episode + up to 2 passed episodes per task for ``node_id``."""

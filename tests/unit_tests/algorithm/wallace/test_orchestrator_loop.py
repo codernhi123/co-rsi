@@ -1352,3 +1352,95 @@ def test_budget_exhausted_drains_pending_and_retiring_handles() -> None:
     assert set(cancelled) == {h_pending, h_retiring}
     assert h_pending.cancelled and h_pending.waited
     assert h_retiring.cancelled and h_retiring.waited
+
+
+def test_import_round_restores_tree_without_remeasuring_seed_and_publishes_after_commit(tmp_path: Path) -> None:
+    """Branch import restores Wallace tree via import_round, and commit_round runs strictly after search.commit."""
+    from corsi.algorithm.wallace.measurement import GapRules, Tally
+    from corsi.algorithm.wallace.tree import Observation, PlacementRules, SearchTree
+
+    # 1. Verify import_round restores seed tree and skips re-measuring SEED.
+    runtime = _InProcessRuntime(
+        tmp_path=tmp_path / "import",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (False, "fail", "0"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    seeded = SearchTree(("t1",), gap=GapRules(task_episodes=1), placement=PlacementRules())
+    seeded.plant_seed(runtime.root_snapshot_id, {"t1": Observation(Tally(measured=1, passes=0), ("e-imp-1",))})
+    imported_state = dict(
+        phase="train",
+        tree=seeded.to_state(),
+        work={"stale": ("episode", "seed", "t1", 1)},
+        attempts={},
+        batches={},
+        placements={},
+        committed_decisions=[],
+        episodes=1,
+        stalled=0,
+        admitted_snapshots={runtime.root_snapshot_id: SEED},
+        held_out={},
+        held_out_eval_ids={},
+        held_out_failures=[],
+        held_out_retries={},
+        held_out_recovery_round=0,
+        digested=[],
+        digest_queue=[],
+        digest_in_flight={"stale": [{"key": "k"}]},
+        digest_retries={},
+        digest_seq=0,
+        db_path="",
+        db_synced_nodes=[],
+        wrapper=dict(prefix=[], suffix=[]),
+        checkpoint_index=3,
+    )
+    import_calls: list[str] = []
+    runtime.import_round = lambda method: (import_calls.append(method) or (4, imported_state))  # type: ignore[attr-defined]
+    eval_keys: list[str] = []
+    orig_exec = runtime.execute_request
+
+    def _track_exec(req: dict[str, Any], managed_key: str) -> _ManagedResult:
+        eval_keys.append(str(req.get("key")))
+        return orig_exec(req, managed_key)
+
+    runtime.execute_request = _track_exec  # type: ignore[method-assign]
+    ctx = SimpleNamespace(runtime=runtime, root=runtime.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    outcome = Orchestrator().run(ctx)
+    assert import_calls == ["wallace"]
+    assert not any(k.startswith("seed:") for k in eval_keys)
+    assert outcome["reason"] == "wallace_search_done"
+
+    # 2. Verify commit_round is called strictly after search.commit on fresh run.
+    events: list[str] = []
+    rt2 = _InProcessRuntime(
+        tmp_path=tmp_path / "order",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    orig_search = rt2.search
+
+    def _wrapped_search(*args, **kwargs):
+        s = orig_search(*args, **kwargs)
+        orig_commit = s.commit
+
+        def _commit(**ckw):
+            events.append("search.commit")
+            return orig_commit(**ckw)
+
+        s.commit = _commit
+        return s
+
+    rt2.search = _wrapped_search  # type: ignore[method-assign]
+    rt2.commit_round = lambda method, idx, state, snaps: events.append(f"commit_round:{idx}")  # type: ignore[attr-defined]
+    Orchestrator().run(SimpleNamespace(runtime=rt2, root=rt2.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
+    assert "commit_round:1" in events
+    assert events.index("search.commit") < events.index("commit_round:1")

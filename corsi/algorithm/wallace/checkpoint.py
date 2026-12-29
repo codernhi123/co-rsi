@@ -59,6 +59,13 @@ def collect_wallace_evaluations(state: Mapping[str, Any]) -> tuple[str, ...]:
     for node in node_iter:
         if not isinstance(node, Mapping):
             continue
+        observed = node.get("observed")
+        if isinstance(observed, Mapping):
+            for entry in observed.values():
+                if not isinstance(entry, Mapping):
+                    continue
+                for eval_id in entry.get("evaluation_ids") or ():
+                    _add(eval_id)
         evidence = node.get("evidence")
         if isinstance(evidence, Mapping):
             for entry in evidence.values():
