@@ -704,3 +704,41 @@ def test_digester_propagates_budget_exhausted_without_swallowing(tmp_path: Path)
     )
     with pytest.raises(BudgetExhausted):
         digester.diagnose(ScopeView("s0", {}), {"snapshot_id": "s0"}, ctx)
+
+
+def test_digester_summary_failure_does_not_poison_db_and_retries_cleanly(tmp_path: Path) -> None:
+    calls = 0
+
+    async def _flaky_chat(_messages: list[dict[str, str]]) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient summary failure")
+        return "⟦Episode outcome⟧ Recovered summary citing S001."
+
+    async def _run() -> None:
+        db = TaskDatabase(tmp_path)
+        try:
+            swarm = DigesterSwarm(chat=_flaky_chat, db_conn=db, summary_chars=200)
+            run = CleanedRun(
+                outcome=RunOutcome(
+                    task_id="t1", resolved=False, score=0.0, reason="fail", result_type="answer", output="x" * 400
+                ),
+                source="corsi_evaluation",
+                system_prompt="",
+                steps=(Step(step_id="S001", role="assistant", text="y" * 400),),
+                test_log=None,
+            )
+            with pytest.raises(RuntimeError, match="transient summary failure"):
+                await swarm.digest_one("n1", "t1", run)
+            assert await db.get("n1", "t1") is None
+            assert await db.get_summary("n1", "t1") is None
+            assert calls == 1
+
+            await swarm.digest_one("n1", "t1", run)
+            assert calls == 2
+            assert await db.get_summary("n1", "t1") == "⟦Episode outcome⟧ Recovered summary citing S001."
+        finally:
+            db.close()
+
+    asyncio.run(_run())

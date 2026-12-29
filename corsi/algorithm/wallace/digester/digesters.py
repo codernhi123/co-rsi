@@ -169,18 +169,32 @@ class DigesterSwarm:
             else:
                 texts = []
                 digest = await asyncio.to_thread(build_digest, record, Reply())
-            self._digests[key] = digest
             for num, text in enumerate(texts, start=1):
                 fname = "reply.txt" if num == 1 else f"reply_{num}.txt"
                 self._write_log_text(folder, fname, text)
             self._write_log_text(folder, "digest.txt", digest)
-            fallback_summary = clip_text(digest, self.summary_chars)
+            try:
+                summary = await self._summarize(
+                    digest, folder, passed=bool(passed_episode), harness_use=cleaned.harness_use
+                )
+            except BudgetExhausted:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "[DigesterSwarm] summary failed for node=%s task=%s episode=%s (%s: %s); skipping DB write",
+                    node_id,
+                    task_id,
+                    passed_episode or "failed",
+                    type(exc).__name__,
+                    exc,
+                )
+                raise
             try:
                 await self.db_conn.put(
                     node_id,
                     task_id,
                     digest,
-                    digest_summary=fallback_summary,
+                    digest_summary=summary,
                     digest_type="passed" if passed_episode else "failed",
                     episode_id=passed_episode,
                 )
@@ -194,25 +208,7 @@ class DigesterSwarm:
                     exc,
                 )
                 raise
-            try:
-                summary = await self._summarize(
-                    digest, folder, passed=bool(passed_episode), harness_use=cleaned.harness_use
-                )
-            except BudgetExhausted:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "[DigesterSwarm] summary failed for node=%s task=%s episode=%s (%s: %s)",
-                    node_id,
-                    task_id,
-                    passed_episode or "failed",
-                    type(exc).__name__,
-                    exc,
-                )
-                summary = fallback_summary
-            await self.db_conn.update_summary(
-                node_id, task_id, summary, episode_id=passed_episode, expected_digest=digest
-            )
+            self._digests[key] = digest
             return digest
 
     async def _cut_replies(self, messages: list[dict[str, str]]) -> tuple[list[str], Reply]:
@@ -267,6 +263,8 @@ class DigesterSwarm:
             raise
         except Exception as exc:
             logger.warning("[DigesterSwarm] summary call failed: %s", exc)
+            if not texts:
+                raise
         if texts:
             summary = facts + clip_text(texts[-1].strip(), limit)
             missing, unknown = check_digest_summary(texts[-1], digest)
