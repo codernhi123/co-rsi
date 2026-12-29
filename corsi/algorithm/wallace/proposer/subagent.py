@@ -5,21 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
-
-from openjiuwen.core.common.exception.codes import StatusCode
-from openjiuwen.core.common.exception.errors import build_error
-from openjiuwen.core.common.logging import logger
-from openjiuwen.core.foundation.llm import Model, UserMessage
-from openjiuwen.core.foundation.tool import Input, LocalFunction, Output, Tool, ToolCard, tool
-from openjiuwen.core.runner import Runner
-from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRail
-from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+from typing import TYPE_CHECKING, Any
 
 from corsi.algorithm.wallace.digester.database import (
     _ANSWER_CHARS,
@@ -37,7 +28,7 @@ from corsi.algorithm.wallace.surfaces import (
 )
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
-from .model_bridge import BoundOpenJiuwenModel, clip_marker
+from .model_bridge import BoundOpenJiuwenModel, clip_marker, require_openjiuwen
 from .prompt import render_skill
 from .rails import CompactionRail, FinalTurnRail, system_reminder
 from .react import build_react_agent, release_rails
@@ -58,6 +49,35 @@ from .subagent_prompt import (
     research_system_prompt,
 )
 
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.llm import Model
+    from openjiuwen.core.foundation.tool import Input, LocalFunction, Output, ToolCard
+    from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+
+try:
+    from openjiuwen.core.common.exception.codes import StatusCode
+    from openjiuwen.core.common.exception.errors import build_error
+    from openjiuwen.core.common.logging import logger
+    from openjiuwen.core.foundation.llm import UserMessage
+    from openjiuwen.core.foundation.tool import Tool, tool
+    from openjiuwen.core.foundation.tool import ToolCard as _ToolCard
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.core.single_agent.rail.base import AgentRail
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard as _AgentCard
+except ImportError:
+    StatusCode = None  # type: ignore[assignment,misc]
+    build_error = None  # type: ignore[assignment,misc]
+    logger = logging.getLogger(__name__)  # type: ignore[assignment]
+    UserMessage = None  # type: ignore[assignment,misc]
+    Tool = object  # type: ignore[assignment,misc]
+    _ToolCard = None  # type: ignore[assignment,misc]
+    tool = None  # type: ignore[assignment,misc]
+    Runner = None  # type: ignore[assignment,misc]
+    AgentRail = object  # type: ignore[assignment,misc]
+    _AgentCard = None  # type: ignore[assignment,misc]
+
 RESEARCH_SUBAGENT_NAME = "task_researcher"
 TASK_TOOL = "task_tool"
 EMPTY_OUTPUT = "Subagent finished without output."
@@ -67,7 +87,7 @@ _RESUME_TYPES = ["browser_agent", "cua_agent"]
 _SHOWN_KEY = "_research_candidate_changes_shown"
 
 CandidateChanges = Callable[[], list[tuple[str, str, str | None]]]
-SpawnSubagent = Callable[[], Awaitable[ReActAgent]]
+SpawnSubagent = Callable[[], Awaitable["ReActAgent"]]
 
 _TASK_PARAMETERS = {
     "type": "object",
@@ -220,6 +240,7 @@ def build_research_tools(
     layout: str = "auto",
 ) -> list[LocalFunction]:
     """Create ``query_research_database`` and ``read_node_harness`` tools for research subagents."""
+    require_openjiuwen()
     tools: list[LocalFunction] = []
     if db is not None:
 
@@ -293,6 +314,7 @@ class CandidateChangesRail(AgentRail):
     """Inject the proposer's currently committed candidate changes before each subagent's first turn."""
 
     def __init__(self, changes: CandidateChanges) -> None:
+        require_openjiuwen()
         super().__init__()
         self._changes = changes
 
@@ -325,12 +347,16 @@ class ResearchSubagent:
     max_iterations: int = 16
 
     async def spawn(self, default_model: Model | BoundOpenJiuwenModel) -> ReActAgent:
+        effective_model = self.model or default_model
         rails = [
-            rail.fork_for_agent() if callable(getattr(rail, "fork_for_agent", None)) else rail for rail in self.rails
+            rail.fork_for_agent(model=effective_model)
+            if isinstance(rail, CompactionRail)
+            else (rail.fork_for_agent() if callable(getattr(rail, "fork_for_agent", None)) else rail)
+            for rail in self.rails
         ]
         return await build_react_agent(
             card=self.agent_card,
-            model=self.model or default_model,
+            model=effective_model,
             system_prompt=self.system_prompt,
             tools=self.tools,
             rails=rails,
@@ -338,6 +364,7 @@ class ResearchSubagent:
         )
 
     def release(self) -> None:
+        require_openjiuwen()
         for item in self.tools:
             card = getattr(item, "card", item)
             if not getattr(card, "stateless", True) and Runner.resource_mgr.get_tool(card.id) is not None:
@@ -359,6 +386,7 @@ def build_research_subagent(
     model: Model | BoundOpenJiuwenModel | None = None,
 ) -> ResearchSubagent:
     """Create the draw's ``ResearchSubagent`` definition."""
+    require_openjiuwen()
     rail_list: list[AgentRail] = []
     if candidate_changes is not None:
         rail_list.append(CandidateChangesRail(candidate_changes))
@@ -370,10 +398,10 @@ def build_research_subagent(
             warning=TURN_LIMIT_WARNING,
         )
     )
-    rail_list.append(CompactionRail())
+    rail_list.append(CompactionRail(model=model))
     rail_list.extend(rails)
     return ResearchSubagent(
-        agent_card=AgentCard(name=RESEARCH_SUBAGENT_NAME, description=RESEARCH_DESCRIPTION),
+        agent_card=_AgentCard(name=RESEARCH_SUBAGENT_NAME, description=RESEARCH_DESCRIPTION),
         system_prompt=research_system_prompt(
             node_id=node_id,
             focus_task_ids=focus_task_ids,
@@ -400,6 +428,7 @@ def _timeout_seconds() -> float:
 
 
 def _failed(reason: str) -> Exception:
+    require_openjiuwen()
     return build_error(StatusCode.TOOL_TASK_TOOL_INVOKED, reason=reason)
 
 
@@ -407,8 +436,9 @@ class ResearchTaskTool(Tool):
     """Main proposer's ``task_tool``: spawns one research subagent per call and returns its report."""
 
     def __init__(self, spawn: dict[str, SpawnSubagent], *, description: str) -> None:
+        require_openjiuwen()
         super().__init__(
-            ToolCard(
+            _ToolCard(
                 id=TASK_TOOL,
                 name=TASK_TOOL,
                 description=description,

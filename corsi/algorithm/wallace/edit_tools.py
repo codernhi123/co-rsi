@@ -8,13 +8,14 @@ import keyword
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
-
-from openjiuwen.core.foundation.tool import LocalFunction, ToolCard, tool
+from typing import TYPE_CHECKING, Any
 
 from .changes import DEFAULT_SECTION_PRIORITY, HarnessChange, apply_changes, normalize_skill_relpath, virtual_path_for
 from .checks import VerificationCheck, package_checks
 from .surfaces import CODE_SURFACES, SURFACE_NAMES, HarnessSurfaces, SkillItem, read_surfaces
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.tool import LocalFunction
 
 WRITE_TOOL = "write_draft"
 EDIT_TOOL = "edit_draft"
@@ -577,6 +578,12 @@ class CandidateEditor:
 
     def tools(self, *, repair_rounds: int = 0) -> list[LocalFunction]:
         """Return the five openjiuwen Tool instances bound to this editor (layout-switched)."""
+        try:
+            from openjiuwen.core.foundation.tool import ToolCard, tool
+        except ImportError as exc:
+            raise ImportError(
+                "Wallace RSI proposer requires the optional openjiuwen extra: uv sync --extra openjiuwen"
+            ) from exc
         editor = self
         surfaces = list(self.allowed_surfaces)
         limit = self.max_item_chars

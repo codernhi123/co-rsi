@@ -8,10 +8,12 @@ import importlib
 import inspect
 from collections.abc import Sequence
 from pathlib import Path
-
-from openjiuwen.core.foundation.tool import LocalFunction, tool
+from typing import TYPE_CHECKING
 
 from corsi.algorithm.wallace.surfaces import CODE_SURFACES
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.tool import LocalFunction
 
 LOOKUP_TOOL = "lookup_api"
 EXAMPLES = Path(__file__).parent / "examples"
@@ -96,6 +98,11 @@ def lookup(name: str, *, layout: str = "deepagent") -> str:
 
 def lookup_tool(*, layout: str = "deepagent") -> LocalFunction:
     """Build the layout-aware ``lookup_api`` LocalFunction tool for Wallace RSI's ReAct proposer."""
+    from .model_bridge import require_openjiuwen
+
+    require_openjiuwen()
+    from openjiuwen.core.foundation.tool import tool
+
     table = api_table(layout)
     runtime_label = "LiteAgent" if layout == "liteagent" else "openjiuwen"
 

@@ -13,8 +13,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from openjiuwen.core.single_agent.schema.agent_card import AgentCard
-
 from corsi.algorithm.wallace.checks import package_checks
 from corsi.algorithm.wallace.digester import TaskDatabase, Wrapper
 from corsi.algorithm.wallace.edit_tools import (
@@ -521,10 +519,12 @@ class WallaceAgentProposer(OptimizeOperator):
             main_rails = [
                 final_turn_rail,
                 research_cap_rail,
-                CompactionRail(),
+                CompactionRail(model=model),
                 WallaceAnomalyRail(max_retries),
                 AgentLogRail(agent_log, "main"),
             ]
+            from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+
             agent = await build_react_agent(
                 card=AgentCard(name="wallace_proposer", description="Wallace RSI harness proposer"),
                 model=model,

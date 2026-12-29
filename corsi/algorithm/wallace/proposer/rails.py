@@ -8,20 +8,30 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from openjiuwen.core.common.logging import logger
-from openjiuwen.core.foundation.llm import ToolMessage, UserMessage
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRail
-from openjiuwen.harness.rails.context_engineer import ContextProcessorRail
-from openjiuwen.harness.rails.model_anomaly_detection_rail import ModelAnomalyDetectionRail
-
 from corsi.substrate.metering.llm_meter import BudgetExhausted
 
-from .model_bridge import error_message
+from .model_bridge import error_message, require_openjiuwen
+
+try:
+    from openjiuwen.core.common.logging import logger
+    from openjiuwen.core.foundation.llm import ToolMessage, UserMessage
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRail
+    from openjiuwen.harness.rails.context_engineer import ContextProcessorRail
+    from openjiuwen.harness.rails.model_anomaly_detection_rail import ModelAnomalyDetectionRail
+except ImportError:
+    logger = logging.getLogger(__name__)  # type: ignore[assignment]
+    ToolMessage = None  # type: ignore[assignment,misc]
+    UserMessage = None  # type: ignore[assignment,misc]
+    AgentCallbackContext = Any  # type: ignore[assignment,misc]
+    AgentRail = object  # type: ignore[assignment,misc]
+    ContextProcessorRail = object  # type: ignore[assignment,misc]
+    ModelAnomalyDetectionRail = object  # type: ignore[assignment,misc]
 
 
 def _is_budget_exhausted(exc: BaseException | None) -> bool:
@@ -59,6 +69,7 @@ class FinalTurnRail(AgentRail):
     """Show 'Turn X of Y', count down the final ``warning_turns`` tool turns, and strip tools on the last turn."""
 
     def __init__(self, max_iterations: int, note: str, *, warning_turns: int = 0, warning: str = "") -> None:
+        require_openjiuwen()
         super().__init__()
         self._max_iterations = max_iterations
         self._note = note
@@ -99,6 +110,7 @@ class ResearchCapRail(AgentRail):
     """Allow at most ``max_calls`` invocations of ``task_tool`` per draw; refuse further calls."""
 
     def __init__(self, max_calls: int, *, task_tool: str, refusal: str) -> None:
+        require_openjiuwen()
         super().__init__()
         self._max_calls = max_calls
         self._task_tool = task_tool
@@ -139,12 +151,12 @@ class _AsDeepAgent:
 class CompactionRail(ContextProcessorRail):
     """Preset openjiuwen context compaction chain adapted for plain ``ReActAgent`` instances."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, model: Any = None) -> None:
+        require_openjiuwen()
         super().__init__(preset=True)
-        self._bound_llm: Any = None
+        self._bound_llm: Any = model
 
     def init(self, agent: Any) -> None:
-        self._bound_llm = getattr(agent, "_llm", None)
         super().init(_AsDeepAgent(agent))
         if not getattr(getattr(agent, "config", None), "context_processors", None):
             logger.warning(
@@ -170,14 +182,7 @@ class CompactionRail(ContextProcessorRail):
         return rebound
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
-        if self._bound_llm is None:
-            self._bound_llm = getattr(ctx.agent, "_llm", None)
         self._rebind_context_processors(ctx.context)
-        engine = getattr(ctx.agent, "context_engine", None)
-        cache = getattr(engine, "_context_pool", None) if engine is not None else None
-        if isinstance(cache, dict):
-            for context in cache.values():
-                self._rebind_context_processors(context)
 
     def uninit(self, agent: Any) -> None:
         try:
@@ -185,9 +190,8 @@ class CompactionRail(ContextProcessorRail):
         except Exception:
             return
 
-    @classmethod
-    def fork_for_agent(cls) -> CompactionRail:
-        return cls()
+    def fork_for_agent(self, *, model: Any = None) -> CompactionRail:
+        return type(self)(model=self._bound_llm if model is None else model)
 
 
 class WallaceAnomalyRail(ModelAnomalyDetectionRail):
@@ -200,6 +204,7 @@ class WallaceAnomalyRail(ModelAnomalyDetectionRail):
         base_delay_seconds: float = DEFAULT_BASE_DELAY_SECONDS,
         max_delay_seconds: float = DEFAULT_MAX_DELAY_SECONDS,
     ) -> None:
+        require_openjiuwen()
         super().__init__(transient_max_retries=max_retries, transient_base_delay_seconds=base_delay_seconds)
         self.max_delay_seconds = max(base_delay_seconds, max_delay_seconds)
 
@@ -257,6 +262,7 @@ class AgentLogRail(AgentRail):
     priority = 1
 
     def __init__(self, log: AgentLog, agent: str) -> None:
+        require_openjiuwen()
         super().__init__()
         self._log = log
         self._agent = agent

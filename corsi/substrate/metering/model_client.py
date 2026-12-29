@@ -358,7 +358,7 @@ class AgentCoreClient:
         )
 
     async def invoke(self, *, messages, **kwargs):
-        if kwargs.get("model") in ("environment-selected-agent", "corsi-bound-model", ""):
+        if kwargs.get("model") in ("environment-selected-agent", ""):
             kwargs.pop("model", None)
         try:
             if isinstance(self.model, _OpenAICompatFallbackModel):

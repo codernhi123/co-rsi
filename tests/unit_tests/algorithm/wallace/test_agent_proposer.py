@@ -834,3 +834,92 @@ def test_proposer_rail_and_subagent_propagate_budget_exhausted() -> None:
     tool = ResearchTaskTool(spawn={"task_researcher": _budget_spawn}, description="test")
     with pytest.raises(BudgetExhausted):
         asyncio.run(tool.invoke({"subagent_type": "task_researcher", "task_description": "check"}))
+
+
+def test_wallace_imports_cleanly_without_openjiuwen_and_decouples_internals(tmp_path: Path) -> None:
+    import asyncio
+    import subprocess
+    import sys
+    from types import SimpleNamespace
+
+    from corsi.algorithm.wallace.proposer.rails import CompactionRail
+
+    # 1. model_client.py no longer hardcodes Wallace's private sentinel.
+    mc_path = Path(__file__).resolve().parents[4] / "corsi/substrate/metering/model_client.py"
+    assert "corsi-bound-model" not in mc_path.read_text(encoding="utf-8")
+
+    # 2. CompactionRail takes explicit model, preserves it across fork_for_agent(), and ignores agent._llm / _context_pool.
+    sentinel = object()
+    other = object()
+    rail = CompactionRail(model=sentinel)
+    forked = rail.fork_for_agent()
+    assert forked._bound_llm is sentinel
+    assert rail.fork_for_agent(model=other)._bound_llm is other
+
+    ctx_rebound: list[Any] = []
+    pool_rebound: list[Any] = []
+    ctx = SimpleNamespace(
+        agent=SimpleNamespace(
+            _llm=other,
+            context_engine=SimpleNamespace(
+                _context_pool={
+                    "other": SimpleNamespace(
+                        _processors=[
+                            SimpleNamespace(_model=None, rebind_model=lambda *, model=None: pool_rebound.append(model))
+                        ]
+                    )
+                }
+            ),
+        ),
+        context=SimpleNamespace(
+            _processors=[
+                SimpleNamespace(_model=None, rebind_model=lambda *, model=None: ctx_rebound.append(model) or True)
+            ]
+        ),
+    )
+    asyncio.run(rail.before_model_call(ctx))
+    assert ctx_rebound == [sentinel]
+    assert pool_rebound == []
+
+    # 3. Subprocess with openjiuwen blocked imports all Wallace modules cleanly and fails gracefully on use.
+    script = """
+import sys
+
+class _Blocker:
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "openjiuwen" or fullname.startswith("openjiuwen."):
+            raise ModuleNotFoundError("blocked openjiuwen", name=fullname)
+        return None
+
+sys.meta_path.insert(0, _Blocker())
+
+import corsi.algorithm.wallace
+import corsi.algorithm.wallace.orchestrator
+import corsi.algorithm.wallace.edit_tools as et
+import corsi.algorithm.wallace.operators.optimize.wallace_proposer
+import corsi.algorithm.wallace.proposer
+import corsi.algorithm.wallace.proposer.api_reference as ar
+import corsi.algorithm.wallace.proposer.model_bridge as mb
+import corsi.algorithm.wallace.proposer.rails as rails
+import corsi.algorithm.wallace.proposer.react as react
+import corsi.algorithm.wallace.proposer.subagent as subagent
+
+for label, fn in (
+    ("CompactionRail", lambda: rails.CompactionRail()),
+    ("BoundOpenJiuwenModel", lambda: mb.BoundOpenJiuwenModel(object())),
+    ("lookup_tool", lambda: ar.lookup_tool(layout="liteagent")),
+    ("editor.tools", lambda: et.CandidateEditor(
+        {"agent.yaml": b"prompts:\\n  system: prompts/system.md\\n", "prompts/system.md": b"hi\\n"},
+        allowed_surfaces=("prompt_section",),
+        layout="liteagent",
+    ).tools()),
+):
+    try:
+        fn()
+    except ImportError as exc:
+        assert "uv sync --extra openjiuwen" in str(exc), f"{label}: unexpected message {exc}"
+    else:
+        raise AssertionError(f"{label} did not raise ImportError without openjiuwen")
+"""
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"

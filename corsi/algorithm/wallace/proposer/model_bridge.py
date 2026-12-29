@@ -10,17 +10,38 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import yaml
-from openjiuwen.core.foundation.llm import (
-    AssistantMessage,
-    AssistantMessageChunk,
-    BaseMessage,
-    ModelRequestConfig,
-    ToolCall,
-    UsageMetadata,
-)
-from openjiuwen.core.foundation.tool import ToolInfo
 
 from corsi.contracts.benchmark import AdapterError
+
+_OPENJIUWEN_ERROR = "Wallace RSI proposer requires the optional openjiuwen extra: uv sync --extra openjiuwen"
+
+try:
+    from openjiuwen.core.foundation.llm import (
+        AssistantMessage,
+        AssistantMessageChunk,
+        BaseMessage,
+        ModelRequestConfig,
+        ToolCall,
+        UsageMetadata,
+    )
+    from openjiuwen.core.foundation.tool import ToolInfo
+
+    _HAS_OPENJIUWEN = True
+except ImportError:
+    AssistantMessage = Any  # type: ignore[assignment,misc]
+    AssistantMessageChunk = Any  # type: ignore[assignment,misc]
+    BaseMessage = Any  # type: ignore[assignment,misc]
+    ModelRequestConfig = None  # type: ignore[assignment,misc]
+    ToolCall = None  # type: ignore[assignment,misc]
+    UsageMetadata = ()  # type: ignore[assignment,misc]
+    ToolInfo = Any  # type: ignore[assignment,misc]
+    _HAS_OPENJIUWEN = False
+
+
+def require_openjiuwen() -> None:
+    """Raise a clear ImportError when the optional openjiuwen extra is not installed."""
+    if not _HAS_OPENJIUWEN:
+        raise ImportError(_OPENJIUWEN_ERROR)
 
 ChatCallable = Callable[[list[dict[str, str]]], Awaitable[str]]
 
@@ -103,6 +124,7 @@ def parse_reply_mapping(text: str) -> dict[str, Any]:
 def _coerce_tool_calls(raw: Any) -> list[ToolCall] | None:
     if not raw:
         return None
+    require_openjiuwen()
     calls: list[ToolCall] = []
     for index, item in enumerate(raw):
         if isinstance(item, ToolCall):
@@ -128,6 +150,7 @@ def _coerce_tool_calls(raw: Any) -> list[ToolCall] | None:
 
 
 def _coerce_assistant_message(response: Any) -> AssistantMessage:
+    require_openjiuwen()
     if isinstance(response, AssistantMessage):
         return response
     if isinstance(response, dict):
@@ -208,6 +231,7 @@ class BoundOpenJiuwenModel:
     """Provide the ReActAgent model interface through Co-RSI's metered BoundModel."""
 
     def __init__(self, bound_model: Any, *, model_name: str | None = None) -> None:
+        require_openjiuwen()
         resolved_name = model_name or _bound_model_name(bound_model)
         resolved_window = _bound_context_window(bound_model)
         self.model_client_config = None
@@ -290,9 +314,7 @@ class BoundOpenJiuwenModel:
         inner = getattr(self._bound, "_model", None)
         underlying = getattr(inner, "model", None)
         if underlying is not None:
-            can_stream = callable(getattr(stream_fn, "__call__", None)) and callable(
-                getattr(underlying, "stream", None)
-            )
+            can_stream = callable(stream_fn) and callable(getattr(underlying, "stream", None))
         else:
             can_stream = callable(stream_fn)
         if can_stream:

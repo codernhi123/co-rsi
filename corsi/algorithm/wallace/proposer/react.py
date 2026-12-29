@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
-from openjiuwen.core.foundation.llm import Model
-from openjiuwen.core.foundation.tool import Tool, ToolCard
-from openjiuwen.core.single_agent.agents.react_agent import ReActAgent, ReActAgentConfig
-from openjiuwen.core.single_agent.rail.base import AgentRail
-from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+from typing import TYPE_CHECKING
 
-from .model_bridge import BoundOpenJiuwenModel
+from .model_bridge import BoundOpenJiuwenModel, require_openjiuwen
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.llm import Model
+    from openjiuwen.core.foundation.tool import Tool, ToolCard
+    from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
+    from openjiuwen.core.single_agent.rail.base import AgentRail
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 
 LANGUAGE = "en"
 
@@ -24,6 +27,11 @@ async def build_react_agent(
     max_iterations: int,
 ) -> ReActAgent:
     """Create a plain ``ReActAgent`` bound to ``model`` with ``tools`` and ``rails``."""
+    require_openjiuwen()
+    from openjiuwen.core.foundation.tool import Tool
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.core.single_agent.agents.react_agent import ReActAgent, ReActAgentConfig
+
     config = ReActAgentConfig(
         max_iterations=max_iterations,
         prompt_template=[{"role": "system", "content": system_prompt}],
@@ -39,7 +47,6 @@ async def build_react_agent(
     agent.configure(config)
     agent.system_prompt_builder.language = LANGUAGE
     agent.set_llm(model)
-    from openjiuwen.core.runner import Runner
 
     owner_id = getattr(agent.ability_manager, "_owner_id", None)
     for item in tools:
@@ -67,6 +74,7 @@ async def release_rails(agent: ReActAgent) -> None:
 
 def teardown_tools(agent: ReActAgent) -> None:
     """Remove ``agent``'s stateful tools from the process-wide ``Runner.resource_mgr``."""
+    require_openjiuwen()
     from openjiuwen.core.runner import Runner
 
     manager = getattr(agent, "ability_manager", None)
