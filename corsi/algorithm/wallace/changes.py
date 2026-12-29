@@ -147,6 +147,26 @@ def _liteagent_prompt(
         sections_meta = json.loads(files.get(manifest_full, b"{}").decode("utf-8"))
         if not isinstance(sections_meta, dict):
             sections_meta = {}
+        if system_full in files:
+            prior_ordered = sorted(
+                (int(prio), name)
+                for name, prio in sections_meta.items()
+                if isinstance(name, str) and isinstance(prio, int) and not isinstance(prio, bool)
+            )
+            prior_compiled = "\n\n".join(
+                files.get(_full_path(package_root, f"prompts/sections/{name}.md"), b"")
+                .decode("utf-8", errors="replace")
+                .strip()
+                for _prio, name in prior_ordered
+                if files.get(_full_path(package_root, f"prompts/sections/{name}.md"), b"").strip()
+            )
+            live_system = files[system_full].decode("utf-8", errors="replace").strip()
+            if live_system != prior_compiled:
+                for _prio, old_name in prior_ordered:
+                    if old_name != "system":
+                        files.pop(_full_path(package_root, f"prompts/sections/{old_name}.md"), None)
+                sections_meta = {"system": 10}
+                files[sys_sec_full] = files[system_full]
     else:
         sections_meta = {"system": 10}
         if sys_sec_full not in files and system_full in files:

@@ -738,3 +738,20 @@ def test_m2_modular_package_prompt_only_scope_edits_system_md_directly() -> None
     assert editor.files["prompts/sections/system.md"] == b"Original modular prompt.\n"
     surfaces = read_surfaces(editor.files, layout="liteagent")
     assert surfaces.section("system").text == "Updated direct prompt.\n"
+
+    # Lineage diff normalization preserves direct prompts/system.md edits when sections/* did not change.
+    from corsi.algorithm.wallace.surfaces import normalize_diff_files
+
+    norm_before, norm_after = normalize_diff_files(modular_files, editor.files)
+    assert norm_before["prompts/system.md"] == b"Original modular prompt.\n"
+    assert norm_after["prompts/system.md"] == b"Updated direct prompt.\n"
+
+    # Later modular section addition rebases onto the live prompts/system.md instead of overwriting it.
+    wide_editor = CandidateEditor(editor.files, layout="liteagent")
+    res_add = asyncio.run(wide_editor.write(dict(surface="prompt_section", name="tips", text="Extra tip.")))
+    assert "all checks passed" in res_add
+    assert asyncio.run(wide_editor.commit(dict(draft="d1", explanation="Add tips section"))).startswith("Committed d1")
+    compiled = wide_editor.files["prompts/system.md"].decode("utf-8")
+    assert "Updated direct prompt." in compiled
+    assert "Extra tip." in compiled
+    assert "Original modular prompt." not in compiled

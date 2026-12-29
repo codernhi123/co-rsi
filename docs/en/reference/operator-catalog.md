@@ -27,7 +27,7 @@ Stage operator names registered in `corsi.orchestration.registry.builtin_registr
 | diagnose | `raw_passthrough` | [RawPassthrough](../../../corsi/orchestration/operator/diagnose/raw_passthrough.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `skillopt_reflection` | [SkillOptDiagnose](../../../corsi/algorithm/skillopt/operators/diagnose/skillopt_reflection.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `structured_rca_diagnoser` | [StructuredRCADiagnoser](../../../corsi/orchestration/operator/diagnose/structured_rca_diagnoser.py) | Default structured diagnosis with optional read-only history. |
-| diagnose | `wallace_digester` | [WallaceDigester](../../../corsi/algorithm/wallace/operators/diagnose/wallace_digester.py) | Sole writer of `proposer.db`; digests orchestrator-dispatched batches of Train episodes. |
+| diagnose | `wallace_digester` | [WallaceDigester](../../../corsi/algorithm/wallace/operators/diagnose/wallace_digester.py) | Stateless digester that produces Archive-backed Train episode digests using an ephemeral in-memory DB. |
 | experience | `facts_only` | [FactsOnlyExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | experience | `model_summary` | [ModelExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | filter | `ace_playbook_guard` | [ACEPlaybookGuard](../../../corsi/algorithm/ace/operators/filter/ace_playbook_guard.py) | Check whether a candidate may proceed to formal evaluation. |

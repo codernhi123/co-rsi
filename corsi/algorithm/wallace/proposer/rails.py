@@ -208,19 +208,7 @@ class CompactionRail(ContextProcessorRail):
                 except Exception as exc:
                     logger.warning("[CompactionRail] context_engine.rebind_context_model failed: %s", exc)
                     return 0
-        rebound = 0
-        for processor in getattr(context, "_processors", None) or ():
-            if getattr(processor, "_model", None) is self._bound_llm:
-                continue
-            rebind_fn = getattr(processor, "rebind_model", None)
-            if not callable(rebind_fn):
-                continue
-            try:
-                if rebind_fn(model=self._bound_llm):
-                    rebound += 1
-            except Exception as exc:
-                logger.warning("[CompactionRail] processor rebind skipped on %s: %s", type(processor).__name__, exc)
-        return rebound
+        return 0
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         self._rebind_context_processors(ctx.context)

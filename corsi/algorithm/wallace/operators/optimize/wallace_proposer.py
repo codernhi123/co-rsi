@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Native WallaceAgentProposer: ReActAgent + rails + read-only proposer.db ResearchSubagent on Co-RSI."""
+"""Native WallaceAgentProposer: ReActAgent + rails + ephemeral read-only ResearchSubagent on Co-RSI."""
 
 from __future__ import annotations
 

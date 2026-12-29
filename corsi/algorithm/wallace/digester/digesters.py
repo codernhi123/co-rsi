@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""DigesterSwarm: cleans episodes, requests JSON cuts via metered model, builds digests & summaries into proposer.db."""
+"""DigesterSwarm: cleans episodes, requests JSON cuts via metered model, and builds digests into TaskDatabase."""
 
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ class DigesterSwarm:
     ) -> str:
         """Digest one episode once per (node_id, task_id, passed_episode), saving digest + summary to DB.
 
-        Transient cut failures raise instead of poisoning ``proposer.db`` with clipped error fallbacks.
+        Transient cut failures raise instead of poisoning the digest cache with clipped error fallbacks.
         """
         key = (node_id, task_id, passed_episode)
         lock = self._locks.setdefault(key, asyncio.Lock())

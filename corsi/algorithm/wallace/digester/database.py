@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""SQLite research database (proposer.db) shared across Wallace RSI draws and research subagents."""
+"""SQLite research database (ephemeral ``:memory:`` or file-backed) for Wallace RSI draws and research subagents."""
 
 from __future__ import annotations
 

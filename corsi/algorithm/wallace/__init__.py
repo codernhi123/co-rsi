@@ -15,9 +15,9 @@ Reference repository:
           (ReAct proposer, 5 rails, 5 edit tools, static checks, note writers)
         - ``proposer_core/system_prompts/{agent_prompt,hypothesis_prompt,explanation_prompt}.py``
         - ``subagent_core/{research,task_tool,config,system_prompt}.py``
-          (read-only research subagent over ``proposer.db`` and harness snapshots)
+          (read-only research subagent over ephemeral in-memory digest SQLite DB and harness snapshots)
         - ``digester_core/{cleaner,raw_evidence,assemble,digesters,database,system_prompt}.py``
-          (deterministic log cleaner, digester swarm, 5-table STRICT SQLite WAL store)
+          (deterministic log cleaner, digester swarm, 5-table STRICT SQLite schema)
 """
 
 from .orchestrator import Orchestrator, normalize_config, prepare, validate_loop

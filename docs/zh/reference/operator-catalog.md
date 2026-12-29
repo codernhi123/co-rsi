@@ -27,7 +27,7 @@
 | diagnose | `raw_passthrough` | [RawPassthrough](../../../corsi/orchestration/operator/diagnose/raw_passthrough.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `skillopt_reflection` | [SkillOptDiagnose](../../../corsi/algorithm/skillopt/operators/diagnose/skillopt_reflection.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `structured_rca_diagnoser` | [StructuredRCADiagnoser](../../../corsi/orchestration/operator/diagnose/structured_rca_diagnoser.py) | Default structured diagnosis with optional read-only history. |
-| diagnose | `wallace_digester` | [WallaceDigester](../../../corsi/algorithm/wallace/operators/diagnose/wallace_digester.py) | 唯一写入 `proposer.db` 的诊断算子；并发消化编排器分发的 Train 轨迹批次。 |
+| diagnose | `wallace_digester` | [WallaceDigester](../../../corsi/algorithm/wallace/operators/diagnose/wallace_digester.py) | 无状态诊断算子；在临时内存库中消化 Train 轨迹批次并写入 Archive 产物 `wallace-digests`。 |
 | experience | `facts_only` | [FactsOnlyExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | experience | `model_summary` | [ModelExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | filter | `ace_playbook_guard` | [ACEPlaybookGuard](../../../corsi/algorithm/ace/operators/filter/ace_playbook_guard.py) | Check whether a candidate may proceed to formal evaluation. |

@@ -611,22 +611,34 @@ def test_wallace_proposer_rails_direct_behavior(tmp_path: Path) -> None:
     assert cap_ctx_2.inputs.tool_result == "Cap reached"
     assert "Cap reached" in str(cap_ctx_2.inputs.tool_msg.content)
 
-    # 3. CompactionRail instantiates, forks, and rebinds compressor processors to the metered model.
+    # 3. CompactionRail instantiates, forks, and rebinds via public context/context_engine APIs only.
     comp_rail = CompactionRail()
     assert isinstance(comp_rail.fork_for_agent(), CompactionRail)
-    rebound_models: list[Any] = []
-    fake_proc = SimpleNamespace(
-        _model=None,
-        rebind_model=lambda *, model=None: rebound_models.append(model) or True,
-    )
-    sentinel_llm = object()
+    ctx_rebinds: list[Any] = []
+    engine_rebinds: list[Any] = []
+    sentinel_llm = SimpleNamespace(model_config=object(), model_client_config=object())
+    fake_cfg = object()
     comp_rail._bound_llm = sentinel_llm
+    comp_rail._context_engine_config = fake_cfg
     comp_ctx = SimpleNamespace(
-        agent=SimpleNamespace(_llm=sentinel_llm, context_engine=None),
-        context=SimpleNamespace(_processors=[fake_proc]),
+        context=SimpleNamespace(
+            rebind_model=lambda cfg, *, model=None, model_config=None, model_client_config=None: (
+                ctx_rebinds.append((cfg, model)) or True
+            )
+        ),
     )
     asyncio.run(comp_rail.before_model_call(comp_ctx))
-    assert rebound_models == [sentinel_llm]
+    assert ctx_rebinds == [(fake_cfg, sentinel_llm)]
+    comp_rail._context_engine = SimpleNamespace(
+        rebind_context_model=lambda cfg, *, session_id=None, context_id=None, model=None, model_config=None, model_client_config=None: (
+            engine_rebinds.append((cfg, session_id, context_id, model)) or 1
+        )
+    )
+    engine_ctx = SimpleNamespace(
+        context=SimpleNamespace(session_id=lambda: "s1", context_id=lambda: "c1"),
+    )
+    asyncio.run(comp_rail.before_model_call(engine_ctx))
+    assert engine_rebinds == [(fake_cfg, "s1", "c1", sentinel_llm)]
 
     # 4. WallaceAnomalyRail retries transient errors with capped backoff and AgentLogRail writes JSONL.
     anom = WallaceAnomalyRail(max_retries=2, base_delay_seconds=1.0, max_delay_seconds=5.0)
@@ -841,16 +853,18 @@ def test_wallace_imports_cleanly_without_openjiuwen_and_decouples_internals(tmp_
     mc_path = Path(__file__).resolve().parents[4] / "corsi/substrate/metering/model_client.py"
     assert "corsi-bound-model" not in mc_path.read_text(encoding="utf-8")
 
-    # 2. CompactionRail takes explicit model, preserves it across fork_for_agent(), and ignores agent._llm / _context_pool.
-    sentinel = object()
+    # 2. CompactionRail takes explicit model, preserves it across fork_for_agent(), and only uses public rebind APIs.
+    sentinel = SimpleNamespace(model_config=object(), model_client_config=object())
     other = object()
     rail = CompactionRail(model=sentinel)
     forked = rail.fork_for_agent()
     assert forked._bound_llm is sentinel
     assert rail.fork_for_agent(model=other)._bound_llm is other
+    rail._context_engine_config = object()
 
     ctx_rebound: list[Any] = []
     pool_rebound: list[Any] = []
+    private_rebound: list[Any] = []
     ctx = SimpleNamespace(
         agent=SimpleNamespace(
             _llm=other,
@@ -865,14 +879,18 @@ def test_wallace_imports_cleanly_without_openjiuwen_and_decouples_internals(tmp_
             ),
         ),
         context=SimpleNamespace(
+            rebind_model=lambda cfg, *, model=None, model_config=None, model_client_config=None: (
+                ctx_rebound.append(model) or True
+            ),
             _processors=[
-                SimpleNamespace(_model=None, rebind_model=lambda *, model=None: ctx_rebound.append(model) or True)
-            ]
+                SimpleNamespace(_model=None, rebind_model=lambda *, model=None: private_rebound.append(model) or True)
+            ],
         ),
     )
     asyncio.run(rail.before_model_call(ctx))
     assert ctx_rebound == [sentinel]
     assert pool_rebound == []
+    assert private_rebound == []
 
     # 3. Subprocess with openjiuwen blocked imports all Wallace modules cleanly and fails gracefully on use.
     script = """

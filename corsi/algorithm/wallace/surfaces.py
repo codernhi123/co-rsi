@@ -370,6 +370,14 @@ def normalize_diff_files(
         sec_json = f"{prefix}prompts/sections.json"
         sys_md = f"{prefix}prompts/system.md"
         sec_sys = f"{prefix}prompts/sections/system.md"
+        sec_prefix = f"{prefix}prompts/sections/"
+        sections_changed = (before.get(sec_json) != after.get(sec_json)) or any(
+            before.get(path) != after.get(path)
+            for path in (*before, *after)
+            if path.startswith(sec_prefix)
+        )
+        if not sections_changed and before.get(sys_md) != after.get(sys_md):
+            continue
         if sec_json not in before and sec_sys not in before and sys_md in before:
             before[sec_sys] = before[sys_md]
         if sec_json not in after and sec_sys not in after and sys_md in after:
