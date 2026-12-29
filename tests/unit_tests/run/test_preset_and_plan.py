@@ -244,3 +244,32 @@ def test_minimal_gepa_searchqa_smoke_prepares_offline_end_to_end(tmp_path, monke
     assert prepared_doc["orchestrator"]["use"] == "population"
     assert prepared_doc["scope"]["editable"] == ["prompts/system.md"]
     assert (input_dir / "dataset" / "manifest.json").is_file()
+
+
+def test_plan_exposes_worker_models_when_declared_and_omits_when_absent(tmp_path):
+    from corsi.application.plan import format_plan_text
+
+    # Without worker.models -> key omitted.
+    plain_cfg = tmp_path / "plain.yaml"
+    plain_cfg.write_text(yaml.safe_dump(_minimal_gepa_doc(), sort_keys=False), encoding="utf-8")
+    plain_plan = build_plan(plain_cfg)
+    assert "worker_models" not in plain_plan["model_and_budget"]
+
+    # With worker.models -> surfaced in JSON and text summary.
+    doc = _minimal_gepa_doc()
+    doc["worker"] = {
+        "model_env": "PRIMARY_MODEL",
+        "models": {
+            "research": {"model_env": "RESEARCH_MODEL"},
+            "digester": {"model_env": "DIGESTER_MODEL"},
+        },
+    }
+    models_cfg = tmp_path / "with_models.yaml"
+    models_cfg.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    models_plan = build_plan(models_cfg)
+    assert models_plan["model_and_budget"]["worker_models"] == {
+        "digester": {"model_env": "DIGESTER_MODEL"},
+        "research": {"model_env": "RESEARCH_MODEL"},
+    }
+    rendered = format_plan_text(models_plan)
+    assert "worker_models=[digester=DIGESTER_MODEL, research=RESEARCH_MODEL]" in rendered

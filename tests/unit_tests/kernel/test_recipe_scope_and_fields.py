@@ -555,3 +555,42 @@ def test_h2_load_experiment_wallace_worker_recipe_model_env_and_cost_policy(tmp_
         unpriced_policy = journal(Path(unpriced_run_dir), run.run_id).get("recipe:cost-policy")
     assert unpriced_policy is not None
     assert unpriced_policy["cost_limit_ignored_reason"] == "Required model price or budget currency is unavailable"
+
+
+def test_build_models_tags_named_worker_models_with_role_in_call_context(tmp_path):
+    import json
+
+    from corsi.kernel.dispatch.worker_model import build_models
+    from corsi.substrate.metering.llm_meter import serialize_call_context
+
+    configuration = {
+        "model": {
+            "provider": "openai-compatible",
+            "model_name": "main-m",
+            "client": {
+                "module": "tests.support.recipe_components",
+                "name": "OfflineModel",
+                "config": {"log": str(tmp_path / "main.jsonl")},
+            },
+            "models": {
+                "research": {
+                    "provider": "openai-compatible",
+                    "model_name": "res-m",
+                    "client": {
+                        "module": "tests.support.recipe_components",
+                        "name": "OfflineModel",
+                        "config": {"log": str(tmp_path / "research.jsonl")},
+                    },
+                }
+            },
+        },
+        "context": {"run_id": "run-role", "purpose": "worker_usage", "stage": "optimize"},
+        "meter": {"currency": "USD", "cost_basis": "estimate"},
+        "facts": [],
+    }
+    primary, named = build_models(tmp_path / "exec", configuration)
+    assert primary._context.worker_model_role is None
+    assert "worker_model_role" not in serialize_call_context(primary._context)
+    assert named["research"]._context.worker_model_role == "research"
+    assert serialize_call_context(named["research"]._context)["worker_model_role"] == "research"
+    _ = json.dumps(serialize_call_context(named["research"]._context))

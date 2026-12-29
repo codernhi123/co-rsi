@@ -30,6 +30,15 @@ def _model_summary(section: dict | None) -> dict:
     return {key: deepcopy(section[key]) for key in _MODEL_KEYS if key in section}
 
 
+def _worker_models_summary(worker: dict | None) -> dict[str, dict]:
+    if not isinstance(worker, dict):
+        return {}
+    models = worker.get("models")
+    if not isinstance(models, dict):
+        return {}
+    return {str(name): _model_summary(cfg) for name, cfg in sorted(models.items()) if isinstance(cfg, dict)}
+
+
 def _agent_plan_payload(loaded) -> dict:
     resolved = loaded.resolved
     config = deepcopy(loaded.config)
@@ -84,6 +93,9 @@ def _agent_plan_payload(loaded) -> dict:
         "loop": deepcopy(config.get("loop") or {}),
         "budget": deepcopy((config.get("loop") or {}).get("budget") or {}),
     }
+    worker_models = _worker_models_summary(config.get("worker"))
+    if worker_models:
+        model_and_budget["worker_models"] = worker_models
     extra_roles = {}
     if worker_role:
         extra_roles["worker_backend"] = worker_role.get("backend")
@@ -185,6 +197,11 @@ def _workspace_plan_payload(loaded) -> dict:
         "model_and_budget": {
             "target_model": {},
             "worker_model": _model_summary(config.get("worker")),
+            **(
+                {"worker_models": _worker_models_summary(config.get("worker"))}
+                if _worker_models_summary(config.get("worker"))
+                else {}
+            ),
             "loop": deepcopy(config.get("loop") or {}),
             "budget": deepcopy((config.get("loop") or {}).get("budget") or {}),
         },
@@ -229,7 +246,14 @@ def format_plan_text(plan: dict) -> str:
         f"broker_required={env['broker_required']}",
         f"7. Model & Budget: target={budget['target_model'].get('model_env', '-')}, "
         f"worker={budget['worker_model'].get('model_env', '-')}, "
-        f"max_attempts={budget['loop'].get('max_attempts')}, "
+        + (
+            "worker_models=["
+            + ", ".join(f"{name}={cfg.get('model_env', '-')}" for name, cfg in budget["worker_models"].items())
+            + "], "
+            if budget.get("worker_models")
+            else ""
+        )
+        + f"max_attempts={budget['loop'].get('max_attempts')}, "
         f"budget={budget['budget'] or 'unlimited'}",
         "8. Field Provenance:",
     ]

@@ -100,7 +100,7 @@ def build_models(directory, configuration):
         except Exception:
             _emergency()
 
-    def _bound(client, declaration):
+    def _bound(client, declaration, *, role=None):
         wrapped = MeteredModel(
             client,
             meter,
@@ -110,14 +110,14 @@ def build_models(directory, configuration):
             metering=client.metering,
             trace=trace,
         )
-        return BoundModel(wrapped, CallContext(**configuration["context"]))
+        return BoundModel(wrapped, CallContext(**configuration["context"], worker_model_role=role))
 
     named = {}
     for name, declaration in declared.items():
         client = construct(declaration["client"])
         if getattr(client, "usage_protocol", None) == "corsi.external-agent.v1":
             raise ValueError(f"Named Worker model {name!r} must use a metered model client")
-        named[name] = _bound(client, declaration)
+        named[name] = _bound(client, declaration, role=name)
     return _bound(model, configuration["model"]), named
 
 
