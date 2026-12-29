@@ -176,7 +176,7 @@ class _ScriptedWallaceModel:
             if "you have sent all 1 research subagents" in str(content):
                 self.research_cap_seen = True
 
-        if self.layout == "deepagent":
+        if self.layout == "liteagent_research":
             if self.main_turn == 1:
                 return AssistantMessage(
                     content="Delegating research on t1.",
@@ -202,7 +202,7 @@ class _ScriptedWallaceModel:
                             id="call_lookup",
                             type="function",
                             name="lookup_api",
-                            arguments=json.dumps({"name": "ToolCard"}),
+                            arguments=json.dumps({"name": "AgentRail"}),
                         ),
                         ToolCall(
                             id="call_research_2_capped",
@@ -344,24 +344,15 @@ def _make_history(seed_files: dict[str, bytes]) -> _FakeHistoryQuery:
     )
 
 
-def test_wallace_agent_proposer_deepagent_end_to_end(tmp_path: Path) -> None:
+def test_wallace_agent_proposer_liteagent_end_to_end(tmp_path: Path) -> None:
     seed_files = {
-        "manifest.json": json.dumps(
-            {
-                "id": "seed-pkg",
-                "name": "seed-pkg",
-                "version": "1.0.0",
-                "package_type": "plugin",
-                "prompt_sections": [{"file": "prompt_sections/base.md", "priority": 20}],
-                "skills": [],
-                "tools": [],
-                "rails": [],
-            }
-        ).encode("utf-8"),
-        "prompt_sections/base.md": b"Solve tasks carefully.\n",
+        "agent.yaml": yaml.safe_dump({"prompts": {"system": "prompts/system.md"}, "tools": [], "rails": []}).encode(
+            "utf-8"
+        ),
+        "prompts/system.md": b"Solve tasks carefully.\n",
     }
     workspace = _InMemoryWorkspace(seed_files)
-    model = _ScriptedWallaceModel(layout="deepagent")
+    model = _ScriptedWallaceModel(layout="liteagent_research")
     history = _make_history(seed_files)
     recorded: dict[str, Any] = {}
 
@@ -398,7 +389,7 @@ def test_wallace_agent_proposer_deepagent_end_to_end(tmp_path: Path) -> None:
             ],
         }
 
-    digester = WallaceDigester(layout="deepagent", digester_concurrency=4, max_transport_retries=0)
+    digester = WallaceDigester(layout="liteagent", digester_concurrency=4, max_transport_retries=0)
     diag_state = tmp_path / "diagnose_state"
     diag_ctx = DiagnoseContext(
         call_id="digest-00000001:diagnose",
@@ -498,10 +489,11 @@ def test_wallace_agent_proposer_deepagent_end_to_end(tmp_path: Path) -> None:
     )
     proposer.optimize(workspace, DiagnosisReport("snap-seed", "Fix t1"), ctx)
 
-    # 1. Workspace mutated with new prompt section & updated manifest
-    assert "prompt_sections/added_by_proposer_verify.md" in workspace._files
-    manifest = json.loads(workspace._files["manifest.json"].decode("utf-8"))
-    assert len(manifest["prompt_sections"]) == 2
+    # 1. Workspace mutated with new modular prompt section & compiled prompts/system.md
+    assert "prompts/sections/added_by_proposer_verify.md" in workspace._files
+    assert "Always run the targeted test suite before finishing." in workspace._files["prompts/system.md"].decode(
+        "utf-8"
+    )
 
     # 2. ResearchSubagent actually ran AND ResearchCapRail blocked the 2nd call
     assert model.sub_turn == 2

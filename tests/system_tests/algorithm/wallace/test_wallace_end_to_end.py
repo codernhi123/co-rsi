@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""End-to-end offline system tests for Wallace RSI on Co-RSI (DeepAgent, LiteAgent, held-out Val, resume)."""
+"""End-to-end offline system tests for Wallace RSI on Co-RSI (LiteAgent, held-out Val, resume)."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ def _model_requests_text(tmp_path) -> str:
     return (tmp_path / "model.jsonl").read_text(encoding="utf-8")
 
 
-def test_wallace_deepagent_end_to_end_held_out_val_and_proposer_db(recipe_config, tmp_path):
-    config = recipe(recipe_config, tmp_path, layout="deepagent", max_attempts=2)
-    directory = tmp_path / "run_deep"
+def test_wallace_liteagent_end_to_end_held_out_val_and_proposer_db(recipe_config, tmp_path):
+    config = recipe(recipe_config, tmp_path, layout="liteagent", max_attempts=2)
+    directory = tmp_path / "run_lite_val"
     with create_run(normalize_recipe(config, base_dir=tmp_path), run_dir=directory) as run:
         result = run.run()
         assert result["reason"] == "wallace_search_done"

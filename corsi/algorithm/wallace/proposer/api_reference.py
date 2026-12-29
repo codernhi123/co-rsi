@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Layout-aware API source lookup tool and dual-layout tool/rail examples for Wallace RSI's proposer."""
+"""LiteAgent API source lookup tool and tool/rail examples for Wallace RSI's proposer."""
 
 from __future__ import annotations
 
@@ -18,27 +18,9 @@ if TYPE_CHECKING:
 LOOKUP_TOOL = "lookup_api"
 EXAMPLES = Path(__file__).parent / "examples"
 
-_TOOL = "openjiuwen.core.foundation.tool"
-_RAIL = "openjiuwen.core.single_agent.rail"
-_LLM = "openjiuwen.core.foundation.llm"
 _LITEAGENT = "corsi.harness.liteagent.resources.runtime.agent"
 _LITEAGENT_RAIL = "corsi.harness.liteagent.resources.runtime.rail_base"
 _FOLDERS = {"tool": "tools", "rail": "rails"}
-
-DEEPAGENT_API: dict[str, str] = {
-    "Tool": _TOOL,
-    "ToolCard": _TOOL,
-    "ToolOutput": _TOOL,
-    "AgentRail": _RAIL,
-    "AgentCallbackContext": _RAIL,
-    "AgentCallbackEvent": _RAIL,
-    "InvokeInputs": _RAIL,
-    "ModelCallInputs": _RAIL,
-    "ToolCallInputs": _RAIL,
-    "AssistantMessage": _LLM,
-    "ToolCall": _LLM,
-    "ToolMessage": _LLM,
-}
 
 LITEAGENT_API: dict[str, str] = {
     "AgentRail": _LITEAGENT_RAIL,
@@ -56,18 +38,19 @@ LITEAGENT_API: dict[str, str] = {
     "LiteAgent": _LITEAGENT,
 }
 
-# Backwards-compatible alias pointing at the DeepAgent API table.
-API: dict[str, str] = DEEPAGENT_API
+API: dict[str, str] = LITEAGENT_API
 
 
-def api_table(layout: str = "deepagent") -> dict[str, str]:
-    """Return the listed API classes for ``layout`` ('deepagent' or 'liteagent')."""
-    return LITEAGENT_API if layout == "liteagent" else DEEPAGENT_API
+def api_table(layout: str = "liteagent") -> dict[str, str]:
+    """Return the listed LiteAgent API classes."""
+    _ = layout
+    return LITEAGENT_API
 
 
-def render_examples(surfaces: Sequence[str], *, layout: str = "deepagent") -> str:
-    """Render example tool and rail files for ``layout`` ('deepagent' or 'liteagent')."""
-    subdir = EXAMPLES / ("liteagent" if layout == "liteagent" else "deepagent")
+def render_examples(surfaces: Sequence[str], *, layout: str = "liteagent") -> str:
+    """Render example LiteAgent tool and rail files."""
+    _ = layout
+    subdir = EXAMPLES / "liteagent"
     blocks: list[str] = []
     for surface in CODE_SURFACES:
         if surface not in surfaces:
@@ -86,8 +69,8 @@ def render_examples(surfaces: Sequence[str], *, layout: str = "deepagent") -> st
     return "\n\n".join(blocks)
 
 
-def lookup(name: str, *, layout: str = "deepagent") -> str:
-    """Return the Python source of one listed class for ``layout``."""
+def lookup(name: str, *, layout: str = "liteagent") -> str:
+    """Return the Python source of one listed LiteAgent class."""
     table = api_table(layout)
     cleaned = name.strip()
     module = table.get(cleaned)
@@ -96,15 +79,15 @@ def lookup(name: str, *, layout: str = "deepagent") -> str:
     return inspect.getsource(getattr(importlib.import_module(module), cleaned))
 
 
-def lookup_tool(*, layout: str = "deepagent") -> LocalFunction:
-    """Build the layout-aware ``lookup_api`` LocalFunction tool for Wallace RSI's ReAct proposer."""
+def lookup_tool(*, layout: str = "liteagent") -> LocalFunction:
+    """Build the ``lookup_api`` LocalFunction tool for Wallace RSI's ReAct proposer."""
     from .model_bridge import require_openjiuwen
 
     require_openjiuwen()
     from openjiuwen.core.foundation.tool import tool
 
     table = api_table(layout)
-    runtime_label = "LiteAgent" if layout == "liteagent" else "openjiuwen"
+    runtime_label = "LiteAgent"
 
     @tool(
         name=LOOKUP_TOOL,

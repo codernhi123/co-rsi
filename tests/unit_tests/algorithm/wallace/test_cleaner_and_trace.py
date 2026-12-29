@@ -1,46 +1,91 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Unit tests for Wallace RSI log cleaner, SWE-bench/runner log rules, and Co-RSI trace adapter."""
+"""Unit tests for Wallace RSI log cleaner, custom log rules, and Co-RSI trace adapter."""
 
 from __future__ import annotations
 
 import pytest
 
-from corsi.algorithm.wallace.digester.benchmarks import LOG_RULES
-from corsi.algorithm.wallace.digester.cleaner import clean_log, find_wrapper, load_log_rules, render_run
+from corsi.algorithm.wallace.digester.cleaner import RunOutcome, clean_log, find_wrapper, load_log_rules, render_run
 from corsi.algorithm.wallace.digester.trace_adapter import clean_corsi_episode
 
 pytestmark = pytest.mark.unit
 
 
-def test_swebench_rules_drop_setup_and_passing_while_preserving_failure():
+class _DummyRunnerRules:
+    name = "dummy"
+
+    def applies(self, lines):
+        return any("DUMMY_START" in line for line in lines)
+
+    def test_run(self, lines):
+        start = next((i for i, line in enumerate(lines) if "DUMMY_START" in line), None)
+        end = next((i for i, line in enumerate(lines) if "DUMMY_END" in line), None)
+        return (start, end + 1) if start is not None and end is not None else None
+
+    def reports(self, lines):
+        return ()
+
+    def noise(self, lines):
+        return ["passing-test lines" if line.startswith("PASSED ") else "" for line in lines]
+
+    def important(self, line):
+        return "AssertionError" in line or "FAILED" in line
+
+
+DUMMY_LOG_RULES = (_DummyRunnerRules(),)
+
+
+def test_custom_log_rules_and_benchmark_agnostic_outcome_rendering():
     raw = "\n".join(
         [
-            "+ git status",
-            "+ pip install -e .",
-            "+ : '>>>>> Start Test Output'",
-            "+ pytest -rA tests/test_mod.py",
-            "=== test session starts ===",
-            "platform linux -- Python 3.11",
-            "collected 3 items",
+            "setup line 1",
+            "setup line 2",
+            "DUMMY_START",
             "PASSED tests/test_mod.py::test_one",
             "PASSED tests/test_mod.py::test_two",
-            "=== FAILURES ===",
-            "____ test_three ____",
-            "E   AssertionError: expected 42",
-            "=== 1 failed, 2 passed in 0.12s ===",
-            "+ : '>>>>> End Test Output'",
-            "+ git checkout HEAD tests/",
+            "FAILED tests/test_mod.py::test_three",
+            "AssertionError: expected 42",
+            "DUMMY_END",
+            "teardown line 1",
+            "teardown line 2",
         ]
     )
-    rules = load_log_rules(["corsi.algorithm.wallace.digester.benchmarks.swebench:LOG_RULES"])
-    assert len(rules) == len(LOG_RULES)
+    rules = load_log_rules([f"{__name__}:DUMMY_LOG_RULES"])
+    assert len(rules) == 1
     cleaned = clean_log(raw, rules=rules, failed_tests=("tests/test_mod.py::test_three",), judge_log=True)
     assert not cleaned.kept_whole
     assert "setup lines before the test run dropped" in cleaned.text
     assert "passing-test lines dropped" in cleaned.text
-    assert "E   AssertionError: expected 42" in cleaned.text
-    assert "=== 1 failed, 2 passed in 0.12s ===" in cleaned.text
+    assert "AssertionError: expected 42" in cleaned.text
     assert "lines after the test run dropped" in cleaned.text
+
+    # Non-coding tasks (e.g., SearchQA) omit Tests/Patch/Changed files lines completely.
+    qa_item = dict(
+        task_id="qa-1",
+        status="graded",
+        scores={"exact_match": 0.0},
+        public_feedback=dict(reason="wrong answer", output="Paris", evaluation_method="exact_match"),
+    )
+    qa_rendered = render_run(clean_corsi_episode(task_id="qa-1", item=qa_item, primary_metric="exact_match"))
+    assert "Tests:" not in qa_rendered
+    assert "Patch:" not in qa_rendered
+    assert "Changed files:" not in qa_rendered
+
+    # Tasks that report failed_tests render them generically.
+    coding_item = dict(
+        task_id="code-1",
+        status="graded",
+        scores={"resolved": 0.0},
+        public_feedback=dict(failed_tests=["tests/test_mod.py::test_three"], patch_applied=True),
+    )
+    coding_rendered = render_run(clean_corsi_episode(task_id="code-1", item=coding_item, primary_metric="resolved"))
+    assert "Failed tests (1):" in coding_rendered
+    assert "- tests/test_mod.py::test_three" in coding_rendered
+    assert "Patch: applied" in coding_rendered
+
+    # RunOutcome defaults leave optional coding fields empty.
+    bare = RunOutcome(task_id="x", resolved=False, score=0.0, reason="", result_type="answer")
+    assert bare.failed_tests == () and bare.patch_status == "" and bare.changed_files == ()
 
 
 def test_wrapper_detection_and_trace_adapter_harness_use():

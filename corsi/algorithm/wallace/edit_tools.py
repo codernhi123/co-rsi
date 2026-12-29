@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Wallace RSI's five checked edit tools over an in-memory DeepAgent or LiteAgent candidate workspace."""
+"""Wallace RSI's five checked edit tools over an in-memory LiteAgent candidate workspace."""
 
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ _LITEAGENT_SKILL_NAME = re.compile(r"[A-Za-z0-9_-]+")
 _RESERVED_NAMES = frozenset(
     {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(10)), *(f"lpt{n}" for n in range(10))}
 )
-_DEEPAGENT_TAKEN_SECTIONS = frozenset({"identity", "skills"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -539,21 +538,15 @@ class CandidateEditor:
         if not name:
             raise ValueError("name is required")
         _check_name_part(name, "name")
-        if surface == "prompt_section" and self.layout == "deepagent" and name in _DEEPAGENT_TAKEN_SECTIONS:
-            raise ValueError(f"prompt section name {name!r} is reserved")
-        if surface in CODE_SURFACES and self.layout == "deepagent":
-            if not name.isidentifier() or keyword.iskeyword(name):
-                raise ValueError(f"{surface} name {name!r} must be a valid Python class name")
-        if surface in CODE_SURFACES and self.layout == "liteagent":
+        if surface in CODE_SURFACES:
             if not name.isidentifier() or keyword.iskeyword(name) or name.startswith("_"):
                 raise ValueError(f"{surface} name {name!r} must be a public Python module name")
             if surface == "tool" and name in ("files", "shell", "web"):
                 raise ValueError(f"tool name {name!r} is reserved by LiteAgent")
             if surface == "rail" and name in ("skills", "subagents", "jev_gate"):
                 raise ValueError(f"rail name {name!r} is reserved by LiteAgent")
-        if surface == "skill" and self.layout == "liteagent":
-            if not _LITEAGENT_SKILL_NAME.fullmatch(name):
-                raise ValueError(f"LiteAgent skill name {name!r} must match [A-Za-z0-9_-]+ (no dots)")
+        if surface == "skill" and not _LITEAGENT_SKILL_NAME.fullmatch(name):
+            raise ValueError(f"LiteAgent skill name {name!r} must match [A-Za-z0-9_-]+ (no dots)")
         if existing and name not in self.surfaces.names(surface):
             raise ValueError(f"no existing {surface} named {name!r}")
         raw_path = str(raw.get("path") or "").strip()
@@ -561,23 +554,16 @@ class CandidateEditor:
             if raw_path:
                 raise ValueError("path is only for skill files")
             return surface, name, ""
-        if self.layout == "liteagent":
-            if raw_path and raw_path != _SKILL_FILE:
-                raise ValueError(
-                    f"LiteAgent skills only support {_SKILL_FILE} (read_skill cannot load sibling file {raw_path!r})"
-                )
-            return surface, name, _SKILL_FILE if path_required else ""
-        if not raw_path:
-            return surface, name, _SKILL_FILE if path_required else ""
-        cleaned = normalize_skill_relpath(raw_path)
-        for part in cleaned.split("/"):
-            _check_name_part(part, "skill path part")
-        return surface, name, cleaned
+        if raw_path and raw_path != _SKILL_FILE:
+            raise ValueError(
+                f"LiteAgent skills only support {_SKILL_FILE} (read_skill cannot load sibling file {raw_path!r})"
+            )
+        return surface, name, _SKILL_FILE if path_required else ""
 
     # -- openjiuwen Tool bindings for ReActAgent ------------------------------
 
     def tools(self, *, repair_rounds: int = 0) -> list[LocalFunction]:
-        """Return the five openjiuwen Tool instances bound to this editor (layout-switched)."""
+        """Return the five openjiuwen Tool instances bound to this editor."""
         try:
             from openjiuwen.core.foundation.tool import ToolCard, tool
         except ImportError as exc:
@@ -587,22 +573,14 @@ class CandidateEditor:
         editor = self
         surfaces = list(self.allowed_surfaces)
         limit = self.max_item_chars
-        is_lite = self.layout == "liteagent"
 
-        name_desc = (
-            "The item's name; for a tool or rail, the lowercase Python module stem (without .py)."
-            if is_lite
-            else "The item's name; for a tool or rail, the class the file defines."
-        )
         address: dict[str, Any] = {
             "surface": {"type": "string", "enum": surfaces},
-            "name": {"type": "string", "description": name_desc},
-        }
-        if not is_lite:
-            address["path"] = {
+            "name": {
                 "type": "string",
-                "description": f"Skills only: the file's path in the skill's folder, such as {_SKILL_FILE}.",
-            }
+                "description": "The item's name; for a tool or rail, the lowercase Python module stem (without .py).",
+            },
+        }
 
         reasons = {
             "target_task_ids": {
@@ -629,36 +607,14 @@ class CandidateEditor:
             "candidate gets, and the reply gives its id and each check it fails. Get it right the first time: "
             "fixing a draft is for real mistakes, not for trying variants."
         )
-        skill_write_note = (
-            f" A skill is one {_SKILL_FILE} file with YAML frontmatter (name and description)."
-            if is_lite
-            else (
-                f" A new skill starts with a draft of its {_SKILL_FILE}; then its files and "
-                f"its {_SKILL_FILE} can be drafted and committed in any order."
-            )
-        )
-        remove_desc = (
-            f"Remove an item of the candidate harness. {once}"
-            if is_lite
-            else (
-                "Remove an item of the candidate harness, or one file of a skill other than its "
-                f"{_SKILL_FILE} (leave path empty to remove the whole skill). {once}"
-            )
-        )
+        skill_write_note = f" A skill is one {_SKILL_FILE} file with YAML frontmatter (name and description)."
+        remove_desc = f"Remove an item of the candidate harness. {once}"
         read_desc = (
             "Read the full current text of an item of the candidate harness, with your changes so far. "
             "Leave name empty to list a surface's items. "
             "Give draft, a draft's id, to read that draft instead. Read only text you do not have: an item "
             "your instructions cut, or a draft no longer in your context. Never read back a draft or a change "
             "you just made: you wrote its text, and the reply already said what was done."
-            if is_lite
-            else (
-                "Read the full current text of an item of the candidate harness, with your changes so far; "
-                "a skill gives all its files unless path names one. Leave name empty to list a surface's items. "
-                "Give draft, a draft's id, to read that draft instead. Read only text you do not have: an item "
-                "your instructions cut, or a draft no longer in your context. Never read back a draft or a change "
-                "you just made: you wrote its text, and the reply already said what was done."
-            )
         )
 
         @tool(

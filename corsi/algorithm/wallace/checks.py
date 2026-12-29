@@ -1,11 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Static safety, parse, schema, and rail-contract checks for Wallace RSI candidates (DeepAgent & LiteAgent)."""
+"""Static safety, parse, schema, and rail-contract checks for Wallace RSI LiteAgent candidates."""
 
 from __future__ import annotations
 
 import ast
 import functools
-import inspect
 import json
 import os
 import re
@@ -313,9 +312,8 @@ def package_checks(
     for rel, raw in sorted(scoped.items()):
         if rel in scanned or not rel.endswith(".py"):
             continue
-        if surfaces.layout == "liteagent":
-            if rel in _LITEAGENT_BUILTIN_CODE_FILES or rel.startswith(("runtime/", "middleware/", "sub_agents/")):
-                continue
+        if rel in _LITEAGENT_BUILTIN_CODE_FILES or rel.startswith(("runtime/", "middleware/", "sub_agents/")):
+            continue
         scanned.add(rel)
         try:
             text = raw.decode("utf-8")
@@ -326,13 +324,10 @@ def package_checks(
         if code_errs:
             failures.append(_failed(f"code_safety:{role}:{rel}", "; ".join(code_errs)))
 
-    # 3. Layout-specific contract checks
-    if surfaces.layout == "liteagent":
-        failures.extend(_liteagent_checks(role, scoped, surfaces))
-        if not failures and policy == "code":
-            failures.extend(_liteagent_resolve_checks(role, scoped, surfaces))
-    elif not failures and policy == "code":
-        failures.extend(_deepagent_resolve_checks(role, scoped))
+    # 3. LiteAgent contract checks
+    failures.extend(_liteagent_checks(role, scoped, surfaces))
+    if not failures and policy == "code":
+        failures.extend(_liteagent_resolve_checks(role, scoped, surfaces))
 
     # 4. General compile / parse checks for remaining files
     failures.extend(_parse_checks(role, scoped, scanned))
@@ -384,15 +379,11 @@ def _unsafe_code(file: str, text: str) -> list[str]:
                     errors.append(f"dangerous call '{func.id}' in {file}")
                 elif func.id == "getattr" and len(node.args) >= 2:
                     attr_arg = node.args[1]
-                    if (
-                        isinstance(attr_arg, ast.Constant)
-                        and isinstance(attr_arg.value, str)
-                        and (
-                            attr_arg.value in _UNSAFE_DUNDER_ATTRS
-                            or (attr_arg.value.startswith("__") and attr_arg.value.endswith("__"))
-                        )
-                    ):
-                        errors.append(f"dangerous getattr access to '{attr_arg.value}' in {file}")
+                    if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                        attr_name = attr_arg.value
+                        is_dunder = attr_name.startswith("__") and attr_name.endswith("__")
+                        if attr_name in _UNSAFE_DUNDER_ATTRS or is_dunder:
+                            errors.append(f"dangerous getattr access to '{attr_name}' in {file}")
             elif isinstance(func, ast.Attribute):
                 if func.attr in _UNSAFE_ATTR_CALLS:
                     qname = _qualified_name(func) or func.attr
@@ -722,37 +713,10 @@ def _liteagent_resolve_checks(
         return [_failed(f"harness_resolve:{role}:{rel}", msg) for rel, msg in parsed]
 
 
-def _deepagent_resolve_checks(role: str, files: Mapping[str, bytes]) -> list[VerificationCheck]:
-    """Load and resolve a safe DeepAgent plugin package in an isolated temp dir to verify tool schemas."""
-    from openjiuwen.harness.resources import load_plugin_package, resolve_plugin_parts
-    from openjiuwen.harness.schema.build_context import BuildContext
-
-    with tempfile.TemporaryDirectory(prefix="wallace_check_") as tmp:
-        root = Path(tmp) / "pkg"
-        for rel, content in files.items():
-            target = root / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(content)
-        try:
-            plugin = load_plugin_package(root / "manifest.json")
-            tools = resolve_plugin_parts(plugin, BuildContext(language="en")).tools
-            failures: list[VerificationCheck] = []
-            for tool_obj in tools:
-                if not tool_obj.card.id or not tool_obj.card.name:
-                    failures.append(_failed(f"harness_resolve:{role}", "a tool has no ToolCard id or name"))
-                    continue
-                err = _input_schema_error(tool_obj.card.input_params)
-                if err:
-                    failures.append(_failed(f"tool_schema:{role}:{tool_obj.card.name}", err))
-            return failures
-        except (Exception, SystemExit, KeyboardInterrupt) as exc:
-            return [_failed(f"harness_resolve:{role}", f"{type(exc).__name__}: {exc}")]
-
-
 def _parse_checks(role: str, files: Mapping[str, bytes], scanned: set[str]) -> list[VerificationCheck]:
     failures: list[VerificationCheck] = []
     for rel, raw in sorted(files.items()):
-        if rel in scanned or rel == "manifest.json":
+        if rel in scanned:
             continue
         suffix = PurePosixPath(rel).suffix.lower()
         if suffix not in (".py", ".yaml", ".yml", ".json"):

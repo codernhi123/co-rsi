@@ -1,19 +1,13 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Dual-layout Wallace RSI harness surfaces: DeepAgent plugin packages and LiteAgent packages.
+"""Wallace RSI harness surfaces for Co-RSI's built-in LiteAgent packages.
 
-Both layouts are maintained intentionally:
-- ``liteagent`` targets Co-RSI's built-in ``LiteAgent`` (``agent.yaml``, virtual ``prompts/sections/``
-  compiled into ``prompts/system.md``, ``SKILL.md``-only skills, module-level ``TOOLS`` + handler
-  functions, and ``class Rail(AgentRail)``).
-- ``deepagent`` preserves full parity with upstream Wallace's ``DeepAgent`` plugin packages
-  (``manifest.json``, ``prompt_sections/*.md``, multi-file ``skills/<name>/``, ``Tool`` subclasses,
-  and ``AgentRail`` subclasses) so switching back to a DeepAgent target requires zero prompt or
-  surface rewrites.
+Targets Co-RSI's built-in ``LiteAgent`` (``agent.yaml``, modular ``prompts/sections/`` compiled
+into ``prompts/system.md``, ``SKILL.md``-only skills, module-level ``TOOLS`` + handler functions,
+and ``class Rail(AgentRail)``).
 """
 
 from __future__ import annotations
 
-import ast
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -22,26 +16,17 @@ from typing import Any, NamedTuple
 
 import yaml
 
-MANIFEST_DEEPAGENT = "manifest.json"
 MANIFEST_LITEAGENT = "agent.yaml"
 SURFACE_NAMES = ("prompt_section", "skill", "tool", "rail")
 CODE_SURFACES = ("tool", "rail")
-LAYOUTS = ("auto", "deepagent", "liteagent")
+LAYOUTS = ("auto", "liteagent")
 
-DEEPAGENT_FOLDERS = {
-    "prompt_section": "prompt_sections",
-    "skill": "skills",
-    "tool": "tools",
-    "rail": "rails",
-}
 LITEAGENT_FOLDERS = {
     "prompt_section": "prompts",
     "skill": "skills",
     "tool": "tools",
     "rail": "rails",
 }
-
-_EXTENSION_MODULE = "openjiuwen.extensions.harness."
 
 
 class SurfaceError(ValueError):
@@ -75,9 +60,9 @@ class CodeItem:
 
 @dataclass(frozen=True, slots=True)
 class HarnessSurfaces:
-    """Flat Wallace RSI item view over either a DeepAgent or LiteAgent candidate package."""
+    """Flat Wallace RSI item view over a LiteAgent candidate package."""
 
-    layout: str = "deepagent"
+    layout: str = "liteagent"
     prompt_sections: tuple[PromptSectionItem, ...] = ()
     skills: tuple[SkillItem, ...] = ()
     tools: tuple[CodeItem, ...] = ()
@@ -168,28 +153,20 @@ def package_files(files: Mapping[str, bytes], *, package_root: str = "") -> dict
 
 
 def detect_layout(files: Mapping[str, bytes], *, package_root: str = "", layout: str = "auto") -> str:
-    """Detect or validate the harness package layout ('deepagent' or 'liteagent')."""
+    """Validate that the harness package uses the supported ``liteagent`` layout."""
     if layout not in LAYOUTS:
         raise SurfaceError(f"Unknown surface layout {layout!r}; expected one of {', '.join(LAYOUTS)}")
     scoped = package_files(files, package_root=package_root)
-    if layout != "auto":
-        return layout
-    if MANIFEST_DEEPAGENT in scoped:
-        return "deepagent"
+    if layout == "liteagent":
+        return "liteagent"
     if MANIFEST_LITEAGENT in scoped:
         return "liteagent"
-    raise SurfaceError("Candidate package contains neither manifest.json (deepagent) nor agent.yaml (liteagent)")
+    raise SurfaceError("Candidate package does not contain agent.yaml (liteagent)")
 
 
-def folders_for(layout: str) -> dict[str, str]:
-    return LITEAGENT_FOLDERS if layout == "liteagent" else DEEPAGENT_FOLDERS
-
-
-def manifest_list(manifest: Mapping[str, Any], key: str) -> list[Any]:
-    value = manifest.get(key)
-    if value is None:
-        return []
-    return list(value) if isinstance(value, list) else [value]
+def folders_for(layout: str = "liteagent") -> dict[str, str]:
+    _ = layout
+    return LITEAGENT_FOLDERS
 
 
 def read_surfaces(
@@ -199,11 +176,9 @@ def read_surfaces(
     layout: str = "auto",
 ) -> HarnessSurfaces:
     """Read a candidate package's four surfaces from an in-memory file mapping."""
-    resolved = detect_layout(files, package_root=package_root, layout=layout)
+    detect_layout(files, package_root=package_root, layout=layout)
     scoped = package_files(files, package_root=package_root)
-    if resolved == "liteagent":
-        return _read_liteagent_surfaces(scoped)
-    return _read_deepagent_surfaces(scoped)
+    return _read_liteagent_surfaces(scoped)
 
 
 def harness_files(surfaces: HarnessSurfaces) -> list[HarnessFile]:
@@ -229,73 +204,6 @@ def _decode_utf8(raw: bytes, path: str) -> str:
         return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise SurfaceError(f"{path} is not valid UTF-8") from exc
-
-
-def _read_deepagent_surfaces(files: Mapping[str, bytes]) -> HarnessSurfaces:
-    raw_manifest = files.get(MANIFEST_DEEPAGENT)
-    if raw_manifest is None:
-        raise SurfaceError(f"the package has no {MANIFEST_DEEPAGENT}")
-    try:
-        manifest = json.loads(_decode_utf8(raw_manifest, MANIFEST_DEEPAGENT))
-    except json.JSONDecodeError as exc:
-        raise SurfaceError(f"invalid {MANIFEST_DEEPAGENT}: {exc}") from exc
-    if not isinstance(manifest, dict):
-        raise SurfaceError(f"{MANIFEST_DEEPAGENT} must be a JSON object")
-
-    problems: list[str] = []
-    sections = _read_deepagent_sections(files, manifest_list(manifest, "prompt_sections"), problems)
-    skills = _read_skills_from_dirs(files, _deepagent_skill_dirs(manifest), problems)
-    tools = _read_deepagent_code(files, "tool", manifest_list(manifest, "tools"), problems)
-    rails = _read_deepagent_code(files, "rail", manifest_list(manifest, "rails"), problems)
-    if problems:
-        raise SurfaceError("the package cannot be read as harness items: " + "; ".join(problems))
-    return HarnessSurfaces(
-        layout="deepagent",
-        prompt_sections=sections,
-        skills=skills,
-        tools=tools,
-        rails=rails,
-    )
-
-
-def _read_deepagent_sections(
-    files: Mapping[str, bytes],
-    entries: list[Any],
-    problems: list[str],
-) -> tuple[PromptSectionItem, ...]:
-    items: list[PromptSectionItem] = []
-    seen: set[str] = set()
-    for entry in entries:
-        if not isinstance(entry, dict) or "file" not in entry:
-            problems.append("prompt section must reference a file under prompt_sections/")
-            continue
-        rel = str(entry.get("file") or "").lstrip("./")
-        parts = PurePosixPath(rel).parts
-        if len(parts) < 2 or parts[0] != "prompt_sections":
-            problems.append(f"prompt section file {rel!r} is not under prompt_sections/")
-            continue
-        raw = files.get(rel)
-        if raw is None:
-            problems.append(f"prompt section file {rel!r} is missing")
-            continue
-        name = str(entry.get("name") or PurePosixPath(rel).stem)
-        if name in seen:
-            problems.append(f"two prompt sections are named {name!r}")
-            continue
-        seen.add(name)
-        priority = int(entry.get("priority", 100))
-        items.append(PromptSectionItem(name=name, text=_decode_utf8(raw, rel), file=rel, priority=priority))
-    return tuple(items)
-
-
-def _deepagent_skill_dirs(manifest: Mapping[str, Any]) -> list[str]:
-    dirs: list[str] = []
-    for entry in manifest_list(manifest, "skills"):
-        raw = entry if isinstance(entry, str) else str(entry.get("dir", "") if isinstance(entry, dict) else "")
-        cleaned = raw.strip().strip("/")
-        if cleaned:
-            dirs.append(cleaned)
-    return dirs
 
 
 def _read_skills_from_dirs(
@@ -343,50 +251,6 @@ def _read_skills_from_dirs(
                 other_files=other_files,
             )
         )
-    return tuple(items)
-
-
-def _read_deepagent_code(
-    files: Mapping[str, bytes],
-    surface: str,
-    entries: list[Any],
-    problems: list[str],
-) -> tuple[CodeItem, ...]:
-    folder = DEEPAGENT_FOLDERS.get(surface)
-    items: list[CodeItem] = []
-    seen_names: set[str] = set()
-    seen_files: set[str] = set()
-    for entry in entries:
-        if not isinstance(entry, dict):
-            problems.append(f"{surface} manifest entry must be an object")
-            continue
-        rel = str(entry.get("file") or entry.get("file_path") or "").lstrip("./")
-        name = str(entry.get("class_name") or "")
-        parts = PurePosixPath(rel).parts
-        if len(parts) < 2 or parts[0] != folder:
-            problems.append(f"{surface} file {rel!r} is not in {folder}/")
-            continue
-        if not name.isidentifier():
-            problems.append(f"{surface} file {rel!r} names no valid class")
-            continue
-        if name in seen_names:
-            problems.append(f"two {surface}s are the class {name!r}")
-            continue
-        if rel in seen_files:
-            problems.append(f"two {surface}s are in {rel}")
-            continue
-        raw = files.get(rel)
-        if raw is None:
-            problems.append(f"{surface} file {rel!r} is missing")
-            continue
-        text = _decode_utf8(raw, rel)
-        local_imports = _local_package_imports(rel, text, files)
-        if local_imports:
-            problems.append(f"{surface} {name!r} imports other files of the package: {', '.join(local_imports)}")
-            continue
-        seen_names.add(name)
-        seen_files.add(rel)
-        items.append(CodeItem(name=name, text=text, file=rel))
     return tuple(items)
 
 
@@ -483,33 +347,3 @@ def _read_liteagent_surfaces(files: Mapping[str, bytes]) -> HarnessSurfaces:
         tools=tuple(tools),
         rails=tuple(rails),
     )
-
-
-def _local_package_imports(rel: str, text: str, files: Mapping[str, bytes]) -> list[str]:
-    """Detect imports targeting other modules inside the same harness package."""
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return []
-    folder = PurePosixPath(rel).parent.as_posix()
-    stems = set()
-    for path in files:
-        p = PurePosixPath(path)
-        if p.parent.as_posix() in (folder, ".") and p.suffix == ".py":
-            stems.add(p.stem)
-    stems.discard(PurePosixPath(rel).stem)
-    found: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.level:
-            found.append("." * node.level + (node.module or ""))
-            continue
-        modules: list[str] = []
-        if isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            modules = [node.module or ""]
-        for mod in modules:
-            top = mod.split(".", 1)[0]
-            if top in stems or mod.startswith(_EXTENSION_MODULE):
-                found.append(mod)
-    return found

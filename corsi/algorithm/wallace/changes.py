@@ -1,9 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Apply Wallace RSI item changes to an in-memory DeepAgent or LiteAgent candidate package.
-
-The parallel ``deepagent`` layout is retained alongside ``liteagent`` so Wallace RSI remains
-compatible with upstream DeepAgent plugin packages and future Co-RSI DeepAgent target adapters.
-"""
+"""Apply Wallace RSI item changes to an in-memory LiteAgent candidate package."""
 
 from __future__ import annotations
 
@@ -18,12 +14,9 @@ from typing import Any
 import yaml
 
 from .surfaces import (
-    DEEPAGENT_FOLDERS,
     LITEAGENT_FOLDERS,
-    MANIFEST_DEEPAGENT,
     MANIFEST_LITEAGENT,
     HarnessSurfaces,
-    manifest_list,
     normalize_root,
     split_frontmatter,
 )
@@ -80,150 +73,16 @@ def apply_changes(
     package_root: str = "",
     editable_predicate: Any = None,
 ) -> dict[str, bytes]:
-    """Return a new file mapping with ``changes`` applied and manifest/agent.yaml updated."""
+    """Return a new file mapping with ``changes`` applied and agent.yaml updated."""
     updated = dict(files)
-    if surfaces.layout == "liteagent":
-        _apply_liteagent(
-            updated,
-            surfaces,
-            changes,
-            package_root=package_root,
-            editable_predicate=editable_predicate,
-        )
-    else:
-        _apply_deepagent(updated, surfaces, changes, package_root=package_root)
+    _apply_liteagent(
+        updated,
+        surfaces,
+        changes,
+        package_root=package_root,
+        editable_predicate=editable_predicate,
+    )
     return updated
-
-
-def _apply_deepagent(
-    files: dict[str, bytes],
-    surfaces: HarnessSurfaces,
-    changes: Iterable[HarnessChange],
-    *,
-    package_root: str,
-) -> None:
-    manifest_path = _full_path(package_root, MANIFEST_DEEPAGENT)
-    manifest = json.loads(files.get(manifest_path, b"{}").decode("utf-8"))
-    for change in changes:
-        folder = DEEPAGENT_FOLDERS.get(change.surface)
-        entries = manifest_list(manifest, folder)
-        manifest[folder] = entries
-        if change.surface == "prompt_section":
-            _deepagent_section(files, surfaces, entries, change, package_root)
-        elif change.surface == "skill":
-            _deepagent_skill(files, surfaces, entries, change, package_root)
-        else:
-            _deepagent_code(files, surfaces, entries, change, package_root)
-    files[manifest_path] = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-
-
-def _entry_matches(entry: Any, key: str, target_rel: str) -> bool:
-    if isinstance(entry, str):
-        return entry.strip().strip("/") == target_rel.strip("/")
-    if isinstance(entry, dict):
-        raw = str(entry.get(key) or entry.get("file_path") or "").lstrip("./").strip("/")
-        return raw == target_rel.strip("/")
-    return False
-
-
-def _deepagent_section(
-    files: dict[str, bytes],
-    surfaces: HarnessSurfaces,
-    entries: list[Any],
-    change: HarnessChange,
-    package_root: str,
-) -> None:
-    if change.operation == "add":
-        rel = f"prompt_sections/{change.name}.md"
-        full = _full_path(package_root, rel)
-        if full in files:
-            raise ValueError(f"prompt section file {rel} already exists")
-        files[full] = change.text.encode("utf-8")
-        priority = DEFAULT_SECTION_PRIORITY if change.priority is None else change.priority
-        entries.append({"file": rel, "priority": priority})
-        return
-    item = surfaces.section(change.name)
-    full = _full_path(package_root, item.file)
-    if change.operation == "modify":
-        files[full] = change.text.encode("utf-8")
-        return
-    entries[:] = [entry for entry in entries if not _entry_matches(entry, "file", item.file)]
-    files.pop(full, None)
-
-
-def _deepagent_skill(
-    files: dict[str, bytes],
-    surfaces: HarnessSurfaces,
-    entries: list[Any],
-    change: HarnessChange,
-    package_root: str,
-) -> None:
-    if change.path:
-        directory = f"skills/{change.name}"
-        rel = f"{directory}/{change.path}"
-        full = _full_path(package_root, rel)
-        if change.operation == "add":
-            in_manifest = any(_entry_matches(entry, "dir", directory) for entry in entries)
-            if change.name not in surfaces.names("skill") and not in_manifest:
-                prefix = _full_path(package_root, f"{directory}/")
-                if any(p.startswith(prefix) for p in files):
-                    raise ValueError(f"skill directory {directory!r} already exists on disk outside manifest")
-            files[full] = change.text.encode("utf-8")
-            if not in_manifest:
-                entries.append(directory)
-            return
-        if change.operation == "modify":
-            surfaces.skill(change.name)
-            files[full] = change.text.encode("utf-8")
-            return
-        files.pop(full, None)
-        return
-    if change.operation == "add":
-        directory = f"skills/{change.name}"
-        prefix = _full_path(package_root, f"{directory}/")
-        if any(p.startswith(prefix) for p in files):
-            raise ValueError(f"skill directory {directory!r} already exists on disk outside manifest")
-        rel = f"{directory}/SKILL.md"
-        full = _full_path(package_root, rel)
-        files[full] = change.text.encode("utf-8")
-        if not any(_entry_matches(entry, "dir", directory) for entry in entries):
-            entries.append(directory)
-        return
-    item = surfaces.skill(change.name)
-    if change.operation == "modify":
-        full = _full_path(package_root, f"{item.directory}/SKILL.md")
-        files[full] = change.text.encode("utf-8")
-        return
-    entries[:] = [entry for entry in entries if not _entry_matches(entry, "dir", item.directory)]
-    prefix = _full_path(package_root, f"{item.directory}/")
-    for path in list(files):
-        if path.startswith(prefix):
-            files.pop(path, None)
-
-
-def _deepagent_code(
-    files: dict[str, bytes],
-    surfaces: HarnessSurfaces,
-    entries: list[Any],
-    change: HarnessChange,
-    package_root: str,
-) -> None:
-    folder = DEEPAGENT_FOLDERS.get(change.surface)
-    if change.operation == "add":
-        rel = f"{folder}/{change.name}.py"
-        full = _full_path(package_root, rel)
-        if full in files:
-            raise ValueError(f"{change.surface} file {rel} already exists")
-        files[full] = change.text.encode("utf-8")
-        entries.append({"file": rel, "class_name": change.name})
-        return
-    item = surfaces.code_item(change.surface, change.name)
-    full = _full_path(package_root, item.file)
-    if change.operation == "modify":
-        files[full] = change.text.encode("utf-8")
-        return
-    entries[:] = [entry for entry in entries if not _entry_matches(entry, "file", item.file)]
-    files.pop(full, None)
 
 
 def _apply_liteagent(
@@ -274,14 +133,13 @@ def _liteagent_prompt(
     manifest_full = _full_path(package_root, "prompts/sections.json")
     sys_sec_full = _full_path(package_root, "prompts/sections/system.md")
 
-    if (
-        manifest_full not in files
-        and change.operation == "modify"
-        and change.name == "system"
-        and callable(editable_predicate)
+    can_direct_edit = (
+        callable(editable_predicate)
         and editable_predicate(system_full)
-        and (not editable_predicate(manifest_full) or not editable_predicate(sys_sec_full))
-    ):
+        and not (editable_predicate(manifest_full) and editable_predicate(sys_sec_full))
+    )
+    is_direct_sys_mod = manifest_full not in files and change.operation == "modify" and change.name == "system"
+    if is_direct_sys_mod and can_direct_edit:
         files[system_full] = change.text.encode("utf-8")
         return
 
@@ -436,8 +294,9 @@ def validate_skill_md(name: str, text: str) -> str:
     return ""
 
 
-def virtual_path_for(change: HarnessChange, layout: str) -> str:
-    folders = LITEAGENT_FOLDERS if layout == "liteagent" else DEEPAGENT_FOLDERS
+def virtual_path_for(change: HarnessChange, layout: str = "liteagent") -> str:
+    _ = layout
+    folders = LITEAGENT_FOLDERS
     if change.surface == "prompt_section":
         return f"{folders.get('prompt_section')}/{change.name}.md"
     if change.surface == "skill":

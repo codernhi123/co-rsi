@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Unit tests for Wallace RSI dual-layout surfaces, static checks, edit tools, and package guard."""
+"""Unit tests for Wallace RSI LiteAgent surfaces, static checks, edit tools, and package guard."""
 
 from __future__ import annotations
 
@@ -13,27 +13,10 @@ import yaml
 from corsi.algorithm.wallace.checks import package_checks
 from corsi.algorithm.wallace.edit_tools import CandidateEditor
 from corsi.algorithm.wallace.operators.filter import WallacePackageGuard
-from corsi.algorithm.wallace.surfaces import read_surfaces
+from corsi.algorithm.wallace.surfaces import SurfaceError, read_surfaces
 from corsi.contracts.models import ScopeView
 
 pytestmark = pytest.mark.unit
-
-
-def _deepagent_files() -> dict[str, bytes]:
-    manifest = {
-        "id": "seed-pkg",
-        "name": "seed-pkg",
-        "version": "1.0.0",
-        "package_type": "plugin",
-        "prompt_sections": [{"file": "prompt_sections/base.md", "priority": 20}],
-        "skills": [],
-        "tools": [],
-        "rails": [],
-    }
-    return {
-        "manifest.json": json.dumps(manifest).encode("utf-8"),
-        "prompt_sections/base.md": b"Solve carefully.\n",
-    }
 
 
 def _liteagent_files() -> dict[str, bytes]:
@@ -44,13 +27,18 @@ def _liteagent_files() -> dict[str, bytes]:
     }
 
 
-def test_deepagent_editor_draft_edit_commit_and_safety():
-    editor = CandidateEditor(_deepagent_files(), known_task_ids={"t1"}, resource_policy="declarative")
-    assert editor.layout == "deepagent"
+def test_liteagent_editor_draft_edit_commit_and_safety():
+    editor = CandidateEditor(_liteagent_files(), known_task_ids={"t1"}, resource_policy="declarative")
+    assert editor.layout == "liteagent"
 
     # Unsafe tool import is rejected immediately on draft and refused on commit.
-    bad_tool = "import os\nclass BadTool:\n    pass\n"
-    res_bad = asyncio.run(editor.write(dict(surface="tool", name="BadTool", text=bad_tool)))
+    bad_tool = (
+        "import os\n"
+        "TOOLS = [{'name': 'bad_tool', 'description': 'x', 'parameters': {'type': 'object', 'properties': {}}}]\n"
+        "async def bad_tool(args: dict, _invocation) -> str:\n"
+        "    return 'ok'\n"
+    )
+    res_bad = asyncio.run(editor.write(dict(surface="tool", name="bad_tool", text=bad_tool)))
     assert "FAILED checks" in res_bad and "dangerous import 'os'" in res_bad
     refused = asyncio.run(editor.commit(dict(draft="d1", explanation="try", target_task_ids=["t1"])))
     assert refused.startswith("Not committed:")
@@ -74,6 +62,17 @@ def test_deepagent_editor_draft_edit_commit_and_safety():
     dup = asyncio.run(editor.commit(dict(draft="d2", explanation="Again", target_task_ids=["t1"])))
     assert "already changed in this round" in dup
     assert "added_by_proposer_check" in editor.surfaces.names("prompt_section")
+
+
+def test_rejects_deepagent_layout_and_manifest_json_only_packages():
+    manifest_only = {
+        "manifest.json": json.dumps({"id": "legacy", "prompt_sections": []}).encode("utf-8"),
+        "prompt_sections/base.md": b"Solve.\n",
+    }
+    with pytest.raises(SurfaceError, match="agent.yaml"):
+        read_surfaces(manifest_only)
+    with pytest.raises(SurfaceError, match="Unknown surface layout"):
+        read_surfaces(_liteagent_files(), layout="deepagent")
 
 
 def test_liteagent_surfaces_tools_rails_skills_and_guard():
@@ -157,7 +156,7 @@ def test_liteagent_surfaces_tools_rails_skills_and_guard():
     assert not package_checks("candidate", editor.files, layout="liteagent")
 
 
-def test_editor_rejects_empty_text_liteagent_single_file_skill_and_deepagent_multifile_order():
+def test_editor_rejects_empty_text_and_liteagent_single_file_skill():
     lite_editor = CandidateEditor(_liteagent_files(), known_task_ids={"t1"})
 
     # Empty or whitespace-only text is rejected.
@@ -188,30 +187,7 @@ def test_editor_rejects_empty_text_liteagent_single_file_skill_and_deepagent_mul
     assert "target_task_ids" not in commit_req
     remove_req = tools_by_name["remove_harness_item"].card.input_params.get("required", [])
     assert "target_task_ids" not in remove_req
-
-    # DeepAgent preserves full multi-file skill support: helper commit before SKILL.md is refused,
-    # committing SKILL.md first then helper.py succeeds.
-    deep_editor = CandidateEditor(_deepagent_files(), known_task_ids={"t1"}, layout="deepagent")
-    skill_md = "---\nname: math_kit\ndescription: Helpers for math\n---\nUse helper.\n"
-    res_md = asyncio.run(deep_editor.write(dict(surface="skill", name="math_kit", text=skill_md)))
-    assert "all checks passed" in res_md
-    res_helper = asyncio.run(
-        deep_editor.write(
-            dict(surface="skill", name="math_kit", path="helper.py", text="def add(a, b):\n    return a + b\n")
-        )
-    )
-    assert "all checks passed" in res_helper
-
-    early = asyncio.run(deep_editor.commit(dict(draft="d2", explanation="Add helper first", target_task_ids=["t1"])))
-    assert "Not committed" in early and "SKILL.md" in early
-
-    ok_md = asyncio.run(deep_editor.commit(dict(draft="d1", explanation="Add skill doc", target_task_ids=["t1"])))
-    assert ok_md.startswith("Committed d1")
-    ok_helper = asyncio.run(
-        deep_editor.commit(dict(draft="d2", explanation="Add helper script", target_task_ids=["t1"]))
-    )
-    assert ok_helper.startswith("Committed d2")
-    assert "skills/math_kit/helper.py" in deep_editor.files
+    assert "path" not in tools_by_name["write_draft"].card.input_params.get("properties", {})
 
 
 def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
@@ -282,21 +258,7 @@ def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
     dup_files = dict(files, **{"tools/t_one.py": t_code, "tools/t_two.py": t_code})
     assert any("duplicate tool name" in chk.error for chk in package_checks("candidate", dup_files, layout="liteagent"))
 
-    # 5. Binary skill file overwrite refused (DeepAgent); stale draft commit returns clean refusal; remove works.
-    da_bin_manifest = json.loads(_deepagent_files()["manifest.json"].decode("utf-8"))
-    da_bin_manifest["skills"] = [{"dir": "skills/main"}]
-    da_bin_files = dict(
-        _deepagent_files(),
-        **{
-            "manifest.json": json.dumps(da_bin_manifest).encode("utf-8"),
-            "skills/main/SKILL.md": b"---\nname: main\ndescription: Main\n---\nInitial.\n",
-            "skills/main/icon.png": b"\x89PNG\r\n\x1a\n\xff\xfe",
-        },
-    )
-    da_bin_editor = CandidateEditor(da_bin_files, known_task_ids={"t1"}, layout="deepagent")
-    res_bin = asyncio.run(da_bin_editor.write(dict(surface="skill", name="main", path="icon.png", text="not binary")))
-    assert "Not drafted" in res_bin and "binary" in res_bin
-
+    # 5. Stale draft commit returns clean refusal; remove works; read-only scope blocks edits early.
     bin_files = dict(
         files,
         **{
@@ -327,33 +289,22 @@ def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
     res_ro = asyncio.run(ro_editor.write(dict(surface="prompt_section", name="extra", text="Hi")))
     assert "FAILED checks" in res_ro and "outside editable scope" in res_ro
 
-    # 6. DeepAgent orphaned skill directory on disk outside manifest is refused, and skill modify/remove work.
-    da_files = _deepagent_files()
-    da_orphan = dict(da_files, **{"skills/leftover/notes.txt": b"old"})
-    da_editor = CandidateEditor(da_orphan, layout="deepagent")
-    res_orphan = asyncio.run(
-        da_editor.write(
-            dict(surface="skill", name="leftover", text="---\nname: leftover\ndescription: D\n---\nBody.\n")
-        )
-    )
-    assert "FAILED checks" in res_orphan and "outside manifest" in res_orphan
-
-    # Clean DeepAgent skill add -> modify -> remove lifecycle.
-    da_clean = CandidateEditor(da_files, layout="deepagent", resource_policy="declarative")
+    # Clean LiteAgent skill add -> modify -> remove lifecycle.
+    la_clean = CandidateEditor(files, layout="liteagent", resource_policy="declarative")
     assert "all checks passed" in asyncio.run(
-        da_clean.write(dict(surface="skill", name="alpha", text="---\nname: alpha\ndescription: A\n---\nV1.\n"))
+        la_clean.write(dict(surface="skill", name="alpha", text="---\nname: alpha\ndescription: A\n---\nV1.\n"))
     )
-    assert asyncio.run(da_clean.commit(dict(draft="d1", explanation="Add alpha"))).startswith("Committed d1")
-    da_clean.round += 1
+    assert asyncio.run(la_clean.commit(dict(draft="d1", explanation="Add alpha"))).startswith("Committed d1")
+    la_clean.round += 1
     assert "all checks passed" in asyncio.run(
-        da_clean.write(dict(surface="skill", name="alpha", text="---\nname: alpha\ndescription: A\n---\nV2.\n"))
+        la_clean.write(dict(surface="skill", name="alpha", text="---\nname: alpha\ndescription: A\n---\nV2.\n"))
     )
-    assert asyncio.run(da_clean.commit(dict(draft="d2", explanation="Modify alpha"))).startswith("Committed d2")
-    da_clean.round += 1
-    assert asyncio.run(da_clean.remove(dict(surface="skill", name="alpha", explanation="Remove alpha"))).startswith(
+    assert asyncio.run(la_clean.commit(dict(draft="d2", explanation="Modify alpha"))).startswith("Committed d2")
+    la_clean.round += 1
+    assert asyncio.run(la_clean.remove(dict(surface="skill", name="alpha", explanation="Remove alpha"))).startswith(
         "Removed"
     )
-    assert "skills/alpha/SKILL.md" not in da_clean.files
+    assert "skills/alpha/SKILL.md" not in la_clean.files
 
 
 def test_rail_contract_check_scoped_to_changed_rails_only() -> None:
@@ -417,33 +368,6 @@ def test_rail_contract_check_scoped_to_changed_rails_only() -> None:
         )
         assert decision_bad.accepted is False
         assert "remaining_iterations" in decision_bad.reason
-
-
-def test_deepagent_resource_policy_code_resolve_checks() -> None:
-    from corsi.algorithm.wallace.checks import package_checks
-
-    valid_files = {
-        "manifest.json": (
-            '{"id": "pkg", "name": "pkg", "version": "1.0.0", "package_type": "plugin", '
-            '"prompt_sections": [{"file": "prompt_sections/base.md", "priority": 20}], '
-            '"skills": [], "tools": [], "rails": []}\n'
-        ).encode("utf-8"),
-        "prompt_sections/base.md": b"Solve carefully.\n",
-    }
-    assert package_checks("candidate", valid_files, layout="deepagent", policy="code") == []
-
-    # Broken tool class triggers DeepAgent resolve failure under policy="code".
-    broken_files = {
-        "manifest.json": (
-            '{"id": "pkg", "name": "pkg", "version": "1.0.0", "package_type": "plugin", '
-            '"prompt_sections": [{"file": "prompt_sections/base.md", "priority": 20}], '
-            '"skills": [], "tools": [{"file": "tools/Broken.py", "class_name": "Broken"}], "rails": []}\n'
-        ).encode("utf-8"),
-        "prompt_sections/base.md": b"Solve carefully.\n",
-        "tools/Broken.py": b"class Broken:\n    pass\n",
-    }
-    failures = package_checks("candidate", broken_files, layout="deepagent", policy="code")
-    assert any(item.name.startswith("harness_resolve:") for item in failures)
 
 
 def test_liteagent_rail_missing_agentrail_import_rejected() -> None:

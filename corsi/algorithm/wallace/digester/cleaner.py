@@ -98,13 +98,8 @@ class RunOutcome:
     iterations_used: int | None = None
     hit_step_limit: bool = False
     output: str = ""
-    tests_reported: bool = False
-    failed_fail_to_pass: tuple[str, ...] = ()
-    failed_pass_to_pass: tuple[str, ...] = ()
-    passed_fail_to_pass: int = 0
-    passed_pass_to_pass: int = 0
-    patch_applied: bool | None = None
-    empty_patch: bool | None = None
+    failed_tests: tuple[str, ...] = ()
+    patch_status: str = ""
     changed_files: tuple[str, ...] = ()
     execution_error: str = ""
     method: str = ""
@@ -149,15 +144,10 @@ class LogRules(Protocol):
     def important(self, line: str) -> bool: ...
 
 
-_LOG_RULE_ALIASES = {
-    "swebench": "corsi.algorithm.wallace.digester.benchmarks.swebench:LOG_RULES",
-}
-
-
 def load_log_rules(specs: Sequence[str]) -> tuple[LogRules, ...]:
     rules: list[LogRules] = []
     for raw_spec in specs:
-        spec = _LOG_RULE_ALIASES.get(str(raw_spec).strip(), str(raw_spec))
+        spec = str(raw_spec).strip()
         module_name, _, attribute = spec.partition(":")
         if not module_name or not attribute:
             raise ValueError(f"log rules must be named as 'package.module:NAME', not {raw_spec!r}")
@@ -621,12 +611,6 @@ def render_run(run: CleanedRun) -> str:
         ended = "with a final message"
     else:
         ended = ": ".join(filter(None, [outcome.result_type or "unknown", outcome.output]))
-    if outcome.empty_patch:
-        patch_state = "empty"
-    else:
-        patch_state = {True: "applied", False: "did not apply", None: "not reported"}.get(
-            outcome.patch_applied, "not reported"
-        )
     lines = [
         f"# Episode {outcome.task_id}",
         f"Outcome: {verdict}" + (f" ({'; '.join(details)})" if details else ""),
@@ -637,18 +621,13 @@ def render_run(run: CleanedRun) -> str:
             lines.append(f"Judge: {_JUDGES.get(outcome.method, outcome.method)}")
     lines.append(f"Ended: {ended}")
     lines.extend(run.harness_use)
-    if outcome.tests_reported:
-        groups = (
-            ("Tests the fix should make pass", outcome.passed_fail_to_pass, outcome.failed_fail_to_pass),
-            ("Tests that passed before", outcome.passed_pass_to_pass, outcome.failed_pass_to_pass),
-        )
-        for label, passing, failing in groups:
-            lines.append(f"{label}: {passing} passing, {len(failing)} failing" + (":" if failing else ""))
-            lines.extend(f"- {name}" for name in failing)
-    else:
-        lines.append("Tests: not reported by the judge")
-    lines.append(f"Patch: {patch_state}")
-    lines.append("Changed files: " + (", ".join(outcome.changed_files) or "none"))
+    if outcome.failed_tests:
+        lines.append(f"Failed tests ({len(outcome.failed_tests)}):")
+        lines.extend(f"- {name}" for name in outcome.failed_tests)
+    if outcome.patch_status:
+        lines.append(f"Patch: {outcome.patch_status}")
+    if outcome.changed_files:
+        lines.append("Changed files: " + ", ".join(outcome.changed_files))
     index = (
         ("Failed commands", ("failed",)),
         ("Non-zero exits that are not failures", ("benign",)),

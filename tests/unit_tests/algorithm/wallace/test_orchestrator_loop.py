@@ -36,23 +36,6 @@ def _liteagent_seed_files() -> dict[str, bytes]:
     }
 
 
-def _deepagent_seed_files() -> dict[str, bytes]:
-    manifest = {
-        "id": "wallace-e2e-deep",
-        "name": "wallace-e2e-deep",
-        "version": "1.0.0",
-        "package_type": "plugin",
-        "prompt_sections": [{"file": "prompt_sections/identity.md", "priority": 10}],
-        "skills": [],
-        "tools": [],
-        "rails": [],
-    }
-    return {
-        "manifest.json": (json.dumps(manifest, indent=2) + "\n").encode("utf-8"),
-        "prompt_sections/identity.md": b"You are a DeepAgent solver.\n",
-    }
-
-
 def _make_liteagent_eval_report(
     eval_id: str,
     snapshot_id: str,
@@ -820,13 +803,13 @@ def test_wallace_e2e_liteagent_loop_with_digester_proposer_guard_and_val_selecti
         assert "snap-seed" in saved.snapshots
 
 
-def test_wallace_e2e_deepagent_layout_and_mid_run_checkpoint_resume(tmp_path: Path) -> None:
-    """Verify DeepAgent layout E2E plus mid-run BudgetExhausted interruption and WallaceCheckpoint resume."""
+def test_wallace_e2e_liteagent_mid_run_checkpoint_resume(tmp_path: Path) -> None:
+    """Verify LiteAgent E2E plus mid-run interruption and WallaceCheckpoint resume."""
 
     def _score(_snap_id: str, files: dict[str, bytes], split: str, task_id: str) -> tuple[bool | None, str, str]:
         _ = split
         all_text = b"\n".join(files.values()).decode("utf-8", errors="replace")
-        if "DEEP_FIX" in all_text:
+        if "LITE_FIX" in all_text:
             return True, "1 passed in 0.01s", "42"
         if task_id == "t1":
             return False, "FAILED test_t1 - wrong value", "0"
@@ -841,7 +824,7 @@ def test_wallace_e2e_deepagent_layout_and_mid_run_checkpoint_resume(tmp_path: Pa
                         "arguments": {
                             "surface": "prompt_section",
                             "name": "solver_tips",
-                            "text": "DEEP_FIX: double check reasoning.",
+                            "text": "LITE_FIX: double check reasoning.",
                         },
                     }
                 ]
@@ -865,13 +848,13 @@ def test_wallace_e2e_deepagent_layout_and_mid_run_checkpoint_resume(tmp_path: Pa
     # Phase 1: run until attempt-00000001 settles (checkpoint published), then interrupt on attempt-00000002 optimize.
     rt1 = _InProcessRuntime(
         tmp_path=tmp_path,
-        root_files=_deepagent_seed_files(),
+        root_files=_liteagent_seed_files(),
         train_tasks=("t1", "t2"),
         val_tasks=("v1",),
         score_fn=_score,
         proposer_scripts=scripts,
         max_attempts=2,
-        layout="deepagent",
+        layout="liteagent",
         interrupt_on_optimize="attempt-00000002",
     )
     cfg = {
@@ -899,13 +882,13 @@ def test_wallace_e2e_deepagent_layout_and_mid_run_checkpoint_resume(tmp_path: Pa
     # NEVER re-measuring seed or attempt-00000001 on Train!
     rt2 = _InProcessRuntime(
         tmp_path=tmp_path,
-        root_files=_deepagent_seed_files(),
+        root_files=_liteagent_seed_files(),
         train_tasks=("t1", "t2"),
         val_tasks=("v1",),
         score_fn=_score,
         proposer_scripts={},
         max_attempts=1,
-        layout="deepagent",
+        layout="liteagent",
         restored_state=dict(restored_state, phase="train", work={}),
         resumed_requests=[],
     )
@@ -919,10 +902,10 @@ def test_wallace_e2e_deepagent_layout_and_mid_run_checkpoint_resume(tmp_path: Pa
     resumed_outcome = Orchestrator().run(SimpleNamespace(runtime=rt2, root=rt2.root_snapshot_id, config=cfg))
     assert resumed_outcome["selected_attempt"] == "attempt-00000001"
     assert rt2.eval_counts == {}, "Resumed run must not duplicate already-completed Train episodes"
-    # Verify DeepAgent manifest.json in winning snapshot includes the new prompt section.
+    # Verify LiteAgent prompts/sections.json & prompts/system.md include the new prompt section.
     winner_files = rt1.snapshots[resumed_outcome["selected_snapshot"]]
-    manifest = json.loads(winner_files["manifest.json"].decode("utf-8"))
-    assert any(sec["file"] == "prompt_sections/solver_tips.md" for sec in manifest["prompt_sections"])
+    assert "prompts/sections/solver_tips.md" in winner_files
+    assert b"LITE_FIX: double check reasoning." in winner_files["prompts/system.md"]
     assert BLANK_ROOT not in node_ids
 
 

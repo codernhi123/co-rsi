@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""FilterOperator screening Wallace RSI candidate packages (DeepAgent or LiteAgent) before evaluation."""
+"""FilterOperator screening Wallace RSI LiteAgent candidate packages before evaluation."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def normalize_guard_options(config):
 
 
 class WallacePackageGuard(FilterOperator):
-    """Screen a Wallace RSI candidate package (DeepAgent or LiteAgent) before formal Train evaluation."""
+    """Screen a Wallace RSI LiteAgent candidate package before formal Train evaluation."""
 
     retry_safe = True
 

@@ -84,8 +84,8 @@ def test_bound_openjiuwen_model_and_call_chat_model_retries() -> None:
 
 def test_note_writer_hypothesis_and_explanation_retries(tmp_path: Path) -> None:
     surfaces = HarnessSurfaces(
-        layout="deepagent",
-        prompt_sections=(PromptSectionItem(name="identity", text="You are helpful.", file="prompt_sections/id.md"),),
+        layout="liteagent",
+        prompt_sections=(PromptSectionItem(name="system", text="You are helpful.", file="prompts/system.md"),),
         skills=(
             SkillItem(
                 name="triage",
@@ -208,28 +208,9 @@ def test_lineage_rendering_trimming_and_dual_layout_prompts() -> None:
     assert any(sec.name == "lineage_trimmed" for sec in trimmed)
     assert any(sec.name == "lineage_node:attempt-00000002" for sec in trimmed)
 
-    deep_sys = agent_system_prompt(
-        surfaces=("prompt_section", "skill", "tool", "rail"),
-        focus_task_ids=("t1",),
-        max_item_chars=4000,
-        rules={"task_episodes": 4, "pass_threshold": 3, "gain_gap": 2, "require_gain": False, "net_passes": 2},
-        max_iterations=20,
-        max_research_calls=6,
-        write_tool="write_draft",
-        edit_tool="edit_draft",
-        commit_tool="commit_draft",
-        remove_tool="remove_item",
-        read_tool="read_harness",
-        task_tool="task_tool",
-        researcher="task_researcher",
-        layout="deepagent",
-        lookup_tool="lookup_api",
-        example_files=render_examples(("tool", "rail"), layout="deepagent"),
-    )
-    assert "ToolCard" in deep_sys
-    assert "JsonCheckTool" in deep_sys
-    assert "folder of files" in deep_sys
-    assert "pinned into every model call" in deep_sys
+
+def test_agent_system_prompt_and_subagent_task_parameters_are_liteagent_only() -> None:
+    from corsi.algorithm.wallace.proposer import subagent
 
     lite_sys = agent_system_prompt(
         surfaces=("prompt_section", "skill", "tool", "rail"),
@@ -255,41 +236,22 @@ def test_lineage_rendering_trimming_and_dual_layout_prompts() -> None:
     assert "SKILL.md" in lite_sys
     assert "supporting files" not in lite_sys
     assert "pinned" not in lite_sys.lower()
+    assert "You are a standalone task-solving agent." not in lite_sys
+    assert "openjiuwen classes" not in lite_sys
+    assert "LiteAgent runtime classes" in lite_sys
+    task_props = subagent._TASK_PARAMETERS["properties"]
+    assert "browser_capabilities" not in task_props
+    assert "resume_task_id" not in task_props
 
 
 def test_api_reference_lookup_and_examples_pass_static_checks() -> None:
-    from corsi.algorithm.wallace.proposer.api_reference import DEEPAGENT_API, LITEAGENT_API
+    from corsi.algorithm.wallace.proposer.api_reference import LITEAGENT_API
 
-    for class_name in DEEPAGENT_API:
-        source = lookup(class_name, layout="deepagent")
-        assert f"class {class_name}" in source
     for class_name in LITEAGENT_API:
         source = lookup(class_name, layout="liteagent")
         assert f"class {class_name}" in source
     assert "is not listed" in lookup("ToolCard", layout="liteagent")
     assert "is not listed" in lookup("NonExistentClass")
-
-    # Verify DeepAgent examples pass package_checks
-    deep_tool = (EXAMPLES / "deepagent/tools/JsonCheckTool.py.txt").read_bytes()
-    deep_rail = (EXAMPLES / "deepagent/rails/RepeatedCallRail.py.txt").read_bytes()
-    deep_manifest = json.dumps(
-        {
-            "id": "example-pkg",
-            "name": "example-pkg",
-            "version": "1.0.0",
-            "package_type": "plugin",
-            "prompt_sections": [],
-            "skills": [],
-            "tools": [{"file": "tools/JsonCheckTool.py", "class_name": "JsonCheckTool"}],
-            "rails": [{"file": "rails/RepeatedCallRail.py", "class_name": "RepeatedCallRail"}],
-        }
-    ).encode("utf-8")
-    deep_files = {
-        "manifest.json": deep_manifest,
-        "tools/JsonCheckTool.py": deep_tool,
-        "rails/RepeatedCallRail.py": deep_rail,
-    }
-    assert package_checks("agent", deep_files, layout="deepagent") == []
 
     # Verify LiteAgent examples pass package_checks and use real LiteAgent skip mechanism
     lite_tool = (EXAMPLES / "liteagent/tools/json_check.py.txt").read_bytes()
@@ -321,12 +283,6 @@ def test_model_bridge_context_window_examples_comments_and_search_section() -> N
     assert bridged.model_config.context_window == 131_072
 
     # W-044: render_examples strips leading copyright headers and retains teaching comments.
-    deep_rendered = render_examples(("tool", "rail"), layout="deepagent")
-    assert "Copyright" not in deep_rendered
-    assert "The harness builds the class with no arguments." in deep_rendered
-    assert "The class is built with no arguments, once for each episode" in deep_rendered
-    assert "Refuse the call:" in deep_rendered
-
     lite_rendered = render_examples(("tool", "rail"), layout="liteagent")
     assert "Copyright" not in lite_rendered
     assert "TOOLS must be a literal list of dicts" in lite_rendered

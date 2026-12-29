@@ -1,42 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Fixed prompt templates for Wallace RSI's main ReAct proposer (DeepAgent & LiteAgent layouts)."""
+"""Fixed prompt templates for Wallace RSI's main ReAct proposer (LiteAgent layout)."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from typing import Any
-
-_DEEPAGENT_CODE_RULES = """\
-8. A tool or rail is one whole Python file, named by its class: its "name" is the Tool or AgentRail subclass \
-the file defines at its top level (Tool from openjiuwen.core.foundation.tool, AgentRail from \
-openjiuwen.core.single_agent.rail.base). To rename the class, commit the file under the new name and \
-remove the old one. Each file stands alone: it cannot import any other file of the harness (another tool or rail, a \
-skill's script, or a module of your own), and the harness has no place for shared code, so put everything the \
-file needs in it. It can import only the standard library, openjiuwen and installed packages, except the names rule 9 \
-bans.
-9. Every tool and rail file does not read files, run processes or use the network. It must not import httpx, os, \
-pathlib, requests, shutil, socket, subprocess, sys or urllib, nor call __import__, compile, eval, exec, input or open. \
-A draft whose file does fails its checks.
-10. A tool is a subclass of Tool and has a ToolCard with a specific name and description and an input_params JSON \
-Schema with top-level type "object". It implements invoke and stream. It works only on the input it is given, and \
-returns a structured, deterministic result that changes what the agent does next.
-11. A rail is a subclass of AgentRail and hooks the agent's episode through its methods, such as before_invoke, \
-before_model_call and after_model_call. At each point it hooks, it controls what happens next: it acts only when \
-a condition its code can check from what it sees holds, and then it does something definite, such as changing \
-the step, skipping a tool call or stopping the agent. A hook that has nothing to do returns None. before_invoke \
-and after_invoke run when the agent is started and when it stops, with ctx.inputs an InvokeInputs: once in most \
-episodes, but when the agent stops with an empty reply it is started once more in the same episode, so they can \
-run twice and must not count on running once. On that second start ctx.inputs.query is a short recovery note, not \
-the task: keep what the first start saw. before_model_call \
-and after_model_call around each model call, with a ModelCallInputs; before_tool_call and after_tool_call around \
-each tool call, with a ToolCallInputs. before_task_iteration and after_task_iteration never run, and \
-ctx.push_steering does nothing: do not use them. Each episode gets a new rail, so state kept on the rail lasts \
-the episode: set it up in __init__, and do not reset it in a hook. Read the model's reply from ctx.inputs.response \
-in after_model_call, and check response.tool_calls before you force a finish. To stop the agent with a result \
-already produced, call ctx.request_force_finish(result), where result is serializable and holds \
-response.content, never the raw response. ctx.extra does not hold task, remaining_iterations or answer_text, so \
-derive those in the rail from its hooks. Do not invent control keys in ctx.extra (the example rail's _skip_tool \
-is a real one), and do not use _next_model_tool_choice, which nothing reads. Keep the rail small."""
 
 _LITEAGENT_CODE_RULES = """\
 8. A tool or rail is one whole Python file in tools/ or rails/, named by its lowercase module stem (for example \
@@ -69,41 +37,18 @@ ctx.request_force_finish({"output": text, "result_type": "answer"}), never read 
 remaining_iterations, answer_text), never use before_task_iteration or ctx.push_steering, and never use \
 _next_model_tool_choice. Keep the rail small."""
 
-_DEEPAGENT_ROLE_ITEMS = (
-    "The harness is made of items, each one file: each prompt section, tool and rail is an item, and a skill is a "
-    "folder of items."
-)
 _LITEAGENT_ROLE_ITEMS = (
     "The harness is made of items, each one file: each prompt section, skill, tool and rail is an item."
 )
 
-_DEEPAGENT_EVIDENCE_SKILLS = (
-    "The episode outcome also says which tools and skills the agent was given, which it called or opened and at which "
-    "steps (a skill can also be pinned into every model call from the start), and which it never used."
-)
 _LITEAGENT_EVIDENCE_SKILLS = (
     "The episode outcome also says which tools and skills the agent was given, which it called or opened and at which "
     "steps, and which it never used."
 )
 
-_DEEPAGENT_TOOL_ADDRESS = (
-    "An item is named by its surface and name, and a skill's item also by its path in the skill's folder, such as "
-    "SKILL.md."
-)
 _LITEAGENT_TOOL_ADDRESS = "An item is named by its surface and name."
 
-_DEEPAGENT_REMOVE_DESC = "removes an item, or a whole skill."
 _LITEAGENT_REMOVE_DESC = "removes an item."
-
-_DEEPAGENT_SKILL_RULE = """\
-7. A skill is a folder of files: its SKILL.md, and any scripts, references or other files it uses. SKILL.md \
-starts with a YAML frontmatter holding "name", the skill's name, and "description", one line that tells the \
-agent when to open the skill; its instructions follow. A new skill starts with a draft of its SKILL.md, which \
-fixes what the skill is for; after that, draft and commit its other files and its SKILL.md in any order. The \
-skill joins the candidate when its SKILL.md is committed: a new skill whose SKILL.md is never committed is \
-dropped, with its files. A new file's path in the skill's folder uses only ASCII letters, digits, "_", "-", "." \
-and "/" between folders, and each part of it starts with a letter, a digit or "_". A file that is not text is \
-named with its size: you can remove it, not read or edit it."""
 
 _LITEAGENT_SKILL_RULE = """\
 7. A skill is one SKILL.md file (LiteAgent's read_skill reads only SKILL.md; do not add sibling scripts or \
@@ -338,9 +283,9 @@ subagent's report shows the agent never followed it: then change how it is said 
 idea.
 
 [THE AGENT'S FIELD]
-The agent's system prompt opens with one generic line, "You are a standalone task-solving agent.", which names no \
-field. Every candidate must name the field, in a prompt section called added_by_proposer_identity with priority 15, \
-which puts it right after that line:
+The agent's base system prompt (the ``system`` prompt section at priority 10) may not name its field. Every candidate \
+must name the field in a prompt section called added_by_proposer_identity with priority 15, which places it right \
+after the base system section:
 - Open it with "You specialize in" and the field: the kind of task the focus tasks are samples of, such as \
 "mathematics" or "debugging Python projects", never one task or one topic within it.
 - Then say in one or two sentences how a specialist in that field works on every task in it. Anything aimed at \
@@ -425,8 +370,8 @@ lineage. A node's lineage is the node and the nodes above it, up to its lineage 
 EXAMPLES = """\
 [EXAMPLES]
 Each file below is a tool or rail that passes every check a candidate gets: write yours in the same form. \
-{lookup_tool} gives the source of the openjiuwen classes they use, and of the types their hooks are given; use it \
-for a detail these files do not show.
+{lookup_tool} gives the source of the LiteAgent runtime classes they use, and of the types their hooks are given; use \
+it for a detail these files do not show.
 {files}
 
 """
@@ -592,13 +537,13 @@ def agent_system_prompt(
     read_tool: str,
     task_tool: str,
     researcher: str,
-    layout: str = "deepagent",
+    layout: str = "liteagent",
     lookup_tool: str = "",
     example_files: str = "",
 ) -> str:
-    """Render the main agent's system prompt for either DeepAgent or LiteAgent packages."""
+    """Render the main agent's system prompt for LiteAgent packages."""
+    _ = layout
     examples = EXAMPLES.format(lookup_tool=lookup_tool, files=example_files) if example_files else ""
-    is_lite = layout == "liteagent"
     return AGENT_RULES.format(
         surfaces=", ".join(surfaces),
         focus_task_ids=", ".join(focus_task_ids) or "(none)",
@@ -613,11 +558,11 @@ def agent_system_prompt(
         task_tool=task_tool,
         researcher=researcher,
         search=search_section(rules),
-        role_items=_LITEAGENT_ROLE_ITEMS if is_lite else _DEEPAGENT_ROLE_ITEMS,
-        evidence_skills=_LITEAGENT_EVIDENCE_SKILLS if is_lite else _DEEPAGENT_EVIDENCE_SKILLS,
-        tool_address=_LITEAGENT_TOOL_ADDRESS if is_lite else _DEEPAGENT_TOOL_ADDRESS,
-        remove_desc=_LITEAGENT_REMOVE_DESC if is_lite else _DEEPAGENT_REMOVE_DESC,
-        skill_rule=_LITEAGENT_SKILL_RULE if is_lite else _DEEPAGENT_SKILL_RULE,
-        code_rules=_LITEAGENT_CODE_RULES if is_lite else _DEEPAGENT_CODE_RULES,
+        role_items=_LITEAGENT_ROLE_ITEMS,
+        evidence_skills=_LITEAGENT_EVIDENCE_SKILLS,
+        tool_address=_LITEAGENT_TOOL_ADDRESS,
+        remove_desc=_LITEAGENT_REMOVE_DESC,
+        skill_rule=_LITEAGENT_SKILL_RULE,
+        code_rules=_LITEAGENT_CODE_RULES,
         examples=examples,
     )

@@ -134,9 +134,12 @@ def clean_corsi_episode(
     )
     method = str(feedback.get("evaluation_method") or feedback.get("judge") or "")
     ref_ans = reference_answer or _extract_reference_answer(feedback)
-    failed_f2p = tuple(str(x) for x in (feedback.get("failed_fail_to_pass") or ()))
-    failed_p2p = tuple(str(x) for x in (feedback.get("failed_pass_to_pass") or ()))
-    failed_tests = (*failed_f2p, *failed_p2p)
+    raw_failed: list[str] = []
+    for key in ("failed_tests", "failed_fail_to_pass", "failed_pass_to_pass"):
+        vals = feedback.get(key)
+        if isinstance(vals, (list, tuple)):
+            raw_failed.extend(str(x) for x in vals if str(x).strip())
+    failed_tests = tuple(dict.fromkeys(raw_failed))
 
     (
         system_prompt,
@@ -170,8 +173,16 @@ def clean_corsi_episode(
     if not patch and isinstance(feedback.get("patch"), str):
         patch = feedback.get("patch", "")
     changed_files = _changed_files_from_patch(patch)
-    empty_patch: bool | None = (not patch.strip()) if (patch or "model_patch" in (exec_out or {})) else None
     patch_applied = feedback.get("patch_applied") if isinstance(feedback.get("patch_applied"), bool) else None
+    has_patch_field = bool(patch) or (isinstance(exec_out, Mapping) and "model_patch" in exec_out)
+    if has_patch_field and not patch.strip():
+        patch_status = "empty"
+    elif isinstance(patch_applied, bool):
+        patch_status = "applied" if patch_applied else "did not apply"
+    elif patch.strip():
+        patch_status = "present"
+    else:
+        patch_status = ""
 
     if tools_given is None and surfaces is not None:
         tools_given = list(surfaces.names("tool"))
@@ -208,13 +219,8 @@ def clean_corsi_episode(
         termination_reason=termination_reason,
         iterations_used=iterations_used,
         output=output,
-        tests_reported=bool(failed_tests or feedback.get("passed_fail_to_pass") is not None),
-        failed_fail_to_pass=failed_f2p,
-        failed_pass_to_pass=failed_p2p,
-        passed_fail_to_pass=int(feedback.get("passed_fail_to_pass") or 0),
-        passed_pass_to_pass=int(feedback.get("passed_pass_to_pass") or 0),
-        patch_applied=patch_applied,
-        empty_patch=empty_patch,
+        failed_tests=failed_tests,
+        patch_status=patch_status,
         changed_files=changed_files,
         execution_error=exec_error,
         method=method,
@@ -506,7 +512,8 @@ def _extract_steps(
     prompt_only = not missing_msgs and all(
         isinstance(msg, Mapping) and msg.get("role") == "user" for msg in raw_messages
     )
-    if (missing_msgs or recovered or prompt_only) and own_events:
+    use_events = missing_msgs or recovered or prompt_only
+    if use_events and own_events:
         steps = _extract_event_steps(
             own_events,
             exec_out=exec_out,
@@ -630,7 +637,7 @@ def _parse_tool_output(
     msg_exit: Any = None,
     metadata: Any = None,
 ) -> tuple[str, str, int | None, bool | None, list[str]]:
-    """Extract ``(stdout, stderr, exit_code, success, notes)`` from LiteAgent/DeepAgent tool output."""
+    """Extract ``(stdout, stderr, exit_code, success, notes)`` from LiteAgent tool output."""
     notes: list[str] = []
     exit_code: int | None = None
     stderr = ""

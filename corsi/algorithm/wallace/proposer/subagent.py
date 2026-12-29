@@ -83,7 +83,6 @@ TASK_TOOL = "task_tool"
 EMPTY_OUTPUT = "Subagent finished without output."
 _TIMEOUT_SECONDS = 720.0
 _TIMEOUT_ENV = "OPENJIUWEN_SUBAGENT_TASK_TIMEOUT_S"
-_RESUME_TYPES = ["browser_agent", "cua_agent"]
 _SHOWN_KEY = "_research_candidate_changes_shown"
 
 CandidateChanges = Callable[[], list[tuple[str, str, str | None]]]
@@ -102,20 +101,6 @@ _TASK_PARAMETERS = {
         "task_description": {
             "type": "string",
             "description": "Required task description with full context for the subagent",
-        },
-        "browser_capabilities": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": (
-                "Additional capability categories required by browser_agent; use an empty list for core-only tasks"
-            ),
-        },
-        "resume_task_id": {
-            "type": "string",
-            "description": (
-                "Only when continuing the same unfinished browser or desktop (cua_agent) task, pass the "
-                "resume_task_id returned by the previous task_tool call; omit it for a new task"
-            ),
         },
     },
     "required": ["subagent_type", "task_description"],
@@ -458,8 +443,6 @@ class ResearchTaskTool(Tool):
         subagent_type = str(subagent_type).strip()
         if subagent_type not in self._spawn:
             raise _failed(f"Subagent type '{subagent_type}' is not available through task_tool")
-        if str(inputs.get("resume_task_id") or "").strip():
-            raise _failed(f"'resume_task_id' is supported only for {_RESUME_TYPES}")
 
         parent = kwargs.get("session")
         parent_id = parent.get_session_id() if hasattr(parent, "get_session_id") else "session"

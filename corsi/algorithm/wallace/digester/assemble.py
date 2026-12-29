@@ -107,7 +107,7 @@ class ReplyError(ValueError):
 
 def number_record(run: CleanedRun) -> NumberedRecord:
     """The episode as ``render_run`` writes it, with ``L0001│ ``, ``L0002│ ``... before each line the model may cut."""
-    names = _short_names(run.outcome.failed_fail_to_pass + run.outcome.failed_pass_to_pass)
+    names = _short_names(run.outcome.failed_tests)
     texts: dict[Place, _Text] = {}
     places: dict[int, Place] = {}
     count = 0

@@ -17,7 +17,7 @@ Wallace RSI 在固定底座 Agent 之上，以树搜索与受管编辑代理联�
 2. **独立消化算子与研究数据库（`operators/diagnose/wallace_digester.py`、`digester/`）**
    - `wallace_digester`（`DiagnoseOperator`，`train_only_context = True`）是 `proposer.db`（5 表 `STRICT` SQLite WAL 数据库）的**唯一写入者**，使用单调 upsert 更新 `Nodes` / `Changes` / `Counts`，不覆盖或抹除并发数据，也不将失败 fallback 写入数据库污染缓存。
    - 编排器按上游 Wallace 混合消化策略（`draw_digests` 优先级 0 优先于落位候选 `digest_candidate` 优先级 1）统一调度批次，全局受 `digester_concurrency` 约束。
-   - 直接消费 `operator_feedback(runtime.evaluation_report(eval_id))` 中的 Train `item["calls"]`（含 `LiteAgent` 完整对话 `messages`、`runtime_event` 工具调用与退出码、`model_patch` 等），经确定性清洗（`cleaner.py`）、`LogRules`（默认一般规则 `[]`，按需启用 `swebench`）和带失败报告保护的 `assemble.py` 生成精确引用 digest 与摘要。
+   - 直接消费 `operator_feedback(runtime.evaluation_report(eval_id))` 中的 Train `item["calls"]`（含 `LiteAgent` 完整对话 `messages`、`runtime_event` 工具调用与退出码、`model_patch` 等），经确定性清洗（`cleaner.py`）、可选通用 `LogRules`（默认 `[]`）和带失败报告保护的 `assemble.py` 生成精确引用 digest 与摘要。
 3. **原生代理 Proposer（`operators/optimize/wallace_proposer.py`、`proposer/`）**
    - 以严格只读模式（`?mode=ro`）打开 `proposer.db`，基于 openjiuwen `ReActAgent` 与 Co-RSI 受管计量 `ctx.model`（`BoundOpenJiuwenModel`）驱动多轮编辑。
    - 内置 5 个 Rail：`FinalTurnRail`、`ResearchCapRail`、`CompactionRail`、`WallaceAnomalyRail`、`AgentLogRail`。
@@ -25,19 +25,15 @@ Wallace RSI 在固定底座 Agent 之上，以树搜索与受管编辑代理联�
    - `ResearchSubagent`（`task_researcher`）通过只读 SQLite `query_research_database`（`proposer.db`）和 Co-RSI `HistoryService`（`snapshot_view`）检索历史证据与父本/祖先 Harness。
    - 编辑前 `NoteWriter.hypothesis` 与编辑后 `NoteWriter.explanation` 经 `wallace-notes`、`wallace-edits`、`wallace-record` 阶段产物持久化；与上游一致保持 `FINAL_CHECKS = False`（禁用修补轮并拒绝 `max_repair_rounds` / `repair_max_iterations`）。
 4. **静态安全校验筛选（`operators/filter/wallace_package_guard.py`、`checks.py`）**
-   - 在正式评测前检查包布局、`SKILL.md` frontmatter、AST 安全禁令（含全部非内置 `.py` 与可执行文件头检测）、Rail 运行时契约及 DeepAgent / LiteAgent 工具与 Rail Schema。
+   - 在正式评测前检查 LiteAgent 包布局、`SKILL.md` frontmatter、AST 安全禁令（含全部非内置 `.py` 与可执行文件头检测）、Rail 运行时契约及 LiteAgent 工具与 Rail Schema。
 
-### 双布局设计说明（为什么同时保留 `DeepAgent` 与 `LiteAgent`）
+### 目标布局（LiteAgent）
 
-本实现同时保留两套目标布局，并在检测到包布局后自动切换 Proposer 提示词、工具 Schema、示例文件与 `lookup_api`：
+本实现面向 CO-RSI 内置 `LiteAgent` 目标包格式：
 
-- **`liteagent` 布局（Co-RSI 当前实机默认目标）**：适配 Co-RSI 内置 `LiteAgent`（`agent.yaml`、`prompts/system.md`、`read_skill` 仅读取 `skills/<name>/SKILL.md` 且技能名需满足 `[A-Za-z0-9_-]+`、`TOOLS` + `async def <name>(args, invocation)`、`class Rail(AgentRail)` 经 `ctx.config["context"].state["_jev_skip_tool_result"]` 跳过工具调用）。
-- **`deepagent` 布局（与上游 Wallace 保持完整对等）**：保留上游 Wallace 的 `DeepAgent` 插件包格式（`manifest.json`、`prompt_sections/*.md`、多文件 `skills/<name>/`、`Tool` / `AgentRail` 子类），确保后续切回 `DeepAgent` 或 Co-RSI 接入 `DeepAgent` Target 适配器时，Proposer 提示词、编辑工具、相对路径多文件技能与检查逻辑可以无缝切回上游完整行为，无需重写。
-
-| 布局 | 配置文件 | Prompt Surface | Skill Surface | Tool Surface | Rail Surface |
-| --- | --- | --- | --- | --- | --- |
-| **DeepAgent** | `manifest.json` | `prompt_sections/*.md` | `skills/<name>/SKILL.md`（及辅助文件） | `tools/<Class>.py` | `rails/<Class>.py` |
-| **LiteAgent** | `agent.yaml` | `prompts/sections/*.md` + `prompts/sections.json` -> 按 `(priority, name)` 编译至 `prompts/system.md`（基础 `system` 优先级 `10`，新段默认 `30`） | 仅 `skills/<name>/SKILL.md`（`[A-Za-z0-9_-]+`，无辅助文件与 pinned 技能） | `tools/<mod>.py`（静态字面量 `TOOLS` + `async def <name>(args, invocation)`） | `rails/<mod>.py`（无参 `class Rail(AgentRail)`） |
+| 配置文件 | Prompt Surface | Skill Surface | Tool Surface | Rail Surface |
+| --- | --- | --- | --- | --- |
+| `agent.yaml` | `prompts/sections/*.md` + `prompts/sections.json` -> 按 `(priority, name)` 编译至 `prompts/system.md`（基础 `system` 优先级 `10`，新段默认 `30`） | 仅 `skills/<name>/SKILL.md`（`[A-Za-z0-9_-]+`，无辅助文件与 pinned 技能） | `tools/<mod>.py`（静态字面量 `TOOLS` + `async def <name>(args, invocation)`） | `rails/<mod>.py`（无参 `class Rail(AgentRail)`） |
 
 ### 成本与调用量估算
 
@@ -65,7 +61,7 @@ Wallace RSI 在固定底座 Agent 之上，以树搜索与受管编辑代理联�
 2. **Worker 能力要求**：
    - `wallace_digester` 与 `wallace_agent_proposer` 均依赖受管 `ctx.model`（推荐使用支持多轮工具调用、推理字段与 `max_tokens: null` 不截断输出的 `AgentCoreClient`）。为对齐上游 Wallace 的高推理、无输出上限策略（D11），请在 Wallace 的 Worker 模型配置中显式设置 `max_tokens: null` 与 `reasoning: {effort: high}`（Co-RSI 保留全局客户端默认值以免影响无需推理的其它算法）。可选在 `worker.models` 中声明具名模型 `research`（供 `ResearchSubagent`）和 `digester`（供 `wallace_digester`），未声明时默认复用主 Worker 模型 `ctx.model`；`wallace_agent_proposer` 需要 `history_enabled: true`（仅用于 `snapshot_view` 读取历史节点 Harness）。
 3. **Target 与 Scope 边界**：
-   - `Scope` 需允许编辑对应布局的 `prompts/**`、`skills/**`、`tools/**`、`rails/**` 及 `agent.yaml`（LiteAgent）或 `manifest.json`（DeepAgent）；内置只读/禁止访问文件（如 LiteAgent 的 `runtime/**`、`sub_agents/**`、`tools/{files,shell,web}.py`、`rails/{skills,subagents,jev_gate}.py`）保留在 `no_access`。
+   - `Scope` 需允许编辑 `prompts/**`、`skills/**`、`tools/**`、`rails/**` 及 `agent.yaml`；内置只读/禁止访问文件（`runtime/**`、`sub_agents/**`、`tools/{files,shell,web}.py`、`rails/{skills,subagents,jev_gate}.py`）保留在 `no_access`。
    - 并发调度：`loop.scheduling.quotas.search.frontier` 与 `compute.slots` 需 $\ge \max(\text{proposal\_concurrency}, \text{window\_size})$。
 
 ### 常用命令
@@ -84,7 +80,7 @@ uv run --no-sync corsi report --output local_runs/wallace_run
 
 | 未对齐内容 | 上游 Wallace 行为 | CO-RSI 现状 | 原因 | 对算法效果的影响 | 如果要对齐需要做的事情 |
 | --- | --- | --- | --- | --- | --- |
-| 独立 DeepAgent Target 适配器 | 使用 `create_deep_agent` 直接加载 DeepAgent 插件包运行任务 | 当前分支完整支持 DeepAgent 与 LiteAgent 双布局解析/校验/编辑/提示词切换，实机 Target 复用 CO-RSI 内置 `LiteAgent`（`LocalTarget`） | `develop` 分支尚未内置独立 DeepAgent Target 适配器 | 实机运行默认使用 LiteAgent 布局（`SKILL.md` 单文件技能、模块化 `prompt_section` 编译至 `prompts/system.md`） | 按 `corsi-adapter` 规范接入独立 DeepAgent Target |
+| 独立 DeepAgent Target 适配器 | 使用 `create_deep_agent` 直接加载 DeepAgent 插件包运行任务 | 仅支持 CO-RSI 内置 `LiteAgent`（`LocalTarget`）布局 | `develop` 分支未注册独立 DeepAgent Target 适配器 | 使用 LiteAgent 布局（`SKILL.md` 单文件技能、模块化 `prompt_section` 编译至 `prompts/system.md`） | 若后续接入 DeepAgent Target，按 `corsi-adapter` 规范新增对应适配器与布局支持 |
 | Web 工具（`free_search` / `fetch_webpage`） | 主 Proposer 默认附带网页搜索与抓包工具 | 已按 CO-RSI 隔离策略省略 | CO-RSI 受管 Worker 运行环境不允许自由外网检索 | Proposer 仅依据 `proposer.db`、轨迹 digest 与 `lookup_api` 改进 Harness | 刻意省略（隔离策略） |
 | 私有参考答案与 Test 反馈隔离 | 部分本地脚本可在同进程直接访问参考答案与评估目录 | 严守 CO-RSI `S-05` Train/Val/Test 隔离；Benchmark 评分日志与私有参考答案由 CO-RSI Benchmark 适配器管理 | 遵守 `S-05` 三分评估隔离与 Benchmark 归属边界 | 避免任何数据泄露，保障可复现与公平对比 | 刻意不对齐（隔离契约） |
 

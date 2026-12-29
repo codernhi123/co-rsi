@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Offline scripted components for Wallace RSI end-to-end Co-RSI system tests (DeepAgent & LiteAgent)."""
+"""Offline scripted components for Wallace RSI end-to-end Co-RSI system tests (LiteAgent)."""
 
 from __future__ import annotations
 
@@ -31,8 +31,8 @@ def _serialize_messages(messages: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def recipe(config: dict[str, Any], tmp_path: Path, *, layout: str = "deepagent", max_attempts: int = 2) -> dict:
-    """Merge shipped Wallace RSI recipe.yaml with an offline DeepAgent or LiteAgent seed package."""
+def recipe(config: dict[str, Any], tmp_path: Path, *, layout: str = "liteagent", max_attempts: int = 2) -> dict:
+    """Merge shipped Wallace RSI recipe.yaml with an offline LiteAgent seed package."""
     overlay = yaml.safe_load((PROJECT / "corsi/algorithm/wallace/recipe.yaml").read_text(encoding="utf-8"))
     config["orchestrator"] = overlay["orchestrator"]
     config["orchestrator"]["config"].update(
@@ -77,29 +77,12 @@ def recipe(config: dict[str, Any], tmp_path: Path, *, layout: str = "deepagent",
     config["evaluation"]["repetitions"] = 1
 
     seed_dir = tmp_path / "seed"
-    if layout == "deepagent":
-        (seed_dir / "prompt_sections").mkdir(parents=True, exist_ok=True)
-        manifest = {
-            "id": "wallace-e2e-pkg",
-            "name": "wallace-e2e-pkg",
-            "version": "1.0.0",
-            "package_type": "plugin",
-            "prompt_sections": [{"file": "prompt_sections/base.md", "priority": 20}],
-            "skills": [],
-            "tools": [],
-            "rails": [],
-        }
-        (seed_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        (seed_dir / "prompt_sections/base.md").write_text("Solve tasks carefully.\n", encoding="utf-8")
-        include = ["manifest.json", "prompt_sections/**", "skills/**", "tools/**", "rails/**"]
-        editable = ["manifest.json", "prompt_sections/**", "skills/**", "tools/**", "rails/**"]
-    else:
-        (seed_dir / "prompts").mkdir(parents=True, exist_ok=True)
-        agent_cfg = {"prompts": {"system": "prompts/system.md"}, "tools": [], "rails": []}
-        (seed_dir / "agent.yaml").write_text(yaml.safe_dump(agent_cfg), encoding="utf-8")
-        (seed_dir / "prompts/system.md").write_text("Solve LiteAgent tasks carefully.\n", encoding="utf-8")
-        include = ["agent.yaml", "prompts/**", "skills/**", "tools/**", "rails/**"]
-        editable = ["agent.yaml", "prompts/**", "skills/**", "tools/**", "rails/**"]
+    (seed_dir / "prompts").mkdir(parents=True, exist_ok=True)
+    agent_cfg = {"prompts": {"system": "prompts/system.md"}, "tools": [], "rails": []}
+    (seed_dir / "agent.yaml").write_text(yaml.safe_dump(agent_cfg), encoding="utf-8")
+    (seed_dir / "prompts/system.md").write_text("Solve LiteAgent tasks carefully.\n", encoding="utf-8")
+    include = ["agent.yaml", "prompts/**", "skills/**", "tools/**", "rails/**"]
+    editable = ["agent.yaml", "prompts/**", "skills/**", "tools/**", "rails/**"]
 
     config["target"]["include"] = include
     config["target"]["adapter"] = dict(module=__name__, name="WallaceTarget")
@@ -259,7 +242,6 @@ class WallaceModel(OfflineModel):
         # 4. Main proposer ReAct turns
         user_blob = "\n".join(str(m.get("content") or "") for m in serialized if m.get("role") == "user")
         tool_msgs = [str(m.get("content") or "") for m in serialized if m.get("role") == "tool"]
-        is_liteagent = "literal list named TOOLS" in sys_text
         already_has_fix1 = "VERIFY_TRAIN_1" in user_blob or "check_json" in user_blob
 
         if not tool_msgs:
@@ -287,15 +269,7 @@ class WallaceModel(OfflineModel):
             msg.startswith("Draft d1") for msg in tool_msgs
         )
         if not drafted and not committed:
-            if not is_liteagent:
-                sec_name = "added_by_proposer_fix_t2" if already_has_fix1 else "added_by_proposer_fix_t1"
-                sec_text = (
-                    "VERIFY_TRAIN_2: double-check all edge cases."
-                    if already_has_fix1
-                    else "VERIFY_TRAIN_1: run tests before answering."
-                )
-                args = {"surface": "prompt_section", "name": sec_name, "priority": 25, "text": sec_text}
-            elif not already_has_fix1:
+            if not already_has_fix1:
                 tool_code = (
                     'TOOLS = [{"name": "check_json", "description": "Validate JSON", '
                     '"parameters": {"type": "object", "properties": {"text": {"type": "string"}}, '
