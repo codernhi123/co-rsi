@@ -17,8 +17,7 @@ from corsi.algorithm.wallace.operators.optimize.wallace_proposer import (
     RECORD_ARTIFACT,
     WallaceAgentProposer,
 )
-from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
-from corsi.contracts.models import DiagnosisReport, ScopeView
+from corsi.contracts.models import DiagnoseInput, EditTask, OperatorContext, ScopeView
 
 pytestmark = pytest.mark.unit
 
@@ -391,61 +390,68 @@ def test_wallace_agent_proposer_liteagent_end_to_end(tmp_path: Path) -> None:
     diag_recorded: dict[str, Any] = {}
     digester = WallaceDigester(layout="liteagent", digester_concurrency=4, max_transport_retries=0)
     diag_state = tmp_path / "diagnose_state"
-    diag_ctx = DiagnoseContext(
-        call_id="digest-00000001:diagnose",
-        config={"component_state_dir": str(diag_state)},
-        record=lambda name, val: diag_recorded.__setitem__(name, val),
-        inputs={
-            "wallace_parent_snapshot_id": "snap-seed",
-            "wallace_primary_metric": "resolved",
-            "wallace_node_files": {
-                "seed": {k: v.decode("utf-8") for k, v in seed_files.items()},
-                "attempt-00000001": {k: v.decode("utf-8") for k, v in seed_files.items()},
-            },
-            "wallace_db_sync": {
-                "nodes": [
-                    {
-                        "node_id": "seed",
-                        "snapshot_id": "snap-seed",
-                        "derived_from": None,
-                        "dead": False,
-                        "reason": "",
-                        "placed": 0,
-                        "focus_tasks": [],
-                        "hypothesis": "",
-                        "explanation": "",
-                        "edits": [],
-                        "own_counts": {"t1": {"passes": 1, "episodes": 4}},
-                    },
-                    {
-                        "node_id": "attempt-00000001",
-                        "snapshot_id": "snap-dead",
-                        "derived_from": "seed",
-                        "dead": True,
-                        "reason": "blank_root_gate_no_gain_against_derived_from_node",
-                        "placed": 1,
-                        "focus_tasks": ["t1"],
-                        "hypothesis": "Prior hyp",
-                        "explanation": "Prior exp",
-                        "edits": [],
-                        "own_counts": {"t1": {"passes": 0, "episodes": 2}},
-                    },
-                ],
-            },
-            "wallace_digest_batch": [
-                {"node_id": "seed", "task_id": "t1", "passed_episode": "", "item": _episode_item(False)},
-                {"node_id": "seed", "task_id": "t1", "passed_episode": "eval-seed-pass", "item": _episode_item(True)},
+    diag_notes = {
+        "wallace_parent_snapshot_id": "snap-seed",
+        "wallace_primary_metric": "resolved",
+        "wallace_node_files": {
+            "seed": {k: v.decode("utf-8") for k, v in seed_files.items()},
+            "attempt-00000001": {k: v.decode("utf-8") for k, v in seed_files.items()},
+        },
+        "wallace_db_sync": {
+            "nodes": [
+                {
+                    "node_id": "seed",
+                    "snapshot_id": "snap-seed",
+                    "derived_from": None,
+                    "dead": False,
+                    "reason": "",
+                    "placed": 0,
+                    "focus_tasks": [],
+                    "hypothesis": "",
+                    "explanation": "",
+                    "edits": [],
+                    "own_counts": {"t1": {"passes": 1, "episodes": 4}},
+                },
                 {
                     "node_id": "attempt-00000001",
-                    "task_id": "t1",
-                    "passed_episode": "",
-                    "item": _episode_item(False),
+                    "snapshot_id": "snap-dead",
+                    "derived_from": "seed",
+                    "dead": True,
+                    "reason": "blank_root_gate_no_gain_against_derived_from_node",
+                    "placed": 1,
+                    "focus_tasks": ["t1"],
+                    "hypothesis": "Prior hyp",
+                    "explanation": "Prior exp",
+                    "edits": [],
+                    "own_counts": {"t1": {"passes": 0, "episodes": 2}},
                 },
             ],
         },
-        model=model,
+        "wallace_digest_batch": [
+            {"node_id": "seed", "task_id": "t1", "passed_episode": "", "item": _episode_item(False)},
+            {"node_id": "seed", "task_id": "t1", "passed_episode": "eval-seed-pass", "item": _episode_item(True)},
+            {
+                "node_id": "attempt-00000001",
+                "task_id": "t1",
+                "passed_episode": "",
+                "item": _episode_item(False),
+            },
+        ],
+    }
+    diag_ctx = OperatorContext(
+        call_id="digest-00000001:diagnose",
+        config={"component_state_dir": str(diag_state)},
+        record=lambda name, val: diag_recorded.__setitem__(name, val),
+        llm=model,
     )
-    diag_report = digester.diagnose(ScopeView("snap-seed", seed_files), {"snapshot_id": "snap-seed"}, diag_ctx)
+    diag_report = digester.run(
+        DiagnoseInput(
+            parent=ScopeView("snap-seed", seed_files),
+            rollout={"snapshot_id": "snap-seed"},
+            stage_notes=diag_notes,
+        ),
+        diag_ctx,
+    )
     diag_payload = json.loads(diag_report.plan or "{}")
     assert len(diag_payload["succeeded"]) == 3
     assert diag_payload["failed"] == []
@@ -455,33 +461,11 @@ def test_wallace_agent_proposer_liteagent_end_to_end(tmp_path: Path) -> None:
     assert len(archived_digests) == 3
 
     # Step 2: WallaceAgentProposer populates an ephemeral :memory: DB from sync + archived digests.
-    ctx = OptimizeContext(
+    ctx = OperatorContext(
         call_id="attempt-00000002:optimize",
         config={"component_state_dir": str(tmp_path / "opt_state")},
-        inputs={
-            "wallace_draw": 2,
-            "wallace_candidate_id": "attempt-00000002",
-            "wallace_parent_node_id": "seed",
-            "wallace_parent_snapshot_id": "snap-seed",
-            "wallace_parent_results": {"t1": {"passes": 1, "episodes": 4}},
-            "wallace_focus_tasks": ["t1"],
-            "wallace_all_tasks": ["t1"],
-            "wallace_placement_rules": {
-                "task_episodes": 4,
-                "pass_threshold": 3,
-                "gain_gap": 2,
-                "require_gain": False,
-                "net_passes": 2,
-                "loss_budget": None,
-            },
-            "wallace_search_tree": "blank-root\n└── seed [LIVE, 0/1] (PARENT)",
-            "wallace_lineage": [],
-            "wallace_db_sync": diag_ctx.inputs["wallace_db_sync"],
-            "wallace_digests": archived_digests,
-            "wallace_node_snapshots": {"seed": "snap-seed", "attempt-00000001": "snap-dead"},
-        },
-        model=model,
-        history_query=history,
+        llm=model,
+        state=history,
         record=lambda name, val: recorded.__setitem__(name, val),
     )
 
@@ -492,7 +476,35 @@ def test_wallace_agent_proposer_liteagent_end_to_end(tmp_path: Path) -> None:
         research_max_iterations=4,
         resource_policy="declarative",
     )
-    proposer.optimize(workspace, DiagnosisReport("snap-seed", "Fix t1"), ctx)
+    proposer.edit(
+        workspace,
+        EditTask(
+            instruction="Fix t1",
+            stage_notes={
+                "wallace_draw": 2,
+                "wallace_candidate_id": "attempt-00000002",
+                "wallace_parent_node_id": "seed",
+                "wallace_parent_snapshot_id": "snap-seed",
+                "wallace_parent_results": {"t1": {"passes": 1, "episodes": 4}},
+                "wallace_focus_tasks": ["t1"],
+                "wallace_all_tasks": ["t1"],
+                "wallace_placement_rules": {
+                    "task_episodes": 4,
+                    "pass_threshold": 3,
+                    "gain_gap": 2,
+                    "require_gain": False,
+                    "net_passes": 2,
+                    "loss_budget": None,
+                },
+                "wallace_search_tree": "blank-root\n└── seed [LIVE, 0/1] (PARENT)",
+                "wallace_lineage": [],
+                "wallace_db_sync": diag_notes["wallace_db_sync"],
+                "wallace_digests": archived_digests,
+                "wallace_node_snapshots": {"seed": "snap-seed", "attempt-00000001": "snap-dead"},
+            },
+        ),
+        ctx,
+    )
 
     # 1. Workspace mutated with new modular prompt section & compiled prompts/system.md
     assert "prompts/sections/added_by_proposer_verify.md" in workspace._files
@@ -536,25 +548,31 @@ def test_wallace_agent_proposer_liteagent_tool_commit(tmp_path: Path) -> None:
     model = _ScriptedWallaceModel(layout="liteagent")
     recorded: dict[str, Any] = {}
 
-    ctx = OptimizeContext(
+    ctx = OperatorContext(
         call_id="attempt-00000001:optimize",
         config={"component_state_dir": str(tmp_path / "state")},
-        inputs={
-            "wallace_draw": 1,
-            "wallace_candidate_id": "attempt-00000001",
-            "wallace_parent_node_id": "seed",
-            "wallace_parent_results": {"t1": {"passes": 0, "episodes": 4}},
-            "wallace_focus_tasks": ["t1"],
-            "wallace_all_tasks": ["t1"],
-            "wallace_placement_rules": {"task_episodes": 4, "pass_threshold": 3, "gain_gap": 2, "net_passes": 2},
-        },
-        model=model,
-        history_query=None,
+        llm=model,
+        state=None,
         record=lambda name, val: recorded.__setitem__(name, val),
     )
 
     proposer = WallaceAgentProposer(max_iterations=6, max_research_calls=1, layout="auto")
-    proposer.optimize(workspace, DiagnosisReport("snap-seed", "Fix t1"), ctx)
+    proposer.edit(
+        workspace,
+        EditTask(
+            instruction="Fix t1",
+            stage_notes={
+                "wallace_draw": 1,
+                "wallace_candidate_id": "attempt-00000001",
+                "wallace_parent_node_id": "seed",
+                "wallace_parent_results": {"t1": {"passes": 0, "episodes": 4}},
+                "wallace_focus_tasks": ["t1"],
+                "wallace_all_tasks": ["t1"],
+                "wallace_placement_rules": {"task_episodes": 4, "pass_threshold": 3, "gain_gap": 2, "net_passes": 2},
+            },
+        ),
+        ctx,
+    )
 
     assert "tools/json_check.py" in workspace._files
     cfg = yaml.safe_load(workspace._files["agent.yaml"].decode("utf-8"))
@@ -704,61 +722,67 @@ def test_wallace_proposer_validation_error_surfacing_and_digester_failure_report
 
     fail_recorded: dict[str, Any] = {}
     digester = WallaceDigester(layout="liteagent", digester_concurrency=2, max_transport_retries=0)
-    diag_ctx = DiagnoseContext(
+    diag_ctx = OperatorContext(
         call_id="digest-00000001:diagnose",
         config={"component_state_dir": str(tmp_path / "diag_fail")},
         record=lambda name, val: fail_recorded.__setitem__(name, val),
-        inputs={
-            "wallace_parent_snapshot_id": "snap-seed",
-            "wallace_primary_metric": "resolved",
-            "wallace_digest_batch": [
-                {
-                    "node_id": "seed",
-                    "task_id": "t1",
-                    "passed_episode": "",
-                    "item": {
-                        "task_id": "t1",
-                        "status": "graded",
-                        "scores": {"resolved": 0},
-                        "calls": [
-                            {
-                                "stage": "execute",
-                                "result": {
-                                    "output": {
-                                        "trace": [
-                                            {
-                                                "type": "message",
-                                                "message": {
-                                                    "role": "assistant",
-                                                    "content": "",
-                                                    "tool_calls": [
-                                                        {
-                                                            "id": "c1",
-                                                            "type": "function",
-                                                            "function": {
-                                                                "name": "shell",
-                                                                "arguments": '{"command":"pytest"}',
-                                                            },
-                                                        }
-                                                    ],
-                                                },
-                                            },
-                                            {
-                                                "type": "message",
-                                                "message": {"role": "tool", "tool_call_id": "c1", "content": "fail"},
-                                            },
-                                        ]
-                                    }
-                                },
-                            }
-                        ],
-                    },
-                }
-            ],
-        },
-        model=_FailCutModel(),
+        llm=_FailCutModel(),
     )
-    report = digester.diagnose(ScopeView("snap-seed", {}), {"snapshot_id": "snap-seed"}, diag_ctx)
+    report = digester.run(
+        DiagnoseInput(
+            parent=ScopeView("snap-seed", {}),
+            rollout={"snapshot_id": "snap-seed"},
+            stage_notes={
+                "wallace_parent_snapshot_id": "snap-seed",
+                "wallace_primary_metric": "resolved",
+                "wallace_digest_batch": [
+                    {
+                        "node_id": "seed",
+                        "task_id": "t1",
+                        "passed_episode": "",
+                        "item": {
+                            "task_id": "t1",
+                            "status": "graded",
+                            "scores": {"resolved": 0},
+                            "calls": [
+                                {
+                                    "stage": "execute",
+                                    "result": {
+                                        "output": {
+                                            "trace": [
+                                                {
+                                                    "type": "message",
+                                                    "message": {
+                                                        "role": "assistant",
+                                                        "content": "",
+                                                        "tool_calls": [
+                                                            {
+                                                                "id": "c1",
+                                                                "type": "function",
+                                                                "function": {
+                                                                    "name": "shell",
+                                                                    "arguments": '{"command":"pytest"}',
+                                                                },
+                                                            }
+                                                        ],
+                                                    },
+                                                },
+                                                {
+                                                    "type": "message",
+                                                    "message": {"role": "tool", "tool_call_id": "c1", "content": "fail"},
+                                                },
+                                            ]
+                                        }
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+            },
+        ),
+        diag_ctx,
+    )
     payload = json.loads(report.plan or "{}")
     assert payload["succeeded"] == []
     assert len(payload["failed"]) == 1 and payload["failed"][0]["task_id"] == "t1"
@@ -779,22 +803,33 @@ def test_wallace_proposer_validation_error_surfacing_and_digester_failure_report
         "prompts/system.md": b"Solve.\n",
     }
     proposer = WallaceAgentProposer(max_iterations=4, warning_turns=1, max_research_calls=0, layout="liteagent")
-    err_ctx = OptimizeContext(
+    err_ctx = OperatorContext(
         call_id="attempt-00000001:optimize",
         config={"component_state_dir": str(tmp_path / "err_opt")},
-        inputs={
-            "wallace_draw": 1,
-            "wallace_candidate_id": "attempt-00000001",
-            "wallace_parent_node_id": "seed",
-            "wallace_parent_results": {"t1": {"passes": 0, "episodes": 4}},
-            "wallace_focus_tasks": ["t1"],
-            "wallace_all_tasks": ["t1"],
-            "wallace_placement_rules": {"task_episodes": 4, "pass_threshold": 3, "gain_gap": 2, "net_passes": 2},
-        },
-        model=_ScriptedWallaceModel(layout="liteagent"),
+        llm=_ScriptedWallaceModel(layout="liteagent"),
     )
     with pytest.raises(RuntimeError, match="model crashed"):
-        proposer.optimize(_InMemoryWorkspace(seed_files), DiagnosisReport("snap-seed", "Fix"), err_ctx)
+        proposer.edit(
+            _InMemoryWorkspace(seed_files),
+            EditTask(
+                instruction="Fix",
+                stage_notes={
+                    "wallace_draw": 1,
+                    "wallace_candidate_id": "attempt-00000001",
+                    "wallace_parent_node_id": "seed",
+                    "wallace_parent_results": {"t1": {"passes": 0, "episodes": 4}},
+                    "wallace_focus_tasks": ["t1"],
+                    "wallace_all_tasks": ["t1"],
+                    "wallace_placement_rules": {
+                        "task_episodes": 4,
+                        "pass_threshold": 3,
+                        "gain_gap": 2,
+                        "net_passes": 2,
+                    },
+                },
+            ),
+            err_ctx,
+        )
 
 
 def test_compaction_rail_attaches_preset_processors_to_real_react_agent(caplog) -> None:
@@ -964,14 +999,16 @@ def test_a2_standard_diagnose_contract_findings_and_single_owner_wrs(monkeypatch
     }
     recorded: dict[str, Any] = {}
     digester = WallaceDigester(layout="liteagent", digester_concurrency=1, max_transport_retries=0)
-    report = digester.diagnose(
-        ScopeView("snap-std", cand_files),
-        rollout,
-        DiagnoseContext(
+    report = digester.run(
+        DiagnoseInput(
+            parent=ScopeView("snap-std", cand_files),
+            rollout=rollout,
+            stage_notes={"wallace_primary_metric": "resolved"},
+        ),
+        OperatorContext(
             call_id="std:diagnose",
             config={"component_state_dir": str(tmp_path)},
-            inputs={"wallace_primary_metric": "resolved"},
-            model=_ScriptedWallaceModel(layout="liteagent"),
+            llm=_ScriptedWallaceModel(layout="liteagent"),
             record=lambda name, val: recorded.__setitem__(name, val),
         ),
     )
@@ -1006,21 +1043,16 @@ def test_a2_standard_diagnose_contract_findings_and_single_owner_wrs(monkeypatch
     }
     run.tree = SearchTree(("t1",))
     run.tree.plant_seed("snap-seed", {"t1": Observation(Tally(4, 0), ("e-seed-t1",))})
-    run.search = SimpleNamespace(
-        call_for_decision=lambda _k, op, stage_input: op.select(
-            stage_input["versions"], stage_input["history"], stage_input["ctx"]
-        ),
-        managed_key=lambda k: k,
-    )
+    run.search = SimpleNamespace(managed_key=lambda k: k)
     run.runtime = SimpleNamespace(
         max_attempts=5,
         stop_reason=lambda: None,
         config={"run_seed": 1},
         operators=SimpleNamespace(select=WallaceWRSSelector()),
+        compute=lambda _k, op, *, request, **_kw: op.run(request, OperatorContext(call_id=_k, config={})),
         start=lambda *_a, **_kw: None,
         register_parent=lambda *_a, **_kw: None,
         evaluation_report=lambda eid: {"evaluation_id": eid, "snapshot_id": "snap-seed", "split": "train", "items": []},
-        context=lambda aid, baseline=None: DiagnoseContext(call_id=aid, config={}, inputs={}),
         artifact=lambda call_key, name: (
             {
                 "digests": [
@@ -1055,13 +1087,14 @@ def test_a2_standard_diagnose_contract_findings_and_single_owner_wrs(monkeypatch
     run._refill()
     assert calls["count"] == 1
 
-    # 3. _build_optimize_request populates DiagnosisReport findings from archived focus digests.
+    # 3. _build_optimize_request populates EditTask.feedback from archived focus digests.
     dkey = orch_mod._digest_key("seed", "t1", "")
     run.state["digest_records"] = {dkey: "digest-00000001:diagnose"}
     req = run._build_optimize_request(
         "attempt-00000001",
         {"draw": 1, "base": "seed", "focus": ["t1"], "ref": "e-seed-t1"},
     )
-    diag = req["stage_input"]["diagnosis"]
-    assert len(diag.findings) == 1
-    assert "seed failed t1 due to missing check" in diag.findings[0].observation
+    edit_task = req["task"]
+    assert isinstance(edit_task, EditTask)
+    assert len(edit_task.feedback) == 1
+    assert "seed failed t1 due to missing check" in edit_task.feedback[0]

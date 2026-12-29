@@ -117,7 +117,7 @@ def test_builtin_discovery_without_imports(monkeypatch):
     assert selected.module == "corsi.orchestration.operator.select.greedy_best"
     assert selected.implementation == "GreedyBest"
     assert selected in registry.list("select")
-    assert len(registry.list("select")) == 11
+    assert len(registry.list("select")) == 12
     with pytest.raises(FrozenInstanceError):
         selected.name = "changed"
 

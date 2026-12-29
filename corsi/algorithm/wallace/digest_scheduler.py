@@ -6,9 +6,9 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from typing import Any
 
+from corsi.contracts.models import DiagnoseInput
 from corsi.contracts.validation import InvalidEvaluationResult, InvalidOperatorOutput
 from corsi.kernel.evaluation.evaluator import operator_feedback
 
@@ -389,7 +389,7 @@ class _DigestSchedulerMixin:
         self.state["digest_seq"] = seq
         digest_call_id = f"digest-{seq:08d}"
         anchor_report = self.runtime.evaluation_report(anchor_eval_id)
-        context = self.runtime.context(owner_attempt, baseline=anchor_report)
+        anchor_view = self.runtime.view(anchor_node.snapshot_id)
         extra_inputs: dict[str, Any] = dict(
             wallace_parent_snapshot_id=anchor_node.snapshot_id,
             wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
@@ -398,20 +398,20 @@ class _DigestSchedulerMixin:
             wallace_node_files=node_files,
             wallace_digester_concurrency=cap,
         )
-        context = replace(context, inputs=dict(context.inputs, **extra_inputs))
         key = f"{digest_call_id}:diagnose"
         self.state.get("work")[key] = ("diagnose", digest_call_id, None, None)
         in_flight_map[key] = list(dispatched_entries)
         return [
             dict(
-                kind="call",
+                kind="compute",
                 key=key,
-                operator="diagnose",
-                stage_input=dict(
-                    attempt=owner_attempt,
-                    parent=anchor_node.snapshot_id,
-                    report=anchor_report,
-                    ctx=context,
+                slot="diagnose",
+                role="diagnose",
+                target_snapshot_id=anchor_node.snapshot_id,
+                request=DiagnoseInput(
+                    parent=anchor_view,
+                    rollout=anchor_report,
+                    stage_notes=extra_inputs,
                 ),
             )
         ]

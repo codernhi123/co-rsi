@@ -100,17 +100,43 @@ class WallaceDigester(DiagnoseOperator):
         self.digester_summary_chars: int = int(normalized.get("digester_summary_chars"))
         self.max_transport_retries: int = int(normalized.get("max_transport_retries"))
 
+    def run(self, request, ctx) -> DiagnosisReport:
+        parent = getattr(request, "parent", None)
+        rollout = getattr(request, "rollout", None)
+        report = getattr(rollout, "report", rollout)
+        stage_notes = getattr(request, "stage_notes", None)
+        extra_inputs = dict(stage_notes) if isinstance(stage_notes, Mapping) else {}
+        return self._diagnose_with_inputs(parent, report, ctx, extra_inputs=extra_inputs)
+
     def diagnose(self, candidate, rollout, ctx) -> DiagnosisReport:
+        return self._diagnose_with_inputs(candidate, rollout, ctx, extra_inputs=None)
+
+    def _diagnose_with_inputs(
+        self,
+        candidate,
+        rollout,
+        ctx,
+        *,
+        extra_inputs: Mapping[str, Any] | None,
+    ) -> DiagnosisReport:
+        inputs = dict(extra_inputs) if extra_inputs is not None else dict(getattr(ctx, "inputs", None) or {})
         parent_id = str(
             getattr(candidate, "snapshot_id", None)
             or (rollout.get("snapshot_id") if isinstance(rollout, Mapping) else None)
-            or (getattr(ctx, "inputs", None) or {}).get("wallace_parent_snapshot_id")
+            or inputs.get("wallace_parent_snapshot_id")
             or ""
         )
-        return asyncio.run(self._run_async(candidate, rollout, ctx, parent_id))
+        return asyncio.run(self._run_async(candidate, rollout, ctx, parent_id, inputs=inputs))
 
-    async def _run_async(self, candidate, rollout, ctx, parent_id: str) -> DiagnosisReport:
-        inputs = dict(getattr(ctx, "inputs", None) or {})
+    async def _run_async(
+        self,
+        candidate,
+        rollout,
+        ctx,
+        parent_id: str,
+        *,
+        inputs: Mapping[str, Any],
+    ) -> DiagnosisReport:
         if inputs.get("wallace_batch_file") and inputs.get("wallace_digest_batch") is None:
             raise ValueError("wallace_batch_file is no longer supported; pass wallace_digest_batch inline")
         db = TaskDatabase(":memory:")
@@ -171,11 +197,13 @@ class WallaceDigester(DiagnoseOperator):
                 )
 
             named_models = getattr(ctx, "models", None) or {}
-            bound_model = (named_models.get("digester") if isinstance(named_models, Mapping) else None) or getattr(
-                ctx, "model", None
+            bound_model = (
+                (named_models.get("digester") if isinstance(named_models, Mapping) else None)
+                or getattr(ctx, "llm", None)
+                or getattr(ctx, "model", None)
             )
             if bound_model is None:
-                raise RuntimeError("WallaceDigester requires a metered ctx.model to digest episodes")
+                raise RuntimeError("WallaceDigester requires a metered ctx.llm/ctx.model to digest episodes")
             llm_model = BoundOpenJiuwenModel(bound_model)
             chat_client = BoundChatModel(llm_model)
 

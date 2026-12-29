@@ -22,12 +22,24 @@ class WallaceWRSSelector(SelectOperator):
         _ = base_dir
         return fields(dict(config), {})
 
+    def run(self, request, ctx):
+        versions = tuple(getattr(request, "versions", None) or ())
+        history = tuple(getattr(request, "history", ()) or ())
+        evo_tree = getattr(request, "evolution_tree", None)
+        if isinstance(evo_tree, Mapping) and evo_tree:
+            return self._select_with_inputs(versions, evo_tree, ctx)
+        return self.select(versions, history, ctx)
+
     @staticmethod
     def select(versions, history, ctx):
         _ = history
+        inputs = ctx.inputs if isinstance(getattr(ctx, "inputs", None), Mapping) else {}
+        return WallaceWRSSelector._select_with_inputs(versions, inputs, ctx)
+
+    @staticmethod
+    def _select_with_inputs(versions, inputs, ctx):
         if not versions:
             raise ValueError("WallaceWRSSelector requires at least one candidate version")
-        inputs = ctx.inputs if isinstance(getattr(ctx, "inputs", None), Mapping) else {}
         raw_standings = inputs.get("wallace_standings")
         raw_snapshot_nodes = inputs.get("wallace_snapshot_nodes")
         if not raw_standings or not isinstance(raw_snapshot_nodes, Mapping):

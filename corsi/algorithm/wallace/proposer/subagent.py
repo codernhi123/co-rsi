@@ -137,7 +137,16 @@ def query_history_text(history_query: Any, request: dict[str, Any], *, max_pages
 
 
 def read_snapshot_files(history_query: Any, snapshot_id: str) -> dict[str, bytes] | None:
-    """Read all Scope-visible files of a recorded Train snapshot via Co-RSI HistoryService."""
+    """Read all Scope-visible files of a recorded Train snapshot via RunState StateView or HistoryService."""
+    if history_query is None:
+        return None
+    view_fn = getattr(history_query, "view", None)
+    if callable(view_fn):
+        try:
+            scoped_view = view_fn(snapshot_id)
+            return dict(scoped_view.files)
+        except Exception as exc:
+            raise HistoryQueryError(str(exc)) from exc
     raw_paths = query_history_text(history_query, {"kind": "snapshot_view", "snapshot_id": snapshot_id})
     if raw_paths is None:
         return None

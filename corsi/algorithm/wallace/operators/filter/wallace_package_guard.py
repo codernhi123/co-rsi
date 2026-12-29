@@ -50,6 +50,8 @@ class WallacePackageGuard(FilterOperator):
 
     def check(self, parent, candidate, diff, rollout, ctx):
         scope_spec = getattr(ctx, "scope", None)
+        if scope_spec is None:
+            scope_spec = getattr(getattr(ctx, "state", None), "scope_spec", None)
         if scope_spec is not None:
             guard = ScopeGuard(scope_spec)
             if isinstance(diff, (list, tuple)):

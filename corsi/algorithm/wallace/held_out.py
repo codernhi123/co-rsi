@@ -86,7 +86,7 @@ class _HeldOutMixin:
             for ordinal in missing_ordinals:
                 key = f"held-out:{node.node_id}:{ordinal}"
                 request = dict(
-                    kind="evaluation",
+                    kind="evaluate",
                     key=key,
                     snapshot_id=node.snapshot_id,
                     split="val",
@@ -119,7 +119,7 @@ class _HeldOutMixin:
             seen.add((node_id, ordinal))
             key = f"held-out-rec-{recovery_round}:{node_id}:{ordinal}"
             request = dict(
-                kind="evaluation",
+                kind="evaluate",
                 key=key,
                 snapshot_id=node.snapshot_id,
                 split="val",
@@ -154,7 +154,7 @@ class _HeldOutMixin:
                     suffix = f"rr{recovery_round}:r{count}" if recovery_round else f"r{count}"
                     key = f"held-out:{node_id}:{ordinal}:{suffix}"
                     request = dict(
-                        kind="evaluation",
+                        kind="evaluate",
                         key=key,
                         snapshot_id=node.snapshot_id,
                         split="val",

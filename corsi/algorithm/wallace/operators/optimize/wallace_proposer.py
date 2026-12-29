@@ -76,8 +76,8 @@ from corsi.algorithm.wallace.surfaces import (
     package_files,
     read_surfaces,
 )
-from corsi.contracts.interfaces import CandidateWorkspace, OptimizeContext, OptimizeOperator
-from corsi.contracts.models import DiagnosisReport
+from corsi.contracts.interfaces import CandidateWorkspace, OptimizeOperator
+from corsi.contracts.models import DiagnosisReport, EditReceipt, EditTask, OperatorContext
 from corsi.substrate.configuration import ConfigurationError, fields, integer
 
 logger = logging.getLogger(__name__)
@@ -242,24 +242,69 @@ class WallaceAgentProposer(OptimizeOperator):
     def __init__(self, **config: Any) -> None:
         self.cfg = self.normalize_config(config)
 
+    def edit(
+        self,
+        workspace: CandidateWorkspace,
+        request: EditTask | DiagnosisReport,
+        ctx: OperatorContext,
+    ) -> EditReceipt:
+        extra_inputs: dict[str, Any] | None = None
+        if isinstance(request, EditTask):
+            if isinstance(request.stage_notes, Mapping) and request.stage_notes:
+                extra_inputs = dict(request.stage_notes)
+            diagnosis = DiagnosisReport(
+                parent_snapshot_id=workspace.parent_id,
+                summary=request.instruction or "Wallace edit",
+            )
+        else:
+            diagnosis = request
+        self._optimize_sync(workspace, diagnosis, ctx, extra_inputs=extra_inputs)
+        return EditReceipt(summary=diagnosis.summary[:200])
+
     def optimize(
         self,
         candidate: CandidateWorkspace,
         diagnosis: DiagnosisReport,
-        ctx: OptimizeContext,
+        ctx: OperatorContext,
     ) -> None:
-        if ctx.model is None:
-            raise ValueError("WallaceAgentProposer requires ctx.model capability")
-        asyncio.run(self._optimize_async(candidate, diagnosis, ctx))
+        self._optimize_sync(candidate, diagnosis, ctx, extra_inputs=None)
+
+    def _optimize_sync(
+        self,
+        candidate: CandidateWorkspace,
+        diagnosis: DiagnosisReport,
+        ctx: OperatorContext,
+        *,
+        extra_inputs: Mapping[str, Any] | None,
+    ) -> None:
+        primary_model = getattr(ctx, "llm", None) or getattr(ctx, "model", None)
+        if primary_model is None:
+            raise ValueError("WallaceAgentProposer requires ctx.llm/ctx.model capability")
+        asyncio.run(
+            self._optimize_async(
+                candidate,
+                diagnosis,
+                ctx,
+                primary_model=primary_model,
+                extra_inputs=extra_inputs,
+            )
+        )
 
     async def _optimize_async(
         self,
         candidate: CandidateWorkspace,
         diagnosis: DiagnosisReport,
-        ctx: OptimizeContext,
+        ctx: OperatorContext,
+        *,
+        primary_model: Any,
+        extra_inputs: Mapping[str, Any] | None = None,
     ) -> None:
         _ = diagnosis
-        inputs = dict(ctx.inputs) if isinstance(getattr(ctx, "inputs", None), Mapping) else {}
+        inputs = (
+            dict(extra_inputs)
+            if extra_inputs is not None
+            else (dict(ctx.inputs) if isinstance(getattr(ctx, "inputs", None), Mapping) else {})
+        )
         before_files = _read_workspace_files(candidate)
         package_root = str(self.cfg.get("package_root") or "")
         configured_layout = str(self.cfg.get("layout") or "auto")
@@ -292,7 +337,7 @@ class WallaceAgentProposer(OptimizeOperator):
             else Wrapper()
         )
 
-        model = BoundOpenJiuwenModel(ctx.model)
+        model = BoundOpenJiuwenModel(primary_model)
         named_models = getattr(ctx, "models", None) or {}
         research_bound = named_models.get("research") if isinstance(named_models, Mapping) else None
         research_model = BoundOpenJiuwenModel(research_bound) if research_bound is not None else model
@@ -378,8 +423,9 @@ class WallaceAgentProposer(OptimizeOperator):
                 passed_episodes = {}
                 db_layouts = ""
 
+            history_source = getattr(ctx, "state", None) or getattr(ctx, "history_query", None)
             root_surfaces = self._read_lineage_root_surfaces(
-                ctx.history_query, lineage_entries, package_root=package_root, layout=layout
+                history_source, lineage_entries, package_root=package_root, layout=layout
             )
             user_prompt, briefing, trimmed_nodes = await self._build_prompts(
                 db=db,
@@ -422,7 +468,7 @@ class WallaceAgentProposer(OptimizeOperator):
             research_tools = build_research_tools(
                 db=db,
                 node_snapshots=node_snapshots,
-                history_query=ctx.history_query,
+                history_query=history_source,
                 package_root=package_root,
                 layout=layout,
             )

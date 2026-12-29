@@ -18,9 +18,10 @@ from corsi.algorithm.wallace.checkpoint import CHECKPOINT
 from corsi.algorithm.wallace.operators.diagnose.wallace_digester import WallaceDigester
 from corsi.algorithm.wallace.operators.filter.wallace_package_guard import WallacePackageGuard
 from corsi.algorithm.wallace.operators.optimize.wallace_proposer import WallaceAgentProposer
-from corsi.algorithm.wallace.orchestrator import Orchestrator
+from corsi.algorithm.wallace.orchestrator import Orchestrator, _frontier_key
 from corsi.algorithm.wallace.tree import BLANK_ROOT, SEED
-from corsi.contracts.interfaces import CandidateWorkspace, DiagnoseContext, OptimizeContext
+from corsi.contracts.interfaces import CandidateWorkspace
+from corsi.contracts.models import DiagnoseInput, EditReceipt, EditTask, FilterInput, OperatorContext
 from corsi.contracts.validation import InvalidOperatorOutput, validate_diagnosis
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.substrate.metering.llm_meter import BudgetExhausted
@@ -120,8 +121,13 @@ def _make_liteagent_eval_report(
 class _MemoryWorkspace(CandidateWorkspace):
     """In-memory CandidateWorkspace tracking writes and deletes."""
 
-    def __init__(self, files: dict[str, bytes]) -> None:
+    def __init__(self, files: dict[str, bytes], *, parent_id: str = "snap-seed") -> None:
         self._files = dict(files)
+        self._parent_id = parent_id
+
+    @property
+    def parent_id(self) -> str:
+        return self._parent_id
 
     def list_paths(self) -> list[str]:
         return sorted(self._files)
@@ -282,20 +288,28 @@ class _ManagedResult:
 
 
 class _InProcessSearch:
-    """In-process Co-RSI Search controller preserving managed keys, pending queue, and checkpointed state."""
+    """Business-stateless in-process Co-RSI WorkStream preserving managed keys, index, and pending queue."""
 
     def __init__(
-        self, runtime: _InProcessRuntime, initial: list[dict[str, Any]], *, restored_state: dict[str, Any] | None = None
+        self,
+        runtime: _InProcessRuntime,
+        name: str,
+        initial: list[dict[str, Any]],
+        *,
+        restored_state: dict[str, Any] | None = None,
     ) -> None:
         self._runtime = runtime
+        self.name = name
         self._queue: list[dict[str, Any]] = []
         self._managed_keys: dict[str, str] = {}
-        self.state: dict[str, Any] | None = copy.deepcopy(restored_state) if restored_state is not None else None
+        self.queued: tuple[str, ...] = ()
         if restored_state is None:
+            self.index = 0
             self._enqueue(initial)
         else:
-            # On resume, re-queue any unfinished work recorded in restored state (just like Co-RSI search replay).
-            self._queue.extend(self._runtime.resumed_requests)
+            self.index = 1
+            runtime.record(_frontier_key(name, 0), copy.deepcopy(restored_state))
+            self._enqueue(self._runtime.resumed_requests)
 
     def _enqueue(self, requests: list[dict[str, Any]]) -> None:
         for req in requests:
@@ -304,8 +318,8 @@ class _InProcessSearch:
             self._queue.append(req)
 
     @property
-    def pending(self) -> bool:
-        return bool(self._queue)
+    def pending(self) -> tuple[str, ...]:
+        return tuple(req["key"] for req in self._queue)
 
     def managed_key(self, key: str) -> str:
         return self._managed_keys[key]
@@ -314,13 +328,15 @@ class _InProcessSearch:
         req = self._queue.pop(0)
         return [self._runtime.execute_request(req, self._managed_keys[req["key"]])]
 
-    def commit(self, *, state: dict[str, Any], successors: list[dict[str, Any]]) -> None:
-        self.state = copy.deepcopy(state)
+    def commit(self, *, successors: list[dict[str, Any]], cancel: list[str] = ()) -> None:
+        if cancel:
+            cancelled = set(cancel)
+            self._queue = [req for req in self._queue if req["key"] not in cancelled]
+        self.index += 1
         self._enqueue(successors)
 
-    def call_for_decision(self, child_key: str, operator: Any, *, stage_input: dict[str, Any]) -> Any:
-        self._runtime.select_calls.append(child_key)
-        return operator(stage_input)
+    def cancel_pending(self) -> None:
+        self._queue.clear()
 
 
 class _InProcessRuntime:
@@ -370,13 +386,15 @@ class _InProcessRuntime:
         self._stop_reason: str | None = None
 
         self.history_query = _InProcessHistoryQuery(self.snapshots)
+        self.state = SimpleNamespace(
+            diff=lambda snap_id, against=None: SimpleNamespace(files=()),
+            view=self.view,
+        )
         self.model = _ScriptedBoundModel(proposer_scripts, digester_seen=self.digester_seen)
         from corsi.algorithm.wallace.operators.select.wallace_wrs_selector import WallaceWRSSelector
 
         self.selector = WallaceWRSSelector()
-        self.operators = SimpleNamespace(
-            select=lambda si: self.selector.select(si["versions"], si["history"], si["ctx"])
-        )
+        self.operators = SimpleNamespace(select=self.selector)
         self.digester = WallaceDigester(layout=layout, digester_concurrency=4)
         self.proposer = WallaceAgentProposer(layout=layout, max_iterations=10, warning_turns=2, max_research_calls=4)
         self.guard = WallacePackageGuard(layout=layout)
@@ -392,8 +410,15 @@ class _InProcessRuntime:
     def stop_reason(self) -> str | None:
         return self._stop_reason
 
-    def search(self, name: str, initial: list[dict[str, Any]], *, window_size: int = 1) -> _InProcessSearch:
-        _ = window_size
+    def work_stream(
+        self,
+        name: str,
+        initial: list[dict[str, Any]],
+        *,
+        window_size: int | None = 1,
+        max_staleness: int | None = None,
+    ) -> _InProcessSearch:
+        _ = (window_size, max_staleness)
         streams = getattr(self, "_streams", None)
         if streams is None:
             streams = {}
@@ -401,19 +426,43 @@ class _InProcessRuntime:
         if name in streams:
             return streams[name]
         restored = self.restored_state if name == "wallace" else None
-        search_obj = _InProcessSearch(self, initial, restored_state=restored)
+        search_obj = _InProcessSearch(self, name, initial, restored_state=restored)
         streams[name] = search_obj
         return search_obj
+
+    def compute(
+        self,
+        key: str,
+        operator: Any,
+        *,
+        request: Any,
+        target_snapshot_id: str | None = None,
+        slot: str | None = None,
+        role: str | None = None,
+    ) -> Any:
+        _ = (target_snapshot_id, slot, role)
+        self.select_calls.append(key)
+        ctx = OperatorContext(call_id=key, config={})
+        if hasattr(operator, "run"):
+            return operator.run(request, ctx)
+        return operator(request, ctx)
+
+    def load_record(self, key: str) -> Any:
+        val = self.records.get(key)
+        return copy.deepcopy(val) if val is not None else None
+
+    def latest_frontier(self, name: str = "wallace") -> dict[str, Any]:
+        streams = getattr(self, "_streams", None) or {}
+        stream = streams.get(name)
+        if stream is None or stream.index <= 0:
+            return {}
+        return self.load_record(_frontier_key(name, stream.index - 1)) or {}
 
     def view(self, snapshot_id: str) -> SimpleNamespace:
         return SimpleNamespace(snapshot_id=snapshot_id, files=dict(self.snapshots[snapshot_id]))
 
     def evaluation_report(self, eval_id: str) -> dict[str, Any]:
         return copy.deepcopy(self.eval_reports[eval_id])
-
-    def context(self, attempt: str, *, baseline: dict[str, Any] | None = None) -> DiagnoseContext:
-        _ = baseline
-        return DiagnoseContext(call_id=attempt, config={}, inputs={})
 
     def start(self, attempt_id: str, *, parent: str | None = None) -> None:
         self.started_attempts.append((attempt_id, parent))
@@ -544,7 +593,7 @@ class _InProcessRuntime:
     def execute_request(self, req: dict[str, Any], managed_key: str) -> _ManagedResult:
         kind = req["kind"]
         key = req["key"]
-        if kind == "evaluation":
+        if kind == "evaluate":
             snap_id = req["snapshot_id"]
             split = req["split"]
             task_ids = tuple(req.get("task_ids") or tuple(t.task_id for t in self.tasks if t.split == split))
@@ -575,75 +624,75 @@ class _InProcessRuntime:
             self.eval_reports[managed_key] = report
             return _ManagedResult(key=key, failed=False, value=report)
 
-        op = req["operator"]
-        stage_input = req["stage_input"]
-        if op == "diagnose":
-            # Verify train_only_context contract, runtime.py:288 parent invariant, and operators.py:154 report match.
-            assert self.digester.train_only_context is True
-            attempt_id = stage_input["attempt"]
-            parent_snap = stage_input["parent"]
-            recorded_parent = self.parent(attempt_id)
-            assert recorded_parent is None or parent_snap == recorded_parent, (
-                f"Input parent {parent_snap!r} differs from recorded attempt parent {recorded_parent!r}"
-            )
-            assert stage_input["report"]["snapshot_id"] == parent_snap, (
-                f"Report snapshot {stage_input['report']['snapshot_id']!r} != parent {parent_snap!r}"
-            )
-            base_ctx = stage_input["ctx"]
-            diag_ctx = DiagnoseContext(
-                call_id=base_ctx.call_id,
-                config={"component_state_dir": str(self.diagnose_state_dir)},
-                inputs=dict(base_ctx.inputs),
-                model=self.model,
-                record=lambda name, val: self.artifacts.__setitem__((managed_key, name), copy.deepcopy(val)),
-            )
-            diag_report = self.digester.diagnose(
-                self.view(parent_snap),
-                operator_feedback(stage_input["report"]),
-                diag_ctx,
-            )
-            validate_diagnosis(diag_report, parent_id=parent_snap)
-            return _ManagedResult(key=key, failed=False, value=diag_report)
+        if kind == "compute":
+            slot = req["slot"]
+            op_req = req["request"]
+            if slot == "diagnose":
+                assert self.digester.train_only_context is True
+                assert isinstance(op_req, DiagnoseInput)
+                parent_snap = op_req.parent.snapshot_id
+                assert op_req.rollout["snapshot_id"] == parent_snap, (
+                    f"Report snapshot {op_req.rollout['snapshot_id']!r} != parent {parent_snap!r}"
+                )
+                diag_ctx = OperatorContext(
+                    call_id=key,
+                    config={"component_state_dir": str(self.diagnose_state_dir)},
+                    llm=self.model,
+                    record=lambda name, val: self.artifacts.__setitem__((managed_key, name), copy.deepcopy(val)),
+                )
+                safe_req = DiagnoseInput(
+                    parent=op_req.parent,
+                    rollout=operator_feedback(op_req.rollout),
+                    stage_notes=dict(op_req.stage_notes),
+                )
+                diag_report = self.digester.run(safe_req, diag_ctx)
+                validate_diagnosis(diag_report, parent_id=parent_snap)
+                return _ManagedResult(key=key, failed=False, value=diag_report)
 
-        if op == "optimize":
-            attempt_id = stage_input["attempt"]
+            if slot == "filter":
+                assert isinstance(op_req, FilterInput)
+                decision = self.guard.run(
+                    FilterInput(
+                        parent=op_req.parent,
+                        candidate=op_req.candidate,
+                        diff=op_req.diff,
+                        rollout=operator_feedback(op_req.rollout),
+                    ),
+                    OperatorContext(
+                        call_id=key,
+                        config={},
+                        record=lambda name, val: self.artifacts.__setitem__((managed_key, name), val),
+                    ),
+                )
+                return _ManagedResult(key=key, failed=False, value=decision)
+
+        if kind == "edit":
+            attempt_id = key.split(":", 1)[0]
             if self.interrupt_on_optimize and attempt_id == self.interrupt_on_optimize:
                 raise BudgetExhausted(f"simulated interruption on {attempt_id}")
-            parent_snap = stage_input["parent"]
-            base_ctx = stage_input["ctx"]
-            ws = _MemoryWorkspace(self.snapshots[parent_snap])
+            parent_snap = req["parent_id"]
+            edit_task = req["task"]
+            assert isinstance(edit_task, EditTask)
+            ws = _MemoryWorkspace(self.snapshots[parent_snap], parent_id=parent_snap)
             self.proposer_scripts["_active_candidate"] = attempt_id
-            opt_ctx = OptimizeContext(
+            opt_ctx = OperatorContext(
                 call_id=attempt_id,
                 config={"component_state_dir": str(self.optimize_state_dir)},
-                inputs=dict(base_ctx.inputs),
-                model=self.model,
-                history_query=self.history_query,
+                llm=self.model,
+                state=self.history_query,
                 record=lambda name, val: self.artifacts.__setitem__((managed_key, name), copy.deepcopy(val)),
             )
-            self.proposer.optimize(ws, stage_input["diagnosis"], opt_ctx)
+            receipt = self.proposer.edit(ws, edit_task, opt_ctx)
             after_files = ws.files
             if after_files == self.snapshots[parent_snap]:
-                mutation = {"snapshot_id": None, "diff": ""}
+                new_snap_id = parent_snap
             else:
                 self._snap_seq += 1
-                new_snap = f"snap-{self._snap_seq}"
-                self.snapshots[new_snap] = after_files
-                mutation = {"snapshot_id": new_snap, "diff": "changed"}
-            self._results_by_key[managed_key] = mutation
-            return _ManagedResult(key=key, failed=False, value=mutation)
-
-        if op == "filter":
-            parent_snap = stage_input["parent"]
-            cand_snap = stage_input["mutation"]["snapshot_id"]
-            decision = self.guard.check(
-                self.view(parent_snap),
-                self.view(cand_snap),
-                stage_input["mutation"].get("diff", ""),
-                operator_feedback(stage_input["report"]),
-                SimpleNamespace(record=lambda name, val: self.artifacts.__setitem__((managed_key, name), val)),
-            )
-            return _ManagedResult(key=key, failed=False, value=decision)
+                new_snap_id = f"snap-{self._snap_seq}"
+                self.snapshots[new_snap_id] = after_files
+            value = (SimpleNamespace(snapshot_id=new_snap_id), receipt if isinstance(receipt, EditReceipt) else EditReceipt())
+            self._results_by_key[managed_key] = value
+            return _ManagedResult(key=key, failed=False, value=value)
 
         raise AssertionError(f"unexpected request {req}")
 
@@ -992,7 +1041,6 @@ def test_wallace_cross_lineage_diagnose_db_sync_latch_provenance_and_subagent_to
         stop_reason=lambda: None,
         parent=lambda aid: "snap-1" if aid == "attempt-00000002" else "snap-seed",
         evaluation_report=lambda eid: copy.deepcopy(eval_reports[eid]),
-        context=lambda aid, baseline=None: DiagnoseContext(call_id=aid, config={}, inputs={}),
         view=lambda snap: SimpleNamespace(snapshot_id=snap, files=_liteagent_seed_files()),
         artifact=lambda k, n, max_bytes=None: {},
         commit_candidate_decision=lambda *a, **kw: None,
@@ -1033,11 +1081,13 @@ def test_wallace_cross_lineage_diagnose_db_sync_latch_provenance_and_subagent_to
     # NEW-001: anchor matches runtime.parent("attempt-00000002") == "snap-1" and its Train report!
     reqs = run._dispatch_digests()
     assert len(reqs) == 1
-    si = reqs[0]["stage_input"]
-    assert si["attempt"] == "attempt-00000002"
-    assert si["parent"] == "snap-1"
-    assert si["report"]["snapshot_id"] == "snap-1"
-    assert si["ctx"].inputs["wallace_parent_snapshot_id"] == "snap-1"
+    assert reqs[0]["kind"] == "compute"
+    assert reqs[0]["slot"] == "diagnose"
+    diag_req = reqs[0]["request"]
+    assert reqs[0]["target_snapshot_id"] == "snap-1"
+    assert diag_req.parent.snapshot_id == "snap-1"
+    assert diag_req.rollout["snapshot_id"] == "snap-1"
+    assert diag_req.stage_notes["wallace_parent_snapshot_id"] == "snap-1"
 
     # NEW-002: reset digest_sync_failures when completing a diagnose call.
     plan_json = json.dumps({"succeeded": []})
@@ -1092,7 +1142,7 @@ def test_sync_latch_recovers_without_new_draw_or_placement_and_held_out_resume_r
     orig_exec = runtime.execute_request
 
     def _flaky_exec(req: dict[str, Any], managed_key: str) -> _ManagedResult:
-        if req["kind"] == "evaluation" and req["split"] == "val" and fail_flag["fail_val"]:
+        if req["kind"] == "evaluate" and req["split"] == "val" and fail_flag["fail_val"]:
             return _ManagedResult(key=req["key"], failed=True, value=None)
         return orig_exec(req, managed_key)
 
@@ -1108,7 +1158,7 @@ def test_sync_latch_recovers_without_new_draw_or_placement_and_held_out_resume_r
     # Simulate --resume once val outage clears: main "wallace" stream has no pending work,
     # so Orchestrator opens wallace-held-out-recovery-1 and finishes with status="completed".
     fail_flag["fail_val"] = False
-    runtime.restored_state = copy.deepcopy(runtime._streams["wallace"].state)
+    runtime.restored_state = runtime.latest_frontier("wallace")
     outcome = Orchestrator().run(ctx)
     assert outcome["reason"] == "wallace_search_done"
     assert runtime.records["wallace:selection"]["status"] == "completed"
@@ -1132,11 +1182,10 @@ def test_digest_batch_passed_inline_without_pending_batches_sidecar(tmp_path: Pa
     run.runtime = SimpleNamespace(
         stop_reason=lambda: None,
         parent=lambda aid: "snap-seed",
-        view=lambda snap_id: SimpleNamespace(files={"prompts/system.md": b"Base prompt.\n"}),
+        view=lambda snap_id: SimpleNamespace(snapshot_id=snap_id, files={"prompts/system.md": b"Base prompt.\n"}),
         evaluation_report=lambda eid: _make_liteagent_eval_report(
             eid, "snap-seed", "train", "t1", False, shell_output=big_output, answer="no"
         ),
-        context=lambda aid, baseline=None: DiagnoseContext(call_id=aid, config={}, inputs={}),
     )
     run.state = {
         "attempts": {"attempt-00000001": {"draw": 1, "base": SEED, "focus": ["t1"], "waiting_digest": True}},
@@ -1153,7 +1202,7 @@ def test_digest_batch_passed_inline_without_pending_batches_sidecar(tmp_path: Pa
     }
     reqs = run._dispatch_digests()
     assert len(reqs) == 1
-    ctx_inputs = reqs[0]["stage_input"]["ctx"].inputs
+    ctx_inputs = reqs[0]["request"].stage_notes
     assert "wallace_batch_file" not in ctx_inputs
     assert "wallace_db_dir" not in ctx_inputs
     assert "wallace_digest_batch" in ctx_inputs
@@ -1164,14 +1213,16 @@ def test_digest_batch_passed_inline_without_pending_batches_sidecar(tmp_path: Pa
     fake_model = _ScriptedBoundModel({}, digester_seen=seen_digests)
 
     digester = WallaceDigester(layout="liteagent", digester_concurrency=1)
-    report = digester.diagnose(
-        SimpleNamespace(snapshot_id="snap-seed"),
-        {"snapshot_id": "snap-seed"},
-        DiagnoseContext(
+    report = digester.run(
+        DiagnoseInput(
+            parent=SimpleNamespace(snapshot_id="snap-seed"),
+            rollout={"snapshot_id": "snap-seed"},
+            stage_notes=ctx_inputs,
+        ),
+        OperatorContext(
             call_id="digest-1",
             config={"component_state_dir": str(tmp_path)},
-            inputs=ctx_inputs,
-            model=fake_model,
+            llm=fake_model,
             record=lambda name, val: recorded.__setitem__(name, val),
         ),
     )
@@ -1204,7 +1255,7 @@ def test_held_out_sets_parallelism_across_val_tasks_and_retries(tmp_path: Path) 
     orig_exec = runtime.execute_request
 
     def _capture_exec(req: dict[str, Any], managed_key: str) -> _ManagedResult:
-        if req["kind"] == "evaluation" and req["split"] == "val":
+        if req["kind"] == "evaluate" and req["split"] == "val":
             val_requests.append(dict(req))
             if not failed_once["done"] and req.get("key") == "held-out:seed:1":
                 failed_once["done"] = True
@@ -1254,7 +1305,7 @@ def test_held_out_parallelism_clamped_to_managed_capacity(tmp_path: Path) -> Non
     orig_exec = runtime.execute_request
 
     def _capture_exec(req: dict[str, Any], managed_key: str) -> _ManagedResult:
-        if req["kind"] == "evaluation" and req["split"] == "val":
+        if req["kind"] == "evaluate" and req["split"] == "val":
             val_requests.append(dict(req))
             if not failed_once["done"] and req.get("key") == "held-out:seed:1":
                 failed_once["done"] = True
@@ -1306,7 +1357,7 @@ def test_budget_exhausted_uses_public_search_cancel_and_finalizes_attempts(tmp_p
     exhausted = {"done": False}
 
     def _exhaust_on_optimize(req: dict[str, Any], managed_key: str) -> _ManagedResult:
-        if req["kind"] == "call" and req.get("operator") == "optimize" and not exhausted["done"]:
+        if req["kind"] == "edit" and req.get("slot") == "optimize" and not exhausted["done"]:
             exhausted["done"] = True
             raise BudgetExhausted("token_limit")
         return orig_exec(req, managed_key)
@@ -1398,7 +1449,7 @@ def test_import_round_restores_tree_without_remeasuring_seed_and_publishes_after
         max_attempts=0,
         layout="liteagent",
     )
-    orig_search = rt2.search
+    orig_search = rt2.work_stream
 
     def _wrapped_search(*args, **kwargs):
         s = orig_search(*args, **kwargs)
@@ -1411,7 +1462,7 @@ def test_import_round_restores_tree_without_remeasuring_seed_and_publishes_after
         s.commit = _commit
         return s
 
-    rt2.search = _wrapped_search  # type: ignore[method-assign]
+    rt2.work_stream = _wrapped_search  # type: ignore[method-assign]
     rt2.commit_round = lambda method, idx, state, snaps: events.append(f"commit_round:{idx}")  # type: ignore[attr-defined]
     Orchestrator().run(SimpleNamespace(runtime=rt2, root=rt2.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
     assert "commit_round:1" in events
@@ -1444,7 +1495,7 @@ def test_import_round_select_op_prunes_missing_digests_and_persists_checkpoint_i
         shell_output="AssertionError: expected 1 got 0",
         answer="0",
     )
-    runtime.operators = SimpleNamespace(select=object())  # type: ignore[attr-defined]
+    runtime.operators = SimpleNamespace(select=runtime.selector)  # type: ignore[attr-defined]
     seeded = SearchTree(("t1",), gap=GapRules(task_episodes=1), placement=PlacementRules())
     seeded.plant_seed(runtime.root_snapshot_id, {"t1": Observation(Tally(measured=1, passes=0), ("e-imp-1",))})
     orphan_draw = seeded.draw()
@@ -1487,23 +1538,23 @@ def test_import_round_select_op_prunes_missing_digests_and_persists_checkpoint_i
     )
     runtime.import_round = lambda method: (4, imported_state)  # type: ignore[attr-defined]
     captured_search: list[Any] = []
-    orig_branch_search = runtime.search
+    orig_branch_search = runtime.work_stream
 
     def _capture_branch_search(*args, **kwargs):
         s = orig_branch_search(*args, **kwargs)
         captured_search.append(s)
         return s
 
-    runtime.search = _capture_branch_search  # type: ignore[method-assign]
+    runtime.work_stream = _capture_branch_search  # type: ignore[method-assign]
     ctx = SimpleNamespace(runtime=runtime, root=runtime.root_snapshot_id, config={"gap": {"task_episodes": 1}})
     outcome = Orchestrator().run(ctx)
     assert outcome["reason"] == "wallace_search_done"
     assert captured_search
-    final_state = captured_search[0].state or {}
+    final_state = runtime.latest_frontier("wallace")
     assert final_state.get("digest_records", {}).get(missing_dkey) != "missing-call-key"
     assert all(entry.get("key") != "orphan-q" for entry in final_state.get("digest_queue") or ())
 
-    # Verify search.commit receives the already-incremented checkpoint_index matching commit_round.
+    # Verify frontier record committed right before stream.commit has the already-incremented checkpoint_index.
     committed_indices: list[int] = []
     round_indices: list[int] = []
     rt2 = _InProcessRuntime(
@@ -1516,21 +1567,21 @@ def test_import_round_select_op_prunes_missing_digests_and_persists_checkpoint_i
         max_attempts=0,
         layout="liteagent",
     )
-    orig_search = rt2.search
+    orig_search = rt2.work_stream
 
     def _wrapped_search(*args, **kwargs):
         s = orig_search(*args, **kwargs)
         orig_commit = s.commit
 
         def _commit(**ckw):
-            st = ckw.get("state") or {}
+            st = rt2.load_record(_frontier_key("wallace", s.index)) or {}
             committed_indices.append(int(st.get("checkpoint_index") or 0))
             return orig_commit(**ckw)
 
         s.commit = _commit
         return s
 
-    rt2.search = _wrapped_search  # type: ignore[method-assign]
+    rt2.work_stream = _wrapped_search  # type: ignore[method-assign]
     rt2.commit_round = lambda method, idx, state, snaps: round_indices.append(idx)  # type: ignore[attr-defined]
     Orchestrator().run(SimpleNamespace(runtime=rt2, root=rt2.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
     assert round_indices == [1]
@@ -1590,20 +1641,20 @@ def test_c2_c3_c5_held_out_branch_resume_pending_checkpoint_select_budget_and_le
     orig_exec_ho = rt_ho.execute_request
 
     def _track_ho(req: dict[str, Any], managed_key: str) -> _ManagedResult:
-        if req["kind"] == "evaluation" and req.get("split") == "val":
+        if req["kind"] == "evaluate" and req.get("split") == "val":
             seen_val_keys.append(str(req["key"]))
         return orig_exec_ho(req, managed_key)
 
     rt_ho.execute_request = _track_ho  # type: ignore[method-assign]
     ho_searches: list[Any] = []
-    orig_ho_search = rt_ho.search
+    orig_ho_search = rt_ho.work_stream
 
     def _cap_ho_search(*args, **kwargs):
         s = orig_ho_search(*args, **kwargs)
         ho_searches.append(s)
         return s
 
-    rt_ho.search = _cap_ho_search  # type: ignore[method-assign]
+    rt_ho.work_stream = _cap_ho_search  # type: ignore[method-assign]
     Orchestrator().run(
         SimpleNamespace(
             runtime=rt_ho,
@@ -1614,9 +1665,9 @@ def test_c2_c3_c5_held_out_branch_resume_pending_checkpoint_select_budget_and_le
     # Only ordinal 2 was needed because ordinal 1 was already in held_out_eval_ids.
     assert seen_val_keys == ["held-out:seed:2"]
     # Legacy digested marker without digest_records was pruned on restore (C5).
-    assert legacy_dkey not in ((ho_searches[0].state or {}).get("digested") or [])
+    assert legacy_dkey not in (rt_ho.latest_frontier("wallace").get("digested") or [])
 
-    # 2. Crash after search.commit with pending_checkpoint_index replays commit_round on resume.
+    # 2. Crash after stream.commit with pending_checkpoint_index replays commit_round on resume.
     rt_replay = _InProcessRuntime(
         tmp_path=tmp_path / "ckpt_replay",
         root_files=_liteagent_seed_files(),
@@ -1630,8 +1681,9 @@ def test_c2_c3_c5_held_out_branch_resume_pending_checkpoint_select_budget_and_le
     resumed_state = dict(ho_state, phase="train", pending_checkpoint_index=2, checkpoint_index=2)
     published_on_resume: list[tuple[int, Any]] = []
     rt_replay.commit_round = lambda m, idx, st, snaps: published_on_resume.append((idx, st.get("pending_checkpoint_index")))  # type: ignore[attr-defined]
-    rt_replay.search = lambda name, initial, window_size=None: SimpleNamespace(  # type: ignore[method-assign]
-        state=copy.deepcopy(resumed_state),
+    rt_replay.record(_frontier_key("wallace", 0), copy.deepcopy(resumed_state))
+    rt_replay.work_stream = lambda name, initial, window_size=None: SimpleNamespace(  # type: ignore[method-assign]
+        index=1,
         pending=(),
         queued=(),
         cancel_pending=lambda: None,
@@ -1651,18 +1703,11 @@ def test_c2_c3_c5_held_out_branch_resume_pending_checkpoint_select_budget_and_le
         layout="liteagent",
     )
     rt_sel.operators = SimpleNamespace(select=object())  # type: ignore[attr-defined]
-    orig_sel_search = rt_sel.search
 
-    def _sel_search(*args, **kwargs):
-        s = orig_sel_search(*args, **kwargs)
+    def _exhaust_select(*_a, **_kw):
+        raise BudgetExhausted("token_limit")
 
-        def _exhaust_select(*_a, **_kw):
-            raise BudgetExhausted("token_limit")
-
-        s.call_for_decision = _exhaust_select
-        return s
-
-    rt_sel.search = _sel_search  # type: ignore[method-assign]
+    rt_sel.compute = _exhaust_select  # type: ignore[method-assign]
     sel_outcome = Orchestrator().run(
         SimpleNamespace(runtime=rt_sel, root=rt_sel.root_snapshot_id, config={"gap": {"task_episodes": 1}})
     )
@@ -1729,7 +1774,7 @@ def test_c2_out_of_order_held_out_ordinals_end_of_train_branch_and_same_run_dige
     orig_exec_ooo = rt_ooo.execute_request
 
     def _track_ooo(req: dict[str, Any], managed_key: str) -> _ManagedResult:
-        if req["kind"] == "evaluation" and req.get("split") == "val":
+        if req["kind"] == "evaluate" and req.get("split") == "val":
             ooo_keys.append(str(req["key"]))
         return orig_exec_ooo(req, managed_key)
 
@@ -1760,7 +1805,7 @@ def test_c2_out_of_order_held_out_ordinals_end_of_train_branch_and_same_run_dige
     orig_exec_eot = rt_eot.execute_request
 
     def _track_eot(req: dict[str, Any], managed_key: str) -> _ManagedResult:
-        if req["kind"] == "evaluation" and req.get("split") == "val":
+        if req["kind"] == "evaluate" and req.get("split") == "val":
             eot_val_keys.append(str(req["key"]))
         return orig_exec_eot(req, managed_key)
 
@@ -1795,15 +1840,20 @@ def test_c2_out_of_order_held_out_ordinals_end_of_train_branch_and_same_run_dige
         digested=[legacy_key],
         digest_records={},
     )
-    saved_ref = copy.deepcopy(same_state)
-    rt_same.search = lambda name, initial, window_size=None: SimpleNamespace(  # type: ignore[method-assign]
-        state=saved_ref,
+    from corsi.algorithm.wallace.orchestrator import _Run
+
+    rt_same.record(_frontier_key("wallace", 0), copy.deepcopy(same_state))
+    rt_same.work_stream = lambda name, initial, window_size=None: SimpleNamespace(  # type: ignore[method-assign]
+        index=1,
         pending=(),
         queued=(),
         cancel_pending=lambda: None,
     )
-    Orchestrator().run(SimpleNamespace(runtime=rt_same, root=rt_same.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
-    assert legacy_key not in saved_ref["digested"]
+    same_runner = _Run(
+        SimpleNamespace(runtime=rt_same, root=rt_same.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    )
+    assert legacy_key not in same_runner.state["digested"]
+    same_runner.run()
 
 
 def test_c2_branch_with_admitted_candidate_finalizes_imported_and_local_winners_cleanly(tmp_path: Path) -> None:
@@ -1919,7 +1969,7 @@ def test_c2_branch_with_admitted_candidate_finalizes_imported_and_local_winners_
     orig_exec1 = rt1.execute_request
 
     def _track_ho1(req: dict[str, Any], managed_key: str) -> _ManagedResult:
-        if req["kind"] == "evaluation" and req.get("split") == "val":
+        if req["kind"] == "evaluate" and req.get("split") == "val":
             seen_ho_attempts.append((req["snapshot_id"], req.get("attempt")))
         return orig_exec1(req, managed_key)
 

@@ -17,13 +17,20 @@ Reference repository:
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import logging
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from typing import Any
 
-from corsi.contracts.models import DiagnosisReport, DiagnosticFinding, VersionSummary
+from corsi.contracts.models import (
+    EditTask,
+    FilterInput,
+    SelectInput,
+    VersionSummary,
+)
 from corsi.contracts.validation import InvalidEvaluationResult
+from corsi.kernel.dispatch.worker import encode
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.orchestration.context import runtime_seed
 from corsi.substrate.execution.supervisor import decode
@@ -63,6 +70,10 @@ logger = logging.getLogger(__name__)
 
 configurable_operators = ("select", "diagnose", "optimize", "filter")
 required_training_splits = frozenset({"train"})
+
+
+def _frontier_key(stream_name: str, index: int) -> str:
+    return f"wallace:frontier:{stream_name}:{index}"
 
 
 def _content_hash(files: dict[str, bytes]) -> str:
@@ -158,12 +169,51 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             initial = self._rebuild_imported_work()
         else:
             initial = self._start_measurement(SEED, self.root)
-        self.search = self.runtime.search("wallace", initial, window_size=self.options.get("window_size"))
-        if self.search.state is not None:
-            self.state = self.search.state
+        self.search = self._open_stream("wallace", initial)
+        restored = self._load_stream_state("wallace", self.search)
+        if restored is not None:
+            self.state = restored
             self.state["digest_sync_failures"] = 0
             self.tree = SearchTree.from_state(self.state.get("tree"))
             self._prune_unavailable_digests()
+
+    def _open_stream(self, name: str, initial: list[dict[str, Any]]):
+        return self.runtime.work_stream(name, initial, window_size=self.options.get("window_size"))
+
+    def _load_stream_state(self, name: str, stream) -> dict[str, Any] | None:
+        stream_state = getattr(stream, "state", None)
+        if isinstance(stream_state, dict):
+            return copy.deepcopy(stream_state)
+        stream_index = int(getattr(stream, "index", 0) or 0)
+        if stream_index > 0:
+            load_record = getattr(self.runtime, "load_record", None)
+            if callable(load_record):
+                saved = load_record(_frontier_key(name, stream_index - 1))
+                if isinstance(saved, dict):
+                    return copy.deepcopy(saved)
+        return None
+
+    def _commit_stream(
+        self,
+        name: str,
+        stream,
+        *,
+        successors: list[dict[str, Any]],
+        cancel: list[str] = (),
+    ) -> None:
+        self.state["tree"] = self.tree.to_state()
+        stream_index = int(getattr(stream, "index", 0) or 0)
+        frontier_key = _frontier_key(name, stream_index)
+        load_record = getattr(self.runtime, "load_record", None)
+        if not callable(load_record) or load_record(frontier_key) is None:
+            self.runtime.record(frontier_key, copy.deepcopy(self.state))
+        kwargs: dict[str, Any] = dict(successors=successors)
+        if cancel:
+            kwargs["cancel"] = list(cancel)
+        stream.commit(**kwargs)
+        stream_state = getattr(stream, "state", None)
+        if isinstance(stream_state, dict):
+            self.state = stream_state
 
     def _rebuild_imported_work(self) -> list[dict[str, Any]]:
         """Reconcile imported checkpoint state before opening the child run's Search stream."""
@@ -282,9 +332,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 if stop:
                     self._stop_reason = stop
                     remaining = (set(self.search.pending) | set(getattr(self.search, "queued", ()))) - delivered_keys
-                    self.state["tree"] = self.tree.to_state()
-                    self.search.commit(state=self.state, successors=[], cancel=sorted(remaining))
-                    self.state = self.search.state
+                    self._commit_stream("wallace", self.search, successors=[], cancel=sorted(remaining))
                     self._drain_search(self.search)
                     break
                 if self._should_start_held_out(successors):
@@ -295,9 +343,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     publish_idx = int(self.state.get("checkpoint_index") or 0) + 1
                     self.state["checkpoint_index"] = publish_idx
                     self.state["pending_checkpoint_index"] = publish_idx
-                self.state["tree"] = self.tree.to_state()
-                self.search.commit(state=self.state, successors=successors)
-                self.state = self.search.state
+                self._commit_stream("wallace", self.search, successors=successors)
                 if publish_idx is not None:
                     self._publish_checkpoint(publish_idx)
                     self.state["pending_checkpoint_index"] = None
@@ -319,14 +365,12 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 rec_state["held_out_failures"] = []
                 rec_state["held_out_recovery_round"] = recovery_round
                 rec_state["work"] = rec_work
-                rec_search = self.runtime.search(
-                    f"wallace-held-out-recovery-{recovery_round}",
-                    rec_requests,
-                    window_size=self.options.get("window_size"),
-                )
+                rec_name = f"wallace-held-out-recovery-{recovery_round}"
+                rec_search = self._open_stream(rec_name, rec_requests)
                 searches.append(rec_search)
-                if rec_search.state is not None:
-                    self.state = rec_search.state
+                rec_restored = self._load_stream_state(rec_name, rec_search)
+                if rec_restored is not None:
+                    self.state = rec_restored
                     self.tree = SearchTree.from_state(self.state.get("tree"))
                 else:
                     self.state = rec_state
@@ -339,9 +383,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                         successors.extend(
                             self._held_out_done(result, node_id, ordinal, recovery_round=recovery_round)
                         )
-                    self.state["tree"] = self.tree.to_state()
-                    rec_search.commit(state=self.state, successors=successors)
-                    self.state = rec_search.state
+                    self._commit_stream(rec_name, rec_search, successors=successors)
         except BudgetExhausted as exc:
             logger.info("[wallace] budget exhausted (%s); finalizing best candidate", exc)
             self._stop_reason = self.runtime.stop_reason() or "budget_exhausted"
@@ -377,7 +419,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         stop_ord = len(episodes) + step.request + 1
         for ordinal in range(start_ord, stop_ord):
             key = f"{node_id}:episode:{position}:{ordinal}"
-            request = dict(kind="evaluation", key=key, snapshot_id=job.get("snapshot"), split="train", task_ids=(task,))
+            request = dict(kind="evaluate", key=key, snapshot_id=job.get("snapshot"), split="train", task_ids=(task,))
             if node_id != SEED:
                 request["attempt"] = node_id
             requests.append(request)
@@ -556,8 +598,6 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
 
     def _build_optimize_request(self, node_id: str, attempt: dict[str, Any]) -> dict[str, Any]:
         parent = self.tree.node(attempt.get("base"))
-        report = self.runtime.evaluation_report(attempt.get("ref"))
-        context = self.runtime.context(node_id, baseline=report)
         parent_results = {
             task: dict(
                 passes=parent.evidence.get(task).effective.tally.passes,
@@ -572,62 +612,74 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         focus = list(attempt.get("focus") or ())
         draw_num = int(attempt.get("draw"))
         archived_digests = self._collect_archived_digests()
-        context = replace(
-            context,
-            inputs=dict(
-                context.inputs,
-                wallace_draw=draw_num,
-                wallace_candidate_id=node_id,
-                wallace_parent_node_id=parent.node_id,
-                wallace_parent_snapshot_id=parent.snapshot_id,
-                wallace_parent_results=parent_results,
-                wallace_focus_tasks=focus,
-                wallace_all_tasks=list(self.tasks),
-                wallace_placement_rules=self.tree.placement.prompt_summary(self.tree.gap),
-                wallace_search_tree=render_search_tree(
-                    tree_view(self.tree, self.state.get("placements")),
-                    derived_from_id=parent.node_id,
-                    draw=draw_num,
-                    max_chars=self.options.get("search_tree_chars"),
-                ),
-                wallace_lineage=lineage_payload(
-                    self.tree,
-                    parent.node_id,
-                    self.tasks,
-                    attempts=self.state.get("attempts"),
-                    runtime=self.runtime,
-                ),
-                wallace_db_sync=self._build_db_sync(),
-                wallace_digests=archived_digests,
-                wallace_node_snapshots=node_snapshots,
-                wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
-                wallace_surface_history_nodes=int(surface_history_nodes),
-                wallace_run_seed=int(self.runtime.config.get("run_seed") or 0),
+        stage_notes: dict[str, Any] = dict(
+            wallace_draw=draw_num,
+            wallace_candidate_id=node_id,
+            wallace_parent_node_id=parent.node_id,
+            wallace_parent_snapshot_id=parent.snapshot_id,
+            wallace_parent_results=parent_results,
+            wallace_focus_tasks=focus,
+            wallace_all_tasks=list(self.tasks),
+            wallace_placement_rules=self.tree.placement.prompt_summary(self.tree.gap),
+            wallace_search_tree=render_search_tree(
+                tree_view(self.tree, self.state.get("placements")),
+                derived_from_id=parent.node_id,
+                draw=draw_num,
+                max_chars=self.options.get("search_tree_chars"),
             ),
+            wallace_lineage=lineage_payload(
+                self.tree,
+                parent.node_id,
+                self.tasks,
+                attempts=self.state.get("attempts"),
+                runtime=self.runtime,
+            ),
+            wallace_db_sync=self._build_db_sync(),
+            wallace_digests=archived_digests,
+            wallace_node_snapshots=node_snapshots,
+            wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
+            wallace_surface_history_nodes=int(surface_history_nodes),
+            wallace_run_seed=int(self.runtime.config.get("run_seed") or 0),
         )
         focus_set = set(focus)
-        diag_findings = tuple(
-            DiagnosticFinding(
-                observation=" ".join(str(row.get("digest_summary") or row.get("digest") or "").split())[:240]
-                or f"Failed episode digest for {row.get('task_id')}",
-                hypothesis=f"Address failure pattern on focus task {row.get('task_id')}.",
-                task_ids=(str(row.get("task_id")),),
-                paths=(),
-                components=(),
-                insufficient_evidence="",
-            )
-            for row in archived_digests
-            if row.get("node_id") == parent.node_id
-            and not row.get("passed_episode")
-            and str(row.get("task_id") or "") in focus_set
-        )
+        focus_feedback: list[str] = []
+        for row in archived_digests:
+            if row.get("node_id") != parent.node_id or row.get("passed_episode"):
+                continue
+            tid = str(row.get("task_id") or "")
+            if tid not in focus_set:
+                continue
+            snippet = " ".join(str(row.get("digest_summary") or row.get("digest") or "").split())[:240]
+            if snippet:
+                focus_feedback.append(f"{tid}: {snippet}")
         summary = (
-            f"Digested {len(diag_findings)} focus failure(s) for {parent.node_id}: {', '.join(focus)}"
-            if diag_findings
+            f"Digested {len(focus_feedback)} focus failure(s) for {parent.node_id}: {', '.join(focus)}"
+            if focus_feedback
             else f"Improve the focus tasks: {', '.join(focus)}"
         )
-        diagnosis = DiagnosisReport(parent.snapshot_id, summary, findings=diag_findings)
-        return self._call("optimize", node_id, parent=parent.snapshot_id, ctx=context, diagnosis=diagnosis, history=())
+        key = f"{node_id}:optimize"
+        self.state.get("work")[key] = ("optimize", node_id, None, None)
+        return dict(
+            kind="edit",
+            key=key,
+            slot="optimize",
+            parent_id=parent.snapshot_id,
+            origin_parent_id=parent.snapshot_id,
+            task=EditTask(
+                instruction=summary,
+                feedback=tuple(focus_feedback),
+                stage_notes=stage_notes,
+            ),
+        )
+
+    def _resolve_select_operator(self) -> Any:
+        resolve_ops = getattr(self.runtime, "resolve_operators", None)
+        if callable(resolve_ops):
+            ops = resolve_ops()
+            if isinstance(ops, dict) and "select" in ops:
+                return ops["select"]
+        operators = getattr(self.runtime, "operators", None)
+        return getattr(operators, "select", None)
 
     def _refill(self) -> list[dict[str, Any]]:
         if SEED in self.state.get("batches") or self.runtime.stop_reason():
@@ -643,9 +695,9 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 break
             if stalled and self.state.get("stalled") >= stalled:
                 break
-            operators = getattr(self.runtime, "operators", None)
-            select_op = getattr(operators, "select", None)
-            if select_op is not None and callable(getattr(self.search, "call_for_decision", None)):
+            select_op = self._resolve_select_operator()
+            compute_fn = getattr(self.runtime, "compute", None)
+            if select_op is not None and callable(compute_fn):
                 standings, seed_rate, live_sorted = self.tree.standings()
                 drawable = [
                     n
@@ -657,20 +709,15 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 draw_number = self.tree.next_draw_number
                 node_id = draw_node_id(draw_number)
                 seed_node = self.tree.node(SEED)
-                seed_eval_id = next(
-                    (ev.observed.evaluation_ids[0] for ev in seed_node.evidence.values() if ev.observed.evaluation_ids),
-                    None,
-                )
-                seed_report = self.runtime.evaluation_report(seed_eval_id) if seed_eval_id else None
                 self.runtime.start(node_id)
                 try:
                     snapshot_nodes = {n.snapshot_id: n.node_id for n in drawable}
                     versions = tuple(VersionSummary(n.snapshot_id) for n in drawable)
-                    base_ctx = self.runtime.context(node_id, baseline=seed_report)
-                    select_ctx = replace(
-                        base_ctx,
-                        inputs=dict(
-                            base_ctx.inputs,
+                    select_input = SelectInput(
+                        step=draw_number,
+                        versions=versions,
+                        history=(),
+                        evolution_tree=dict(
                             wallace_standings=[asdict(row) for row in standings],
                             wallace_seed_pass_rate=seed_rate,
                             wallace_sampling=asdict(self.tree.sampling),
@@ -678,10 +725,13 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                             wallace_snapshot_nodes=snapshot_nodes,
                         ),
                     )
-                    selection = self.search.call_for_decision(
-                        f"{node_id}:select",
+                    selection = compute_fn(
+                        f"wallace:select:{node_id}",
                         select_op,
-                        stage_input=dict(attempt=node_id, versions=versions, history=(), ctx=select_ctx),
+                        request=select_input,
+                        target_snapshot_id=seed_node.snapshot_id if seed_node is not None else self.root,
+                        slot="select",
+                        role="select",
                     )
                     self.runtime.register_parent(node_id, selection.parent_id)
                     chosen_node_id = snapshot_nodes.get(selection.parent_id)
@@ -733,11 +783,6 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         requests.extend(self._dispatch_digests())
         return requests
 
-    def _call(self, stage: str, node_id: str, **inputs) -> dict[str, Any]:
-        key = f"{node_id}:{stage}"
-        self.state.get("work")[key] = (stage, node_id, None, None)
-        return dict(kind="call", key=key, operator=stage, stage_input=dict(attempt=node_id, **inputs))
-
     def _operator_done(self, result, node_id: str, stage: str) -> list[dict[str, Any]]:
         attempt = self.state.get("attempts").get(node_id)
         if result.failed:
@@ -758,12 +803,36 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             if content_hash:
                 admitted_hashes[content_hash] = node_id
             return self._start_measurement(node_id, snapshot)
-        mutation = result.value
-        snapshot = mutation.get("snapshot_id")
+
+        parent = self.tree.node(attempt.get("base")).snapshot_id
+        raw_val = result.value
+        if isinstance(raw_val, dict):
+            snapshot = raw_val.get("snapshot_id")
+            mutation = raw_val
+            diff_obj: Any = raw_val.get("diff", ())
+        elif isinstance(raw_val, tuple) and len(raw_val) == 2:
+            new_snap, _receipt = raw_val
+            cand_id = getattr(new_snap, "snapshot_id", None)
+            snapshot = cand_id if cand_id and cand_id != parent else None
+            diff_obj = ()
+            if snapshot is not None:
+                rt_state = getattr(self.runtime, "state", None)
+                diff_fn = getattr(rt_state, "diff", None) if rt_state is not None else None
+                if callable(diff_fn):
+                    diff_obj = diff_fn(snapshot, against=parent)
+                    mutation = dict(snapshot_id=snapshot, diff=encode(diff_obj.files))
+                else:
+                    mutation = dict(snapshot_id=snapshot, diff=[])
+            else:
+                mutation = dict(snapshot_id=None, diff=[])
+        else:
+            snapshot = getattr(raw_val, "snapshot_id", None)
+            mutation = dict(snapshot_id=snapshot, diff=[])
+            diff_obj = ()
+
         if snapshot is None:
             self._reject(node_id, "failed", "no_candidate_change", stage="optimize")
             return []
-        parent = self.tree.node(attempt.get("base")).snapshot_id
         report = self.runtime.evaluation_report(attempt.get("ref"))
         self.runtime.record_candidate(node_id, parent, mutation, report, reference_evaluations=[attempt.get("ref")])
         attempt["snapshot"] = snapshot
@@ -775,8 +844,23 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if snapshot in admitted_snaps or (content_hash and content_hash in admitted_hashes):
             self._reject(node_id, "rejected_filter", "duplicate_snapshot")
             return []
-        context = self.runtime.context(node_id, baseline=report)
-        return [self._call("filter", node_id, parent=parent, ctx=context, mutation=mutation, report=report, history=())]
+        key = f"{node_id}:filter"
+        self.state.get("work")[key] = ("filter", node_id, None, None)
+        return [
+            dict(
+                kind="compute",
+                key=key,
+                slot="filter",
+                role="filter",
+                target_snapshot_id=snapshot,
+                request=FilterInput(
+                    parent=self.runtime.view(parent),
+                    candidate=self.runtime.view(snapshot),
+                    diff=diff_obj,
+                    rollout=report,
+                ),
+            )
+        ]
 
     def _reject(self, node_id: str, status: str, reason: str, *, stage: str | None = None) -> None:
         attempt = self.state.get("attempts").get(node_id)

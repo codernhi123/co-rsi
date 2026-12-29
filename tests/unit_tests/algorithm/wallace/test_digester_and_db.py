@@ -638,7 +638,7 @@ def test_task_database_concurrent_wal_writers_and_readers(tmp_path: Path) -> Non
 
 def test_digester_propagates_budget_exhausted_without_swallowing(tmp_path: Path) -> None:
     from corsi.algorithm.wallace.operators.diagnose.wallace_digester import WallaceDigester
-    from corsi.contracts.interfaces import DiagnoseContext, ScopeView
+    from corsi.contracts.models import DiagnoseInput, OperatorContext, ScopeView
     from corsi.substrate.metering.llm_meter import BudgetExhausted
 
     async def _budget_chat(_messages: list[dict[str, str]]) -> str:
@@ -695,14 +695,18 @@ def test_digester_propagates_budget_exhausted_without_swallowing(tmp_path: Path)
             }
         ],
     }
-    ctx = DiagnoseContext(
+    ctx = OperatorContext(
         call_id="d1",
         config={"component_state_dir": str(tmp_path / "diag_state")},
-        inputs={"wallace_digest_batch": [{"node_id": "n1", "task_id": "t1", "passed_episode": "", "item": item}]},
-        model=_BudgetModel(),
+        llm=_BudgetModel(),
+    )
+    req = DiagnoseInput(
+        parent=ScopeView("s0", {}),
+        rollout={"snapshot_id": "s0"},
+        stage_notes={"wallace_digest_batch": [{"node_id": "n1", "task_id": "t1", "passed_episode": "", "item": item}]},
     )
     with pytest.raises(BudgetExhausted):
-        digester.diagnose(ScopeView("s0", {}), {"snapshot_id": "s0"}, ctx)
+        digester.run(req, ctx)
 
 
 def test_digester_summary_failure_does_not_poison_db_and_retries_cleanly(tmp_path: Path) -> None:
@@ -833,9 +837,14 @@ def test_wallace_digester_rejects_legacy_batch_file() -> None:
     from types import SimpleNamespace
 
     from corsi.algorithm.wallace.operators.diagnose.wallace_digester import WallaceDigester
-    from corsi.contracts.interfaces import DiagnoseContext
+    from corsi.contracts.models import DiagnoseInput, OperatorContext
 
     digester = WallaceDigester()
-    ctx = DiagnoseContext(call_id="d1", config={}, inputs={"wallace_batch_file": "/tmp/legacy.json"})
+    ctx = OperatorContext(call_id="d1", config={})
+    req = DiagnoseInput(
+        parent=SimpleNamespace(snapshot_id="s1", files={}),
+        rollout={"items": []},
+        stage_notes={"wallace_batch_file": "/tmp/legacy.json"},
+    )
     with pytest.raises(ValueError, match="wallace_batch_file is no longer supported"):
-        digester.diagnose(SimpleNamespace(snapshot_id="s1", files={}), {"items": []}, ctx)
+        digester.run(req, ctx)

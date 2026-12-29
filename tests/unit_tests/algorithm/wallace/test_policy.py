@@ -720,7 +720,6 @@ def test_wrs_sampling_lineage_error_handling_and_orchestrator_digester_queue():
     from corsi.algorithm.wallace.lineage import read_edits, read_notes
     from corsi.algorithm.wallace.orchestrator import _digest_key, _Run
     from corsi.algorithm.wallace.sampling import NodeStanding, priorities
-    from corsi.contracts.interfaces import DiagnoseContext
     from corsi.contracts.validation import InvalidOperatorOutput
     from corsi.substrate.metering.llm_meter import BudgetExhausted
 
@@ -822,8 +821,7 @@ def test_wrs_sampling_lineage_error_handling_and_orchestrator_digester_queue():
     }
     run.runtime = SimpleNamespace(
         stop_reason=lambda: None,
-        context=lambda attempt, baseline=None: DiagnoseContext(call_id=attempt, config={}, inputs={}),
-        view=lambda sid: SimpleNamespace(files={"prompts/system.md": b"sys"}),
+        view=lambda sid: SimpleNamespace(snapshot_id=sid, files={"prompts/system.md": b"sys"}),
         evaluation_report=lambda eid: {
             "evaluation_id": eid,
             "split": "train",
@@ -838,7 +836,9 @@ def test_wrs_sampling_lineage_error_handling_and_orchestrator_digester_queue():
 
     reqs = run._dispatch_digests()
     assert len(reqs) == 1
-    batch = reqs[0]["stage_input"]["ctx"].inputs["wallace_digest_batch"]
+    assert reqs[0]["kind"] == "compute"
+    assert reqs[0]["slot"] == "diagnose"
+    batch = reqs[0]["request"].stage_notes["wallace_digest_batch"]
     # Global cap of 2 respected, and priority 0 (draw_digests) preempts priority 1 (background).
     assert len(batch) == 2
     assert all(entry["node_id"] == SEED for entry in batch)
@@ -945,7 +945,6 @@ def test_batch2_measurement_inconclusive_config_path_db_pin_and_checkpoint_cover
     from corsi.algorithm.wallace.measurement import triage_keeps
     from corsi.algorithm.wallace.operators.optimize.wallace_proposer import _cfg_int
     from corsi.algorithm.wallace.orchestrator import _digest_key, _Run
-    from corsi.contracts.interfaces import DiagnoseContext
     from corsi.substrate.configuration import ConfigurationError
     from corsi.substrate.metering.model_client import AgentCoreClient
 
@@ -1022,8 +1021,7 @@ def test_batch2_measurement_inconclusive_config_path_db_pin_and_checkpoint_cover
         commit_round=lambda *a, **kw: None,
         record=lambda *a, **kw: None,
         evaluation_report=lambda eid: {"evaluation_id": eid, "split": "train", "complete": True, "items": []},
-        view=lambda sid: SimpleNamespace(files={}),
-        context=lambda attempt, baseline=None: DiagnoseContext(call_id=attempt, config={}, inputs={}),
+        view=lambda sid: SimpleNamespace(snapshot_id=sid, files={}),
     )
     run._settle(n2_id)
     assert committed_decisions == []
@@ -1052,8 +1050,9 @@ def test_batch2_measurement_inconclusive_config_path_db_pin_and_checkpoint_cover
     }
     reqs = run._dispatch_digests()
     assert len(reqs) == 1
-    assert "wallace_db_dir" not in reqs[0]["stage_input"]["ctx"].inputs
-    assert "wallace_batch_file" not in reqs[0]["stage_input"]["ctx"].inputs
+    stage_notes = reqs[0]["request"].stage_notes
+    assert "wallace_db_dir" not in stage_notes
+    assert "wallace_batch_file" not in stage_notes
 
     # Persistent diagnose failure tracks failure count and unblocks waiting draws with no required digests.
     dkey = reqs[0]["key"]
@@ -1119,8 +1118,8 @@ def test_d15_named_worker_models_and_run_seed_inheritance(tmp_path, monkeypatch)
         _shuffle_focus_tasks,
     )
     from corsi.application.harness import _recipe, _worker_named_models
-    from corsi.contracts.interfaces import CandidateWorkspace, DiagnoseContext, OptimizeContext
-    from corsi.contracts.models import DiagnosisReport
+    from corsi.contracts.interfaces import CandidateWorkspace
+    from corsi.contracts.models import DiagnoseInput, EditTask, OperatorContext
     from corsi.harness.registry import harness as get_harness
     from corsi.kernel.dispatch.worker_model import build_models
     from corsi.kernel.recipe import normalize_recipe
@@ -1314,17 +1313,23 @@ def test_d15_named_worker_models_and_run_seed_inheritance(tmp_path, monkeypatch)
             }
         ],
     }
-    diag_ctx = DiagnoseContext(
+    diag_ctx = OperatorContext(
         call_id="diag-1",
         config={"component_state_dir": str(tmp_path / "diag_state")},
-        inputs={
-            "wallace_digest_batch": [{"node_id": "seed", "task_id": "t1", "passed_episode": "", "item": item}],
-            "wallace_primary_metric": "correct",
-        },
-        model=_TagModel("main-model"),
+        llm=_TagModel("main-model"),
         models={"digester": _TagModel("digester-model")},
     )
-    digester.diagnose(SimpleNamespace(snapshot_id="s0"), {"snapshot_id": "s0"}, diag_ctx)
+    digester.run(
+        DiagnoseInput(
+            parent=SimpleNamespace(snapshot_id="s0"),
+            rollout={"snapshot_id": "s0"},
+            stage_notes={
+                "wallace_digest_batch": [{"node_id": "seed", "task_id": "t1", "passed_episode": "", "item": item}],
+                "wallace_primary_metric": "correct",
+            },
+        ),
+        diag_ctx,
+    )
     assert used_models and all(name == "digester-model" for name in used_models)
 
     # 4. WallaceAgentProposer routes ResearchSubagent through ctx.models["research"] and inherits wallace_run_seed
@@ -1362,6 +1367,8 @@ def test_d15_named_worker_models_and_run_seed_inheritance(tmp_path, monkeypatch)
             return AssistantMessage(content="No edits.")
 
     class _RoWs(CandidateWorkspace):
+        parent_id = "s0"
+
         def __init__(self):
             self._files = {"agent.yaml": b"prompts:\n  system: prompts/system.md\n", "prompts/system.md": b"sys\n"}
 
@@ -1383,21 +1390,27 @@ def test_d15_named_worker_models_and_run_seed_inheritance(tmp_path, monkeypatch)
     proposer = WallaceAgentProposer(layout="liteagent", max_iterations=4, warning_turns=1)
     assert proposer.cfg.get("random_seed") is None
 
-    opt_ctx = OptimizeContext(
+    opt_ctx = OperatorContext(
         call_id="opt-1",
         config={"component_state_dir": str(tmp_path / "opt_state")},
-        inputs={
-            "wallace_candidate_id": "attempt-00000001",
-            "wallace_parent_node_id": "seed",
-            "wallace_focus_tasks": ["t1", "t2", "t3", "t4"],
-            "wallace_run_seed": 77,
-            "wallace_parent_results": {t: {"passes": 0, "episodes": 4} for t in ("t1", "t2", "t3", "t4")},
-            "wallace_focus_digests": {"t1": "D1"},
-        },
-        model=_RoleModel("main"),
+        llm=_RoleModel("main"),
         models={"research": _RoleModel("research")},
     )
-    proposer.optimize(_RoWs(), DiagnosisReport(parent_snapshot_id="s0", summary="s"), opt_ctx)
+    proposer.edit(
+        _RoWs(),
+        EditTask(
+            instruction="s",
+            stage_notes={
+                "wallace_candidate_id": "attempt-00000001",
+                "wallace_parent_node_id": "seed",
+                "wallace_focus_tasks": ["t1", "t2", "t3", "t4"],
+                "wallace_run_seed": 77,
+                "wallace_parent_results": {t: {"passes": 0, "episodes": 4} for t in ("t1", "t2", "t3", "t4")},
+                "wallace_focus_digests": {"t1": "D1"},
+            },
+        ),
+        opt_ctx,
+    )
     assert role_calls["research"] == 1
     assert role_calls["main"] >= 2
     expected_focus = _shuffle_focus_tasks(["t1", "t2", "t3", "t4"], random_seed=77, candidate_id="attempt-00000001")

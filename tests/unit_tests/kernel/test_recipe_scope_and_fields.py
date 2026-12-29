@@ -284,11 +284,10 @@ def test_retired_experiments_directory_lint_rejects_files(tmp_path):
 
 
 def test_named_worker_models_recipe_validation_and_shared_meter(tmp_path, monkeypatch):
-    from corsi.contracts.interfaces import DiagnoseContext, OptimizeContext
+    from corsi.contracts.models import OperatorContext
     from corsi.kernel.dispatch.worker_model import build_models
 
-    assert dict(DiagnoseContext(call_id="d1", config={}).models) == {}
-    assert dict(OptimizeContext(call_id="o1", config={}).models) == {}
+    assert dict(OperatorContext(call_id="d1", config={}).models) == {}
 
     legacy = offline_recipe()
     legacy["target"]["source"] = str((tmp_path / "seed").resolve())
