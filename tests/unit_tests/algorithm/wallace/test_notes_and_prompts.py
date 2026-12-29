@@ -259,7 +259,7 @@ def test_api_reference_lookup_and_examples_pass_static_checks() -> None:
     assert b"_jev_skip_tool_result" in lite_rail
     assert b'["_skip_tool"]' not in lite_rail
     lite_files = {
-        "agent.yaml": b"prompts:\n  system: prompts/system.md\ntools:\n  - json_check\nrails:\n  - repeated_call\n",
+        "agent.yaml": b"prompts:\n  system: prompts/system.md\ntools:\n  - check_json\nrails:\n  - repeated_call\n",
         "prompts/system.md": b"You are a helpful agent.\n",
         "tools/json_check.py": lite_tool,
         "rails/repeated_call.py": lite_rail,
