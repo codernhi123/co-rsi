@@ -45,6 +45,7 @@ from corsi.substrate.sandbox.control.ledger import LedgerStore
 from corsi.substrate.sandbox.control.runner import SandboxRunner, SandboxRunRequest
 from corsi.substrate.sandbox.egress.metering import EgressLease, LeaseProvider, MeteringReceipt
 from corsi.substrate.sandbox.egress.vault import EgressVaultServer
+from corsi.substrate.sandbox.errors import SandboxError, SandboxHandoffError
 from corsi.substrate.sandbox.payload import pack_relative_tar
 from corsi.substrate.sandbox.target_runner import SandboxStageAOptions, run_sandbox_stage_a
 from tests.support.sandbox_backend_contract import run_admission_contract_suite
@@ -700,3 +701,75 @@ def test_sandbox_environment_and_external_control_plane_spi_ownership(tmp_path: 
     # Externally owned control-plane services must NOT be stopped/closed by session exit.
     assert ext_ledger.closed is False
     assert ext_vault.stopped is False
+
+
+@pytest.mark.parametrize(
+    ("handoff_mode", "handoff_error", "expected_retryable"),
+    [
+        ("snapshot", TimeoutError("commit timed out"), True),
+        ("bundle", SandboxError("bad archive"), False),
+    ],
+)
+def test_stage_a_handoff_failure_preserves_token_usage_and_cleans_up(
+    handoff_mode: str,
+    handoff_error: Exception,
+    expected_retryable: bool,
+) -> None:
+    class _FailingSnapshotBackend(_SnapshotRoutedBackend):
+        async def snapshot(self, handle_id: str) -> str:
+            del handle_id
+            raise handoff_error
+
+    class _FailingBundleBackend(_InMemoryRoutedBackend):
+        async def copy_out(self, handle_id: str, paths: Any) -> tuple[bytes, dict[str, Any]]:
+            del handle_id, paths
+            raise handoff_error
+
+    class _TrackingAdmission:
+        def __init__(self) -> None:
+            self.released: list[str] = []
+
+        async def acquire(self, spec: SandboxSpec, *, queue_timeout_sec: float | None = None) -> PlacementTicket:
+            del spec, queue_timeout_sec
+            return PlacementTicket(ticket_id="ticket-handoff", node_id="node-1")
+
+        async def release(self, ticket: PlacementTicket) -> None:
+            self.released.append(ticket.ticket_id)
+
+    backend = _FailingSnapshotBackend() if handoff_mode == "snapshot" else _FailingBundleBackend()
+    vault = _ExternalLeaseProvider()
+    ledger = _InMemoryLedgerStore()
+    admission = _TrackingAdmission()
+
+    with pytest.raises(SandboxHandoffError) as exc_info:
+        asyncio.run(
+            run_sandbox_stage_a(
+                backend,
+                SandboxStageAOptions(
+                    run_id="run-ext",
+                    execution_id="exec-handoff",
+                    snapshot_id="snap-h",
+                    task_id="task-h",
+                    agent_argv=("echo", "ok"),
+                    image="python:3.11.5-slim",
+                    handoff_mode=handoff_mode,  # type: ignore[arg-type]
+                    candidate_network_mode="egress-gateway",
+                    upstream_model="demo-model",
+                ),
+                vault=vault,
+                ledger=ledger,
+                admission=admission,
+            )
+        )
+
+    err = exc_info.value
+    assert err.handoff_mode == handoff_mode
+    assert err.retryable is expected_retryable
+    assert err.cleanup_confirmed is True
+    assert err.exec_result is not None and err.exec_result.exit_code == 0
+    assert err.metering_receipt is not None and err.metering_receipt.physical_calls == 1
+    assert err.token_usage is not None
+    assert err.token_usage["model"] == "demo-model"
+    assert err.token_usage["usage"] == {"input_tokens": 10, "output_tokens": 5}
+    assert len(backend.destroyed_ids) == 1
+    assert admission.released == ["ticket-handoff"]

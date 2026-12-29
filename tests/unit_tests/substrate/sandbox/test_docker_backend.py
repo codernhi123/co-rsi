@@ -694,3 +694,68 @@ def test_docker_backend_tool_mount_validation_and_readonly_bind_mount(
         assert "export PATH='/opt/corsi-harness/bin:/opt/corsi-harness'\"${PATH:+:$PATH}\"" in shell_cmd
     finally:
         asyncio.run(backend.destroy(hid))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("method", "path", "archive", "explicit_timeout", "expected_timeout"),
+    [
+        ("GET", "/info", False, None, 10),
+        ("GET", "/version", False, None, 10),
+        ("GET", "/containers/cid-1/json", False, None, 10),
+        ("GET", "/exec/eid-1/json", False, None, 10),
+        ("POST", "/containers/cid-1/exec", False, None, 10),
+        ("POST", "/containers/cid-1/kill", False, None, 10),
+        ("POST", "/networks/create", False, None, 30),
+        ("POST", "/containers/create?name=demo", False, None, 30),
+        ("POST", "/containers/cid-1/start", False, None, 30),
+        ("DELETE", "/containers/cid-1?force=1&v=1", False, None, 30),
+        ("DELETE", "/images/corsi-snap%3As1?force=1", False, None, 30),
+        ("DELETE", "/networks/net-1", False, None, 30),
+        ("GET", "/containers/cid-1/archive?path=%2Fworkspace", False, None, 60),
+        ("PUT", "/containers/cid-1/archive?path=%2Fworkspace", True, None, 60),
+        ("POST", "/commit?container=cid-1&repo=corsi-snap&tag=s1", False, None, 120),
+        ("POST", "/exec/eid-1/start", False, 17, 17),
+        ("GET", "/info", False, 3, 3),
+    ],
+)
+def test_docker_api_four_tier_default_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    archive: bool,
+    explicit_timeout: float | None,
+    expected_timeout: float,
+) -> None:
+    import corsi.substrate.sandbox.docker_api as docker_api_mod
+
+    seen: list[float | None] = []
+
+    class _FakeResponse:
+        status = 200
+
+        def read(self, _limit: int) -> bytes:
+            return b"{}"
+
+    class _FakeConnection:
+        def __init__(self, _host: str, *, timeout: float | None = None) -> None:
+            seen.append(timeout)
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def getresponse(self) -> _FakeResponse:
+            return _FakeResponse()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(docker_api_mod, "_Connection", _FakeConnection)
+    api = docker_api_mod.DockerAPI()
+    body = b"tar" if archive else ({"k": "v"} if method == "POST" else None)
+    api.request(method, path, body, archive=archive, timeout=explicit_timeout)
+    assert seen[-1] == expected_timeout
+
+    if not archive:
+        api.json(method, path, body, timeout=explicit_timeout)
+        assert seen[-1] == expected_timeout

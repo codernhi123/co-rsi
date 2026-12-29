@@ -611,6 +611,115 @@ class TestRealSmokeHelper(unittest.TestCase):
             self.assertEqual(oci["status"], "FAIL")
             self.assertIn("docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .", oci["reason"])
 
+    def test_resolve_candidate_python_preserves_venv_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            venv_bin = root / "venv" / "bin"
+            venv_bin.mkdir(parents=True)
+            py_link = venv_bin / "python"
+            py_link.symlink_to(sys.executable)
+            corsi_bin = venv_bin / "corsi"
+            corsi_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            captured: dict[str, Path] = {}
+
+            def fake_batch(opts, *_args, **_kwargs):
+                captured["python"] = opts.venv_python
+                captured["corsi"] = opts.venv_corsi
+                return {"overall": "PASS", "results": []}
+
+            creds = HELPER.ModelCredentials(
+                api_key="sk-test-123456",
+                api_base="https://llm.example.test/v1",
+                model="demo",
+                worker_model="demo",
+                source="test",
+            )
+            with (
+                mock.patch.object(HELPER, "load_credentials", return_value=creds),
+                mock.patch.object(HELPER, "execute_smoke_batch", side_effect=fake_batch),
+            ):
+                rc = HELPER.main(
+                    [
+                        "run",
+                        "--python",
+                        str(py_link),
+                        "--scenarios",
+                        "agent-hello",
+                        "--output-dir",
+                        str(root / "out"),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(captured["python"], py_link)
+            self.assertEqual(captured["corsi"], corsi_bin)
+
+    def test_agent_jiuwenswarm_runs_baseline_evaluate(self) -> None:
+        spec = HELPER.SPEC_BY_ID["agent-jiuwenswarm"]
+        self.assertEqual(spec.default_rounds, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            examples_dir = root / "examples"
+            examples_dir.mkdir()
+            opts = HELPER.RunOptions(
+                venv_python=Path(sys.executable),
+                venv_corsi=Path("/fake/corsi"),
+                examples_dir=examples_dir,
+                scratch_root=root / "ws",
+                output_dir=root / "out",
+                credentials=HELPER.ModelCredentials(
+                    api_key="sk-test-123456",
+                    api_base="https://llm.example.test/v1",
+                    model="demo",
+                    worker_model="demo",
+                    source="test",
+                ),
+                preset=None,
+                max_attempts=None,
+                timeout_s=30,
+                token_limit=None,
+                cost_limit=None,
+                dataset_cache=None,
+                sentinel_secret=None,
+            )
+            commands: list[list[str]] = []
+
+            def fake_run(cmd, **_kwargs):
+                commands.append(list(cmd))
+                if len(cmd) >= 3 and cmd[1:3] == ["example", "fetch"]:
+                    dest = Path(cmd[cmd.index("--dest") + 1])
+                    dest.mkdir(parents=True, exist_ok=True)
+                    (dest / "recipe.yaml").write_text(
+                        yaml.safe_dump(
+                            {
+                                "name": "hello",
+                                "target": {"kind": "agent", "backend": "liteagent"},
+                                "orchestrator": {"use": "evaluation"},
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(HELPER.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(
+                    HELPER,
+                    "_read_report_and_checkpoint",
+                    return_value=({"metrics": {"correctness": 1.0}, "versions": [{"id": "v0"}]}, True),
+                ),
+            ):
+                HELPER.execute_smoke_batch(
+                    opts,
+                    ["agent-jiuwenswarm"],
+                    custom_recipes=[],
+                    workers=1,
+                    skip_lab_check=True,
+                )
+
+            cli_verbs = [cmd[1] for cmd in commands if cmd[0] == "/fake/corsi"]
+            self.assertIn("evaluate", cli_verbs)
+            self.assertNotIn("run", cli_verbs)
+
 
 if __name__ == "__main__":
     unittest.main()

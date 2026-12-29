@@ -9,6 +9,41 @@ from contextlib import contextmanager, suppress
 
 from .payload import MAX_INLINE_WIRE_BYTES
 
+DEFAULT_CONTROL_TIMEOUT = 10
+DEFAULT_LIFECYCLE_TIMEOUT = 30
+DEFAULT_ARCHIVE_TIMEOUT = 60
+DEFAULT_COMMIT_TIMEOUT = 120
+
+
+def _is_archive_request(verb: str, endpoint: str, *, archive: bool) -> bool:
+    if archive:
+        return True
+    if verb not in ("GET", "PUT"):
+        return False
+    return endpoint.startswith("/containers/") and endpoint.endswith("/archive")
+
+
+def _is_lifecycle_request(verb: str, endpoint: str) -> bool:
+    if verb == "DELETE":
+        return endpoint.startswith(("/containers/", "/images/", "/networks/"))
+    if verb != "POST":
+        return False
+    if endpoint in ("/networks/create", "/containers/create"):
+        return True
+    return endpoint.startswith("/containers/") and endpoint.endswith("/start")
+
+
+def _default_timeout(method: str, path: str, *, archive: bool = False) -> float:
+    verb = method.upper()
+    endpoint = path.partition("?")[0]
+    if verb == "POST" and endpoint == "/commit":
+        return DEFAULT_COMMIT_TIMEOUT
+    if _is_archive_request(verb, endpoint, archive=archive):
+        return DEFAULT_ARCHIVE_TIMEOUT
+    if _is_lifecycle_request(verb, endpoint):
+        return DEFAULT_LIFECYCLE_TIMEOUT
+    return DEFAULT_CONTROL_TIMEOUT
+
 
 def _docker_socket_path() -> str:
     raw = os.environ.get("DOCKER_HOST", "").strip()
@@ -58,8 +93,7 @@ class DockerAPI:
     @staticmethod
     def request(method, path, body=None, *, archive=False, timeout=None):
         if timeout is None:
-            creating = method == "POST" and path.partition("?")[0] in ("/networks/create", "/containers/create")
-            timeout = 12 if creating else 5
+            timeout = _default_timeout(method, path, archive=archive)
         connection = _Connection("localhost", timeout=timeout)
         try:
             payload = body if archive else json.dumps(body).encode() if body is not None else None
@@ -79,6 +113,6 @@ class DockerAPI:
         finally:
             connection.close()
 
-    def json(self, method, path, body=None):
-        raw = self.request(method, path, body)
+    def json(self, method, path, body=None, *, timeout=None):
+        raw = self.request(method, path, body, timeout=timeout)
         return json.loads(raw) if raw else {}

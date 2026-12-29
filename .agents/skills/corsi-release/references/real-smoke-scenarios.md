@@ -44,7 +44,7 @@
 | `game` | `game-tank-baseline` | 0（基线） | `example fetch tank_arena`（`baseline.yaml`） | 仅需本机 Node `>= 22.13`（免模型免容器）；验证评测与 `corsi.adapters.target.games.showcase` 回放 |
 | `game` | `game-group-evolve` | 1 轮 | `example fetch tank_arena`（`artifact_group` + `group_lexicographic`） | 需 Linux `x86_64` + Landlock + OCI + `corsi-runtime-base:local` 宿主人工容器化触发 |
 | `runtime` | `agent-liteagent-oci` | 0（基线） | `example fetch hello_world` + `corsi-liteagent:latest` | 需 `docker`/`podman`/`nerdctl` 与预构建镜像；容器内实跑 `liteagent-acp --help` 与 `plan`/`evaluate`，宿主机复读报告与 checkpoint |
-| `runtime` | `agent-jiuwenswarm` | 1 轮 | `example fetch hello_world` + `jiuwenswarm` | 仅原生 Linux `x86_64` 且已准备 `jiuwenswarm` 环境可选 |
+| `runtime` | `agent-jiuwenswarm` | 0（基线） | `example fetch hello_world` + `jiuwenswarm` | 仅原生 Linux `x86_64` 且已准备 `jiuwenswarm` 环境可选 |
 
 每批执行结束后，脚本自动追加两项全局底线核验：
 

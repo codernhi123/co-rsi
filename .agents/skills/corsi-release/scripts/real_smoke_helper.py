@@ -255,7 +255,7 @@ SCENARIO_SPECS: tuple[ScenarioSpec, ...] = (
     ScenarioSpec(
         scenario_id="agent-jiuwenswarm",
         category="runtime",
-        default_rounds=1,
+        default_rounds=0,
         kind="agent",
         source="example:hello_world",
         requires_llm=True,
@@ -1509,7 +1509,11 @@ def _execute_builtin_scenario(spec: ScenarioSpec, opts: RunOptions) -> ScenarioR
             )
 
             cache_args = ["--dataset-cache", str(opts.dataset_cache)] if opts.dataset_cache else []
-            if spec.default_rounds == 0 and spec.scenario_id in ("agent-hello", "agent-liteagent-oci"):
+            if spec.default_rounds == 0 and spec.scenario_id in (
+                "agent-hello",
+                "agent-liteagent-oci",
+                "agent-jiuwenswarm",
+            ):
                 _run_logged(
                     [corsi, "evaluate", "--config", str(recipe_path), "--output", str(run_dir), *cache_args],
                     cwd=workspace_dir,
@@ -1741,7 +1745,7 @@ def _resolve_candidate_python(
     online: bool,
 ) -> tuple[Path, Path]:
     if python_arg is not None:
-        py = python_arg.expanduser().resolve()
+        py = Path(os.path.abspath(python_arg.expanduser()))
         if not py.is_file():
             raise FileNotFoundError(f"--python executable not found: {py}")
         corsi = py.parent / "corsi"

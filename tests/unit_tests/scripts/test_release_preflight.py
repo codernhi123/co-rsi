@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import tarfile
 import zipfile
 from pathlib import Path
@@ -98,13 +100,26 @@ def test_check_twine_behavior_when_missing(monkeypatch: pytest.MonkeyPatch, tmp_
         release_preflight.check_twine(wheel, sdist, required=True, online=False, uv_bin="uv")
 
 
-def test_main_release_mode_fails_fast_on_develop_repo(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_release_mode_fails_fast_on_develop_repo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "corsi").mkdir(parents=True)
+    for asset in ("pyproject.toml", "uv.lock", "README.md", "LICENSE", "Third_Party_Open_Source_Software_Notice.txt"):
+        shutil.copy2(release_preflight.ROOT / asset, fake_repo / asset)
+    pyproject_path = fake_repo / "pyproject.toml"
+    pyproject_text = pyproject_path.read_text(encoding="utf-8")
+    pyproject_path.write_text(
+        re.sub(r'mode = "(?:develop|release)"', 'mode = "develop"', pyproject_text, count=1),
+        encoding="utf-8",
+    )
+    (fake_repo / "corsi" / "__init__.py").write_text('__version__ = "0.1.0.dev0"\n', encoding="utf-8")
+
     called = {"build": False}
 
     def _unexpected_build(*args, **kwargs):
         called["build"] = True
         raise AssertionError("build_distributions must not run when dependency mode audit fails")
 
+    monkeypatch.setattr(release_preflight, "ROOT", fake_repo)
     monkeypatch.setattr(release_preflight, "build_distributions", _unexpected_build)
     with pytest.raises(RuntimeError, match="Dependency mode audit failed"):
         release_preflight.main(["--mode", "release"])
