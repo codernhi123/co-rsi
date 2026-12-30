@@ -344,6 +344,22 @@ examples:
       - README.md
       - recipe.yaml
 
+  workbuddy_office:
+    name: workbuddy_office
+    title: WorkBuddy-Bench Office v1.0
+    summary: Evaluate 50 Office tasks or evolve a sandbox agent prompt with GEPA.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    path: examples/workbuddy_office
+    recipe: examples/workbuddy_office/eval50.yaml
+    archive: corsi-example-workbuddy_office-{version}.tar.gz
+    required_files:
+      - README.md
+      - eval50.yaml
+      - evolution.yaml
+
   workspace_quickstart:
     name: workspace_quickstart
     title: Workspace Quickstart (Pure Python)

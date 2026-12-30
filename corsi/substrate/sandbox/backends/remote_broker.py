@@ -164,7 +164,11 @@ class RemoteBrokerBackend:
             timed_out=bool(res.get("timed_out", False)),
         )
 
-    async def copy_out(self, handle_id: str, paths: Sequence[str]) -> tuple[bytes, dict]:
+    async def copy_out(
+        self, handle_id: str, paths: Sequence[str], *, allow_nested_git: bool = False
+    ) -> tuple[bytes, dict]:
+        if allow_nested_git:
+            raise NotImplementedError("Full workspace export requires a snapshot backend")
         handle = self._handles.get(handle_id)
         if handle is None:
             raise KeyError(f"Unknown remote sandbox handle: {handle_id!r}")

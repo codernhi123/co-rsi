@@ -249,8 +249,11 @@ def transfer_inputs(
     if normalize_config is None:
         from corsi.kernel.recipe import normalize_target_adapter_config
 
-        normalize_config = normalize_target_adapter_config
-    candidate_adapter_config = normalize_config(adapter["config"], candidate_root / "input")
+        candidate_adapter_config = normalize_target_adapter_config(
+            adapter["config"], candidate_root / "input", reference=target_reference(adapter)
+        )
+    else:
+        candidate_adapter_config = normalize_config(adapter["config"], candidate_root / "input")
     require(
         target_reference(adapter) == target_reference(provenance["target_adapter"])
         and candidate_adapter_config == provenance["target_adapter"]["config"],

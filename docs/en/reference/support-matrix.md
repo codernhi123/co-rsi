@@ -10,7 +10,7 @@ Co-RSI `v0.1.0` defines release commitments orthogonally across **Maturity (`GA`
 | **Optional LiteAgent OCI image** (`containers/liteagent.Dockerfile`) | **GA** | Built-in template | Optional + OCI CLI | Built on demand via `docker`/`podman`/`nerdctl`; default zero-image ACP needs no image |
 | **Standalone workbench** (`corsi-lab`) | **GA** | Built-in | Core | Runs in any workspace directory (including empty dirs) with bundled static UI and `/api/experiment-assistant` ACP planner |
 | **Built-in `init` scaffold** (`SearchQA smoke` + `LiteAgent` + `GEPA`) | **GA** | Built-in | Core | `corsi init --dir <dir>` creates an offline-ready starter workspace with zero example archive dependency |
-| **GA examples** (`hello_world`, `searchqa`, `aime`, `workspace_quickstart`) | **GA** | Fetch (`SHA-256`) | Core | All 24 official examples are fetched and digest-verified on demand via `corsi example fetch` |
+| **GA examples** (`hello_world`, `searchqa`, `aime`, `workspace_quickstart`) | **GA** | Fetch (`SHA-256`) | Core | All 25 official examples are fetched and digest-verified on demand via `corsi example fetch` |
 | **Core QA benchmarks** (`hotpotqa`, `nq`, `triviaqa`, `musique`) | **GA** | Built-in | Core | Shared JSONL contract and EM/F1 metrics |
 | **GA algorithms** (`gepa`, `ace`, `ahe`, `opro`, `rrsi`, `skillopt`) | **GA** | Built-in | Core | 15-line `orchestrator.preset` assembly with pre-run compatibility checks |
 | **Agent Harness (GA)**: `liteagent` | **GA** | Built-in | Core | Native support on Linux x86_64 and Apple Silicon |

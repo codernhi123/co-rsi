@@ -7,7 +7,7 @@ from copy import deepcopy
 
 from corsi.adapters.benchmark.profiles import expand_benchmark_reference
 from corsi.application.evolution import ahe_path_allowed
-from corsi.application.harness import effective_resource_profile, resource_declaration
+from corsi.application.harness import effective_resource_profile, experiment_harness, resource_declaration
 from corsi.contracts.recipe import record_user_fields
 from corsi.harness.components import evolution_categories, rules
 from corsi.harness.registry import harness
@@ -26,11 +26,14 @@ def harness_defaults(
     raw_target: dict,
     evaluation_only: bool,
     minimal_mode: bool,
+    selected=None,
 ) -> tuple[str | None, dict]:
     """Return component-owned default resource profile and runtime options for a Harness."""
-    selected = harness(backend)
+    selected = selected or harness(backend)
     has_env = raw_target.get("environment") is not None
     default_resources = None
+    if selected.target_options:
+        return None, {}
     if minimal_mode and not evaluation_only:
         if backend == "liteagent":
             default_resources = "benchmark-evolution"
@@ -42,7 +45,7 @@ def harness_defaults(
     resources = raw_target.get("resources", default_resources)
     runtime_defaults: dict = {}
     wants_runtime_defaults = minimal_mode or "runtime" not in raw_target
-    if not wants_runtime_defaults:
+    if selected.direct_target or not wants_runtime_defaults:
         return default_resources, runtime_defaults
 
     if not selected.external or not has_env:
@@ -267,7 +270,8 @@ def expand_agent_recipe(
     if isinstance(target, dict) and isinstance(target.get("backend"), str):
         backend = target["backend"]
         try:
-            selected = harness(backend)
+            benchmark = evaluation.get("benchmark") if isinstance(evaluation, dict) else None
+            selected = experiment_harness(backend, benchmark)
         except ValueError:
             selected = None
         if selected is not None:
@@ -276,6 +280,7 @@ def expand_agent_recipe(
                 raw_target=raw_target,
                 evaluation_only=evaluation_only,
                 minimal_mode=has_preset,
+                selected=selected,
             )
             if default_resources is not None and "resources" not in raw_target:
                 _set_default(

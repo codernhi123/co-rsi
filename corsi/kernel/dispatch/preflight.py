@@ -19,7 +19,9 @@ from corsi.substrate.execution.supervisor import read
 from corsi.substrate.process.process_scope import ProcessProbe
 
 WORKER_TYPE = ("corsi.adapters.worker.client", "AgentClient")
+SANDBOX_TYPE = ("corsi.adapters.target.sandbox_agent", "SandboxAgentTarget")
 NATIVE_TYPES = {
+    SANDBOX_TYPE,
     ("corsi.adapters.target.local", "LocalTarget"),
     ("corsi.adapters.target.agent", "AgentTarget"),
     WORKER_TYPE,
@@ -194,7 +196,7 @@ def environment_checks(
 ):
     results = host_checks() if include_host else []
     variables, backends, images, runtimes = set(), set(), set(), []
-    local_images, process_backends = set(), set()
+    sandbox_backends, process_backends = set(), set()
     from corsi.adapters.worker.client import AgentClient
 
     # Only these known native adapters define backend/path fields. Arbitrary
@@ -219,12 +221,16 @@ def environment_checks(
                 variables.add(value)
         if path not in native_configs:
             continue
+        if native_configs[path] == SANDBOX_TYPE:
+            # Task images are supplied by the benchmark, not by the adapter.
+            backends.add(item.get("acp_backend") or "sandbox_agent")
+            sandbox_backends.add(item.get("sandbox_backend", "docker"))
+            continue
         backend = item.get("backend")
         if isinstance(backend, str):
             backends.add(backend)
         if isinstance(item.get("container_image"), str):
             images.add(item["container_image"])
-            local_images.add(item["container_image"])
         else:
             process_backends.add(backend)
             for key in ("python_executable", "source_dir", "environment"):
@@ -274,14 +280,19 @@ def environment_checks(
             remediation="Prepare the selected backend environment",
         )
     )
+    needs_docker = bool(images) or "docker" in sandbox_backends
+    container = bool(images or sandbox_backends)
+    evidence = dict(images=sorted(images))
+    if sandbox_backends:
+        evidence["sandbox_backends"] = sorted(sandbox_backends)
     results.append(
         check(
             "container.runtime",
-            "fail" if local_images and not shutil.which("docker") else "warn" if images else "skip",
-            "Local container availability requires explicit --deep" if images else "No container selected",
-            required=bool(images),
-            evidence=dict(images=sorted(images)),
-            remediation="Prepare the local Docker image; use --deep explicitly" if images else "",
+            "fail" if needs_docker and not shutil.which("docker") else "warn" if container else "skip",
+            "Container availability requires explicit --deep" if container else "No container selected",
+            required=container,
+            evidence=evidence,
+            remediation="Prepare Docker and task images; use --deep explicitly" if needs_docker else "",
         )
     )
     missing_inputs = []

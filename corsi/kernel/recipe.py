@@ -62,8 +62,12 @@ def bind_target_scoped_filter(target, operators, *, registry=None):
         bind_scoped_filter(operators, adapter["config"].get("backend", "liteagent"), registry=registry)
 
 
-def normalize_target_adapter_config(config, base_dir):
+def normalize_target_adapter_config(config, base_dir, *, reference=None):
     """Normalize target adapter configuration for read-only comparison."""
+    if reference == ("corsi.adapters.target.sandbox_agent", "SandboxAgentTarget"):
+        from corsi.adapters.target.sandbox_agent import SandboxAgentTarget
+
+        return SandboxAgentTarget.normalize_config(config, base_dir=base_dir)
     from corsi.harness.harness_options import normalize_native
 
     return normalize_native(config, base_dir)

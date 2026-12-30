@@ -31,17 +31,41 @@
     "workbuddy-office": {
       "sources": [
         "corsi/adapters/benchmark/registry.py",
-        "examples/workbuddy/pairs.jsonl",
-        "examples/workbuddy/replay.py",
-        "corsi/adapters/benchmark/workbuddy/dataset.py",
-        "corsi/adapters/benchmark/workbuddy/benchmark.py",
-        "corsi/adapters/benchmark/workbuddy/rule.py",
-        "corsi/adapters/benchmark/workbuddy/composite.py",
-        "corsi/adapters/benchmark/workbuddy/worker.py",
-        "corsi/adapters/benchmark/workbuddy/handoff.py"
+        "corsi/adapters/benchmark/workbuddy_office/",
+        "examples/workbuddy_office/"
       ],
       "tests": [
-        "tests/unit_tests/adapters/benchmark/workbuddy/"
+        "tests/unit_tests/adapters/benchmark/workbuddy_office/",
+        "tests/unit_tests/run/test_workbuddy_office_binding.py"
+      ]
+    },
+    "jiuwenswarm-sandbox-runner": {
+      "sources": [
+        "corsi/harness/jiuwenswarm/sandbox.py",
+        "corsi/harness/jiuwenswarm/sandbox_runner.py",
+        "corsi/harness/jiuwenswarm/runtime/run_agent.py",
+        "examples/workbuddy_office/jiuwenswarm/"
+      ],
+      "tests": [
+        "tests/unit_tests/harness/jiuwenswarm/test_sandbox_runner.py",
+        "tests/unit_tests/run/test_workbuddy_office_binding.py"
+      ]
+    },
+    "sandbox-recipe-and-transfer": {
+      "sources": [
+        "corsi/adapters/target/sandbox_agent.py",
+        "corsi/adapters/benchmark/binding.py",
+        "corsi/application/experiment.py",
+        "corsi/application/resource_transfer.py",
+        "corsi/kernel/recipe.py",
+        "corsi/kernel/dispatch/preflight.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/target/test_sandbox_agent.py",
+        "tests/unit_tests/run/test_sandbox_recipe_contracts.py",
+        "tests/unit_tests/run/test_sandbox_agent_experiment.py",
+        "tests/unit_tests/run/test_workbuddy_office_binding.py",
+        "tests/unit_tests/run/test_cli_transfer_and_minimal_eval.py"
       ]
     },
     "reference-score-subprocess": {

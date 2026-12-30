@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **Core CLI Workflow**: `corsi init`, `doctor`, `plan`, `prepare`, `run`, `evaluate`, and `report` with `--version` and standardized `--format json|text` output.
-- **Workspace, Example & Integration Commands**: `corsi example {list,show,fetch}` (24 official fetchable examples with SHA-256 verification and overwrite protection), `corsi harness {list,setup}`, `corsi checkpoint`, `corsi chat`, `corsi mcp serve`, `corsi liteagent-acp`, and `corsi agent`.
+- **Workspace, Example & Integration Commands**: `corsi example {list,show,fetch}` (25 official fetchable examples with SHA-256 verification and overwrite protection), `corsi harness {list,setup}`, `corsi checkpoint`, `corsi chat`, `corsi mcp serve`, `corsi liteagent-acp`, and `corsi agent`.
 - **GA Algorithm Presets**: `gepa`, `ace`, `ahe`, `opro`, `rrsi`, and `skillopt` configurable via `orchestrator.preset`.
 - **Built-in GA Benchmarks**: `hello_world`, `searchqa`, `aime`, `hotpotqa`, `nq`, `triviaqa`, `musique`, and `local_command`.
 - **GA Agent Harnesses**: Built-in `liteagent` (native on Linux `x86_64` and Apple Silicon) and `jiuwenswarm` (`linux/amd64` + Python 3.12).

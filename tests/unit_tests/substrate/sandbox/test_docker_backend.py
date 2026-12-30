@@ -8,6 +8,7 @@ import io
 import struct
 import tarfile
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -23,11 +24,12 @@ from corsi.substrate.sandbox.backends.docker_backend import (
 )
 from corsi.substrate.sandbox.backends.protocol import (
     CapacityProbeCapable,
+    CopyOutRejected,
     SandboxSpec,
     SandboxUnavailableError,
     SnapshotCapable,
 )
-from corsi.substrate.sandbox.docker_api import DockerError
+from corsi.substrate.sandbox.docker_api import DockerError, DockerResponseTooLarge
 from corsi.substrate.telemetry.observation_stream import ObservationStream
 from tests.support.sandbox_backend_contract import run_backend_contract_suite
 
@@ -694,6 +696,88 @@ def test_docker_backend_tool_mount_validation_and_readonly_bind_mount(
         assert "export PATH='/opt/corsi-harness/bin:/opt/corsi-harness'\"${PATH:+:$PATH}\"" in shell_cmd
     finally:
         asyncio.run(backend.destroy(hid))
+
+
+@pytest.mark.unit
+def test_full_workspace_export_preserves_empty_dirs_git_and_permissions():
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        for path in ("workspace", "workspace/output", "workspace/.git"):
+            directory = tarfile.TarInfo(path)
+            directory.type = tarfile.DIRTYPE
+            archive.addfile(directory)
+        head = tarfile.TarInfo("workspace/.git/HEAD")
+        head.size, head.mode = 4, 0o4755
+        archive.addfile(head, io.BytesIO(b"main"))
+    engine = _MockDockerEngine(copy_out_archive=buf.getvalue())
+    backend = DockerSandboxBackend(engine=engine)
+    handle = asyncio.run(backend.create(replace(_make_spec(), working_dir="/workspace")))
+    payload, metadata = asyncio.run(backend.copy_out(handle, ["/workspace"], allow_nested_git=True))
+    assert metadata["files"][0]["path"] == "workspace/.git/HEAD"
+    with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+        assert archive.getmember("workspace/output").isdir()
+        assert archive.getmember("workspace/.git/HEAD").mode == 0o755
+    asyncio.run(backend.copy_in(handle, payload, "/"))
+    assert next(iter(engine.container_files.values()))["workspace/.git/HEAD"] == b"main"
+    with pytest.raises(ValueError, match="nested_git_forbidden"):
+        asyncio.run(backend.copy_out(handle, ["/workspace"]))
+    engine.copy_out_archive = bytes(10240)
+    with pytest.raises(CopyOutRejected, match="root directory"):
+        asyncio.run(backend.copy_out(handle, ["/workspace"], allow_nested_git=True))
+    with pytest.raises(ValueError, match="requires /workspace"):
+        asyncio.run(backend.copy_out(handle, ["/workspace", "/etc"], allow_nested_git=True))
+    assert asyncio.run(backend.destroy(handle))
+
+
+@pytest.mark.unit
+def test_snapshot_restore_and_delete_reject_unmanaged_images():
+    backend = DockerSandboxBackend(engine=_MockDockerEngine())
+    with pytest.raises(ValueError, match="snapshot reference"):
+        asyncio.run(backend.create_offline_from_snapshot("ubuntu:latest", _make_spec()))
+    with pytest.raises(ValueError, match="snapshot reference"):
+        asyncio.run(backend.delete_snapshot("ubuntu:latest"))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kind", ["link", "oversized"])
+def test_snapshot_rejects_candidate_entries(kind):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        root = tarfile.TarInfo("workspace")
+        root.type = tarfile.DIRTYPE
+        archive.addfile(root)
+        entry = tarfile.TarInfo("workspace/result")
+        if kind == "link":
+            entry.type = tarfile.SYMTYPE
+            entry.linkname = "/etc"
+        else:
+            entry.size = 16 * 1024 * 1024 + 1
+        archive.addfile(entry, io.BytesIO(bytes(entry.size)) if entry.size else None)
+    backend = DockerSandboxBackend(engine=_MockDockerEngine(copy_out_archive=buf.getvalue()))
+    handle = asyncio.run(backend.create(replace(_make_spec(), working_dir="/workspace")))
+    with pytest.raises(CopyOutRejected, match="link_forbidden|byte limit"):
+        asyncio.run(backend.copy_out(handle, ["/workspace"], allow_nested_git=True))
+    assert asyncio.run(backend.destroy(handle))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [(DockerResponseTooLarge(), CopyOutRejected), (DockerError(500), DockerError), (ValueError(), ValueError)],
+)
+def test_snapshot_distinguishes_transport_errors(failure, expected):
+    class Engine(_MockDockerEngine):
+        def request(self, method, path, *args, **kwargs):
+            if method == "GET" and "/archive?" in path:
+                raise failure
+            return super().request(method, path, *args, **kwargs)
+
+    backend = DockerSandboxBackend(engine=Engine())
+    handle = asyncio.run(backend.create(replace(_make_spec(), working_dir="/workspace")))
+    with pytest.raises(expected) as error:
+        asyncio.run(backend.copy_out(handle, ["/workspace"], allow_nested_git=True))
+    assert type(error.value) is expected
+    assert asyncio.run(backend.destroy(handle))
 
 
 @pytest.mark.unit

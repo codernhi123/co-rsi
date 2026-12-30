@@ -24,8 +24,8 @@ def test_catalog_uses_unified_fetch_distribution_without_corsi_examples_package(
     assert list_examples(distribution="builtin") == []
     fetched = list_examples(distribution="fetch")
     names = {item["name"] for item in fetched}
-    assert len(fetched) == 24
-    assert {"hello_world", "searchqa", "aime", "workspace_quickstart"} <= names
+    assert len(fetched) == 25
+    assert {"hello_world", "searchqa", "aime", "workspace_quickstart", "workbuddy_office"} <= names
 
     ga_names = {item["name"] for item in fetched if item["maturity"] == "GA"}
     assert ga_names == {"hello_world", "searchqa", "aime", "workspace_quickstart"}
@@ -38,6 +38,17 @@ def test_catalog_uses_unified_fetch_distribution_without_corsi_examples_package(
     }
     assert (PROJECT / "examples/searchqa/smoke_data.jsonl").is_file()
     assert get_example("searchqa")["distribution"] == "fetch"
+
+
+def test_workbuddy_office_fetch_includes_both_examples_and_default_entry():
+    entry = get_example("workbuddy_office")
+    assert entry["distribution"] == "fetch"
+    assert entry["archive"] == "corsi-example-workbuddy_office-{version}.tar.gz"
+    assert entry["path"] == "examples/workbuddy_office"
+    assert entry["recipe"] == "examples/workbuddy_office/eval50.yaml"
+    assert set(entry["required_files"]) == {"README.md", "eval50.yaml", "evolution.yaml"}
+    for filename in entry["required_files"]:
+        assert (PROJECT / entry["path"] / filename).is_file()
 
 
 @pytest.mark.parametrize("name", ["hello_world", "searchqa", "aime"])

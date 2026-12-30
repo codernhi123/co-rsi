@@ -18,6 +18,7 @@ Target 执行被评估的候选，Worker 分析反馈或编辑候选。固定内
 | DeepSeek Harness RC | `dsh` | `dsh` | `dsh-source` | Broker、Messages 服务和对应运行镜像；源码模式另需 Node 构建环境。[配置入口](../how-to/setup/install.md#dsh-内核源码实验) |
 | Pi Coding Agent | `pi` | `pi` | `pi-source` | Broker、Chat Completions 服务和对应运行镜像；源码模式另需 Node 构建环境。[配置入口](../how-to/setup/install.md#pi-内核源码实验) |
 | Claude Code | `claude` | `claude` | — | Broker、Anthropic Messages 服务和对应运行镜像。[Hello World 自检](../../../examples/hello_world/README.md) |
+| Sandbox Agent | `sandbox_agent` | — | — | 在沙箱镜像中通过 `target.runtime.agent_argv` 执行自备 Agent 命令，交付工作区产物。[镜像与命令配置](../../../examples/workbuddy_office/README.md) |
 
 ## 可用的 Benchmark
 
@@ -49,8 +50,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | Natural Questions（`nq`）、TriviaQA（`triviaqa`） | 上下文问答，文本 EM/F1 | MRQA v2 格式 JSONL | [实验配置](experiment-config.md) |
 | CANNBench（`cannbench`，模式 `operator-split` 或 `fixed-operator`） | 官方编译、正确性和性能测量 | CANNBench 官方测量环境。阶段具名工具支持 Codex 和隔离 UID 下的 Pi | [CANNBench 案例](../../../examples/cannbench/README.md) |
 | Paper（`paper`） | 分章节与全文 Judge | 冻结文稿、证据及 Judge 配置 | [论文案例](../../../examples/paper_refinement/README.md) |
-| WorkBuddy Office（`workbuddy`） | 正式评估，合并官方Rule与LLM Rubric，返回综合分和通过状态 | Office v1.0单XLSX任务、Docker、官方插件和模型端点 | [评分与回放](../../../examples/workbuddy/README.md) |
-| WorkBuddy Rule（`workbuddy_rule`） | 仅用于回归和消融，执行官方确定性检查 | Office v1.0单XLSX任务和Docker | [纯规则配置](../../../examples/workbuddy/README.md) |
+| WorkBuddy-Bench Office（`workbuddy_office`） | 默认 `composite` 综合评分；`variant: rule` 仅执行规则。支持全量 50 题或 `eval50` 下用 `task_ids` 选题 | Docker；综合评分另需独立 Python 环境和模型端点 | [评测、演进与回放](../../../examples/workbuddy_office/README.md) |
 | PersonaMem-v2（`personamem`） | 16 轮 BM25 对话历史检索与阅读门控四选一个性化记忆评测（`reward`） | PersonaMem-v2 JSON 数据集与 `PersonaMemTarget` 工作区（`policy.md`） | [PersonaMem 实现](../../../corsi/adapters/benchmark/personamem/benchmark.py) |
 | 合作厨房（`kitchen`） | 四席团队得分、完成度与故障数，选择 `team` 或 `self-play` | 合作厨房策略工作区 | [厨房案例](../../../examples/kitchen_coop/README.md) |
 | 坦克竞技场（`tank`） | 局内名次、得分与策略故障数 | 坦克对战工作区 | [坦克案例](../../../examples/tank_arena/README.md) |

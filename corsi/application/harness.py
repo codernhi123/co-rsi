@@ -9,12 +9,15 @@ import yaml
 
 from corsi.adapters.benchmark.binding import (
     dataset_provider,
+    experiment_binding,
+    experiment_entry,
     experiment_name,
+    resolve_type,
     verify_dataset_inputs,
 )
 from corsi.adapters.worker.jiuwenswarm.worker import jiuwen_worker_execution
 from corsi.harness.components import backend_rules
-from corsi.harness.registry import component, harness, load_managed_environment, resolve
+from corsi.harness.registry import component, harness, load_managed_environment, resolve, task_harness
 from corsi.harness.worker_options import ahe_edit_budgets
 from corsi.harness.worker_options import configure_recipe_editor as configure_recipe_editor
 from corsi.kernel.recipe import bind_scoped_filter as bind_scoped_filter
@@ -23,8 +26,19 @@ from corsi.kernel.recipe import bind_target_scoped_filter as bind_target_scoped_
 ACE_REFLECTION_GRADER = ("corsi.algorithm.ace.reflection_grading", "ACEReflectionBenchmark")
 
 
-def _runtime(backend, source_dir, python_executable, environment, cancelled, *, container_only=False):
+def experiment_harness(backend, benchmark):
     selected = harness(backend)
+    if not selected.sandbox_options_factory or not isinstance(benchmark, dict):
+        return selected
+    entry = experiment_entry(benchmark)
+    kind = entry.task_kind if entry else None
+    if kind is None:
+        kind = getattr(resolve_type(experiment_binding(benchmark)), "task_kind", None)
+    return task_harness(backend, kind)
+
+
+def _runtime(backend, source_dir, python_executable, environment, cancelled, *, container_only=False, selected=None):
+    selected = selected or harness(backend)
     if container_only and selected.external:
         return selected, {}
     if environment is not None:
@@ -158,8 +172,23 @@ def worker_configuration(backend, native, options, *, cancelled=None, operators=
     return worker, dict(config, **worker_native)
 
 
-def target_configuration(backend, native, options):
+def target_configuration(backend, native, options, *, selected=None):
+    selected = selected or harness(backend)
+    if selected.target_options:
+        return resolve(selected.target_options)(options)
+    if selected.direct_target:
+        return dict(options)
     return dict(options, backend=backend, **native)
+
+
+def normalize_target(backend, native, options, base_dir, *, selected=None):
+    from corsi.harness.harness_options import normalize_native_target
+
+    selected = selected or harness(backend)
+    config = target_configuration(backend, native, options, selected=selected)
+    if selected.direct_target:
+        return resolve(selected.normalize)(config, base_dir=base_dir)
+    return normalize_native_target(config, base_dir)
 
 
 def effective_resource_profile(target, scope=None):
@@ -185,6 +214,8 @@ def validate_evolution_profile(target, worker, scope, *, strategy=None, operator
     if "type" in worker:
         effective_worker(target["backend"], worker, operators=operators)
     worker_backend = effective_worker(target["backend"], worker, operators=operators)["backend"]
+    if not harness(worker_backend).worker:
+        raise ValueError(f"Harness {worker_backend} does not provide a Worker; select worker.backend")
     acp_or_container_worker = harness(worker_backend).transport == "acp" or bool(
         worker.get("container_image") and harness(worker_backend).worker
     )
@@ -260,7 +291,9 @@ def _recipe(backend, selected, native, profile, grading, *, cancelled=None, stag
             source="source",
             include=["**"],
             exclude=[],
-            adapter=component(selected.target, target_configuration(backend, native, profile["runtime"])),
+            adapter=component(
+                selected.target, target_configuration(backend, native, profile["runtime"], selected=selected)
+            ),
         ),
         worker=recipe_worker,
         scope=scope,
@@ -416,7 +449,8 @@ def prepare_profile(
     plan = profile["dataset_plan"]
     verify_dataset_inputs(plan)
     selected, native = _runtime(
-        backend, source_dir, python_executable, environment, cancelled, container_only=container_only
+        backend, source_dir, python_executable, environment, cancelled,
+        container_only=container_only, selected=experiment_harness(backend, benchmark),
     )
     root = Path(destination).resolve()
     root.mkdir(parents=True, exist_ok=False)

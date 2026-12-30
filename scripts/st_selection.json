@@ -41,6 +41,17 @@
     "**/README.*.md"
   ],
   "groups": {
+    "workbuddy-office": {
+      "sources": [
+        "corsi/adapters/benchmark/workbuddy_office/",
+        "examples/workbuddy_office/",
+        "corsi/substrate/sandbox/payload.py"
+      ],
+      "replay_e2e": [],
+      "live_env": [
+        "tests/system_tests/adapters/benchmark/test_workbuddy_office_rules.py"
+      ]
+    },
     "kernel": {
       "sources": [
         "corsi/kernel/"

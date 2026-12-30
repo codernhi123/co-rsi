@@ -245,6 +245,10 @@ class ExecResult:
     timed_out: bool
 
 
+class CopyOutRejected(ValueError):
+    """Candidate content violates the copy-out policy, not a transport or backend failure."""
+
+
 class SandboxBackend(Protocol):
     """Unified async sandbox backend protocol shared by os_light, container, and optional slots."""
 
@@ -271,8 +275,15 @@ class SandboxBackend(Protocol):
     ) -> ExecResult:
         ...
 
-    async def copy_out(self, handle_id: str, paths: Sequence[str]) -> tuple[bytes, dict]:
-        """Return sanitized tar bytes and file digest metadata."""
+    async def copy_out(
+        self, handle_id: str, paths: Sequence[str], *, allow_nested_git: bool = False
+    ) -> tuple[bytes, dict]:
+        """Return sanitized tar and digests. Default exports forbid nested Git metadata.
+
+        Snapshot backends may opt into complete workspace handoff with allow_nested_git:
+        preserve the workspace root and directories, raise CopyOutRejected on unsafe
+        or oversized content. Unsupported backends must refuse the opt-in.
+        """
 
     async def destroy(self, handle_id: str) -> bool:
         """Destroy sandbox resources and confirm absence before returning True."""

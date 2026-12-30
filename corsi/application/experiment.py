@@ -24,8 +24,7 @@ from corsi.contracts.methods import (
 from corsi.contracts.methods import (
     target_reference,
 )
-from corsi.harness.harness_options import normalize_native_target
-from corsi.harness.registry import harness, load_managed_environment
+from corsi.harness.registry import harness, load_managed_environment, task_harness
 from corsi.substrate.configuration import _merge as _merge
 from corsi.substrate.configuration import integer, number
 
@@ -194,7 +193,11 @@ def _benchmark_config(reference, base_dir):
     _require_active_data_source(config)
     provider = entry.dataset_provider() if entry is not None else None
     validate_sampling = getattr(provider, "validate_sampling", None)
-    if validate_sampling is None or not validate_sampling(config):
+    validate_at = getattr(provider, "validate_sampling_at", None)
+    sampling = (
+        validate_at(config, base_dir=base_dir) if validate_at else validate_sampling and validate_sampling(config)
+    )
+    if not sampling:
         binding = resolve_reference(reference)
         definition = resolve_type(binding)
         normalized = definition.resolve_config(binding["config"], base_dir=base_dir)
@@ -234,7 +237,7 @@ def _validate_epoch_batch_rollout(value, counts):
 
 def _validate_roles(value, target, resource_profile, selected, evaluation_only, base_dir, *, task_kind=None):
     from corsi.adapters.worker.client import AgentClient
-    from corsi.application.harness import worker_selection
+    from corsi.application.harness import normalize_target, worker_selection
 
     roles = {}
     worker_options = None
@@ -268,7 +271,7 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
             execution = config.pop("execution", None)
             if backend == "jiuwenswarm":
                 config["worker_execution"] = execution
-        config["backend"] = backend
+            config["backend"] = backend
         if role == "target" and backend == "jiuwenswarm-source":
             explicit = target.get("resources")
             previous = config.pop("source_resources", None)
@@ -290,7 +293,7 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
             config.update(source_dir=".", python_executable="python")
         if role == "target":
             try:
-                normalized = normalize_native_target(config, base_dir)
+                normalized = normalize_target(backend, {}, config, base_dir, selected=selected)
             except FileNotFoundError as exc:
                 if backend != "jiuwenswarm-source" or not config.get("source_environment"):
                     raise
@@ -314,14 +317,18 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
                 if key in normalized:
                     role_options[key] = deepcopy(normalized[key])
         budget_fields = ("max_turns", "timeout", "max_calls")
-        role_options.update({key: normalized[key] for key in budget_fields if key in normalized})
+        if role != "target" or not selected.target_options:
+            role_options.update({key: normalized[key] for key in budget_fields if key in normalized})
+        elif "timeout" in normalized:
+            runtime["timeout"] = normalized["timeout"]
         from corsi.substrate.sandbox.options import broker_options
 
         role_options.update(broker_options(normalized))
+        container = normalized.get("container_image") or normalized.get("sandbox_backend")
         role_info = {
             **broker_options(normalized),
             "backend": backend,
-            "execution": "container" if normalized.get("container_image") else "process",
+            "execution": "container" if container else "process",
             "image": normalized.get("container_image"),
         }
         if role == "worker":
@@ -352,7 +359,31 @@ def _validate_config(value, path, sources, *, pythonpath_override=None):
     value = deepcopy(value)
     _no_secrets(value)
     _keys(value, TOP_LEVEL_KEYS, "experiment")
-    value, provenance, preset_meta = expand_agent_recipe(value)
+    base_dir = Path(path).resolve().parent
+    from corsi.substrate.configuration import ConfigurationError, dedupe_warnings
+    from corsi.substrate.process.pythonpath import (
+        WorkspaceImportScope,
+        effective_pythonpath_override,
+        normalize_pythonpath,
+    )
+
+    effective_override = effective_pythonpath_override(pythonpath_override)
+    extra_pythonpath: list[str] = []
+    if effective_override is not None:
+        extra_pythonpath = list(effective_override)
+        if not value.get("pythonpath"):
+            value.pop("pythonpath", None)
+    elif "pythonpath" in value and value.get("pythonpath") is not None:
+        try:
+            extra_pythonpath = normalize_pythonpath(value["pythonpath"], base_dir=base_dir)
+        except ConfigurationError as exc:
+            raise ExperimentError(f"{exc.path}: {exc.reason}") from exc
+        if extra_pythonpath:
+            value["pythonpath"] = extra_pythonpath
+        else:
+            value.pop("pythonpath", None)
+    with WorkspaceImportScope(extra_pythonpath):
+        value, provenance, preset_meta = expand_agent_recipe(value)
     if not isinstance(value.get("name"), str) or not value["name"].strip():
         raise ExperimentError("Experiment name is required")
     if "audit_initial_version" in value and not isinstance(value.get("audit_initial_version"), bool):
@@ -414,34 +445,13 @@ def _validate_config(value, path, sources, *, pythonpath_override=None):
             for paths in components.values()
         ):
             raise ExperimentError(LEGACY_ERROR)
-    base_dir = Path(path).resolve().parent
-    from corsi.substrate.configuration import ConfigurationError, dedupe_warnings
-    from corsi.substrate.process.pythonpath import (
-        WorkspaceImportScope,
-        effective_pythonpath_override,
-        normalize_pythonpath,
-    )
-
-    effective_override = effective_pythonpath_override(pythonpath_override)
-    extra_pythonpath: list[str] = []
-    if effective_override is not None:
-        extra_pythonpath = list(effective_override)
-        if not value.get("pythonpath"):
-            value.pop("pythonpath", None)
-    elif "pythonpath" in value and value.get("pythonpath") is not None:
-        try:
-            extra_pythonpath = normalize_pythonpath(value["pythonpath"], base_dir=base_dir)
-        except ConfigurationError as exc:
-            raise ExperimentError(f"{exc.path}: {exc.reason}") from exc
-        if extra_pythonpath:
-            value["pythonpath"] = extra_pythonpath
-        else:
-            value.pop("pythonpath", None)
-    entry, benchmark = _benchmark_config(benchmark_ref, base_dir)
-    provider = entry.dataset_provider() if entry is not None else None
-    task_kind = entry.task_kind if entry is not None else None
-    if task_kind is None:
-        task_kind = getattr(resolve_type(experiment_binding(benchmark_ref)), "task_kind", None)
+    with WorkspaceImportScope(extra_pythonpath):
+        entry, benchmark = _benchmark_config(benchmark_ref, base_dir)
+        provider = entry.dataset_provider() if entry is not None else None
+        task_kind = entry.task_kind if entry is not None else None
+        if task_kind is None:
+            task_kind = getattr(resolve_type(experiment_binding(benchmark_ref)), "task_kind", None)
+    selected = task_harness(target["backend"], task_kind)
     from corsi.application.harness import effective_resource_profile, resource_declaration
 
     scope = value.get("scope")
@@ -677,18 +687,19 @@ def plan_experiment(
                 for name, paths in orch_modules.items():
                     orch_modules[name] = [current_source_path(item, backend) for item in paths]
     _require_active_data_source(benchmark["config"])
-    selected = harness(target["backend"])
     native = {}
     from corsi.application.harness import (
         ACE_REFLECTION_GRADER,
         _recipe,
         container_only_target,
         effective_resource_profile,
+        experiment_harness,
+        normalize_target,
         resource_declaration,
-        target_configuration,
         worker_selection,
     )
 
+    selected = experiment_harness(target["backend"], benchmark)
     worker_options = None
     if config["orchestrator"].get("use") != "evaluation":
         worker_options = worker_selection(target, config["orchestrator"]["operators"], worker=config.get("worker"))
@@ -717,9 +728,9 @@ def plan_experiment(
             transfer["from"], transfer.get("resources")
         )
         source_target = transfer_meta["target_adapter"]
-        target_config = normalize_native_target(
-            target_configuration(target["backend"], native, runtime),
-            Path(path).resolve().parent,
+        target_config = normalize_target(
+            target["backend"], native, runtime,
+            Path(path).resolve().parent, selected=selected,
         )
         if source_target["config"] != target_config:
             raise ExperimentError(
