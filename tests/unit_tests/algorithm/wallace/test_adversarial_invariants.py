@@ -1927,19 +1927,31 @@ def test_r2_c3_3_unsafe_code_blocks_round2_ast_bypasses(payload: str) -> None:
     assert _unsafe_code("tools/t.py", payload), f"AST safety gate missed Round-2 bypass: {payload}"
 
 
-def test_r2_c4_1_wallace_preset_loads_and_plans_cleanly(tmp_path) -> None:
-    """C4-R1: `orchestrator: {preset: wallace}` must expand AgentCoreClient-compatible worker defaults."""
+@pytest.mark.parametrize(
+    "extra_worker",
+    [
+        None,
+        {"model": "gpt-5"},
+        {"api_base": "https://api.example.invalid/v1"},
+        {"model": "gpt-5", "api_base": "https://api.example.invalid/v1"},
+    ],
+)
+def test_r2_c4_1_wallace_preset_loads_and_plans_cleanly(tmp_path, extra_worker) -> None:
+    """C4-R1 / C4-R3-1: `orchestrator: {preset: wallace}` expands AgentCoreClient-compatible defaults
+    and never injects conflicting `model_env`/`base_url_env` when literal `model`/`api_base` is given."""
     import yaml
 
     from corsi.application.experiment import load_experiment
     from corsi.application.plan import build_plan
 
-    doc = {
+    doc: dict[str, Any] = {
         "name": "test-wallace-preset",
         "target": {"kind": "agent", "backend": "liteagent"},
         "orchestrator": {"preset": "wallace"},
         "evaluation": {"benchmark": {"use": "searchqa", "profile": "smoke"}},
     }
+    if extra_worker is not None:
+        doc["worker"] = extra_worker
     p = tmp_path / "wallace_preset.yaml"
     p.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     loaded = load_experiment(p)
@@ -1986,6 +1998,10 @@ def test_r2_c4_2_resume_after_saved_stop_state_does_not_reopen_or_resubmit_work(
 
         def stop_reason(self):
             return "budget_exhausted"
+
+        def work_stream(self, name: str, *_a, **_kw):
+            opened_streams.append(name)
+            raise AssertionError(f"Must not reopen stream {name!r} after authoritative wallace:stop")
 
         def open_stream(self, name: str, *_a, **_kw):
             opened_streams.append(name)

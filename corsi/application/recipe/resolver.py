@@ -103,13 +103,17 @@ def worker_defaults(target_backend: str, raw_worker: dict | None, *, operators: 
 
     worker_meta = effective_worker(target_backend, raw_worker, operators=operators)
     if worker_meta["client"] == "corsi.substrate.metering.model_client:AgentCoreClient":
-        return {
+        raw = raw_worker or {}
+        defaults: dict = {
             "api_key_env": "OPENAI_API_KEY",
-            "base_url_env": "OPENAI_BASE_URL",
-            "model_env": "WORKER_MODEL_NAME",
             "max_tokens": None,
             "timeout": 600,
         }
+        if raw.get("api_base") is None:
+            defaults["base_url_env"] = "OPENAI_BASE_URL"
+        if raw.get("model") is None:
+            defaults["model_env"] = "WORKER_MODEL_NAME"
+        return defaults
     worker_backend = (raw_worker or {}).get("backend") or target_backend
     selected = harness(worker_backend)
     defaults: dict = {
