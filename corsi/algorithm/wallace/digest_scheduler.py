@@ -380,8 +380,11 @@ class _DigestSchedulerMixin:
         seq = int(self.state.get("digest_seq") or 0) + 1
         self.state["digest_seq"] = seq
         digest_call_id = f"digest-{seq:08d}"
-        raw_anchor_report = self.runtime.evaluation_report(anchor_eval_id)
-        anchor_report = operator_feedback(raw_anchor_report)
+        try:
+            raw_anchor_report = self.runtime.evaluation_report(anchor_eval_id)
+            anchor_report = operator_feedback(raw_anchor_report)
+        except (KeyError, ValueError, OSError, InvalidEvaluationResult):
+            anchor_report = None
         if not isinstance(anchor_report, dict):
             for entry in dispatched_entries:
                 entry_key = entry.get("key")

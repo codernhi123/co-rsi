@@ -2616,3 +2616,417 @@ def test_workstream_feedback_isolation_branch_startup_budget_and_frontier_replay
     # then step 1 cleanly observed stop_reason="time_limit" and finalized!
     assert replayed_commits[0] == (0, ["held-out:seed:1"], [])
     assert resume_out["reason"] == "time_limit"
+
+
+class _BranchTriageTarget(_BaseC2Target):
+    """Target where SEED already solves train-1 (so train-1 is never a focus task and always triggers
+    fractional-halving triage inheritance from imported SEED evaluations in a branched child run)."""
+
+    def execute(self, snapshot_id, task, *, timeout):
+        _ = timeout
+        from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
+
+        store = SnapshotStore(Path(self.runtime["directory"]), FileRules(lambda _: True, "branch-triage"))
+        loaded = store.load(snapshot_id).files
+        text = (
+            loaded["prompts/system.md"].content.decode("utf-8", errors="replace")
+            if "prompts/system.md" in loaded
+            else ""
+        )
+        task_id = task.task_id if hasattr(task, "task_id") else task["task_id"]
+        if "CAND_LOCAL_WINNER" in text:
+            passed = 1
+        else:
+            passed = 1 if task_id == "train-1" else 0
+        return dict(
+            status="completed",
+            output={"passed": passed, "answer": "ok" if passed else "fail", "trace": []},
+            elapsed=0.001,
+        )
+
+
+@pytest.mark.usefixtures("local_component_checks")
+def test_real_branch_create_triage_inheritance_excludes_imported_reference_evaluations(
+    recipe_config, tmp_path: Path
+) -> None:
+    """Bug #1 regression: in a real branch.create child run with task_episodes=2 / first_checkpoint=0.5,
+    a local candidate inherits a non-focus task's imported evaluations via fractional-halving triage
+    without failing Archive._validate_search_decision (imported evaluations only carry report, not plan)."""
+    import yaml
+
+    from corsi.kernel.assembly import create_run, resume_run
+    from corsi.kernel.checkpoint import branch, catalog
+    from corsi.orchestration.runtime import OrchestrationRuntime
+    from tests.support.paths import PROJECT
+    from tests.support.recipe import resolve
+
+    seed_dir = tmp_path / "seed_triage"
+    (seed_dir / "prompts").mkdir(parents=True, exist_ok=True)
+    (seed_dir / "agent.yaml").write_text(
+        yaml.safe_dump({"prompts": {"system": "prompts/system.md"}, "tools": [], "rails": []}),
+        encoding="utf-8",
+    )
+    (seed_dir / "prompts/system.md").write_text("SEED_SOLVER: baseline.\n", encoding="utf-8")
+
+    cfg = copy.deepcopy(recipe_config)
+    cfg["target"]["source"] = str(seed_dir)
+    cfg["target"]["include"] = ["agent.yaml", "prompts/**"]
+    cfg["target"]["adapter"] = dict(module=__name__, name="_BranchTriageTarget", config={})
+    cfg["scope"] = dict(editable=["agent.yaml", "prompts/**"], readonly=[], no_access=[])
+    cfg["evaluation"]["repetitions"] = 1
+    cfg["evaluation"]["benchmark"] = dict(module=__name__, name="_BranchC2Benchmark", config={})
+    cfg["loop"].update(max_attempts=1, max_retries=0, stage_timeout=60, total_timeout=300)
+    cfg["loop"].setdefault("budget", {})["price_file"] = str(
+        PROJECT / "corsi/substrate/model/model_prices.example.yaml"
+    )
+    cfg["orchestrator"] = {
+        "use": "wallace",
+        "config": {
+            "gap": {"task_episodes": 2, "strictness": 0.8, "first_checkpoint": 0.5, "triage_tolerance": 0.5},
+            "sampling": {"focus_split": 2.0, "max_focus_tasks": 1},
+            "placement": {"require_gain": False, "blank_root_net_passes": 1, "blank_root_loss_budget": None},
+            "proposal_concurrency": 1,
+            "window_size": 4,
+            "held_out_top_k": 3,
+            "held_out_episodes": 1,
+            "held_out_training_weight": 0.25,
+            "digester_concurrency": 2,
+            "stall_draw_limit": 4,
+        },
+        "operators": {
+            "select": {"use": "wallace_wrs_selector", "config": {}},
+            "diagnose": {"module": __name__, "name": "_BranchC2Diagnoser", "config": {}},
+            "optimize": {"module": __name__, "name": "_BranchC2Optimizer", "config": {"marker": "CAND_LOCAL_WINNER"}},
+            "filter": {
+                "use": "wallace_package_guard",
+                "config": {"layout": "liteagent", "resource_policy": "declarative"},
+            },
+        },
+    }
+
+    parent_dir = tmp_path / "parent_triage"
+    with create_run(resolve(cfg, tmp_path), run_dir=parent_dir) as parent_run:
+        parent_result = parent_run.run()
+        assert parent_result["status"] == "stopped"
+
+    listed = catalog.history(parent_dir)
+    # Checkpoint 0 is published right after SEED settles while phase == "train".
+    seed_cp = listed["checkpoints"][0]
+    selection = dict(source_run_id=listed["source_run_id"], checkpoint_id=seed_cp["checkpoint_id"])
+
+    child_dir = tmp_path / "child_triage"
+    branch.create(
+        parent_dir,
+        child_dir,
+        selection=selection,
+        overrides={"loop": {"max_attempts": 1}},
+    )
+    with resume_run(child_dir) as child_run:
+        res = child_run.run()
+        assert res["status"] == "stopped"
+        local_winner = res["selected_version"]
+        assert local_winner != child_run.root_id
+        rt = OrchestrationRuntime(child_run._kernel)
+        term = rt.terminal("attempt-00000002")
+        assert term is not None and term["status"] == "search_decided"
+        # Provenance must confirm triage inheritance from imported SEED evaluations actually occurred!
+        prov = rt.load_record("wallace:attempt-00000002:provenance")
+        assert isinstance(prov, dict) and "train-1" in (prov.get("inherited") or {}), (
+            f"Expected triage inheritance on train-1 from imported SEED, got provenance={prov}"
+        )
+        # Imported evaluation IDs must not be passed as local reference_evaluations.
+        init_rec = rt.load_record("wallace:initial:wallace")
+        assert isinstance(init_rec, dict)
+        imported_evals = set((init_rec.get("state") or {}).get("imported_evaluations") or ())
+        assert imported_evals
+        assert not (set(term.get("reference_evaluations") or ()) & imported_evals)
+        audit = child_run.audit(local_winner)
+        assert audit["complete"] is True
+        assert audit["metrics"]["score"] == 1.0
+
+
+def test_resume_branch_initial_stop_reason_finish_idempotency_recovery_and_digest_dispatch(tmp_path: Path) -> None:
+    """Regression suite for adversarial review bugs #2-#7:
+    - Bug #2: Resuming a branched run after stop_reason reuses persisted wallace:initial:wallace
+      without re-running _rebuild_imported_work() or causing an initial identity conflict.
+    - Bug #3 & #5: Stop reason persisted in frontier state survives resume even when runtime.stop_reason()
+      is None, preventing held-out recovery launch and held_out_failures RuntimeError.
+    - Bug #4: _finish() skips already-terminated attempts, supplies explicit deterministic stage,
+      and does not rewrite wallace:selection if already recorded.
+    - Bug #6: Completed wallace-held-out-recovery-1 state is restored even when runtime.stop_reason()
+      is truthy on resume, and write-ahead recovery bundles replay before breaking on stop_reason.
+    - Bug #7: _dispatch_digests() tolerates missing anchor evaluation_report and _refill() immediately
+      promotes waiting draws in the same pass."""
+    from corsi.algorithm.wallace.config import normalize_config
+    from corsi.algorithm.wallace.measurement import GapRules, Tally
+    from corsi.algorithm.wallace.orchestrator import _initial_key, _Run
+    from corsi.algorithm.wallace.tree import Observation, PlacementRules, SearchTree
+
+    # --- Bug #2: Branch resume reuses saved wallace:initial:wallace even when stop_reason() is active ---
+    rt_b2 = _InProcessRuntime(
+        tmp_path=tmp_path / "bug2_branch_resume",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=("v1",),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    seeded_b2 = SearchTree(("t1",), gap=GapRules(task_episodes=1), placement=PlacementRules())
+    seeded_b2.plant_seed(rt_b2.root_snapshot_id, {"t1": Observation(Tally(measured=1, passes=1), ("e-t1",))})
+    imp_state_b2 = dict(
+        phase="held_out",
+        tree=seeded_b2.to_state(),
+        work={},
+        attempts={},
+        batches={},
+        placements={},
+        committed_decisions=[],
+        episodes=1,
+        stalled=0,
+        admitted_snapshots={rt_b2.root_snapshot_id: SEED},
+        held_out={},
+        held_out_eval_ids={},
+        held_out_done_ordinals={},
+        held_out_failures=[],
+        held_out_retries={},
+        held_out_recovery_round=0,
+        digested=[],
+        digest_queue=[],
+        digest_in_flight={},
+        digest_retries={},
+        digest_records={},
+        digest_seq=0,
+        wrapper=dict(prefix=[], suffix=[]),
+        checkpoint_index=1,
+        pending_checkpoint_index=None,
+    )
+    rt_b2.import_round = lambda _m: (1, copy.deepcopy(imp_state_b2))  # type: ignore[attr-defined]
+    saved_req = dict(kind="evaluate", key="held-out:seed:1", snapshot_id=rt_b2.root_snapshot_id, split="val")
+    saved_init_state = dict(imp_state_b2, work={"held-out:seed:1": ["held_out", SEED, None, 1]})
+    from corsi.kernel.dispatch.worker import encode
+
+    rt_b2.record(
+        _initial_key("wallace"),
+        {"requests": encode([saved_req]), "state": copy.deepcopy(saved_init_state), "stop_reason": None},
+    )
+    rt_b2._stop_reason = "budget_exhausted"
+    seen_initial_keys: list[list[str]] = []
+
+    def _capture_ws_b2(name, initial, window_size=None):
+        seen_initial_keys.append([r["key"] for r in initial])
+        return SimpleNamespace(index=0, pending=(), queued=(), cancel_pending=lambda: None)
+
+    rt_b2.work_stream = _capture_ws_b2  # type: ignore[method-assign]
+    runner_b2 = _Run(
+        SimpleNamespace(
+            runtime=rt_b2,
+            root=rt_b2.root_snapshot_id,
+            config={"gap": {"task_episodes": 1}, "held_out_episodes": 1},
+        )
+    )
+    assert seen_initial_keys == [["held-out:seed:1"]]
+    out_b2 = runner_b2.run()
+    assert out_b2["reason"] == "budget_exhausted"
+
+    # --- Bug #3 & #5: Persisted stop_reason in frontier state survives resume when runtime.stop_reason() is None ---
+    rt_b3 = _InProcessRuntime(
+        tmp_path=tmp_path / "bug3_stop_reason",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=("v1",),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    stopped_state = dict(
+        imp_state_b2,
+        phase="held_out",
+        held_out_failures=[(SEED, 1)],
+        stop_reason="cancelled",
+    )
+    rt_b3.record(
+        _frontier_key("wallace", 0),
+        {
+            "__wallace_frontier_bundle__": 1,
+            "state": copy.deepcopy(stopped_state),
+            "successors": encode([]),
+            "cancel": ["held-out:seed:1"],
+            "stop_reason": "cancelled",
+            "publish_idx": None,
+        },
+    )
+    opened_streams_b3: list[str] = []
+
+    def _ws_b3(name, initial, window_size=None):
+        opened_streams_b3.append(name)
+        return SimpleNamespace(index=1, pending=(), queued=(), cancel_pending=lambda: None)
+
+    rt_b3.work_stream = _ws_b3  # type: ignore[method-assign]
+    # runtime.stop_reason() is None on resume, yet persisted "cancelled" must prevent recovery & RuntimeError!
+    out_b3 = Orchestrator().run(
+        SimpleNamespace(
+            runtime=rt_b3,
+            root=rt_b3.root_snapshot_id,
+            config={"gap": {"task_episodes": 1}, "held_out_episodes": 1},
+        )
+    )
+    assert out_b3["reason"] == "cancelled"
+    assert opened_streams_b3 == ["wallace"]
+
+    # --- Bug #4: _finish() skips already-terminated attempts, supplies explicit stage, preserves wallace:selection ---
+    rt_b4 = _InProcessRuntime(
+        tmp_path=tmp_path / "bug4_finish_idempotent",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    rt_b4.record("wallace:selection", {"status": "already_recorded"})
+    pre_terminated = {"attempt-00000001": {"status": "failed", "reason": "budget_exhausted"}}
+    rt_b4.terminal = lambda aid: pre_terminated.get(aid)  # type: ignore[method-assign]
+    runner_b4 = object.__new__(_Run)
+    runner_b4.runtime = rt_b4
+    runner_b4.root = rt_b4.root_snapshot_id
+    runner_b4.metric = "correct"
+    runner_b4.tasks = ("t1",)
+    runner_b4.val_tasks = ()
+    runner_b4.options = {"held_out_top_k": 3, "held_out_episodes": 0, "held_out_training_weight": 0.25}
+    runner_b4.tree = SearchTree(("t1",), gap=GapRules(task_episodes=1), placement=PlacementRules())
+    runner_b4.tree.plant_seed(rt_b4.root_snapshot_id, {"t1": Observation(Tally(1, 0), ("e-t1",))})
+    runner_b4._stop_reason = "budget_exhausted"
+    runner_b4.state = dict(
+        phase="train",
+        tree=runner_b4.tree.to_state(),
+        attempts={
+            "attempt-00000001": {"draw": None, "waiting_digest": True},
+            "attempt-00000002": {"draw": None, "waiting_digest": True},
+            "attempt-00000003": {"draw": None, "waiting_digest": False},
+            "attempt-00000004": {"draw": None, "waiting_digest": False, "snapshot": "snap-4"},
+        },
+        placements={},
+        committed_decisions=[],
+        imported_nodes=[],
+        held_out={},
+        held_out_eval_ids={},
+        held_out_failures=[],
+        stop_reason="budget_exhausted",
+    )
+    runner_b4._finish()
+    finished_by_id = {entry["attempt_id"]: entry for entry in rt_b4.finished_attempts}
+    assert "attempt-00000001" not in finished_by_id
+    assert finished_by_id["attempt-00000002"]["stage"] == "diagnose"
+    assert finished_by_id["attempt-00000003"]["stage"] == "optimize"
+    assert finished_by_id["attempt-00000004"]["stage"] == "evaluate"
+    assert rt_b4.load_record("wallace:selection") == {"status": "already_recorded"}
+
+    # --- Bug #6: Completed recovery stream state is restored even if runtime.stop_reason() is active ---
+    rt_b6 = _InProcessRuntime(
+        tmp_path=tmp_path / "bug6_recovery_restore",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=("v1",),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    main_done_state = dict(imp_state_b2, phase="held_out", held_out_failures=[(SEED, 1)], held_out_recovery_round=0)
+    rec_done_state = dict(
+        imp_state_b2,
+        phase="held_out",
+        held_out={SEED: {"v1": [True]}},
+        held_out_eval_ids={SEED: ["e-rec-val-1"]},
+        held_out_done_ordinals={SEED: [1]},
+        held_out_failures=[],
+        held_out_recovery_round=1,
+    )
+    rt_b6.record(_frontier_key("wallace", 0), copy.deepcopy(main_done_state))
+    rt_b6.record(
+        _initial_key("wallace-held-out-recovery-1"),
+        {"requests": encode([saved_req]), "state": copy.deepcopy(main_done_state)},
+    )
+    rt_b6.record(_frontier_key("wallace-held-out-recovery-1", 0), copy.deepcopy(rec_done_state))
+    rt_b6._stop_reason = "budget_exhausted"
+    opened_b6: list[str] = []
+
+    def _ws_b6(name, initial, window_size=None):
+        opened_b6.append(name)
+        return SimpleNamespace(index=1, pending=(), queued=(), cancel_pending=lambda: None)
+
+    rt_b6.work_stream = _ws_b6  # type: ignore[method-assign]
+    out_b6 = Orchestrator().run(
+        SimpleNamespace(
+            runtime=rt_b6,
+            root=rt_b6.root_snapshot_id,
+            config={"gap": {"task_episodes": 1}, "held_out_episodes": 1},
+        )
+    )
+    assert opened_b6 == ["wallace", "wallace-held-out-recovery-1"]
+    assert out_b6["selected_evaluation"] == "e-rec-val-1"
+    sel_b6 = rt_b6.load_record("wallace:selection")
+    assert sel_b6["status"] == "completed"
+
+    # --- Bug #7: Missing anchor evaluation_report fails closed and _refill() promotes waiting draw in same pass ---
+    runner_b7 = object.__new__(_Run)
+    runner_b7.root = "snap-seed"
+    runner_b7.metric = "correct"
+    runner_b7.tasks = ("t1",)
+    runner_b7.val_tasks = ()
+    runner_b7.options = normalize_config({"digester_concurrency": 2, "proposal_concurrency": 1})
+    runner_b7.tree = SearchTree(("t1",), gap=GapRules(task_episodes=1), placement=PlacementRules())
+    runner_b7.tree.plant_seed("snap-seed", {"t1": Observation(Tally(1, 0), ("e-missing-anchor",))})
+    good_report = _make_liteagent_eval_report(
+        "e-item", "snap-seed", "train", "t1", False, shell_output="fail", answer="0"
+    )
+
+    def _eval_report_b7(eid: str) -> dict[str, Any]:
+        if eid == "e-missing-anchor":
+            raise KeyError("anchor report missing")
+        return copy.deepcopy(good_report)
+
+    runner_b7.runtime = SimpleNamespace(
+        config={"run_seed": 0},
+        stop_reason=lambda: None,
+        evaluation_report=_eval_report_b7,
+        view=lambda sid: ScopeView(sid, dict(_liteagent_seed_files())),
+        state=SimpleNamespace(diff=lambda sid, against=None: UnifiedDiff(str(against or ""), str(sid), ())),
+        max_attempts=1,
+    )
+    runner_b7.search = SimpleNamespace(managed_key=lambda k: f"m:{k}")
+    runner_b7.state = dict(
+        phase="train",
+        tree=runner_b7.tree.to_state(),
+        work={},
+        attempts={
+            "attempt-00000001": dict(
+                draw=1,
+                base=SEED,
+                focus=["t1"],
+                ref="e-item",
+                waiting_digest=True,
+                required_digests=["seed\x1ft1\x1f"],
+            )
+        },
+        batches={},
+        placements={},
+        committed_decisions=[],
+        admitted_snapshots={"snap-seed": SEED},
+        digested=[],
+        digest_queue=[{"key": "seed\x1ft1\x1f", "node_id": SEED, "task_id": "t1", "eval_id": "e-item", "priority": 0}],
+        digest_in_flight={},
+        digest_retries={},
+        digest_records={},
+        digest_seq=0,
+        wrapper=dict(prefix=[], suffix=[]),
+    )
+    promoted = runner_b7._refill()
+    assert len(promoted) == 1
+    assert promoted[0]["slot"] == "optimize"
+    assert promoted[0]["key"] == "attempt-00000001:optimize"
+    assert runner_b7.state["attempts"]["attempt-00000001"]["waiting_digest"] is False

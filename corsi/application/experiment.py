@@ -285,6 +285,10 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
                     "operations": {"ask": {}},
                 }
                 continue
+            if raw_worker.get("models") is not None:
+                raise ExperimentError(
+                    "worker.models requires a metered model Worker (e.g. wallace_agent_proposer)"
+                )
             config = dict(worker_options)
             config.pop("models", None)
             backend = config.pop("backend")

@@ -19,10 +19,10 @@ Wallace RSI 在固定底座 Agent 之上，以树搜索与受管编辑代理联�
    - 编排器按上游 Wallace 混合消化策略（`draw_digests` 优先级 0 优先于落位候选 `digest_candidate` 优先级 1）通过 `wallace_digest_batch` 内联传参统一调度批次，全局受 `digester_concurrency` 约束。
    - 直接消费 `operator_feedback(runtime.evaluation_report(eval_id))` 中的 Train `item["calls"]`（含 `LiteAgent` 完整对话 `messages`、`runtime_event` 工具调用与退出码、`model_patch` 等），经确定性清洗（`cleaner.py`）、可选通用 `LogRules`（默认 `[]`）和带失败报告保护的 `assemble.py` 生成精确引用 digest 与摘要。
 3. **原生代理 Proposer（`operators/optimize/wallace_proposer.py`、`proposer/`）**
-   - 从受管 Archive 汇总 `wallace-digests` 产物，在当前调用内构建临时 `:memory:` `TaskDatabase` 并切换为严格只读模式（`set_read_only()`），基于 openjiuwen `ReActAgent` 与 Co-RSI 受管计量 `ctx.model`（`BoundOpenJiuwenModel`）驱动多轮编辑。
+   - 从受管 Archive 汇总 `wallace-digests` 产物，在当前调用内构建临时 `:memory:` `TaskDatabase` 并切换为严格只读模式（`set_read_only()`），基于 openjiuwen `ReActAgent` 与 Co-RSI 受管计量 `ctx.llm` / `ctx.models`（`BoundOpenJiuwenModel`）驱动多轮编辑。
    - 内置 5 个 Rail：`FinalTurnRail`、`ResearchCapRail`、`CompactionRail`、`WallaceAnomalyRail`、`AgentLogRail`。
    - 5 个受检编辑工具（`write_draft`、`edit_draft`、`commit_draft`、`remove_harness_item`、`read_harness_item`，4 个写工具均标 `parallel_safe=False`）+ 布局感知 `lookup_api` + `task_tool`。
-   - `ResearchSubagent`（`task_researcher`）通过只读内存 SQLite `query_research_database` 和 Co-RSI `HistoryService`（`snapshot_view`）检索历史证据与父本/祖先 Harness。
+   - `ResearchSubagent`（`task_researcher`）通过只读内存 SQLite `query_research_database` 和 Co-RSI `ctx.state`（`StateView.view()`）检索历史证据与父本/祖先 Harness。
    - 编辑前 `NoteWriter.hypothesis` 与编辑后 `NoteWriter.explanation` 经 `wallace-notes`、`wallace-edits`、`wallace-record` 阶段产物持久化；与上游一致保持 `FINAL_CHECKS = False`（禁用修补轮并拒绝 `max_repair_rounds` / `repair_max_iterations`）。
 4. **静态安全校验筛选（`operators/filter/wallace_package_guard.py`、`checks.py`）**
    - 在正式评测前检查 LiteAgent 包布局、`SKILL.md` frontmatter、AST 安全禁令（含全部非内置 `.py` 与可执行文件头检测）、Rail 运行时契约及 LiteAgent 工具与 Rail Schema。
@@ -50,7 +50,7 @@ Wallace RSI 在固定底座 Agent 之上，以树搜索与受管编辑代理联�
 
 ## 使用
 
-参见默认配方 [recipe.yaml](recipe.yaml) 与 SearchQA 对比实验 [liteagent-searchqa-wallace.yaml](../../../examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-wallace.yaml)。
+参见默认配方 [recipe.yaml](recipe.yaml) 与 SearchQA 对比实验 [liteagent-searchqa-wallace.yaml](../../../examples/searchqa/variants/liteagent-searchqa-wallace.yaml)。
 
 ### 前置约束
 
@@ -59,7 +59,7 @@ Wallace RSI 在固定底座 Agent 之上，以树搜索与受管编辑代理联�
    - 主指标必须为 `direction: maximize` 的二值评分（`0` 或 `1`）。
    - `evaluation.repetitions` 必须固定为 `1`（由 Wallace RSI 自行按任务调度多 episode）。
 2. **Worker 能力要求**：
-   - `wallace_digester` 与 `wallace_agent_proposer` 均依赖受管 `ctx.model`（推荐使用支持多轮工具调用、推理字段与 `max_tokens: null` 不截断输出的 `AgentCoreClient`）。为对齐上游 Wallace 的高推理、无输出上限策略（D11），请在 Wallace 的 Worker 模型配置中显式设置 `max_tokens: null` 与 `reasoning: {effort: high}`（Co-RSI 保留全局客户端默认值以免影响无需推理的其它算法）。可选在 `worker.models` 中声明具名模型 `research`（供 `ResearchSubagent`）和 `digester`（供 `wallace_digester`），未声明时默认复用主 Worker 模型 `ctx.model`；`wallace_agent_proposer` 需要 `history_enabled: true`（仅用于 `snapshot_view` 读取历史节点 Harness）。
+   - `wallace_digester` 与 `wallace_agent_proposer` 均依赖受管 `ctx.llm`（推荐使用支持多轮工具调用、推理字段与 `max_tokens: null` 不截断输出的 `AgentCoreClient`）。为对齐上游 Wallace 的高推理、无输出上限策略（D11），请在 Wallace 的 Worker 模型配置中显式设置 `max_tokens: null` 与 `reasoning: {effort: high}`（Co-RSI 保留全局客户端默认值以免影响无需推理的其它算法）。可选在 `worker.models` 中声明具名模型 `research`（供 `ResearchSubagent`）和 `digester`（供 `wallace_digester`），未声明时默认复用主 Worker 模型 `ctx.llm`；`ResearchSubagent` 通过 `OperatorContext.state`（`StateView`）按需读取历史节点 Harness。
 3. **Target 与 Scope 边界**：
    - `Scope` 需允许编辑 `prompts/**`、`skills/**`、`tools/**`、`rails/**` 及 `agent.yaml`；内置只读/禁止访问文件（`runtime/**`、`sub_agents/**`、`tools/{files,shell,web}.py`、`rails/{skills,subagents,jev_gate}.py`）保留在 `no_access`。
    - 并发调度：`loop.scheduling.quotas.search.frontier` 与 `compute.slots` 需 $\ge \max(\text{proposal\_concurrency}, \text{window\_size})$。
@@ -68,7 +68,7 @@ Wallace RSI 在固定底座 Agent 之上，以树搜索与受管编辑代理联�
 
 ```bash
 # 静态配置自检
-uv run --no-sync corsi doctor --experiment examples/searchqa_harness/variants/liteagent-sampled/liteagent-searchqa-wallace.yaml --components
+uv run --no-sync corsi doctor --experiment examples/searchqa/variants/liteagent-searchqa-wallace.yaml --components
 
 # 启动 / 断点续跑 / 查看报告
 uv run --no-sync corsi run --recipe <your-wallace-recipe.yaml> --output local_runs/wallace_run
@@ -89,4 +89,4 @@ uv run --no-sync corsi report --output local_runs/wallace_run
 - **LiteAgent Prompt 分段编译与干净 Diff**：CO-RSI `validate_agent()` 规定 `agent.yaml` 的 `prompts` 仅允许 `system` 键，且 LiteAgent 仅读取 `prompts/system.md`。本实现将 Wallace 模块化 `prompt_section` 存于 `prompts/sections/<name>.md` 与 `prompts/sections.json`（初始 `system` 优先级 `10`，新段默认 `30`），每次提交自动按 `(priority, name)` 编译生成 `prompts/system.md`，并在 `unified_snapshot_diff` 中排除生成文件避免谱系与解释 Diff 重复。
 - **LiteAgent 失败计分兼容**：当 `LocalTarget` 启用 `failure_policy: score` 时，将 `score_source == "failure"` 的完整评测项计为有效失败 verdict（`False`），与基础设施异常（`inconclusive`）区分开来。
 - **无改动终态映射**：当 `WallaceAgentProposer` 未产生候选快照（`snapshot_id is None`）时，向 CO-RSI 内核提交 `failed`（`reason="no_candidate_change"`，避免在尚未运行 Val 评测的 Train 阶段触发 `finish_attempt("no_change")` 的父本 Val 报告校验）。
-- **可恢复调度与计量**：基于 `runtime.search` 与 `WallaceCheckpoint` 持久化搜索决策流，所有模型调用经 `ctx.model` 走 CO-RSI 统一计量，支持中断 `--resume` 与幂等恢复。
+- **可恢复调度与计量**：基于 `runtime.work_stream` 与 `WallaceCheckpoint` 持久化搜索决策流，所有模型调用经 `ctx.llm` / `ctx.models` 走 CO-RSI 统一计量，支持中断 `--resume` 与幂等恢复。

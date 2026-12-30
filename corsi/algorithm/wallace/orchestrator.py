@@ -76,6 +76,10 @@ def _frontier_key(stream_name: str, index: int) -> str:
     return f"wallace:frontier:{stream_name}:{index}"
 
 
+def _initial_key(stream_name: str) -> str:
+    return f"wallace:initial:{stream_name}"
+
+
 _FRONTIER_BUNDLE_MARKER = "__wallace_frontier_bundle__"
 
 
@@ -85,6 +89,20 @@ def _unwrap_frontier_state(saved: Any) -> dict[str, Any] | None:
     if saved.get(_FRONTIER_BUNDLE_MARKER) and isinstance(saved.get("state"), dict):
         return copy.deepcopy(saved["state"])
     return copy.deepcopy(saved)
+
+
+def _unwrap_frontier_stop(saved: Any) -> str | None:
+    if not isinstance(saved, dict):
+        return None
+    top = saved.get("stop_reason")
+    if isinstance(top, str) and top:
+        return top
+    inner = saved.get("state")
+    if isinstance(inner, dict):
+        nested = inner.get("stop_reason")
+        if isinstance(nested, str) and nested:
+            return nested
+    return None
 
 
 def _content_hash(files: dict[str, bytes]) -> str:
@@ -143,6 +161,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             admitted_hashes={root_hash: SEED} if root_hash else {},
             admitted_snapshots={self.root: SEED},
             imported_nodes=[],
+            imported_evaluations=[],
             held_out={},
             held_out_eval_ids={},
             held_out_done_ordinals={},
@@ -156,6 +175,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             digest_retries={},
             digest_seq=0,
             wrapper=None,
+            stop_reason=None,
             checkpoint_index=0,
             pending_checkpoint_index=None,
         )
@@ -172,26 +192,61 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     int(imported_state.get("checkpoint_index") or 0),
                     int(start_idx or 0),
                 )
+        load_record = getattr(self.runtime, "load_record", None)
+        record_fn = getattr(self.runtime, "record", None)
+        saved_initial = load_record(_initial_key("wallace")) if callable(load_record) else None
         if imported_state is not None:
-            merged = dict(self.state)
-            merged.update(imported_state)
-            self.state = merged
-            self.tree = SearchTree.from_state(self.state.get("tree"))
-            try:
-                initial = self._rebuild_imported_work()
-            except BudgetExhausted as exc:
-                logger.info("[wallace] budget exhausted during branch startup (%s); finalizing best candidate", exc)
-                self._stop_reason = self.runtime.stop_reason() or "budget_exhausted"
-                initial = []
+            if isinstance(saved_initial, dict) and "requests" in saved_initial:
+                initial = decode(saved_initial.get("requests") or [])
+                if isinstance(saved_initial.get("state"), dict):
+                    self._apply_restored_state(saved_initial["state"], stop_reason=saved_initial.get("stop_reason"))
+                    self._prune_unavailable_digests()
+                else:
+                    merged = dict(self.state)
+                    merged.update(imported_state)
+                    self.state = merged
+                    self.tree = SearchTree.from_state(self.state.get("tree"))
+            else:
+                merged = dict(self.state)
+                merged.update(imported_state)
+                self.state = merged
+                self.tree = SearchTree.from_state(self.state.get("tree"))
+                try:
+                    initial = self._rebuild_imported_work()
+                except BudgetExhausted as exc:
+                    logger.info("[wallace] budget exhausted during branch startup (%s); finalizing best candidate", exc)
+                    self._set_stop_reason(self.runtime.stop_reason() or "budget_exhausted")
+                    initial = []
+                self.state["tree"] = self.tree.to_state()
+                if callable(record_fn) and (not callable(load_record) or load_record(_initial_key("wallace")) is None):
+                    record_fn(
+                        _initial_key("wallace"),
+                        {
+                            "requests": encode(initial),
+                            "state": copy.deepcopy(self.state),
+                            "stop_reason": self._stop_reason,
+                        },
+                    )
         else:
             initial = self._start_measurement(SEED, self.root)
         self.search = self._open_stream("wallace", initial)
-        restored = self._load_stream_state("wallace", self.search)
+        restored, restored_stop = self._load_stream_state("wallace", self.search)
         if restored is not None:
-            self.state = restored
-            self.state["digest_sync_failures"] = 0
-            self.tree = SearchTree.from_state(self.state.get("tree"))
+            self._apply_restored_state(restored, stop_reason=restored_stop)
             self._prune_unavailable_digests()
+
+    def _set_stop_reason(self, reason: str | None) -> None:
+        if reason:
+            self._stop_reason = str(reason)
+            self.state["stop_reason"] = self._stop_reason
+
+    def _apply_restored_state(self, state: dict[str, Any], *, stop_reason: str | None = None) -> None:
+        self.state = copy.deepcopy(state)
+        self.state["digest_sync_failures"] = 0
+        self.tree = SearchTree.from_state(self.state.get("tree"))
+        eff_stop = stop_reason or self.state.get("stop_reason")
+        if isinstance(eff_stop, str) and eff_stop:
+            self._set_stop_reason(eff_stop)
 
     def _open_stream(self, name: str, initial: list[dict[str, Any]]):
         return self.runtime.work_stream(name, initial, window_size=self.options.get("window_size"))
@@ -205,16 +260,17 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             return copy.deepcopy(saved)
         return None
 
-    def _load_stream_state(self, name: str, stream) -> dict[str, Any] | None:
+    def _load_stream_state(self, name: str, stream) -> tuple[dict[str, Any] | None, str | None]:
         stream_state = getattr(stream, "state", None)
         if isinstance(stream_state, dict):
-            return copy.deepcopy(stream_state)
+            return copy.deepcopy(stream_state), _unwrap_frontier_stop(stream_state)
         stream_index = int(getattr(stream, "index", 0) or 0)
         if stream_index > 0:
             load_record = getattr(self.runtime, "load_record", None)
             if callable(load_record):
-                return _unwrap_frontier_state(load_record(_frontier_key(name, stream_index - 1)))
-        return None
+                raw = load_record(_frontier_key(name, stream_index - 1))
+                return _unwrap_frontier_state(raw), _unwrap_frontier_stop(raw)
+        return None, None
 
     def _replay_saved_decision(self, name: str, stream) -> tuple[bool, bool, int | None]:
         """If step ``stream.index`` already persisted a write-ahead bundle before crashing, replay it verbatim."""
@@ -222,11 +278,8 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         existing = self._load_frontier_bundle(name, stream_index)
         if existing is None:
             return False, False, None
-        self.state = copy.deepcopy(existing["state"])
-        self.tree = SearchTree.from_state(self.state.get("tree"))
-        saved_stop = existing.get("stop_reason")
-        if saved_stop:
-            self._stop_reason = str(saved_stop)
+        saved_stop = _unwrap_frontier_stop(existing)
+        self._apply_restored_state(existing["state"], stop_reason=saved_stop)
         saved_successors = decode(existing.get("successors") or [])
         saved_cancel = list(existing.get("cancel") or ())
         kwargs: dict[str, Any] = dict(successors=saved_successors)
@@ -246,6 +299,8 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         stop_reason: str | None = None,
         publish_idx: int | None = None,
     ) -> None:
+        if stop_reason:
+            self._set_stop_reason(stop_reason)
         self.state["tree"] = self.tree.to_state()
         stream_index = int(getattr(stream, "index", 0) or 0)
         frontier_key = _frontier_key(name, stream_index)
@@ -254,7 +309,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             "state": copy.deepcopy(self.state),
             "successors": encode(successors),
             "cancel": list(cancel),
-            "stop_reason": stop_reason,
+            "stop_reason": stop_reason or self.state.get("stop_reason"),
             "publish_idx": publish_idx,
         }
         load_record = getattr(self.runtime, "load_record", None)
@@ -274,14 +329,29 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         self.state["digest_in_flight"] = {}
         self.state["digest_sync_failures"] = 0
         self.state["pending_checkpoint_index"] = None
+        self.state["stop_reason"] = None
         imported_nodes = set(self.state.get("imported_nodes") or ())
+        imported_evals = set(self.state.get("imported_evaluations") or ())
         for node in self.tree.nodes:
             if node.node_id != SEED:
                 imported_nodes.add(node.node_id)
+            for ev in node.evidence.values():
+                for eid in ev.observed.evaluation_ids:
+                    imported_evals.add(str(eid))
+                for eid in ev.effective.evaluation_ids:
+                    imported_evals.add(str(eid))
         for nid in self.state.get("committed_decisions") or ():
             if nid != SEED:
                 imported_nodes.add(str(nid))
+        for batch in (self.state.get("batches") or {}).values():
+            if isinstance(batch, dict):
+                for row in (batch.get("tasks") or {}).values():
+                    if isinstance(row, dict):
+                        for ep in row.get("episodes") or ():
+                            if isinstance(ep, (list, tuple)) and len(ep) >= 2 and ep[1]:
+                                imported_evals.add(str(ep[1]))
         self.state["imported_nodes"] = sorted(imported_nodes)
+        self.state["imported_evaluations"] = sorted(imported_evals)
         self._prune_unavailable_digests()
 
         batches = self.state.setdefault("batches", {})
@@ -391,7 +461,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                         successors.extend(self._refill())
                 stop = self.runtime.stop_reason()
                 if stop:
-                    self._stop_reason = stop
+                    self._set_stop_reason(stop)
                     remaining = (set(self.search.pending) | set(getattr(self.search, "queued", ()))) - delivered_keys
                     self._commit_stream(
                         "wallace",
@@ -414,33 +484,62 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 if publish_idx is not None:
                     self._publish_checkpoint(publish_idx)
                     self.state["pending_checkpoint_index"] = None
-            while (
-                self.state.get("phase") == "held_out"
-                and self.state.get("held_out_failures")
-                and not self.runtime.stop_reason()
-            ):
-                if ran_work:
-                    break
+            while True:
+                load_record = getattr(self.runtime, "load_record", None)
+                record_fn = getattr(self.runtime, "record", None)
                 recovery_round = int(self.state.get("held_out_recovery_round") or 0) + 1
-                rec_requests, rec_work = self._build_held_out_recovery_requests(
-                    list(self.state.get("held_out_failures") or ()),
-                    recovery_round,
-                )
-                if not rec_requests:
-                    break
-                rec_state = dict(self.state)
-                rec_state["held_out_failures"] = []
-                rec_state["held_out_recovery_round"] = recovery_round
-                rec_state["work"] = rec_work
                 rec_name = f"wallace-held-out-recovery-{recovery_round}"
+                saved_rec_init = load_record(_initial_key(rec_name)) if callable(load_record) else None
+                has_saved_rec = isinstance(saved_rec_init, dict) and "requests" in saved_rec_init
+                if has_saved_rec:
+                    rec_requests = decode(saved_rec_init.get("requests") or [])
+                    rec_state = (
+                        copy.deepcopy(saved_rec_init["state"])
+                        if isinstance(saved_rec_init.get("state"), dict)
+                        else dict(self.state)
+                    )
+                else:
+                    can_recover = (
+                        not ran_work
+                        and self.state.get("phase") == "held_out"
+                        and bool(self.state.get("held_out_failures"))
+                    )
+                    stopped = bool(getattr(self, "_stop_reason", None) or self.runtime.stop_reason())
+                    if not can_recover or stopped:
+                        break
+                    rec_requests, rec_work = self._build_held_out_recovery_requests(
+                        list(self.state.get("held_out_failures") or ()),
+                        recovery_round,
+                    )
+                    if not rec_requests:
+                        break
+                    rec_state = copy.deepcopy(self.state)
+                    rec_state["held_out_failures"] = []
+                    rec_state["held_out_recovery_round"] = recovery_round
+                    rec_state["work"] = rec_work
+                    rec_state["tree"] = self.tree.to_state()
+                    if callable(record_fn):
+                        record_fn(
+                            _initial_key(rec_name),
+                            {"requests": encode(rec_requests), "state": copy.deepcopy(rec_state)},
+                        )
                 rec_search = self._open_stream(rec_name, rec_requests)
                 searches.append(rec_search)
-                rec_restored = self._load_stream_state(rec_name, rec_search)
+                rec_restored, rec_stop = self._load_stream_state(rec_name, rec_search)
                 if rec_restored is not None:
-                    self.state = rec_restored
-                    self.tree = SearchTree.from_state(self.state.get("tree"))
+                    self._apply_restored_state(rec_restored, stop_reason=rec_stop)
                 else:
                     self.state = rec_state
+                    self.tree = SearchTree.from_state(self.state.get("tree"))
+                if not rec_search.pending:
+                    continue
+                rec_index = int(getattr(rec_search, "index", 0) or 0)
+                if (getattr(self, "_stop_reason", None) or self.runtime.stop_reason()) and self._load_frontier_bundle(
+                    rec_name, rec_index
+                ) is None:
+                    self._set_stop_reason(getattr(self, "_stop_reason", None) or self.runtime.stop_reason())
+                    self._drain_search(rec_search)
+                    break
                 while rec_search.pending:
                     ran_work = True
                     successors = []
@@ -451,14 +550,28 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                             self._drain_search(rec_search)
                             break
                         continue
+                    delivered_rec = {result.key for result in completed_rec}
                     for result in completed_rec:
                         work_item = self.state.get("work").pop(result.key)
                         _, node_id, _, ordinal = work_item
                         successors.extend(self._held_out_done(result, node_id, ordinal, recovery_round=recovery_round))
+                    rec_now_stop = self.runtime.stop_reason()
+                    if rec_now_stop:
+                        self._set_stop_reason(rec_now_stop)
+                        rem_rec = (set(rec_search.pending) | set(getattr(rec_search, "queued", ()))) - delivered_rec
+                        self._commit_stream(
+                            rec_name,
+                            rec_search,
+                            successors=[],
+                            cancel=sorted(rem_rec),
+                            stop_reason=rec_now_stop,
+                        )
+                        self._drain_search(rec_search)
+                        break
                     self._commit_stream(rec_name, rec_search, successors=successors)
         except BudgetExhausted as exc:
             logger.info("[wallace] budget exhausted (%s); finalizing best candidate", exc)
-            self._stop_reason = self.runtime.stop_reason() or "budget_exhausted"
+            self._set_stop_reason(self.runtime.stop_reason() or "budget_exhausted")
             for search in searches:
                 self._drain_search(search)
         for search in searches:
@@ -611,9 +724,10 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         attempt = self.state.get("attempts").get(node_id) or {}
         parent = placement.get("placed_under")
         imported_nodes = set(self.state.get("imported_nodes") or ())
+        imported_evals = set(self.state.get("imported_evaluations") or ())
         attachments = {} if parent in (SEED, BLANK_ROOT) or parent in imported_nodes else dict(placed_under=parent)
         borrowed = self._inherited_sources(node)
-        ref_evals = list(dict.fromkeys(receipt for _, receipt in borrowed))
+        ref_evals = list(dict.fromkeys(receipt for _, receipt in borrowed if receipt not in imported_evals))
         if own:
             self.runtime.commit_candidate_decision(
                 node_id,
@@ -841,14 +955,17 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             )
             active += 1
 
-        for node_id, attempt in sorted(attempts.items()):
-            if not attempt.get("waiting_digest"):
-                continue
-            if self._draw_digests_ready(attempt):
-                attempt["waiting_digest"] = False
-                requests.append(self._build_optimize_request(node_id, attempt))
+        def _promote_ready_draws() -> None:
+            for node_id, attempt in sorted(attempts.items()):
+                if not attempt.get("waiting_digest"):
+                    continue
+                if self._draw_digests_ready(attempt):
+                    attempt["waiting_digest"] = False
+                    requests.append(self._build_optimize_request(node_id, attempt))
 
+        _promote_ready_draws()
         requests.extend(self._dispatch_digests())
+        _promote_ready_draws()
         return requests
 
     def _operator_done(self, result, node_id: str, stage: str) -> list[dict[str, Any]]:

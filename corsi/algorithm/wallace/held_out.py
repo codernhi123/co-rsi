@@ -196,9 +196,11 @@ class _HeldOutMixin:
         return tallies
 
     def _finish(self):
-        finish_reason = getattr(self, "_stop_reason", None) or self.runtime.stop_reason() or "wallace_search_done"
+        active_stop = getattr(self, "_stop_reason", None) or self.state.get("stop_reason") or self.runtime.stop_reason()
+        finish_reason = active_stop or "wallace_search_done"
         placements = self.state.setdefault("placements", {})
         committed = set(self.state.get("committed_decisions") or ())
+        terminal_fn = getattr(self.runtime, "terminal", None)
         for node_id, attempt in sorted((self.state.get("attempts") or {}).items()):
             if node_id in placements or node_id in committed:
                 continue
@@ -207,16 +209,22 @@ class _HeldOutMixin:
                 with contextlib.suppress(KeyError):
                     self.tree.discard(draw_num)
             placements[node_id] = dict(rejected=True, reason=finish_reason)
+            if callable(terminal_fn) and terminal_fn(node_id) is not None:
+                continue
             extra: dict[str, Any] = {}
             if attempt.get("snapshot") is not None:
                 extra["candidate"] = attempt.get("snapshot")
+                extra["stage"] = "evaluate"
+            elif attempt.get("waiting_digest"):
+                extra["stage"] = "diagnose"
+            else:
+                extra["stage"] = "optimize"
             self.runtime.finish_attempt(node_id, "failed", finish_reason, **extra)
         seed = self.tree.node(SEED)
         if seed is None:
             return self.runtime.finish_selected(finish_reason, [self.root], self.root)
 
         imported_nodes = set(self.state.get("imported_nodes") or ())
-        terminal_fn = getattr(self.runtime, "terminal", None)
         local_retained: list[str] = []
         imported_live_snapshots: list[str] = []
         evidence: dict[str, str] = {}
@@ -242,7 +250,7 @@ class _HeldOutMixin:
                     imported_live_snapshots.append(node.snapshot_id)
 
         held_out_failures = self.state.get("held_out_failures") or []
-        if self.state.get("phase") == "held_out" and held_out_failures and not self.runtime.stop_reason():
+        if self.state.get("phase") == "held_out" and held_out_failures and not active_stop:
             raise RuntimeError(
                 f"Wallace held-out check lost {len(held_out_failures)} evaluation(s); resume the run to finish it"
             )
@@ -266,17 +274,19 @@ class _HeldOutMixin:
             selection_status = "incomplete_held_out"
         else:
             selection_status = "completed"
-        self.runtime.record(
-            "wallace:selection",
-            dict(
-                status=selection_status,
-                selected=winner.node_id,
-                selected_snapshot=winner.snapshot_id,
-                held_out_tasks=list(self.val_tasks),
-                training_weight=self.options.get("held_out_training_weight"),
-                ranking=[asdict(row) for row in ranking],
-            ),
-        )
+        load_record = getattr(self.runtime, "load_record", None)
+        if not callable(load_record) or load_record("wallace:selection") is None:
+            self.runtime.record(
+                "wallace:selection",
+                dict(
+                    status=selection_status,
+                    selected=winner.node_id,
+                    selected_snapshot=winner.snapshot_id,
+                    held_out_tasks=list(self.val_tasks),
+                    training_weight=self.options.get("held_out_training_weight"),
+                    ranking=[asdict(row) for row in ranking],
+                ),
+            )
         if winner.node_id == SEED:
             seed_val = held_out_evals.get(SEED) or []
             return self.runtime.finish_selected(
