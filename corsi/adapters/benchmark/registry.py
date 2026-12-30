@@ -28,6 +28,12 @@ BENCHMARKS = {
         "interactive_env",
         dataset="corsi.adapters.benchmark.alfworld.data:DATASET",
     ),
+    "scienceworld": Registration(
+        "corsi.adapters.benchmark.scienceworld.benchmark",
+        "ScienceWorldBenchmark",
+        "interactive_env",
+        dataset="corsi.adapters.benchmark.scienceworld.benchmark:ScienceWorldBenchmark",
+    ),
     "polyglot": Registration(
         "corsi.adapters.benchmark.polyglot.benchmark",
         "PolyglotBenchmark",

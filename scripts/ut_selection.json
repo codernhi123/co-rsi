@@ -1002,6 +1002,17 @@
         "tests/unit_tests/adapters/benchmark/webarena_verified/test_benchmark.py"
       ]
     },
+    "scienceworld": {
+      "sources": [
+        "corsi/adapters/benchmark/registry.py",
+        "corsi/adapters/benchmark/scienceworld/",
+        "examples/scienceworld/",
+        "tests/support/scienceworld.py"
+      ],
+      "tests": [
+        "tests/unit_tests/adapters/benchmark/scienceworld/"
+      ]
+    },
     "alfworld-experiment-binding": {
       "sources": [
         "corsi/adapters/benchmark/registry.py",

@@ -1,6 +1,6 @@
 # 官方示例
 
-从下表选择案例。所有官方案例统一托管于仓库 `examples/`，可通过 `corsi example list / show / fetch` 按需拉取运行；也可在空目录执行 `corsi init --dir demo` 生成包含 `SearchQA smoke` 离线样本的最小独立工作区。
+从下表选择案例。所有案例均位于仓库 `examples/`。用 `corsi example list` 查看已登记的案例，用 `corsi example show` 查看详情，用 `corsi example fetch` 下载可分发的案例。也可在空目录执行 `corsi init --dir demo` 生成包含 `SearchQA smoke` 离线样本的最小独立工作区。
 
 | 案例 | 说明 | 状态 |
 | --- | --- | --- |
@@ -14,6 +14,7 @@
 | [SWE-bench 双轨迹演进](swebench/README.md) | 用官方补丁评分器评估和演进 JiuwenSwarm 与 DSH 基线及双轨迹配方。 | Experimental |
 | [Swarm RSI 三角色团队](swarm_rsi/README.md) | 在 SWE-bench 上对照单智能体、单会话三角色和原生固定团队。 | Experimental |
 | [ALFWorld](alfworld/README.md) | 在文本环境中完成家务任务，通过独立回放验证目标。 | Experimental |
+| [ScienceWorld](scienceworld/README.md) | 从仓库根目录按示例说明运行 LiteAgent，通过官方模拟器独立回放评分。暂不支持 `corsi example fetch`。 | Experimental |
 | [SpreadsheetBench](spreadsheetbench/README.md) | 在 Verified 400 上按指定工作簿区域评分。 | Experimental |
 | [Aider Polyglot](polyglot/README.md) | 在六种语言的编程练习上评测单个技能。 | Experimental |
 | [自定义题单](task-lists.md) | 为 ALFWorld、SpreadsheetBench 和 Polyglot 生成和复用训练、验证及测试题单。 | Experimental |

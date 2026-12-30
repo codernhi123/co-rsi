@@ -1,0 +1,4 @@
+scienceworld==1.2.3
+py4j==0.10.9.9
+jpype1==1.6.0
+jdk4py==25.0.5.1

@@ -32,6 +32,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | Aider Polyglot（`polyglot`） | 六语言练习，单提交测试通过率 | Docker 语言环境与 JiuwenSwarm Broker | [单 Skill TSI](../../../examples/polyglot/README.md) · [自定义题单](../../../examples/task-lists.md) |
 | ALFWorld（`alfworld`） | 专用 Target 交互，TextWorld 独立重放 | 固定游戏包、独立 Python 环境 | [单 Skill TSI](../../../examples/alfworld/README.md) · [自定义题单](../../../examples/task-lists.md) |
 | WebArena-Verified（`webarena_verified`） | 通过交互环境操作 Shopping Admin，官方响应与 HAR 离线判分 | 已部署的专用站点、独立重置端点、Playwright 与独立评分环境 | [单站评估](../../../examples/webarena_verified/README.md) |
+| ScienceWorld（`scienceworld`） | 多步科学实验，独立重放并汇总终局得分（0–100） | 独立 Python 环境、`scienceworld==1.2.3` 和内置 JVM | [LiteAgent 交互示例](../../../examples/scienceworld/README.md) |
 | AppWorld（`appworld`） | 多轮代码操作应用，官方任务完成率与断言通过率 | `appworld==0.1.3.post1`、官方数据和专用 `appworld` Target；支持 Linux 与外层 Docker，执行状态由独立官方评分进程判分 | [AppWorld 案例](../../../examples/appworld/README.md) |
 | Configured（`configured`） | 声明式规则/模型/多模态 Artifact 校验（`quality_lower_bound`、`coverage`、`judgment_ready`、`required_pass`） | 检查清单 JSON；含 `llm`/`vlm`/`agent` 检查时需配置裁判模型 | [Configured 实现](../../../corsi/adapters/benchmark/configured/benchmark.py) |
 | Hybrid（`hybrid`） | 组合原生二值判卷与冻结 `configured` 检查（`effective_hybrid_progress`、`official_plus_progress`、`mechanism_purity`） | 原生 Benchmark 配置与冻结检查清单 JSON | [混合评分指南](../how-to/configure/hybrid-reward.md) |

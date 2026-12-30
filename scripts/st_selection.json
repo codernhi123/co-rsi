@@ -242,6 +242,19 @@
         "tests/system_tests/adapters/benchmark/webarena_verified/test_browser.py"
       ]
     },
+    "adapters-benchmarks-scienceworld": {
+      "sources": [
+        "corsi/adapters/benchmark/scienceworld/",
+        "examples/scienceworld/",
+        "tests/support/scienceworld.py"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/examples/scienceworld/test_scienceworld_interactive.py"
+      ],
+      "live_env": [
+        "tests/system_tests/examples/scienceworld/test_scienceworld_live.py"
+      ]
+    },
     "adapters-benchmarks-alfworld": {
       "sources": [
         "corsi/adapters/benchmark/alfworld/",
