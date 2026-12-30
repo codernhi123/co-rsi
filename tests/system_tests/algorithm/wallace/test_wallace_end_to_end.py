@@ -275,11 +275,11 @@ def test_wallace_held_out_failure_recovers_on_real_resume(recipe_config, tmp_pat
     import json
     from dataclasses import replace
 
-    from corsi.orchestration.search import Search
+    from corsi.kernel.scheduling.stream import WorkStream
 
     config = recipe(copy.deepcopy(recipe_config), tmp_path, layout="liteagent", max_attempts=0)
     directory = tmp_path / "run_ho_recover"
-    orig_wait = Search.wait_completed
+    orig_wait = WorkStream.wait_completed
     injected_keys: list[str] = []
 
     def _fail_held_out(self):
@@ -294,7 +294,7 @@ def test_wallace_held_out_failure_recovers_on_real_resume(recipe_config, tmp_pat
         return tuple(patched)
 
     with monkeypatch.context() as mp:
-        mp.setattr(Search, "wait_completed", _fail_held_out)
+        mp.setattr(WorkStream, "wait_completed", _fail_held_out)
         with create_run(normalize_recipe(config, base_dir=tmp_path), run_dir=directory) as run:
             with pytest.raises(RuntimeError, match="held-out check lost"):
                 run.run()
@@ -324,23 +324,23 @@ def test_wallace_held_out_failure_recovers_on_real_resume(recipe_config, tmp_pat
 
 def test_wallace_budget_exhausted_drains_handles_and_finalizes_cleanly(recipe_config, tmp_path, monkeypatch):
     """Real-runtime BudgetExhausted while handles are pending drains cleanly instead of failing require_idle()."""
-    from corsi.orchestration.search import Search
+    from corsi.kernel.scheduling.stream import WorkStream
     from corsi.substrate.metering.llm_meter import BudgetExhausted
 
     config = recipe(copy.deepcopy(recipe_config), tmp_path, layout="liteagent", max_attempts=2)
     config["orchestrator"]["config"]["window_size"] = 4
     directory = tmp_path / "run_budget_drain"
     triggered = {"done": False}
-    orig_wait = Search.wait_completed
+    orig_wait = WorkStream.wait_completed
 
     def _exhaust_with_pending(self):
-        if not triggered["done"] and len(self._pending) >= 2:
+        if not triggered["done"] and len(self.pending) >= 2:
             triggered["done"] = True
             raise BudgetExhausted("token_limit")
         return orig_wait(self)
 
     with monkeypatch.context() as mp:
-        mp.setattr(Search, "wait_completed", _exhaust_with_pending)
+        mp.setattr(WorkStream, "wait_completed", _exhaust_with_pending)
         with create_run(normalize_recipe(config, base_dir=tmp_path), run_dir=directory) as run:
             result = run.run()
 
