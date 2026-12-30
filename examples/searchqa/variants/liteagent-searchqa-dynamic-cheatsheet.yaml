@@ -1,0 +1,98 @@
+name: searchqa-dynamic-cheatsheet
+target:
+  kind: agent
+  backend: liteagent
+  resources: benchmark-evolution
+  system_prompt: |-
+    You are a careful assistant solving the user's task. Use the supplied question,
+    context, skills, and any tools provided for this run. Check your work and follow
+    the requested output format. Return a clear, concise final answer.
+  runtime:
+    max_tokens: 16384
+    max_retry_tokens: null
+    failure_policy: score
+    max_turns: 10
+    timeout: 300
+    api_key_env: OPENAI_API_KEY
+    base_url_env: OPENAI_BASE_URL
+    model_env: MODEL_NAME
+    model_api: chat_completions
+    reasoning_effort: high
+    llm_max_retries: 1
+    enable_file_tools: true
+    trusted_model_gateway: true
+    upstream_stream: true
+worker:
+  max_tokens: 32768
+  max_turns: 1
+  timeout: 600
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_BASE_URL
+  model_env: WORKER_MODEL_NAME
+  max_retry_tokens: null
+  reasoning_effort: high
+  model_api: chat_completions
+  llm_max_retries: 1
+  upstream_stream: true
+scope:
+  editable:
+  - prompt
+  modules:
+    instruction:
+    - prompts/system.md
+orchestrator:
+  use: dynamic_cheatsheet
+  config:
+    max_epochs: 1
+    shuffle: false
+    max_num_rounds: 1
+    storage_mode: inline_block
+    cheatsheet_header: '## Cheatsheet'
+    initial_cheatsheet: (empty)
+    val_every_n_steps: 8
+    select_best_val: true
+    max_sheet_chars: 16000
+    max_evidence_chars: 24000
+    max_trace_chars: 4000
+    max_parse_retries: 1
+  operators:
+    optimize:
+      use: dc_curator
+      config:
+        objective: Curate a reusable Dynamic Cheatsheet from public Train attempts.
+        optimization_object:
+          kind: instruction
+          paths:
+          - prompts/system.md
+        max_sheet_chars: 16000
+        max_evidence_chars: 24000
+      workspace:
+        max_operations: 4
+        resource_validator: corsi.harness.components:validate_agent
+    filter:
+      use: resource_guard
+loop:
+  max_attempts: 32
+  run_seed: 42
+  stage_timeout: 7200
+  max_retries: 0
+  total_timeout: 86400
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: searchqa
+    variant: skillopt-hard-f1
+    config:
+      source: skillopt2000
+      seed: 42
+      counts:
+        train: 32
+        val: 16
+        test: 32
+  repetitions: 1
+  execution_timeout: 420
+  grading_timeout: 10
+  recovery:
+    max_retries: 0

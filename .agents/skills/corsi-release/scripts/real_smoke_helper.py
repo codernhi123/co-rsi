@@ -3,7 +3,7 @@
 """Thin Stage 2 (L6) real-smoke helper for the corsi-release skill.
 
 Consumes an already-built candidate Wheel (or installed venv Python) and
-example archives to probe host readiness and run selected real-world smoke
+example source directory to probe host readiness and run selected real-world smoke
 scenarios in parallel. Contains zero packaging or build logic.
 """
 
@@ -435,7 +435,10 @@ def _discover_examples_dir(dist_dir: Path, examples_arg: Path | None) -> Path | 
         resolved = examples_arg.expanduser().resolve()
         return resolved if resolved.is_dir() else None
     candidate = dist_dir / "examples"
-    return candidate.resolve() if candidate.is_dir() and (candidate / "SHA256SUMS.txt").is_file() else None
+    if candidate.is_dir() and any(candidate.iterdir()):
+        return candidate.resolve()
+    repo_examples = Path(__file__).resolve().parents[4] / "examples"
+    return repo_examples.resolve() if repo_examples.is_dir() else None
 
 
 def _probe_host_capabilities() -> dict[str, Any]:
@@ -493,7 +496,7 @@ def _scenario_availability(
     if not has_wheel_or_python:
         missing.append("candidate wheel or --python")
     if spec.requires_examples and not has_examples:
-        missing.append("examples archive dir (SHA256SUMS.txt)")
+        missing.append("examples source dir")
     if spec.requires_llm and not (creds.api_key and creds.api_base and creds.model):
         missing.append("model credentials (API key/base URL/model)")
     host_ok, host_reason = host_capability_availability(
@@ -1959,7 +1962,10 @@ def main(argv: list[str] | None = None) -> int:
         opts = RunOptions(
             venv_python=py,
             venv_corsi=corsi,
-            examples_dir=args.examples_dir.expanduser().resolve() if args.examples_dir else None,
+            examples_dir=_discover_examples_dir(
+                args.wheel.expanduser().resolve().parent if args.wheel else Path("dist"),
+                args.examples_dir,
+            ),
             scratch_root=scratch_root,
             output_dir=output_dir,
             credentials=creds,

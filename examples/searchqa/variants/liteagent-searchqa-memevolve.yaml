@@ -1,0 +1,113 @@
+name: searchqa-memevolve
+target:
+  kind: agent
+  backend: liteagent
+  resources: benchmark-evolution
+  system_prompt: |-
+    You are a careful assistant solving the user's task. Use the supplied question,
+    context, skills, and any tools provided for this run. Check your work and follow
+    the requested output format. Return a clear, concise final answer.
+  runtime:
+    max_tokens: 16384
+    max_retry_tokens: null
+    failure_policy: score
+    max_turns: 10
+    timeout: 300
+    api_key_env: OPENAI_API_KEY
+    base_url_env: OPENAI_BASE_URL
+    model_env: MODEL_NAME
+    model_api: chat_completions
+    reasoning_effort: high
+    llm_max_retries: 1
+    enable_file_tools: true
+    trusted_model_gateway: true
+    upstream_stream: true
+worker:
+  max_tokens: 32768
+  max_turns: 1
+  timeout: 600
+  api_key_env: OPENAI_API_KEY
+  base_url_env: OPENAI_BASE_URL
+  model_env: WORKER_MODEL_NAME
+  max_retry_tokens: null
+  reasoning_effort: high
+  model_api: chat_completions
+  llm_max_retries: 1
+  upstream_stream: true
+scope:
+  editable:
+  - code
+  - config
+  readonly:
+  - prompt
+orchestrator:
+  use: memevolve
+  config:
+    batch_size: 4
+    candidates: 3
+    finalists: 2
+    resample: 2
+    rounds: 3
+    evolution_mode: provider_code
+    selection_mode: pareto
+    pareto_weights:
+    - 0.6
+    - 0.25
+    - 0.15
+    creativity_index: 0.5
+    per_candidate_analysis: true
+    clear_storage_per_round: true
+    max_fix_attempts: 2
+    smoke_eval_size: 0
+    validate_on_val: true
+    max_evidence_chars: 24000
+    max_trace_chars: 3000
+    max_memory_entries: 64
+  operators:
+    diagnose:
+      use: memevolve_analyzer
+      config:
+        max_evidence_chars: 24000
+        max_trace_chars: 3000
+    optimize:
+      use: memevolve_generator
+      config:
+        objective: Meta-evolve LiteAgent memory rail architecture and distilled memory store from Train evidence.
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          prompts/system.md: true
+loop:
+  run_seed: 42
+  max_attempts: 9
+  stage_timeout: 7200
+  max_retries: 0
+  total_timeout: 21600
+  scheduling:
+    quotas:
+      search:
+        frontier: 1
+      compute:
+        slots: 1
+  budget:
+    token_limit: null
+    cost_limit: null
+evaluation:
+  benchmark:
+    use: searchqa
+    variant: skillopt-hard-f1
+    config:
+      source: skillopt2000
+      seed: 42
+      counts:
+        train: 32
+        val: 16
+        test: 32
+  repetitions: 1
+  execution_timeout: 420
+  grading_timeout: 10
+  recovery:
+    max_retries: 0
+    initial_delay: 1
+    max_delay: 10

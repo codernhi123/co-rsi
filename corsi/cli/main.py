@@ -398,7 +398,7 @@ def _parser():
     example = commands.add_parser(
         "example",
         help="List, inspect, or fetch official examples.",
-        description="Inspect official examples in the catalog and download release archives safely.",
+        description="Inspect official examples and fetch them via Git sparse checkout or a local source.",
         epilog="Use corsi example ACTION --help for options and examples.",
     )
     example_actions = example.add_subparsers(dest="example_action", required=True, title="actions")
@@ -411,12 +411,21 @@ def _parser():
     ex_show.add_argument("name", help="Example name from catalog.yaml.")
     ex_show.add_argument("--format", choices=("text", "json"), default="text", help=format_help)
 
-    ex_fetch = example_actions.add_parser("fetch", help="Download and verify an official example archive.")
+    ex_fetch = example_actions.add_parser(
+        "fetch",
+        help="Fetch an official example via Git sparse checkout or a local source.",
+    )
     ex_fetch.add_argument("name", help="Example name to fetch.")
     ex_fetch.add_argument("--dest", type=Path, help="Destination directory (default: ./<name>).")
-    ex_fetch.add_argument("--version", help="Release version tag without leading 'v' (default: current corsi version).")
-    ex_fetch.add_argument("--source", help="Local archive/directory path or HTTP(S) mirror base URL.")
-    ex_fetch.add_argument("--sha256", help="Expected SHA-256 hex digest overriding SHA256SUMS.txt.")
+    ex_fetch.add_argument(
+        "--version",
+        help="Release version tag without leading 'v' (default: current version, or default branch for .dev).",
+    )
+    ex_fetch.add_argument("--ref", help="Git branch, tag, or commit SHA to fetch (mutually exclusive with --version).")
+    ex_fetch.add_argument(
+        "--source",
+        help="Git URL, mirror alias (e.g. github), local Git repo, or local directory.",
+    )
     ex_fetch.add_argument("--force", action="store_true", help="Overwrite an existing non-empty destination.")
     ex_fetch.add_argument("--format", choices=("text", "json"), default="text", help=format_help)
 
@@ -584,17 +593,19 @@ def _format_example_text(action: str, result: dict) -> str:
             ("Dependencies", result.get("dependencies")),
             ("Path", result.get("path")),
             ("Recipe", result.get("recipe")),
-            ("Archive", result.get("archive")),
             ("Summary", result.get("summary")),
         ]
         return "\n".join(f"{label}: {val}" for label, val in fields if val)
-    sha = result.get("sha256") or ""
-    return (
-        f"Fetched {result['name']} (version={result['version']}, maturity={result.get('maturity')})\n"
-        f"  destination: {result['destination']}\n"
-        f"  sha256: {sha}\n"
-        f"  source: {result['source']}"
-    )
+    lines = [
+        f"Fetched {result['name']} (version={result['version']}, maturity={result.get('maturity')})",
+        f"  destination: {result['destination']}",
+    ]
+    if result.get("ref"):
+        lines.append(f"  ref: {result['ref']}")
+    if result.get("commit"):
+        lines.append(f"  commit: {result['commit']}")
+    lines.append(f"  source: {result['source']}")
+    return "\n".join(lines)
 
 
 def _format_init_text(result: dict) -> str:
@@ -891,13 +902,13 @@ def _execute(args, cancelled):
                         args.name,
                         dest=dest,
                         version=args.version,
+                        ref=args.ref,
                         source=args.source,
                         force=args.force,
-                        expected_sha256=args.sha256,
                     ),
                     0,
                 )
-        except (FileExistsError, ValueError) as exc:
+        except (FileExistsError, FileNotFoundError, RuntimeError, ValueError) as exc:
             raise CliConfigurationError(str(exc)) from exc
     if args.command == "report":
         from corsi.report import command

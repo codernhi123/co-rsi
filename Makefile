@@ -34,12 +34,10 @@ test-st:
 
 preflight:
 	$(PYTHON) scripts/dependency_mode.py --check
-	$(PYTHON) scripts/build_example_archives.py --check
 	$(PYTHON) scripts/release_preflight.py $(PREFLIGHT_ARGS)
 
 release-check:
 	$(PYTHON) scripts/dependency_mode.py --check --mode release
 	$(PYTHON) scripts/agent_lint/check.py
 	$(PYTHON) scripts/verify_docs.py --check
-	$(PYTHON) scripts/build_example_archives.py --check
 	$(PYTHON) scripts/release_preflight.py --mode release $(RELEASE_ARGS)

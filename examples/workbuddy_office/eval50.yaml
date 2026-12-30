@@ -1,0 +1,20 @@
+name: workbuddy-office-eval50
+target:
+  kind: agent
+  backend: sandbox_agent
+  runtime:
+    agent_argv: [/opt/agent/run]
+    handoff_mode: snapshot
+    required_files: [prompts/system.md]
+orchestrator: {use: evaluation}
+loop: {max_attempts: 0}
+evaluation:
+  repetitions: 1
+  grading_timeout: 600
+  benchmark:
+    use: workbuddy_office
+    variant: rule
+    config:
+      mode: eval50
+      # Supply an image with an empty workspace and /opt/agent/run plus its dependencies.
+      image: workbuddy-office-agent:local

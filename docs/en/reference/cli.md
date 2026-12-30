@@ -13,7 +13,7 @@ All user-facing commands run through `corsi` (or `uv run corsi` from a source ch
 | `corsi evaluate` | Evaluate a baseline, frozen transfer candidate, or recorded snapshot | `--output`, `--config` / `--resume`, `--from-run`, `--resources`, `--snapshot`, `--split {train,val,test}`, `--evaluation-id` |
 | `corsi report` | Read, refresh, index, or compare committed results | `--output`, `--refresh` / `--index` / `--compare BASELINE` |
 | `corsi doctor` | Inspect configuration and optionally probe supervision, components, Docker, or models | `--config` / `--recipe` / `--experiment`, `--active`, `--components`, `--deep`, `--probe-model`, `--strict`, `--offline`, `--image`, `--model-ref`, `--run-dir`, `--dataset-cache` |
-| `corsi example` | Browse official examples, inspect metadata, and fetch verified archives | Actions: `list`, `show`, `fetch` |
+| `corsi example` | Browse official examples, inspect metadata, and fetch via Git sparse checkout | Actions: `list`, `show`, `fetch` |
 | `corsi harness` | Inspect registered Harness capabilities and prepare optional managed environments | Actions: `list`, `setup` |
 | `corsi agent` | Check local backends, expand experiment plans, or set up managed environments | Actions: `check`, `plan`, `setup` |
 | `corsi hotfix` | Inspect or queue a configuration patch for the next evolution round | `--output`, `--patch`, `--reason`, `--expected-revision` |
@@ -29,7 +29,7 @@ All user-facing commands run through `corsi` (or `uv run corsi` from a source ch
 
 - `corsi init [DIR] [--dir DIR] [--backend BACKEND] [--preset PRESET] [--force] [--format {text,json}]`: generate a minimal editable workspace (`recipe.yaml`, `.env.example`, `README.md`).
 - `corsi plan --config PATH [--format {text,json}]`: resolve Agent or Workspace Recipe defaults and validate `scope_limit` compatibility without side effects or model calls.
-- `corsi example {list,show,fetch}`: list official examples in the catalog, inspect metadata, or download verified (`SHA-256`) example archives.
+- `corsi example {list,show,fetch}`: list official examples in the catalog, inspect metadata, or fetch examples on demand via Git sparse checkout (`--ref`, `--version`, `--source`) or a local source directory.
 - `corsi harness {list,setup}`: list registered Harness backends, maturity tiers (`GA` / `Experimental`), and managed setup entry points.
 
 

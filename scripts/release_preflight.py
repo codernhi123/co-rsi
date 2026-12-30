@@ -14,11 +14,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -206,12 +203,6 @@ FORBIDDEN_TOP_LEVEL = frozenset(
 logger = logging.getLogger(__name__)
 
 
-class _QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, fmt: str, *args) -> None:
-        del fmt, args
-        _ = self.server
-
-
 def _run(
     argv: list[str],
     *,
@@ -255,6 +246,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Optional directory outside source tree to write preflight-manifest.json evidence.",
+    )
+    parser.add_argument(
+        "--check-catalog",
+        action="store_true",
+        help="Validate catalog.yaml fetch example directories and required files, then exit.",
     )
     return parser.parse_args(argv)
 
@@ -805,21 +801,68 @@ def _verify_cli_surface(venv_corsi: Path, run_cwd: Path, env: dict[str, str]) ->
         raise RuntimeError(f"Unexpected plan payload from wheel init: {plan_payload!r}")
 
 
-def _tamper_checksum(sums_path: Path, example_name: str) -> None:
-    lines = sums_path.read_text(encoding="utf-8").splitlines()
-    updated: list[str] = []
-    changed = False
-    for line in lines:
-        if f"corsi-example-{example_name}-" in line and not changed:
-            digest, rest = line.split(None, 1)
-            flipped = ("0" if digest[0] != "0" else "1") + digest[1:]
-            updated.append(f"{flipped}  {rest}")
-            changed = True
-        else:
-            updated.append(line)
-    if not changed:
-        raise RuntimeError(f"Could not find checksum entry for {example_name} in {sums_path}")
-    sums_path.write_text("\n".join(updated) + "\n", encoding="utf-8")
+def validate_catalog_examples(root: Path = ROOT) -> list[str]:
+    """Verify every `fetch` example directory and its required_files exist under `root`."""
+    catalog_path = root / "corsi" / "application" / "catalog" / "catalog.yaml"
+    if not catalog_path.is_file():
+        raise FileNotFoundError(f"Missing catalog manifest: {catalog_path}")
+    data = yaml.safe_load(catalog_path.read_text(encoding="utf-8")) or {}
+    examples = data.get("examples") or {}
+    checked: list[str] = []
+    for name, meta in examples.items():
+        if not isinstance(meta, dict) or meta.get("distribution") != "fetch":
+            continue
+        example_dir = (root / str(meta.get("path") or f"examples/{name}")).resolve()
+        if not example_dir.is_dir():
+            raise FileNotFoundError(f"Missing standalone example directory for {name}: {example_dir}")
+        missing = [rel for rel in (meta.get("required_files") or ()) if not (example_dir / rel).is_file()]
+        if missing:
+            raise FileNotFoundError(f"Example {name} is missing required files: {missing}")
+        checked.append(str(name))
+    return checked
+
+
+def _build_local_example_git_repo(repo_dir: Path, version: str) -> str:
+    git_bin = shutil.which("git")
+    if git_bin is None:
+        raise RuntimeError("git executable not found on PATH for offline example fetch verification")
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        ROOT / "examples",
+        repo_dir / "examples",
+        ignore=shutil.ignore_patterns(
+            ".git",
+            "__pycache__",
+            ".venv",
+            ".pytest_cache",
+            "local_runs",
+            "runs",
+            ".DS_Store",
+            ".env",
+            "*.pyc",
+        ),
+    )
+    git_env = dict(os.environ)
+    for git_var in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
+        git_env.pop(git_var, None)
+    git_env["GIT_AUTHOR_NAME"] = "CO-RSI Preflight"
+    git_env["GIT_AUTHOR_EMAIL"] = "preflight@example.invalid"
+    git_env["GIT_COMMITTER_NAME"] = "CO-RSI Preflight"
+    git_env["GIT_COMMITTER_EMAIL"] = "preflight@example.invalid"
+    _run([git_bin, "init", "-q"], cwd=repo_dir, env=git_env)
+    _run([git_bin, "symbolic-ref", "HEAD", "refs/heads/develop"], cwd=repo_dir, env=git_env)
+    _run([git_bin, "add", "examples"], cwd=repo_dir, env=git_env)
+    _run([git_bin, "commit", "-q", "-m", "fixture examples"], cwd=repo_dir, env=git_env)
+    tag_name = f"v{version.lstrip('v')}"
+    _run([git_bin, "tag", tag_name], cwd=repo_dir, env=git_env)
+    return _run([git_bin, "rev-parse", "HEAD"], cwd=repo_dir, env=git_env).stdout.strip()
 
 
 def _pick_representative(candidates: tuple[str, ...], preferred: str) -> str:
@@ -837,62 +880,57 @@ def _verify_example_fetch_suite(
         raise RuntimeError("No GA fetch examples discovered in corsi/application/catalog/catalog.yaml")
     ws_candidates = GA_EXAMPLES_BY_KIND.get("workspace") or GA_EXAMPLES
     ws_example = _pick_representative(ws_candidates, "workspace_quickstart")
-    tamper_example = _pick_representative(GA_EXAMPLES, "hello_world")
+    neg_example = _pick_representative(GA_EXAMPLES, "hello_world")
 
-    http_dir = scratch_dir / "example-archives"
     version_out = _run(
         [str(venv_python), "-c", "import corsi; print(corsi.__version__, end='')"],
         cwd=run_cwd,
         env=env,
     ).stdout.strip()
-    _run(
-        [
-            sys.executable,
-            str(ROOT / "scripts" / "build_example_archives.py"),
-            "--output-dir",
-            str(http_dir),
-            "--version",
-            version_out,
-        ],
-        cwd=ROOT,
-    )
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(_QuietHandler, directory=str(http_dir)))
-    http_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    http_thread.start()
-    workspace_dir = run_cwd / f"fetched-{ws_example}"
-    try:
-        fetch_env = dict(env)
-        fetch_env["CORSI_EXAMPLE_BASE_URL"] = f"http://127.0.0.1:{httpd.server_address[1]}"
-        for example_name in GA_EXAMPLES:
-            dest = run_cwd / f"fetched-{example_name}"
-            _run([str(venv_corsi), "example", "fetch", example_name, "--dest", str(dest)], cwd=run_cwd, env=fetch_env)
-            refetch = _run(
-                [str(venv_corsi), "example", "fetch", example_name, "--dest", str(dest)],
-                cwd=run_cwd,
-                env=fetch_env,
-                check=False,
-            )
-            if refetch.returncode == 0:
-                raise RuntimeError(f"Expected overwrite protection to reject re-fetch of {example_name}")
-            _run(
-                [str(venv_corsi), "example", "fetch", example_name, "--dest", str(dest), "--force"],
-                cwd=run_cwd,
-                env=fetch_env,
-            )
-            plan_done = _run(
-                [str(venv_corsi), "plan", "--config", str(dest / "recipe.yaml"), "--format", "json"],
-                cwd=run_cwd,
-                env=fetch_env,
-            )
-            plan_data = json.loads(plan_done.stdout)
-            if example_name == "hello_world" and (plan_data.get("evaluation") or {}).get("benchmark") != "hello_world":
-                raise RuntimeError(f"Unexpected plan payload from fetched hello_world: {plan_data!r}")
-            if example_name in GA_EXAMPLES_BY_KIND.get("workspace", ()) and plan_data.get("kind") != "workspace":
-                raise RuntimeError(f"Unexpected plan payload from fetched {example_name}: {plan_data!r}")
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+    fixture_repo = scratch_dir / "example-fixture-repo"
+    fixture_commit = _build_local_example_git_repo(fixture_repo, version_out)
+    fetch_env = dict(env)
+    fetch_env["CORSI_EXAMPLE_SOURCE"] = fixture_repo.resolve().as_uri()
 
+    workspace_dir = run_cwd / f"fetched-{ws_example}"
+    for example_name in GA_EXAMPLES:
+        dest = run_cwd / f"fetched-{example_name}"
+        fetched_done = _run(
+            [str(venv_corsi), "example", "fetch", example_name, "--dest", str(dest), "--format", "json"],
+            cwd=run_cwd,
+            env=fetch_env,
+        )
+        fetched_payload = json.loads(fetched_done.stdout)
+        if fetched_payload.get("commit") != fixture_commit:
+            raise RuntimeError(f"Unexpected commit for fetched {example_name}: {fetched_payload!r}")
+        if (dest / ".git").exists():
+            raise RuntimeError(f"Fetched example directory must not retain .git: {dest}")
+        refetch = _run(
+            [str(venv_corsi), "example", "fetch", example_name, "--dest", str(dest)],
+            cwd=run_cwd,
+            env=fetch_env,
+            check=False,
+        )
+        if refetch.returncode == 0:
+            raise RuntimeError(f"Expected overwrite protection to reject re-fetch of {example_name}")
+        _run(
+            [str(venv_corsi), "example", "fetch", example_name, "--dest", str(dest), "--force"],
+            cwd=run_cwd,
+            env=fetch_env,
+        )
+        plan_done = _run(
+            [str(venv_corsi), "plan", "--config", str(dest / "recipe.yaml"), "--format", "json"],
+            cwd=run_cwd,
+            env=fetch_env,
+        )
+        plan_data = json.loads(plan_done.stdout)
+        if example_name == "hello_world" and (plan_data.get("evaluation") or {}).get("benchmark") != "hello_world":
+            raise RuntimeError(f"Unexpected plan payload from fetched hello_world: {plan_data!r}")
+        if example_name in GA_EXAMPLES_BY_KIND.get("workspace", ()) and plan_data.get("kind") != "workspace":
+            raise RuntimeError(f"Unexpected plan payload from fetched {example_name}: {plan_data!r}")
+
+    offline_source = scratch_dir / "offline-examples-dir"
+    shutil.copytree(ROOT / "examples" / ws_example, offline_source)
     offline_dest = run_cwd / f"offline-{ws_example}"
     _run(
         [
@@ -901,7 +939,7 @@ def _verify_example_fetch_suite(
             "fetch",
             ws_example,
             "--source",
-            str(http_dir),
+            str(offline_source),
             "--dest",
             str(offline_dest),
         ],
@@ -909,26 +947,26 @@ def _verify_example_fetch_suite(
         env=env,
     )
 
-    tampered_dir = scratch_dir / "tampered-archives"
-    shutil.copytree(http_dir, tampered_dir)
-    _tamper_checksum(tampered_dir / "SHA256SUMS.txt", tamper_example)
-    tampered_res = _run(
+    bad_dest = run_cwd / f"invalid-ref-{neg_example}"
+    bad_ref_res = _run(
         [
             str(venv_corsi),
             "example",
             "fetch",
-            tamper_example,
-            "--source",
-            str(tampered_dir),
+            neg_example,
+            "--ref",
+            "nonexistent-ref-xyz",
             "--dest",
-            str(run_cwd / f"tampered-{tamper_example}"),
+            str(bad_dest),
         ],
         cwd=run_cwd,
-        env=env,
+        env=fetch_env,
         check=False,
     )
-    if tampered_res.returncode == 0:
-        raise RuntimeError("Expected tampered SHA256SUMS.txt to fail `corsi example fetch`")
+    if bad_ref_res.returncode == 0:
+        raise RuntimeError("Expected nonexistent --ref to fail `corsi example fetch`")
+    if bad_dest.exists():
+        raise RuntimeError(f"Failed fetch must not leave destination directory: {bad_dest}")
     return workspace_dir
 
 
@@ -1101,8 +1139,13 @@ def smoke_test_installed_wheel(
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     args = _parse_args(argv)
+    if args.check_catalog:
+        checked_examples = validate_catalog_examples(ROOT)
+        logger.info("Verified %d fetch example(s) in catalog.yaml", len(checked_examples))
+        return 0
     if args.mode:
         _check_dependency_mode(args.mode)
+    validate_catalog_examples(ROOT)
     uv_bin = shutil.which("uv")
     if uv_bin is None:
         raise RuntimeError("uv executable not found on PATH")

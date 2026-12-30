@@ -18,7 +18,9 @@ def _searchqa_smoke_splits() -> dict[str, str]:
     }
 
 
+IMPLICIT_VARIANTS = {"workbuddy_office": "composite"}
 DEFAULT_VARIANTS: dict[str, str] = {
+    **IMPLICIT_VARIANTS,
     "searchqa": "skillopt-hard-f1",
     "cannbench": "operator-split",
     "kitchen": "team",
@@ -101,7 +103,7 @@ def expand_benchmark_reference(
         provenance["evaluation.benchmark.use"] = "user"
 
     if isinstance(name, str) and name in DEFAULT_VARIANTS and "variant" not in resolved:
-        if profile is not None or apply_defaults:
+        if profile is not None or apply_defaults or name in IMPLICIT_VARIANTS:
             resolved["variant"] = DEFAULT_VARIANTS[name]
             provenance["evaluation.benchmark.variant"] = "default:benchmark"
     elif "variant" in resolved:

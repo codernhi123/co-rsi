@@ -22,15 +22,15 @@ description: 指导 CO-RSI 日常开发验证出包与正式版本发版（场�
 
 - **单一版本源**：版本只在 `corsi/__init__.py` 定义，`pyproject.toml` 通过 Hatch 动态读取，禁止在多处硬编码版本号。
 - **双模式依赖配置**：`develop` 分支须保持 `.dev` 开发版本与 `mode = "develop"`；维护分支 `release/vX.Y.x` 须切为正式版本（或 `rc`）与 `mode = "release"`。`scripts/dependency_mode.py --check` 双向校验版本号与 `declared_mode`（防止 `.dev` 进入发版，也防止正式版号误合入 `develop`），同时校验直连 URL 依赖与容器资产映射。
-- **零内置案例与容器模板解耦**：Wheel 只打包 `corsi/` 核心代码与 `corsi/application/catalog/catalog.yaml` 清单，禁止包含任何 `Dockerfile` 或运行时容器根资产（`CONTAINER_NO_FRAMEWORK_BASE`）；可选隔离镜像模板位于仓库根目录 `containers/liteagent.Dockerfile`（仅进入 sdist，按需由 `docker`/`podman`/`nerdctl` 构建）；全部已注册官方案例（动态读取 `catalog.yaml`）通过 `scripts/build_example_archives.py` 独立归档并配 `SHA256SUMS.txt` 按需拉取。
-- **先真实验证、再上传发布**：必须基于同一份待上传候选产物在干净环境中完成 L1–L6 真实产物验证（含无缓存在线装包与最小 E2E）后，才允许打标并上传；发布时先推送 GitCode/GitHub Release 案例归档并确认直链 HTTP 200，再向 PyPI 上传 Wheel/sdist。
+- **零内置案例与容器模板解耦**：Wheel 只打包 `corsi/` 核心代码与 `corsi/application/catalog/catalog.yaml` 清单，禁止包含任何 `Dockerfile` 或运行时容器根资产（`CONTAINER_NO_FRAMEWORK_BASE`）；可选隔离镜像模板位于仓库根目录 `containers/liteagent.Dockerfile`（仅进入 sdist，按需由 `docker`/`podman`/`nerdctl` 构建）；全部已注册官方案例（动态读取 `catalog.yaml`）通过 `corsi example fetch` 经 Git 稀疏检出（或本地 `--source`）按需拉取，不再随 Release 上传案例压缩包。
+- **先真实验证、再上传发布**：必须基于同一份待上传候选产物在干净环境中完成 L1–L6 真实产物验证（含无缓存在线装包与最小 E2E）后，才允许打标并上传；发布时先推送分支与 Tag，再向 PyPI 上传 Wheel/sdist，并同步发布 GitCode/GitHub Release（仅附项目自身产物与 Changelog）。
 
 ## 正式发版五阶段总览（模式 B）
 
 1. **发版前准入**：在 `develop` 清零打包阻塞项，确认 `uv.lock` 与 `pyproject.toml` 一致、工作区干净，并清理旧 `dist/` 构建残留。
 2. **版本分支与冻结**：基于最新 `upstream/develop` 创建 `release/vX.Y.x` 维护分支（独立 worktree），更新版本号、`mode = "release"`、`CHANGELOG.md` 并完成 `audit_doc_drift.py` 柔性复核。
-3. **打标前强制门禁与真实产物验证**：执行 `scripts/dependency_mode.py --check --mode release`、`scripts/agent_lint/check.py`、`scripts/verify_docs.py --check`、单元与回放测试，随后生成 `dist/examples/` 并运行 `scripts/release_preflight.py --mode release --online --python-versions 3.11,3.12,3.13 --dist-dir dist` 与 L6 真实验证。
-4. **RC 演练与正式发布**：优先通过 `vX.Y.Zrc1` 在 TestPyPI 与预发布 Release 演练；确认无误后打 annotated tag `vX.Y.Z`，按“推送分支/标签 -> 上传 Release 案例归档并验直链 -> 上传 PyPI”顺序执行。
+3. **打标前强制门禁与真实产物验证**：执行 `scripts/dependency_mode.py --check --mode release`、`scripts/agent_lint/check.py`、`scripts/verify_docs.py --check`、单元与回放测试，随后运行 `scripts/release_preflight.py --mode release --online --python-versions 3.11,3.12,3.13 --dist-dir dist`（内置 catalog 完整性与本地 Git 仓稀疏检出验收）与 L6 真实验证。
+4. **RC 演练与正式发布**：优先通过 `vX.Y.Zrc1` 在 TestPyPI 与预发布 Release 演练；确认无误后打 annotated tag `vX.Y.Z`，按“推送分支/标签 -> 创建 Release -> 上传 PyPI”顺序执行。
 5. **发后轻量在线复核与收尾**：直连 PyPI 与默认 GitCode Release URL 抽检线上可用性；完成后将 `release/vX.Y.x` 合入 `main`，必要修复通过 `cherry-pick` 回合 `develop`（避免带回正式版本号或 `mode = "release"`），并将 `develop` 推进至下一 minor `.dev0`（如 `0.2.0.dev0`）。后续补丁修复先合 `develop`，再 `cherry-pick` 到 `release/vX.Y.x` 递增补丁号发布。
 
 ## 关键工具与测试入口
@@ -38,7 +38,7 @@ description: 指导 CO-RSI 日常开发验证出包与正式版本发版（场�
 | 阶段 | 工具或测试入口 |
 | --- | --- |
 | 版本与双模式依赖审计（含 `declared_mode`） | `scripts/dependency_mode.py` |
-| 官方案例归档与校验和 | `scripts/build_example_archives.py` |
+| 官方案例清单完整性检查 | `scripts/release_preflight.py --check-catalog` |
 | 快检打包审计与隔离冒烟（默认离线） | `scripts/release_preflight.py` |
 | 发版前并行真实产物验证（在线 + 多版本 + strict twine） | `scripts/release_preflight.py --mode release --online --python-versions 3.11,3.12,3.13 --dist-dir dist` |
 | 版本与依赖模式同步助手（校验 PEP 440，不改 `uv.lock`） | `.agents/skills/corsi-release/scripts/set_version.py` |
@@ -52,9 +52,9 @@ description: 指导 CO-RSI 日常开发验证出包与正式版本发版（场�
 
 在阶段 1 `scripts/release_preflight.py` 通过后，执行多场景并发真实冒烟前必须按以下顺序交互确认：
 
-1. 运行 `.agents/skills/corsi-release/scripts/real_smoke_helper.py probe --dist-dir dist` 探测候选 Wheel、案例归档、模型凭据布尔状态、OS/架构、Node 与 OCI 环境（绝不输出明文 Key）。
+1. 运行 `.agents/skills/corsi-release/scripts/real_smoke_helper.py probe --dist-dir dist` 探测候选 Wheel、案例源目录、模型凭据布尔状态、OS/架构、Node 与 OCI 环境（绝不输出明文 Key）。
 2. 基于 `probe` 结果向用户提问确认：① 本次勾选的场景与类别（默认 `--scenarios by-category` 按 5 个内置能力类别 `agent` / `workspace` / `coevolution` / `game` / `runtime` 自适应各选首个可用代表，不可用类别显式标 `SKIPPED`；支持 `category:<name>`、`all` 或显式场景 ID，高风险或受改动影响类别按需多挑）；② 并发度 `--workers`、轮数/预设/预算覆写及是否挂载 `--custom-recipe`；③ 模型凭据来源（环境变量或 `--env-file`）。
-3. 调用 `real_smoke_helper.py run` 严格消费阶段 1 产出的同一份候选 Wheel 与案例归档执行并发冒烟（不重新打包），复核 `summary.json` / `receipt.md` 与全局密钥扫描、`corsi-lab` 非空态结果；未勾选场景在回执中明确记为 `SKIPPED`，禁止标为 `PASS`。
+3. 调用 `real_smoke_helper.py run` 严格消费阶段 1 产出的同一份候选 Wheel 执行并发冒烟（不重新打包），复核 `summary.json` / `receipt.md` 与全局密钥扫描、`corsi-lab` 非空态结果；未勾选场景在回执中明确记为 `SKIPPED`，禁止标为 `PASS`。
 
 ## 可移植与证据隔离原则
 

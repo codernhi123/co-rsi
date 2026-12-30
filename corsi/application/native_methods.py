@@ -133,6 +133,44 @@ def configure(config, *, sources=None, method=None):
             loop["max_attempts"] = (
                 counts["train"] if flow_config.get("per_domain_max_tasks") else flow_config["max_tasks"]
             )
+        elif method == "textgrad":
+            batches = (counts["train"] + flow_config["batch_size"] - 1) // flow_config["batch_size"]
+            steps_limit = flow_config.get("steps_per_epoch")
+            steps_per_epoch = min(batches, steps_limit) if steps_limit is not None else batches
+            steps = flow_config["max_epochs"] * steps_per_epoch
+            cap = template["loop"].get("max_attempts")
+            loop["max_attempts"] = min(steps, cap) if cap else steps
+        elif method == "miprov2":
+            from corsi.algorithm.miprov2.config import resolve_search_dimensions
+
+            dims = resolve_search_dimensions(flow_config)
+            cap = template["loop"].get("max_attempts")
+            loop["max_attempts"] = min(dims["num_trials"], cap) if cap else dims["num_trials"]
+        elif method == "skilladam":
+            step_span = (
+                flow_config["batch_size"]
+                if flow_config.get("validation_mode", "same_batch") == "same_batch"
+                else flow_config["batch_size"] + flow_config["validation_batch_size"]
+            )
+            steps = (
+                flow_config["max_iterations"]
+                if flow_config.get("sampling_strategy") == "random"
+                else min(counts["train"] // max(1, step_span), flow_config["max_iterations"])
+            )
+            extra = 1 if flow_config.get("stage0_enabled") else 0
+            total = max(1, steps + extra)
+            cap = template["loop"].get("max_attempts")
+            loop["max_attempts"] = min(total, cap) if cap else total
+        elif method == "dynamic_cheatsheet":
+            steps = counts["train"] * flow_config["max_epochs"] * flow_config["max_num_rounds"]
+            cap = template["loop"].get("max_attempts")
+            loop["max_attempts"] = min(steps, cap) if cap else steps
+        elif method == "memevolve":
+            possible_rounds = counts["train"] // max(1, 2 * flow_config["batch_size"])
+            active_rounds = max(1, min(flow_config["rounds"], possible_rounds))
+            total = active_rounds * flow_config["candidates"]
+            cap = template["loop"].get("max_attempts")
+            loop["max_attempts"] = min(total, cap) if cap else total
         else:
             loop["max_attempts"] = template["loop"].get("max_attempts", 1)
     if loop.get("stage_timeout") is None:
@@ -159,7 +197,7 @@ def harness_adaptations(policy, *, instruction_file, editable_paths=None):
                 config={},
             ),
         )
-    if method in ("skillopt", "evo_harness"):
+    if method in ("skillopt", "evo_harness", "skilladam"):
         return dict(diagnose=dict(config={}), optimize=dict(config={}))
     if method in (
         "dgm",
@@ -171,6 +209,7 @@ def harness_adaptations(policy, *, instruction_file, editable_paths=None):
         "modular_rsi",
         "autosaddler",
         "harness2",
+        "memevolve",
     ):
         diagnose_cfg = dict(max_evidence_chars=policy["max_evidence_chars"])
         if method == "adas" and policy.get("edit_budget") is not None:
@@ -194,7 +233,7 @@ def harness_adaptations(policy, *, instruction_file, editable_paths=None):
     paths = list(editable_paths) if editable_paths else ([instruction_file] if instruction_file else [])
     modules = dict(policy["modules"]) if policy.get("modules") else dict(instruction=paths)
     obj = dict(kind="instruction", paths=paths)
-    if method == "evoprompt":
+    if method in ("evoprompt", "dynamic_cheatsheet"):
         return dict(optimize=dict(config=dict(objective=policy["objective"], optimization_object=obj)))
     diagnose = dict(
         modules=modules,

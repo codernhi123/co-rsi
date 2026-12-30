@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from corsi.contracts.benchmark import AdapterError, execution_spec, validate_execution_input
+from corsi.contracts.evaluation import ExecutionUncertain
 from corsi.substrate.configuration import fields, integer, number, text
 from corsi.substrate.sandbox.backends.protocol import IsolationLevel, SandboxBackend
 from corsi.substrate.sandbox.backends.registry import create_backend
@@ -165,6 +166,7 @@ class SandboxAgentTarget:
                 max_calls=11,
                 allow_loopback_upstream=False,
                 required_files=[],
+                required_files_only=False,
                 admission=None,
                 admission_options={},
                 transport="command",
@@ -221,6 +223,8 @@ class SandboxAgentTarget:
             raise ValueError("allow_loopback_upstream must be a boolean")
         raw_required = _validate_string_list(options.get("required_files"), "required_files", allow_empty=True)
         options["required_files"] = [relative_path(item) for item in raw_required]
+        if not isinstance(options["required_files_only"], bool):
+            raise ValueError("required_files_only must be a boolean")
         if options.get("admission") is not None:
             options["admission"] = text(options.get("admission"), "admission")
         raw_adm_opts = options.get("admission_options")
@@ -289,6 +293,8 @@ class SandboxAgentTarget:
         for required in self.config.get("required_files") or ():
             if required not in snapshot.files:
                 raise AdapterError(f"Candidate snapshot lacks required file: {required}", fatal=True)
+        if self.config.get("required_files_only"):
+            return {rel: snapshot.files[rel].content for rel in self.config["required_files"]}
         return {rel: stored.content for rel, stored in snapshot.files.items()}
 
     def _load_public_bundle(self, workspace: Mapping[str, Any]) -> dict[str, bytes]:
@@ -601,6 +607,14 @@ class SandboxAgentTarget:
                         executor=executor,
                     )
                 )
+                if stage_a.exec_result.exit_code and stage_a.manifest.snapshot_ref:
+                    # No grader takes ownership when the agent itself failed.
+                    try:
+                        asyncio.run(backend.delete_snapshot(stage_a.manifest.snapshot_ref))
+                    except Exception as exc:
+                        raise ExecutionUncertain("Stage A snapshot cleanup failed") from exc
+        except ExecutionUncertain:
+            raise
         except SandboxHandoffError as exc:
             handoff_facts: dict[str, Any] = {"failure_kind": "handoff_failed"}
             if exc.exec_result is not None:
@@ -645,6 +659,14 @@ class SandboxAgentTarget:
         if stage_a.oom_killed:
             failure_facts["failure_kind"] = "sandbox_oom"
             raise AdapterError("Stage A sandbox execution killed by OOM", retryable=False, facts=failure_facts)
+
+        if exec_res.exit_code != 0:
+            failure_facts["failure_kind"] = "sandbox_exit"
+            raise AdapterError(
+                f"Stage A sandbox agent exited with code {exec_res.exit_code}",
+                retryable=False,
+                facts=failure_facts,
+            )
 
         output_id = uuid.uuid4().hex
         target_archive = Archive(self.directory / "target-outputs", self.run_id)

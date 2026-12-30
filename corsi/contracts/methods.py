@@ -25,6 +25,8 @@ NORMAL_ENDINGS = {
     "autosaddler": ("max_iterations", "max_rollouts"),
     "harness2": ("stream_finished", "attempt_limit"),
     "wallace": ("wallace_search_done",),
+    "textgrad": ("max_epochs", "attempt_limit"),
+    "miprov2": ("max_trials", "attempt_limit"),
 }
 
 METHOD_FLOWS = {
@@ -48,6 +50,8 @@ METHOD_FLOWS = {
     "autosaddler": "autosaddler",
     "harness2": "harness2",
     "wallace": "wallace",
+    "textgrad": "textgrad",
+    "miprov2": "miprov2",
 }
 FLOW_STRATEGIES = {flow: strategy for strategy, flow in METHOD_FLOWS.items()}
 METHODS = frozenset(METHOD_FLOWS)

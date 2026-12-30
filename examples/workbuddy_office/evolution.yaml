@@ -1,0 +1,24 @@
+name: workbuddy-office-evolution
+target:
+  kind: agent
+  backend: sandbox_agent
+  runtime:
+    # The agent must read prompts/system.md from the candidate workspace.
+    agent_argv: [/opt/agent/run]
+    handoff_mode: snapshot
+    required_files: [prompts/system.md]
+worker: {backend: liteagent}
+scope: {editable: [prompt]}
+orchestrator: {preset: gepa}
+loop: {max_attempts: 1}
+evaluation:
+  repetitions: 1
+  grading_timeout: 600
+  benchmark:
+    use: workbuddy_office
+    variant: rule
+    config:
+      mode: evolution
+      seed: 0
+      # Supply an image with an empty workspace and /opt/agent/run plus its dependencies.
+      image: workbuddy-office-agent:local

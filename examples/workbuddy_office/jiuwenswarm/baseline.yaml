@@ -1,0 +1,19 @@
+name: workbuddy-office-jiuwenswarm-baseline
+target:
+  kind: agent
+  backend: jiuwenswarm
+  runtime:
+    timeout: 600
+    max_calls: 32
+loop: {max_attempts: 0}
+evaluation:
+  repetitions: 1
+  grading_timeout: 600
+  recovery: {max_retries: 0, initial_delay: 1, max_delay: 10}
+  benchmark:
+    use: workbuddy_office
+    variant: rule
+    config:
+      mode: evolution
+      seed: 0
+      image: corsi-jiuwenswarm-office:local

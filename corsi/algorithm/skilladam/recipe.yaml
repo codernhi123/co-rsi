@@ -1,9 +1,29 @@
+# Merge into a complete Recipe with Skill-only Scope (exactly one editable skills/**/SKILL.md;
+# optional read-only skills permitted), nonempty Train and Validation splits, and a model-capable Worker.
+# Set stage0_enabled: true to cold-start the initial Skill from baseline Train trajectories.
+# Target must load the edited skill file from the evaluated snapshot.
 scope_limit:
-  editable: [skill]
+  editable:
+  - skill
   readonly: any
 orchestrator:
   use: skilladam
   config:
+    batch_size: 15
+    validation_mode: same_batch
+    validation_batch_size: null
+    sampling_strategy: sequential
+    shuffle_optimization_pool: false
+    include_partial_final_batch: false
+    max_iterations: 60
+    min_iterations: 40
+    max_failures: 10
+    base: 4
+    minimum: 1
+    beta: 0.9
+    v_max: 0.05
+    patch_attempts: 3
+    patch_fallback: true
     variance_metric: correct
     gate:
       correct:
@@ -12,10 +32,25 @@ orchestrator:
       f1:
         min_gain: 0.025
         max_drop: 0.05
+    stage0_enabled: false
+    stage0_size: 10
+    stage0_attempts: 2
+    stage0_max_words: 300
+    stage0_expected_sections:
+    - Workflow
+    - Error Avoidance
+    optimizer_history_turns: 3
+    max_evidence_chars: 24000
+    max_trace_chars: 3000
   operators:
     diagnose:
-      module: corsi.algorithm.skilladam.operators.diagnose.memory
-      name: IssueTracker
+      use: skilladam_memory
+      config: {}
     optimize:
-      module: corsi.algorithm.skilladam.operators.optimize.proposal
-      name: SkillProposal
+      use: skilladam_proposal
+      config: {}
+loop:
+  max_attempts: 60
+  stage_timeout: 3600
+  max_retries: 0
+  run_seed: 42

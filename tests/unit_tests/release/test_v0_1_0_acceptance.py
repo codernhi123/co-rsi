@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import subprocess
@@ -64,7 +63,8 @@ def test_suite1_single_version_source_and_catalog_tiers() -> None:
         if str(entry.get("maturity", "")).upper() == "GA"
     }
     assert {"agent", "workspace"} <= ga_kinds
-    assert "workspace_quickstart" in fetched
+    assert "workbuddy" not in fetched
+    assert {"hello_world", "searchqa", "aime", "workspace_quickstart", "workbuddy_office"} <= fetched
 
     ws = get_example("workspace_quickstart")
     assert ws["maturity"] == "GA"
@@ -289,29 +289,15 @@ def _grade_workspace_quickstart(solution_source: str) -> float:
 
 
 def test_suite4_e05_workspace_quickstart_archive_fetch_plan_and_score_gain(tmp_path: Path) -> None:
-    archive_dir = tmp_path / "archives"
-    subprocess.run(
-        [
-            sys.executable,
-            str(PROJECT / "scripts/build_example_archives.py"),
-            "--output-dir",
-            str(archive_dir),
-        ],
-        cwd=PROJECT,
-        check=True,
-    )
-    sums_text = (archive_dir / "SHA256SUMS.txt").read_text(encoding="utf-8")
-    expected_archive = f"corsi-example-workspace_quickstart-{corsi.__version__}.tar.gz"
-    assert expected_archive in sums_text
-
     ws_dest = tmp_path / "ws-demo"
-    fetched = fetch_example("workspace_quickstart", dest=ws_dest, source=str(archive_dir))
+    fetched = fetch_example("workspace_quickstart", dest=ws_dest, source=str(PROJECT))
     assert fetched["required_files_verified"] is True
-    assert fetched["sha256"] == hashlib.sha256((archive_dir / expected_archive).read_bytes()).hexdigest()
+    assert fetched["commit"] is None
+    assert not (ws_dest / ".git").exists()
 
     # Overwrite protection rejects non-empty directory unless --force is passed.
     with pytest.raises(FileExistsError):
-        fetch_example("workspace_quickstart", dest=ws_dest, source=str(archive_dir))
+        fetch_example("workspace_quickstart", dest=ws_dest, source=str(PROJECT))
 
     plan = build_plan(ws_dest / "recipe.yaml")
     assert plan["kind"] == "workspace"

@@ -29,7 +29,7 @@ Artifacts, agent harnesses, and models can evolve independently or collaborative
 ## Core features
 
 - **Zero-clone packaging & CLI.** `corsi doctor`, `corsi init`, `corsi plan`, `corsi evaluate`, `corsi run`, `corsi report`, `corsi example fetch`, and `corsi harness` (optional OCI sandbox image: `containers/liteagent.Dockerfile`).
-- **Six GA algorithms + extensible registry.** Built-in `GEPA`, `ACE`, `AHE`, `OPRO`, `RRSI`, and `SkillOpt` via `orchestrator.preset`, plus 16 Experimental algorithms.
+- **Six GA algorithms + extensible registry.** Built-in `GEPA`, `ACE`, `AHE`, `OPRO`, `RRSI`, and `SkillOpt` via `orchestrator.preset`, plus 18 Experimental algorithms.
 - **Checkpoints & resume.** Persist `schema_version`, `corsi_version`, and frozen identities after every stage for idempotent `corsi run --resume`.
 - **Standalone RSI Lab.** Start `corsi-lab` in any working directory (including an empty directory) to inspect templates, runs, comparisons, and interactive ACP sessions in the browser.
 

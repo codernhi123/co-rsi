@@ -23,6 +23,7 @@ def _llm_config(model_api: str = "responses") -> dict:
 
 def test_harness_capabilities_match_registry_declarations():
     expected_backends = {
+        "sandbox_agent",
         "liteagent",
         "codex",
         "dsh",
@@ -43,8 +44,15 @@ def test_harness_capabilities_match_registry_declarations():
         assert caps.supports_worker is (entry.worker is not None), name
         assert caps.supports_session is (entry.worker is not None and entry.transport == "acp"), name
         assert caps.supports_source_build is (entry.artifact_mounts is not None), name
-        assert caps.transport == "acp", name
+        assert caps.transport == ("command" if name == "sandbox_agent" else "acp"), name
 
+    assert harness("sandbox_agent").capabilities == HarnessCapabilities(
+        supports_target=True,
+        supports_worker=False,
+        supports_session=False,
+        supports_source_build=False,
+        transport="command",
+    )
     assert harness("codex").capabilities == HarnessCapabilities(
         supports_target=True,
         supports_worker=True,

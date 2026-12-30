@@ -36,6 +36,10 @@ def registration(name, variant=None):
         raise ValueError(f"Unknown registered benchmark: {name}")
     selected = BENCHMARKS[name]
     if isinstance(selected, dict):
+        if variant is None:
+            from corsi.adapters.benchmark.profiles import IMPLICIT_VARIANTS
+
+            variant = IMPLICIT_VARIANTS.get(name)
         if not isinstance(variant, str) or variant not in selected:
             raise ValueError(f"Benchmark {name} requires a variant from: {', '.join(selected)}")
         return selected[variant]

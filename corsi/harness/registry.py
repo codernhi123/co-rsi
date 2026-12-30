@@ -1,7 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Explicit harness wiring; optional frameworks are imported only when selected."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 from typing import Literal
 
@@ -175,6 +175,9 @@ class Harness:
     seed_sync: str | None = None
     runtime_provider: str | None = None
     transport: Literal["acp", "command"] = "acp"
+    direct_target: bool = False
+    target_options: str | None = None
+    sandbox_options_factory: str | None = None
 
     @property
     def capabilities(self) -> HarnessCapabilities:
@@ -193,6 +196,25 @@ class Harness:
 
 
 HARNESSES = {
+    "sandbox_agent": Harness(
+        task="corsi.adapters.target.sandbox_agent:SandboxAgentTarget",
+        target="corsi.adapters.target.sandbox_agent:SandboxAgentTarget",
+        direct_target=True,
+        normalize="corsi.adapters.target.sandbox_agent:SandboxAgentTarget.normalize_config",
+        task_kinds=("sandbox_artifacts",),
+        transport="command",
+        model_api=False,
+        uses_max_turns=False,
+        resources="corsi.harness.sandbox_agent:materialize_benchmark",
+        resource_manifest="sandbox_agent/resources.yaml",
+        resource_inventory="corsi.harness.sandbox_agent:benchmark_files",
+        resource_key="sandbox_agent",
+        resource_categories=("prompt",),
+        instruction_file="prompts/system.md",
+        preserve_instruction=True,
+        evolution_profiles=("text",),
+        no_access=("components.yaml",),
+    ),
     "liteagent": Harness(
         edit_history=True,
         independent_call_budget=True,
@@ -341,7 +363,8 @@ HARNESSES = {
         evolution_profiles=("text",),
     ),
     "jiuwenswarm": Harness(
-        task_kinds=("text", "repository_patch"),
+        sandbox_options_factory="corsi.harness.jiuwenswarm.sandbox:target_options",
+        task_kinds=("text", "repository_patch", "sandbox_artifacts"),
         scoped_resource_check="corsi.harness.jiuwenswarm.scoped_resources:validate_scoped_resources",
         instruction_file="prompts/system.md",
         evolution_paths=("prompts/system.md",),
@@ -441,6 +464,30 @@ def harness(name):
         return HARNESSES[name]
     except (KeyError, TypeError):
         raise ValueError(f"Unknown harness: {name}") from None
+
+
+def task_harness(backend, task_kind):
+    """Select Task execution independently of the resource and Worker backend."""
+    selected = harness(backend)
+    if task_kind != "sandbox_artifacts" or not selected.sandbox_options_factory:
+        return selected
+    sandbox = harness("sandbox_agent")
+    return replace(
+        selected,
+        task=sandbox.task,
+        target=sandbox.target,
+        direct_target=True,
+        transport=sandbox.transport,
+        normalize=sandbox.normalize,
+        target_options=selected.sandbox_options_factory,
+        environment_check=None,
+        environment_load=None,
+        environment_setup=None,
+        preserve_instruction=True,
+        resource_profiles=("text",),
+        evolution_profiles=("text",),
+        uses_max_turns=False,
+    )
 
 
 def load_managed_environment(backend, directory):

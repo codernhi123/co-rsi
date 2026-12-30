@@ -141,7 +141,11 @@ class PosixLightSandboxBase:
         target.mkdir(parents=True, exist_ok=True)
         payload.safe_extract_tar(tar_stream, target, allow_nested_git=True)
 
-    async def copy_out(self, handle_id: str, paths: Sequence[str]) -> tuple[bytes, dict]:
+    async def copy_out(
+        self, handle_id: str, paths: Sequence[str], *, allow_nested_git: bool = False
+    ) -> tuple[bytes, dict]:
+        if allow_nested_git:
+            raise NotImplementedError("Full workspace export requires a snapshot backend")
         handle = self._get_handle(handle_id)
         raw = payload.pack_directory_paths(handle.workspace_dir, paths)
         return payload.sanitize_copy_out_tar(raw)

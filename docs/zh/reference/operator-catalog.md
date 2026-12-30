@@ -1,6 +1,6 @@
 # 内置 Operator
 
-按阶段查找 Recipe 使用的注册名（共 89 项，源自 `corsi.orchestration.registry.builtin_registry()`）。编排器与算法目录见[内置编排器与算法目录](orchestrator-catalog.md)。
+按阶段查找 Recipe 使用的注册名（共 99 项，源自 `corsi.orchestration.registry.builtin_registry()`）。编排器与算法目录见[内置编排器与算法目录](orchestrator-catalog.md)。
 
 | Stage | 注册名 | 实现 | 职责说明 |
 | --- | --- | --- | --- |
@@ -21,12 +21,16 @@
 | diagnose | `hybrid_coplay_diagnose` | [HybridCoPlayDiagnoser](../../../corsi/orchestration/operator/diagnose/hybrid_coplay_diagnose.py) | 支持 official / self / hybrid 三模式的训练归因与过严误判屏蔽。 |
 | diagnose | `hyperagents_meta_reflect` | [HyperAgentsMetaDiagnose](../../../corsi/algorithm/hyperagents/operators/diagnose/hyperagents_meta_reflect.py) | Self-referential Meta Agent reflection operator for HyperAgents (DGM-H). |
 | diagnose | `jev_slice_diagnoser` | [JevSliceDiagnoser](../../../corsi/algorithm/model_harness_rsi/operators/diagnose/jev_slice_diagnoser.py) | Blinded evidence analyzer synthesizing Piccolo KL/flip guards, Self-H... |
+| diagnose | `memevolve_analyzer` | [MemEvolveAnalyzer](../../../corsi/algorithm/memevolve/operators/diagnose/analyzer.py) | Reverse-engineer current memory architecture and Train evidence into ... |
 | diagnose | `meta_harness_diagnose` | [MetaHarnessDiagnose](../../../corsi/algorithm/meta_harness/operators/diagnose/meta_harness_diagnose.py) | Analyze the Meta-Harness experience filesystem and produce a structur... |
+| diagnose | `miprov2_proposer` | [MIPROv2Proposer](../../../corsi/algorithm/miprov2/operators/diagnose/miprov2_proposer.py) | GroundedProposer and DatasetSummaryGenerator wrapped as a managed Dia... |
 | diagnose | `modular_rsi_diagnoser` | [ModularRSIContrastDiagnoser](../../../corsi/algorithm/modular_rsi/operators/diagnose/modular_rsi_diagnoser.py) | Contrast diagnosis operator for ModularRSI. |
 | diagnose | `opro_history` | [OPROHistoryDiagnoser](../../../corsi/algorithm/opro/operators/diagnose/opro_history_diagnoser.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `raw_passthrough` | [RawPassthrough](../../../corsi/orchestration/operator/diagnose/raw_passthrough.py) | Interpret public Train evidence for the selected parent. |
+| diagnose | `skilladam_memory` | [IssueTracker](../../../corsi/algorithm/skilladam/operators/diagnose/memory.py) | Update SkillAdam MomentumTracker memory after each paired Train gate ... |
 | diagnose | `skillopt_reflection` | [SkillOptDiagnose](../../../corsi/algorithm/skillopt/operators/diagnose/skillopt_reflection.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `structured_rca_diagnoser` | [StructuredRCADiagnoser](../../../corsi/orchestration/operator/diagnose/structured_rca_diagnoser.py) | Default structured diagnosis with optional read-only history. |
+| diagnose | `textgrad_backward` | [TextGradBackwardDiagnoser](../../../corsi/algorithm/textgrad/operators/diagnose/textgrad_backward.py) | Compute per-sample textual gradients (two-hop chain rule or one-hop... |
 | diagnose | `wallace_digester` | [WallaceDigester](../../../corsi/algorithm/wallace/operators/diagnose/wallace_digester.py) | 无状态诊断算子；在临时内存库中消化 Train 轨迹批次并写入 Archive 产物 `wallace-digests`。 |
 | experience | `facts_only` | [FactsOnlyExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | experience | `model_summary` | [ModelExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
@@ -63,20 +67,25 @@
 | optimize | `artifact_single_agent` | [ArtifactSingleAgent](../../../corsi/orchestration/operator/optimize/artifact_single.py) | Task-role isolation with optional role-specific Worker command bindings. |
 | optimize | `artifact_single_patch` | [ArtifactSinglePatch](../../../corsi/orchestration/operator/optimize/artifact_single.py) | Managed patch execution template with strategy extension points. |
 | optimize | `autosaddler_editor` | [AutoSaddlerEditor](../../../corsi/algorithm/autosaddler/operators/optimize/autosaddler_editor.py) | Managed OptimizeOperator supporting deterministic multi-parent compos... |
+| optimize | `dc_curator` | [Curator](../../../corsi/algorithm/dynamic_cheatsheet/operators/optimize/curator.py) | DC-Cumulative Curator updating standalone cheatsheet files or inline ... |
 | optimize | `direct_llm_patch` | [DirectLLMPatch](../../../corsi/orchestration/operator/optimize/direct_llm_patch.py) | Generate one ordered batch of UTF-8 file operations. |
 | optimize | `evo_harness_curator` | [EvoHarnessCurator](../../../corsi/algorithm/evo_harness/operators/optimize/evo_harness_curator.py) | Compile batch proposals and failure patterns into topic and general S... |
 | optimize | `evoprompt_evolver` | [EvoPromptEvolver](../../../corsi/algorithm/evoprompt/operators/optimize/evoprompt_evolver.py) | Apply EvoPrompt evolutionary operators (paraphrase, GA, DE) to one ed... |
 | optimize | `gepa_instruction` | [GEPAInstructionMutator](../../../corsi/algorithm/gepa/operators/optimize/gepa_instruction_mutator.py) | Managed patch execution template with strategy extension points. |
 | optimize | `harness2_editor` | [Harness2Editor](../../../corsi/algorithm/harness2/operators/optimize/harness2_editor.py) | Managed OptimizeOperator materializing structured Harness² file edits with skill autotriggering. |
+| optimize | `memevolve_generator` | [MemEvolveGenerator](../../../corsi/algorithm/memevolve/operators/optimize/proposal.py) | Evolve LiteAgent Python Memory Rail architectures or legacy declarati... |
 | optimize | `meta_harness_agentic_proposer` | [MetaHarnessAgenticProposer](../../../corsi/algorithm/meta_harness/operators/optimize/meta_harness_agentic_proposer.py) | Materialize full Meta-Harness experience filesystem under state/ for... |
 | optimize | `meta_prompt_repair` | [MetaPromptRepair](../../../corsi/orchestration/operator/optimize/meta_prompt_repair.py) | Modify the candidate through Scope-checked file capabilities. |
+| optimize | `miprov2_composer` | [MIPROv2PromptComposer](../../../corsi/algorithm/miprov2/operators/optimize/miprov2_composer.py) | Deterministically compose selected (instruction, demo_set) pairs into... |
 | optimize | `model_recipe_optimizer` | [ModelRecipeOptimizer](../../../corsi/algorithm/model_harness_rsi/operators/optimize/model_recipe_optimizer.py) | Mutates training recipe files inside Scope and invokes managed `ctx.t... |
 | optimize | `modular_rsi_editor` | [ModularRSIEditor](../../../corsi/algorithm/modular_rsi/operators/optimize/modular_rsi_editor.py) | Managed OptimizeOperator supporting both LLM edits and deterministic... |
 | optimize | `native_agent` | [NativeOptimize](../../../corsi/orchestration/operator/optimize/native_agent.py) | Modify the candidate through Scope-checked file capabilities. |
 | optimize | `opro_text` | [OPROTextOptimizer](../../../corsi/algorithm/opro/operators/optimize/opro_text.py) | Modify the candidate through Scope-checked file capabilities. |
 | optimize | `rrsi_patch` | [RRSIPatch](../../../corsi/algorithm/rrsi/operators/optimize/rrsi_patch.py) | Modify the candidate through Scope-checked file capabilities. |
+| optimize | `skilladam_proposal` | [SkillProposal](../../../corsi/algorithm/skilladam/operators/optimize/proposal.py) | Generate Stage 0 cold-start skills or bounded iterative unified diffs... |
 | optimize | `skillopt_update` | [SkillOptOptimize](../../../corsi/algorithm/skillopt/operators/optimize/skillopt_update.py) | Modify the candidate through Scope-checked file capabilities. |
 | optimize | `targeted_component_mutator` | [TargetedComponentMutator](../../../corsi/orchestration/operator/optimize/targeted_component_mutator.py) | Modify the candidate through Scope-checked file capabilities. |
+| optimize | `textgrad_updater` | [TextGradOptimizer](../../../corsi/algorithm/textgrad/operators/optimize/textgrad_updater.py) | Apply Textual Gradient Descent (TGD) updates to editable UTF-8 text... |
 | optimize | `wallace_agent_proposer` | [WallaceAgentProposer](../../../corsi/algorithm/wallace/operators/optimize/wallace_proposer.py) | 带草稿/编辑/提交工具与研究子代理的 Wallace RSI ReAct 提议算子。 |
 | rollout | `ace_task_stream_sampler` | [ACETaskStreamSampler](../../../corsi/algorithm/ace/operators/rollout/ace_task_stream_sampler.py) | Plan Train execution or request compatible recorded evidence. |
 | rollout | `cached_failure_sampler` | [CachedFailureSampler](../../../corsi/orchestration/operator/rollout/cached_failure_sampler.py) | Plan Train execution or request compatible recorded evidence. |

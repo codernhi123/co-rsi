@@ -54,6 +54,10 @@ def _docker_socket_path() -> str:
     return "/var/run/docker.sock"
 
 
+class DockerResponseTooLarge(ValueError):
+    """A successful Docker response exceeded the bounded transport size."""
+
+
 class DockerError(RuntimeError):
     def __init__(self, status):
         self.status = status
@@ -104,11 +108,11 @@ class DockerAPI:
                 {"Content-Type": "application/x-tar" if archive else "application/json"},
             )
             response = connection.getresponse()
-            raw = response.read(MAX_INLINE_WIRE_BYTES + 1)
-            if len(raw) > MAX_INLINE_WIRE_BYTES:
-                raise ValueError("Docker response exceeds sandbox limit")
             if not 200 <= response.status < 300:
                 raise DockerError(response.status)
+            raw = response.read(MAX_INLINE_WIRE_BYTES + 1)
+            if len(raw) > MAX_INLINE_WIRE_BYTES:
+                raise DockerResponseTooLarge("Docker response exceeds sandbox limit")
             return raw
         finally:
             connection.close()

@@ -18,6 +18,7 @@ Target 执行被评估的候选，Worker 分析反馈或编辑候选。固定内
 | DeepSeek Harness RC | `dsh` | `dsh` | `dsh-source` | Broker、Messages 服务和对应运行镜像；源码模式另需 Node 构建环境。[配置入口](../how-to/setup/install.md#dsh-内核源码实验) |
 | Pi Coding Agent | `pi` | `pi` | `pi-source` | Broker、Chat Completions 服务和对应运行镜像；源码模式另需 Node 构建环境。[配置入口](../how-to/setup/install.md#pi-内核源码实验) |
 | Claude Code | `claude` | `claude` | — | Broker、Anthropic Messages 服务和对应运行镜像。[Hello World 自检](../../../examples/hello_world/README.md) |
+| Sandbox Agent | `sandbox_agent` | — | — | 在沙箱镜像中通过 `target.runtime.agent_argv` 执行自备 Agent 命令，交付工作区产物。[镜像与命令配置](../../../examples/workbuddy_office/README.md) |
 
 ## 可用的 Benchmark
 
@@ -31,6 +32,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | Aider Polyglot（`polyglot`） | 六语言练习，单提交测试通过率 | Docker 语言环境与 JiuwenSwarm Broker | [单 Skill TSI](../../../examples/polyglot/README.md) · [自定义题单](../../../examples/task-lists.md) |
 | ALFWorld（`alfworld`） | 专用 Target 交互，TextWorld 独立重放 | 固定游戏包、独立 Python 环境 | [单 Skill TSI](../../../examples/alfworld/README.md) · [自定义题单](../../../examples/task-lists.md) |
 | WebArena-Verified（`webarena_verified`） | 通过交互环境操作 Shopping Admin，官方响应与 HAR 离线判分 | 已部署的专用站点、独立重置端点、Playwright 与独立评分环境 | [单站评估](../../../examples/webarena_verified/README.md) |
+| ScienceWorld（`scienceworld`） | 多步科学实验，独立重放并汇总终局得分（0–100） | 独立 Python 环境、`scienceworld==1.2.3` 和内置 JVM | [LiteAgent 交互示例](../../../examples/scienceworld/README.md) |
 | AppWorld（`appworld`） | 多轮代码操作应用，官方任务完成率与断言通过率 | `appworld==0.1.3.post1`、官方数据和专用 `appworld` Target；支持 Linux 与外层 Docker，执行状态由独立官方评分进程判分 | [AppWorld 案例](../../../examples/appworld/README.md) |
 | Configured（`configured`） | 声明式规则/模型/多模态 Artifact 校验（`quality_lower_bound`、`coverage`、`judgment_ready`、`required_pass`） | 检查清单 JSON；含 `llm`/`vlm`/`agent` 检查时需配置裁判模型 | [Configured 实现](../../../corsi/adapters/benchmark/configured/benchmark.py) |
 | Hybrid（`hybrid`） | 组合原生二值判卷与冻结 `configured` 检查（`effective_hybrid_progress`、`official_plus_progress`、`mechanism_purity`） | 原生 Benchmark 配置与冻结检查清单 JSON | [混合评分指南](../how-to/configure/hybrid-reward.md) |
@@ -49,8 +51,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 | Natural Questions（`nq`）、TriviaQA（`triviaqa`） | 上下文问答，文本 EM/F1 | MRQA v2 格式 JSONL | [实验配置](experiment-config.md) |
 | CANNBench（`cannbench`，模式 `operator-split` 或 `fixed-operator`） | 官方编译、正确性和性能测量 | CANNBench 官方测量环境。阶段具名工具支持 Codex 和隔离 UID 下的 Pi | [CANNBench 案例](../../../examples/cannbench/README.md) |
 | Paper（`paper`） | 分章节与全文 Judge | 冻结文稿、证据及 Judge 配置 | [论文案例](../../../examples/paper_refinement/README.md) |
-| WorkBuddy Office（`workbuddy`） | 正式评估，合并官方Rule与LLM Rubric，返回综合分和通过状态 | Office v1.0单XLSX任务、Docker、官方插件和模型端点 | [评分与回放](../../../examples/workbuddy/README.md) |
-| WorkBuddy Rule（`workbuddy_rule`） | 仅用于回归和消融，执行官方确定性检查 | Office v1.0单XLSX任务和Docker | [纯规则配置](../../../examples/workbuddy/README.md) |
+| WorkBuddy-Bench Office（`workbuddy_office`） | 默认 `composite` 综合评分；`variant: rule` 仅执行规则。支持全量 50 题或 `eval50` 下用 `task_ids` 选题 | Docker；综合评分另需独立 Python 环境和模型端点 | [评测、演进与回放](../../../examples/workbuddy_office/README.md) |
 | PersonaMem-v2（`personamem`） | 16 轮 BM25 对话历史检索与阅读门控四选一个性化记忆评测（`reward`） | PersonaMem-v2 JSON 数据集与 `PersonaMemTarget` 工作区（`policy.md`） | [PersonaMem 实现](../../../corsi/adapters/benchmark/personamem/benchmark.py) |
 | 合作厨房（`kitchen`） | 四席团队得分、完成度与故障数，选择 `team` 或 `self-play` | 合作厨房策略工作区 | [厨房案例](../../../examples/kitchen_coop/README.md) |
 | 坦克竞技场（`tank`） | 局内名次、得分与策略故障数 | 坦克对战工作区 | [坦克案例](../../../examples/tank_arena/README.md) |
@@ -59,7 +60,7 @@ Benchmark 负责准备任务和评分。选择时确认数据格式、评分协�
 
 ## 特性与扩展支持矩阵
 
-内置编排器与算法目录（29 个编排器 / 23 个算法目录）统一维护在[内置编排器与算法目录](orchestrator-catalog.md)；89 个阶段算子注册名统一维护在[内置 Operator](operator-catalog.md)；框架、算法与后端兼容级别见[三维支持矩阵](support-matrix.md)。以下仅列出跨组件的能力支持范围。
+内置编排器与算法目录（32 个编排器 / 25 个算法目录）统一维护在[内置编排器与算法目录](orchestrator-catalog.md)；99 个阶段算子注册名统一维护在[内置 Operator](operator-catalog.md)；框架、算法与后端兼容级别见[三维支持矩阵](support-matrix.md)。以下仅列出跨组件的能力支持范围。
 
 | 能力 | 支持范围与说明 | 入口 |
 | --- | --- | --- |

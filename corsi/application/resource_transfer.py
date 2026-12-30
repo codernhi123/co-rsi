@@ -4,7 +4,6 @@
 from pathlib import Path
 
 from corsi.harness.components import component_for, snapshot_rules
-from corsi.harness.harness_options import normalize_native
 from corsi.report import comparison as _comparison
 from corsi.report.transfer import (
     rebase_source_export as rebase_source_export,
@@ -50,7 +49,6 @@ def transfer_inputs(candidate, config, *, source_run=None, transfer=None):
         config,
         source_run=source_run,
         transfer=transfer,
-        normalize_config=normalize_native,
         source_resolver=resolve_source_run,
         resource_reader=selected_resources,
         source_rebaser=rebase_source_export,

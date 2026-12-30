@@ -3,18 +3,36 @@
 from corsi.adapters.benchmark.registration import Registration
 
 BENCHMARKS = {
+    "workbuddy_office": {
+        "composite": Registration(
+            "corsi.adapters.benchmark.workbuddy_office.benchmark",
+            "CompositeOffice",
+            "sandbox_artifacts",
+            dataset="corsi.adapters.benchmark.workbuddy_office.dataset:COMPOSITE_DATASET",
+        ),
+        "rule": Registration(
+            "corsi.adapters.benchmark.workbuddy_office.benchmark",
+            "RuleOffice",
+            "sandbox_artifacts",
+            dataset="corsi.adapters.benchmark.workbuddy_office.dataset:DATASET",
+        ),
+    },
     "webarena_verified": Registration(
         "corsi.adapters.benchmark.webarena_verified.benchmark",
         "WebArenaVerifiedBenchmark",
         "interactive_env",
     ),
-    "workbuddy": Registration("corsi.adapters.benchmark.workbuddy.benchmark", "CompositeOffice"),
-    "workbuddy_rule": Registration("corsi.adapters.benchmark.workbuddy.benchmark", "WorkBuddyOffice"),
     "alfworld": Registration(
         "corsi.adapters.benchmark.alfworld.benchmark",
         "ALFWorldBenchmark",
         "interactive_env",
         dataset="corsi.adapters.benchmark.alfworld.data:DATASET",
+    ),
+    "scienceworld": Registration(
+        "corsi.adapters.benchmark.scienceworld.benchmark",
+        "ScienceWorldBenchmark",
+        "interactive_env",
+        dataset="corsi.adapters.benchmark.scienceworld.benchmark:ScienceWorldBenchmark",
     ),
     "polyglot": Registration(
         "corsi.adapters.benchmark.polyglot.benchmark",

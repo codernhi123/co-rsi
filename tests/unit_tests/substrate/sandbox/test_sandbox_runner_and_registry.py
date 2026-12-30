@@ -38,7 +38,8 @@ from corsi.substrate.sandbox.control import (
 )
 from corsi.substrate.sandbox.egress import EgressVaultServer
 from corsi.substrate.sandbox.errors import SandboxError
-from corsi.substrate.sandbox.payload import pack_relative_tar
+from corsi.substrate.sandbox.payload import extract_tar_to_bytes_map, pack_relative_tar
+from corsi.substrate.sandbox.target_runner import SandboxStageAOptions, run_sandbox_stage_a
 from tests.unit_tests.substrate.sandbox.test_docker_backend import _MockDockerEngine
 
 pytestmark = pytest.mark.unit
@@ -227,6 +228,48 @@ def test_backend_registry_plugins_and_fail_closed() -> None:
 
     with pytest.raises(SandboxUnavailableError):
         asyncio.run(inst.preflight("runc"))
+
+
+def test_stage_a_command_uses_docker_vault_and_workspace() -> None:
+    engine = _MockDockerEngine()
+    backend = DockerSandboxBackend(engine=engine, run_probe=False)
+    options = SandboxStageAOptions(
+        run_id="run",
+        execution_id="exec",
+        snapshot_id="snapshot",
+        task_id="task",
+        agent_argv=("/opt/jiuwenswarm/run-sandbox",),
+        image="office:test",
+        candidate_network_mode="egress-gateway",
+        handoff_mode="bundle",
+        collect_paths=(),
+        upstream_model="office-model",
+        upstream_api_key="host-only-test-key",
+        upstream_base_url="https://upstream.invalid/v1",
+        instruction="create a document",
+        agent_files={"prompts/system.md": b"system"},
+    )
+    with EgressVaultServer() as vault:
+        result = asyncio.run(run_sandbox_stage_a(backend, options, vault=vault))
+        authority = f"host.docker.internal:{vault.port}"
+    body = next(data for _, path, data in engine.calls if path.startswith("/containers/create"))
+    env = dict(item.split("=", 1) for item in body["Env"])
+    assert env["OPENAI_MODEL"] == "office-model"
+    assert env["OPENAI_BASE_URL"] == f"http://{authority}/v1"
+    assert env["NO_PROXY"] == env["no_proxy"] == authority
+    assert env["OPENAI_API_KEY"] == env["CORSI_EGRESS_TOKEN"] != ""
+    assert "host-only-test-key" not in str(engine.calls)
+    assert "upstream.invalid" not in str(engine.calls)
+    assert body["WorkingDir"] == "/workspace"
+    assert any(data["Cmd"] == list(options.agent_argv) for _, path, data in engine.calls if path.endswith("/exec"))
+    path, archive = engine.copied_in[-1]
+    assert path.endswith("?path=/workspace")
+    assert extract_tar_to_bytes_map(archive) == {
+        "instruction.md": b"create a document",
+        "prompts/system.md": b"system",
+    }
+    assert result.cleanup_confirmed
+    assert result.metering_receipt is not None and result.metering_receipt.physical_calls == 0
 
 
 def test_docker_blackbox_image_mounts_and_egress_env() -> None:

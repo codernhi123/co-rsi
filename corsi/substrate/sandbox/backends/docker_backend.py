@@ -22,17 +22,18 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from corsi.contracts.acp import SpawnSpec, StdioStream
 from corsi.substrate.acp.stdio import SubprocessStdioStream
-from corsi.substrate.sandbox.docker_api import DockerAPI, DockerError
+from corsi.substrate.sandbox.docker_api import DockerAPI, DockerError, DockerResponseTooLarge
 from corsi.substrate.sandbox.errors import SandboxError
 from corsi.substrate.sandbox.payload import relative_path
 
 from .protocol import (
     BackendCapabilities,
     BackendCapacity,
+    CopyOutRejected,
     ExecResult,
     IsolationLevel,
     MountSpec,
@@ -297,6 +298,12 @@ def _inject_egress_spec_env(merged_env: dict[str, str], spec: SandboxSpec) -> li
     merged_env.setdefault("HTTPS_PROXY", endpoint)
     merged_env.setdefault("http_proxy", endpoint)
     merged_env.setdefault("https_proxy", endpoint)
+    # Proxying the vault's own /v1 requests sends absolute-form URLs to
+    # the generic proxy handler instead of the metered model handler.
+    authority = urlsplit(endpoint).netloc
+    if authority and "no_proxy" not in merged_env and "NO_PROXY" not in merged_env:
+        merged_env["no_proxy"] = authority
+        merged_env["NO_PROXY"] = authority
     base_v1 = f"{endpoint.rstrip('/')}/v1"
     merged_env.setdefault("OPENAI_BASE_URL", base_v1)
     merged_env.setdefault("ANTHROPIC_BASE_URL", endpoint.rstrip("/"))
@@ -392,6 +399,11 @@ def _merge_tar_archives(archives: Sequence[bytes]) -> bytes:
                     fileobj = src.extractfile(member) if member.isfile() else None
                     dst.addfile(member, fileobj)
     return merged.getvalue()
+
+
+def _validate_snapshot_id(snapshot_id: str) -> None:
+    if not isinstance(snapshot_id, str) or not re.fullmatch(r"corsi-snap:snap-[0-9a-f]{16}", snapshot_id):
+        raise ValueError("Invalid Docker snapshot reference")
 
 
 class DockerSandboxBackend:
@@ -892,8 +904,28 @@ class DockerSandboxBackend:
         stream.close = _tracked_close  # type: ignore[method-assign]
         return stream
 
-    async def copy_out(self, handle_id: str, paths: Sequence[str]) -> tuple[bytes, dict]:
+    async def copy_out(
+        self, handle_id: str, paths: Sequence[str], *, allow_nested_git: bool = False
+    ) -> tuple[bytes, dict]:
         handle = self._get_handle(handle_id)
+        if allow_nested_git:
+            if handle.working_dir != "/workspace" or tuple(paths) != ("/workspace",):
+                raise ValueError("Full workspace export requires /workspace")
+            cid = quote(handle.container_id, safe="")
+            try:
+                raw = await self._engine_request("GET", f"/containers/{cid}/archive?path=/workspace")
+            except DockerResponseTooLarge as exc:
+                raise CopyOutRejected("Workspace archive exceeds sandbox limit") from exc
+            # Ordinary copy-out rewrites names and drops empty directories.
+            try:
+                clean, metadata = sanitize_copy_out_tar(raw, allowed_prefixes=["workspace"], allow_nested_git=True)
+            except ValueError as exc:
+                raise CopyOutRejected(str(exc)) from exc
+            with tarfile.open(fileobj=io.BytesIO(clean)) as archive:
+                root = archive.next()
+                if root is None or root.name != "workspace" or not root.isdir():
+                    raise CopyOutRejected("Missing Docker workspace root directory")
+            return clean, metadata
         if not paths:
             empty_buf = io.BytesIO()
             with tarfile.open(fileobj=empty_buf, mode="w"):
@@ -941,15 +973,14 @@ class DockerSandboxBackend:
 
     async def create_offline_from_snapshot(self, snapshot_id: str, spec: SandboxSpec) -> str:
         """Launch a fresh strictly offline container from a committed snapshot image."""
-        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
-            raise ValueError("snapshot_id must be a non-empty string")
+        _validate_snapshot_id(snapshot_id)
         if spec.network_mode != "no-network":
             raise ValueError("Offline snapshot restore requires network_mode='no-network'")
         if spec.egress_endpoint or spec.egress_token or spec.proxy_port is not None:
             raise ValueError("Offline snapshot restore cannot configure egress proxy or credentials")
         offline_spec = replace(
             spec,
-            image=snapshot_id.strip(),
+            image=snapshot_id,
             network_mode="no-network",
             egress_endpoint=None,
             egress_token=None,
@@ -959,9 +990,8 @@ class DockerSandboxBackend:
 
     async def delete_snapshot(self, snapshot_id: str) -> bool:
         """Delete a committed snapshot image; return True if deleted or False if already absent."""
-        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
-            raise ValueError("snapshot_id must be a non-empty string")
-        ref = quote(snapshot_id.strip(), safe="")
+        _validate_snapshot_id(snapshot_id)
+        ref = quote(snapshot_id, safe="")
         try:
             await self._engine_request("DELETE", f"/images/{ref}?force=1")
         except DockerError as exc:

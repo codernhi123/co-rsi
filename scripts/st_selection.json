@@ -41,6 +41,17 @@
     "**/README.*.md"
   ],
   "groups": {
+    "workbuddy-office": {
+      "sources": [
+        "corsi/adapters/benchmark/workbuddy_office/",
+        "examples/workbuddy_office/",
+        "corsi/substrate/sandbox/payload.py"
+      ],
+      "replay_e2e": [],
+      "live_env": [
+        "tests/system_tests/adapters/benchmark/test_workbuddy_office_rules.py"
+      ]
+    },
     "kernel": {
       "sources": [
         "corsi/kernel/"
@@ -229,6 +240,19 @@
       "replay_e2e": [],
       "live_env": [
         "tests/system_tests/adapters/benchmark/webarena_verified/test_browser.py"
+      ]
+    },
+    "adapters-benchmarks-scienceworld": {
+      "sources": [
+        "corsi/adapters/benchmark/scienceworld/",
+        "examples/scienceworld/",
+        "tests/support/scienceworld.py"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/examples/scienceworld/test_scienceworld_interactive.py"
+      ],
+      "live_env": [
+        "tests/system_tests/examples/scienceworld/test_scienceworld_live.py"
       ]
     },
     "adapters-benchmarks-alfworld": {
@@ -699,6 +723,24 @@
       ],
       "replay_e2e": [
         "tests/system_tests/algorithm/dynamic_cheatsheet/test_dynamic_cheatsheet.py"
+      ],
+      "live_env": []
+    },
+    "algo-textgrad": {
+      "sources": [
+        "corsi/algorithm/textgrad/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/algorithm/textgrad/test_textgrad_runtime.py"
+      ],
+      "live_env": []
+    },
+    "algo-miprov2": {
+      "sources": [
+        "corsi/algorithm/miprov2/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/algorithm/miprov2/test_miprov2_runtime.py"
       ],
       "live_env": []
     },

@@ -18,6 +18,7 @@ A Target executes the evaluated candidate, while a Worker analyzes feedback or e
 | DeepSeek Harness RC | `dsh` | `dsh` | `dsh-source` | Broker, Messages endpoint, and matching runtime image; source mode also requires a Node build environment. [Configuration entry](../how-to/setup/install.md#dsh-kernel-source-experiments) |
 | Pi Coding Agent | `pi` | `pi` | `pi-source` | Broker, Chat Completions endpoint, and matching runtime image; source mode also requires a Node build environment. [Configuration entry](../how-to/setup/install.md#pi-kernel-source-experiments) |
 | Claude Code | `claude` | `claude` | — | Broker, Anthropic Messages endpoint, and matching runtime image. [Hello World self-check](../../../examples/hello_world/README.md) |
+| Sandbox Agent | `sandbox_agent` | — | — | Runs your agent command via `target.runtime.agent_argv` in a sandbox image and returns workspace artifacts. [Image and command setup](../../../examples/workbuddy_office/README.en.md) |
 
 ## Available benchmarks
 
@@ -31,6 +32,7 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | Aider Polyglot (`polyglot`) | Six languages, one submission per exercise | Local Docker toolchain and JiuwenSwarm Broker | [Single Skill TSI](../../../examples/polyglot/README.md) · [Custom task lists](../../../examples/task-lists.md) |
 | ALFWorld (`alfworld`) | Goal completion by independent episode replay | Isolated TextWorld environment and pinned game archive | [Single Skill TSI](../../../examples/alfworld/README.md) · [Custom task lists](../../../examples/task-lists.md) |
 | WebArena-Verified (`webarena_verified`) | Interactive Shopping Admin environment with offline official response and HAR evaluation | Dedicated site, reset endpoint, Playwright and isolated evaluator | [Single-site evaluation](../../../examples/webarena_verified/README.en.md) |
+| ScienceWorld (`scienceworld`) | Multi-step science experiments with independent replay and mean final score (0–100) | Separate Python environment with `scienceworld==1.2.3` and a bundled JVM | [LiteAgent example](../../../examples/scienceworld/README.en.md) |
 | AppWorld (`appworld`) | Multi-turn code interaction with apps; official task completion and assertion pass rates | `appworld==0.1.3.post1`, official data, and dedicated `appworld` Target; supports Linux and outer Docker, with execution state scored by a separate official scoring process | [AppWorld example](../../../examples/appworld/README.md) |
 | Configured (`configured`) | Declarative rule/model/multimodal artifact checks (`quality_lower_bound`, `coverage`, `judgment_ready`, `required_pass`) | Check manifest JSON; judge model config required for `llm`/`vlm`/`agent` checks | [Configured implementation](../../../corsi/adapters/benchmark/configured/benchmark.py) |
 | Hybrid (`hybrid`) | Composes native evaluation with frozen `configured` checks (`effective_hybrid_progress`, `official_plus_progress`, `mechanism_purity`) | Native Benchmark config plus frozen check manifest JSON | [Hybrid reward guide](../how-to/configure/hybrid-reward.md) |
@@ -49,8 +51,7 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 | Natural Questions (`nq`), TriviaQA (`triviaqa`) | Context QA, text EM/F1 | MRQA v2 format JSONL | [Experiment configuration](experiment-config.md) |
 | CANNBench (`cannbench`, mode `operator-split` or `fixed-operator`) | Official compilation, correctness, and performance measurement | Official CANNBench measurement environment. Stage-named tools support Codex and Pi under isolated UIDs | [CANNBench example](../../../examples/cannbench/README.md) |
 | Paper (`paper`) | Section-level and full-paper Judge | Frozen manuscript, evidence, and Judge configuration | [Paper refinement example](../../../examples/paper_refinement/README.md) |
-| WorkBuddy Office (`workbuddy`) | Formal evaluation with official Rule and LLM Rubric, reporting weighted reward and full pass | Office v1.0 single-XLSX tasks, Docker, verifier plugin and judge endpoint | [Scoring and replay](../../../examples/workbuddy/README.en.md) |
-| WorkBuddy Rule (`workbuddy_rule`) | Deterministic Rule checks for regression and ablation | Office v1.0 single-XLSX tasks and Docker | [Rule-only setup](../../../examples/workbuddy/README.en.md) |
+| WorkBuddy-Bench Office (`workbuddy_office`) | Composite scoring by default; `variant: rule` for rules only. Run all 50 tasks or select `task_ids` in `eval50` | Docker; separate Python environment and model endpoint for composite scoring | [Evaluation, evolution and replay](../../../examples/workbuddy_office/README.en.md) |
 | PersonaMem-v2 (`personamem`) | 16-turn BM25 history retrieval and read-gated four-choice personalized memory evaluation (`reward`) | PersonaMem-v2 JSON dataset and `PersonaMemTarget` workspace (`policy.md`) | [PersonaMem implementation](../../../corsi/adapters/benchmark/personamem/benchmark.py) |
 | Cooperative Kitchen (`kitchen`) | Four-seat team score, completion rate, and fault count; choose `team` or `self-play` | Cooperative Kitchen strategy workspace | [Kitchen example](../../../examples/kitchen_coop/README.md) |
 | Tank Arena (`tank`) | Match rank, score, and strategy fault count | Tank battle workspace | [Tank example](../../../examples/tank_arena/README.md) |
@@ -59,7 +60,7 @@ A Benchmark prepares tasks and scores outputs. Confirm the data format, scoring 
 
 ## Feature support summary
 
-The 29 built-in orchestrators and 23 algorithm directories are maintained exclusively in [Built-in orchestrators and algorithms](orchestrator-catalog.md), the 89 stage operator names live in [Operator catalog](operator-catalog.md), and Harness/algorithm compatibility tiers are listed in the [Support matrix](support-matrix.md). The table below summarizes cross-component capabilities.
+The 32 built-in orchestrators and 25 algorithm directories are maintained exclusively in [Built-in orchestrators and algorithms](orchestrator-catalog.md), the 99 stage operator names live in [Operator catalog](operator-catalog.md), and Harness/algorithm compatibility tiers are listed in the [Support matrix](support-matrix.md). The table below summarizes cross-component capabilities.
 
 | Capability | Support scope | Guide |
 | --- | --- | --- |
