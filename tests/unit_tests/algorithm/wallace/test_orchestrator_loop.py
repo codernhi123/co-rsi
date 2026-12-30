@@ -692,7 +692,10 @@ class _InProcessRuntime:
                 self._snap_seq += 1
                 new_snap_id = f"snap-{self._snap_seq}"
                 self.snapshots[new_snap_id] = after_files
-            value = (SimpleNamespace(snapshot_id=new_snap_id), receipt if isinstance(receipt, EditReceipt) else EditReceipt())
+            value = (
+                SimpleNamespace(snapshot_id=new_snap_id),
+                receipt if isinstance(receipt, EditReceipt) else EditReceipt(),
+            )
             self._results_by_key[managed_key] = value
             return _ManagedResult(key=key, failed=False, value=value)
 
@@ -1031,12 +1034,8 @@ def test_wallace_cross_lineage_diagnose_db_sync_latch_provenance_and_subagent_to
         "e-seed-t2": _make_liteagent_eval_report(
             "e-seed-t2", "snap-seed", "train", "t2", False, shell_output="f", answer="x"
         ),
-        "e-a1-t1": _make_liteagent_eval_report(
-            "e-a1-t1", "snap-1", "train", "t1", True, shell_output="ok", answer="y"
-        ),
-        "e-a1-t2": _make_liteagent_eval_report(
-            "e-a1-t2", "snap-1", "train", "t2", False, shell_output="f", answer="x"
-        ),
+        "e-a1-t1": _make_liteagent_eval_report("e-a1-t1", "snap-1", "train", "t1", True, shell_output="ok", answer="y"),
+        "e-a1-t2": _make_liteagent_eval_report("e-a1-t2", "snap-1", "train", "t2", False, shell_output="f", answer="x"),
     }
     recorded: dict[str, Any] = {}
     run.runtime = SimpleNamespace(
@@ -1424,7 +1423,7 @@ def test_import_round_restores_tree_without_remeasuring_seed_and_publishes_after
         checkpoint_index=3,
     )
     import_calls: list[str] = []
-    runtime.import_round = lambda method: (import_calls.append(method) or (4, imported_state))  # type: ignore[attr-defined]
+    runtime.import_round = lambda method: import_calls.append(method) or (4, imported_state)  # type: ignore[attr-defined]
     eval_keys: list[str] = []
     orig_exec = runtime.execute_request
 
@@ -1682,7 +1681,9 @@ def test_c2_c3_c5_held_out_branch_resume_pending_checkpoint_select_budget_and_le
     )
     resumed_state = dict(ho_state, phase="train", pending_checkpoint_index=2, checkpoint_index=2)
     published_on_resume: list[tuple[int, Any]] = []
-    rt_replay.commit_round = lambda m, idx, st, snaps: published_on_resume.append((idx, st.get("pending_checkpoint_index")))  # type: ignore[attr-defined]
+    rt_replay.commit_round = lambda m, idx, st, snaps: published_on_resume.append(
+        (idx, st.get("pending_checkpoint_index"))
+    )  # type: ignore[attr-defined]
     rt_replay.record(_frontier_key("wallace", 0), copy.deepcopy(resumed_state))
     rt_replay.work_stream = lambda name, initial, window_size=None: SimpleNamespace(  # type: ignore[method-assign]
         index=1,
@@ -1690,7 +1691,9 @@ def test_c2_c3_c5_held_out_branch_resume_pending_checkpoint_select_budget_and_le
         queued=(),
         cancel_pending=lambda: None,
     )
-    Orchestrator().run(SimpleNamespace(runtime=rt_replay, root=rt_replay.root_snapshot_id, config={"gap": {"task_episodes": 1}}))
+    Orchestrator().run(
+        SimpleNamespace(runtime=rt_replay, root=rt_replay.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    )
     assert published_on_resume == [(2, None)]
 
     # 3. BudgetExhausted during Select closes the started attempt with status='failed' (C3).
@@ -1960,7 +1963,11 @@ def test_c2_branch_with_admitted_candidate_finalizes_imported_and_local_winners_
         root_files=_liteagent_seed_files(),
         train_tasks=("t1", "t2"),
         val_tasks=("v1",),
-        score_fn=lambda snap, _f, _sp, _t: (snap == "snap-imported-1", "ok" if snap == "snap-imported-1" else "fail", "1"),
+        score_fn=lambda snap, _f, _sp, _t: (
+            snap == "snap-imported-1",
+            "ok" if snap == "snap-imported-1" else "fail",
+            "1",
+        ),
         proposer_scripts={},
         max_attempts=1,
         layout="liteagent",
@@ -1977,7 +1984,9 @@ def test_c2_branch_with_admitted_candidate_finalizes_imported_and_local_winners_
 
     rt1.execute_request = _track_ho1  # type: ignore[method-assign]
     out1 = Orchestrator().run(
-        SimpleNamespace(runtime=rt1, root=rt1.root_snapshot_id, config={"gap": {"task_episodes": 1}, "held_out_episodes": 1})
+        SimpleNamespace(
+            runtime=rt1, root=rt1.root_snapshot_id, config={"gap": {"task_episodes": 1}, "held_out_episodes": 1}
+        )
     )
     assert out1["selected"] == cand1_snap
     assert cand1_snap in out1["retained"]
@@ -2069,7 +2078,11 @@ class _BranchC2Target(_BaseC2Target):
 
         store = SnapshotStore(Path(self.runtime["directory"]), FileRules(lambda _: True, "branch-c2"))
         loaded = store.load(snapshot_id).files
-        text = loaded["prompts/system.md"].content.decode("utf-8", errors="replace") if "prompts/system.md" in loaded else ""
+        text = (
+            loaded["prompts/system.md"].content.decode("utf-8", errors="replace")
+            if "prompts/system.md" in loaded
+            else ""
+        )
         task_id = task.task_id if hasattr(task, "task_id") else task["task_id"]
         if "CAND_LOCAL_WINNER" in text:
             passed = 1
@@ -2202,7 +2215,10 @@ def test_c2_real_branch_create_with_imported_and_local_live_candidates(recipe_co
             "select": {"use": "wallace_wrs_selector", "config": {}},
             "diagnose": {"module": __name__, "name": "_BranchC2Diagnoser", "config": {}},
             "optimize": {"module": __name__, "name": "_BranchC2Optimizer", "config": {"marker": "CAND_IMPORTED"}},
-            "filter": {"use": "wallace_package_guard", "config": {"layout": "liteagent", "resource_policy": "declarative"}},
+            "filter": {
+                "use": "wallace_package_guard",
+                "config": {"layout": "liteagent", "resource_policy": "declarative"},
+            },
         },
     }
 

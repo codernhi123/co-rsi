@@ -178,9 +178,7 @@ class _DigestSchedulerMixin:
                         type(payload).__name__,
                     )
                     bad_call_keys.add(call_key)
-        stale_set: set[str] = {
-            dkey for dkey, ckey in records.items() if not ckey or str(ckey) in bad_call_keys
-        }
+        stale_set: set[str] = {dkey for dkey, ckey in records.items() if not ckey or str(ckey) in bad_call_keys}
         # Legacy checkpoints may contain completion markers in ``digested`` without any ``digest_records`` entry.
         for dkey in digested_list:
             if dkey not in records or not records.get(dkey):
@@ -243,9 +241,7 @@ class _DigestSchedulerMixin:
     def _digest_owner_attempt(self, dispatched_entries: Sequence[dict[str, Any]]) -> str | None:
         """Pick an already-started local attempt ID to own a ``wallace_digester`` call."""
         imported = set(self.state.get("imported_nodes") or ())
-        attempts = {
-            aid: att for aid, att in (self.state.get("attempts") or {}).items() if aid not in imported
-        }
+        attempts = {aid: att for aid, att in (self.state.get("attempts") or {}).items() if aid not in imported}
         if not attempts:
             return None
         placements = self.state.get("placements") or {}
@@ -265,9 +261,7 @@ class _DigestSchedulerMixin:
         """Resolve ``(owner_attempt, anchor_node, anchor_eval_id)`` matching ``runtime.parent(owner_attempt)``."""
         parent_fn = getattr(self.runtime, "parent", None)
         imported = set(self.state.get("imported_nodes") or ())
-        attempts = {
-            aid: att for aid, att in (self.state.get("attempts") or {}).items() if aid not in imported
-        }
+        attempts = {aid: att for aid, att in (self.state.get("attempts") or {}).items() if aid not in imported}
         candidates = [owner_attempt]
         for aid in sorted(attempts):
             if aid != owner_attempt:
@@ -298,9 +292,7 @@ class _DigestSchedulerMixin:
     def _dispatch_digests(self) -> list[dict[str, Any]]:
         """Dispatch a ``wallace_digester`` batch respecting the global ``digester_concurrency`` cap."""
         imported = set(self.state.get("imported_nodes") or ())
-        local_attempts = {
-            aid: att for aid, att in (self.state.get("attempts") or {}).items() if aid not in imported
-        }
+        local_attempts = {aid: att for aid, att in (self.state.get("attempts") or {}).items() if aid not in imported}
         if self.tree.node(SEED) is None or self.runtime.stop_reason() or not local_attempts:
             return []
         in_flight_map = self.state.setdefault("digest_in_flight", {})
@@ -457,9 +449,7 @@ class _DigestSchedulerMixin:
         }
         search_obj = getattr(self, "search", None)
         managed_key = (
-            search_obj.managed_key(result.key)
-            if callable(getattr(search_obj, "managed_key", None))
-            else result.key
+            search_obj.managed_key(result.key) if callable(getattr(search_obj, "managed_key", None)) else result.key
         )
         for key in succeeded_keys:
             if key not in digested:

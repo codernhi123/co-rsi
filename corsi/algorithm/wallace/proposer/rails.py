@@ -44,6 +44,7 @@ def _is_budget_exhausted(exc: BaseException | None) -> bool:
         cause = cause.__cause__ or getattr(cause, "cause", None) or cause.__context__
     return False
 
+
 _TURN_KEY = "_wallace_model_turn"
 _ITERATION_KEY = "_wallace_model_turn_iteration"
 _SKIP_KEY = "_skip_tool_calls"

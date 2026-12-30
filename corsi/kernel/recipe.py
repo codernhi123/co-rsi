@@ -1173,7 +1173,11 @@ def _normalize_components(
     if experience and experience["model"]:
         em = experience["model"]
         em_model = em["client"]["config"].get("model")
-        if em["client"]["module"] == "corsi.substrate.metering.model_client" and em_model is not None and em["model_name"] != em_model:
+        if (
+            em["client"]["module"] == "corsi.substrate.metering.model_client"
+            and em_model is not None
+            and em["model_name"] != em_model
+        ):
             raise RecipeError([dict(path="experience.model.model_name", reason="Must match client.config.model")])
     for key, path in (
         ("execution_timeout", "target.adapter"),

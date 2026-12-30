@@ -769,7 +769,11 @@ def test_wallace_proposer_validation_error_surfacing_and_digester_failure_report
                                                 },
                                                 {
                                                     "type": "message",
-                                                    "message": {"role": "tool", "tool_call_id": "c1", "content": "fail"},
+                                                    "message": {
+                                                        "role": "tool",
+                                                        "tool_call_id": "c1",
+                                                        "content": "fail",
+                                                    },
                                                 },
                                             ]
                                         }

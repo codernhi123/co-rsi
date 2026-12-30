@@ -528,9 +528,7 @@ def test_task_database_update_summary_expected_digest_guard_and_atomic_logs(tmp_
             # Stale expected_digest must NOT overwrite the existing summary.
             await db.update_summary("n1", "t1", "stale-summary", expected_digest="digest-v0")
             assert await db.get_summary("n1", "t1") == "summary-v1"
-            await db.update_summary(
-                "n1", "t1", "stale-passed-summary", episode_id="ep1", expected_digest="passed-v0"
-            )
+            await db.update_summary("n1", "t1", "stale-passed-summary", episode_id="ep1", expected_digest="passed-v0")
             assert "passed-summary-v1" in await db.query(
                 "SELECT digest_summary FROM PassedEpisodeDigests WHERE nodeID='n1' AND taskID='t1' AND episodeID='ep1';"
             )
@@ -538,9 +536,7 @@ def test_task_database_update_summary_expected_digest_guard_and_atomic_logs(tmp_
             # Matching expected_digest updates cleanly.
             await db.update_summary("n1", "t1", "summary-v2", expected_digest="digest-v1")
             assert await db.get_summary("n1", "t1") == "summary-v2"
-            await db.update_summary(
-                "n1", "t1", "passed-summary-v2", episode_id="ep1", expected_digest="passed-v1"
-            )
+            await db.update_summary("n1", "t1", "passed-summary-v2", episode_id="ep1", expected_digest="passed-v1")
             assert "passed-summary-v2" in await db.query(
                 "SELECT digest_summary FROM PassedEpisodeDigests WHERE nodeID='n1' AND taskID='t1' AND episodeID='ep1';"
             )

@@ -283,9 +283,7 @@ class WallaceDigester(DiagnoseOperator):
                         reference_answer=ref_ans,
                     )
                     digest_text = await swarm.digest_one(node_id, task_id, cleaned, passed_episode=passed_episode)
-                    summary_text = (
-                        await db.get_summary(node_id, task_id, passed_episode)
-                    ) or digest_text
+                    summary_text = (await db.get_summary(node_id, task_id, passed_episode)) or digest_text
                     succeeded.append({"node_id": node_id, "task_id": task_id, "passed_episode": passed_episode})
                     digest_rows.append(
                         {

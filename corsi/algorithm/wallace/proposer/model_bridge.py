@@ -43,6 +43,7 @@ def require_openjiuwen() -> None:
     if not _HAS_OPENJIUWEN:
         raise ImportError(_OPENJIUWEN_ERROR)
 
+
 ChatCallable = Callable[[list[dict[str, str]]], Awaitable[str]]
 
 _FENCED_BRACES = re.compile(r"```(?:json|yaml|yml)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)

@@ -372,9 +372,7 @@ def normalize_diff_files(
         sec_sys = f"{prefix}prompts/sections/system.md"
         sec_prefix = f"{prefix}prompts/sections/"
         sections_changed = (before.get(sec_json) != after.get(sec_json)) or any(
-            before.get(path) != after.get(path)
-            for path in (*before, *after)
-            if path.startswith(sec_prefix)
+            before.get(path) != after.get(path) for path in (*before, *after) if path.startswith(sec_prefix)
         )
         if not sections_changed and before.get(sys_md) != after.get(sys_md):
             continue

@@ -629,7 +629,9 @@ def test_checks_getattr_builtin_tool_collision_subprocess_timeout_and_scope(monk
     errs_shell = package_checks("cand", dup_shell, layout="liteagent")
     assert any("duplicate tool name 'shell'" in e.error for e in errs_shell)
     guard = WallacePackageGuard(layout="liteagent")
-    dec_shell = guard.check(ScopeView("p", base), ScopeView("c", dup_shell), (), None, SimpleNamespace(record=lambda *a: None))
+    dec_shell = guard.check(
+        ScopeView("p", base), ScopeView("c", dup_shell), (), None, SimpleNamespace(record=lambda *a: None)
+    )
     assert dec_shell.accepted is False
 
     # 3. Infinite loop during rail resolution times out cleanly in isolated subprocess.
@@ -651,7 +653,13 @@ def test_checks_getattr_builtin_tool_collision_subprocess_timeout_and_scope(monk
     assert any("timed out" in e.error for e in errs_hang)
 
     # 4. WallacePackageGuard enforces ctx.scope.
-    edited = dict(base, **{"prompts/system.md": b"Changed.\n", "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - jev_gate\ntools: []\n"})
+    edited = dict(
+        base,
+        **{
+            "prompts/system.md": b"Changed.\n",
+            "agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - jev_gate\ntools: []\n",
+        },
+    )
     ctx_scoped = SimpleNamespace(scope=ScopeSpec(editable_globs=("prompts/**",)), record=lambda *a: None)
     dec_scope = guard.check(ScopeView("p", base), ScopeView("c", edited), (), None, ctx_scoped)
     assert dec_scope.accepted is False
@@ -706,7 +714,9 @@ def test_h3_guard_sanitizes_subprocess_env_and_rejects_unknown_selected_tools(mo
 
     guard = WallacePackageGuard(layout="liteagent")
     dec = guard.check(
-        SimpleNamespace(files={"agent.yaml": b"prompts:\n  system: prompts/system.md\ntools: []\n", "prompts/system.md": b"Base.\n"}),
+        SimpleNamespace(
+            files={"agent.yaml": b"prompts:\n  system: prompts/system.md\ntools: []\n", "prompts/system.md": b"Base.\n"}
+        ),
         SimpleNamespace(files=bad_tool_pkg),
         "",
         {},
@@ -771,9 +781,9 @@ def test_m2_modular_package_prompt_only_scope_edits_system_md_directly() -> None
     )
     res_ro = asyncio.run(ro_editor.write(dict(surface="prompt_section", name="tips", text="Fresh tip.")))
     assert "all checks passed" in res_ro
-    assert asyncio.run(ro_editor.commit(dict(draft="d1", explanation="Add tips without touching readonly legacy"))).startswith(
-        "Committed d1"
-    )
+    assert asyncio.run(
+        ro_editor.commit(dict(draft="d1", explanation="Add tips without touching readonly legacy"))
+    ).startswith("Committed d1")
     assert ro_editor.files["prompts/sections/legacy.md"] == b"Read-only legacy part.\n"
     compiled_ro = ro_editor.files["prompts/system.md"].decode("utf-8")
     assert "Directly edited live prompt." in compiled_ro

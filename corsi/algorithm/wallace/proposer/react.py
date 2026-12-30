@@ -52,9 +52,7 @@ async def build_react_agent(
     for item in tools:
         if isinstance(item, Tool):
             if not item.card.stateless:
-                qualified = (
-                    agent.ability_manager.qualify_tool_id(item.card, owner_id) if owner_id else item.card.id
-                )
+                qualified = agent.ability_manager.qualify_tool_id(item.card, owner_id) if owner_id else item.card.id
                 if Runner.resource_mgr.get_tool(qualified) is item:
                     item.card.id = qualified
                     agent.ability_manager.add(item.card)

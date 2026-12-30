@@ -246,9 +246,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             for pos, task in enumerate(self.tasks):
                 if task in seed_tasks:
                     requests.extend(self._queue_task(SEED, task, pos))
-            if not any(
-                isinstance(entry, dict) and entry.get("pending") for entry in seed_tasks.values()
-            ):
+            if not any(isinstance(entry, dict) and entry.get("pending") for entry in seed_tasks.values()):
                 self._settle(SEED)
 
         dropped_nodes: set[str] = set()
@@ -265,9 +263,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if dropped_nodes:
             queue = self.state.get("digest_queue")
             if isinstance(queue, list):
-                self.state["digest_queue"] = [
-                    entry for entry in queue if entry.get("node_id") not in dropped_nodes
-                ]
+                self.state["digest_queue"] = [entry for entry in queue if entry.get("node_id") not in dropped_nodes]
         for node_id in list(batches):
             if node_id in placements:
                 batches.pop(node_id, None)
@@ -380,9 +376,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     for result in rec_search.wait_completed():
                         work_item = self.state.get("work").pop(result.key)
                         _, node_id, _, ordinal = work_item
-                        successors.extend(
-                            self._held_out_done(result, node_id, ordinal, recovery_round=recovery_round)
-                        )
+                        successors.extend(self._held_out_done(result, node_id, ordinal, recovery_round=recovery_round))
                     self._commit_stream(rec_name, rec_search, successors=successors)
         except BudgetExhausted as exc:
             logger.info("[wallace] budget exhausted (%s); finalizing best candidate", exc)
@@ -539,11 +533,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         attempt = self.state.get("attempts").get(node_id) or {}
         parent = placement.get("placed_under")
         imported_nodes = set(self.state.get("imported_nodes") or ())
-        attachments = (
-            {}
-            if parent in (SEED, BLANK_ROOT) or parent in imported_nodes
-            else dict(placed_under=parent)
-        )
+        attachments = {} if parent in (SEED, BLANK_ROOT) or parent in imported_nodes else dict(placed_under=parent)
         borrowed = self._inherited_sources(node)
         ref_evals = list(dict.fromkeys(receipt for _, receipt in borrowed))
         if own:

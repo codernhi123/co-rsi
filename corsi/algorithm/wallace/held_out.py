@@ -242,11 +242,7 @@ class _HeldOutMixin:
                     imported_live_snapshots.append(node.snapshot_id)
 
         held_out_failures = self.state.get("held_out_failures") or []
-        if (
-            self.state.get("phase") == "held_out"
-            and held_out_failures
-            and not self.runtime.stop_reason()
-        ):
+        if self.state.get("phase") == "held_out" and held_out_failures and not self.runtime.stop_reason():
             raise RuntimeError(
                 f"Wallace held-out check lost {len(held_out_failures)} evaluation(s); resume the run to finish it"
             )
