@@ -358,15 +358,26 @@ class WorkStream:
         for key in list(self._pending):
             handle = self._pending.pop(key)
             self._kernel.coordinator.cancel(handle)
-            self._retiring.add(handle)
+            if handle.done() and self._is_started(self.managed_key(key), self._requests[key]):
+                self._retiring.add(self._submit_work(self._work_key(key), self._requests[key], True))
+            else:
+                self._retiring.add(handle)
+        self._delivery = None
         self.drain_cancelled()
 
     def drain_cancelled(self) -> None:
         """Settle abandoned work and surface any execution-ownership failure."""
+        first_error: BaseException | None = None
         while self._retiring:
             handle = self._kernel.coordinator.wait_any(self._retiring)
             try:
                 handle.result()
             except (CancelledError, BudgetExhausted):
                 pass
-            self._retiring.remove(handle)
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+            finally:
+                self._retiring.discard(handle)
+        if first_error is not None:
+            raise first_error

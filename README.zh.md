@@ -29,7 +29,7 @@ Co-RSI 采用 **`Application + Kernel + Substrate`** 12 目录单层 `corsi/` �
 ## 核心特性
 
 - **零克隆安装包与统一 CLI**：提供 `corsi doctor`、`init`、`plan`、`evaluate`、`run`、`report`、`example fetch`、`harness` 等标准命令（可选 OCI 沙箱镜像见 `containers/liteagent.Dockerfile`）。
-- **6 个 GA 算法与一键 Preset**：支持 `GEPA`、`ACE`、`AHE`、`OPRO`、`RRSI`、`SkillOpt` 通过 `orchestrator.preset` 一键装配，保留 18 个 Experimental 算法供研究扩展。
+- **6 个 GA 算法与一键 Preset**：支持 `GEPA`、`ACE`、`AHE`、`OPRO`、`RRSI`、`SkillOpt` 通过 `orchestrator.preset` 一键装配，保留 19 个 Experimental 算法供研究扩展。
 - **阶段级断点续跑**：固定写入 `schema_version` 与 `corsi_version`，支持 `corsi run --resume` 无损复用已完成阶段结果。
 - **空白目录可用可视化工作台**：`corsi-lab` 可在任意非仓库空目录直接启动，在浏览器中浏览内置模板、追踪进度、对比实验并使用统一 ACP 交互助手。
 

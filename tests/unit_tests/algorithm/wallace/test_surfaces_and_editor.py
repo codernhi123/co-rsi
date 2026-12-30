@@ -179,7 +179,8 @@ def test_editor_rejects_empty_text_and_liteagent_single_file_skill():
 
     # All 4 mutating edit tools expose parallel_safe=False and optional target_task_ids.
     tools_by_name = {t.card.name: t for t in lite_editor.tools()}
-    for name in ("write_draft", "edit_draft", "commit_draft", "remove_harness_item"):
+    mutating_names = ("write_draft", "edit_draft", "commit_draft", "remove_harness_item")
+    for name in mutating_names:  # test-lint: allow-loop
         card = tools_by_name[name].card
         extra = getattr(card, "model_extra", None) or {}
         assert getattr(card, "parallel_safe", extra.get("parallel_safe")) is False
@@ -220,19 +221,28 @@ def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
         )
     )
     assert "Not drafted" in res_jev
+    from corsi.harness.liteagent import RESOURCES
+
     cfg = yaml.safe_load(files["agent.yaml"].decode("utf-8"))
     cfg["rails"] = ["jev_gate"]
-    raw_with_jev = dict(files, **{"agent.yaml": yaml.safe_dump(cfg).encode("utf-8")})
+    raw_with_jev = dict(
+        files,
+        **{
+            "agent.yaml": yaml.safe_dump(cfg).encode("utf-8"),
+            "rails/jev_gate.py": (RESOURCES / "rails" / "jev_gate.py").read_bytes(),
+        },
+    )
     assert package_checks("candidate", raw_with_jev, layout="liteagent") == []
 
     # 2. Expanded unsafe imports/calls (posix, io.open, importlib, ctypes, http.client) & sibling helpers.
-    for payload in (
+    payloads = (
         "import posix\ndef f(): return posix.system('ls')\n",
         "import io\ndef f(): return io.open('/etc/passwd')\n",
         "import importlib\ndef f(): return importlib.import_module('os')\n",
         "import ctypes\ndef f(): return ctypes.CDLL(None)\n",
         "import http.client\ndef f(): return http.client.HTTPConnection('example.com')\n",
-    ):
+    )
+    for payload in payloads:  # test-lint: allow-loop
         cand = dict(files, **{"tools/helpers/boot.py": payload.encode("utf-8")})
         assert package_checks("candidate", cand, layout="liteagent"), f"Should reject: {payload}"
 
@@ -307,7 +317,8 @@ def test_safety_gate_blocks_bypass_vectors_and_editor_data_loss():
     assert "skills/alpha/SKILL.md" not in la_clean.files
 
 
-def test_rail_contract_check_scoped_to_changed_rails_only() -> None:
+@pytest.mark.parametrize("prefix", ["", "agent/"])
+def test_rail_contract_check_scoped_to_changed_rails_only(prefix: str) -> None:
     from types import SimpleNamespace
 
     from corsi.algorithm.wallace.operators.filter.wallace_package_guard import WallacePackageGuard
@@ -320,54 +331,53 @@ def test_rail_contract_check_scoped_to_changed_rails_only() -> None:
     ).encode("utf-8")
 
     # Root-level and prefixed package_root layouts with a pre-existing legacy rail.
-    for prefix in ("", "agent/"):
-        pkg_root = prefix.rstrip("/")
-        parent_files = {
-            f"{prefix}agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - legacy\n",
-            f"{prefix}prompts/system.md": b"Base prompt.\n",
-            f"{prefix}rails/legacy.py": bad_rail,
-        }
-        editor = CandidateEditor(parent_files, package_root=pkg_root, layout="liteagent")
-        # Editing a prompt section must NOT fail because of the untouched legacy seed rail.
-        res_prompt = asyncio.run(
-            editor.write(dict(surface="prompt_section", name="guidance", text="Always verify answers."))
-        )
-        assert "all checks passed" in res_prompt
-        assert asyncio.run(editor.commit(dict(draft="d1", explanation="Add guidance"))).startswith("Committed d1")
+    pkg_root = prefix.rstrip("/")
+    parent_files = {
+        f"{prefix}agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - legacy\n",
+        f"{prefix}prompts/system.md": b"Base prompt.\n",
+        f"{prefix}rails/legacy.py": bad_rail,
+    }
+    editor = CandidateEditor(parent_files, package_root=pkg_root, layout="liteagent")
+    # Editing a prompt section must NOT fail because of the untouched legacy seed rail.
+    res_prompt = asyncio.run(
+        editor.write(dict(surface="prompt_section", name="guidance", text="Always verify answers."))
+    )
+    assert "all checks passed" in res_prompt
+    assert asyncio.run(editor.commit(dict(draft="d1", explanation="Add guidance"))).startswith("Committed d1")
 
-        # WallacePackageGuard also allows the prompt-only diff with untouched legacy seed rail.
-        guard = WallacePackageGuard(package_root=pkg_root, layout="liteagent")
-        decision = guard.check(
-            SimpleNamespace(files=parent_files),
-            SimpleNamespace(files=editor.files),
-            "",
-            {},
-            SimpleNamespace(record=lambda *a, **kw: None),
-        )
-        assert decision.accepted is True
+    # WallacePackageGuard also allows the prompt-only diff with untouched legacy seed rail.
+    guard = WallacePackageGuard(package_root=pkg_root, layout="liteagent")
+    decision = guard.check(
+        SimpleNamespace(files=parent_files),
+        SimpleNamespace(files=editor.files),
+        "",
+        {},
+        SimpleNamespace(record=lambda *a, **kw: None),
+    )
+    assert decision.accepted is True
 
-        # Adding a NEW rail that reads ctx.extra['remaining_iterations'] IS rejected by both Editor and Guard.
-        editor.round += 1
-        res_bad = asyncio.run(editor.write(dict(surface="rail", name="new_bad", text=bad_rail.decode("utf-8"))))
-        assert "FAILED checks" in res_bad
-        assert "remaining_iterations" in res_bad
+    # Adding a NEW rail that reads ctx.extra['remaining_iterations'] IS rejected by both Editor and Guard.
+    editor.round += 1
+    res_bad = asyncio.run(editor.write(dict(surface="rail", name="new_bad", text=bad_rail.decode("utf-8"))))
+    assert "FAILED checks" in res_bad
+    assert "remaining_iterations" in res_bad
 
-        cand_with_new_bad = dict(
-            parent_files,
-            **{
-                f"{prefix}agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - legacy\n  - new_bad\n",
-                f"{prefix}rails/new_bad.py": bad_rail,
-            },
-        )
-        decision_bad = guard.check(
-            SimpleNamespace(files=parent_files),
-            SimpleNamespace(files=cand_with_new_bad),
-            "",
-            {},
-            SimpleNamespace(record=lambda *a, **kw: None),
-        )
-        assert decision_bad.accepted is False
-        assert "remaining_iterations" in decision_bad.reason
+    cand_with_new_bad = dict(
+        parent_files,
+        **{
+            f"{prefix}agent.yaml": b"prompts:\n  system: prompts/system.md\nrails:\n  - legacy\n  - new_bad\n",
+            f"{prefix}rails/new_bad.py": bad_rail,
+        },
+    )
+    decision_bad = guard.check(
+        SimpleNamespace(files=parent_files),
+        SimpleNamespace(files=cand_with_new_bad),
+        "",
+        {},
+        SimpleNamespace(record=lambda *a, **kw: None),
+    )
+    assert decision_bad.accepted is False
+    assert "remaining_iterations" in decision_bad.reason
 
 
 def test_liteagent_rail_missing_agentrail_import_rejected() -> None:

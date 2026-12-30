@@ -45,7 +45,7 @@ run 总开销汇总实际登记的三类消耗。版本推理成本只使用对�
 
 ## 2. 核心对象与不变量
 
-CallContext 绑定运行、尝试、评估及用途。UsageMeter 保存归一化计量和共享预算状态，UsageRecorder 将事实关联到 Archive；PriceCatalog 提供运行期间固定的价格依据。原始用量、归一化用量和费用估算分别保存。
+CallContext 绑定运行、尝试、评估及用途，并可选携带 `worker_model_role` 标记 `worker.models` 具名辅助模型角色（缺省省略）。UsageMeter 保存归一化计量和共享预算状态，UsageRecorder 将事实关联到 Archive；PriceCatalog 提供运行期间固定的价格依据。原始用量、归一化用量和费用估算分别保存。
 
 ### 2.1 不变量
 

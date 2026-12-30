@@ -176,9 +176,17 @@ def _liteagent_prompt(
                     sections_meta = {override_name: 10}
                     files[override_full] = files[system_full]
     else:
-        sections_meta = {"system": 10}
-        if sys_sec_full not in files and system_full in files:
-            files[sys_sec_full] = files.get(system_full, b"")
+        if system_full in files:
+            if editable_predicate is None or editable_predicate(sys_sec_full):
+                sections_meta = {"system": 10}
+                files[sys_sec_full] = files[system_full]
+            else:
+                override_name = "system_base" if change.name == "system_override" else "system_override"
+                override_full = _full_path(package_root, f"prompts/sections/{override_name}.md")
+                sections_meta = {override_name: 10}
+                files[override_full] = files[system_full]
+        else:
+            sections_meta = {"system": 10}
 
     if change.operation == "add":
         priority = DEFAULT_SECTION_PRIORITY if change.priority is None else change.priority
@@ -199,7 +207,11 @@ def _liteagent_prompt(
         sections_meta.pop(change.name, None)
         files.pop(_full_path(package_root, f"prompts/sections/{change.name}.md"), None)
 
-    ordered = sorted((int(prio), name) for name, prio in sections_meta.items())
+    ordered = sorted(
+        (int(prio), name)
+        for name, prio in sections_meta.items()
+        if isinstance(name, str) and isinstance(prio, int) and not isinstance(prio, bool)
+    )
     files[manifest_full] = (
         json.dumps({name: prio for prio, name in ordered}, indent=2, ensure_ascii=False) + "\n"
     ).encode("utf-8")
@@ -312,11 +324,12 @@ def validate_skill_md(name: str, text: str) -> str:
     frontmatter, body = split_frontmatter(text)
     if not frontmatter:
         return f"skills/{name}/SKILL.md requires YAML frontmatter with name and description"
-    if str(frontmatter.get("name") or "").strip() != name:
-        return f"skills/{name}/SKILL.md frontmatter name must equal {name!r}"
-    description = str(frontmatter.get("description") or "").strip()
-    if not description or "\n" in description:
-        return f"skills/{name}/SKILL.md requires a non-empty one-line description"
+    raw_name = frontmatter.get("name")
+    if not isinstance(raw_name, str) or raw_name != name:
+        return f"skills/{name}/SKILL.md frontmatter name must be string {name!r}"
+    raw_desc = frontmatter.get("description")
+    if not isinstance(raw_desc, str) or not raw_desc.strip() or "\n" in raw_desc.strip():
+        return f"skills/{name}/SKILL.md requires a non-empty one-line string description"
     if not body.strip():
         return f"skills/{name}/SKILL.md requires instructions after frontmatter"
     return ""

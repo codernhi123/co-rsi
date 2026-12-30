@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from .measurement import Tally
 from .tree import Node
@@ -56,6 +57,15 @@ def paired_gain(seed_tallies: Mapping[str, Tally], node_tallies_map: Mapping[str
     return total / len(shared), len(shared)
 
 
+class _ContenderSortKey(NamedTuple):
+    missing_held_out: int
+    neg_weighted_gain: float
+    neg_held_out_gain: float
+    neg_training_gain: float
+    is_seed: int
+    node_id: str
+
+
 def rank_finalists(
     seed: Node,
     contenders: Sequence[Node],
@@ -80,6 +90,8 @@ def rank_finalists(
             weighted = 0.0
         elif seed_has_held and n_held == 0:
             weighted = 0.0
+        elif not seed_has_held and denom == 0.0:
+            weighted = delta_train if n_train else 0.0
         else:
             weighted = (training_weight * n_train * delta_train + n_held * delta_held) / denom if denom else 0.0
         ranked.append(
@@ -96,10 +108,17 @@ def rank_finalists(
             )
         )
 
-    def _sort_key(item: RankedContender) -> tuple:
+    def _sort_key(item: RankedContender) -> _ContenderSortKey:
         is_seed = 0 if item.node_id == seed.node_id else 1
         missing_held_out = 1 if (seed_has_held and item.node_id != seed.node_id and item.n_held_out == 0) else 0
-        return (missing_held_out, -item.weighted_gain, -item.held_out_gain, is_seed, item.node_id)
+        return _ContenderSortKey(
+            missing_held_out=missing_held_out,
+            neg_weighted_gain=-item.weighted_gain,
+            neg_held_out_gain=-item.held_out_gain,
+            neg_training_gain=-item.training_gain,
+            is_seed=is_seed,
+            node_id=item.node_id,
+        )
 
     ranked.sort(key=_sort_key)
     return tuple(ranked)

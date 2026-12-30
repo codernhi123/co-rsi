@@ -52,7 +52,10 @@ def diagnose(directory, config, observation, trigger):
     client = worker["client"]
     if (client["module"], client["name"]) != ("corsi.substrate.metering.model_client", "AgentCoreClient"):
         raise ValueError("Meta diagnosis currently requires the text-only AgentCoreClient Worker")
-    if client["config"]["max_tokens"] > tokens:
+    max_tokens = client["config"].get("max_tokens")
+    if max_tokens is None:
+        raise ValueError("Worker max_tokens must be set for bounded meta diagnosis")
+    if max_tokens > tokens:
         raise ValueError("Worker max_tokens exceeds the diagnosis token limit")
     evidence = dict(
         trigger=trigger,

@@ -24,16 +24,11 @@ target:
     upstream_stream: true
 worker:
   # Omit max_tokens so Wallace's AgentCoreClient runs uncapped (None) like upstream Wallace.
-  max_turns: 1
   timeout: 600
   api_key_env: OPENAI_API_KEY
   base_url_env: OPENAI_BASE_URL
   model_env: WORKER_MODEL_NAME
-  max_retry_tokens: null
   reasoning_effort: high
-  model_api: chat_completions
-  llm_max_retries: 1
-  upstream_stream: true
 scope:
   editable:
   - prompt

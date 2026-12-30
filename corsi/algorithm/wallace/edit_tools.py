@@ -441,7 +441,7 @@ class CandidateEditor:
                 op = "modify" if existing else "add"
             change = HarnessChange(surface=surface, operation=op, name=name, text=text, path=path, priority=priority)
             for earlier in self.drafts.values():
-                if earlier.change == change:
+                if not earlier.failures and earlier.change == change:
                     raise ValueError(f"draft {earlier.id} already holds this exact change")
         except ValueError as exc:
             return f"Not drafted: {exc}"
@@ -709,13 +709,21 @@ class CandidateEditor:
         async def remove_harness_item(**kwargs: Any) -> str:
             return await editor.remove(kwargs)
 
+        read_address = {
+            **address,
+            "surface": {
+                **address["surface"],
+                "enum": list(SURFACE_NAMES),
+            },
+        }
+
         @tool(
             name=READ_TOOL,
             description=read_desc,
             input_params={
                 "type": "object",
                 "properties": {
-                    **address,
+                    **read_address,
                     "name": {"type": "string", "description": "Empty to list the items."},
                     "draft": {"type": "string", "description": "A draft's id, such as d1, to read that draft."},
                 },

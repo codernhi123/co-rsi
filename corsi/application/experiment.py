@@ -265,8 +265,8 @@ def _validate_roles(value, target, resource_profile, selected, evaluation_only, 
                 from corsi.substrate.metering.model_client import AgentCoreClient
 
                 try:
-                    main_cfg = _agent_core_client_config(raw_worker)
-                    normalized = AgentCoreClient.normalize_config(main_cfg, base_dir=base_dir)
+                    main_cfg = _agent_core_client_config(raw_worker, allow_models=True)
+                    AgentCoreClient.normalize_config(main_cfg, base_dir=base_dir)
                     named_cfgs = _worker_named_models(raw_worker)
                     for model_key, sub_cfg in named_cfgs.items():
                         try:

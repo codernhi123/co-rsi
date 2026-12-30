@@ -22,6 +22,7 @@ from corsi.contracts.validation import InvalidOperatorOutput
 
 _STANDARD_ROLES = ("select", "rollout", "diagnose", "optimize", "filter", "gate")
 _IN_PROCESS_LLM_CLIENTS: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+_IN_PROCESS_NAMED_LLM_CLIENTS: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
 _IN_PROCESS_LLM_LOCK = threading.Lock()
 _IN_PROCESS_RECEIPTS: weakref.WeakKeyDictionary[Any, dict[str, dict[str, Any]]] = weakref.WeakKeyDictionary()
 _IN_PROCESS_RECEIPTS_LOCK = threading.Lock()
@@ -317,19 +318,54 @@ def _resolve_llm_models(
     declared = model_cfg.get("models")
     if not isinstance(declared, Mapping) or not declared:
         return {}
-    meter = getattr(kernel, "meter", None)
-    archive = getattr(kernel, "archive", None)
     from corsi.kernel.evaluation.managed import construct
     from corsi.substrate.metering.agent_core_meter import BoundModel, MeteredModel
     from corsi.substrate.metering.llm_meter import CallContext
 
+    with _IN_PROCESS_LLM_LOCK:
+        main_raw = None
+        if isinstance(model_cfg.get("client"), Mapping):
+            try:
+                main_raw = _IN_PROCESS_LLM_CLIENTS.get(kernel)
+            except TypeError:
+                main_raw = None
+            if main_raw is None:
+                main_raw = construct(model_cfg["client"])
+                try:
+                    _IN_PROCESS_LLM_CLIENTS[kernel] = main_raw
+                except TypeError:
+                    pass
+        if getattr(main_raw, "usage_protocol", None) == "corsi.external-agent.v1":
+            raise ValueError("Named Worker models require a metered model Worker, not an external agent")
+        try:
+            cache = _IN_PROCESS_NAMED_LLM_CLIENTS.get(kernel)
+        except TypeError:
+            cache = None
+        if cache is None:
+            cache = {}
+            try:
+                _IN_PROCESS_NAMED_LLM_CLIENTS[kernel] = cache
+            except TypeError:
+                pass
+        raw_named: dict[str, tuple[Mapping[str, Any], Any]] = {}
+        for name, declaration in declared.items():
+            if not isinstance(declaration, Mapping) or not isinstance(declaration.get("client"), Mapping):
+                continue
+            key_name = str(name)
+            raw_client = cache.get(key_name)
+            if raw_client is None:
+                raw_client = construct(declaration["client"])
+                if getattr(raw_client, "usage_protocol", None) == "corsi.external-agent.v1":
+                    raise ValueError(f"Named Worker model {key_name!r} must use a metered model client")
+                cache[key_name] = raw_client
+            raw_named[key_name] = (declaration, raw_client)
+
+    meter = getattr(kernel, "meter", None)
+    archive = getattr(kernel, "archive", None)
     named: dict[str, Any] = {}
-    for name, declaration in declared.items():
-        if not isinstance(declaration, Mapping) or not isinstance(declaration.get("client"), Mapping):
-            continue
-        raw_client = construct(declaration["client"])
+    for key_name, (declaration, raw_client) in raw_named.items():
         if meter is None or archive is None:
-            named[str(name)] = raw_client
+            named[key_name] = raw_client
             continue
         wrapped = MeteredModel(
             raw_client,
@@ -345,9 +381,9 @@ def _resolve_llm_models(
             stage=role,
             attempt_id=key,
             snapshot_id=snapshot_id,
-            worker_model_role=str(name),
+            worker_model_role=key_name,
         )
-        named[str(name)] = BoundModel(wrapped, context)
+        named[key_name] = BoundModel(wrapped, context)
     return named
 
 

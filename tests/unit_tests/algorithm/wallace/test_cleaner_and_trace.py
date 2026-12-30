@@ -510,7 +510,7 @@ def test_trace_adapter_liteagent_searchqa_redaction_and_retry_order(monkeypatch)
     assert "pass123" not in digest
     assert "[REDACTED]" in digest
     assert "stale attempt" not in digest
-    assert "Skill use: main: opened by the agent at S002" in digest
+    assert "Skill use: main: opened by the agent at S003" in digest
     assert 'the prompt section "system" is left out' in digest
     assert "⟦Task · S001" in digest
     assert "task wrapper cut" in digest
@@ -630,10 +630,9 @@ def test_trace_adapter_redacts_public_feedback_and_parses_acp_events() -> None:
     for step in cleaned.steps:
         assert secret not in step.text
         assert secret not in step.reasoning
-    assert [(s.role, s.tool, s.text, s.reasoning, s.exit_code) for s in cleaned.steps] == [
-        ("user", "", "prompt with [REDACTED]", "", None),
-        ("assistant", "", "", "think [REDACTED]", None),
-        ("tool", "bash", "", "", None),
-        ("tool", "bash", "a.py [REDACTED]", "", 1),
-        ("assistant", "", "done", "", None),
+    assert [(s.role, s.tool, s.command, s.text, s.reasoning, s.exit_code) for s in cleaned.steps] == [
+        ("user", "", "", "prompt with [REDACTED]", "", None),
+        ("assistant", "", "", "", "think [REDACTED]", None),
+        ("tool", "bash", "ls", "a.py [REDACTED]", "", 1),
+        ("assistant", "", "", "done", "", None),
     ]

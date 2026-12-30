@@ -602,7 +602,7 @@ def test_wallace_proposer_rails_direct_behavior(tmp_path: Path) -> None:
         added.append(msg)
 
     extra: dict[str, Any] = {}
-    for step in (1, 2, 3):
+    for step in (1, 2, 3):  # test-lint: allow-loop
         ctx = SimpleNamespace(
             retry_attempt=0,
             extra=extra,

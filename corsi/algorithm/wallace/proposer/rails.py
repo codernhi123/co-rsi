@@ -271,6 +271,33 @@ class WallaceAnomalyRail(ModelAnomalyDetectionRail):
         ctx.request_retry(delay_seconds=delay)
 
 
+class BudgetAbortRail(AgentRail):
+    """Immediately re-raise BudgetExhausted captured inside a tool/subagent before more turns execute."""
+
+    priority = 100
+
+    def __init__(self, budget_abort: list[BudgetExhausted]) -> None:
+        require_openjiuwen()
+        super().__init__()
+        self._budget_abort = budget_abort
+
+    def _raise_if_aborted(self) -> None:
+        if self._budget_abort:
+            raise self._budget_abort[0]
+
+    async def before_model_call(self, ctx: AgentCallbackContext) -> None:
+        _ = ctx
+        self._raise_if_aborted()
+
+    async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
+        _ = ctx
+        self._raise_if_aborted()
+
+    async def on_tool_exception(self, ctx: AgentCallbackContext) -> None:
+        _ = ctx
+        self._raise_if_aborted()
+
+
 class AgentLog:
     """Thread-safe JSONL trace writer shared across main agent and research subagents."""
 

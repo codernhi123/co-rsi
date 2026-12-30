@@ -30,30 +30,44 @@ class SamplingRules:
     random_seed: int = 0
 
     def __post_init__(self) -> None:
+        if isinstance(self.child_table, (str, bytes)) or not isinstance(self.child_table, Sequence):
+            raise ValueError("child_table must be a sequence of nonnegative finite penalties")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in self.child_table):
+            raise ValueError("child_table entries must be finite nonnegative numbers")
         table = tuple(float(v) for v in self.child_table)
         object.__setattr__(self, "child_table", table)
-        if not (math.isfinite(self.promise) and self.promise >= 0):
+
+        def _is_num(val: object) -> bool:
+            return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+        if not (_is_num(self.promise) and math.isfinite(self.promise) and self.promise >= 0):
             raise ValueError("promise must be a nonnegative finite number")
-        if not (math.isfinite(self.climb) and 0 < self.climb <= 1):
+        if not (_is_num(self.climb) and math.isfinite(self.climb) and 0 < self.climb <= 1):
             raise ValueError("climb must be in (0, 1]")
         if len(table) < 2 or any(not math.isfinite(v) or v < 0 for v in table):
             raise ValueError("child_table must hold at least two nonnegative finite penalties")
-        if not (math.isfinite(self.in_progress_weight) and 0 <= self.in_progress_weight <= 1):
+        if not (
+            _is_num(self.in_progress_weight)
+            and math.isfinite(self.in_progress_weight)
+            and 0 <= self.in_progress_weight <= 1
+        ):
             raise ValueError("in_progress_weight must be in [0, 1]")
-        if not (math.isfinite(self.child_power) and self.child_power >= 0):
+        if not (_is_num(self.child_power) and math.isfinite(self.child_power) and self.child_power >= 0):
             raise ValueError("child_power must be nonnegative")
-        if not (math.isfinite(self.depth_reach) and self.depth_reach >= 1):
+        if not (_is_num(self.depth_reach) and math.isfinite(self.depth_reach) and self.depth_reach >= 1):
             raise ValueError("depth_reach must be at least 1")
-        if not (math.isfinite(self.depth_power) and self.depth_power > 0):
+        if not (_is_num(self.depth_power) and math.isfinite(self.depth_power) and self.depth_power > 0):
             raise ValueError("depth_power must be positive")
-        if not (math.isfinite(self.failed_limit) and self.failed_limit > 0):
+        if not (_is_num(self.failed_limit) and math.isfinite(self.failed_limit) and self.failed_limit > 0):
             raise ValueError("failed_limit must be positive")
-        if not (math.isfinite(self.failed_power) and self.failed_power > 0):
+        if not (_is_num(self.failed_power) and math.isfinite(self.failed_power) and self.failed_power > 0):
             raise ValueError("failed_power must be positive")
-        if not (math.isfinite(self.focus_split) and self.focus_split >= 1):
+        if not (_is_num(self.focus_split) and math.isfinite(self.focus_split) and self.focus_split >= 1):
             raise ValueError("focus_split must be at least 1")
-        if self.max_focus_tasks < 1:
-            raise ValueError("max_focus_tasks must be at least 1")
+        if type(self.max_focus_tasks) is not int or self.max_focus_tasks < 1:
+            raise ValueError("max_focus_tasks must be an integer >= 1")
+        if type(self.random_seed) is not int:
+            raise ValueError("random_seed must be an integer")
 
     def child_penalty(self, effective_children: float) -> float:
         last = len(self.child_table) - 1
@@ -90,16 +104,19 @@ def priorities(
     """Compute WRS sampling weight for every live node."""
     if not standings:
         return {}
+    if not (math.isfinite(seed_pass_rate) and seed_pass_rate > 0.0):
+        raise ValueError("seed_pass_rate must be finite and positive")
     weight_q = rules.in_progress_weight
     child_counts = {item.node_id: item.live_children + weight_q * item.in_progress for item in standings}
     min_children = min(child_counts.values())
-    tallest = max(item.derived_depth for item in standings)
+    tallest = max(1, max(item.derived_depth for item in standings))
     result: dict[str, float] = {}
     for item in standings:
         climb_factor = rules.climb if item.climbed else 1.0
-        quality = ((item.pass_rate / seed_pass_rate) * (1.0 + item.unique) * climb_factor) ** rules.promise
-        depth = 1.0 - ((item.derived_depth - 1) / (rules.depth_reach * tallest)) ** rules.depth_power
-        budget = quality * depth
+        quality = ((max(0.0, item.pass_rate) / seed_pass_rate) * (1.0 + item.unique) * climb_factor) ** rules.promise
+        depth_offset = max(0, item.derived_depth - 1)
+        depth = 1.0 - (depth_offset / (rules.depth_reach * tallest)) ** rules.depth_power
+        budget = max(0.0, quality * depth)
         effective_children = child_counts.get(item.node_id, 0.0) - min_children
         penalty = rules.child_penalty(effective_children) + rules.failed_penalty(item.failed_draws)
         result[item.node_id] = max(0.0, budget - math.sqrt(budget) * penalty)

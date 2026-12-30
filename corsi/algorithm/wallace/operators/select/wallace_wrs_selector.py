@@ -47,11 +47,15 @@ class WallaceWRSSelector(SelectOperator):
             chosen = rng.choice(list(versions))
             return Selection(parent_id=chosen.snapshot_id)
 
-        standings = [NodeStanding(**row) for row in raw_standings]
-        seed_rate = float(inputs.get("wallace_seed_pass_rate") or 0.0)
-        raw_sampling = inputs.get("wallace_sampling")
-        rules = SamplingRules(**raw_sampling) if isinstance(raw_sampling, Mapping) else SamplingRules()
-        weights = priorities(standings, seed_pass_rate=seed_rate, rules=rules)
+        raw_weights = inputs.get("wallace_weights")
+        if isinstance(raw_weights, Mapping):
+            weights = {str(k): float(v) for k, v in raw_weights.items()}
+        else:
+            standings = [NodeStanding(**row) for row in raw_standings]
+            seed_rate = float(inputs.get("wallace_seed_pass_rate") or 0.0)
+            raw_sampling = inputs.get("wallace_sampling")
+            rules = SamplingRules(**raw_sampling) if isinstance(raw_sampling, Mapping) else SamplingRules()
+            weights = priorities(standings, seed_pass_rate=seed_rate, rules=rules)
 
         drawable = sorted(
             (v for v in versions if v.snapshot_id in raw_snapshot_nodes),
@@ -64,7 +68,7 @@ class WallaceWRSSelector(SelectOperator):
 
         node_weights = [max(0.0, float(weights.get(str(raw_snapshot_nodes[v.snapshot_id]), 0.0))) for v in drawable]
         if sum(node_weights) <= 0.0:
-            node_weights = [1.0 for _ in drawable]
+            raise ValueError("WallaceWRSSelector has no positive-weight candidate version")
         draw_seed = str(inputs.get("wallace_draw_seed") or getattr(ctx, "call_id", "0"))
         chosen = Random(draw_seed).choices(drawable, weights=node_weights, k=1)[0]
         return Selection(parent_id=chosen.snapshot_id)

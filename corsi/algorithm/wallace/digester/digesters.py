@@ -251,8 +251,16 @@ class DigesterSwarm:
         try:
             for _ in (1, 2):
                 out = await self._limited_call(messages)
+                stripped = out.strip()
+                if not stripped:
+                    messages = [
+                        *messages,
+                        {"role": "assistant", "content": out},
+                        {"role": "user", "content": "Your reply was empty. Provide a concise non-empty summary."},
+                    ]
+                    continue
                 texts.append(out)
-                chars = len(out.strip())
+                chars = len(stripped)
                 if chars <= limit:
                     break
                 messages = [
@@ -266,17 +274,16 @@ class DigesterSwarm:
             logger.warning("[DigesterSwarm] summary call failed: %s", exc)
             if not texts:
                 raise
-        if texts:
-            summary = facts + clip_text(texts[-1].strip(), limit)
-            missing, unknown = check_digest_summary(texts[-1], digest)
-            if missing or unknown:
-                logger.warning(
-                    "[DigesterSwarm] summary check warnings: missing_copies=%d unknown_steps=%s",
-                    len(missing),
-                    unknown,
-                )
-        else:
-            summary = clip_text(digest, self.summary_chars)
+        if not texts:
+            raise RuntimeError("DigesterSwarm summary LLM returned empty text on every attempt")
+        summary = facts + clip_text(texts[-1].strip(), limit)
+        missing, unknown = check_digest_summary(texts[-1], digest)
+        if missing or unknown:
+            logger.warning(
+                "[DigesterSwarm] summary check warnings: missing_copies=%d unknown_steps=%s",
+                len(missing),
+                unknown,
+            )
         for num, text in enumerate(texts, start=1):
             fname = "digest_summary_reply.txt" if num == 1 else f"digest_summary_reply_{num}.txt"
             self._write_log_text(folder, fname, text)

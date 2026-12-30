@@ -82,8 +82,8 @@ class _DigestSchedulerMixin:
             return None
         scores = item.get("scores") or {}
         score = scores.get(self.metric)
-        if isinstance(score, (int, float)) and not isinstance(score, bool):
-            return float(score) >= 1.0
+        if score in (0, 1):
+            return bool(score)
         return None
 
     def _enqueue_node_digests(self, node_id: str, task_ids: Sequence[str], *, priority: int) -> list[str]:

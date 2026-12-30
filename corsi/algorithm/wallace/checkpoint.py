@@ -128,12 +128,28 @@ class WallaceCheckpoint(BaseCheckpoint):
         return decode_state(payload)
 
     def plan_import(self, state, context):
-        _ = state
         if context.scoring_context_changed:
             raise IncompatibleCheckpoint(
                 f"{self.method} checkpoint includes scoring-dependent state. "
                 "Choose a candidate point to change evaluation conditions."
             )
+        if isinstance(state, Mapping) and isinstance(state.get("tree"), Mapping):
+            saved_gap = state["tree"].get("gap")
+            target_cfg = getattr(context, "target_config", None)
+            if isinstance(saved_gap, Mapping) and isinstance(target_cfg, Mapping):
+                orch_cfg = (target_cfg.get("orchestrator") or {}).get("config") or {}
+                if isinstance(orch_cfg, Mapping) and "gap" in orch_cfg and isinstance(orch_cfg["gap"], Mapping):
+                    from dataclasses import asdict
+
+                    from .measurement import GapRules
+
+                    expected_gap = asdict(GapRules(**dict(saved_gap)))
+                    target_gap = asdict(GapRules(**dict(orch_cfg["gap"])))
+                    if target_gap != expected_gap:
+                        raise IncompatibleCheckpoint(
+                            "Wallace checkpoint gap rules differ from target orchestrator.config.gap. "
+                            "Choose a candidate point to change gap/episode measurement rules."
+                        )
         return ImportPlan()
 
     @staticmethod

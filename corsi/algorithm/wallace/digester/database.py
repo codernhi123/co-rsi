@@ -476,6 +476,20 @@ class TaskDatabase:
         """Run one read-only SQL statement for a research subagent."""
         return await asyncio.to_thread(self._sql_execute, sql_cmd)
 
+    @staticmethod
+    def _readonly_authorizer(action: int, arg1: Any, arg2: Any, db_name: Any, trigger: Any) -> int:
+        _ = (arg1, arg2, db_name, trigger)
+        allowed = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION)
+        recursive = getattr(sqlite3, "SQLITE_RECURSIVE", None)
+        if action in allowed or (recursive is not None and action == recursive):
+            return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    @staticmethod
+    def _is_readonly_open_error(exc: sqlite3.OperationalError) -> bool:
+        msg = str(exc).lower()
+        return any(hint in msg for hint in ("readonly", "read-only", "unable to open", "disk i/o error"))
+
     def _sql_execute(self, sql_cmd: str) -> str:
         deadline = time.monotonic() + _QUERY_SECONDS
 
@@ -488,6 +502,7 @@ class TaskDatabase:
                 self.conn.set_progress_handler(_expired, 1000)
                 try:
                     self.conn.execute("PRAGMA query_only = ON;")
+                    self.conn.set_authorizer(self._readonly_authorizer)
                     cursor = self.conn.execute(sql_cmd)
                     columns = [col[0] for col in (cursor.description or ())]
                     rows = cursor.fetchmany(_QUERY_ROWS)
@@ -500,7 +515,10 @@ class TaskDatabase:
                         )
                     return f"SQLite error occurred: {exc}"
                 finally:
+                    self.conn.set_authorizer(None)
                     self.conn.set_progress_handler(None, 0)
+                    if not self.read_only:
+                        self.conn.execute("PRAGMA query_only = OFF;")
         else:
             base_uri = self.db_file.resolve().as_uri()
 
@@ -509,6 +527,7 @@ class TaskDatabase:
                 try:
                     tmp_conn.execute("PRAGMA query_only = ON;")
                     tmp_conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+                    tmp_conn.set_authorizer(self._readonly_authorizer)
                     tmp_conn.set_progress_handler(_expired, 1000)
                     cursor = tmp_conn.execute(sql_cmd)
                     cols = [col[0] for col in (cursor.description or ())]
@@ -516,12 +535,15 @@ class TaskDatabase:
                     count = len(fetched) + sum(1 for _ in cursor)
                     return cols, fetched, count
                 finally:
+                    tmp_conn.set_authorizer(None)
                     tmp_conn.close()
 
             try:
                 try:
                     columns, rows, total = _run_file_query(f"{base_uri}?mode=ro")
-                except sqlite3.OperationalError:
+                except sqlite3.OperationalError as exc:
+                    if not self._is_readonly_open_error(exc):
+                        raise
                     columns, rows, total = _run_file_query(f"{base_uri}?mode=ro&immutable=1")
             except sqlite3.Error as exc:
                 if getattr(exc, "sqlite_errorname", None) == "SQLITE_INTERRUPT":
@@ -661,7 +683,9 @@ class TaskDatabase:
             line = f"- {surface}: {_n(items, 'item change')}"
             if items:
                 (last_id,) = self.conn.execute(
-                    "SELECT nodeID FROM Nodes WHERE placed = ? ORDER BY nodeID DESC LIMIT 1;", (last,)
+                    "SELECT n.nodeID FROM Nodes AS n JOIN Changes AS c USING (nodeID) "
+                    "WHERE c.surface = ? AND n.placed = ? ORDER BY n.nodeID DESC LIMIT 1;",
+                    (surface, last),
                 ).fetchone()
                 (since,) = self.conn.execute("SELECT count(*) FROM Nodes WHERE placed > ?;", (last,)).fetchone()
                 line += f"; last changed by node {last_id}, with {_n(since, 'node')} placed after it"

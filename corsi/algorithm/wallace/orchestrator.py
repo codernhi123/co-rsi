@@ -106,14 +106,15 @@ def _unwrap_frontier_stop(saved: Any) -> str | None:
 
 
 def _content_hash(files: dict[str, bytes]) -> str:
-    """Deterministic SHA-256 over visible candidate files, independent of edit parent."""
+    """Deterministic length-prefixed SHA-256 over visible candidate files, independent of edit parent."""
     digest = hashlib.sha256()
     for path in sorted(files):
+        raw_path = path.encode("utf-8")
         raw = files.get(path, b"")
-        digest.update(path.encode("utf-8"))
-        digest.update(b"\x00")
+        digest.update(f"{len(raw_path)}:".encode("ascii"))
+        digest.update(raw_path)
+        digest.update(f":{len(raw)}:".encode("ascii"))
         digest.update(raw)
-        digest.update(b"\x00")
     return digest.hexdigest()
 
 
@@ -383,7 +384,13 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         self.state["digest_in_flight"] = {}
         self.state["digest_sync_failures"] = 0
         self.state["pending_checkpoint_index"] = None
+        self.state["pending_checkpoint_train_only"] = False
         self.state["stop_reason"] = None
+        # Apply the child branch's run_seed, sampling, and placement rules onto the restored tree.
+        sampling_cfg = dict(self.options.get("sampling", {}))
+        sampling_cfg["random_seed"] = runtime_seed(self.runtime)
+        self.tree.sampling = SamplingRules(**sampling_cfg)
+        self.tree.placement = PlacementRules(**self.options.get("placement", {}))
         imported_nodes = set(self.state.get("imported_nodes") or ())
         imported_evals = set(self.state.get("imported_evaluations") or ())
         for node in self.tree.nodes:
@@ -444,6 +451,16 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             queue = self.state.get("digest_queue")
             if isinstance(queue, list):
                 self.state["digest_queue"] = [entry for entry in queue if entry.get("node_id") not in dropped_nodes]
+            admitted_snaps = self.state.get("admitted_snapshots")
+            if isinstance(admitted_snaps, dict):
+                self.state["admitted_snapshots"] = {
+                    snap: owner for snap, owner in admitted_snaps.items() if owner not in dropped_nodes
+                }
+            admitted_hashes = self.state.get("admitted_hashes")
+            if isinstance(admitted_hashes, dict):
+                self.state["admitted_hashes"] = {
+                    digest: owner for digest, owner in admitted_hashes.items() if owner not in dropped_nodes
+                }
         for node_id in list(batches):
             if node_id in placements:
                 batches.pop(node_id, None)
@@ -548,7 +565,9 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 self._persist_stop_reason(stop)
                 self._drain_search(self.search)
                 break
+            train_only_cp = False
             if self._should_start_held_out(successors):
+                train_only_cp = bool(self._checkpoint_dirty)
                 successors.extend(self._start_held_out())
             publish_idx: int | None = None
             if self._checkpoint_dirty:
@@ -556,10 +575,12 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 publish_idx = int(self.state.get("checkpoint_index") or 0) + 1
                 self.state["checkpoint_index"] = publish_idx
                 self.state["pending_checkpoint_index"] = publish_idx
+                self.state["pending_checkpoint_train_only"] = train_only_cp
             self._commit_stream("wallace", self.search, successors=successors, publish_idx=publish_idx)
             if publish_idx is not None:
                 self._publish_checkpoint(publish_idx)
                 self.state["pending_checkpoint_index"] = None
+                self.state["pending_checkpoint_train_only"] = False
         return ran_work
 
     def _run_held_out_recovery_streams(
@@ -681,8 +702,8 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         step = measurement_step(self.tree.gap, counts, parent=parent, checkpoint=row.get("checkpoint"))
         row.update(checkpoint=step.checkpoint, pending=step.request, inherit=step.inherit)
         requests = []
-        start_ord = len(episodes) + 1
-        stop_ord = len(episodes) + step.request + 1
+        start_ord = max((int(ep[0]) for ep in episodes), default=0) + 1
+        stop_ord = start_ord + step.request
         for ordinal in range(start_ord, stop_ord):
             key = f"{node_id}:episode:{position}:{ordinal}"
             request = dict(kind="evaluate", key=key, snapshot_id=job.get("snapshot"), split="train", task_ids=(task,))
@@ -713,7 +734,12 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         metric_cfg = (report.get("conditions") or {}).get("metrics", {}).get(self.metric, {})
         if metric_cfg.get("direction") != "maximize":
             raise InvalidEvaluationResult("Wallace RSI requires a maximized binary primary metric")
-        (item,) = report.get("items")
+        items = report.get("items") or ()
+        if not report.get("complete") and len(items) != 1:
+            return None, None
+        if len(items) != 1:
+            raise InvalidEvaluationResult("Wallace RSI episode must return exactly one task item")
+        (item,) = items
         if item.get("task_id") != task:
             raise InvalidEvaluationResult("Wallace RSI episode was evaluated on a different task")
         if (item.get("status") != "graded" and item.get("score_source") != "failure") or not report.get("complete"):
@@ -855,10 +881,20 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if idx is None:
             idx = int(self.state.get("checkpoint_index") or 0) + 1
             self.state["checkpoint_index"] = idx
-        checkpoint_state = dict(self.state)
+        checkpoint_state = copy.deepcopy(self.state)
         checkpoint_state["checkpoint_index"] = idx
         checkpoint_state["pending_checkpoint_index"] = None
+        checkpoint_state["pending_checkpoint_train_only"] = False
         checkpoint_state["digest_sync_failures"] = 0
+        if self.state.get("pending_checkpoint_train_only"):
+            checkpoint_state["phase"] = "train"
+            checkpoint_state["work"] = {}
+            checkpoint_state["held_out"] = {}
+            checkpoint_state["held_out_eval_ids"] = {}
+            checkpoint_state["held_out_done_ordinals"] = {}
+            checkpoint_state["held_out_failures"] = []
+            checkpoint_state["held_out_retries"] = {}
+            checkpoint_state["held_out_recovery_round"] = 0
         snapshots = list(collect_wallace_snapshots(checkpoint_state))
         commit_fn("wallace", idx, checkpoint_state, snapshots)
 
@@ -964,11 +1000,9 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             select_op = self._resolve_select_operator()
             compute_fn = getattr(self.runtime, "compute", None)
             if select_op is not None and callable(compute_fn):
-                standings, seed_rate, live_sorted = self.tree.standings()
+                standings, seed_rate, weights, weighted_drawable = self.tree.standings_and_weights()
                 drawable = [
-                    n
-                    for n in live_sorted
-                    if self.tree.failed_tasks(n) and any(item.observed.evaluation_ids for item in n.evidence.values())
+                    n for n in weighted_drawable if any(item.observed.evaluation_ids for item in n.evidence.values())
                 ]
                 if not drawable:
                     break
@@ -987,6 +1021,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                             wallace_standings=[asdict(row) for row in standings],
                             wallace_seed_pass_rate=seed_rate,
                             wallace_sampling=asdict(self.tree.sampling),
+                            wallace_weights=weights,
                             wallace_draw_seed=f"{self.tree.sampling.random_seed}:{draw_number}",
                             wallace_snapshot_nodes=snapshot_nodes,
                         ),
@@ -1003,7 +1038,11 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     chosen_node_id = snapshot_nodes.get(selection.parent_id)
                     if chosen_node_id is None:
                         raise ValueError(f"WallaceWRSSelector returned unknown snapshot {selection.parent_id!r}")
-                    draw = self.tree.record_draw(chosen_node_id, draw_number=draw_number, priority=0.0)
+                    draw = self.tree.record_draw(
+                        chosen_node_id,
+                        draw_number=draw_number,
+                        priority=float(weights.get(chosen_node_id, 0.0)),
+                    )
                     parent = self.tree.node(draw.derived_from)
                 except BudgetExhausted:
                     reason = self.runtime.stop_reason() or "budget_exhausted"
@@ -1014,16 +1053,25 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                         self.runtime.finish_attempt(node_id, "failed", reason, stage="select")
                     raise
             else:
+                from random import Random
+
+                _, _, weights, weighted_drawable = self.tree.standings_and_weights()
+                drawable = [
+                    n for n in weighted_drawable if any(item.observed.evaluation_ids for item in n.evidence.values())
+                ]
+                if not drawable:
+                    break
                 draw_number = self.tree.next_draw_number
                 node_id = draw_node_id(draw_number)
-                draw = self.tree.draw()
-                if draw is None:
-                    break
+                rng = Random(f"{self.tree.sampling.random_seed}:{draw_number}")
+                node_weights = [weights.get(n.node_id, 0.0) for n in drawable]
+                chosen_node = rng.choices(drawable, weights=node_weights, k=1)[0]
+                draw = self.tree.record_draw(
+                    chosen_node.node_id,
+                    draw_number=draw_number,
+                    priority=float(weights.get(chosen_node.node_id, 0.0)),
+                )
                 parent = self.tree.node(draw.derived_from)
-                evidence = [receipt for item in parent.evidence.values() for receipt in item.observed.evaluation_ids]
-                if not evidence:
-                    self.tree.discard(draw.number)
-                    break
                 self.runtime.start(node_id, parent=parent.snapshot_id)
             evidence = [receipt for item in parent.evidence.values() for receipt in item.observed.evaluation_ids]
             if not evidence:
@@ -1061,6 +1109,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             self._reject(node_id, "failed", f"{stage}_failed", stage=stage)
             return []
         if stage == "filter":
+            attempt["filtering"] = False
             if not result.value.accepted:
                 self._reject(node_id, "rejected_filter", result.value.reason)
                 return []
@@ -1102,12 +1151,13 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             mutation = dict(snapshot_id=snapshot, diff=[])
             diff_obj = ()
 
-        if snapshot is None:
+        if not snapshot or snapshot == parent:
             self._reject(node_id, "failed", "no_candidate_change", stage="optimize")
             return []
         report = self.runtime.evaluation_report(attempt.get("ref"))
         self.runtime.record_candidate(node_id, parent, mutation, report, reference_evaluations=[attempt.get("ref")])
         attempt["snapshot"] = snapshot
+        attempt["filtering"] = True
         attempt["optimize_key"] = self.search.managed_key(result.key)
         content_hash = self._snapshot_content_hash(snapshot)
         attempt["content_hash"] = content_hash

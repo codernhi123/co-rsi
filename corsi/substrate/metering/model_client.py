@@ -36,6 +36,7 @@ class _OpenAICompatFallbackModel:
         timeout: float,
         max_tokens: int | None,
         temperature: float | None,
+        reasoning: dict | None = None,
     ) -> None:
         self._model_name = model
         self._api_base = api_base
@@ -43,6 +44,7 @@ class _OpenAICompatFallbackModel:
         self._timeout = timeout
         self._max_tokens = max_tokens
         self._temperature = temperature
+        self._reasoning = reasoning
         self._client = None
 
     async def invoke(self, *, messages, **kwargs):
@@ -55,6 +57,10 @@ class _OpenAICompatFallbackModel:
             req.setdefault("max_tokens", self._max_tokens)
         if self._temperature is not None:
             req.setdefault("temperature", self._temperature)
+        if self._reasoning is not None:
+            effort = self._reasoning.get("effort")
+            if effort is not None:
+                req.setdefault("reasoning_effort", effort)
         if self._client is not None:
             resp = await self._client.chat.completions.create(**req)
         else:
@@ -162,7 +168,15 @@ def _adapt_messages(messages):
             typed_messages.append(message)
             continue
         role = message.get("role")
-        raw_content = message.get("content")
+        if role not in ("system", "user", "assistant", "tool"):
+            raise KeyError(role)
+        if "content" not in message:
+            if role == "assistant" and message.get("tool_calls"):
+                raw_content = ""
+            else:
+                raise KeyError("content")
+        else:
+            raw_content = message.get("content")
         content = "" if raw_content is None else raw_content
         if role == "system":
             typed_messages.append(SystemMessage(content=content))
@@ -175,10 +189,8 @@ def _adapt_messages(messages):
             if message.get("reasoning_content") is not None:
                 extra["reasoning_content"] = message.get("reasoning_content")
             typed_messages.append(AssistantMessage(content=content, **extra))
-        elif role == "tool":
-            typed_messages.append(ToolMessage(content=content, tool_call_id=str(message.get("tool_call_id") or "")))
         else:
-            raise KeyError(role)
+            typed_messages.append(ToolMessage(content=content, tool_call_id=str(message.get("tool_call_id") or "")))
     return typed_messages
 
 
@@ -336,6 +348,7 @@ class AgentCoreClient:
                 timeout=timeout,
                 max_tokens=max_tokens,
                 temperature=temperature,
+                reasoning=reasoning,
             )
             return
 

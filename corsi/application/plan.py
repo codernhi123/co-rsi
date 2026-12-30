@@ -15,21 +15,39 @@ from corsi.substrate.process.pythonpath import WorkspaceImportScope, active_pyth
 from corsi.substrate.storage.scope_guard import advisory_high_risk_editable_patterns
 
 _MODEL_KEYS = (
+    "client_provider",
     "api_key_env",
     "base_url_env",
+    "api_base",
     "model_env",
+    "model",
     "model_api",
     "max_tokens",
     "max_turns",
     "timeout",
     "reasoning_effort",
+    "reasoning",
+    "context_window",
 )
 
 
 def _model_summary(section: dict | None) -> dict:
     if not isinstance(section, dict):
         return {}
-    return {key: deepcopy(section[key]) for key in _MODEL_KEYS if key in section}
+    source = section
+    client = section.get("client")
+    if isinstance(client, dict) and isinstance(client.get("config"), dict):
+        source = client["config"]
+    summary = {key: deepcopy(source[key]) for key in _MODEL_KEYS if key in source}
+    if "model" not in summary and "model_env" not in summary and isinstance(section.get("model_name"), str):
+        summary["model_name"] = section["model_name"]
+    return summary
+
+
+def _model_label(summary: dict | None) -> str:
+    if not isinstance(summary, dict):
+        return "-"
+    return str(summary.get("model") or summary.get("model_env") or summary.get("model_name") or "-")
 
 
 def _worker_models_summary(worker: dict | None) -> dict[str, dict]:
@@ -294,11 +312,11 @@ def format_plan_text(plan: dict) -> str:
         f"profile={evaluation['profile']}, counts={evaluation['counts']}",
         f"6. Environment: execution={env['execution']}, images={env['images'] or ['local']}, "
         f"broker_required={env['broker_required']}",
-        f"7. Model & Budget: target={budget['target_model'].get('model_env', '-')}, "
-        f"worker={budget['worker_model'].get('model_env', '-')}, "
+        f"7. Model & Budget: target={_model_label(budget['target_model'])}, "
+        f"worker={_model_label(budget['worker_model'])}, "
         + (
             "worker_models=["
-            + ", ".join(f"{name}={cfg.get('model_env', '-')}" for name, cfg in budget["worker_models"].items())
+            + ", ".join(f"{name}={_model_label(cfg)}" for name, cfg in budget["worker_models"].items())
             + "], "
             if budget.get("worker_models")
             else ""

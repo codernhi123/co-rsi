@@ -51,9 +51,10 @@ def test_gap_rules_7fc5e77b_derived_checkpoints_tolerance_and_harmonic_verdict()
         assert (rules.gain_gap, rules.pass_threshold) == (exp_gap, exp_pass)
 
     # Derived keys are refused in config.
-    for bad_key in ("gain_gap", "pass_threshold"):
-        with pytest.raises(ConfigurationError, match="derived"):
-            normalize_config({"gap": {"task_episodes": 4, bad_key: 2}})
+    with pytest.raises(ConfigurationError, match="derived"):
+        normalize_config({"gap": {"task_episodes": 4, "gain_gap": 2}})
+    with pytest.raises(ConfigurationError, match="derived"):
+        normalize_config({"gap": {"task_episodes": 4, "pass_threshold": 2}})
 
     # Fractional halving triage ladder.
     assert triage_checkpoints(GapRules(task_episodes=4)) == (1, 2, 4)

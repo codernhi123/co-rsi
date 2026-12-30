@@ -137,11 +137,20 @@ class Wrapper:
 class LogRules(Protocol):
     name: str
 
-    def applies(self, lines: Sequence[str]) -> bool: ...
-    def test_run(self, lines: Sequence[str]) -> tuple[int, int] | None: ...
-    def reports(self, lines: Sequence[str]) -> Sequence[tuple[int, int]]: ...
-    def noise(self, lines: Sequence[str]) -> Sequence[str]: ...
-    def important(self, line: str) -> bool: ...
+    def applies(self, lines: Sequence[str]) -> bool:
+        """Return whether these rules apply to the tool output lines."""
+
+    def test_run(self, lines: Sequence[str]) -> tuple[int, int] | None:
+        """Locate the test run span in the output lines, if present."""
+
+    def reports(self, lines: Sequence[str]) -> Sequence[tuple[int, int]]:
+        """Locate structured report spans to preserve verbatim."""
+
+    def noise(self, lines: Sequence[str]) -> Sequence[str]:
+        """Return low-signal lines eligible for removal."""
+
+    def important(self, line: str) -> bool:
+        """Return whether a line must be kept intact."""
 
 
 def load_log_rules(specs: Sequence[str]) -> tuple[LogRules, ...]:
@@ -177,9 +186,13 @@ def find_wrapper(texts: Sequence[str]) -> Wrapper:
         else:
             break
     prefix = tuple(first[:prefix_len])
+    if not any(line.strip() for line in prefix):
+        prefix = ()
     if suffix_len:
         start_suf = len(first) - suffix_len
         suffix = tuple(first[start_suf:])
+        if not any(line.strip() for line in suffix):
+            suffix = ()
     else:
         suffix = ()
     return Wrapper(prefix=prefix, suffix=suffix)
@@ -541,10 +554,12 @@ def skill_name(command: str) -> str:
     cleaned = command.strip().strip("'\"")
     if not cleaned:
         return "skill"
-    if "/" in cleaned:
+    if "/" in cleaned or "\\" in cleaned:
         parts = [part for part in cleaned.replace("\\", "/").split("/") if part and part != "skills"]
         if parts:
-            return parts[0] if parts[-1].lower() == "skill.md" else parts[-1]
+            if parts[-1].lower() == "skill.md":
+                return parts[-2] if len(parts) >= 2 else parts[0]
+            return parts[-1]
     return cleaned.split()[0]
 
 

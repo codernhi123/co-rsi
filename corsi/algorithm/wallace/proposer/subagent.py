@@ -232,10 +232,38 @@ def build_research_tools(
     history_query: Any,
     package_root: str = "",
     layout: str = "auto",
+    max_queries: int | None = None,
+    max_chars: int | None = None,
 ) -> list[LocalFunction]:
     """Create ``query_research_database`` and ``read_node_harness`` tools for research subagents."""
     require_openjiuwen()
     tools: list[LocalFunction] = []
+    usage = {"queries": 0, "chars": 0}
+    usage_lock = asyncio.Lock()
+
+    async def _reserve_query() -> str | None:
+        async with usage_lock:
+            if max_queries is not None and usage["queries"] >= max_queries:
+                return f"History query limit reached ({max_queries} queries); synthesize your findings now."
+            if max_chars is not None and usage["chars"] >= max_chars:
+                return f"History character budget exhausted ({max_chars} chars); synthesize your findings now."
+            usage["queries"] += 1
+            return None
+
+    async def _charge_chars(text: str) -> str:
+        if max_chars is None:
+            return text
+        async with usage_lock:
+            remaining = max(0, max_chars - usage["chars"])
+            if remaining <= 0:
+                return f"History character budget exhausted ({max_chars} chars); synthesize your findings now."
+            if len(text) > remaining:
+                clipped = clip_marker(text, remaining)
+                usage["chars"] = max_chars
+                return clipped
+            usage["chars"] += len(text)
+            return text
+
     if db is not None:
 
         @tool(
@@ -253,7 +281,10 @@ def build_research_tools(
             },
         )
         async def query_research_database(sql: str) -> str:
-            return await db.query(sql)
+            denied = await _reserve_query()
+            if denied is not None:
+                return denied
+            return await _charge_chars(await db.query(sql))
 
         tools.append(query_research_database)
 
@@ -277,7 +308,10 @@ def build_research_tools(
             name: str = "",
             path: str = "",
         ) -> str:
-            return await asyncio.to_thread(
+            denied = await _reserve_query()
+            if denied is not None:
+                return denied
+            result = await asyncio.to_thread(
                 read_node_harness,
                 node_snapshots,
                 history_query,
@@ -289,6 +323,7 @@ def build_research_tools(
                 layout=layout,
                 cache=snapshot_cache,
             )
+            return await _charge_chars(result)
 
         tools.append(read_node_harness_tool)
     return tools
@@ -429,7 +464,13 @@ def _failed(reason: str) -> Exception:
 class ResearchTaskTool(Tool):
     """Main proposer's ``task_tool``: spawns one research subagent per call and returns its report."""
 
-    def __init__(self, spawn: dict[str, SpawnSubagent], *, description: str) -> None:
+    def __init__(
+        self,
+        spawn: dict[str, SpawnSubagent],
+        *,
+        description: str,
+        budget_abort: list[BudgetExhausted] | None = None,
+    ) -> None:
         require_openjiuwen()
         super().__init__(
             _ToolCard(
@@ -441,6 +482,7 @@ class ResearchTaskTool(Tool):
             )
         )
         self._spawn = spawn
+        self._budget_abort = budget_abort
 
     async def invoke(self, inputs: Input, **kwargs: Any) -> str:
         if not isinstance(inputs, dict):
@@ -464,7 +506,9 @@ class ResearchTaskTool(Tool):
                 raise _failed(f"Subagent type '{subagent_type}' is not available through task_tool")
             agent = await spawner()
             result = await agent.invoke({"query": task, "conversation_id": session_id})
-        except BudgetExhausted:
+        except BudgetExhausted as exc:
+            if self._budget_abort is not None:
+                self._budget_abort.append(exc)
             raise
         except Exception as exc:
             logger.error("[ResearchTaskTool] Subagent %s failed: %s", subagent_type, exc)

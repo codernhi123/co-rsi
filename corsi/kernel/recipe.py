@@ -876,14 +876,20 @@ def _normalize_components(
         if declared is not None:
             if not isinstance(declared, dict) or not declared:
                 raise ConfigurationError("models", "Expected a nonempty mapping of named models")
-            for name in declared:
+            models_out = {}
+            for name, entry in sorted(declared.items()):
                 if (
                     not isinstance(name, str)
                     or not name
                     or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in name)
                 ):
                     raise ConfigurationError("models", "Model names use lowercase letters, digits, - and _")
-            w["models"] = {name: worker_fields(declared[name], named=False) for name in sorted(declared)}
+                try:
+                    models_out[name] = worker_fields(entry, named=False)
+                except ConfigurationError as exc:
+                    sub_path = ".".join(filter(None, (f"models.{name}", exc.path)))
+                    raise ConfigurationError(sub_path, exc.reason) from None
+            w["models"] = models_out
         for k in ("provider", "model_name"):
             text(w[k], k)
         w["normalization"] = fields(

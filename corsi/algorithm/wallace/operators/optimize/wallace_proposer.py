@@ -43,6 +43,7 @@ from corsi.algorithm.wallace.proposer import (
 from corsi.algorithm.wallace.proposer.rails import (
     AgentLog,
     AgentLogRail,
+    BudgetAbortRail,
     CompactionRail,
     FinalTurnRail,
     ResearchCapRail,
@@ -367,9 +368,13 @@ class WallaceAgentProposer(OptimizeOperator):
                 draw_dir = Path(temp_ctx.name) / candidate_id
             draw_dir.mkdir(parents=True, exist_ok=True)
 
+            history_enabled = bool(self.cfg.get("history_enabled", True))
+            history_max_queries = _cfg_int(self.cfg, "history_max_queries", 24)
+            history_max_chars = _cfg_int(self.cfg, "history_max_chars", 16_000)
+
             sync_payload = inputs.get("wallace_db_sync")
             archived_digests = inputs.get("wallace_digests")
-            if isinstance(sync_payload, Mapping) or isinstance(archived_digests, Sequence):
+            if history_enabled and (isinstance(sync_payload, Mapping) or isinstance(archived_digests, Sequence)):
                 db = TaskDatabase(":memory:")
                 if isinstance(sync_payload, Mapping):
                     await db.sync_from_payload(sync_payload)
@@ -381,7 +386,7 @@ class WallaceAgentProposer(OptimizeOperator):
             focus_digests: dict[str, str] = {}
             provided_digests = inputs.get("wallace_focus_digests")
             if isinstance(provided_digests, Mapping):
-                focus_digests.update({str(k): str(v) for k, v in provided_digests.items()})
+                focus_digests.update({str(k): str(v) for k, v in provided_digests.items() if v is not None and str(v)})
             if db is not None:
                 for tid in focus_tasks:
                     if not focus_digests.get(tid):
@@ -423,7 +428,9 @@ class WallaceAgentProposer(OptimizeOperator):
                 passed_episodes = {}
                 db_layouts = ""
 
-            history_source = getattr(ctx, "state", None) or getattr(ctx, "history_query", None)
+            history_source = (
+                (getattr(ctx, "state", None) or getattr(ctx, "history_query", None)) if history_enabled else None
+            )
             root_surfaces = self._read_lineage_root_surfaces(
                 history_source, lineage_entries, package_root=package_root, layout=layout
             )
@@ -465,12 +472,18 @@ class WallaceAgentProposer(OptimizeOperator):
 
             agent_log = AgentLog(draw_dir / "agent_log.jsonl")
             max_retries = int(self.cfg.get("max_transport_retries") or 0)
-            research_tools = build_research_tools(
-                db=db,
-                node_snapshots=node_snapshots,
-                history_query=history_source,
-                package_root=package_root,
-                layout=layout,
+            research_tools = (
+                build_research_tools(
+                    db=db,
+                    node_snapshots=node_snapshots,
+                    history_query=history_source,
+                    package_root=package_root,
+                    layout=layout,
+                    max_queries=history_max_queries,
+                    max_chars=history_max_chars,
+                )
+                if history_enabled
+                else []
             )
             trimmed_offset = len(trimmed_nodes)
             changed_in_lineage = [
@@ -516,6 +529,7 @@ class WallaceAgentProposer(OptimizeOperator):
                 model=research_model,
             )
 
+            budget_abort: list[BaseException] = []
             task_desc = agent_prompt.TASK_TOOL_DESCRIPTION.format(
                 researcher=RESEARCH_SUBAGENT_NAME,
                 description=RESEARCH_DESCRIPTION,
@@ -524,12 +538,13 @@ class WallaceAgentProposer(OptimizeOperator):
             task_tool = ResearchTaskTool(
                 {RESEARCH_SUBAGENT_NAME: lambda: subagent.spawn(research_model)},
                 description=task_desc,
+                budget_abort=budget_abort,
             )
 
             allow_code = any(surf in allowed_surfaces for surf in CODE_SURFACES)
             example_files = render_examples(allowed_surfaces, layout=layout) if allow_code else ""
             max_iterations = _cfg_int(self.cfg, "max_iterations", 60)
-            max_research = _cfg_int(self.cfg, "max_research_calls", 12)
+            max_research = _cfg_int(self.cfg, "max_research_calls", 12) if history_enabled else 0
             sys_prompt = agent_prompt.agent_system_prompt(
                 surfaces=allowed_surfaces,
                 focus_task_ids=focus_tasks,
@@ -550,7 +565,9 @@ class WallaceAgentProposer(OptimizeOperator):
             )
 
             max_repair = int(self.cfg.get("max_repair_rounds") or 0) if FINAL_CHECKS else 0
-            main_tools: list[Any] = [*editor.tools(repair_rounds=max_repair), task_tool]
+            main_tools: list[Any] = [*editor.tools(repair_rounds=max_repair)]
+            if history_enabled:
+                main_tools.append(task_tool)
             if allow_code:
                 main_tools.append(lookup_tool(layout=layout))
 
@@ -566,6 +583,7 @@ class WallaceAgentProposer(OptimizeOperator):
                 refusal=agent_prompt.RESEARCH_CAP_REACHED.format(max_research_calls=max_research),
             )
             main_rails = [
+                BudgetAbortRail(budget_abort),
                 final_turn_rail,
                 research_cap_rail,
                 CompactionRail(model=model),
@@ -585,6 +603,8 @@ class WallaceAgentProposer(OptimizeOperator):
 
             session_id = f"wallace_{candidate_id}_{uuid.uuid4().hex[:6]}"
             result = await agent.invoke({"query": user_prompt, "conversation_id": session_id})
+            if budget_abort:
+                raise budget_abort[0]
             if isinstance(result, dict) and result.get("result_type") == "error":
                 raise RuntimeError(f"WallaceAgentProposer ended in an error: {result.get('output') or 'agent error'}")
             final_text = str(result.get("output") if isinstance(result, dict) else result or "").strip()
@@ -803,6 +823,6 @@ class WallaceAgentProposer(OptimizeOperator):
         else:
             brief_harness = parent_harness_sec
         brief_room = max(0, max_briefing - briefing_fixed - len(brief_harness.text))
-        brief_lineage, _ = trim_lineage(trimmed_lineage, room=brief_room)
+        brief_lineage, _ = trim_lineage(lineage_secs, room=brief_room)
         briefing = "\n\n".join(sec.text for sec in (brief_harness, parent_results_sec, *brief_lineage, *briefing_tail))
         return user_prompt, briefing, dropped

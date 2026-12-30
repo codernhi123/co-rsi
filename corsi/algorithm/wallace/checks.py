@@ -29,7 +29,15 @@ from .surfaces import (
 
 _UNSAFE_IMPORTS = frozenset(
     {
+        "_imp",
+        "_io",
+        "_operator",
+        "_os",
+        "_posixsubprocess",
+        "_subprocess",
+        "_thread",
         "aiohttp",
+        "asyncio.subprocess",
         "builtins",
         "bz2",
         "cffi",
@@ -38,6 +46,7 @@ _UNSAFE_IMPORTS = frozenset(
         "codeop",
         "compileall",
         "concurrent",
+        "corsi",
         "ctypes",
         "curses",
         "dbm",
@@ -75,6 +84,7 @@ _UNSAFE_IMPORTS = frozenset(
         "pty",
         "pwd",
         "py_compile",
+        "pydoc",
         "readline",
         "requests",
         "resource",
@@ -96,19 +106,26 @@ _UNSAFE_IMPORTS = frozenset(
         "tempfile",
         "termios",
         "threading",
+        "timeit",
         "urllib",
         "urllib3",
         "venv",
         "webbrowser",
         "xmlrpc",
         "zipfile",
+        "zipimport",
     }
 )
 _UNSAFE_CALLS = frozenset(
     {
+        "Popen",
         "__import__",
         "breakpoint",
+        "check_call",
+        "check_output",
         "compile",
+        "create_subprocess_exec",
+        "create_subprocess_shell",
         "delattr",
         "eval",
         "exec",
@@ -120,12 +137,29 @@ _UNSAFE_CALLS = frozenset(
         "vars",
     }
 )
+_UNSAFE_NAME_REFS = frozenset(
+    {
+        "__builtins__",
+        "__import__",
+        "breakpoint",
+        "compile",
+        "eval",
+        "exec",
+        "globals",
+        "locals",
+        "open",
+        "vars",
+    }
+)
 _UNSAFE_ATTR_CALLS = frozenset(
     {
         "CDLL",
         "OleDLL",
+        "Popen",
         "PyDLL",
         "WinDLL",
+        "check_call",
+        "check_output",
         "create_subprocess_exec",
         "create_subprocess_shell",
         "exec_module",
@@ -159,10 +193,13 @@ _UNSAFE_ATTR_CALLS = frozenset(
 )
 _UNSAFE_DUNDER_ATTRS = frozenset(
     {
+        "__base__",
         "__bases__",
         "__builtins__",
+        "__class__",
         "__closure__",
         "__code__",
+        "__dict__",
         "__getattribute__",
         "__globals__",
         "__import__",
@@ -222,6 +259,37 @@ _LITEAGENT_RESERVED_TOOLS = frozenset(
 )
 _RESOLVE_TIMEOUT_SECONDS = 10.0
 _TOOL_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SKILL_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+@functools.lru_cache(maxsize=1)
+def _liteagent_shipped_builtin_bytes() -> Mapping[str, bytes]:
+    shipped: dict[str, bytes] = {}
+    try:
+        from corsi.harness.liteagent import RESOURCES
+    except ImportError:
+        return shipped
+    res_root = Path(RESOURCES)
+    if not res_root.is_dir():
+        return shipped
+    for py_path in sorted(res_root.rglob("*.py")):
+        rel = py_path.relative_to(res_root).as_posix()
+        try:
+            shipped[rel] = py_path.read_bytes()
+        except OSError:
+            continue
+    return shipped
+
+
+def _is_safe_relative_path(rel: str) -> bool:
+    if not rel or rel.startswith("/"):
+        return False
+    if "\x00" in rel or "\\" in rel:
+        return False
+    parts = PurePosixPath(rel).parts
+    if not parts or any(part in ("..", "") or ":" in part for part in parts):
+        return False
+    return True
 
 
 @functools.lru_cache(maxsize=1)
@@ -279,6 +347,12 @@ def package_checks(
 ) -> list[VerificationCheck]:
     """Run all static checks on an in-memory candidate package; returns only failed/skipped checks."""
     scoped = package_files(files, package_root=package_root)
+    path_failures: list[VerificationCheck] = []
+    for rel in sorted(scoped):
+        if not _is_safe_relative_path(rel):
+            path_failures.append(_failed(f"path_safety:{role}:{rel}", f"unsafe or traversal candidate path: {rel!r}"))
+    if path_failures:
+        return path_failures
     try:
         surfaces = read_surfaces(scoped, layout=layout)
     except SurfaceError as exc:
@@ -287,8 +361,15 @@ def package_checks(
     failures: list[VerificationCheck] = []
     scanned: set[str] = set()
 
-    # 1. Skill checks (frontmatter + unsafe files/scripts + size limits)
+    # 1. Skill checks (name + frontmatter + unsafe files/scripts + size limits)
     for skill in surfaces.skills:
+        if not _SKILL_NAME_RE.fullmatch(skill.name):
+            failures.append(
+                _failed(
+                    f"skill_name:{role}:{skill.name}",
+                    f"invalid LiteAgent skill directory name {skill.name!r} (allowed: letters, digits, '_', '-')",
+                )
+            )
         skill_err = validate_skill_md(skill.name, skill.files.get("SKILL.md", ""))
         if skill_err:
             failures.append(_failed(f"skill_md:{role}:{skill.name}", skill_err))
@@ -297,22 +378,33 @@ def package_checks(
         if unsafe_skill_errs:
             failures.append(_failed(f"skill_safety:{role}:{skill.name}", "; ".join(unsafe_skill_errs)))
 
+    shipped_builtins = _liteagent_shipped_builtin_bytes()
+
     # 2. Tool & rail AST safety + rail runtime contract checks
     for surface in CODE_SURFACES:
         for item in surfaces.items(surface):
             scanned.add(item.file)
-            code_errs = _unsafe_code(item.file, item.text)
-            if code_errs:
-                failures.append(_failed(f"{surface}_safety:{role}:{item.file}", "; ".join(code_errs)))
+            is_unmodified_builtin = (
+                item.file in _LITEAGENT_BUILTIN_CODE_FILES
+                and item.file in shipped_builtins
+                and scoped.get(item.file) == shipped_builtins[item.file]
+            )
+            if not is_unmodified_builtin:
+                code_errs = _unsafe_code(item.file, item.text)
+                if code_errs:
+                    failures.append(_failed(f"{surface}_safety:{role}:{item.file}", "; ".join(code_errs)))
             if surface == "rail":
                 if changed_rails is None or item.file in changed_rails:
                     failures.extend(rail_contract_check(role, item.file, item.text))
 
-    # 2b. Scan ALL remaining non-builtin .py files (sibling helpers, nested tools/rails, etc.)
+    # 2b. Scan ALL remaining non-builtin (or tampered built-in) .py files
     for rel, raw in sorted(scoped.items()):
         if rel in scanned or not rel.endswith(".py"):
             continue
-        if rel in _LITEAGENT_BUILTIN_CODE_FILES or rel.startswith(("runtime/", "middleware/", "sub_agents/")):
+        is_builtin_path = rel in _LITEAGENT_BUILTIN_CODE_FILES or rel.startswith(
+            ("runtime/", "middleware/", "sub_agents/")
+        )
+        if is_builtin_path and rel in shipped_builtins and raw == shipped_builtins[rel]:
             continue
         scanned.add(rel)
         try:
@@ -335,7 +427,7 @@ def package_checks(
 
 
 def rail_contract_check(role: str, rail_file: str, text: str) -> list[VerificationCheck]:
-    """Verify a rail does not use nonexistent host ctx.extra keys or broken force-finish calls."""
+    """Verify a rail does not use nonexistent host ctx.extra attributes or broken force-finish calls."""
     try:
         tree = ast.parse(text, filename=rail_file)
     except SyntaxError:
@@ -347,12 +439,39 @@ def rail_contract_check(role: str, rail_file: str, text: str) -> list[Verificati
         errors.append(f"Host does not populate ctx.extra keys {unfilled}; derive rail-owned state from hooks")
     if "_next_model_tool_choice" in (reads | writes):
         errors.append("Host does not consume _next_model_tool_choice; use supported callback control APIs")
+    has_ctx_extra = bool(reads or writes)
+    if not has_ctx_extra:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "extra":
+                if isinstance(node.value, ast.Name) and node.value.id in ("ctx", "context"):
+                    has_ctx_extra = True
+                    break
+    if has_ctx_extra and not unfilled and "_next_model_tool_choice" not in (reads | writes):
+        errors.append("LiteAgent AgentCallbackContext has no '.extra' attribute; store rail state on self or session")
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "after_model_call":
             errors.extend(_force_finish_errors(node))
     if errors:
         return [_failed(f"rail_runtime_contract:{role}:{rail_file}", "; ".join(errors))]
     return []
+
+
+_ALLOWED_CORSI_IMPORTS = frozenset(
+    {
+        "corsi.harness.liteagent.resources.runtime.rail_base",
+        "corsi.harness.liteagent.resources.runtime.agent",
+    }
+)
+
+
+def _is_unsafe_import(mod: str) -> bool:
+    if not mod or mod in _ALLOWED_CORSI_IMPORTS:
+        return False
+    parts = mod.split(".")
+    for idx in range(1, len(parts) + 1):
+        if ".".join(parts[:idx]) in _UNSAFE_IMPORTS:
+            return True
+    return False
 
 
 def _unsafe_code(file: str, text: str) -> list[str]:
@@ -368,8 +487,10 @@ def _unsafe_code(file: str, text: str) -> list[str]:
         elif isinstance(node, ast.ImportFrom):
             modules = [node.module or ""]
         for mod in modules:
-            if mod.split(".", 1)[0] in _UNSAFE_IMPORTS:
+            if _is_unsafe_import(mod):
                 errors.append(f"dangerous import '{mod}' in {file}")
+        if isinstance(node, ast.Name) and node.id in _UNSAFE_NAME_REFS:
+            errors.append(f"dangerous reference '{node.id}' in {file}")
         if isinstance(node, ast.Attribute) and node.attr in _UNSAFE_DUNDER_ATTRS:
             errors.append(f"dangerous attribute '{node.attr}' in {file}")
         if isinstance(node, ast.Call):
@@ -377,13 +498,19 @@ def _unsafe_code(file: str, text: str) -> list[str]:
             if isinstance(func, ast.Name):
                 if func.id in _UNSAFE_CALLS:
                     errors.append(f"dangerous call '{func.id}' in {file}")
-                elif func.id == "getattr" and len(node.args) >= 2:
-                    attr_arg = node.args[1]
-                    if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
-                        attr_name = attr_arg.value
-                        is_dunder = attr_name.startswith("__") and attr_name.endswith("__")
-                        if attr_name in _UNSAFE_DUNDER_ATTRS or is_dunder:
-                            errors.append(f"dangerous getattr access to '{attr_name}' in {file}")
+                elif func.id == "getattr":
+                    if len(node.args) < 2:
+                        errors.append(f"dangerous dynamic getattr in {file}")
+                    else:
+                        attr_arg = node.args[1]
+                        if not (isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str)):
+                            errors.append(f"dangerous dynamic getattr in {file}")
+                        else:
+                            attr_name = attr_arg.value
+                            is_dunder = attr_name.startswith("__") and attr_name.endswith("__")
+                            unsafe_names = _UNSAFE_DUNDER_ATTRS | _UNSAFE_CALLS | _UNSAFE_ATTR_CALLS
+                            if is_dunder or attr_name in unsafe_names:
+                                errors.append(f"dangerous getattr access to '{attr_name}' in {file}")
             elif isinstance(func, ast.Attribute):
                 if func.attr in _UNSAFE_ATTR_CALLS:
                     qname = _qualified_name(func) or func.attr
@@ -469,10 +596,22 @@ def _liteagent_checks(role: str, files: Mapping[str, bytes], surfaces: HarnessSu
         sys_path = str(prompts_cfg.get("system") or "prompts/system.md").lstrip("./")
         if not files.get(sys_path, b"").strip():
             failures.append(_failed(f"agent_config:{role}", f"selected prompt {sys_path!r} is missing or empty"))
+    selected_skills = cfg.get("skills") if isinstance(cfg.get("skills"), list) else []
+    available_skills = set(surfaces.names("skill"))
+    missing_skills = sorted(str(s) for s in selected_skills if str(s) not in available_skills)
+    if missing_skills:
+        failures.append(
+            _failed(f"agent_config:{role}", f"agent.yaml selects unknown LiteAgent skills: {missing_skills}")
+        )
+
     selected_rails = cfg.get("rails") if isinstance(cfg.get("rails"), list) else []
     bad_rails = sorted(_LITEAGENT_RESERVED_RAILS.intersection(str(r) for r in selected_rails))
     if bad_rails:
         failures.append(_failed(f"agent_config:{role}", f"cannot select reserved LiteAgent rails: {bad_rails}"))
+    missing_rails = sorted(str(r) for r in selected_rails if f"rails/{r}.py" not in files)
+    if missing_rails:
+        failures.append(_failed(f"agent_config:{role}", f"agent.yaml selects missing LiteAgent rails: {missing_rails}"))
+
     selected_tools = cfg.get("tools") if isinstance(cfg.get("tools"), list) else []
     bad_tools = sorted(_LITEAGENT_RESERVED_TOOLS.intersection(str(t) for t in selected_tools))
     if bad_tools:
@@ -480,7 +619,9 @@ def _liteagent_checks(role: str, files: Mapping[str, bytes], surfaces: HarnessSu
 
     builtin_tool_names = _liteagent_builtin_tool_names()
     declared_tools: set[str] = set()
+    checked_tool_files: set[str] = set()
     for tool_item in surfaces.tools:
+        checked_tool_files.add(tool_item.file)
         if tool_item.name.startswith("_"):
             failures.append(
                 _failed(f"tool_schema:{role}:{tool_item.name}", f"tool module {tool_item.file!r} cannot start with '_'")
@@ -501,8 +642,26 @@ def _liteagent_checks(role: str, files: Mapping[str, bytes], surfaces: HarnessSu
                 failures.append(_failed(f"tool_schema:{role}:{tool_item.name}", f"duplicate tool name {name!r}"))
             declared_tools.add(name)
 
-    available_tools = set(builtin_tool_names) | declared_tools
-    unknown_tools = sorted(str(t) for t in selected_tools if str(t) not in available_tools)
+    # LiteAgent workspace.selected_tools scans ALL top-level tools/*.py (including tools/__init__.py).
+    for rel, raw in sorted(files.items()):
+        parts = PurePosixPath(rel).parts
+        is_top_tool = len(parts) == 2 and parts[0] == "tools" and rel.endswith(".py")
+        if not is_top_tool or rel in checked_tool_files:
+            continue
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            failures.append(_failed(f"tool_schema:{role}:{rel}", f"non-UTF-8 tool module: {exc}"))
+            continue
+        tool_errs, names = _liteagent_tool_ast(rel, text)
+        for err in tool_errs:
+            failures.append(_failed(f"tool_schema:{role}:{rel}", err))
+        for name in names:
+            if name in declared_tools:
+                failures.append(_failed(f"tool_schema:{role}:{rel}", f"duplicate tool name {name!r}"))
+            declared_tools.add(name)
+
+    unknown_tools = sorted(str(t) for t in selected_tools if str(t) not in declared_tools)
     if unknown_tools:
         failures.append(_failed(f"agent_config:{role}", f"agent.yaml selects unknown LiteAgent tools: {unknown_tools}"))
 
@@ -692,8 +851,14 @@ def _liteagent_resolve_checks(
         env["PYTHONNOUSERSITE"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         root = Path(tmp) / "pkg"
+        root.mkdir(parents=True, exist_ok=True)
+        resolved_root = root.resolve()
         for rel, content in files.items():
-            target = root / rel
+            if not _is_safe_relative_path(rel):
+                return [_failed(f"path_safety:{role}:{rel}", f"unsafe or traversal candidate path: {rel!r}")]
+            target = (root / rel).resolve()
+            if not target.is_relative_to(resolved_root):
+                return [_failed(f"path_safety:{role}:{rel}", f"candidate path escapes package root: {rel!r}")]
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         try:

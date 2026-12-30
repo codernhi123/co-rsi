@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from corsi.algorithm.wallace.surfaces import HarnessSurfaces
@@ -28,7 +29,22 @@ from .cleaner import (
 _DIFF_TARGET = re.compile(r"^\+\+\+ (?:b/)?(.+)$", re.M)
 _TOOL_ERROR = re.compile(r"^Tool \S+ error:")
 _PLATFORM_FAILURE_KINDS = frozenset({"configuration", "transient"})
+_STEP_LIMIT_REASONS = frozenset(
+    {"max_turns", "max_turns_reached", "step_limit", "max_steps", "max_iterations", "iteration_limit"}
+)
 _BARE_API_KEY = re.compile(r"\b(?:sk|pk)-[A-Za-z0-9_-]{12,}\b")
+
+
+@dataclass(frozen=True, slots=True)
+class _ExtractedSteps:
+    system_prompt: str
+    steps: list[Step]
+    tools_given: list[str] | None
+    tool_steps: dict[str, list[str]]
+    skills_opened: dict[str, list[str]]
+    skills_pinned: list[str]
+    iterations_used: int | None
+    stop_reason: str
 
 
 def _extract_reference_answer(feedback: Mapping[str, Any]) -> str:
@@ -118,11 +134,12 @@ def clean_corsi_episode(
     exec_out = _execute_output(item)
     raw_feedback = item.get("public_feedback") if isinstance(item.get("public_feedback"), Mapping) else {}
     feedback = _redact_value(dict(raw_feedback), secrets)
+    item_reason_safe = _redact_str(item.get("reason"), secrets)
     reason = str(
         feedback.get("reason")
         or feedback.get("error")
         or (exec_out.get("error") if isinstance(exec_out, Mapping) else "")
-        or item.get("reason")
+        or item_reason_safe
         or ""
     )
     output = str(
@@ -141,16 +158,7 @@ def clean_corsi_episode(
             raw_failed.extend(str(x) for x in vals if str(x).strip())
     failed_tests = tuple(dict.fromkeys(raw_failed))
 
-    (
-        system_prompt,
-        steps,
-        tools_given,
-        tool_steps,
-        skills_opened,
-        skills_pinned,
-        iterations_used,
-        stop_reason,
-    ) = _extract_steps(
+    extracted = _extract_steps(
         exec_out,
         feedback,
         artifacts,
@@ -158,6 +166,14 @@ def clean_corsi_episode(
         log_rules=log_rules,
         failed_tests=failed_tests,
     )
+    system_prompt = extracted.system_prompt
+    steps = extracted.steps
+    tools_given = extracted.tools_given
+    tool_steps = extracted.tool_steps
+    skills_opened = extracted.skills_opened
+    skills_pinned = extracted.skills_pinned
+    iterations_used = extracted.iterations_used
+    stop_reason = extracted.stop_reason
 
     raw_test_log = _pick_artifact(artifacts, ("test_output.txt", "test_log", "judge_log", "pytest.log"))
     if not raw_test_log and isinstance(feedback.get("test_output"), str):
@@ -197,18 +213,18 @@ def clean_corsi_episode(
 
     raw_exec_err = str(
         (exec_out.get("error") if isinstance(exec_out, Mapping) else "")
-        or (item.get("reason") if item.get("status") != "graded" else "")
+        or (item_reason_safe if item.get("status") != "graded" else "")
         or ""
     )
     failure_kind = str(exec_out.get("failure_kind") or "") if isinstance(exec_out, Mapping) else ""
-    item_reason = str(item.get("reason") or "")
     if item.get("failed_stage") == "grade":
-        exec_error = f"grading failed: {item_reason}" if item_reason else "grading failed"
+        exec_error = f"grading failed: {item_reason_safe}" if item_reason_safe else "grading failed"
     elif failure_kind in _PLATFORM_FAILURE_KINDS:
         exec_error = f"{failure_kind}: {raw_exec_err}" if raw_exec_err else failure_kind
     else:
         exec_error = raw_exec_err
     termination_reason = stop_reason if (stop_reason and stop_reason != "completed") else ""
+    hit_step_limit = termination_reason.strip().lower() in _STEP_LIMIT_REASONS
     result_type = "answer" if (output.strip() or item.get("status") == "graded") and not raw_exec_err else "error"
     outcome = RunOutcome(
         task_id=task_id,
@@ -217,6 +233,7 @@ def clean_corsi_episode(
         reason=reason,
         result_type=result_type,
         termination_reason=termination_reason,
+        hit_step_limit=hit_step_limit,
         iterations_used=iterations_used,
         output=output,
         failed_tests=failed_tests,
@@ -319,8 +336,10 @@ def _parse_trace_messages_and_events(
     stop_reason = ""
     run_end_turns: int | None = None
 
-    if isinstance(exec_out, Mapping) and isinstance(exec_out.get("messages"), list):
+    if isinstance(exec_out, Mapping) and isinstance(exec_out.get("messages"), list) and exec_out.get("messages"):
         raw_messages = list(exec_out.get("messages") or ())
+    if isinstance(exec_out, Mapping) and exec_out.get("stop_reason"):
+        stop_reason = str(exec_out.get("stop_reason") or stop_reason)
 
     if isinstance(exec_out, Mapping) and isinstance(exec_out.get("trace"), list):
         msgs: list[Mapping[str, Any]] = []
@@ -353,25 +372,33 @@ def _parse_trace_messages_and_events(
             raw_messages = msgs
 
     if isinstance(exec_out, Mapping) and isinstance(exec_out.get("events"), list):
+        prev_ev_kind = ""
         for rec in exec_out.get("events") or ():
             if not isinstance(rec, Mapping) or rec.get("delegation_id"):
                 continue
             own_events.append(rec)
             merged_rec = _merge_event_record(rec)
             ev_kind = merged_rec.get("event") or merged_rec.get("kind") or merged_rec.get("type")
+            session_update = str(merged_rec.get("sessionUpdate") or "")
             if ev_kind == "tool_call":
                 call_id = str(
                     merged_rec.get("tool_call_id") or merged_rec.get("toolCallId") or merged_rec.get("id") or ""
                 )
                 if call_id:
                     tool_events[call_id] = merged_rec
-            elif ev_kind in ("model_turn", "assistant", "message"):
+            elif ev_kind == "model_turn":
                 model_turns += 1
+            elif ev_kind in ("assistant", "message") or session_update == "agent_message_chunk":
+                is_chunk = session_update == "agent_message_chunk"
+                if not is_chunk or prev_ev_kind != "agent_message_chunk":
+                    model_turns += 1
+                ev_kind = "agent_message_chunk" if is_chunk else str(ev_kind)
             elif ev_kind == "run_end":
                 stop_reason = str(merged_rec.get("stop_reason") or stop_reason)
                 turns_val = merged_rec.get("turns")
                 if isinstance(turns_val, int) and not isinstance(turns_val, bool):
                     run_end_turns = turns_val
+            prev_ev_kind = str(ev_kind or "")
 
     if raw_messages is None and isinstance(feedback.get("messages"), list):
         raw_messages = feedback.get("messages")
@@ -449,9 +476,71 @@ def _extract_event_steps(
         note = "wrapper cut" if was_cut else ""
         steps.append(Step(step_id="S001", role="user", text=stripped, note=note))
 
+    pending_tool_calls: list[tuple[str, str, Any, dict[str, Any]]] = []
+
+    def _emit_tool_step(tname: str, raw_args: Any, result_rec: Mapping[str, Any]) -> None:
+        cmd, options = _extract_command_and_options(tname, raw_args)
+        step_id = f"S{len(steps) + 1:03d}"
+        tool_steps.setdefault(tname, []).append(step_id)
+        if tname in ("skill_tool", "read_skill"):
+            sname = _extract_skill_arg(raw_args)
+            if sname:
+                skills_opened.setdefault(sname, []).append(step_id)
+        raw_result = result_rec.get("result")
+        if raw_result is None:
+            raw_result = result_rec.get("post_rail_result")
+        if raw_result is None:
+            raw_result = result_rec.get("raw_result")
+        if raw_result is None:
+            raw_result = result_rec.get("rawOutput")
+        if raw_result is None:
+            raw_result = result_rec.get("output")
+        if raw_result is None:
+            raw_result = result_rec.get("content")
+        content = _extract_acp_text(raw_result)
+        msg_exit = result_rec.get("exit_code")
+        if msg_exit is None and str(result_rec.get("status") or "").lower() == "failed":
+            msg_exit = 1
+        stdout, stderr, exit_code, success, notes = _parse_tool_output(
+            content,
+            msg_exit=msg_exit,
+            metadata=result_rec.get("result_metadata"),
+        )
+        status, status_note = exit_status(cmd, stdout, stderr, exit_code, success)
+        if status_note:
+            notes.insert(0, status_note)
+        cleaned_out = clean_command_output(cmd, stdout, rules=log_rules, failed_tests=failed_tests)
+        cleaned_err = clean_command_output(cmd, stderr, rules=log_rules, failed_tests=failed_tests)
+        steps.append(
+            Step(
+                step_id=step_id,
+                role="tool",
+                tool=tname,
+                command=cmd,
+                options=options,
+                text=cleaned_out,
+                stderr=cleaned_err,
+                exit_code=exit_code,
+                status=status,
+                note="; ".join(notes),
+            )
+        )
+
+    def _flush_pending_calls() -> None:
+        while pending_tool_calls:
+            _, p_name, p_args, p_rec = pending_tool_calls.pop(0)
+            _emit_tool_step(p_name, p_args, p_rec)
+
+    def _has_result_payload(rec: Mapping[str, Any]) -> bool:
+        return any(
+            rec.get(field) is not None
+            for field in ("result", "post_rail_result", "raw_result", "rawOutput", "output", "content")
+        )
+
     for raw_rec in events:
         rec = _merge_event_record(raw_rec)
         ev_kind = rec.get("event") or rec.get("kind") or rec.get("type")
+        session_update = str(rec.get("sessionUpdate") or "")
         if ev_kind == "message" and isinstance(rec.get("role"), str):
             role = str(rec.get("role"))
             if role == "assistant":
@@ -459,16 +548,28 @@ def _extract_event_steps(
             elif role == "tool":
                 ev_kind = "tool_result"
         if ev_kind in ("assistant", "message", "agent_message_chunk"):
+            _flush_pending_calls()
             raw_body = rec.get("content") if rec.get("content") is not None else rec.get("text")
             text = _extract_acp_text(raw_body)
             reasoning = _extract_acp_text(rec.get("reasoning_content"))
-            step_id = f"S{len(steps) + 1:03d}"
-            steps.append(Step(step_id=step_id, role="assistant", text=text, reasoning=reasoning))
+            is_chunk = ev_kind == "agent_message_chunk" or session_update == "agent_message_chunk"
+            can_merge_msg = is_chunk and bool(steps) and steps[-1].role == "assistant"
+            if can_merge_msg and not steps[-1].reasoning:
+                steps[-1] = replace(steps[-1], text=steps[-1].text + text)
+            else:
+                step_id = f"S{len(steps) + 1:03d}"
+                steps.append(Step(step_id=step_id, role="assistant", text=text, reasoning=reasoning))
         elif ev_kind in ("thought", "agent_thought_chunk"):
+            _flush_pending_calls()
             raw_body = rec.get("content") if rec.get("content") is not None else rec.get("text")
             reasoning = _extract_acp_text(raw_body)
-            step_id = f"S{len(steps) + 1:03d}"
-            steps.append(Step(step_id=step_id, role="assistant", text="", reasoning=reasoning))
+            is_chunk = ev_kind == "agent_thought_chunk" or session_update == "agent_thought_chunk"
+            can_merge_thought = is_chunk and bool(steps) and steps[-1].role == "assistant"
+            if can_merge_thought and not steps[-1].text:
+                steps[-1] = replace(steps[-1], reasoning=steps[-1].reasoning + reasoning)
+            else:
+                step_id = f"S{len(steps) + 1:03d}"
+                steps.append(Step(step_id=step_id, role="assistant", text="", reasoning=reasoning))
         elif ev_kind in ("tool_call", "tool_result", "tool_call_update"):
             tname = str(
                 rec.get("executed_name")
@@ -485,52 +586,28 @@ def _extract_event_steps(
                 raw_args = rec.get("rawInput")
             if raw_args is None:
                 raw_args = rec.get("input")
-            cmd, options = _extract_command_and_options(tname, raw_args)
-            step_id = f"S{len(steps) + 1:03d}"
-            tool_steps.setdefault(tname, []).append(step_id)
-            if tname in ("skill_tool", "read_skill"):
-                sname = _extract_skill_arg(raw_args)
-                if sname:
-                    skills_opened.setdefault(sname, []).append(step_id)
-            raw_result = rec.get("result")
-            if raw_result is None:
-                raw_result = rec.get("post_rail_result")
-            if raw_result is None:
-                raw_result = rec.get("raw_result")
-            if raw_result is None:
-                raw_result = rec.get("rawOutput")
-            if raw_result is None:
-                raw_result = rec.get("output")
-            if raw_result is None:
-                raw_result = rec.get("content")
-            content = _extract_acp_text(raw_result)
-            msg_exit = rec.get("exit_code")
-            if msg_exit is None and str(rec.get("status") or "").lower() == "failed":
-                msg_exit = 1
-            stdout, stderr, exit_code, success, notes = _parse_tool_output(
-                content,
-                msg_exit=msg_exit,
-                metadata=rec.get("result_metadata"),
-            )
-            status, status_note = exit_status(cmd, stdout, stderr, exit_code, success)
-            if status_note:
-                notes.insert(0, status_note)
-            cleaned_out = clean_command_output(cmd, stdout, rules=log_rules, failed_tests=failed_tests)
-            cleaned_err = clean_command_output(cmd, stderr, rules=log_rules, failed_tests=failed_tests)
-            steps.append(
-                Step(
-                    step_id=step_id,
-                    role="tool",
-                    tool=tname,
-                    command=cmd,
-                    options=options,
-                    text=cleaned_out,
-                    stderr=cleaned_err,
-                    exit_code=exit_code,
-                    status=status,
-                    note="; ".join(notes),
-                )
-            )
+            call_id = str(rec.get("tool_call_id") or rec.get("toolCallId") or rec.get("id") or "")
+            if ev_kind == "tool_call" and not _has_result_payload(rec):
+                pending_tool_calls.append((call_id, tname, raw_args, dict(rec)))
+                continue
+            if ev_kind in ("tool_result", "tool_call_update") and pending_tool_calls:
+                match_idx: int | None = None
+                if call_id:
+                    for idx, (p_id, _, _, _) in enumerate(pending_tool_calls):
+                        if p_id == call_id:
+                            match_idx = idx
+                            break
+                if match_idx is None:
+                    match_idx = 0
+                _, p_name, p_args, p_rec = pending_tool_calls.pop(match_idx)
+                eff_name = str(rec.get("executed_name") or p_name or tname)
+                eff_args = raw_args if raw_args is not None else p_args
+                merged_result = dict(p_rec)
+                merged_result.update(rec)
+                _emit_tool_step(eff_name, eff_args, merged_result)
+                continue
+            _emit_tool_step(tname, raw_args, rec)
+    _flush_pending_calls()
     return steps
 
 
@@ -542,7 +619,7 @@ def _extract_steps(
     wrapper: Wrapper,
     log_rules: Sequence[LogRules],
     failed_tests: Sequence[str],
-) -> tuple[str, list[Step], list[str] | None, dict[str, list[str]], dict[str, list[str]], list[str], int | None, str]:
+) -> _ExtractedSteps:
     system_prompt = ""
     steps: list[Step] = []
     tools_given: list[str] | None = None
@@ -576,7 +653,16 @@ def _extract_steps(
             tool_steps=tool_steps,
             skills_opened=skills_opened,
         )
-        return system_prompt, steps, tools_given, tool_steps, skills_opened, skills_pinned, model_turns, stop_reason
+        return _ExtractedSteps(
+            system_prompt=system_prompt,
+            steps=steps,
+            tools_given=tools_given,
+            tool_steps=tool_steps,
+            skills_opened=skills_opened,
+            skills_pinned=skills_pinned,
+            iterations_used=model_turns,
+            stop_reason=stop_reason,
+        )
 
     if not isinstance(raw_messages, list):
         prompt_text = str(
@@ -597,10 +683,21 @@ def _extract_steps(
         )
         if reply_text:
             steps.append(Step(step_id=f"S{len(steps) + 1:03d}", role="assistant", text=reply_text))
-        return system_prompt, steps, tools_given, tool_steps, skills_opened, skills_pinned, model_turns, stop_reason
+        return _ExtractedSteps(
+            system_prompt=system_prompt,
+            steps=steps,
+            tools_given=tools_given,
+            tool_steps=tool_steps,
+            skills_opened=skills_opened,
+            skills_pinned=skills_pinned,
+            iterations_used=model_turns,
+            stop_reason=stop_reason,
+        )
 
     counter = 0
-    call_lookup: dict[str, tuple[str, str, str]] = {}
+    call_lookup: dict[str, tuple[str, str, str, str]] = {}
+    unmatched_calls: list[tuple[str, str, str, str]] = []
+    matched_call_ids: set[str] = set()
     for msg in raw_messages:
         if not isinstance(msg, Mapping):
             continue
@@ -629,23 +726,26 @@ def _extract_steps(
                     call_id = str(call.get("id") or "")
                     if cname:
                         calls.append(cname)
-                        tool_steps.setdefault(cname, []).append(step_id)
                         cmd, options = _extract_command_and_options(cname, raw_args)
+                        sname = _extract_skill_arg(raw_args) if cname in ("skill_tool", "read_skill") else ""
                         if call_id:
-                            call_lookup[call_id] = (cname, cmd, options)
-                        if cname in ("skill_tool", "read_skill"):
-                            sname = _extract_skill_arg(raw_args)
+                            call_lookup[call_id] = (cname, cmd, options, sname)
+                            unmatched_calls.append((call_id, cname, sname, step_id))
+                        else:
+                            tool_steps.setdefault(cname, []).append(step_id)
                             if sname:
                                 skills_opened.setdefault(sname, []).append(step_id)
             steps.append(Step(step_id=step_id, role="assistant", text=content, reasoning=reasoning, calls=tuple(calls)))
         elif role == "tool":
             call_id = str(msg.get("tool_call_id") or "")
+            if call_id:
+                matched_call_ids.add(call_id)
             event = tool_events.get(call_id)
-            mapped_name, mapped_cmd, mapped_opts = call_lookup.get(call_id, ("", "", ""))
+            mapped_name, mapped_cmd, mapped_opts, mapped_skill = call_lookup.get(call_id, ("", "", "", ""))
             tname = str(
-                msg.get("name")
+                (event.get("executed_name") if isinstance(event, Mapping) else "")
+                or msg.get("name")
                 or msg.get("tool_name")
-                or (event.get("executed_name") if isinstance(event, Mapping) else "")
                 or (event.get("tool") if isinstance(event, Mapping) else "")
                 or mapped_name
                 or "tool"
@@ -656,6 +756,11 @@ def _extract_steps(
                 cmd, ev_opts = _extract_command_and_options(tname, event.get("args"))
                 if not options:
                     options = ev_opts
+            tool_steps.setdefault(tname, []).append(step_id)
+            if tname in ("skill_tool", "read_skill"):
+                sname = mapped_skill or (_extract_skill_arg(event.get("args")) if isinstance(event, Mapping) else "")
+                if sname:
+                    skills_opened.setdefault(sname, []).append(step_id)
             stdout, stderr, exit_code, success, notes = _parse_tool_output(
                 content,
                 msg_exit=msg.get("exit_code"),
@@ -680,7 +785,21 @@ def _extract_steps(
                     note="; ".join(notes),
                 )
             )
-    return system_prompt, steps, tools_given, tool_steps, skills_opened, skills_pinned, model_turns, stop_reason
+    for call_id, cname, sname, asst_step_id in unmatched_calls:
+        if call_id not in matched_call_ids:
+            tool_steps.setdefault(cname, []).append(asst_step_id)
+            if sname:
+                skills_opened.setdefault(sname, []).append(asst_step_id)
+    return _ExtractedSteps(
+        system_prompt=system_prompt,
+        steps=steps,
+        tools_given=tools_given,
+        tool_steps=tool_steps,
+        skills_opened=skills_opened,
+        skills_pinned=skills_pinned,
+        iterations_used=model_turns,
+        stop_reason=stop_reason,
+    )
 
 
 def _parse_tool_output(
@@ -722,9 +841,10 @@ def _parse_tool_output(
             if isinstance(raw_code, int) and not isinstance(raw_code, bool):
                 exit_code = raw_code
             if parsed.get("timed_out"):
-                notes.append("command timed out")
+                if "command timed out" not in notes:
+                    notes.append("command timed out")
                 success = False
-            if parsed.get("truncated"):
+            if parsed.get("truncated") and "output truncated by tool" not in notes:
                 notes.append("output truncated by tool")
             if isinstance(parsed.get("stderr"), str):
                 stderr = parsed.get("stderr", "")
@@ -732,6 +852,8 @@ def _parse_tool_output(
                 stdout = parsed.get("stdout", "")
             elif isinstance(parsed.get("output"), str):
                 stdout = parsed.get("output", "")
+            else:
+                stdout = ""
 
     if _TOOL_ERROR.match(stripped):
         success = False
@@ -755,18 +877,33 @@ def _extract_command_and_options(tool_name: str, raw_args: Any) -> tuple[str, st
     parsed = _parse_args_dict(raw_args)
     if not parsed:
         return (str(raw_args) if isinstance(raw_args, str) and raw_args.strip() else ""), ""
-    cmd = str(parsed.get("command") or parsed.get("cmd") or "")
+    used_cmd_key = ""
+    cmd = ""
+    for key in ("command", "cmd"):
+        if parsed.get(key):
+            cmd = str(parsed.get(key))
+            used_cmd_key = key
+            break
     if not cmd and tool_name in ("skill_tool", "read_skill"):
-        cmd = str(parsed.get("name") or parsed.get("skill") or parsed.get("skill_name") or "")
+        for key in ("name", "skill", "skill_name"):
+            if parsed.get(key):
+                cmd = str(parsed.get(key))
+                used_cmd_key = key
+                break
     if not cmd:
         for key in ("path", "file_path", "query", "url"):
             if parsed.get(key):
                 cmd = str(parsed.get(key))
+                used_cmd_key = key
                 break
     opts: list[str] = []
-    skip_keys = ("command", "cmd", "name", "skill", "skill_name", "content", "text")
+    skip_keys = {"command", "cmd", "name", "skill", "skill_name", "content", "text"}
+    if used_cmd_key:
+        skip_keys.add(used_cmd_key)
     for key, val in sorted(parsed.items()):
-        if key not in skip_keys and val not in (None, "", False):
+        if key in skip_keys or val is None:
+            continue
+        if val != "" and val is not False:
             opts.append(f"{key}={val}")
     return cmd, ", ".join(opts)
 

@@ -160,23 +160,45 @@ class WallaceDigester(DiagnoseOperator):
                         allowed_rollout_tasks.add(str(raw_item["task_id"]))
 
             raw_batch = inputs.get("wallace_digest_batch")
+            primary_metric = str(inputs.get("wallace_primary_metric") or "")
             if raw_batch is not None:
+                if isinstance(raw_batch, (str, bytes)) or not isinstance(raw_batch, Sequence):
+                    raise ValueError("wallace_digest_batch must be a sequence of episode mappings")
                 batch = list(raw_batch)
             elif isinstance(rollout, Mapping) and isinstance(rollout.get("items"), Sequence):
                 # Standard Co-RSI DiagnoseOperator call: derive batch directly from rollout["items"].
                 batch = []
                 default_node_id = str(parent_id or rollout.get("snapshot_id") or "")
-                for raw_item in rollout.get("items") or ():
+                seen_failed_tasks: set[str] = set()
+                for idx, raw_item in enumerate(rollout.get("items") or (), start=1):
                     if not isinstance(raw_item, Mapping):
                         continue
                     tid = str(raw_item.get("task_id") or "")
                     if not tid:
                         continue
+                    scores = raw_item.get("scores") if isinstance(raw_item.get("scores"), Mapping) else {}
+                    score_val = (
+                        scores.get(primary_metric)
+                        if primary_metric
+                        else (next(iter(scores.values()), None) if scores else None)
+                    )
+                    is_passed = (
+                        (raw_item.get("status") == "graded" or raw_item.get("score_source") == "failure")
+                        and isinstance(score_val, (int, float))
+                        and float(score_val) >= 1.0
+                    )
+                    if is_passed:
+                        ep_tag = str(raw_item.get("episode_id") or raw_item.get("repetition") or f"rep-{idx}")
+                    else:
+                        if tid in seen_failed_tasks:
+                            continue
+                        seen_failed_tasks.add(tid)
+                        ep_tag = ""
                     batch.append(
                         {
                             "node_id": default_node_id,
                             "task_id": tid,
-                            "passed_episode": "",
+                            "passed_episode": ep_tag,
                             "item": dict(raw_item),
                             "artifacts": dict(raw_item.get("artifacts") or {})
                             if isinstance(raw_item.get("artifacts"), Mapping)
@@ -237,14 +259,14 @@ class WallaceDigester(DiagnoseOperator):
             )
 
             surfaces_cache: dict[str, Any] = {}
-            primary_metric = str(inputs.get("wallace_primary_metric") or "")
 
             def _surfaces_for(node_id: str):
                 if node_id in surfaces_cache:
                     return surfaces_cache.get(node_id)
                 raw_files = node_files_map.get(node_id)
-                if not isinstance(raw_files, Mapping) and isinstance(candidate_files, Mapping) and candidate_files:
-                    raw_files = candidate_files
+                is_parent_node = not node_id or node_id == str(parent_id or "")
+                if not isinstance(raw_files, Mapping) and is_parent_node and isinstance(candidate_files, Mapping):
+                    raw_files = candidate_files or None
                 if not isinstance(raw_files, Mapping):
                     surfaces_cache[node_id] = None
                     return None
@@ -264,7 +286,17 @@ class WallaceDigester(DiagnoseOperator):
             digest_rows: list[dict[str, str]] = []
             findings: list[DiagnosticFinding] = []
 
-            async def _digest_entry(entry: Mapping[str, Any]) -> None:
+            async def _digest_entry(entry: Any) -> None:
+                if not isinstance(entry, Mapping):
+                    failed.append(
+                        {
+                            "node_id": "",
+                            "task_id": "",
+                            "passed_episode": "",
+                            "error": f"TypeError: expected mapping batch entry, got {type(entry).__name__}",
+                        }
+                    )
+                    return
                 node_id = str(entry.get("node_id") or "")
                 task_id = str(entry.get("task_id") or "")
                 passed_episode = str(entry.get("passed_episode") or "")

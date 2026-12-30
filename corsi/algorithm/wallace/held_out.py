@@ -8,6 +8,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from typing import Any
 
+from corsi.contracts.validation import InvalidEvaluationResult
+
 from .measurement import Tally
 from .selection import finalists, rank_finalists
 from .tree import SEED
@@ -169,13 +171,10 @@ class _HeldOutMixin:
             )
             return []
         report = result.value
-        eval_id = report.get("evaluation_id")
-        if eval_id:
-            self.state.setdefault("held_out_eval_ids", {}).setdefault(node_id, []).append(eval_id)
-        done_list = self.state.setdefault("held_out_done_ordinals", {}).setdefault(node_id, [])
-        if ordinal not in done_list:
-            done_list.append(ordinal)
-        node_tasks = self.state.setdefault("held_out", {}).setdefault(node_id, {})
+        metric_cfg = (report.get("conditions") or {}).get("metrics", {}).get(self.metric, {})
+        if metric_cfg and metric_cfg.get("direction") != "maximize":
+            raise InvalidEvaluationResult("Wallace RSI requires a maximized binary primary metric")
+        parsed_verdicts: list[tuple[str, bool | None]] = []
         for item in report.get("items") or ():
             task_id = item.get("task_id")
             if task_id not in self.val_tasks:
@@ -183,8 +182,18 @@ class _HeldOutMixin:
             verdict = None
             if item.get("status") == "graded" or item.get("score_source") == "failure":
                 score = (item.get("scores") or {}).get(self.metric)
-                if score in (0, 1):
-                    verdict = bool(score)
+                if score not in (0, 1):
+                    raise InvalidEvaluationResult("Wallace RSI expects a binary verdict")
+                verdict = bool(score)
+            parsed_verdicts.append((task_id, verdict))
+        eval_id = report.get("evaluation_id")
+        if eval_id:
+            self.state.setdefault("held_out_eval_ids", {}).setdefault(node_id, []).append(eval_id)
+        done_list = self.state.setdefault("held_out_done_ordinals", {}).setdefault(node_id, [])
+        if ordinal not in done_list:
+            done_list.append(ordinal)
+        node_tasks = self.state.setdefault("held_out", {}).setdefault(node_id, {})
+        for task_id, verdict in parsed_verdicts:
             node_tasks.setdefault(task_id, []).append(verdict)
         return []
 
@@ -218,7 +227,7 @@ class _HeldOutMixin:
             extra: dict[str, Any] = {}
             if attempt.get("snapshot") is not None:
                 extra["candidate"] = attempt.get("snapshot")
-                extra["stage"] = "evaluate"
+                extra["stage"] = "filter" if attempt.get("filtering") else "evaluate"
             elif attempt.get("waiting_digest"):
                 extra["stage"] = "diagnose"
             else:

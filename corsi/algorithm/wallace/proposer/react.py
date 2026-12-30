@@ -67,7 +67,9 @@ async def build_react_agent(
 
 async def release_rails(agent: ReActAgent) -> None:
     """Remove ``agent``'s rails from the process-wide ``Runner.callback_framework``."""
-    await agent.agent_callback_manager.clear()
+    manager = getattr(agent, "agent_callback_manager", None)
+    if manager is not None:
+        await manager.clear()
 
 
 def teardown_tools(agent: ReActAgent) -> None:

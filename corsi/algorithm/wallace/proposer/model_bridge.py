@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from corsi.contracts.benchmark import AdapterError
+from corsi.substrate.metering.llm_meter import BudgetExhausted
 
 _OPENJIUWEN_ERROR = "Wallace RSI proposer requires the optional openjiuwen extra: uv sync --extra openjiuwen"
 
@@ -145,6 +146,25 @@ def _coerce_tool_calls(raw: Any) -> list[ToolCall] | None:
                     type=str(item.get("type") or "function"),
                     name=name,
                     arguments=args,
+                )
+            )
+            continue
+        fn_obj = getattr(item, "function", None)
+        attr_name = getattr(item, "name", None) or getattr(fn_obj, "name", None)
+        if attr_name:
+            attr_args = getattr(item, "arguments", None)
+            if attr_args is None and fn_obj is not None:
+                attr_args = getattr(fn_obj, "arguments", "{}")
+            if attr_args is None:
+                attr_args = "{}"
+            if not isinstance(attr_args, str):
+                attr_args = json.dumps(attr_args, ensure_ascii=False)
+            calls.append(
+                ToolCall(
+                    id=str(getattr(item, "id", None) or f"call_{index + 1}"),
+                    type=str(getattr(item, "type", None) or "function"),
+                    name=str(attr_name),
+                    arguments=attr_args,
                 )
             )
     return calls or None
@@ -379,6 +399,8 @@ def _exception_chain(exc: BaseException) -> list[BaseException]:
 
 def _retry_delay_for(exc: BaseException, attempt: int, base_delay: float) -> float | None:
     chain = _exception_chain(exc)
+    if any(isinstance(item, BudgetExhausted) for item in chain):
+        return None
     if any("insufficient_quota" in str(item).lower() for item in chain):
         return None
     requested_wait: float | None = None

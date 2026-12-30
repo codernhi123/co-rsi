@@ -20,6 +20,7 @@ REASONS: dict[str, str] = {
     "candidate_matched_derived_from_node": "tied its parent: no task gained or lost",
     "candidate_climbed_to_lowest_matched_ancestor": "climbed: tied a node above its parent",
     "candidate_started_new_lineage": "started a new lineage",
+    "blank_root_gate_no_measured_episodes": "produced no measured episodes",
     "blank_root_gate_net_passes_below_threshold": "passes too few tasks more than its parent",
     "blank_root_gate_loss_budget_exceeded": "lost too many tasks against its parent",
 }

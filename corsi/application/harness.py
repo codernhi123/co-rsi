@@ -142,7 +142,39 @@ def worker_selection(target, operators, *, worker=None):
     return options
 
 
-def _agent_core_client_config(options):
+_AGENT_CORE_MODEL_KEYS = frozenset(
+    {
+        "client_provider",
+        "api_key_env",
+        "base_url_env",
+        "api_base",
+        "model_env",
+        "model",
+        "timeout",
+        "max_tokens",
+        "temperature",
+        "reasoning_effort",
+        "reasoning",
+        "context_window",
+    }
+)
+
+
+def _agent_core_client_config(options, *, allow_models=False):
+    if not isinstance(options, dict):
+        raise ValueError("Worker model configuration must be a mapping")
+    allowed = _AGENT_CORE_MODEL_KEYS | ({"models", "execution"} if allow_models else set())
+    unknown = sorted(set(options) - allowed, key=str)
+    if unknown:
+        raise ValueError(f"Unsupported AgentCoreClient worker fields: {', '.join(unknown)}")
+    if allow_models and options.get("execution") not in (None, "process"):
+        raise ValueError("Metered model Worker supports only process execution")
+    if options.get("model") is not None and options.get("model_env") is not None:
+        raise ValueError("Specify at most one of model or model_env")
+    if options.get("api_base") is not None and options.get("base_url_env") is not None:
+        raise ValueError("Specify at most one of api_base or base_url_env")
+    if options.get("reasoning") is not None and options.get("reasoning_effort") is not None:
+        raise ValueError("Specify at most one of reasoning or reasoning_effort")
     client_config = dict(
         client_provider=options.get("client_provider", "OpenAI"),
         api_key_env=options.get("api_key_env", "OPENAI_API_KEY"),
@@ -175,14 +207,13 @@ def _worker_named_models(options):
     if not isinstance(declared, dict) or not declared:
         raise ValueError("worker.models must be a nonempty mapping of named models")
     result = {}
-    for name in sorted(declared):
+    for name, entry in sorted(declared.items()):
         if (
             not isinstance(name, str)
             or not name
             or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in name)
         ):
             raise ValueError("worker.models names must use lowercase letters, digits, - and _")
-        entry = declared[name]
         if not isinstance(entry, dict):
             raise ValueError(f"worker.models.{name} must be a mapping")
         result[name] = _agent_core_client_config(entry)
@@ -194,7 +225,11 @@ def worker_configuration(backend, native, options, *, cancelled=None, operators=
     execution = options.pop("execution", None)
     worker = effective_worker(backend, options, operators=operators)
     if worker["client"] == "corsi.substrate.metering.model_client:AgentCoreClient":
-        return worker, _agent_core_client_config(options)
+        if execution not in (None, "process"):
+            raise ValueError("Metered model Worker supports only process execution")
+        options.pop("backend", None)
+        options.pop("operations", None)
+        return worker, _agent_core_client_config(options, allow_models=True)
     actual_backend = worker["backend"]
     if actual_backend == "jiuwenswarm":
         execution = jiuwen_worker_execution(
@@ -270,18 +305,20 @@ def validate_evolution_profile(target, worker, scope, *, strategy=None, operator
     worker = worker or {}
     if "type" in worker:
         effective_worker(target["backend"], worker, operators=operators)
-    worker_backend = effective_worker(target["backend"], worker, operators=operators)["backend"]
-    if not harness(worker_backend).worker:
-        raise ValueError(f"Harness {worker_backend} does not provide a Worker; select worker.backend")
-    acp_or_container_worker = harness(worker_backend).transport == "acp" or bool(
-        worker.get("container_image") and harness(worker_backend).worker
-    )
-    if worker_backend == "jiuwenswarm":
-        acp_or_container_worker = jiuwen_worker_execution(
-            worker.get("execution"), local=worker.get("environment") is not None
-        ) in ("acp", "process")
-    if not acp_or_container_worker and worker.get("max_turns") != 1:
-        raise ValueError("Resource evolution uses a one-turn text Worker")
+    worker_meta = effective_worker(target["backend"], worker, operators=operators)
+    if worker_meta["client"] != "corsi.substrate.metering.model_client:AgentCoreClient":
+        worker_backend = worker_meta["backend"]
+        if not harness(worker_backend).worker:
+            raise ValueError(f"Harness {worker_backend} does not provide a Worker; select worker.backend")
+        acp_or_container_worker = harness(worker_backend).transport == "acp" or bool(
+            worker.get("container_image") and harness(worker_backend).worker
+        )
+        if worker_backend == "jiuwenswarm":
+            acp_or_container_worker = jiuwen_worker_execution(
+                worker.get("execution"), local=worker.get("environment") is not None
+            ) in ("acp", "process")
+        if not acp_or_container_worker and worker.get("max_turns") != 1:
+            raise ValueError("Resource evolution uses a one-turn text Worker")
     if target["backend"] == "jiuwenswarm-source" and strategy == "ahe":
         from corsi.harness.components import _covers
         from corsi.harness.jiuwenswarm.source import TREE_LAYOUT, subtree_exclusions, subtree_layout

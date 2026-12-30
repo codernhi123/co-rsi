@@ -82,8 +82,14 @@ class PlacementRules:
     blank_root_loss_budget: int | None = None
 
     def __post_init__(self) -> None:
-        if self.blank_root_loss_budget is not None and self.blank_root_loss_budget < 0:
-            raise ValueError("Blank-root loss budget must be nonnegative")
+        if not isinstance(self.require_gain, bool):
+            raise ValueError("require_gain must be a boolean")
+        if type(self.blank_root_net_passes) is not int:
+            raise ValueError("blank_root_net_passes must be an integer")
+        if self.blank_root_loss_budget is not None and (
+            type(self.blank_root_loss_budget) is not int or self.blank_root_loss_budget < 0
+        ):
+            raise ValueError("Blank-root loss budget must be a nonnegative integer")
 
     def prompt_summary(self, gap: GapRules) -> dict:
         """Numbers rendered into proposer/researcher [THE SEARCH] prompts."""
@@ -165,7 +171,7 @@ class SearchTree:
         return tuple(self._open.values())
 
     def live_leaves(self) -> tuple[Node, ...]:
-        parents = {node.placed_under for node in self._nodes.values()}
+        parents = {node.placed_under for node in self._nodes.values() if not node.dead}
         leaves = [node for node in self._nodes.values() if not node.dead and node.node_id not in parents]
         return tuple(sorted(leaves, key=lambda item: item.node_id))
 
@@ -381,7 +387,7 @@ class SearchTree:
             if self.gap.passed(effective.tally):
                 passed.append(task)
         passed_tuple = tuple(passed)
-        measured = any(obs.tally.measured for obs in observations.values())
+        measured = any(ev.observed.tally.measured > 0 for ev in evidence.values())
         comparisons: list[Comparison] = []
         against_derived: Comparison | None = None
         target: Node | None = None
@@ -530,7 +536,7 @@ class SearchTree:
         for saved in state.get("nodes", ()):
             tree._restore_node(saved)
         tree._draws = int(state.get("draws", 0) or 0)
-        tree._placed_counter = int(state.get("placed_counter", len(tree._nodes) - 1) or 0)
+        tree._placed_counter = int(state.get("placed_counter", max(0, len(tree._nodes) - 1)) or 0)
         for saved_draw in state.get("open_draws", ()):
             draw = Draw(
                 number=int(saved_draw.get("number")),

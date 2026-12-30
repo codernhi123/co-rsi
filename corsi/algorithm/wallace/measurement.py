@@ -52,16 +52,28 @@ class GapRules:
     rerun_limit: int | None = None
 
     def __post_init__(self) -> None:
-        if self.task_episodes < 1:
-            raise ValueError("task_episodes must be at least 1")
-        if not (math.isfinite(self.strictness) and self.strictness > 0):
+        if type(self.task_episodes) is not int or self.task_episodes < 1:
+            raise ValueError("task_episodes must be an integer >= 1")
+        if (
+            isinstance(self.strictness, bool)
+            or not isinstance(self.strictness, (int, float))
+            or not (math.isfinite(self.strictness) and self.strictness > 0)
+        ):
             raise ValueError("strictness must be finite and positive")
-        if not (math.isfinite(self.first_checkpoint) and 0 < self.first_checkpoint <= 1):
+        if (
+            isinstance(self.first_checkpoint, bool)
+            or not isinstance(self.first_checkpoint, (int, float))
+            or not (math.isfinite(self.first_checkpoint) and 0 < self.first_checkpoint <= 1)
+        ):
             raise ValueError("first_checkpoint must be in (0, 1]")
-        if not (math.isfinite(self.triage_tolerance) and 0 <= self.triage_tolerance <= 1):
+        if (
+            isinstance(self.triage_tolerance, bool)
+            or not isinstance(self.triage_tolerance, (int, float))
+            or not (math.isfinite(self.triage_tolerance) and 0 <= self.triage_tolerance <= 1)
+        ):
             raise ValueError("triage_tolerance must be between zero and one")
-        if self.rerun_limit is not None and self.rerun_limit < 0:
-            raise ValueError("rerun_limit must be nonnegative")
+        if self.rerun_limit is not None and (type(self.rerun_limit) is not int or self.rerun_limit < 0):
+            raise ValueError("rerun_limit must be a nonnegative integer")
 
     def gap_of(self, episodes: int) -> int:
         if episodes < 1:
@@ -83,7 +95,7 @@ class GapRules:
         return tally.measured > 0 and self.verdict(Tally(self.task_episodes, self.task_episodes), tally) != "lost"
 
     def can_gain(self, tally: Tally) -> bool:
-        return tally.passes <= self.task_episodes - self.gain_gap
+        return tally.measured > 0 and self.verdict(tally, Tally(self.task_episodes, self.task_episodes)) == "gained"
 
     def verdict(self, base: Tally, candidate: Tally) -> str:
         if base.measured == 0 or candidate.measured == 0:
@@ -138,13 +150,33 @@ def triage_keeps(parent: Tally, passes: int, checkpoint: int, rules: GapRules) -
     return abs((passes / checkpoint) - parent.rate) <= tolerance + 1e-12
 
 
-def next_checkpoint(parent: Tally, passes: int, previous: int, rules: GapRules) -> int:
+def next_checkpoint(
+    parent: Tally,
+    passes: int,
+    previous: int,
+    rules: GapRules,
+    *,
+    measured: int | None = None,
+    spent: int | None = None,
+    extra: int | None = None,
+) -> int:
     """Next fractional checkpoint below task_episodes where inheriting parent remains reachable."""
+    base_measured = previous if measured is None else measured
     for target in triage_checkpoints(rules):
         if target <= previous or target >= rules.task_episodes:
             continue
-        possible = range(passes, passes + target - previous + 1)
-        if any(triage_keeps(parent, count, target, rules) for count in possible):
+        if spent is not None and extra is not None:
+            addable = min(target - base_measured, target + extra - spent)
+            if addable <= 0:
+                continue
+            final_n = base_measured + addable
+        else:
+            addable = target - base_measured
+            if addable < 0:
+                continue
+            final_n = target
+        possible = range(passes, passes + addable + 1)
+        if any(triage_keeps(parent, count, final_n, rules) for count in possible):
             return target
     return rules.task_episodes
 
@@ -158,16 +190,28 @@ def measurement_step(
 ) -> MeasurementStep:
     """Compute the next episode batch or inherit decision for one task."""
     tally = Tally() if observed is None else observed
-    if not checkpoint:
-        checkpoint = rules.task_episodes if parent is None else next_checkpoint(parent, 0, 0, rules)
     extra = rules.task_episodes if rules.rerun_limit is None else rules.rerun_limit
     spent = tally.measured + tally.inconclusive
+    if not checkpoint:
+        checkpoint = (
+            rules.task_episodes
+            if parent is None
+            else next_checkpoint(parent, 0, 0, rules, measured=0, spent=0, extra=extra)
+        )
     while True:
         missing = min(checkpoint - tally.measured, checkpoint + extra - spent)
         if missing > 0:
             return MeasurementStep(checkpoint, missing)
         if parent is None or checkpoint >= rules.task_episodes:
             return MeasurementStep(checkpoint, 0)
-        if tally.measured > 0 and triage_keeps(parent, tally.passes, checkpoint, rules):
+        if tally.measured > 0 and triage_keeps(parent, tally.passes, tally.measured, rules):
             return MeasurementStep(checkpoint, 0, inherit=True)
-        checkpoint = next_checkpoint(parent, tally.passes, checkpoint, rules)
+        checkpoint = next_checkpoint(
+            parent,
+            tally.passes,
+            checkpoint,
+            rules,
+            measured=tally.measured,
+            spent=spent,
+            extra=extra,
+        )
