@@ -14,7 +14,7 @@
 模式 A 执行步骤（按需止步于步骤 2 或步骤 3）：
 
 1. **保持开发状态**：留在当前开发分支或临时 worktree，维持 `.dev` 版本号与 `mode = "develop"`，不改 `CHANGELOG.md`。
-2. **运行离线快检**：执行 `make preflight`（等价于依赖模式检查、案例清单检查与离线 `scripts/release_preflight.py`）；若需保留候选包供后续冒烟，先执行 `scripts/build_example_archives.py --output-dir dist/examples --version "$VERSION"`，再运行 `scripts/release_preflight.py --dist-dir dist`。
+2. **运行离线快检**：执行 `make preflight`（等价于依赖模式检查、catalog 完整性检查与离线 `scripts/release_preflight.py`）；若需保留候选包供后续冒烟，运行 `scripts/release_preflight.py --dist-dir dist`。
 3. **按需抽跑真实闭环**：若改动涉及运行时、CLI 或案例，基于上一步产出的同一份产物运行 `.agents/skills/corsi-release/scripts/real_smoke_helper.py probe --dist-dir dist`，仅挑受影响的 1–2 个场景执行 `run`；涉及 Linux 兼容性时按需在 Docker 容器内安装同一份 Wheel 复测。
 4. **清理收尾**：验证通过后删除本地临时 `dist/` 产物，代码改动按常规 PR 合入 `develop`。
 
@@ -30,7 +30,7 @@
 
 1. 确认所有发版阻塞项已合入 `develop`，本地工作区干净。
 2. 核对 `pyproject.toml`、`uv.lock`、支持矩阵与文档中的版本承诺一致。
-3. 清理历史构建残留（尤其是旧版 `dist/*.whl`、`dist/*.tar.gz` 与 `dist/examples`）。
+3. 清理历史构建残留（尤其是旧版 `dist/*.whl` 与 `dist/*.tar.gz`）。
 4. 确认目标发版仓库的远端分支、Release 权限及 PyPI/TestPyPI Token 就绪（不要将 Token 写入仓库或日志）。
 
 ## 3. 创建版本分支与版本冻结
@@ -82,20 +82,17 @@ uv run --no-sync python scripts/verify_cassettes.py --check
 
 ### 4.2 构建唯一待发产物并执行干净环境并行真实验证
 
-清理旧产物，先生成案例归档，再由 `scripts/release_preflight.py` 构建并原地校验本次待上传的**同一份** Wheel 与 sdist（同时输出 `SHA-256` 指纹）：
+清理旧产物，由 `scripts/release_preflight.py` 构建并原地校验本次待上传的**同一份** Wheel 与 sdist（同时输出 `SHA-256` 指纹，不再生成或上传案例归档包）：
 
 ```sh
-rm -rf dist/*.whl dist/*.tar.gz dist/examples
+rm -rf dist/*.whl dist/*.tar.gz
 
-# 1. 动态读取 catalog.yaml 生成全部已注册官方案例归档、SHA256SUMS.txt 与 examples-manifest.json
-VERSION=$(uv run --no-sync python -c "import corsi; print(corsi.__version__)")
-uv run --no-sync python scripts/build_example_archives.py --output-dir dist/examples --version "$VERSION"
-
-# 2. 发版前完整并行真实验证（构建至 dist/、记录 HEAD/pyproject/uv.lock 构建前后防漂移校验、
-#    strict twine、L1 边界/零 Dockerfile 与零运行时根资产/许可证/sdist 含 containers/liteagent.Dockerfile、
-#    并行干净无缓存装 sdist/wheel/多 Python 版本 + uv pip check + 标准 python -m pip install/check、
-#    16 个 CLI、6 GA 预设、动态发现的 GA 案例拉取与防篡改、workspace 真实执行与 Lab 非空态、密钥零泄露、
-#    test_swebench_wheel.py，并将非秘密证据清单写入源码目录外 EVIDENCE_ROOT）
+# 发版前完整并行真实验证（catalog 完整性检查、构建至 dist/、记录 HEAD/pyproject/uv.lock 构建前后防漂移校验、
+# strict twine、L1 边界/零 Dockerfile 与零运行时根资产/许可证/sdist 含 containers/liteagent.Dockerfile、
+# 并行干净无缓存装 sdist/wheel/多 Python 版本 + uv pip check + 标准 python -m pip install/check、
+# 16 个 CLI、6 GA 预设、动态发现的 GA 案例本地 Git 仓稀疏检出/离线目录/非法 ref 负向拦截、
+# workspace 真实执行与 Lab 非空态、密钥零泄露、test_swebench_wheel.py，
+# 并将非秘密证据清单写入源码目录外 EVIDENCE_ROOT）
 uv run --no-sync python scripts/release_preflight.py \
   --mode release \
   --online \
@@ -109,8 +106,8 @@ uv run --no-sync python scripts/release_preflight.py \
 - **镜像源与依赖来源如实记录**：若构建或在线装包使用了国内镜像或私有代理（非直连 `pypi.org`），必须在验收回执中明确标注实际索引来源，不得冒称已验证官方 `pypi.org`。
 
 - 日常开发验证短路径见第 0 节（模式 A）；发版前可通过 `make release-check RELEASE_ARGS="--online --python-versions 3.11,3.12,3.13 --dist-dir dist"` 一键串联放行门禁（如启用容器隔离，另行按需通过标准 OCI 命令构建 `containers/liteagent.Dockerfile`）。
-- 完成自动化并行轨后，按 [post-build-verification.md](post-build-verification.md) 的 L6 与 [real-smoke-scenarios.md](real-smoke-scenarios.md) 先运行 `.agents/skills/corsi-release/scripts/real_smoke_helper.py probe --dist-dir dist`，经用户交互选配场景、并发度与凭据后执行 `real_smoke_helper.py run`（消费同一份 `dist/*.whl` 与 `dist/examples/`，不重新打包），并将 `SHA-256`、`summary.json` 与 `receipt.md` 结果记入验收回执（未勾选场景标 `SKIPPED`）。
-- 核对 `dist/examples/` 覆盖 `catalog.yaml` 中全部 `fetch` 案例对应的 `corsi-example-*-${VERSION}.tar.gz`、`SHA256SUMS.txt` 与 `examples-manifest.json`，且 `dist/` 下仅存在本次版本的 1 个 `.whl` 与 1 个 `.tar.gz`。
+- 完成自动化并行轨后，按 [post-build-verification.md](post-build-verification.md) 的 L6 与 [real-smoke-scenarios.md](real-smoke-scenarios.md) 先运行 `.agents/skills/corsi-release/scripts/real_smoke_helper.py probe --dist-dir dist`，经用户交互选配场景、并发度与凭据后执行 `real_smoke_helper.py run`（消费同一份 `dist/*.whl`，不重新打包），并将 `SHA-256`、`summary.json` 与 `receipt.md` 结果记入验收回执（未勾选场景标 `SKIPPED`）。
+- 核对 `dist/` 下仅存在本次版本的 1 个 `.whl` 与 1 个 `.tar.gz`。
 
 ## 5. RC 演练、打标与发布顺序
 
@@ -126,13 +123,13 @@ git tag -a v0.1.0rc1 -m "Release v0.1.0rc1"
 git tag -a v0.1.0 -m "Release v0.1.0"
 ```
 
-### 严格发布顺序（避免 `corsi example fetch` 404）
+### 严格发布顺序（避免 `corsi example fetch` 找不到对应 Tag）
 
-1. **推送版本分支与 tag**（需用户确认）：`git push upstream release/v0.1.x && git push upstream v0.1.0`。
-2. **发布 GitCode Release（以及可选同步 GitHub Release）**：在 `openJiuwen/co-rsi`（及镜像仓 `openJiuwen-ai/co-rsi`）创建对应 tag 的 Release（RC 勾选预发布），上传 `dist/examples/` 下的全部 `.tar.gz`、`SHA256SUMS.txt` 与 `examples-manifest.json`，并附上 `CHANGELOG.md` 对应章节。
-3. **验证 Release 下载直链**：在无登录态环境拉取 `SHA256SUMS.txt`、`examples-manifest.json` 和至少 1 个 GA 案例归档，确认 HTTP 200 且 SHA-256 匹配。
+1. **推送版本分支与 tag**（需用户确认）：`git push upstream release/v0.1.x && git push upstream v0.1.0`（及镜像仓 `openJiuwen-ai/co-rsi`）。
+2. **发布 GitCode Release（以及可选同步 GitHub Release）**：在 `openJiuwen/co-rsi`（及镜像仓 `openJiuwen-ai/co-rsi`）创建对应 tag 的 Release（RC 勾选预发布），上传项目自身 `dist/*.whl` 与 `dist/*.tar.gz`，并附上 `CHANGELOG.md` 对应章节（**无需再上传案例压缩包**）。
+3. **验证 Tag 匿名稀疏检出**：在无登录态环境执行 `corsi example fetch hello_world --version 0.1.0 --dest ./online-check`（及 `--source github` 抽检镜像仓），确认检出成功且 `corsi plan` 正常。
 4. **发布 Python 包**：RC 上传至 TestPyPI；正式版上传至 PyPI（`uv publish` 或 `twine upload dist/*.whl dist/*.tar.gz`，必须上传第 4 步已验证且 `SHA-256` 一致的同一份文件，禁止重新打包）。
-5. **发后轻量在线复核**：按 [post-build-verification.md](post-build-verification.md) 的“发包后轻量在线复核”章节确认 TestPyPI/PyPI 直装与默认 GitCode Release `corsi example fetch` 正常。
+5. **发后轻量在线复核**：按 [post-build-verification.md](post-build-verification.md) 的“发包后轻量在线复核”章节确认 TestPyPI/PyPI 直装与默认 `corsi example fetch` 正常。
 
 ## 6. 发布后收尾、补丁修补与回滚边界
 

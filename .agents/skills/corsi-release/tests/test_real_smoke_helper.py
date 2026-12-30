@@ -81,7 +81,6 @@ class TestRealSmokeHelper(unittest.TestCase):
             examples.mkdir(parents=True)
             wheel = dist / "corsi-0.1.0-py3-none-any.whl"
             wheel.write_bytes(b"wheel")
-            (examples / "SHA256SUMS.txt").write_text("", encoding="utf-8")
             env_file = root / "model.env"
             env_file.write_text(
                 f"OPENAI_API_KEY={secret_key}\n"
@@ -112,6 +111,19 @@ class TestRealSmokeHelper(unittest.TestCase):
             self.assertEqual(categories["agent"]["available_representative"], "agent-init-gepa")
             self.assertEqual(categories["game"]["default_representative"], "game-tank-baseline")
             self.assertEqual(categories["runtime"]["default_representative"], "agent-liteagent-oci")
+
+    def test_discover_examples_dir_ignores_empty_dist_examples(self) -> None:
+        repo_examples = str((Path(HELPER.__file__).resolve().parents[4] / "examples").resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "dist"
+            examples = dist / "examples"
+            examples.mkdir(parents=True)
+            with mock.patch.dict("os.environ", {}, clear=True):
+                empty_probe = HELPER.probe_environment(dist_dir=dist)
+                self.assertEqual(empty_probe["artifacts"]["examples_dir"], repo_examples)
+                (examples / "hello_world").mkdir()
+                populated_probe = HELPER.probe_environment(dist_dir=dist)
+                self.assertEqual(populated_probe["artifacts"]["examples_dir"], str(examples.resolve()))
 
     def test_expand_scenarios_and_unknown_rejection(self) -> None:
         self.assertEqual(

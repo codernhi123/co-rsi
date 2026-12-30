@@ -18,7 +18,7 @@ corsi example show workspace_quickstart
 corsi example fetch workspace_quickstart --dest ./ws-demo
 ```
 
-`corsi example fetch` 会对齐当前 Co-RSI 版本从官方归档拉取 `workspace_quickstart` 并校验 `SHA-256`；在离线环境中可通过 `--source` 指定本地归档目录。若目标目录非空默认拒绝覆盖，需显式传入 `--force`。
+`corsi example fetch` 会对齐当前 Co-RSI 版本（开发版默认取 `develop` 分支，正式版取 `v<version>` Tag）通过 Git 稀疏检出拉取 `workspace_quickstart`；可用 `--ref` 指定分支/Tag/Commit，或用 `--source` 切换镜像仓（如 `github`）与本地离线目录。若目标目录非空默认拒绝覆盖，需显式传入 `--force`。
 
 拉取后的目录结构如下：
 

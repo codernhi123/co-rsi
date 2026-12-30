@@ -1,5 +1,8 @@
 schema_version: 1
-release_repository: https://gitcode.com/openJiuwen/co-rsi
+git_repository: https://gitcode.com/openJiuwen/co-rsi.git
+mirror_repositories:
+  github: https://github.com/openJiuwen-ai/co-rsi.git
+default_branch: develop
 
 examples:
   hello_world:
@@ -13,7 +16,6 @@ examples:
     default_harness: liteagent
     path: examples/hello_world
     recipe: examples/hello_world/recipe.yaml
-    archive: corsi-example-hello_world-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -29,7 +31,6 @@ examples:
     default_harness: liteagent
     path: examples/searchqa
     recipe: examples/searchqa/recipe.yaml
-    archive: corsi-example-searchqa-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -46,7 +47,6 @@ examples:
     default_harness: liteagent
     path: examples/aime
     recipe: examples/aime/recipe.yaml
-    archive: corsi-example-aime-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -62,7 +62,6 @@ examples:
     default_harness: liteagent
     path: examples/mbpp
     recipe: examples/mbpp/liteagent.yaml
-    archive: corsi-example-mbpp-{version}.tar.gz
     required_files:
       - README.md
       - liteagent.yaml
@@ -79,7 +78,6 @@ examples:
     default_harness: liteagent
     path: examples/gpqa
     recipe: examples/gpqa/liteagent.yaml
-    archive: corsi-example-gpqa-{version}.tar.gz
     required_files:
       - README.md
       - liteagent.yaml
@@ -95,7 +93,6 @@ examples:
     target_kind: agent
     default_harness: liteagent
     path: examples/appworld
-    archive: corsi-example-appworld-{version}.tar.gz
     required_files:
       - README.md
 
@@ -110,7 +107,6 @@ examples:
     default_harness: liteagent
     path: examples/alfworld
     recipe: examples/alfworld/tsi.yaml
-    archive: corsi-example-alfworld-{version}.tar.gz
     required_files:
       - README.md
       - tsi.yaml
@@ -126,7 +122,6 @@ examples:
     default_harness: jiuwenswarm
     path: examples/polyglot
     recipe: examples/polyglot/jiuwenswarm-skill.yaml
-    archive: corsi-example-polyglot-{version}.tar.gz
     required_files:
       - README.md
       - Dockerfile
@@ -143,7 +138,6 @@ examples:
     default_harness: liteagent
     path: examples/spreadsheetbench
     recipe: examples/spreadsheetbench/tsi.yaml
-    archive: corsi-example-spreadsheetbench-{version}.tar.gz
     required_files:
       - README.md
       - tsi.yaml
@@ -157,7 +151,6 @@ examples:
     dependencies: optional
     target_kind: workspace
     path: examples/tau_bench
-    archive: corsi-example-tau_bench-{version}.tar.gz
     required_files:
       - README.md
       - base.template.yaml
@@ -172,7 +165,6 @@ examples:
     target_kind: workspace
     path: examples/cannbench
     recipe: examples/cannbench/rsi-lab-artifact.yaml
-    archive: corsi-example-cannbench-{version}.tar.gz
     required_files:
       - README.md
 
@@ -186,7 +178,6 @@ examples:
     target_kind: workspace
     path: examples/harbor
     recipe: examples/harbor/recipe.yaml
-    archive: corsi-example-harbor-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -202,7 +193,6 @@ examples:
     target_kind: workspace
     path: examples/jev_model_rsi
     recipe: examples/jev_model_rsi/jev_4b_model_rsi.yaml
-    archive: corsi-example-jev_model_rsi-{version}.tar.gz
     required_files:
       - README.md
       - jev_4b_model_rsi.yaml
@@ -218,7 +208,6 @@ examples:
     target_kind: workspace
     path: examples/kitchen_coop
     recipe: examples/kitchen_coop/recipe.yaml
-    archive: corsi-example-kitchen_coop-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -233,7 +222,6 @@ examples:
     target_kind: workspace
     path: examples/paper_refinement
     recipe: examples/paper_refinement/recipe.yaml
-    archive: corsi-example-paper_refinement-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -247,7 +235,6 @@ examples:
     dependencies: optional
     target_kind: agent
     path: examples/swebench
-    archive: corsi-example-swebench-{version}.tar.gz
     required_files:
       - README.md
 
@@ -262,7 +249,6 @@ examples:
     default_harness: jiuwenswarm
     path: examples/swarm_rsi
     recipe: examples/swarm_rsi/jiuwenswarm-predefined-team-component-smoke.yaml
-    archive: corsi-example-swarm_rsi-{version}.tar.gz
     required_files:
       - README.md
       - jiuwenswarm-session-team-baseline-smoke.yaml
@@ -280,7 +266,6 @@ examples:
     target_kind: workspace
     path: examples/deep_agent_java_rsi
     recipe: examples/deep_agent_java_rsi/corsi/recipe-evolve.yaml
-    archive: corsi-example-deep_agent_java_rsi-{version}.tar.gz
     required_files:
       - README.md
       - pom.xml
@@ -296,7 +281,6 @@ examples:
     target_kind: workspace
     path: examples/tank_arena
     recipe: examples/tank_arena/recipe.yaml
-    archive: corsi-example-tank_arena-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -310,7 +294,6 @@ examples:
     dependencies: optional
     target_kind: agent
     path: examples/terminal_bench
-    archive: corsi-example-terminal_bench-{version}.tar.gz
     required_files:
       - README.md
 
@@ -324,7 +307,6 @@ examples:
     target_kind: workspace
     path: examples/tetris_group
     recipe: examples/tetris_group/recipe.yaml
-    archive: corsi-example-tetris_group-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -339,7 +321,6 @@ examples:
     target_kind: workspace
     path: examples/werewolf_arena
     recipe: examples/werewolf_arena/recipe.yaml
-    archive: corsi-example-werewolf_arena-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -354,7 +335,6 @@ examples:
     target_kind: agent
     path: examples/workbuddy_office
     recipe: examples/workbuddy_office/eval50.yaml
-    archive: corsi-example-workbuddy_office-{version}.tar.gz
     required_files:
       - README.md
       - eval50.yaml
@@ -370,7 +350,6 @@ examples:
     target_kind: workspace
     path: examples/workspace_quickstart
     recipe: examples/workspace_quickstart/recipe.yaml
-    archive: corsi-example-workspace_quickstart-{version}.tar.gz
     required_files:
       - README.md
       - recipe.yaml
@@ -388,7 +367,6 @@ examples:
     target_kind: workspace
     path: examples/artifact_harness_coevolution
     recipe: examples/artifact_harness_coevolution/coevolution.yaml
-    archive: corsi-example-artifact_harness_coevolution-{version}.tar.gz
     required_files:
       - README.md
       - coevolution.yaml

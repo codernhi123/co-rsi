@@ -9,21 +9,18 @@ import pytest
 
 from corsi.application.catalog.fetch import fetch_example
 from corsi.cli import main as cli_main
-from scripts.build_example_archives import build_all
+from tests.support.paths import PROJECT
 
 pytestmark = pytest.mark.replay_e2e
 
 
 def test_fetched_workspace_quickstart_prepares_and_evaluates_out_of_repo(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("CORSI_MODEL_API_KEY", "dummy-key-for-offline-eval")
-    archive_dir = tmp_path / "releases"
-    build_all(output_dir=archive_dir, version="0.1.0", selected=["workspace_quickstart"])
     workspace = tmp_path / "ws-demo"
     fetch_example(
         "workspace_quickstart",
         dest=workspace,
-        version="0.1.0",
-        source=str(archive_dir),
+        source=str(PROJECT),
     )
 
     eval_out = tmp_path / "eval-run"

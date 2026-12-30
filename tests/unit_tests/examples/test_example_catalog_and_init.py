@@ -43,7 +43,7 @@ def test_catalog_uses_unified_fetch_distribution_without_corsi_examples_package(
 def test_workbuddy_office_fetch_includes_both_examples_and_default_entry():
     entry = get_example("workbuddy_office")
     assert entry["distribution"] == "fetch"
-    assert entry["archive"] == "corsi-example-workbuddy_office-{version}.tar.gz"
+    assert "archive" not in entry
     assert entry["path"] == "examples/workbuddy_office"
     assert entry["recipe"] == "examples/workbuddy_office/eval50.yaml"
     assert set(entry["required_files"]) == {"README.md", "eval50.yaml", "evolution.yaml"}

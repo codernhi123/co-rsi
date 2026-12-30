@@ -43,7 +43,11 @@ pytestmark = pytest.mark.unit
         ),
         (
             ("example",),
-            ("corsi example ACTION --help", "Inspect official examples", "Download and verify"),
+            (
+                "corsi example ACTION --help",
+                "Inspect official examples",
+                "Fetch an official example via Git sparse checkout",
+            ),
         ),
         (
             ("init",),

@@ -25,9 +25,9 @@ uv run --no-sync python scripts/release_preflight.py \
   - 确认 Wheel 包含 `.dist-info/licenses/LICENSE` 与 `.dist-info/licenses/Third_Party_Open_Source_Software_Notice.txt`，且 `METADATA` 声明 `Requires-Python: >=3.11,<3.14`。
   - 解压 `dist/*.tar.gz` 到临时目录离线重建 Wheel 并通过同等边界审计。
   - `scripts/release_preflight.py` 自动记录构建前 `HEAD` SHA、`pyproject.toml` 与 `uv.lock` 哈希（脱敏远端 URL），并在构建后与全轨验收结束时复核零漂移；传 `--evidence-dir <EVIDENCE_ROOT>` 可输出外部证据清单 `preflight-manifest.json`（含字节大小、`SHA-256`、工具版本与检查状态）。
-  - 在 `dist/examples/` 校验 `SHA256SUMS.txt`（macOS 用 `shasum -a 256 -c SHA256SUMS.txt`），确认 `catalog.yaml` 中全部 `fetch` 案例归档均匹配；记录 `dist/*.whl` 与 `dist/*.tar.gz` 的字节大小与 `SHA-256` 指纹。
+  - `scripts/release_preflight.py --check-catalog` 自动核验 `catalog.yaml` 中全部 `fetch` 案例目录与 `required_files` 均存在；记录 `dist/*.whl` 与 `dist/*.tar.gz` 的字节大小与 `SHA-256` 指纹。
   - **跨平台标签边界**：`py3-none-any` 纯 Python 标签不代表全部操作系统上的依赖解析与运行时行为均已验证，回执中必须如实写明实际执行过的 OS / 架构与镜像源。
-- **通过判据**：零越界条目、`twine --strict` 零错误、许可证齐全、源码/锁哈希零漂移、sdist 重建成功、全部案例校验通过。
+- **通过判据**：零越界条目、`twine --strict` 零错误、许可证齐全、源码/锁哈希零漂移、sdist 重建成功、catalog 完整性校验通过。
 
 ### L2：干净无缓存环境安装、标准 `pip` 与 `uv` 分轨、sdist 直装与升级/卸载
 
@@ -51,14 +51,14 @@ uv run --no-sync python scripts/release_preflight.py \
   - 运行打包资源专项测试：`CORSI_INSTALLED_PYTHON=<venv-python> pytest tests/system_tests/packaging/test_swebench_wheel.py`。
 - **通过判据**：全部命令、预设、负向拦截、Lab 空/非空态及 `test_swebench_wheel.py` 全部通过。
 
-### L4：已注册 GA 案例按需拉取、离线源与防篡改负向校验
+### L4：已注册 GA 案例 Git 稀疏检出、离线源与非法 ref 负向校验
 
-- **目标**：验证零内置案例模式下，拉取、防覆盖、离线源和摘要防篡改均按契约工作。
+- **目标**：验证零内置案例模式下，Git 稀疏检出、防覆盖、离线本地目录源和非法 ref 拦截均按契约工作。
 - **验证项**：
-  - 通过本地回环 HTTP 服务（`CORSI_EXAMPLE_BASE_URL`）拉取从 `catalog.yaml` 动态发现的全部 `GA` 案例（当前含 `agent` 与 `workspace` 类别代表，如 `hello_world`、`searchqa`、`aime`、`workspace_quickstart`）：首次拉取成功 -> 非空目录无 `--force` 二次拉取被拒绝 -> 带 `--force` 覆盖成功 -> `corsi plan --format json` 展开成功。
+  - 基于临时本地 Git 仓库（`CORSI_EXAMPLE_SOURCE=file://...`，模拟 `develop` 与 `v<version>` Tag）拉取从 `catalog.yaml` 动态发现的全部 `GA` 案例（当前含 `agent` 与 `workspace` 类别代表，如 `hello_world`、`searchqa`、`aime`、`workspace_quickstart`）：首次拉取成功且返回合法 `commit`、无 `.git` 残留 -> 非空目录无 `--force` 二次拉取被拒绝 -> 带 `--force` 覆盖成功 -> `corsi plan --format json` 展开成功。
   - 验证 `--source <local-dir>` 离线目录模式可拉取并展开 `workspace` 类别代表案例。
-  - **负向防篡改**：复制归档目录并篡改 `SHA256SUMS.txt` 中代表案例的 1 位十六进制字符，验证 `corsi example fetch` 必须失败且退出非零。
-- **通过判据**：全部动态发现的 GA 案例 HTTP 与离线拉取正常、防覆盖生效、篡改校验和必拒收。
+  - **负向非法 ref 拦截**：传入不存在的 `--ref nonexistent-ref-xyz`，验证 `corsi example fetch` 必须失败、退出非零且不残留目标目录。
+- **通过判据**：全部动态发现的 GA 案例 Git 稀疏检出与离线拉取正常、防覆盖生效、非法 ref 必拒收。
 
 ### L5：容器解耦边界、可选 `liteagent` 隔离镜像与跨平台边界
 
@@ -75,7 +75,7 @@ uv run --no-sync python scripts/release_preflight.py \
 ### L6：真实最小闭环、恢复、迁移评估与安全底线
 
 - **目标**：证明核心用户主流程在干净安装环境中可真实跑通、多轮演进、可恢复、可查历史且零明文密钥泄露。
-- **验证方式**：阶段 1 `release_preflight.py` 自动完成无模型 `workspace_quickstart` 基线闭环与哨兵密钥检查；阶段 2 通过 `.agents/skills/corsi-release/scripts/real_smoke_helper.py`（`probe` 预探 -> 用户交互选配 -> `run` 并发执行）消费同一份候选 Wheel 与案例归档，矩阵明细与陷阱见 [real-smoke-scenarios.md](real-smoke-scenarios.md)。
+- **验证方式**：阶段 1 `release_preflight.py` 自动完成无模型 `workspace_quickstart` 基线闭环与哨兵密钥检查；阶段 2 通过 `.agents/skills/corsi-release/scripts/real_smoke_helper.py`（`probe` 预探 -> 用户交互选配 -> `run` 并发执行）消费同一份候选 Wheel 与案例源目录，矩阵明细与陷阱见 [real-smoke-scenarios.md](real-smoke-scenarios.md)。
 - **验证项**：
   - **Workspace 纯 Python 基线**（阶段 1 自动）：基于 L4 拉取的 `workspace_quickstart` 在 `<ws>/local_runs/<run>` 跑通 `prepare` -> `evaluate` -> `report` -> `checkpoint list`，并验证 `corsi-lab` 非空态。
   - **按类别选配的真实闭环**（阶段 2 默认 `--scenarios by-category`，亦支持 `category:<name>`、`all` 与显式场景 ID）：按能力类别（`agent` / `workspace` / `coevolution` / `game` / `runtime` + `custom`）由脚本依据宿主条件自适应各选首个可用代表，不可用类别显式标 `SKIPPED`，高风险或受改动影响类别按需多挑（详见 [real-smoke-scenarios.md](real-smoke-scenarios.md)），并发运行并输出 `summary.json` 与 `receipt.md`。
@@ -88,7 +88,7 @@ uv run --no-sync python scripts/release_preflight.py \
 由于上传的是同一份已通过 L1–L6 的产物，发后无需重复全量重跑，仅做在线链路确认：
 
 - **PyPI / TestPyPI 直装**：在临时空 venv 执行 `pip install --no-cache-dir corsi==<ver>`（RC 从 TestPyPI 安装），核对 `corsi --version` 与 `site-packages` 路径。
-- **默认 Release 直链拉取**：不设置 `CORSI_EXAMPLE_BASE_URL` / `--source`，执行 `corsi example fetch hello_world --dest ./online-check` 与 `corsi plan --config ./online-check/recipe.yaml`，确认直链 HTTP 200 且 SHA-256 校验通过。
+- **默认远端 Tag 稀疏检出**：不设置 `CORSI_EXAMPLE_SOURCE` / `--source`，执行 `corsi example fetch hello_world --version <ver> --dest ./online-check` 与 `corsi plan --config ./online-check/recipe.yaml`（并可附加 `--source github` 复核 GitHub 镜像），确认检出成功且无 `.git` 残留。
 
 ## 验收回执记录模板
 
@@ -105,11 +105,11 @@ uv run --no-sync python scripts/release_preflight.py \
 
 [发包前四维真实验证]
 维度 1 静态与合规（L1 边界/twine/许可证/锁 diff）: [PASS | FAIL | UNVERIFIED] - 备注
-维度 2 包内容与容器解耦（L5 / catalog 全量案例 SHA-256）: [PASS | FAIL | UNVERIFIED] - 备注 (平台 / 镜像源)
+维度 2 包内容与容器解耦（L5 / catalog 全量案例完整性）: [PASS | FAIL | UNVERIFIED] - 备注 (平台 / 镜像源)
 维度 3 干净安装与兼容性（L2 多版本/sdist/卸载）:   [PASS | FAIL | UNVERIFIED] - uv pip check: <> | 标准 pip install+check: [PASS | SKIPPED_OFFLINE | FAIL]
 维度 4 运行与并发冒烟（L3/L4/L6）:
   L3 全 CLI/6 GA 预设/Lab/资源: [PASS | FAIL | UNVERIFIED] - 备注 (空态 + 非空态)
-  L4 GA 案例/离线源/防篡改:     [PASS | FAIL | UNVERIFIED] - 备注
+  L4 GA 案例/离线源/非法 ref:   [PASS | FAIL | UNVERIFIED] - 备注
   L6 真实闭环/恢复/迁移/脱敏:   [PASS | FAIL | UNVERIFIED] - 附 summary.json / receipt.md 路径
     按类抽样 (by-category):     [PASS | FAIL | SKIPPED] - 写明 5 个内置类别代表及宿主不可用跳过项
     加选与自定义 (category/ID/custom): [PASS | FAIL | SKIPPED] - 写明加选场景与自定义配方

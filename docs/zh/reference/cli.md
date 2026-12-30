@@ -13,7 +13,7 @@
 | `corsi evaluate` | 评测基线、冻结迁移候选或运行内已记录快照 | `--output`、`--config` / `--resume`、`--from-run`、`--resources`、`--snapshot`、`--split {train,val,test}`、`--evaluation-id` |
 | `corsi report` | 读取、刷新、汇总索引或比较正式运行结果 | `--output`、`--refresh` / `--index` / `--compare BASELINE` |
 | `corsi doctor` | 静态检查或按需探测宿主监督、组件、Docker 与模型服务 | `--config` / `--recipe` / `--experiment`、`--active`、`--components`、`--deep`、`--probe-model`、`--strict`、`--offline`、`--image`、`--model-ref`、`--run-dir`、`--dataset-cache` |
-| `corsi example` | 浏览官方案例目录、查看元信息并带 `SHA-256` 校验按需拉取案例归档 | 子动作：`list`、`show`、`fetch` |
+| `corsi example` | 浏览官方案例目录、查看元信息并经 Git 稀疏检出按需拉取案例 | 子动作：`list`、`show`、`fetch` |
 | `corsi harness` | 查询已注册 Harness 能力与成熟度并准备受管后端环境 | 子动作：`list`、`setup` |
 | `corsi agent` | 检查后端、预览展开后的实验计划或准备受管后端环境 | 子动作：`check`、`plan`、`setup` |
 | `corsi hotfix` | 查询或提交下一轮生效的配置修订 | `--output`、`--patch`、`--reason`、`--expected-revision` |
@@ -29,7 +29,7 @@
 
 - `corsi init [DIR] [--dir DIR] [--backend BACKEND] [--preset PRESET] [--force] [--format {text,json}]`：在空白目录生成最小可编辑工作区（`recipe.yaml`、`.env.example`、`README.md`）。
 - `corsi plan --config PATH [--format {text,json}]`：解析 Agent 或 Workspace Recipe 默认值并校验 `scope_limit` 与算子组合，无副作用且不调用模型。
-- `corsi example {list,show,fetch}`：列出官方发布目录、查看案例说明或拉取案例压缩包并校验 `SHA-256`。
+- `corsi example {list,show,fetch}`：列出官方发布目录、查看案例说明或经 Git 稀疏检出（支持 `--ref`、`--version`、`--source`）与本地离线源按需拉取案例。
 - `corsi harness {list,setup}`：列出各 Harness 的能力边界、成熟度等级（`GA` / `Experimental`）与受管准备入口。
 
 

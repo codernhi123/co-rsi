@@ -50,7 +50,7 @@ corsi doctor
 
 - `corsi doctor` 遵循**只检不建**原则：检查 Python、Docker/Buildx、CPU 架构（Linux `x86_64` 与 Apple Silicon `arm64`）、本机镜像缓存与 `.env` 凭据指引。
 - 默认运行经零镜像统一 ACP 执行，无需构建任何容器镜像。需要容器隔离时，可使用标准 OCI CLI 构建可选精简镜像（`docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .`，亦支持 `podman`、`nerdctl`）；旧版 `framework` 与各 Harness 重型镜像（`corsi-codex`、`corsi-claude`、`corsi-dsh`、`corsi-pi`、`corsi-jiuwenswarm`、`corsi-corsi`）均已退役。国内源或代理环境可传入标准参数：`--build-arg UV_DEFAULT_INDEX=...`、`--build-arg UV_INDEX_URL=...` 与 `--build-arg HTTPS_PROXY=...`。
-- 通过 `corsi init --dir demo` 初始化空白可编辑工作区，或用 `corsi example fetch <name> --dest DIR` 按需拉取官方案例（含 `SHA-256` 校验）。
+- 通过 `corsi init --dir demo` 初始化空白可编辑工作区，或用 `corsi example fetch <name> --dest DIR` 经 Git 稀疏检出按需拉取官方案例（离线或镜像可传 `--source`）。
 
 ## 配置模型并检查运行环境
 

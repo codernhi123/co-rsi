@@ -4,7 +4,7 @@
 
 ## 职责边界
 
-- **只消费、不打包**：`real_smoke_helper.py` 不包含任何 Wheel、sdist 或案例归档构建逻辑。它严格消费阶段 1（`scripts/build_example_archives.py` 与 `scripts/release_preflight.py`）生成的同一份待上传候选产物（或已安装候选包的干净 venv Python）。
+- **只消费、不打包**：`real_smoke_helper.py` 不包含任何 Wheel、sdist 或案例构建逻辑。它严格消费阶段 1（`scripts/release_preflight.py`）生成的同一份待上传候选产物（或已安装候选包的干净 venv Python），案例默认从本地仓库目录或 `--examples-dir` 拉取。
 - **与确定性门禁解耦**：`scripts/release_preflight.py` 保持纯确定性、无模型费用；真实模型并发闭环收口在本 Skill 内，由 `probe` 预探环境、`run` 并发执行并产出 `summary.json` / `receipt.md`。
 - **绝不混淆未选与通过**：所有未勾选的内置场景在回执中必须显式记为 `SKIPPED`（`not selected`），禁止记为 `PASS`。
 
@@ -76,7 +76,7 @@ uv run --no-sync python .agents/skills/corsi-release/scripts/real_smoke_helper.p
 # 2. 默认按能力类别宿主自适应各取 1 个代表并发运行（可按需加选具体场景 ID）
 uv run --no-sync python .agents/skills/corsi-release/scripts/real_smoke_helper.py run \
   --wheel dist/corsi-0.1.0-py3-none-any.whl \
-  --examples-dir dist/examples \
+  --examples-dir . \
   --scenarios by-category,workspace-custom-sdk,agent-skillopt \
   --workers 4 \
   --env-file /path/to/model.env \
@@ -85,7 +85,7 @@ uv run --no-sync python .agents/skills/corsi-release/scripts/real_smoke_helper.p
 # 3. 仅复测某两条链路并临时换预设 + 加跑自定义配方
 uv run --no-sync python .agents/skills/corsi-release/scripts/real_smoke_helper.py run \
   --python /path/to/candidate-venv/bin/python \
-  --examples-dir dist/examples \
+  --examples-dir . \
   --scenarios agent-skillopt,workspace-coev \
   --preset ahe \
   --custom-recipe /path/to/custom/recipe.yaml \

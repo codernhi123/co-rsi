@@ -18,7 +18,7 @@ corsi example show workspace_quickstart
 corsi example fetch workspace_quickstart --dest ./ws-demo
 ```
 
-`corsi example fetch` resolves the version-matched release archive, verifies `SHA-256`, and unpacks the standalone directory (refusing to overwrite a non-empty destination unless `--force` is passed). For offline workflows, pass `--source` with a local archive directory or path.
+`corsi example fetch` resolves the version-matched Git ref (`develop` for `.dev` versions, `v<version>` tag for releases) and fetches `workspace_quickstart` via Git sparse checkout (refusing to overwrite a non-empty destination unless `--force` is passed). Use `--ref` for an explicit branch/tag/commit or `--source` for a mirror alias (such as `github`), Git URL, or local directory.
 
 The fetched workspace contains:
 

@@ -261,7 +261,6 @@
       "sources": [
         "corsi/application/catalog/fetch.py",
         "corsi/adapters/benchmark/local_command/benchmark.py",
-        "scripts/build_example_archives.py",
         "examples/workspace_quickstart/recipe.yaml",
         "examples/workspace_quickstart/seed/solution.py",
         "examples/workspace_quickstart/src/benchmark.py"
