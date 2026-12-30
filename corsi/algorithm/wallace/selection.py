@@ -61,7 +61,6 @@ class _ContenderSortKey(NamedTuple):
     missing_held_out: int
     neg_weighted_gain: float
     neg_held_out_gain: float
-    neg_training_gain: float
     is_seed: int
     node_id: str
 
@@ -115,7 +114,6 @@ def rank_finalists(
             missing_held_out=missing_held_out,
             neg_weighted_gain=-item.weighted_gain,
             neg_held_out_gain=-item.held_out_gain,
-            neg_training_gain=-item.training_gain,
             is_seed=is_seed,
             node_id=item.node_id,
         )

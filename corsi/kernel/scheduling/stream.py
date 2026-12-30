@@ -353,7 +353,11 @@ class WorkStream:
         self._fill_window()
 
     def cancel_pending(self) -> None:
-        """Clear queued requests, cancel all pending handles, and drain retiring work."""
+        """In-memory teardown helper: clear queued items, cancel active handles, and drain them.
+
+        Unlike ``commit(cancel=...)``, this does not append a durable cancellation decision
+        to the ledger/journal; callers must persist stop state separately if resuming later.
+        """
         self._queued.clear()
         for key in list(self._pending):
             handle = self._pending.pop(key)

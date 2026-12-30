@@ -38,11 +38,14 @@ _UNSAFE_IMPORTS = frozenset(
         "_thread",
         "aiohttp",
         "asyncio.subprocess",
+        "bdb",
         "builtins",
         "bz2",
+        "cProfile",
         "cffi",
         "cloudpickle",
         "code",
+        "codecs",
         "codeop",
         "compileall",
         "concurrent",
@@ -51,7 +54,9 @@ _UNSAFE_IMPORTS = frozenset(
         "curses",
         "dbm",
         "dill",
+        "doctest",
         "ensurepip",
+        "faulthandler",
         "fcntl",
         "fileinput",
         "fnmatch",
@@ -70,34 +75,42 @@ _UNSAFE_IMPORTS = frozenset(
         "linecache",
         "lzma",
         "marshal",
+        "middleware",
         "mmap",
         "multiprocessing",
         "nt",
+        "operator",
         "os",
         "pathlib",
+        "pdb",
         "pickle",
         "pip",
         "pkgutil",
         "platform",
         "poplib",
         "posix",
+        "profile",
         "pty",
         "pwd",
         "py_compile",
         "pydoc",
+        "rails",
         "readline",
         "requests",
         "resource",
         "rlcompleter",
         "runpy",
+        "runtime",
         "shelve",
         "shutil",
         "signal",
         "site",
         "smtplib",
         "socket",
+        "socketserver",
         "sqlite3",
         "ssl",
+        "sub_agents",
         "subprocess",
         "sys",
         "sysconfig",
@@ -107,6 +120,8 @@ _UNSAFE_IMPORTS = frozenset(
         "termios",
         "threading",
         "timeit",
+        "tools",
+        "trace",
         "urllib",
         "urllib3",
         "venv",
@@ -137,20 +152,7 @@ _UNSAFE_CALLS = frozenset(
         "vars",
     }
 )
-_UNSAFE_NAME_REFS = frozenset(
-    {
-        "__builtins__",
-        "__import__",
-        "breakpoint",
-        "compile",
-        "eval",
-        "exec",
-        "globals",
-        "locals",
-        "open",
-        "vars",
-    }
-)
+_UNSAFE_NAME_REFS = _UNSAFE_CALLS | frozenset({"__builtins__", "getattr"})
 _UNSAFE_ATTR_CALLS = frozenset(
     {
         "CDLL",
@@ -254,9 +256,8 @@ _LITEAGENT_BUILTIN_CODE_FILES = frozenset(
     }
 )
 _LITEAGENT_RESERVED_RAILS = frozenset({"skills", "subagents"})
-_LITEAGENT_RESERVED_TOOLS = frozenset(
-    {"list_files", "read_file", "write_file", "delete_file", "read_skill", "delegate"}
-)
+_LITEAGENT_FILE_TOOL_NAMES = frozenset({"list_files", "read_file", "write_file", "delete_file"})
+_LITEAGENT_RESERVED_TOOLS = _LITEAGENT_FILE_TOOL_NAMES | frozenset({"read_skill", "delegate"})
 _RESOLVE_TIMEOUT_SECONDS = 10.0
 _TOOL_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SKILL_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -456,16 +457,18 @@ def rail_contract_check(role: str, rail_file: str, text: str) -> list[Verificati
     return []
 
 
-_ALLOWED_CORSI_IMPORTS = frozenset(
+_ALLOWED_INTERNAL_IMPORTS = frozenset(
     {
         "corsi.harness.liteagent.resources.runtime.rail_base",
         "corsi.harness.liteagent.resources.runtime.agent",
+        "runtime.rail_base",
+        "runtime.agent",
     }
 )
 
 
 def _is_unsafe_import(mod: str) -> bool:
-    if not mod or mod in _ALLOWED_CORSI_IMPORTS:
+    if not mod or mod in _ALLOWED_INTERNAL_IMPORTS:
         return False
     parts = mod.split(".")
     for idx in range(1, len(parts) + 1):
@@ -480,42 +483,53 @@ def _unsafe_code(file: str, text: str) -> list[str]:
     except SyntaxError as exc:
         return [f"python parse failed in {file}: {exc}"]
     errors: list[str] = []
+    safe_getattr_nodes: set[int] = set()
+    unsafe_getattr_attrs = _UNSAFE_DUNDER_ATTRS | _UNSAFE_CALLS | _UNSAFE_ATTR_CALLS
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
+            if len(node.args) >= 2:
+                attr_arg = node.args[1]
+                if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                    attr_name = attr_arg.value
+                    is_dunder = attr_name.startswith("__") and attr_name.endswith("__")
+                    if not is_dunder and attr_name not in unsafe_getattr_attrs:
+                        safe_getattr_nodes.add(id(node.func))
     for node in ast.walk(tree):
         modules: list[str] = []
         if isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
-            modules = [node.module or ""]
+            if node.level > 0:
+                errors.append(f"relative import not allowed in {file}")
+            base = node.module or ""
+            if base:
+                modules.append(base)
+            if base not in _ALLOWED_INTERNAL_IMPORTS:
+                for alias in node.names:
+                    if alias.name in _UNSAFE_CALLS or alias.name in _UNSAFE_ATTR_CALLS:
+                        errors.append(f"dangerous import '{alias.name}' in {file}")
+                    target_mod = f"{base}.{alias.name}" if base else alias.name
+                    modules.append(target_mod)
         for mod in modules:
             if _is_unsafe_import(mod):
                 errors.append(f"dangerous import '{mod}' in {file}")
-        if isinstance(node, ast.Name) and node.id in _UNSAFE_NAME_REFS:
+        if isinstance(node, ast.Name) and node.id in _UNSAFE_NAME_REFS and id(node) not in safe_getattr_nodes:
             errors.append(f"dangerous reference '{node.id}' in {file}")
-        if isinstance(node, ast.Attribute) and node.attr in _UNSAFE_DUNDER_ATTRS:
-            errors.append(f"dangerous attribute '{node.attr}' in {file}")
+        if isinstance(node, ast.Attribute):
+            if node.attr in _UNSAFE_DUNDER_ATTRS:
+                errors.append(f"dangerous attribute '{node.attr}' in {file}")
+            elif node.attr in _UNSAFE_ATTR_CALLS:
+                qname = _qualified_name(node) or node.attr
+                errors.append(f"dangerous attribute '{qname}' in {file}")
         if isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Name):
                 if func.id in _UNSAFE_CALLS:
                     errors.append(f"dangerous call '{func.id}' in {file}")
-                elif func.id == "getattr":
-                    if len(node.args) < 2:
-                        errors.append(f"dangerous dynamic getattr in {file}")
-                    else:
-                        attr_arg = node.args[1]
-                        if not (isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str)):
-                            errors.append(f"dangerous dynamic getattr in {file}")
-                        else:
-                            attr_name = attr_arg.value
-                            is_dunder = attr_name.startswith("__") and attr_name.endswith("__")
-                            unsafe_names = _UNSAFE_DUNDER_ATTRS | _UNSAFE_CALLS | _UNSAFE_ATTR_CALLS
-                            if is_dunder or attr_name in unsafe_names:
-                                errors.append(f"dangerous getattr access to '{attr_name}' in {file}")
+                elif func.id == "getattr" and id(func) not in safe_getattr_nodes:
+                    errors.append(f"dangerous getattr in {file}")
             elif isinstance(func, ast.Attribute):
-                if func.attr in _UNSAFE_ATTR_CALLS:
-                    qname = _qualified_name(func) or func.attr
-                    errors.append(f"dangerous call '{qname}' in {file}")
-                elif isinstance(func.value, ast.Name) and func.value.id in ("builtins", "__builtins__"):
+                if isinstance(func.value, ast.Name) and func.value.id in ("builtins", "__builtins__"):
                     if func.attr in _UNSAFE_CALLS:
                         errors.append(f"dangerous call '{func.attr}' in {file}")
     return errors
@@ -653,10 +667,17 @@ def _liteagent_checks(role: str, files: Mapping[str, bytes], surfaces: HarnessSu
         except UnicodeDecodeError as exc:
             failures.append(_failed(f"tool_schema:{role}:{rel}", f"non-UTF-8 tool module: {exc}"))
             continue
-        tool_errs, names = _liteagent_tool_ast(rel, text)
+        is_files_module = rel == "tools/files.py"
+        tool_errs, names = _liteagent_tool_ast(rel, text, require_handlers=not is_files_module)
         for err in tool_errs:
             failures.append(_failed(f"tool_schema:{role}:{rel}", err))
         for name in names:
+            if is_files_module:
+                if name not in _LITEAGENT_FILE_TOOL_NAMES:
+                    failures.append(
+                        _failed(f"tool_schema:{role}:{rel}", f"{rel} is reserved for task file tools (got {name!r})")
+                    )
+                continue
             if name in declared_tools:
                 failures.append(_failed(f"tool_schema:{role}:{rel}", f"duplicate tool name {name!r}"))
             declared_tools.add(name)
@@ -676,7 +697,7 @@ def _liteagent_checks(role: str, files: Mapping[str, bytes], surfaces: HarnessSu
     return failures
 
 
-def _liteagent_tool_ast(file: str, text: str) -> tuple[list[str], list[str]]:
+def _liteagent_tool_ast(file: str, text: str, *, require_handlers: bool = True) -> tuple[list[str], list[str]]:
     try:
         tree = ast.parse(text, filename=file)
     except SyntaxError:
@@ -717,15 +738,16 @@ def _liteagent_tool_ast(file: str, text: str) -> tuple[list[str], list[str]]:
         schema_err = _input_schema_error(params)
         if schema_err:
             errors.append(f"{file} tool {name!r}: {schema_err}")
-        fn_node = async_defs.get(name)
-        if fn_node is None:
-            errors.append(f"{file} tool {name!r} requires an async def {name}(args, invocation) function")
-        else:
-            pos_count = len(fn_node.args.posonlyargs) + len(fn_node.args.args)
-            min_args = pos_count - len(fn_node.args.defaults)
-            has_vararg = fn_node.args.vararg is not None
-            if min_args > 2 or (not has_vararg and pos_count < 2):
-                errors.append(f"{file} tool {name!r} must accept (args, invocation) as two positional arguments")
+        if require_handlers:
+            fn_node = async_defs.get(name)
+            if fn_node is None:
+                errors.append(f"{file} tool {name!r} requires an async def {name}(args, invocation) function")
+            else:
+                pos_count = len(fn_node.args.posonlyargs) + len(fn_node.args.args)
+                min_args = pos_count - len(fn_node.args.defaults)
+                has_vararg = fn_node.args.vararg is not None
+                if min_args > 2 or (not has_vararg and pos_count < 2):
+                    errors.append(f"{file} tool {name!r} must accept (args, invocation) as two positional arguments")
         names.append(name)
     return errors, names
 

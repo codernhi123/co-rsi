@@ -1751,3 +1751,257 @@ def test_c4_7_recipe_reports_named_worker_model_error_paths(tmp_path) -> None:
         normalize_recipe(bad_recipe, components=False, base_dir=tmp_path)
     paths = [err["path"] for err in exc_info.value.errors]
     assert "worker.models.research.provider" in paths
+
+
+# ---------------------------------------------------------------------------
+# Round-2 Critic Findings — Regressions & Deeper Contract Invariants
+# ---------------------------------------------------------------------------
+
+
+def test_r2_c1_1_rank_finalists_held_out_tie_at_zero_training_weight_favors_seed() -> None:
+    """C1-R2-1: With training_weight=0.0 and completed Val, a Val tie must favor seed over an overfitted contender."""
+    seed = SearchTree(("t1", "t2"), gap=GapRules(task_episodes=1)).plant_seed(
+        "snap-seed",
+        {"t1": Observation(Tally(1, 0), ("e1",)), "t2": Observation(Tally(1, 0), ("e2",))},
+    )
+    tree = SearchTree(("t1", "t2"), gap=GapRules(task_episodes=1))
+    tree.plant_seed(
+        "snap-seed",
+        {"t1": Observation(Tally(1, 0), ("e1",)), "t2": Observation(Tally(1, 0), ("e2",))},
+    )
+    draw = tree.draw()
+    assert draw is not None
+    placed = tree.place(
+        draw.number,
+        "attempt-00000001",
+        "snap-overfit",
+        {"t1": Observation(Tally(1, 1), ("c1",)), "t2": Observation(Tally(1, 1), ("c2",))},
+    )
+    assert not placed.node.dead
+    held_out = {
+        SEED: {"v1": Tally(1, 1)},
+        "attempt-00000001": {"v1": Tally(1, 1)},
+    }
+    ranked = rank_finalists(tree.node(SEED), [placed.node], held_out, training_weight=0.0)
+    assert ranked[0].node_id == SEED
+    assert seed.node_id == SEED
+
+
+def test_r2_c1_2_checkpoint_plan_import_rejects_omitted_gap_when_saved_gap_non_default() -> None:
+    """C1-R2-2: Omitted orchestrator.config.gap means default GapRules(task_episodes=4), incompatible with saved R=8."""
+    tree = SearchTree(("t1",), gap=GapRules(task_episodes=8))
+    tree.plant_seed("snap-seed", {"t1": Observation(Tally(8, 4), ("e1",))})
+    saved_state = {"tree": tree.to_state(), "phase": "train", "work": {}}
+    ctx = ImportContext(
+        source_config={"orchestrator": {"config": {"gap": {"task_episodes": 8}}}},
+        target_config={"orchestrator": {"config": {}}},
+        scoring_context_changed=False,
+    )
+    with pytest.raises(IncompatibleCheckpoint, match="gap"):
+        WallaceCheckpoint().plan_import(saved_state, ctx)
+
+
+def test_r2_c3_1_package_checks_accepts_full_shipped_liteagent_resources() -> None:
+    """C3-R2-1: package_checks must accept the real shipped LiteAgent RESOURCES package including tools/files.py."""
+    from pathlib import Path
+
+    from corsi.algorithm.wallace.checks import package_checks
+    from corsi.harness.liteagent import RESOURCES
+
+    res_root = Path(RESOURCES)
+    files: dict[str, bytes] = {}
+    for p in sorted(res_root.rglob("*")):
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".pyc", ".pyo"):
+            files[p.relative_to(res_root).as_posix()] = p.read_bytes()
+    assert "tools/files.py" in files
+    failures = package_checks("candidate", files, layout="liteagent", policy="code")
+    assert failures == [], f"Shipped LiteAgent package rejected: {failures}"
+
+
+def test_r2_c3_2_budget_abort_rail_stops_real_react_agent_and_skips_remaining_tools() -> None:
+    """C3-R2-2: When ResearchTaskTool hits BudgetExhausted inside real openjiuwen ReActAgent,
+    BudgetAbortRail must force-finish immediately: sibling tools and next LLM turn must NOT run."""
+    import asyncio
+    import contextlib
+
+    pytest.importorskip("openjiuwen.core.single_agent")
+    from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall
+    from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
+    from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
+
+    from corsi.algorithm.wallace.proposer.rails import BudgetAbortRail
+    from corsi.algorithm.wallace.proposer.subagent import ResearchTaskTool
+    from corsi.substrate.metering.llm_meter import BudgetExhausted
+
+    abort_box: list[BaseException] = []
+    sibling_calls: list[dict] = []
+    llm_turns: list[int] = []
+
+    class _ExplodingSubagent:
+        async def invoke(self, _payload):
+            raise BudgetExhausted("research budget exhausted")
+
+    async def _spawn():
+        return _ExplodingSubagent()
+
+    task_tool = ResearchTaskTool({"task_researcher": _spawn}, description="research", budget_abort=abort_box)
+
+    async def _sibling_fn(**kwargs):
+        sibling_calls.append(kwargs)
+        return "mutated"
+
+    sibling_tool = LocalFunction(
+        card=ToolCard(
+            name="commit_draft",
+            description="mutating sibling tool",
+            input_params={"type": "object", "properties": {}, "required": []},
+            parallel_safe=False,
+        ),
+        func=_sibling_fn,
+    )
+
+    class _ScriptedModel:
+        async def invoke(self, **_kw):
+            turn = len(llm_turns) + 1
+            llm_turns.append(turn)
+            if turn == 1:
+                return AssistantMessage(
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="tc-1",
+                            type="function",
+                            name="task_tool",
+                            arguments='{"subagent_type": "task_researcher", "task_description": "dig"}',
+                        ),
+                        ToolCall(
+                            id="tc-2",
+                            type="function",
+                            name="commit_draft",
+                            arguments="{}",
+                        ),
+                    ],
+                )
+            return AssistantMessage(content="should never reach turn 2")
+
+    async def _run():
+        agent = ReActAgent(card=AgentCard(name="test_proposer", description="test"))
+        agent.configure(ReActAgentConfig(max_iterations=5, prompt_template=[{"role": "system", "content": "sys"}]))
+        agent.ability_manager.add(task_tool.card)
+        agent.ability_manager.add(sibling_tool.card)
+        from openjiuwen.core.runner import Runner
+
+        for t in (task_tool, sibling_tool):
+            with contextlib.suppress(Exception):
+                Runner.resource_mgr.add_tool(t)
+        agent._llm = _ScriptedModel()
+        rail = BudgetAbortRail(abort_box)
+        await agent.register_rail(rail)
+        try:
+            await agent.invoke({"query": "propose"})
+        finally:
+            await agent.unregister_rail(rail)
+
+    asyncio.run(_run())
+    assert len(abort_box) == 1 and isinstance(abort_box[0], BudgetExhausted)
+    assert sibling_calls == [], f"Sibling tool ran after BudgetExhausted: {sibling_calls}"
+    assert len(llm_turns) == 1, f"LLM ran extra turns after BudgetExhausted: {llm_turns}"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "_g = getattr\ndef f(): return _g((), '__cla' + 'ss__')\n",
+        "import operator\ndef f(): return operator.attrgetter('__class__')(())\n",
+        "from asyncio import subprocess as sp\n",
+        "from asyncio import create_subprocess_exec as cse\nf = cse\n",
+        "import cProfile\ndef f(): cProfile.run('1+1')\n",
+        "import codecs\n_o = codecs.open\ndef f(): return _o('/etc/passwd')\n",
+        "from tools import shell\n",
+        "from runtime import workspace\n",
+    ],
+)
+def test_r2_c3_3_unsafe_code_blocks_round2_ast_bypasses(payload: str) -> None:
+    from corsi.algorithm.wallace.checks import _unsafe_code
+
+    assert _unsafe_code("tools/t.py", payload), f"AST safety gate missed Round-2 bypass: {payload}"
+
+
+def test_r2_c4_1_wallace_preset_loads_and_plans_cleanly(tmp_path) -> None:
+    """C4-R1: `orchestrator: {preset: wallace}` must expand AgentCoreClient-compatible worker defaults."""
+    import yaml
+
+    from corsi.application.experiment import load_experiment
+    from corsi.application.plan import build_plan
+
+    doc = {
+        "name": "test-wallace-preset",
+        "target": {"kind": "agent", "backend": "liteagent"},
+        "orchestrator": {"preset": "wallace"},
+        "evaluation": {"benchmark": {"use": "searchqa", "profile": "smoke"}},
+    }
+    p = tmp_path / "wallace_preset.yaml"
+    p.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    loaded = load_experiment(p)
+    assert loaded["config"]["orchestrator"]["use"] == "wallace"
+    planned = build_plan(p)
+    assert planned["algorithm"]["preset"] == "wallace"
+
+
+def test_r2_c4_2_resume_after_saved_stop_state_does_not_reopen_or_resubmit_work() -> None:
+    """C4-R2: Resuming when wallace:stop has authoritative state must NOT reopen WorkStream or re-submit work."""
+    tree = SearchTree(("t1",), gap=GapRules(task_episodes=1))
+    tree.plant_seed("snap-seed", {"t1": Observation(Tally(1, 0), ("e1",))})
+    saved_stop_state = {
+        "phase": "train",
+        "tree": tree.to_state(),
+        "work": {"pending-1": ["episode", SEED, "t1", 0]},
+        "attempts": {},
+        "admitted_snapshots": {},
+        "admitted_hashes": {},
+        "held_out": {},
+        "held_out_eval_ids": {},
+        "held_out_done_ordinals": {},
+        "held_out_failures": [],
+        "held_out_recovery_round": 0,
+        "stop_reason": "budget_exhausted",
+    }
+    records = {
+        "wallace:stop": {"reason": "budget_exhausted", "state": saved_stop_state},
+    }
+    opened_streams: list[str] = []
+
+    class _FakeRuntime:
+        config = {"primary_metric": "correct", "evaluation_options": {"repetitions": 1}, "run_seed": 0}
+        tasks = (SimpleNamespace(task_id="t1", split="train"),)
+
+        def view(self, _snap: str):
+            return SimpleNamespace(files={"prompts/system.md": b"Seed.\n"})
+
+        def load_record(self, key: str):
+            return records.get(key)
+
+        def record(self, key: str, value: Any):
+            records[key] = value
+
+        def stop_reason(self):
+            return "budget_exhausted"
+
+        def open_stream(self, name: str, *_a, **_kw):
+            opened_streams.append(name)
+            raise AssertionError(f"Must not reopen stream {name!r} after authoritative wallace:stop")
+
+        def search(self, name: str, *_a, **_kw):
+            opened_streams.append(name)
+            raise AssertionError(f"Must not reopen stream {name!r} after authoritative wallace:stop")
+
+        def finish_selected(self, winner, *_a, **kw):
+            return SimpleNamespace(reason=kw.get("reason", "budget_exhausted"), winner=winner)
+
+    ctx = SimpleNamespace(runtime=_FakeRuntime(), root="snap-seed", config={"gap": {"task_episodes": 1}})
+    run = _Run(ctx)
+    assert opened_streams == []
+    assert run.search is None
+    res = run.run()
+    assert opened_streams == []
+    assert res.reason == "budget_exhausted"

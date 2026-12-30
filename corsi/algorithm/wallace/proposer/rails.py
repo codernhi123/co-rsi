@@ -272,30 +272,32 @@ class WallaceAnomalyRail(ModelAnomalyDetectionRail):
 
 
 class BudgetAbortRail(AgentRail):
-    """Immediately re-raise BudgetExhausted captured inside a tool/subagent before more turns execute."""
+    """Immediately force-finish the ReAct loop when a tool/subagent hits BudgetExhausted."""
 
     priority = 100
 
-    def __init__(self, budget_abort: list[BudgetExhausted]) -> None:
+    def __init__(self, budget_abort: list[BaseException]) -> None:
         require_openjiuwen()
         super().__init__()
         self._budget_abort = budget_abort
 
-    def _raise_if_aborted(self) -> None:
-        if self._budget_abort:
-            raise self._budget_abort[0]
+    def _abort_if_exhausted(self, ctx: AgentCallbackContext) -> None:
+        if not self._budget_abort:
+            return
+        exc = self._budget_abort[0]
+        ctx.request_force_finish({"output": str(exc), "result_type": "error"})
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
-        _ = ctx
-        self._raise_if_aborted()
+        self._abort_if_exhausted(ctx)
+
+    async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
+        self._abort_if_exhausted(ctx)
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
-        _ = ctx
-        self._raise_if_aborted()
+        self._abort_if_exhausted(ctx)
 
     async def on_tool_exception(self, ctx: AgentCallbackContext) -> None:
-        _ = ctx
-        self._raise_if_aborted()
+        self._abort_if_exhausted(ctx)
 
 
 class AgentLog:

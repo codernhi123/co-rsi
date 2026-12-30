@@ -257,16 +257,18 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     )
         else:
             initial = self._start_measurement(SEED, self.root)
-        self.search = self._open_stream("wallace", initial)
-        restored, restored_stop = self._load_stream_state("wallace", self.search)
-        if restored is not None:
-            self._apply_restored_state(restored, stop_reason=restored_stop)
-            self._prune_unavailable_digests()
-        if has_saved_stop:
-            if isinstance(saved_stop.get("state"), dict):
-                self._apply_restored_state(saved_stop["state"], stop_reason=saved_stop["reason"])
-                self._restored_stop_state = True
-            else:
+        restored_authoritative_stop = has_saved_stop and isinstance(saved_stop.get("state"), dict)
+        if restored_authoritative_stop:
+            self.search = None
+            self._apply_restored_state(saved_stop["state"], stop_reason=saved_stop["reason"])
+            self._restored_stop_state = True
+        else:
+            self.search = self._open_stream("wallace", initial)
+            restored, restored_stop = self._load_stream_state("wallace", self.search)
+            if restored is not None:
+                self._apply_restored_state(restored, stop_reason=restored_stop)
+                self._prune_unavailable_digests()
+            if has_saved_stop:
                 self._set_stop_reason(saved_stop["reason"])
 
     def _set_stop_reason(self, reason: str | None) -> None:
@@ -495,19 +497,22 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
 
     def run(self):
         ran_work = False
-        searches = [self.search]
+        searches = [self.search] if self.search is not None else []
         current_stream: list[Any] = ["wallace", self.search]
         try:
+            if getattr(self, "_restored_stop_state", False):
+                return self._finish()
             if getattr(self, "_stop_reason", None):
-                if not getattr(self, "_restored_stop_state", False):
+                if self.search is not None:
                     self._apply_pending_frontier_bundle("wallace", self.search)
-                self._drain_search(self.search)
+                    self._drain_search(self.search)
             else:
                 ran_work = self._run_main_stream()
             self._run_held_out_recovery_streams(ran_work, searches, current_stream)
         except BudgetExhausted as exc:
             logger.info("[wallace] budget exhausted (%s); finalizing best candidate", exc)
-            self._apply_pending_frontier_bundle(current_stream[0], current_stream[1])
+            if current_stream[1] is not None:
+                self._apply_pending_frontier_bundle(current_stream[0], current_stream[1])
             self._persist_stop_reason(self.runtime.stop_reason() or "budget_exhausted")
             for search in searches:
                 self._drain_search(search)
@@ -521,6 +526,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if isinstance(pending_idx, int) and not isinstance(pending_idx, bool) and pending_idx > 0:
             self._publish_checkpoint(pending_idx)
             self.state["pending_checkpoint_index"] = None
+            self.state["pending_checkpoint_train_only"] = False
         while self.search.pending:
             ran_work = True
             successors = []
@@ -534,6 +540,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 if saved_pub_idx is not None:
                     self._publish_checkpoint(saved_pub_idx)
                     self.state["pending_checkpoint_index"] = None
+                    self.state["pending_checkpoint_train_only"] = False
                 continue
             delivered_keys = {result.key for result in completed}
             for result in completed:
