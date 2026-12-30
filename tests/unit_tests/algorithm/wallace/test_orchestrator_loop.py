@@ -2913,6 +2913,8 @@ def test_resume_branch_initial_stop_reason_finish_idempotency_recovery_and_diges
         },
         placements={},
         committed_decisions=[],
+        episodes=2,
+        stalled=0,
         imported_nodes=[],
         held_out={},
         held_out_eval_ids={},
@@ -3088,6 +3090,8 @@ def test_adversarial_round2_pending_frontier_stop_persistence_branch_stop_digest
         batches={},
         placements={},
         committed_decisions=[],
+        episodes=2,
+        stalled=0,
         imported_nodes=[],
         imported_evaluations=[],
         admitted_snapshots={rt_r2.root_snapshot_id: SEED},
@@ -3153,7 +3157,8 @@ def test_adversarial_round2_pending_frontier_stop_persistence_branch_stop_digest
     )
     assert out_r2["reason"] == "deadline"
     assert out_r2["selected_attempt"] == "attempt-00000001"
-    assert rt_r2.load_record("wallace:stop") == {"reason": "deadline"}
+    stop_r2 = rt_r2.load_record("wallace:stop")
+    assert isinstance(stop_r2, dict) and stop_r2["reason"] == "deadline" and isinstance(stop_r2.get("state"), dict)
 
     # --- Round2 #3: Persisted wallace:stop prevents re-executing pending attempt on resume with stop_reason=None ---
     rt_r3 = _InProcessRuntime(
@@ -3212,7 +3217,8 @@ def test_adversarial_round2_pending_frontier_stop_persistence_branch_stop_digest
             config={"gap": {"task_episodes": 1}, "held_out_episodes": 1},
         )
     )
-    assert rt_r4.load_record("wallace:stop") == {"reason": "cancelled"}
+    stop_r4 = rt_r4.load_record("wallace:stop")
+    assert isinstance(stop_r4, dict) and stop_r4["reason"] == "cancelled" and isinstance(stop_r4.get("state"), dict)
     init_r4 = rt_r4.load_record(_initial_key("wallace"))
     assert init_r4["stop_reason"] == "cancelled"
     # Resume with runtime.stop_reason() cleared must still finalize as "cancelled", not "wallace_search_done".
@@ -3315,3 +3321,78 @@ def test_adversarial_round2_pending_frontier_stop_persistence_branch_stop_digest
     )
     runner_m2._settle(SEED)
     assert runner_m2.tree.node(SEED) is None
+
+    # --- Round3 #1: Mid-step _refill() BudgetExhausted persists wallace:stop WITH in-memory settled winner ---
+    rt_mid = _InProcessRuntime(
+        tmp_path=tmp_path / "r3_midstep_refill_stop",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (False, "fail", "0"),
+        proposer_scripts={},
+        max_attempts=2,
+        layout="liteagent",
+    )
+    rt_mid.snapshots[cand_snap] = dict(_liteagent_seed_files(), **{"prompts/system.md": b"Winner.\n"})
+    rt_mid.terminal = lambda aid: {"status": "search_decided"} if aid == "attempt-00000001" else None  # type: ignore[method-assign]
+    rt_mid.record(_frontier_key("wallace", 0), copy.deepcopy(pre_state))
+    # Simulate _refill() after attempt-00000001 was already settled in-memory (post_state) hitting BudgetExhausted on draw 2.
+    mid_runner = object.__new__(_Run)
+    mid_runner.runtime = rt_mid
+    mid_runner.root = rt_mid.root_snapshot_id
+    mid_runner.metric = "correct"
+    mid_runner.tasks = ("t1",)
+    mid_runner.val_tasks = ()
+    mid_runner.options = normalize_config({"proposal_concurrency": 2, "digester_concurrency": 1})
+    mid_runner.state = copy.deepcopy(post_state)
+    mid_runner.tree = SearchTree.from_state(post_state["tree"])
+    mid_runner._stop_reason = None
+
+    def _boom_select_mid(*_a, **_kw):
+        rt_mid._stop_reason = "cancelled"
+        raise BudgetExhausted("cancelled")
+
+    rt_mid.compute = _boom_select_mid  # type: ignore[method-assign]
+    with pytest.raises(BudgetExhausted):
+        mid_runner._refill()
+    # Crash happened BEFORE frontier:1 or run:finished was written; resume with runtime.stop_reason()=None!
+    rt_mid._stop_reason = None
+    rt_mid.work_stream = lambda name, initial, window_size=None: SimpleNamespace(  # type: ignore[method-assign]
+        index=1,
+        pending=("attempt-00000001:episode:0:1",),
+        queued=(),
+        wait_completed=lambda: (_ for _ in ()).throw(AssertionError("Must not re-run pending work")),
+        cancel_pending=lambda: None,
+    )
+    out_mid = Orchestrator().run(
+        SimpleNamespace(runtime=rt_mid, root=rt_mid.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    )
+    assert out_mid["reason"] == "cancelled"
+    assert out_mid["selected_attempt"] == "attempt-00000001"
+
+    # --- Round3 #2: Branch startup crash between wallace:stop and wallace:initial:wallace does not re-run rebuild ---
+    rt_bs = _InProcessRuntime(
+        tmp_path=tmp_path / "r3_branch_stop_before_initial",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (False, "fail", "0"),
+        proposer_scripts={},
+        max_attempts=2,
+        layout="liteagent",
+    )
+    rt_bs.import_round = lambda _m: (1, copy.deepcopy(dict(pre_state, work={}, attempts={})))  # type: ignore[attr-defined]
+    rt_bs.record("wallace:stop", {"reason": "cancelled", "state": copy.deepcopy(dict(pre_state, work={}, attempts={}))})
+    select_calls_bs = {"count": 0}
+    orig_compute_bs = rt_bs.compute
+
+    def _forbid_select_bs(*a, **kw):
+        select_calls_bs["count"] += 1
+        return orig_compute_bs(*a, **kw)
+
+    rt_bs.compute = _forbid_select_bs  # type: ignore[method-assign]
+    out_bs = Orchestrator().run(
+        SimpleNamespace(runtime=rt_bs, root=rt_bs.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    )
+    assert select_calls_bs["count"] == 0
+    assert out_bs["reason"] == "cancelled"

@@ -195,6 +195,11 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         load_record = getattr(self.runtime, "load_record", None)
         record_fn = getattr(self.runtime, "record", None)
         saved_initial = load_record(_initial_key("wallace")) if callable(load_record) else None
+        saved_stop = load_record("wallace:stop") if callable(load_record) else None
+        has_saved_stop = (
+            isinstance(saved_stop, dict) and isinstance(saved_stop.get("reason"), str) and bool(saved_stop["reason"])
+        )
+        self._restored_stop_state = False
         if imported_state is not None:
             if isinstance(saved_initial, dict) and "requests" in saved_initial:
                 initial = decode(saved_initial.get("requests") or [])
@@ -206,6 +211,26 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     merged.update(imported_state)
                     self.state = merged
                     self.tree = SearchTree.from_state(self.state.get("tree"))
+            elif has_saved_stop:
+                if isinstance(saved_stop.get("state"), dict):
+                    self._apply_restored_state(saved_stop["state"], stop_reason=saved_stop["reason"])
+                    self._restored_stop_state = True
+                else:
+                    merged = dict(self.state)
+                    merged.update(imported_state)
+                    self.state = merged
+                    self.tree = SearchTree.from_state(self.state.get("tree"))
+                    self._set_stop_reason(saved_stop["reason"])
+                initial = []
+                if callable(record_fn) and (not callable(load_record) or load_record(_initial_key("wallace")) is None):
+                    record_fn(
+                        _initial_key("wallace"),
+                        {
+                            "requests": encode(initial),
+                            "state": copy.deepcopy(self.state),
+                            "stop_reason": self._stop_reason,
+                        },
+                    )
             else:
                 merged = dict(self.state)
                 merged.update(imported_state)
@@ -236,9 +261,12 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if restored is not None:
             self._apply_restored_state(restored, stop_reason=restored_stop)
             self._prune_unavailable_digests()
-        saved_stop = load_record("wallace:stop") if callable(load_record) else None
-        if isinstance(saved_stop, dict) and isinstance(saved_stop.get("reason"), str) and saved_stop["reason"]:
-            self._set_stop_reason(saved_stop["reason"])
+        if has_saved_stop:
+            if isinstance(saved_stop.get("state"), dict):
+                self._apply_restored_state(saved_stop["state"], stop_reason=saved_stop["reason"])
+                self._restored_stop_state = True
+            else:
+                self._set_stop_reason(saved_stop["reason"])
 
     def _set_stop_reason(self, reason: str | None) -> None:
         if reason:
@@ -249,10 +277,11 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if not reason:
             return
         self._set_stop_reason(reason)
+        self.state["tree"] = self.tree.to_state()
         load_record = getattr(self.runtime, "load_record", None)
         record_fn = getattr(self.runtime, "record", None)
         if callable(record_fn) and (not callable(load_record) or load_record("wallace:stop") is None):
-            record_fn("wallace:stop", {"reason": str(reason)})
+            record_fn("wallace:stop", {"reason": str(reason), "state": copy.deepcopy(self.state)})
 
     def _apply_restored_state(self, state: dict[str, Any], *, stop_reason: str | None = None) -> None:
         self.state = copy.deepcopy(state)
@@ -453,7 +482,8 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         current_stream: list[Any] = ["wallace", self.search]
         try:
             if getattr(self, "_stop_reason", None):
-                self._apply_pending_frontier_bundle("wallace", self.search)
+                if not getattr(self, "_restored_stop_state", False):
+                    self._apply_pending_frontier_bundle("wallace", self.search)
                 self._drain_search(self.search)
             else:
                 ran_work = self._run_main_stream()
@@ -977,8 +1007,8 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     parent = self.tree.node(draw.derived_from)
                 except BudgetExhausted:
                     reason = self.runtime.stop_reason() or "budget_exhausted"
-                    self._persist_stop_reason(reason)
                     self.state.setdefault("placements", {})[node_id] = dict(rejected=True, reason=reason)
+                    self._persist_stop_reason(reason)
                     terminal_fn = getattr(self.runtime, "terminal", None)
                     if not callable(terminal_fn) or terminal_fn(node_id) is None:
                         self.runtime.finish_attempt(node_id, "failed", reason, stage="select")
