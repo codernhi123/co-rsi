@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Wallace RSI ResearchSubagent, ResearchTaskTool, and HistoryService-backed read_node_harness."""
+"""Wallace RSI ResearchSubagent, ResearchTaskTool, and StateView-backed read_node_harness."""
 
 from __future__ import annotations
 
@@ -108,11 +108,11 @@ _TASK_PARAMETERS = {
 
 
 class HistoryQueryError(RuntimeError):
-    """Raised when Co-RSI HistoryService returns an explicit error (e.g. query/char budget exhausted)."""
+    """Raised when reading snapshot state from Co-RSI fails."""
 
 
 def query_history_text(history_query: Any, request: dict[str, Any], *, max_pages: int = 32) -> str | None:
-    """Read paginated text from Co-RSI ``HistoryQuery.query``; raises ``HistoryQueryError`` on service errors."""
+    """Read paginated text from a legacy history-query adapter; raises ``HistoryQueryError`` on errors."""
     if history_query is None:
         return None
     chunks: list[str] = []
@@ -123,10 +123,10 @@ def query_history_text(history_query: Any, request: dict[str, Any], *, max_pages
             payload["offset"] = offset
         resp = history_query.query(payload)
         if not isinstance(resp, dict):
-            raise HistoryQueryError(f"unexpected HistoryService response: {type(resp).__name__}")
+            raise HistoryQueryError(f"unexpected state query response: {type(resp).__name__}")
         if "error" in resp:
             err = str(resp.get("error") or "unknown error")
-            logger.warning("[wallace.subagent] HistoryService query error (%s): %s", request.get("kind"), err)
+            logger.warning("[wallace.subagent] state query error (%s): %s", request.get("kind"), err)
             raise HistoryQueryError(err)
         chunks.append(str(resp.get("content") or ""))
         nxt = resp.get("next_offset")
@@ -137,7 +137,7 @@ def query_history_text(history_query: Any, request: dict[str, Any], *, max_pages
 
 
 def read_snapshot_files(history_query: Any, snapshot_id: str) -> dict[str, bytes] | None:
-    """Read all Scope-visible files of a recorded Train snapshot via RunState StateView or HistoryService."""
+    """Read all Scope-visible files of a recorded Train snapshot via RunState StateView."""
     if history_query is None:
         return None
     view_fn = getattr(history_query, "view", None)
@@ -178,7 +178,7 @@ def read_node_harness(
     layout: str = "auto",
     cache: dict[str, dict[str, bytes]] | None = None,
 ) -> str:
-    """Read one node's harness items through Co-RSI HistoryService (zero host filesystem access)."""
+    """Read one node's harness items through Co-RSI StateView (zero host filesystem access)."""
     if surface and surface not in SURFACE_NAMES:
         return f"No surface {surface!r}; the surfaces are: {', '.join(SURFACE_NAMES)}."
     snapshot_id = node_snapshots.get(node_id)

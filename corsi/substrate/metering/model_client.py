@@ -52,7 +52,7 @@ class _OpenAICompatFallbackModel:
             **kwargs,
         }
         if self._max_tokens is not None:
-            req["max_tokens"] = self._max_tokens
+            req.setdefault("max_tokens", self._max_tokens)
         if self._temperature is not None:
             req.setdefault("temperature", self._temperature)
         if self._client is not None:
@@ -369,6 +369,9 @@ class AgentCoreClient:
                     if role not in allowed_roles:
                         raise KeyError(role)
                     if "content" not in message:
+                        if role == "assistant" and message.get("tool_calls"):
+                            normalized.append({**message, "content": ""})
+                            continue
                         raise KeyError("content")
                     normalized.append(dict(message))
                 return await self.model.invoke(messages=normalized, **kwargs)

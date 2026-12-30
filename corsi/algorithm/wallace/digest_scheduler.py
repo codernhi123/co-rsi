@@ -271,8 +271,15 @@ class _DigestSchedulerMixin:
             if node is None:
                 return ""
             for item_ev in node.evidence.values():
-                if item_ev.observed.evaluation_ids:
-                    return str(item_ev.observed.evaluation_ids[0])
+                for eid in item_ev.observed.evaluation_ids:
+                    if not eid:
+                        continue
+                    try:
+                        raw = self.runtime.evaluation_report(str(eid))
+                        if isinstance(operator_feedback(raw), dict):
+                            return str(eid)
+                    except (KeyError, ValueError, OSError, InvalidEvaluationResult):
+                        continue
             return ""
 
         by_snapshot = {node.snapshot_id: node for node in self.tree.nodes}
@@ -304,16 +311,77 @@ class _DigestSchedulerMixin:
         if not queue or available <= 0:
             return []
 
-        indexed = sorted(enumerate(queue), key=lambda pair: (int(pair[1].get("priority", 1)), pair[0]))
-        take_indices = {idx for idx, _ in indexed[:available]}
-        batch_entries = [entry for idx, entry in indexed[:available]]
-        self.state["digest_queue"] = [entry for idx, entry in enumerate(queue) if idx not in take_indices]
+        retries = self.state.setdefault("digest_retries", {})
+        while queue and available > 0:
+            indexed = sorted(enumerate(queue), key=lambda pair: (int(pair[1].get("priority", 1)), pair[0]))
+            take_indices = {idx for idx, _ in indexed[:available]}
+            batch_entries = [entry for idx, entry in indexed[:available]]
+            queue[:] = [entry for idx, entry in enumerate(queue) if idx not in take_indices]
 
+            batch_payload, dispatched_entries, node_files = self._prepare_digest_batch(batch_entries, retries)
+            if not batch_payload:
+                continue
+
+            owner_attempt = self._digest_owner_attempt(dispatched_entries)
+            if owner_attempt is None:
+                return []
+            owner_attempt, anchor_node, anchor_eval_id = self._anchor_for_owner(owner_attempt)
+            if anchor_node is None or not anchor_eval_id:
+                for entry in dispatched_entries:
+                    entry_key = entry.get("key")
+                    if entry_key:
+                        retries[entry_key] = _MAX_DIGEST_RETRIES
+                continue
+            try:
+                raw_anchor_report = self.runtime.evaluation_report(anchor_eval_id)
+                anchor_report = operator_feedback(raw_anchor_report)
+            except (KeyError, ValueError, OSError, InvalidEvaluationResult):
+                anchor_report = None
+            if not isinstance(anchor_report, dict):
+                for entry in dispatched_entries:
+                    entry_key = entry.get("key")
+                    if entry_key:
+                        retries[entry_key] = _MAX_DIGEST_RETRIES
+                continue
+            seq = int(self.state.get("digest_seq") or 0) + 1
+            self.state["digest_seq"] = seq
+            digest_call_id = f"digest-{seq:08d}"
+            anchor_view = self.runtime.view(anchor_node.snapshot_id)
+            extra_inputs: dict[str, Any] = dict(
+                wallace_parent_snapshot_id=anchor_node.snapshot_id,
+                wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
+                wallace_primary_metric=str(self.metric or ""),
+                wallace_digest_batch=batch_payload,
+                wallace_node_files=node_files,
+                wallace_digester_concurrency=cap,
+            )
+            key = f"{digest_call_id}:diagnose"
+            self.state.get("work")[key] = ("diagnose", digest_call_id, None, None)
+            in_flight_map[key] = list(dispatched_entries)
+            return [
+                dict(
+                    kind="compute",
+                    key=key,
+                    slot="diagnose",
+                    role="diagnose",
+                    target_snapshot_id=anchor_node.snapshot_id,
+                    request=DiagnoseInput(
+                        parent=anchor_view,
+                        rollout=anchor_report,
+                        stage_notes=extra_inputs,
+                    ),
+                )
+            ]
+        return []
+
+    def _prepare_digest_batch(
+        self,
+        batch_entries: list[dict[str, Any]],
+        retries: dict[str, int],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, bytes]]]:
         batch_payload: list[dict[str, Any]] = []
         dispatched_entries: list[dict[str, Any]] = []
-        retries = self.state.setdefault("digest_retries", {})
         node_files: dict[str, dict[str, bytes]] = {}
-
         for entry in batch_entries:
             eval_id = entry.get("eval_id")
             node_id = entry.get("node_id")
@@ -363,60 +431,7 @@ class _DigestSchedulerMixin:
                         node_files[node_id] = dict(self.runtime.view(target_node.snapshot_id).files)
                     except (KeyError, ValueError, OSError, AttributeError):
                         node_files[node_id] = {}
-
-        if not batch_payload:
-            return []
-
-        owner_attempt = self._digest_owner_attempt(dispatched_entries)
-        if owner_attempt is None:
-            return []
-        owner_attempt, anchor_node, anchor_eval_id = self._anchor_for_owner(owner_attempt)
-        if anchor_node is None or not anchor_eval_id:
-            for entry in dispatched_entries:
-                entry_key = entry.get("key")
-                if entry_key:
-                    retries[entry_key] = _MAX_DIGEST_RETRIES
-            return []
-        seq = int(self.state.get("digest_seq") or 0) + 1
-        self.state["digest_seq"] = seq
-        digest_call_id = f"digest-{seq:08d}"
-        try:
-            raw_anchor_report = self.runtime.evaluation_report(anchor_eval_id)
-            anchor_report = operator_feedback(raw_anchor_report)
-        except (KeyError, ValueError, OSError, InvalidEvaluationResult):
-            anchor_report = None
-        if not isinstance(anchor_report, dict):
-            for entry in dispatched_entries:
-                entry_key = entry.get("key")
-                if entry_key:
-                    retries[entry_key] = _MAX_DIGEST_RETRIES
-            return []
-        anchor_view = self.runtime.view(anchor_node.snapshot_id)
-        extra_inputs: dict[str, Any] = dict(
-            wallace_parent_snapshot_id=anchor_node.snapshot_id,
-            wallace_wrapper=self.state.get("wrapper") or dict(prefix=[], suffix=[]),
-            wallace_primary_metric=str(self.metric or ""),
-            wallace_digest_batch=batch_payload,
-            wallace_node_files=node_files,
-            wallace_digester_concurrency=cap,
-        )
-        key = f"{digest_call_id}:diagnose"
-        self.state.get("work")[key] = ("diagnose", digest_call_id, None, None)
-        in_flight_map[key] = list(dispatched_entries)
-        return [
-            dict(
-                kind="compute",
-                key=key,
-                slot="diagnose",
-                role="diagnose",
-                target_snapshot_id=anchor_node.snapshot_id,
-                request=DiagnoseInput(
-                    parent=anchor_view,
-                    rollout=anchor_report,
-                    stage_notes=extra_inputs,
-                ),
-            )
-        ]
+        return batch_payload, dispatched_entries, node_files
 
     def _diagnose_done(self, result) -> None:
         in_flight_entries = self.state.setdefault("digest_in_flight", {}).pop(result.key, [])

@@ -279,7 +279,7 @@ class WallaceAgentProposer(OptimizeOperator):
     ) -> None:
         primary_model = getattr(ctx, "llm", None) or getattr(ctx, "model", None)
         if primary_model is None:
-            raise ValueError("WallaceAgentProposer requires ctx.llm/ctx.model capability")
+            raise ValueError("WallaceAgentProposer requires ctx.llm capability")
         asyncio.run(
             self._optimize_async(
                 candidate,

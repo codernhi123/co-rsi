@@ -439,3 +439,44 @@ def test_runtime_work_stream_rejects_invalid_l2_params(tmp_path: Path) -> None:
     assert stream.champion_generation == 0
     assert not hasattr(stream, "state")
     kernel.scheduling_ledger.close()
+
+
+def test_work_stream_drain_cancelled_swallows_budget_exhausted_on_resume(tmp_path: Path) -> None:
+    """WorkStream.drain_cancelled (called from __init__ on resume) must settle BudgetExhausted
+    retiring handles just like cancel_pending() does, so resume_run never crashes after stop-with-cancel."""
+    from corsi.substrate.metering.llm_meter import BudgetExhausted
+
+    kernel = _make_tick_kernel(tmp_path)
+    initial = [_work_req("a", ticks=1), _work_req("b", ticks=20)]
+    stream = _make_stream(kernel, "budget-cancel", initial)
+    done = stream.wait_completed()
+    assert [row.key for row in done] == ["a"]
+    stream.commit(cancel=["b"])
+    stream.drain_cancelled()
+    kernel.coordinator.close()
+    kernel.scheduling_ledger.close()
+
+    # Reopen stream where started retired handle 'b' raises BudgetExhausted("cancelled") on settle_cancelled=True.
+    kernel2 = _make_tick_kernel(tmp_path)
+
+    class _RetiringBudgetHandle:
+        def result(self):
+            raise BudgetExhausted("cancelled")
+
+    def _submit_budget_fail(_managed_key, _req, settle_cancelled):
+        assert settle_cancelled is True
+        return _RetiringBudgetHandle()
+
+    kernel2.coordinator.wait_any = lambda handles: next(iter(handles))  # type: ignore[method-assign]
+    stream2 = WorkStream(
+        "budget-cancel",
+        initial,
+        kernel=kernel2,
+        open_streams=set(),
+        submit_work=_submit_budget_fail,
+        is_started=lambda _mk, _r: True,
+        validate_request=lambda r: dict(r),
+    )
+    assert stream2.index == 1
+    assert stream2.pending == ()
+    kernel2.scheduling_ledger.close()

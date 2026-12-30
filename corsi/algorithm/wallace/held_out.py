@@ -197,6 +197,10 @@ class _HeldOutMixin:
 
     def _finish(self):
         active_stop = getattr(self, "_stop_reason", None) or self.state.get("stop_reason") or self.runtime.stop_reason()
+        if active_stop:
+            persist_stop = getattr(self, "_persist_stop_reason", None)
+            if callable(persist_stop):
+                persist_stop(active_stop)
         finish_reason = active_stop or "wallace_search_done"
         placements = self.state.setdefault("placements", {})
         committed = set(self.state.get("committed_decisions") or ())

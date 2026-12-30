@@ -270,7 +270,11 @@ def test_adapt_messages_none_content_and_tool_calls_json_encoding():
 
     msgs = _adapt_messages(
         [
-            {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "name": "f", "arguments": {"x": 1, "ok": True}}]},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "1", "name": "f", "arguments": {"x": 1, "ok": True}}],
+            },
             {"role": "tool", "tool_call_id": "1", "content": None},
         ]
     )
@@ -321,3 +325,53 @@ def test_openai_compat_fallback_preserves_tool_calls_and_reasoning():
     res = asyncio.run(fallback.invoke(messages=[{"role": "user", "content": "hi"}]))
     assert res.tool_calls == fake_tc
     assert res.reasoning_content == "thinking..."
+
+
+def test_openai_compat_fallback_respects_per_call_max_tokens_and_assistant_tool_calls_without_content():
+    import asyncio
+    from types import SimpleNamespace
+
+    from corsi.substrate.metering.model_client import AgentCoreClient, _OpenAICompatFallbackModel
+
+    seen_reqs: list[dict] = []
+
+    class _RecordingCompletions:
+        async def create(self, **kwargs):
+            seen_reqs.append(dict(kwargs))
+            return SimpleNamespace(
+                model="gpt-4o",
+                usage=SimpleNamespace(prompt_tokens=4, completion_tokens=2),
+                choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=[]))],
+            )
+
+    fallback = _OpenAICompatFallbackModel(
+        model="gpt-4o",
+        api_base="https://api.example.com/v1",
+        api_key="k",
+        timeout=10,
+        max_tokens=4096,
+        temperature=None,
+    )
+    fallback._client = SimpleNamespace(chat=SimpleNamespace(completions=_RecordingCompletions()))
+
+    # Per-call max_tokens overrides configured default 4096; omitted uses default 4096.
+    asyncio.run(fallback.invoke(messages=[{"role": "user", "content": "hi"}], max_tokens=128))
+    asyncio.run(fallback.invoke(messages=[{"role": "user", "content": "hi"}]))
+    assert seen_reqs[0]["max_tokens"] == 128
+    assert seen_reqs[1]["max_tokens"] == 4096
+
+    # AgentCoreClient fallback path allows assistant tool_calls messages without "content" (while rejecting bare user).
+    client = object.__new__(AgentCoreClient)
+    client.model = fallback
+    asyncio.run(
+        client.invoke(
+            messages=[
+                {"role": "user", "content": "run tool"},
+                {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f"}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": "res"},
+            ]
+        )
+    )
+    assert seen_reqs[2]["messages"][1]["content"] == ""
+    with pytest.raises(KeyError, match="content"):
+        asyncio.run(client.invoke(messages=[{"role": "user"}]))

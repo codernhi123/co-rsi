@@ -215,8 +215,10 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     initial = self._rebuild_imported_work()
                 except BudgetExhausted as exc:
                     logger.info("[wallace] budget exhausted during branch startup (%s); finalizing best candidate", exc)
-                    self._set_stop_reason(self.runtime.stop_reason() or "budget_exhausted")
+                    self._persist_stop_reason(self.runtime.stop_reason() or "budget_exhausted")
                     initial = []
+                if not initial and self.runtime.stop_reason():
+                    self._persist_stop_reason(self.runtime.stop_reason())
                 self.state["tree"] = self.tree.to_state()
                 if callable(record_fn) and (not callable(load_record) or load_record(_initial_key("wallace")) is None):
                     record_fn(
@@ -234,19 +236,42 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if restored is not None:
             self._apply_restored_state(restored, stop_reason=restored_stop)
             self._prune_unavailable_digests()
+        saved_stop = load_record("wallace:stop") if callable(load_record) else None
+        if isinstance(saved_stop, dict) and isinstance(saved_stop.get("reason"), str) and saved_stop["reason"]:
+            self._set_stop_reason(saved_stop["reason"])
 
     def _set_stop_reason(self, reason: str | None) -> None:
         if reason:
             self._stop_reason = str(reason)
             self.state["stop_reason"] = self._stop_reason
 
+    def _persist_stop_reason(self, reason: str | None) -> None:
+        if not reason:
+            return
+        self._set_stop_reason(reason)
+        load_record = getattr(self.runtime, "load_record", None)
+        record_fn = getattr(self.runtime, "record", None)
+        if callable(record_fn) and (not callable(load_record) or load_record("wallace:stop") is None):
+            record_fn("wallace:stop", {"reason": str(reason)})
+
     def _apply_restored_state(self, state: dict[str, Any], *, stop_reason: str | None = None) -> None:
         self.state = copy.deepcopy(state)
         self.state["digest_sync_failures"] = 0
         self.tree = SearchTree.from_state(self.state.get("tree"))
-        eff_stop = stop_reason or self.state.get("stop_reason")
+        eff_stop = stop_reason or self.state.get("stop_reason") or getattr(self, "_stop_reason", None)
         if isinstance(eff_stop, str) and eff_stop:
             self._set_stop_reason(eff_stop)
+
+    def _apply_pending_frontier_bundle(self, name: str, stream) -> bool:
+        """Restore an uncommitted write-ahead frontier bundle if step ``stream.index`` crashed before commit."""
+        if stream is None:
+            return False
+        stream_index = int(getattr(stream, "index", 0) or 0)
+        existing = self._load_frontier_bundle(name, stream_index)
+        if existing is None:
+            return False
+        self._apply_restored_state(existing["state"], stop_reason=_unwrap_frontier_stop(existing))
+        return True
 
     def _open_stream(self, name: str, initial: list[dict[str, Any]]):
         return self.runtime.work_stream(name, initial, window_size=self.options.get("window_size"))
@@ -343,6 +368,9 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         for nid in self.state.get("committed_decisions") or ():
             if nid != SEED:
                 imported_nodes.add(str(nid))
+        for nid in self.state.get("placements") or ():
+            if nid != SEED:
+                imported_nodes.add(str(nid))
         for batch in (self.state.get("batches") or {}).values():
             if isinstance(batch, dict):
                 for row in (batch.get("tasks") or {}).values():
@@ -422,161 +450,184 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
     def run(self):
         ran_work = False
         searches = [self.search]
+        current_stream: list[Any] = ["wallace", self.search]
         try:
             if getattr(self, "_stop_reason", None):
+                self._apply_pending_frontier_bundle("wallace", self.search)
                 self._drain_search(self.search)
-                return self._finish()
-            pending_idx = self.state.get("pending_checkpoint_index")
-            if isinstance(pending_idx, int) and not isinstance(pending_idx, bool) and pending_idx > 0:
-                self._publish_checkpoint(pending_idx)
-                self.state["pending_checkpoint_index"] = None
-            while self.search.pending:
-                ran_work = True
-                successors = []
-                completed = self.search.wait_completed()
-                replayed, saved_stopped, saved_pub_idx = self._replay_saved_decision("wallace", self.search)
-                if replayed:
-                    if saved_stopped:
-                        self._drain_search(self.search)
-                        break
-                    if saved_pub_idx is not None:
-                        self._publish_checkpoint(saved_pub_idx)
-                        self.state["pending_checkpoint_index"] = None
-                    continue
-                delivered_keys = {result.key for result in completed}
-                for result in completed:
-                    work_item = self.state.get("work").pop(result.key)
-                    stage, node_id, task, ordinal = work_item
-                    if stage == "episode":
-                        self.state["digest_sync_failures"] = 0
-                        successors.extend(self._episode_done(result, node_id, task, ordinal))
-                    elif stage == "held_out":
-                        successors.extend(self._held_out_done(result, node_id, ordinal))
-                    elif stage == "diagnose":
-                        self._diagnose_done(result)
-                    else:
-                        self.state["digest_sync_failures"] = 0
-                        successors.extend(self._operator_done(result, node_id, stage))
-                    if self.state.get("phase") == "train":
-                        successors.extend(self._refill())
-                stop = self.runtime.stop_reason()
-                if stop:
-                    self._set_stop_reason(stop)
-                    remaining = (set(self.search.pending) | set(getattr(self.search, "queued", ()))) - delivered_keys
-                    self._commit_stream(
-                        "wallace",
-                        self.search,
-                        successors=[],
-                        cancel=sorted(remaining),
-                        stop_reason=stop,
-                    )
-                    self._drain_search(self.search)
-                    break
-                if self._should_start_held_out(successors):
-                    successors.extend(self._start_held_out())
-                publish_idx: int | None = None
-                if self._checkpoint_dirty:
-                    self._checkpoint_dirty = False
-                    publish_idx = int(self.state.get("checkpoint_index") or 0) + 1
-                    self.state["checkpoint_index"] = publish_idx
-                    self.state["pending_checkpoint_index"] = publish_idx
-                self._commit_stream("wallace", self.search, successors=successors, publish_idx=publish_idx)
-                if publish_idx is not None:
-                    self._publish_checkpoint(publish_idx)
-                    self.state["pending_checkpoint_index"] = None
-            while True:
-                load_record = getattr(self.runtime, "load_record", None)
-                record_fn = getattr(self.runtime, "record", None)
-                recovery_round = int(self.state.get("held_out_recovery_round") or 0) + 1
-                rec_name = f"wallace-held-out-recovery-{recovery_round}"
-                saved_rec_init = load_record(_initial_key(rec_name)) if callable(load_record) else None
-                has_saved_rec = isinstance(saved_rec_init, dict) and "requests" in saved_rec_init
-                if has_saved_rec:
-                    rec_requests = decode(saved_rec_init.get("requests") or [])
-                    rec_state = (
-                        copy.deepcopy(saved_rec_init["state"])
-                        if isinstance(saved_rec_init.get("state"), dict)
-                        else dict(self.state)
-                    )
-                else:
-                    can_recover = (
-                        not ran_work
-                        and self.state.get("phase") == "held_out"
-                        and bool(self.state.get("held_out_failures"))
-                    )
-                    stopped = bool(getattr(self, "_stop_reason", None) or self.runtime.stop_reason())
-                    if not can_recover or stopped:
-                        break
-                    rec_requests, rec_work = self._build_held_out_recovery_requests(
-                        list(self.state.get("held_out_failures") or ()),
-                        recovery_round,
-                    )
-                    if not rec_requests:
-                        break
-                    rec_state = copy.deepcopy(self.state)
-                    rec_state["held_out_failures"] = []
-                    rec_state["held_out_recovery_round"] = recovery_round
-                    rec_state["work"] = rec_work
-                    rec_state["tree"] = self.tree.to_state()
-                    if callable(record_fn):
-                        record_fn(
-                            _initial_key(rec_name),
-                            {"requests": encode(rec_requests), "state": copy.deepcopy(rec_state)},
-                        )
-                rec_search = self._open_stream(rec_name, rec_requests)
-                searches.append(rec_search)
-                rec_restored, rec_stop = self._load_stream_state(rec_name, rec_search)
-                if rec_restored is not None:
-                    self._apply_restored_state(rec_restored, stop_reason=rec_stop)
-                else:
-                    self.state = rec_state
-                    self.tree = SearchTree.from_state(self.state.get("tree"))
-                if not rec_search.pending:
-                    continue
-                rec_index = int(getattr(rec_search, "index", 0) or 0)
-                if (getattr(self, "_stop_reason", None) or self.runtime.stop_reason()) and self._load_frontier_bundle(
-                    rec_name, rec_index
-                ) is None:
-                    self._set_stop_reason(getattr(self, "_stop_reason", None) or self.runtime.stop_reason())
-                    self._drain_search(rec_search)
-                    break
-                while rec_search.pending:
-                    ran_work = True
-                    successors = []
-                    completed_rec = rec_search.wait_completed()
-                    replayed_rec, saved_rec_stop, _ = self._replay_saved_decision(rec_name, rec_search)
-                    if replayed_rec:
-                        if saved_rec_stop:
-                            self._drain_search(rec_search)
-                            break
-                        continue
-                    delivered_rec = {result.key for result in completed_rec}
-                    for result in completed_rec:
-                        work_item = self.state.get("work").pop(result.key)
-                        _, node_id, _, ordinal = work_item
-                        successors.extend(self._held_out_done(result, node_id, ordinal, recovery_round=recovery_round))
-                    rec_now_stop = self.runtime.stop_reason()
-                    if rec_now_stop:
-                        self._set_stop_reason(rec_now_stop)
-                        rem_rec = (set(rec_search.pending) | set(getattr(rec_search, "queued", ()))) - delivered_rec
-                        self._commit_stream(
-                            rec_name,
-                            rec_search,
-                            successors=[],
-                            cancel=sorted(rem_rec),
-                            stop_reason=rec_now_stop,
-                        )
-                        self._drain_search(rec_search)
-                        break
-                    self._commit_stream(rec_name, rec_search, successors=successors)
+            else:
+                ran_work = self._run_main_stream()
+            self._run_held_out_recovery_streams(ran_work, searches, current_stream)
         except BudgetExhausted as exc:
             logger.info("[wallace] budget exhausted (%s); finalizing best candidate", exc)
-            self._set_stop_reason(self.runtime.stop_reason() or "budget_exhausted")
+            self._apply_pending_frontier_bundle(current_stream[0], current_stream[1])
+            self._persist_stop_reason(self.runtime.stop_reason() or "budget_exhausted")
             for search in searches:
                 self._drain_search(search)
         for search in searches:
             self._drain_search(search)
         return self._finish()
+
+    def _run_main_stream(self) -> bool:
+        ran_work = False
+        pending_idx = self.state.get("pending_checkpoint_index")
+        if isinstance(pending_idx, int) and not isinstance(pending_idx, bool) and pending_idx > 0:
+            self._publish_checkpoint(pending_idx)
+            self.state["pending_checkpoint_index"] = None
+        while self.search.pending:
+            ran_work = True
+            successors = []
+            completed = self.search.wait_completed()
+            replayed, saved_stopped, saved_pub_idx = self._replay_saved_decision("wallace", self.search)
+            if replayed:
+                if saved_stopped:
+                    self._persist_stop_reason(getattr(self, "_stop_reason", None))
+                    self._drain_search(self.search)
+                    break
+                if saved_pub_idx is not None:
+                    self._publish_checkpoint(saved_pub_idx)
+                    self.state["pending_checkpoint_index"] = None
+                continue
+            delivered_keys = {result.key for result in completed}
+            for result in completed:
+                work_item = self.state.get("work").pop(result.key)
+                stage, node_id, task, ordinal = work_item
+                if stage == "episode":
+                    self.state["digest_sync_failures"] = 0
+                    successors.extend(self._episode_done(result, node_id, task, ordinal))
+                elif stage == "held_out":
+                    successors.extend(self._held_out_done(result, node_id, ordinal))
+                elif stage == "diagnose":
+                    self._diagnose_done(result)
+                else:
+                    self.state["digest_sync_failures"] = 0
+                    successors.extend(self._operator_done(result, node_id, stage))
+                if self.state.get("phase") == "train":
+                    successors.extend(self._refill())
+            stop = self.runtime.stop_reason()
+            if stop:
+                self._set_stop_reason(stop)
+                remaining = (set(self.search.pending) | set(getattr(self.search, "queued", ()))) - delivered_keys
+                self._commit_stream(
+                    "wallace",
+                    self.search,
+                    successors=[],
+                    cancel=sorted(remaining),
+                    stop_reason=stop,
+                )
+                self._persist_stop_reason(stop)
+                self._drain_search(self.search)
+                break
+            if self._should_start_held_out(successors):
+                successors.extend(self._start_held_out())
+            publish_idx: int | None = None
+            if self._checkpoint_dirty:
+                self._checkpoint_dirty = False
+                publish_idx = int(self.state.get("checkpoint_index") or 0) + 1
+                self.state["checkpoint_index"] = publish_idx
+                self.state["pending_checkpoint_index"] = publish_idx
+            self._commit_stream("wallace", self.search, successors=successors, publish_idx=publish_idx)
+            if publish_idx is not None:
+                self._publish_checkpoint(publish_idx)
+                self.state["pending_checkpoint_index"] = None
+        return ran_work
+
+    def _run_held_out_recovery_streams(
+        self,
+        ran_work: bool,
+        searches: list[Any],
+        current_stream: list[Any],
+    ) -> None:
+        while True:
+            load_record = getattr(self.runtime, "load_record", None)
+            record_fn = getattr(self.runtime, "record", None)
+            recovery_round = int(self.state.get("held_out_recovery_round") or 0) + 1
+            rec_name = f"wallace-held-out-recovery-{recovery_round}"
+            saved_rec_init = load_record(_initial_key(rec_name)) if callable(load_record) else None
+            has_saved_rec = isinstance(saved_rec_init, dict) and "requests" in saved_rec_init
+            if has_saved_rec:
+                rec_requests = decode(saved_rec_init.get("requests") or [])
+                rec_state = (
+                    copy.deepcopy(saved_rec_init["state"])
+                    if isinstance(saved_rec_init.get("state"), dict)
+                    else dict(self.state)
+                )
+            else:
+                can_recover = (
+                    not ran_work and self.state.get("phase") == "held_out" and bool(self.state.get("held_out_failures"))
+                )
+                stopped = bool(getattr(self, "_stop_reason", None) or self.runtime.stop_reason())
+                if not can_recover or stopped:
+                    break
+                rec_requests, rec_work = self._build_held_out_recovery_requests(
+                    list(self.state.get("held_out_failures") or ()),
+                    recovery_round,
+                )
+                if not rec_requests:
+                    break
+                rec_state = copy.deepcopy(self.state)
+                rec_state["held_out_failures"] = []
+                rec_state["held_out_recovery_round"] = recovery_round
+                rec_state["work"] = rec_work
+                rec_state["tree"] = self.tree.to_state()
+                if callable(record_fn):
+                    record_fn(
+                        _initial_key(rec_name),
+                        {"requests": encode(rec_requests), "state": copy.deepcopy(rec_state)},
+                    )
+            rec_search = self._open_stream(rec_name, rec_requests)
+            searches.append(rec_search)
+            current_stream[0], current_stream[1] = rec_name, rec_search
+            rec_restored, rec_stop = self._load_stream_state(rec_name, rec_search)
+            if rec_restored is not None:
+                self._apply_restored_state(rec_restored, stop_reason=rec_stop)
+            else:
+                self.state = rec_state
+                self.tree = SearchTree.from_state(self.state.get("tree"))
+                if getattr(self, "_stop_reason", None):
+                    self.state["stop_reason"] = self._stop_reason
+            if not rec_search.pending:
+                continue
+            if getattr(self, "_stop_reason", None):
+                self._apply_pending_frontier_bundle(rec_name, rec_search)
+                self._drain_search(rec_search)
+                break
+            rec_index = int(getattr(rec_search, "index", 0) or 0)
+            if self.runtime.stop_reason() and self._load_frontier_bundle(rec_name, rec_index) is None:
+                self._persist_stop_reason(self.runtime.stop_reason())
+                self._drain_search(rec_search)
+                break
+            while rec_search.pending:
+                ran_work = True
+                successors = []
+                completed_rec = rec_search.wait_completed()
+                replayed_rec, saved_rec_stop, _ = self._replay_saved_decision(rec_name, rec_search)
+                if replayed_rec:
+                    if saved_rec_stop:
+                        self._persist_stop_reason(getattr(self, "_stop_reason", None))
+                        self._drain_search(rec_search)
+                        break
+                    continue
+                delivered_rec = {result.key for result in completed_rec}
+                for result in completed_rec:
+                    work_item = self.state.get("work").pop(result.key)
+                    _, node_id, _, ordinal = work_item
+                    successors.extend(self._held_out_done(result, node_id, ordinal, recovery_round=recovery_round))
+                rec_now_stop = self.runtime.stop_reason()
+                if rec_now_stop:
+                    self._set_stop_reason(rec_now_stop)
+                    rem_rec = (set(rec_search.pending) | set(getattr(rec_search, "queued", ()))) - delivered_rec
+                    self._commit_stream(
+                        rec_name,
+                        rec_search,
+                        successors=[],
+                        cancel=sorted(rem_rec),
+                        stop_reason=rec_now_stop,
+                    )
+                    self._persist_stop_reason(rec_now_stop)
+                    self._drain_search(rec_search)
+                    break
+                self._commit_stream(rec_name, rec_search, successors=successors)
 
     def _start_measurement(self, node_id: str, snapshot_id: str) -> list[dict[str, Any]]:
         tasks = {task: dict(checkpoint=0, pending=0, episodes=[]) for task in self.tasks}
@@ -681,6 +732,9 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 inherited.append(task)
         if node_id == SEED:
             if not any(obs.tally.measured for obs in observations.values()):
+                runtime = getattr(self, "runtime", None)
+                if runtime is not None and runtime.stop_reason():
+                    return
                 raise InvalidEvaluationResult("Wallace RSI seed produced no measured episodes")
             self.tree.plant_seed(job.get("snapshot"), observations)
             if self.state.get("wrapper") is None:
@@ -923,8 +977,11 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     parent = self.tree.node(draw.derived_from)
                 except BudgetExhausted:
                     reason = self.runtime.stop_reason() or "budget_exhausted"
+                    self._persist_stop_reason(reason)
                     self.state.setdefault("placements", {})[node_id] = dict(rejected=True, reason=reason)
-                    self.runtime.finish_attempt(node_id, "failed", reason, stage="select")
+                    terminal_fn = getattr(self.runtime, "terminal", None)
+                    if not callable(terminal_fn) or terminal_fn(node_id) is None:
+                        self.runtime.finish_attempt(node_id, "failed", reason, stage="select")
                     raise
             else:
                 draw_number = self.tree.next_draw_number

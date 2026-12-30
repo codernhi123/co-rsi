@@ -203,7 +203,7 @@ class WallaceDigester(DiagnoseOperator):
                 or getattr(ctx, "model", None)
             )
             if bound_model is None:
-                raise RuntimeError("WallaceDigester requires a metered ctx.llm/ctx.model to digest episodes")
+                raise RuntimeError("WallaceDigester requires a metered ctx.llm to digest episodes")
             llm_model = BoundOpenJiuwenModel(bound_model)
             chat_client = BoundChatModel(llm_model)
 
