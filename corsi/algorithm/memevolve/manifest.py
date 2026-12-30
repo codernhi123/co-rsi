@@ -9,4 +9,17 @@ CHECKPOINTS = {
     "memevolve": "corsi.algorithm.memevolve.checkpoint",
 }
 
-OPERATORS = ()
+OPERATORS = (
+    (
+        "diagnose",
+        "memevolve_analyzer",
+        "corsi.algorithm.memevolve.operators.diagnose.analyzer",
+        "MemEvolveAnalyzer",
+    ),
+    (
+        "optimize",
+        "memevolve_generator",
+        "corsi.algorithm.memevolve.operators.optimize.proposal",
+        "MemEvolveGenerator",
+    ),
+)

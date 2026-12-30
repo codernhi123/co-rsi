@@ -140,7 +140,7 @@ def _resolve_scope(
     strategy = policy["strategy"]
     if strategy in METHODS:
         open_scope = allows_open_scope(METHOD_FLOWS[strategy])
-        if strategy in ("skillopt", "evo_harness"):
+        if strategy in ("skillopt", "evo_harness", "skilladam", "memevolve"):
             paths = _editable_paths()
         elif not open_scope:
             if not isinstance(instruction_file, str) or not instruction_file:
@@ -162,7 +162,7 @@ def _resolve_scope(
                     )
         else:
             paths = _editable_paths()
-        if open_scope and any(not ahe_path_allowed(profile, path) for path in paths):
+        if (open_scope or strategy == "memevolve") and any(not ahe_path_allowed(profile, path) for path in paths):
             raise ValueError("Executable/config resources require trusted_model_gateway")
         readonly = _resolve_readonly_specificity(
             paths,
@@ -727,8 +727,11 @@ def compile_policy(
             },
             "opro": {"diagnose": "opro_history", "optimize": "opro_text"},
             "skillopt": {"diagnose": "skillopt_reflection", "optimize": "skillopt_update"},
+            "skilladam": {"diagnose": "skilladam_memory", "optimize": "skilladam_proposal"},
             "evo_harness": {"diagnose": "evo_harness_reflection", "optimize": "evo_harness_curator"},
             "evoprompt": {"optimize": "evoprompt_evolver"},
+            "dynamic_cheatsheet": {"optimize": "dc_curator"},
+            "memevolve": {"diagnose": "memevolve_analyzer", "optimize": "memevolve_generator"},
             "dgm": {"diagnose": "dgm_reflection", "optimize": "direct_llm_patch"},
             "hyperagents": {"diagnose": "hyperagents_meta_reflect", "optimize": "direct_llm_patch"},
             "meta_harness": {"diagnose": "meta_harness_diagnose", "optimize": "direct_llm_patch"},
@@ -738,6 +741,8 @@ def compile_policy(
             "modular_rsi": {"diagnose": "modular_rsi_diagnoser", "optimize": "modular_rsi_editor"},
             "autosaddler": {"diagnose": "autosaddler_diagnoser", "optimize": "autosaddler_editor"},
             "harness2": {"diagnose": "harness2_proposer", "optimize": "harness2_editor"},
+            "textgrad": {"diagnose": "textgrad_backward", "optimize": "textgrad_updater"},
+            "miprov2": {"diagnose": "miprov2_proposer", "optimize": "miprov2_composer"},
         }[strategy]
         from corsi.application.experiment import _merge, _validate_operator_binding
         from corsi.harness.registry import harness

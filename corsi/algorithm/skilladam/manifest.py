@@ -9,4 +9,17 @@ CHECKPOINTS = {
     "skilladam": "corsi.algorithm.skilladam.checkpoint",
 }
 
-OPERATORS = ()
+OPERATORS = (
+    (
+        "diagnose",
+        "skilladam_memory",
+        "corsi.algorithm.skilladam.operators.diagnose.memory",
+        "IssueTracker",
+    ),
+    (
+        "optimize",
+        "skilladam_proposal",
+        "corsi.algorithm.skilladam.operators.optimize.proposal",
+        "SkillProposal",
+    ),
+)

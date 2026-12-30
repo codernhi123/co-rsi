@@ -24,6 +24,8 @@ NORMAL_ENDINGS = {
     "modular_rsi": ("modular_evolution_completed",),
     "autosaddler": ("max_iterations", "max_rollouts"),
     "harness2": ("stream_finished", "attempt_limit"),
+    "textgrad": ("max_epochs", "attempt_limit"),
+    "miprov2": ("max_trials", "attempt_limit"),
 }
 
 METHOD_FLOWS = {
@@ -46,6 +48,8 @@ METHOD_FLOWS = {
     "modular_rsi": "modular_rsi",
     "autosaddler": "autosaddler",
     "harness2": "harness2",
+    "textgrad": "textgrad",
+    "miprov2": "miprov2",
 }
 FLOW_STRATEGIES = {flow: strategy for strategy, flow in METHOD_FLOWS.items()}
 METHODS = frozenset(METHOD_FLOWS)

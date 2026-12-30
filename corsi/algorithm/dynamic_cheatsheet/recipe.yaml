@@ -1,12 +1,39 @@
+# Merge into a complete Recipe with Prompt-only Scope (exactly one editable UTF-8 prompt file:
+# e.g. prompts/system.md in inline_block mode or prompts/cheatsheet.md in standalone mode),
+# nonempty Train and Validation splits (repetitions=1), and a model-capable Worker.
+# Target must load the edited prompt/cheatsheet file from the evaluated snapshot.
 scope_limit:
-  editable: [prompt]
-  readonly: any
+  editable:
+  - prompt
+  readonly: []
 orchestrator:
   use: dynamic_cheatsheet
-  config: {}
+  config:
+    max_epochs: 1
+    shuffle: false
+    max_num_rounds: 1
+    storage_mode: auto
+    cheatsheet_header: '## Cheatsheet'
+    initial_cheatsheet: (empty)
+    val_every_n_steps: null
+    select_best_val: false
+    max_sheet_chars: 16000
+    max_evidence_chars: 24000
+    max_trace_chars: 4000
+    max_parse_retries: 1
   operators:
     optimize:
-      module: corsi.algorithm.dynamic_cheatsheet.operators.optimize.curator
-      name: Curator
+      use: dc_curator
+      config:
+        objective: Curate a reusable Dynamic Cheatsheet from public Train attempts.
+        max_sheet_chars: 16000
+        max_evidence_chars: 24000
     filter:
       use: resource_guard
+      config:
+        required_entries: {}
+loop:
+  max_attempts: 32
+  stage_timeout: 3600
+  max_retries: 0
+  run_seed: 42

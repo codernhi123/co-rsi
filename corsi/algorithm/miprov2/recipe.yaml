@@ -1,0 +1,58 @@
+# Merge into a complete Recipe with Prompt-only Scope (editable UTF-8 prompt file(s)),
+# nonempty Train and Validation splits, and a model-capable Worker for Step 2 proposal.
+# Editable scope: scope.editable: [prompt], scope.readonly: [] (e.g. prompts/system.md).
+# Set max_bootstrapped_demos: 0 and max_labeled_demos: 0 for Zero-shot MIPROv2.
+# Target must load the edited prompt file(s) from the evaluated snapshot.
+scope_limit:
+  editable:
+  - prompt
+  readonly: []
+orchestrator:
+  use: miprov2
+  config:
+    auto: null
+    max_bootstrapped_demos: 4
+    max_labeled_demos: 4
+    num_candidates: null
+    num_instruct_candidates: null
+    num_fewshot_candidates: null
+    num_trials: null
+    minibatch: true
+    minibatch_size: 35
+    minibatch_full_eval_steps: 5
+    bootstrap_pool_size: null
+    metric_threshold: null
+    data_aware_proposer: true
+    program_aware_proposer: true
+    fewshot_aware_proposer: true
+    tip_aware_proposer: true
+    view_data_batch_size: 10
+    max_summary_batches: 10
+    n_startup_trials: 10
+    tpe_gamma: 0.25
+    tpe_prior_weight: 1.0
+    tpe_multivariate: true
+    max_demo_chars: 2000
+    max_evidence_chars: 24000
+    demo_section_header: '## Examples'
+  operators:
+    diagnose:
+      use: miprov2_proposer
+      config: {}
+    optimize:
+      use: miprov2_composer
+      config:
+        objective: Jointly optimize prompt instructions and few-shot demonstrations via MIPROv2.
+        optimization_object:
+          kind: instruction
+          paths:
+          - prompts/system.md
+    filter:
+      use: resource_guard
+      config:
+        required_entries: {}
+loop:
+  max_attempts: 12
+  stage_timeout: 3600
+  max_retries: 0
+  run_seed: 42

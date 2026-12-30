@@ -701,6 +701,24 @@
         "tests/system_tests/algorithm/dynamic_cheatsheet/test_dynamic_cheatsheet.py"
       ],
       "live_env": []
+    },
+    "algo-textgrad": {
+      "sources": [
+        "corsi/algorithm/textgrad/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/algorithm/textgrad/test_textgrad_runtime.py"
+      ],
+      "live_env": []
+    },
+    "algo-miprov2": {
+      "sources": [
+        "corsi/algorithm/miprov2/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/algorithm/miprov2/test_miprov2_runtime.py"
+      ],
+      "live_env": []
     }
   }
 }

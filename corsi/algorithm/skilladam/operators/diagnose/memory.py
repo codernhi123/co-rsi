@@ -1,93 +1,124 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Update optimization memory after a paired Train decision."""
+"""SkillAdam Momentum update operator (Diagnose stage) maintaining structured problem memory."""
+
+from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from typing import Any
 
+from corsi.algorithm.skilladam import momentum, prompt_templates
+from corsi.algorithm.skilladam.config import (
+    DEFAULT_FAILURE_TYPES,
+    DEFAULT_METRIC_INTERPRETATION,
+    DEFAULT_VENDOR_PROMPT,
+)
 from corsi.contracts.interfaces import DiagnoseOperator
 from corsi.contracts.models import DiagnosisReport
-from corsi.orchestration.operator.shared.structured_prompt import invoke
+from corsi.orchestration.worker_capability import invoke_worker
 from corsi.substrate.configuration import fields
 
 
-def _parse_rows(reply):
-    text = reply.strip()
-    opening, _, rest = text.partition("\n")
-    body, _, closing = rest.rpartition("\n")
-    if opening.strip().lower() in ("```", "```json") and closing.strip() == "```":
-        text = body
-    rows = json.loads(text)
+def _parse_actions(reply: str) -> list[dict[str, Any]]:
+    cleaned = prompt_templates.strip_code_fence(reply)
+    rows = json.loads(cleaned)
     if not isinstance(rows, list):
-        raise ValueError("Expected a JSON array of issue updates")
-    return rows
+        raise ValueError("Expected a JSON array of momentum action updates")
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _decode_skill_text(snapshot, path: str | None) -> str:
+    if not path:
+        return ""
+    entry = snapshot.files.get(path)
+    if entry is None:
+        return ""
+    raw = entry.content if hasattr(entry, "content") else entry
+    if not isinstance(raw, (bytes, bytearray)):
+        return ""
+    try:
+        return bytes(raw).decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
 
 
 class IssueTracker(DiagnoseOperator):
+    """Update SkillAdam MomentumTracker memory after each paired Train gate decision."""
+
+    implementation_dependencies = (momentum, prompt_templates)
     required_capabilities = ("model",)
     train_only_context = True
 
     @staticmethod
     def normalize_config(config, *, base_dir):
-        return fields(config, {})
+        return fields(config or {}, {})
 
     def run(self, request, ctx):
-        parent = request.parent
+        notes = dict(getattr(request, "stage_notes", None) or {})
         focus_paths = tuple(getattr(request, "focus_paths", ()) or ())
-        stage_notes = dict(getattr(request, "stage_notes", None) or {})
-        return self._track_input(parent, ctx, focus_paths=focus_paths, stage_notes=stage_notes)
+        if focus_paths and not notes.get("path"):
+            notes["path"] = focus_paths[0]
+        return self.diagnose(request.parent, request.rollout, ctx, stage_notes=notes)
 
-    # The managed Operator signature requires an instance method.
-    def diagnose(self, parent, rollout, ctx):
+    def diagnose(self, parent, rollout, ctx, *, stage_notes=None):  # noqa: PLR6301
         del rollout
-        return self._track_input(parent, ctx, focus_paths=(), stage_notes={})
+        if stage_notes is not None:
+            data = dict(stage_notes)
+        else:
+            raw_inputs = getattr(ctx, "inputs", None)
+            data = dict(raw_inputs) if isinstance(raw_inputs, Mapping) else {}
+        step = int(data.get("step", 0))
+        accepted = bool(data.get("accepted", False))
+        gains = data.get("gains") if isinstance(data.get("gains"), Mapping) else {}
+        patch_info = data.get("patch") if isinstance(data.get("patch"), Mapping) else {}
+        proposed_patch = str(patch_info.get("patch") or "")
+        proposal_reasoning = str(patch_info.get("reasoning") or "")
+        trajectories = list(data.get("trajectories") or ())
 
-    def _track_input(self, parent, ctx, *, focus_paths, stage_notes):  # noqa: PLR6301
-        cfg = dict(getattr(ctx, "config", None) or {})
-        path = focus_paths[0] if focus_paths else str(stage_notes.get("path") or cfg.get("path") or "")
-        memory_in = dict(stage_notes.get("memory") or {})
-        budget = int(cfg.get("budget", stage_notes.get("budget", 1)))
-        patch_attempts = int(cfg.get("patch_attempts", stage_notes.get("patch_attempts", 1)))
-        train = list(stage_notes.get("train") or ())
-        step = int(cfg.get("step", stage_notes.get("step", 0)))
-        accepted = bool(cfg.get("accepted", stage_notes.get("accepted", False)))
-        gains = dict(stage_notes.get("gains") or {})
-        patch = dict(stage_notes.get("patch") or {})
-        data = dict(
-            path=path,
-            memory=memory_in,
-            budget=budget,
-            patch_attempts=patch_attempts,
-            train=train,
-            step=step,
+        tracker = momentum.MomentumTracker.from_dict(data.get("memory"))
+        tracker.set_iteration(step)
+
+        current_skill = str(data.get("current_skill") or "") or _decode_skill_text(parent, data.get("path"))
+        messages = prompt_templates.build_momentum_messages(
+            current_skill=current_skill,
+            tracker_state_text=tracker.render_for_agent_input(),
+            trajectories=trajectories,
+            proposed_patch=proposed_patch,
+            proposal_reasoning=proposal_reasoning,
             accepted=accepted,
             gains=gains,
-            patch=patch,
+            vendor_prompt=str(data.get("vendor_prompt") or DEFAULT_VENDOR_PROMPT),
+            metric_interpretation=str(data.get("metric_interpretation") or DEFAULT_METRIC_INTERPRETATION),
+            failure_types=list(data.get("failure_types") or DEFAULT_FAILURE_TYPES),
         )
-        reply = invoke(ctx, "skilladam-memory", (
-            "Maintain agent skill issue memory from the supplied Train trajectories, proposal, and gate outcome. "
-            "Return only a JSON list of objects with label, description, evidence, status (open or resolved), "
-            "and approach. Reuse stable labels, reopen recurrent problems, and record attempted solutions."
-        ), data)
+
+        if ctx.record is not None:
+            ctx.record("skilladam-memory-input", {"messages": messages, "step": step})
+        reply, _ = invoke_worker(
+            ctx,
+            "skilladam-memory-response",
+            messages=messages,
+            error_artifact="skilladam-memory-error",
+        )
+
         try:
-            rows = _parse_rows(reply)
-        except ValueError as error:
-            ctx.record("skilladam-memory-parse-error", {"reason": str(error)})
-            rows = []
-        memory = dict(memory_in)
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            label = row.get("label")
-            if not isinstance(label, str) or not label.strip():
-                continue
-            issue = dict(memory.get(label, {}))
-            for key in ("description", "evidence", "status"):
-                value = row.get(key)
-                if isinstance(value, str) and (key != "status" or value in ("open", "resolved")):
-                    issue[key] = value
-            approach = row.get("approach")
-            if isinstance(approach, str) and approach.strip():
-                issue["attempts"] = [*issue.get("attempts", []), dict(
-                    step=step, approach=approach, accepted=accepted,
-                )]
-            memory[label] = issue
-        return DiagnosisReport(parent.snapshot_id, json.dumps(memory, ensure_ascii=False))
+            actions = _parse_actions(reply)
+        except ValueError as exc:
+            if ctx.record is not None:
+                ctx.record("skilladam-memory-parse-error", {"reason": str(exc)})
+            actions = []
+
+        applied_results: list[str] = []
+        for action in actions:
+            try:
+                applied_results.append(tracker.apply_action(action))
+            except ValueError as exc:
+                applied_results.append(f"error:{exc}")
+
+        tracker.fill_gate_result(accepted)
+        if ctx.record is not None:
+            ctx.record(
+                "skilladam-memory-applied",
+                {"step": step, "action_count": len(actions), "results": applied_results},
+            )
+        return DiagnosisReport(parent.snapshot_id, json.dumps(tracker.to_dict(), ensure_ascii=False))

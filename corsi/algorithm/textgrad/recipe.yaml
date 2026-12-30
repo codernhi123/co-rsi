@@ -1,0 +1,57 @@
+# Merge into a complete Recipe with Prompt-only Scope (editable UTF-8 prompt file(s)),
+# nonempty Train and Validation splits (when run_validation=true), and a model-capable Worker.
+# Editable scope: scope.editable: [prompt], scope.readonly: [] (e.g. prompts/system.md).
+# Direct Workspace Recipes may alternatively declare explicit UTF-8 text or single code files in scope.editable.
+# Target must load the edited prompt file(s) from the evaluated snapshot.
+scope_limit:
+  editable:
+  - prompt
+  readonly: []
+orchestrator:
+  use: textgrad
+  config:
+    max_epochs: 3
+    batch_size: 3
+    steps_per_epoch: 4
+    shuffle: true
+    run_validation: true
+    val_every_n_steps: 1
+    backward_hops: 2
+    gradient_reduction: sum
+    skip_perfect_samples: false
+    perfect_score_threshold: null
+    momentum_window: 0
+    gradient_memory: 0
+    constraints: []
+    in_context_examples: []
+    role_description: structured system prompt to a somewhat capable language model that specifies the behavior and strategies for the task
+    new_variable_tags:
+    - <IMPROVED_VARIABLE>
+    - </IMPROVED_VARIABLE>
+    max_parse_retries: 2
+    max_evidence_chars: 24000
+    max_trace_chars: 3000
+  operators:
+    diagnose:
+      use: textgrad_backward
+      config: {}
+    optimize:
+      use: textgrad_updater
+      config:
+        objective: Improve reusable task-solving prompts using textual gradients.
+        optimization_object:
+          kind: instruction
+          paths:
+          - prompts/system.md
+    filter:
+      use: resource_guard
+      config:
+        required_entries: {}
+    gate:
+      use: simple_hillclimb_gate
+      config: {}
+loop:
+  max_attempts: 12
+  stage_timeout: 3600
+  max_retries: 0
+  run_seed: 42

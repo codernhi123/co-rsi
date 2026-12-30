@@ -120,6 +120,8 @@ def test_every_algorithm_has_one_recipe_and_its_own_orchestrator():
         "modular_rsi",
         "hgm",
         "harness2",
+        "textgrad",
+        "miprov2",
     }
     assert load("hgm").module_name == "corsi.algorithm.hgm.orchestrator"
     assert load("skilladam").module_name == "corsi.algorithm.skilladam.orchestrator"
@@ -145,6 +147,8 @@ _ORCHESTRATED_ALGORITHMS = (
     "hyperagents",
     "modular_rsi",
     "harness2",
+    "textgrad",
+    "miprov2",
 )
 
 

@@ -1,10 +1,59 @@
+# MemEvolve meta-evolves Agent memory systems via 4-phase analysis/generation/validation
+# and a two-stage multi-objective tournament.
+# Supported targets:
+#   - LiteAgent provider_code mode: edits rails/memory.py, middleware/memory_store.json, and agent.yaml (code + config).
+#   - Legacy declarative mode: edits memory/entries.json and memory/retrieval.json (Direct Recipe).
 scope_limit:
-  editable: [config]
+  editable:
+  - code
+  - config
   readonly: any
 orchestrator:
   use: memevolve
-  config: {}
+  config:
+    batch_size: 4
+    candidates: 3
+    finalists: 2
+    resample: 2
+    rounds: 1
+    evolution_mode: auto
+    selection_mode: pareto
+    pareto_weights:
+    - 0.6
+    - 0.25
+    - 0.15
+    creativity_index: 0.5
+    per_candidate_analysis: true
+    clear_storage_per_round: true
+    max_fix_attempts: 2
+    smoke_eval_size: 0
+    validate_on_val: false
+    max_evidence_chars: 24000
+    max_trace_chars: 3000
+    max_memory_entries: 64
+    rail_path: rails/memory.py
+    store_path: middleware/memory_store.json
+    agent_config_path: agent.yaml
   operators:
+    diagnose:
+      use: memevolve_analyzer
+      config:
+        max_evidence_chars: 24000
+        max_trace_chars: 3000
     optimize:
-      module: corsi.algorithm.memevolve.operators.optimize.proposal
-      name: MemoryProposal
+      use: memevolve_generator
+      config:
+        objective: Meta-evolve Agent memory architecture and distilled memory store from Train evidence.
+        max_fix_attempts: 2
+        max_evidence_chars: 24000
+        max_trace_chars: 3000
+        max_memory_entries: 64
+    filter:
+      use: resource_guard
+      config:
+        required_entries: {}
+loop:
+  max_attempts: 9
+  stage_timeout: 3600
+  max_retries: 0
+  run_seed: 42

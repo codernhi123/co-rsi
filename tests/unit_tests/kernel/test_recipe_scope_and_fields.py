@@ -89,8 +89,13 @@ def test_algorithm_scope_limit_enforcement_full_recipe_rejection_and_frozen_bypa
     assert load_scope_limit("ace") == {"editable": ["prompt"], "readonly": []}
     assert load_scope_limit("opro") == {"editable": ["prompt"], "readonly": []}
     assert load_scope_limit("skillopt") == {"editable": ["skill"], "readonly": []}
+    assert load_scope_limit("skilladam") == {"editable": ["skill"], "readonly": "any"}
     assert load_scope_limit("evo_harness") == {"editable": ["skill"], "readonly": []}
     assert load_scope_limit("evoprompt") == {"editable": ["prompt"], "readonly": []}
+    assert load_scope_limit("textgrad") == {"editable": ["prompt"], "readonly": []}
+    assert load_scope_limit("miprov2") == {"editable": ["prompt"], "readonly": []}
+    assert load_scope_limit("dynamic_cheatsheet") == {"editable": ["prompt"], "readonly": []}
+    assert load_scope_limit("memevolve") == {"editable": ["code", "config"], "readonly": "any"}
     open_algos = (
         "ahe",
         "arbor",
@@ -198,6 +203,11 @@ def test_orchestrator_seed_retirement_and_frozen_exception(tmp_path):
             "darwinx",
             "autosaddler",
             "harness2",
+            "textgrad",
+            "miprov2",
+            "skilladam",
+            "dynamic_cheatsheet",
+            "memevolve",
             "artifact_group",
         }
     )
@@ -210,7 +220,20 @@ def test_orchestrator_seed_retirement_and_frozen_exception(tmp_path):
 
 @pytest.mark.parametrize(
     "method",
-    ["arbor", "evoprompt", "adas", "modular_rsi", "darwinx", "autosaddler", "harness2"],
+    [
+        "arbor",
+        "evoprompt",
+        "adas",
+        "modular_rsi",
+        "darwinx",
+        "autosaddler",
+        "harness2",
+        "textgrad",
+        "miprov2",
+        "skilladam",
+        "dynamic_cheatsheet",
+        "memevolve",
+    ],
 )
 def test_unified_experiment_plan_and_normalize_idempotent(tmp_path, method):
     from corsi.application.experiment import plan_experiment
@@ -227,6 +250,10 @@ def test_unified_experiment_plan_and_normalize_idempotent(tmp_path, method):
             "readonly": [],
             "modules": {"instruction": ["prompts/system.md"], "core": ["runtime/agent.py"]},
         }
+    elif method == "skilladam":
+        cfg_doc["scope"] = {"editable": ["skill"], "readonly": ["prompt"]}
+    elif method == "memevolve":
+        cfg_doc["scope"] = {"editable": ["code", "config"], "readonly": ["prompt"]}
     cfg_path = tmp_path / f"{method}.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg_doc, sort_keys=False), encoding="utf-8")
     plan_dir = tmp_path / f"plan-{method}"

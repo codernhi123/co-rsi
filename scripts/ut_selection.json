@@ -804,6 +804,9 @@
         "corsi/algorithm/autosaddler/checkpoint.py",
         "corsi/algorithm/skilladam/checkpoint.py",
         "corsi/algorithm/memevolve/checkpoint.py",
+        "corsi/algorithm/dynamic_cheatsheet/checkpoint.py",
+        "corsi/algorithm/textgrad/checkpoint.py",
+        "corsi/algorithm/miprov2/checkpoint.py",
         "corsi/algorithm/harness2/checkpoint.py"
       ],
       "tests": [
@@ -1071,7 +1074,8 @@
     },
     "skilladam-recipe-layout": {
       "sources": [
-        "corsi/algorithm/skilladam/"
+        "corsi/algorithm/skilladam/",
+        "examples/searchqa/variants/liteagent-searchqa-skilladam.yaml"
       ],
       "tests": [
         "tests/unit_tests/algorithm/skilladam/test_skilladam.py",
@@ -1080,7 +1084,8 @@
     },
     "memevolve-recipe-layout": {
       "sources": [
-        "corsi/algorithm/memevolve/"
+        "corsi/algorithm/memevolve/",
+        "examples/searchqa/variants/liteagent-searchqa-memevolve.yaml"
       ],
       "tests": [
         "tests/unit_tests/algorithm/memevolve/test_memevolve.py",
@@ -1089,10 +1094,31 @@
     },
     "dynamic-cheatsheet-recipe-layout": {
       "sources": [
-        "corsi/algorithm/dynamic_cheatsheet/"
+        "corsi/algorithm/dynamic_cheatsheet/",
+        "examples/searchqa/variants/liteagent-searchqa-dynamic-cheatsheet.yaml"
       ],
       "tests": [
         "tests/unit_tests/algorithm/dynamic_cheatsheet/test_curator.py",
+        "tests/unit_tests/orchestration/common/test_operator_layout.py"
+      ]
+    },
+    "textgrad-recipe-and-experiment": {
+      "sources": [
+        "corsi/algorithm/textgrad/",
+        "examples/searchqa/variants/liteagent-searchqa-textgrad.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/algorithm/textgrad/test_textgrad.py",
+        "tests/unit_tests/orchestration/common/test_operator_layout.py"
+      ]
+    },
+    "miprov2-recipe-and-experiment": {
+      "sources": [
+        "corsi/algorithm/miprov2/",
+        "examples/searchqa/variants/liteagent-searchqa-miprov2.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/algorithm/miprov2/test_miprov2.py",
         "tests/unit_tests/orchestration/common/test_operator_layout.py"
       ]
     },

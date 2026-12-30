@@ -5,6 +5,15 @@ ORCHESTRATORS = {
     "dynamic_cheatsheet": "corsi.algorithm.dynamic_cheatsheet.orchestrator",
 }
 
-CHECKPOINTS = {}
+CHECKPOINTS = {
+    "dynamic_cheatsheet": "corsi.algorithm.dynamic_cheatsheet.checkpoint",
+}
 
-OPERATORS = ()
+OPERATORS = (
+    (
+        "optimize",
+        "dc_curator",
+        "corsi.algorithm.dynamic_cheatsheet.operators.optimize.curator",
+        "Curator",
+    ),
+)
