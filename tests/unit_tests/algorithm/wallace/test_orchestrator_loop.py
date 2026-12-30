@@ -18,10 +18,18 @@ from corsi.algorithm.wallace.checkpoint import CHECKPOINT
 from corsi.algorithm.wallace.operators.diagnose.wallace_digester import WallaceDigester
 from corsi.algorithm.wallace.operators.filter.wallace_package_guard import WallacePackageGuard
 from corsi.algorithm.wallace.operators.optimize.wallace_proposer import WallaceAgentProposer
-from corsi.algorithm.wallace.orchestrator import Orchestrator, _frontier_key
+from corsi.algorithm.wallace.orchestrator import Orchestrator, _frontier_key, _unwrap_frontier_state
 from corsi.algorithm.wallace.tree import BLANK_ROOT, SEED
 from corsi.contracts.interfaces import CandidateWorkspace
-from corsi.contracts.models import DiagnoseInput, EditReceipt, EditTask, FilterInput, OperatorContext
+from corsi.contracts.models import (
+    DiagnoseInput,
+    EditReceipt,
+    EditTask,
+    FilterInput,
+    OperatorContext,
+    ScopeView,
+    UnifiedDiff,
+)
 from corsi.contracts.validation import InvalidOperatorOutput, validate_diagnosis
 from corsi.kernel.evaluation.evaluator import operator_feedback
 from corsi.substrate.metering.llm_meter import BudgetExhausted
@@ -389,7 +397,9 @@ class _InProcessRuntime:
 
         self.history_query = _InProcessHistoryQuery(self.snapshots)
         self.state = SimpleNamespace(
-            diff=lambda snap_id, against=None: SimpleNamespace(files=()),
+            diff=lambda snap_id, against=None: UnifiedDiff(
+                base_snapshot_id=str(against or ""), target_snapshot_id=str(snap_id), files=()
+            ),
             view=self.view,
         )
         self.model = _ScriptedBoundModel(proposer_scripts, digester_seen=self.digester_seen)
@@ -458,10 +468,10 @@ class _InProcessRuntime:
         stream = streams.get(name)
         if stream is None or stream.index <= 0:
             return {}
-        return self.load_record(_frontier_key(name, stream.index - 1)) or {}
+        return _unwrap_frontier_state(self.load_record(_frontier_key(name, stream.index - 1))) or {}
 
-    def view(self, snapshot_id: str) -> SimpleNamespace:
-        return SimpleNamespace(snapshot_id=snapshot_id, files=dict(self.snapshots[snapshot_id]))
+    def view(self, snapshot_id: str) -> ScopeView:
+        return ScopeView(snapshot_id=snapshot_id, files=dict(self.snapshots[snapshot_id]))
 
     def evaluation_report(self, eval_id: str) -> dict[str, Any]:
         return copy.deepcopy(self.eval_reports[eval_id])
@@ -1575,7 +1585,7 @@ def test_import_round_select_op_prunes_missing_digests_and_persists_checkpoint_i
         orig_commit = s.commit
 
         def _commit(**ckw):
-            st = rt2.load_record(_frontier_key("wallace", s.index)) or {}
+            st = _unwrap_frontier_state(rt2.load_record(_frontier_key("wallace", s.index))) or {}
             committed_indices.append(int(st.get("checkpoint_index") or 0))
             return orig_commit(**ckw)
 
@@ -2299,3 +2309,310 @@ def test_c2_real_branch_create_with_imported_and_local_live_candidates(recipe_co
         audit_b = child_b.audit(local_winner_snap)
         assert audit_b["complete"] is True
         assert audit_b["metrics"]["score"] == 1.0
+
+
+def test_workstream_feedback_isolation_branch_startup_budget_and_frontier_replay(tmp_path: Path) -> None:
+    """Verify WorkStream audit regressions stay closed:
+    (1) DiagnoseInput.rollout and FilterInput.rollout are sanitized via operator_feedback();
+    (2) BudgetExhausted in Select during branch startup closes the attempt and finalizes cleanly;
+    (3) Crash between frontier write-ahead record and stream.commit replays the exact saved decision
+        even if runtime.stop_reason() changes before resume."""
+    from corsi.algorithm.wallace.measurement import GapRules, Tally
+    from corsi.algorithm.wallace.orchestrator import _Run
+    from corsi.algorithm.wallace.tree import Observation, PlacementRules, SearchTree
+
+    # 1. Train feedback isolation on DiagnoseInput.rollout and FilterInput.rollout.
+    private_train_report = {
+        "evaluation_id": "e-priv-t1",
+        "snapshot_id": "snap-seed",
+        "split": "train",
+        "complete": True,
+        "conditions": {"metrics": {"correct": {"direction": "maximize"}}},
+        "items": [
+            {
+                "task_id": "t1",
+                "status": "graded",
+                "failed_stage": "grade",
+                "reason": "PRIVATE_GOLD_DIAGNOSTIC_LEAK",
+                "scores": {"correct": 0},
+                "public_feedback": {
+                    "summary": "wrong",
+                    "execution_artifacts": {"secret.txt": "PRIVATE_ARTIFACT_LEAK"},
+                },
+                "calls": [
+                    {"stage": "execute", "result": {"output": {"answer": "wrong", "trace": []}}},
+                    {"stage": "grade", "result": {"output": {"gold": "PRIVATE_GOLD_ANSWER"}}},
+                ],
+            }
+        ],
+    }
+
+    run = object.__new__(_Run)
+    run.root = "snap-seed"
+    run.metric = "correct"
+    run.tasks = ("t1",)
+    run.val_tasks = ()
+    run.options = {"digester_concurrency": 2, "proposal_concurrency": 1}
+    run.tree = SearchTree(("t1",), gap=GapRules(task_episodes=1), placement=PlacementRules())
+    run.tree.plant_seed("snap-seed", {"t1": Observation(Tally(measured=1, passes=0), ("e-priv-t1",))})
+    seed_files = _liteagent_seed_files()
+    cand_files = dict(seed_files, **{"prompts/system.md": b"Improved prompt.\n"})
+    snapshots = {"snap-seed": seed_files, "snap-1": cand_files}
+    recorded_candidates: list[dict[str, Any]] = []
+    run.runtime = SimpleNamespace(
+        stop_reason=lambda: None,
+        parent=lambda _aid: "snap-seed",
+        evaluation_report=lambda _eid: copy.deepcopy(private_train_report),
+        view=lambda sid: ScopeView(sid, dict(snapshots[sid])),
+        state=SimpleNamespace(
+            diff=lambda sid, against=None: UnifiedDiff(
+                base_snapshot_id=str(against or ""), target_snapshot_id=str(sid), files=()
+            )
+        ),
+        record_candidate=lambda *a, **kw: recorded_candidates.append({"args": a, "kw": kw}),
+        finish_attempt=lambda *a, **kw: None,
+    )
+    run.search = SimpleNamespace(managed_key=lambda k: f"m:{k}")
+    run.state = {
+        "attempts": {
+            "attempt-00000001": {
+                "draw": 1,
+                "base": SEED,
+                "focus": ["t1"],
+                "ref": "e-priv-t1",
+                "waiting_digest": True,
+            }
+        },
+        "placements": {},
+        "work": {},
+        "admitted_hashes": {},
+        "admitted_snapshots": {"snap-seed": SEED},
+        "digest_queue": [
+            {"key": "seed\x1ft1\x1f", "node_id": SEED, "task_id": "t1", "eval_id": "e-priv-t1", "priority": 0}
+        ],
+        "digest_in_flight": {},
+        "digest_retries": {},
+        "digest_records": {},
+        "digest_seq": 0,
+        "wrapper": {"prefix": [], "suffix": []},
+    }
+
+    diag_reqs = run._dispatch_digests()
+    assert len(diag_reqs) == 1
+    diag_rollout = diag_reqs[0]["request"].rollout
+    diag_item = diag_rollout["items"][0]
+    assert [c["stage"] for c in diag_item["calls"]] == ["execute"]
+    assert "PRIVATE_GOLD_DIAGNOSTIC_LEAK" not in diag_item.get("reason", "")
+    assert "PRIVATE_GOLD_ANSWER" not in json.dumps(diag_rollout)
+    assert "execution_artifacts" not in (diag_item.get("public_feedback") or {})
+
+    filter_reqs = run._operator_done(
+        _ManagedResult(
+            key="attempt-00000001:optimize", failed=False, value=(SimpleNamespace(snapshot_id="snap-1"), EditReceipt())
+        ),
+        "attempt-00000001",
+        "optimize",
+    )
+    assert len(filter_reqs) == 1
+    filter_rollout = filter_reqs[0]["request"].rollout
+    filter_item = filter_rollout["items"][0]
+    assert [c["stage"] for c in filter_item["calls"]] == ["execute"]
+    assert "PRIVATE_GOLD_DIAGNOSTIC_LEAK" not in filter_item.get("reason", "")
+    assert "PRIVATE_GOLD_ANSWER" not in json.dumps(filter_rollout)
+    assert "execution_artifacts" not in (filter_item.get("public_feedback") or {})
+
+    # 2. C3: BudgetExhausted in Select during branch startup (_Run.__init__) closes attempt and finalizes cleanly.
+    rt_branch = _InProcessRuntime(
+        tmp_path=tmp_path / "branch_startup_budget",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1", "t2"),
+        val_tasks=(),
+        score_fn=lambda _s, _f, _sp, _t: (False, "fail", "0"),
+        proposer_scripts={},
+        max_attempts=2,
+        layout="liteagent",
+    )
+    imp_snap = "snap-imp-1"
+    rt_branch.snapshots[imp_snap] = dict(_liteagent_seed_files(), **{"prompts/system.md": b"Imported.\n"})
+    rt_branch.imported_population.add(imp_snap)
+    rt_branch.eval_reports["e-s-t1"] = _make_liteagent_eval_report(
+        "e-s-t1", rt_branch.root_snapshot_id, "train", "t1", False, shell_output="f", answer="0"
+    )
+    rt_branch.eval_reports["e-s-t2"] = _make_liteagent_eval_report(
+        "e-s-t2", rt_branch.root_snapshot_id, "train", "t2", False, shell_output="f", answer="0"
+    )
+    rt_branch.eval_reports["e-i-t1"] = _make_liteagent_eval_report(
+        "e-i-t1", imp_snap, "train", "t1", True, shell_output="ok", answer="1"
+    )
+    rt_branch.eval_reports["e-i-t2"] = _make_liteagent_eval_report(
+        "e-i-t2", imp_snap, "train", "t2", False, shell_output="f", answer="0"
+    )
+    imp_tree = SearchTree(("t1", "t2"), gap=GapRules(task_episodes=1), placement=PlacementRules())
+    imp_tree.plant_seed(
+        rt_branch.root_snapshot_id,
+        {
+            "t1": Observation(Tally(1, 0), ("e-s-t1",)),
+            "t2": Observation(Tally(1, 0), ("e-s-t2",)),
+        },
+    )
+    d_imp = imp_tree.draw()
+    assert d_imp is not None
+    p_imp = imp_tree.place(
+        d_imp.number,
+        "attempt-00000001",
+        imp_snap,
+        {
+            "t1": Observation(Tally(1, 1), ("e-i-t1",)),
+            "t2": Observation(Tally(1, 0), ("e-i-t2",)),
+        },
+    )
+    imp_state = dict(
+        phase="train",
+        tree=imp_tree.to_state(),
+        work={},
+        attempts={
+            "attempt-00000001": dict(
+                draw=d_imp.number,
+                base=SEED,
+                focus=["t1"],
+                ref="e-s-t1",
+                snapshot=imp_snap,
+                waiting_digest=False,
+                required_digests=[],
+            )
+        },
+        batches={},
+        placements={
+            "attempt-00000001": dict(
+                derived_from=SEED, placed_under=SEED, dead=False, reason=p_imp.reason, climbed=False
+            )
+        },
+        committed_decisions=["attempt-00000001"],
+        episodes=4,
+        stalled=0,
+        admitted_snapshots={rt_branch.root_snapshot_id: SEED, imp_snap: "attempt-00000001"},
+        held_out={},
+        held_out_eval_ids={},
+        held_out_done_ordinals={},
+        held_out_failures=[],
+        held_out_retries={},
+        held_out_recovery_round=0,
+        digested=[],
+        digest_queue=[],
+        digest_in_flight={},
+        digest_retries={},
+        digest_records={},
+        digest_seq=0,
+        wrapper=dict(prefix=[], suffix=[]),
+        checkpoint_index=1,
+        pending_checkpoint_index=None,
+    )
+    rt_branch.import_round = lambda _m: (1, imp_state)  # type: ignore[attr-defined]
+
+    def _boom_select(*_a, **_kw):
+        raise BudgetExhausted("token_limit")
+
+    rt_branch.compute = _boom_select  # type: ignore[method-assign]
+    branch_outcome = Orchestrator().run(
+        SimpleNamespace(runtime=rt_branch, root=rt_branch.root_snapshot_id, config={"gap": {"task_episodes": 1}})
+    )
+    assert branch_outcome["reason"] == "budget_exhausted"
+    assert branch_outcome["selected"] == imp_snap
+    assert any(
+        entry["attempt_id"] == "attempt-00000002"
+        and entry["status"] == "failed"
+        and entry["reason"] == "budget_exhausted"
+        and entry.get("stage") == "select"
+        for entry in rt_branch.finished_attempts
+    )
+
+    # 3. C2: Crash after frontier write-ahead record and before stream.commit replays exact saved decision
+    #    even when runtime.stop_reason() changes before resume.
+    rt_crash = _InProcessRuntime(
+        tmp_path=tmp_path / "frontier_crash_replay",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=("v1",),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    crashed_once = {"done": False}
+    orig_ws = rt_crash.work_stream
+
+    def _crashing_ws(name, initial, **kw):
+        stream = orig_ws(name, initial, **kw)
+        orig_commit = stream.commit
+
+        def _crash_before_commit(**ckw):
+            if name == "wallace" and stream.index == 0 and not crashed_once["done"]:
+                crashed_once["done"] = True
+                raise RuntimeError("simulated crash after frontier write before stream.commit")
+            return orig_commit(**ckw)
+
+        stream.commit = _crash_before_commit
+        return stream
+
+    rt_crash.work_stream = _crashing_ws  # type: ignore[method-assign]
+    crash_ctx = SimpleNamespace(
+        runtime=rt_crash,
+        root=rt_crash.root_snapshot_id,
+        config={"gap": {"task_episodes": 1}, "held_out_episodes": 1},
+    )
+    with pytest.raises(RuntimeError, match="simulated crash after frontier write"):
+        Orchestrator().run(crash_ctx)
+
+    # Frontier bundle at index 0 was durably persisted with the held-out successor, while stream.index stayed 0.
+    from corsi.substrate.execution.supervisor import decode
+
+    saved_bundle = rt_crash.load_record(_frontier_key("wallace", 0))
+    assert isinstance(saved_bundle, dict) and saved_bundle.get("successors")
+    expected_keys = [req["key"] for req in decode(saved_bundle["successors"])]
+    assert expected_keys == ["held-out:seed:1"]
+
+    # Simulate resume where stop_reason() is NOW active ("time_limit") BEFORE step 0 replays!
+    replayed_commits: list[tuple[int, list[str], list[str]]] = []
+    rt_resume = _InProcessRuntime(
+        tmp_path=tmp_path / "frontier_crash_resume",
+        root_files=_liteagent_seed_files(),
+        train_tasks=("t1",),
+        val_tasks=("v1",),
+        score_fn=lambda _s, _f, _sp, _t: (True, "ok", "1"),
+        proposer_scripts={},
+        max_attempts=0,
+        layout="liteagent",
+    )
+    rt_resume.records.update(copy.deepcopy(rt_crash.records))
+    rt_resume._stop_reason = "time_limit"
+    orig_ws_res = rt_resume.work_stream
+
+    def _recording_ws(name, initial, **kw):
+        stream = orig_ws_res(name, initial, **kw)
+        orig_commit = stream.commit
+
+        def _rec_commit(**ckw):
+            replayed_commits.append(
+                (
+                    stream.index,
+                    [r["key"] for r in (ckw.get("successors") or ())],
+                    list(ckw.get("cancel") or ()),
+                )
+            )
+            return orig_commit(**ckw)
+
+        stream.commit = _rec_commit
+        return stream
+
+    rt_resume.work_stream = _recording_ws  # type: ignore[method-assign]
+    resume_out = Orchestrator().run(
+        SimpleNamespace(
+            runtime=rt_resume,
+            root=rt_resume.root_snapshot_id,
+            config={"gap": {"task_episodes": 1}, "held_out_episodes": 1},
+        )
+    )
+    # Step 0 replayed the EXACT saved decision (["held-out:seed:1"], cancel=[]) matching frontier:0,
+    # then step 1 cleanly observed stop_reason="time_limit" and finalized!
+    assert replayed_commits[0] == (0, ["held-out:seed:1"], [])
+    assert resume_out["reason"] == "time_limit"

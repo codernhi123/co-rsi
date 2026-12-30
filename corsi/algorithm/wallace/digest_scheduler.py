@@ -380,7 +380,14 @@ class _DigestSchedulerMixin:
         seq = int(self.state.get("digest_seq") or 0) + 1
         self.state["digest_seq"] = seq
         digest_call_id = f"digest-{seq:08d}"
-        anchor_report = self.runtime.evaluation_report(anchor_eval_id)
+        raw_anchor_report = self.runtime.evaluation_report(anchor_eval_id)
+        anchor_report = operator_feedback(raw_anchor_report)
+        if not isinstance(anchor_report, dict):
+            for entry in dispatched_entries:
+                entry_key = entry.get("key")
+                if entry_key:
+                    retries[entry_key] = _MAX_DIGEST_RETRIES
+            return []
         anchor_view = self.runtime.view(anchor_node.snapshot_id)
         extra_inputs: dict[str, Any] = dict(
             wallace_parent_snapshot_id=anchor_node.snapshot_id,

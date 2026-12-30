@@ -76,6 +76,17 @@ def _frontier_key(stream_name: str, index: int) -> str:
     return f"wallace:frontier:{stream_name}:{index}"
 
 
+_FRONTIER_BUNDLE_MARKER = "__wallace_frontier_bundle__"
+
+
+def _unwrap_frontier_state(saved: Any) -> dict[str, Any] | None:
+    if not isinstance(saved, dict):
+        return None
+    if saved.get(_FRONTIER_BUNDLE_MARKER) and isinstance(saved.get("state"), dict):
+        return copy.deepcopy(saved["state"])
+    return copy.deepcopy(saved)
+
+
 def _content_hash(files: dict[str, bytes]) -> str:
     """Deterministic SHA-256 over visible candidate files, independent of edit parent."""
     digest = hashlib.sha256()
@@ -166,7 +177,12 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
             merged.update(imported_state)
             self.state = merged
             self.tree = SearchTree.from_state(self.state.get("tree"))
-            initial = self._rebuild_imported_work()
+            try:
+                initial = self._rebuild_imported_work()
+            except BudgetExhausted as exc:
+                logger.info("[wallace] budget exhausted during branch startup (%s); finalizing best candidate", exc)
+                self._stop_reason = self.runtime.stop_reason() or "budget_exhausted"
+                initial = []
         else:
             initial = self._start_measurement(SEED, self.root)
         self.search = self._open_stream("wallace", initial)
@@ -180,6 +196,15 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
     def _open_stream(self, name: str, initial: list[dict[str, Any]]):
         return self.runtime.work_stream(name, initial, window_size=self.options.get("window_size"))
 
+    def _load_frontier_bundle(self, name: str, stream_index: int) -> dict[str, Any] | None:
+        load_record = getattr(self.runtime, "load_record", None)
+        if not callable(load_record):
+            return None
+        saved = load_record(_frontier_key(name, stream_index))
+        if isinstance(saved, dict) and saved.get(_FRONTIER_BUNDLE_MARKER) and isinstance(saved.get("state"), dict):
+            return copy.deepcopy(saved)
+        return None
+
     def _load_stream_state(self, name: str, stream) -> dict[str, Any] | None:
         stream_state = getattr(stream, "state", None)
         if isinstance(stream_state, dict):
@@ -188,10 +213,28 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         if stream_index > 0:
             load_record = getattr(self.runtime, "load_record", None)
             if callable(load_record):
-                saved = load_record(_frontier_key(name, stream_index - 1))
-                if isinstance(saved, dict):
-                    return copy.deepcopy(saved)
+                return _unwrap_frontier_state(load_record(_frontier_key(name, stream_index - 1)))
         return None
+
+    def _replay_saved_decision(self, name: str, stream) -> tuple[bool, bool, int | None]:
+        """If step ``stream.index`` already persisted a write-ahead bundle before crashing, replay it verbatim."""
+        stream_index = int(getattr(stream, "index", 0) or 0)
+        existing = self._load_frontier_bundle(name, stream_index)
+        if existing is None:
+            return False, False, None
+        self.state = copy.deepcopy(existing["state"])
+        self.tree = SearchTree.from_state(self.state.get("tree"))
+        saved_stop = existing.get("stop_reason")
+        if saved_stop:
+            self._stop_reason = str(saved_stop)
+        saved_successors = decode(existing.get("successors") or [])
+        saved_cancel = list(existing.get("cancel") or ())
+        kwargs: dict[str, Any] = dict(successors=saved_successors)
+        if saved_cancel:
+            kwargs["cancel"] = saved_cancel
+        stream.commit(**kwargs)
+        publish_idx = existing.get("publish_idx")
+        return True, bool(saved_stop), publish_idx if isinstance(publish_idx, int) else None
 
     def _commit_stream(
         self,
@@ -200,13 +243,23 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         *,
         successors: list[dict[str, Any]],
         cancel: list[str] = (),
+        stop_reason: str | None = None,
+        publish_idx: int | None = None,
     ) -> None:
         self.state["tree"] = self.tree.to_state()
         stream_index = int(getattr(stream, "index", 0) or 0)
         frontier_key = _frontier_key(name, stream_index)
+        bundle = {
+            _FRONTIER_BUNDLE_MARKER: 1,
+            "state": copy.deepcopy(self.state),
+            "successors": encode(successors),
+            "cancel": list(cancel),
+            "stop_reason": stop_reason,
+            "publish_idx": publish_idx,
+        }
         load_record = getattr(self.runtime, "load_record", None)
         if not callable(load_record) or load_record(frontier_key) is None:
-            self.runtime.record(frontier_key, copy.deepcopy(self.state))
+            self.runtime.record(frontier_key, bundle)
         kwargs: dict[str, Any] = dict(successors=successors)
         if cancel:
             kwargs["cancel"] = list(cancel)
@@ -300,6 +353,9 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
         ran_work = False
         searches = [self.search]
         try:
+            if getattr(self, "_stop_reason", None):
+                self._drain_search(self.search)
+                return self._finish()
             pending_idx = self.state.get("pending_checkpoint_index")
             if isinstance(pending_idx, int) and not isinstance(pending_idx, bool) and pending_idx > 0:
                 self._publish_checkpoint(pending_idx)
@@ -308,6 +364,15 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 ran_work = True
                 successors = []
                 completed = self.search.wait_completed()
+                replayed, saved_stopped, saved_pub_idx = self._replay_saved_decision("wallace", self.search)
+                if replayed:
+                    if saved_stopped:
+                        self._drain_search(self.search)
+                        break
+                    if saved_pub_idx is not None:
+                        self._publish_checkpoint(saved_pub_idx)
+                        self.state["pending_checkpoint_index"] = None
+                    continue
                 delivered_keys = {result.key for result in completed}
                 for result in completed:
                     work_item = self.state.get("work").pop(result.key)
@@ -328,7 +393,13 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 if stop:
                     self._stop_reason = stop
                     remaining = (set(self.search.pending) | set(getattr(self.search, "queued", ()))) - delivered_keys
-                    self._commit_stream("wallace", self.search, successors=[], cancel=sorted(remaining))
+                    self._commit_stream(
+                        "wallace",
+                        self.search,
+                        successors=[],
+                        cancel=sorted(remaining),
+                        stop_reason=stop,
+                    )
                     self._drain_search(self.search)
                     break
                 if self._should_start_held_out(successors):
@@ -339,7 +410,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     publish_idx = int(self.state.get("checkpoint_index") or 0) + 1
                     self.state["checkpoint_index"] = publish_idx
                     self.state["pending_checkpoint_index"] = publish_idx
-                self._commit_stream("wallace", self.search, successors=successors)
+                self._commit_stream("wallace", self.search, successors=successors, publish_idx=publish_idx)
                 if publish_idx is not None:
                     self._publish_checkpoint(publish_idx)
                     self.state["pending_checkpoint_index"] = None
@@ -373,7 +444,14 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                 while rec_search.pending:
                     ran_work = True
                     successors = []
-                    for result in rec_search.wait_completed():
+                    completed_rec = rec_search.wait_completed()
+                    replayed_rec, saved_rec_stop, _ = self._replay_saved_decision(rec_name, rec_search)
+                    if replayed_rec:
+                        if saved_rec_stop:
+                            self._drain_search(rec_search)
+                            break
+                        continue
+                    for result in completed_rec:
                         work_item = self.state.get("work").pop(result.key)
                         _, node_id, _, ordinal = work_item
                         successors.extend(self._held_out_done(result, node_id, ordinal, recovery_round=recovery_round))
@@ -847,7 +925,7 @@ class _Run(_DigestSchedulerMixin, _HeldOutMixin):
                     parent=self.runtime.view(parent),
                     candidate=self.runtime.view(snapshot),
                     diff=diff_obj,
-                    rollout=report,
+                    rollout=operator_feedback(report),
                 ),
             )
         ]
