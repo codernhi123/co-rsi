@@ -1,7 +1,15 @@
 title: 俄罗斯方块 · 六方向群体优化
-description: 统一游戏接口、六方向独立工作区、每轮新Agent及最佳版本回放。
-recipe: recipe.yaml
-runtime_image: corsi-tetris-group:local
+description: 统一游戏接口、六方向独立工作区、每轮新Agent及最佳版本回放。默认本机免容器运行（recipe-local.yaml），可选容器强隔离（recipe-container.yaml）。
+recipe: recipe-local.yaml
+execution_mode: os_light
+default_execution_mode: os_light
+execution_modes:
+  os_light:
+    recipe: recipe-local.yaml
+  container:
+    recipe: recipe-container.yaml
+    runtime_image: corsi-tetris-group:local
+    dockerfile: docker/Dockerfile
 runtime_limits: {memory: 6g, cpus: 4, pids: 1024}
 run_paths:
   orchestrator.operators.optimize.config.history_directory: tetris-history

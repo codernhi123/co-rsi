@@ -25,6 +25,44 @@ SOURCES = {
 }
 
 
+def selected_bin_dir():
+    """Resolve a host runtime pinned by the launcher, without changing process PATH."""
+    value = os.environ.get("CORSI_JIUWENSWARM_BIN_DIR")
+    if not value:
+        return None
+    directory = Path(value)
+    if not directory.is_absolute() or directory.name != "bin":
+        raise ValueError("Expected an absolute JiuwenSwarm bin directory")
+    for name in ("jiuwenswarm-app", "jiuwenswarm-acp"):
+        command = directory / name
+        if not command.is_file() or not os.access(command, os.X_OK):
+            raise ValueError(f"Missing JiuwenSwarm executable: {command}")
+    return directory
+
+
+def selected_environment():
+    """Select a directory only when a new host role has no explicit binding."""
+    directory = selected_bin_dir()
+    if directory is None:
+        return None
+    managed = directory.parent.parent
+    if directory.parent.name == "venv" and (managed / "backend.json").is_file():
+        return str(managed)
+    return str(directory.parent)
+
+
+def host_runtime(directory):
+    """Pin a trusted standalone virtualenv without claiming managed backend metadata."""
+    root = Path(directory)
+    if (root / "backend.json").exists() or not (root / "pyvenv.cfg").is_file():
+        return None
+    for name in ("python", "jiuwenswarm-app", "jiuwenswarm-acp"):
+        command = root / "bin" / name
+        if not command.is_file() or not os.access(command, os.X_OK):
+            raise ValueError(f"Missing JiuwenSwarm executable: {command}")
+    return dict(python_executable=str(root / "bin/python"))
+
+
 def _digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 

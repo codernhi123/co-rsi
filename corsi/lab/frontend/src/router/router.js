@@ -12,13 +12,58 @@ void post;
 void toast;
 void animateRoute;
 
+export function safeReplaceState(url) {
+  try {
+    history.replaceState(null, "", url);
+  } catch {
+    // Some sandboxed iframe hosts restrict history mutations.
+  }
+}
+
+export function renderWorkspaceMenu(root, workspaces) {
+  const menu = $("workspaceMenu");
+  if (!menu) return;
+  const list = Array.isArray(workspaces) ? workspaces : window.rsiLabHost?.registeredWorkspaces || [];
+  const label = $("workspaceLabel");
+  if (label) {
+    const active = list.find((item) => item.workspace_root === root);
+    label.textContent = active?.name || (root ? root.split(/[\\/]/).filter(Boolean).pop() : "工作区") || "工作区";
+  }
+  const container = $("workspaceList");
+  if (container) {
+    container.hidden = list.length === 0;
+    if (list.length) {
+      const names = list.map((item) => item.name);
+      container.replaceChildren(
+        ...list.map((item) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn ghost small workspace-option";
+          btn.dataset.workspaceRoot = item.workspace_root;
+          btn.setAttribute("aria-current", String(item.workspace_root === root));
+          const display = names.indexOf(item.name) === names.lastIndexOf(item.name) ? item.name : item.workspace_root;
+          btn.textContent = display;
+          btn.title = item.workspace_root;
+          return btn;
+        }),
+      );
+    } else {
+      container.replaceChildren();
+    }
+  }
+  if (window.rsiLabHost?.runtime === "standalone") {
+    menu.hidden = Boolean(root) && list.length === 0 && !window.rsiLabHost.frontendRoot;
+  }
+}
+
 export async function connect({ startup = false } = {}) {
   const root = $("rootInput").value.trim();
   if (!root) {
     hooks.toast("请填写 CO-RSI 项目根目录", "bad");
     return;
   }
-  if (state.root && state.root !== root) {
+  const changingRoot = state.root && state.root !== root;
+  if (changingRoot) {
     if (!closeModelSettings()) {
       return;
     }
@@ -36,6 +81,9 @@ export async function connect({ startup = false } = {}) {
     state.routeRequest = null;
     state.catalog = null;
     state.runs = [];
+    state.runProjects = [];
+    state.unavailableProjects = [];
+    state.compareRoot = "";
     state.overview = null;
     state.runSummaries = null;
     state.runsError = "";
@@ -72,7 +120,26 @@ export async function connect({ startup = false } = {}) {
     if (state.root !== root) {
       return;
     }
+    const resolvedRoot = payload.platform_root || root;
+    state.root = resolvedRoot;
+    $("rootInput").value = resolvedRoot;
+    labStorage.setItem("rsiLabRoot", resolvedRoot);
+    if (Array.isArray(payload.registered_workspaces) && window.rsiLabHost) {
+      window.rsiLabHost.registeredWorkspaces = payload.registered_workspaces;
+    }
+    renderWorkspaceMenu(resolvedRoot, payload.registered_workspaces);
+    if (changingRoot && payload.platform_root) {
+      // A manual switch in the header must not reopen the old workspace or its thread on reload.
+      const url = new URL(location.href);
+      url.searchParams.set("root", resolvedRoot);
+      const route = currentRoute();
+      if (route.page === "agent") url.hash = "#/agent";
+      if (route.page === "detail" || route.page === "compare") url.hash = "#/runs";
+      safeReplaceState(url);
+    }
     state.catalog = payload;
+    if (payload.frontend_root) window.rsiLabHost.frontendRoot = payload.frontend_root;
+
     state.settings = payload.settings || {};
     state.modelConfig = payload.model_config;
     state.harnesses = payload.harnesses;
@@ -88,15 +155,15 @@ export async function connect({ startup = false } = {}) {
     }
     const refreshParam = startup ? "" : "&refresh=1";
     const catalogReady = hooks
-      .api(`/api/bootstrap?root=${encodeURIComponent(root)}${refreshParam}`)
+      .api(`/api/bootstrap?root=${encodeURIComponent(resolvedRoot)}${refreshParam}`)
       .then(async (catalog) => {
-        if (state.root !== root || state.catalogReady !== catalogReady) {
+        if (state.root !== resolvedRoot || state.catalogReady !== catalogReady) {
           return null;
         }
         state.catalog = catalog;
         state.health = catalog.health || {};
         await hooks.refreshTemplateHistory();
-        if (state.root !== root || state.catalogReady !== catalogReady) {
+        if (state.root !== resolvedRoot || state.catalogReady !== catalogReady) {
           return null;
         }
         hooks.renderHealth(state.health, catalog);
@@ -108,7 +175,7 @@ export async function connect({ startup = false } = {}) {
         return catalog;
       })
       .catch((error) => {
-        if (state.root === root && state.catalogReady === catalogReady) {
+        if (state.root === resolvedRoot && state.catalogReady === catalogReady) {
           hooks.toast(error.message, "bad");
         }
         return null;
@@ -187,18 +254,30 @@ export function currentRoute() {
     const names = [...new Set(new URLSearchParams(hash.slice("#/compare?".length)).getAll("run"))];
     return { page: "compare", names };
   }
-  const runAgent = assistantEnabled() && hash.startsWith("#/agent/run/");
+  const discussion = hash.startsWith("#/agent/discuss/");
+  const runAgent = assistantEnabled() && (discussion || hash.startsWith("#/agent/run/"));
   if (runAgent || hash.startsWith("#/runs/")) {
     try {
-      const name = decodeURIComponent(hash.slice(runAgent ? "#/agent/run/".length : "#/runs/".length));
+      const name = decodeURIComponent(
+        hash.slice(discussion ? "#/agent/discuss/".length : runAgent ? "#/agent/run/".length : "#/runs/".length),
+      );
       if (/^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)?$/i.test(name)) {
-        return runAgent ? { page: "agent", runName: name } : { page: "detail", name };
+        return runAgent ? { page: "agent", runName: name, discussion } : { page: "detail", name };
       }
     } catch {
       return { page: "runs" };
     }
   }
   return { page: "runs" };
+}
+
+// Change the document root before resolving a project-local experiment name.
+export function workspaceRoute(hash, root) {
+  if (!root || root === state.root) return hash;
+  const url = new URL(location.href);
+  url.searchParams.set("root", root);
+  url.hash = hash;
+  return url.href;
 }
 
 export function runRoute(name) {
@@ -233,7 +312,7 @@ export function openModelSettings() {
     onTab(tab) {
       const hash = tab === "models" ? "#/settings" : `#/settings/${tab}`;
       if (location.hash !== hash) {
-        history.replaceState(null, "", hash);
+        safeReplaceState(hash);
       }
     },
     harnesses: state.harnesses,
@@ -336,7 +415,7 @@ export async function showRoute() {
   const { page, name, names, jobId, gallery, runName } = currentRoute();
   if (page !== "settings") {
     if (!closeModelSettings()) {
-      history.replaceState(null, "", "#/settings");
+      safeReplaceState("#/settings");
       return;
     }
     state.lastRouteHash = location.hash || (page === "agent" ? "#/agent" : "#/lab");
@@ -460,6 +539,7 @@ registerHooks({
   assistantEnabled,
   assistantJobKey,
   currentRoute,
+  workspaceRoute,
   runRoute,
   agentRouteForRun,
   closeModelSettings,

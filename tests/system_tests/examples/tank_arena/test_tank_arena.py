@@ -26,7 +26,7 @@ def test_real_tank_recipe_group_evaluations_and_resume(tmp_path):
     from corsi.kernel.recipe import normalize_recipe
     from tests.unit_tests.adapters.worker.continuous_session.session_inputs import config as session_config
 
-    config = yaml.safe_load((CASE / "recipe.yaml").read_text())
+    config = yaml.safe_load((CASE / "recipe-container.yaml").read_text())
     rules = dict(map_size=21, max_ticks=300, lives=3)
     config["target"]["source"] = str(CASE / "seed")
     config["target"]["adapter"]["config"] = rules

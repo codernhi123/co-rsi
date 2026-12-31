@@ -20,7 +20,9 @@ uv run python plugins/rsi-lab/deploy.py
 
 本机默认桌面页面（`127.0.0.1:5173`）的沙箱通过相同主机的 Gateway `19000` 通信，避免桌面 Web 代理拒绝 `Origin: null`。非默认本机 Gateway 端口可在已安装插件的 `frontend/dist/index.html` 的 `<head>` 添加 `<meta name="rsi-lab-gateway-port" content="19004">`，再重新加载插件页。无需放宽宿主的 Origin 检查或 iframe 沙箱权限。
 
-升级后保留实例所用的 `platform_root` 和 `artifact_runtime_root`，重新启动 WorkSwarm 以加载新版 Gateway。插件通过宿主 WebSocket 访问 Gateway 内的 Python 服务。已组装插件的离线字体许可位于 `frontend/dist/fonts/`；维护源码和许可位于 `corsi/lab/static/fonts/`。
+升级后保留实例所用的 `platform_root` 和 `artifact_runtime_root`，重新启动 WorkSwarm 以加载新版 Gateway。插件通过宿主 WebSocket 访问 Gateway 内的 Python 服务。打包时将离线字体嵌入 `frontend/dist/fonts.css`，使隔离页面可以加载字体。许可位于 `frontend/dist/fonts/`，维护源码和许可位于 `corsi/lab/static/fonts/`。
+
+打开「对话历史」可按项目或最近更新时间查找会话。插件按 Gateway 连接身份登记成功连接的项目，未提供身份时仅列出当前工作区。助手规划与审批记录会在刷新后恢复。启动、停止和续跑均需用户点击确认卡。拒绝提案不会停止已有实验。
 
 部署默认写入 `~/.jiuwenswarm/application_plugins/rsi-lab`，升级自动备份旧包并保留已安装实例的 `config.yaml`。复制新文件后须重新加载宿主后端；页面刷新不能替换 Gateway 内已经导入的 Python 代码。更新后用脚本客户端 list/detail 核对实际 Gateway，而不只检查磁盘文件。
 

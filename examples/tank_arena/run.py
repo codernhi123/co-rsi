@@ -45,7 +45,7 @@ def main():
         shutil.copyfile(args.platform / "examples/__init__.py", runtime / "examples/__init__.py")
     shutil.copyfile(args.platform / "pyproject.toml", runtime / "pyproject.toml")
     os.environ["PYTHONPATH"] = str(runtime)
-    recipe_path = runtime / "examples/tank_arena/recipe.yaml"
+    recipe_path = runtime / "examples/tank_arena/recipe-container.yaml"
     recipe = yaml.safe_load(recipe_path.read_text())
     optimize = recipe["orchestrator"]["operators"]["optimize"]["config"]
     optimize["agent"]["model"] = model

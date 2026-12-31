@@ -66,7 +66,7 @@ def test_resume_accepts_formatting_but_rejects_profile_version_change(tmp_path, 
         dataset="sampled",
     )
     monkeypatch.setattr(
-        "corsi.application.experiment.load_managed_environment",
+        "corsi.application.harness.load_managed_environment",
         lambda *args: dict(source_dir=str(tmp_path), python_executable=sys.executable),
     )
     root = tmp_path / "experiment"

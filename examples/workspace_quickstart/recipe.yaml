@@ -19,9 +19,9 @@ worker:
     module: corsi.substrate.metering.model_client
     name: AgentCoreClient
     config:
-      model: configured-model
+      model_env: CORSI_MODEL_NAME
       client_provider: OpenAI
-      api_base: https://api.example.invalid/v1
+      api_base_env: CORSI_MODEL_BASE_URL
       api_key_env: CORSI_MODEL_API_KEY
       timeout: 120
       max_tokens: 16384

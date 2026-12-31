@@ -119,7 +119,7 @@ def test_pipeline_never_rewrites_framework_prepared_recipe(tmp_path, monkeypatch
     original = b"operators:\n  optimize: {use: gepa_instruction}\n# framework-owned\n"
     recipe.write_bytes(original)
     core.save_jobs(root, dict(jobs={"gepa": dict(status="running")}))
-    monkeypatch.setattr(core, "_start_step", lambda *args: object())
+    monkeypatch.setattr(core, "_start_step", lambda *args, env, cwd: object())
     monkeypatch.setattr(core, "_wait_step", lambda *args: 0)
     core._pipeline_steps(
         root,

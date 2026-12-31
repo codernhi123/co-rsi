@@ -3,13 +3,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import shutil
+import sys
 from pathlib import Path
 
 import pytest
 
 from corsi.contracts.acp import ToolSideEffect
 from corsi.mcp import CorsiMcpService, build_mcp_server
+from tests.support.paths import PROJECT
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("CORSI_HOME", str(tmp_path / "private"))
 
 
 def _write_archive_run(run_dir: Path) -> None:
@@ -26,7 +37,6 @@ def _write_archive_run(run_dir: Path) -> None:
     (run_dir / "archive.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
 
 
-@pytest.mark.unit
 def test_mcp_tool_specs_and_fastmcp_registration():
     specs = CorsiMcpService.tool_specs()
     by_name = {spec.name: spec.side_effect for spec in specs}
@@ -36,13 +46,16 @@ def test_mcp_tool_specs_and_fastmcp_registration():
     assert by_name["doctor_check"] is ToolSideEffect.READ_ONLY
     assert by_name["report_read_records"] is ToolSideEffect.READ_ONLY
     assert by_name["recipe_patch"] is ToolSideEffect.WRITE_CONFIG
-    assert by_name["run_prepare"] is ToolSideEffect.EXECUTE_RUN
+    assert by_name["run_prepare"] is ToolSideEffect.READ_ONLY
+    assert by_name["run_status"] is ToolSideEffect.READ_ONLY
+    for tool in ("run_start", "run_stop", "run_resume"):
+        assert by_name[tool] is ToolSideEffect.WRITE_CONFIG
+    assert ToolSideEffect.EXECUTE_RUN not in by_name.values()
 
     server = build_mcp_server()
     assert server.name == "corsi-mcp"
 
 
-@pytest.mark.unit
 def test_mcp_read_patch_conflict_and_report_records(tmp_path):
     svc = CorsiMcpService(workspace_root=tmp_path)
     recipe_path = tmp_path / "recipe.yaml"
@@ -84,62 +97,6 @@ def test_mcp_read_patch_conflict_and_report_records(tmp_path):
     assert page["events"][0]["record_id"] == "rec-1"
 
 
-@pytest.mark.unit
-def test_mcp_run_prepare_confirmation_gate_and_cas(tmp_path, monkeypatch):
-    import corsi.mcp.tools as tools_mod
-
-    recipe_path = tmp_path / "recipe.yaml"
-    recipe_path.write_text("name: gated-demo\n", encoding="utf-8")
-    dest_dir = tmp_path / "staging"
-
-    fake_plan = {
-        "name": "gated-demo",
-        "kind": "workspace",
-        "algorithm": {"strategy": "default", "preset": None, "maturity": "GA"},
-        "orchestrator": {"use": "default", "operators": {}},
-        "target": {"kind": "workspace"},
-        "scope": {"editable": ["prompts/**", "Makefile"], "readonly": [], "scope_limit": "none"},
-        "evaluation": {"benchmark": "dummy", "variant": None, "profile": None, "counts": None},
-        "environment": {"execution": "local", "images": [], "broker_required": False},
-        "model_and_budget": {
-            "target_model": {},
-            "worker_model": {},
-            "loop": {"max_attempts": 5},
-            "budget": {},
-        },
-        "provenance": {},
-    }
-    monkeypatch.setattr(tools_mod, "build_plan", lambda _path: fake_plan)
-
-    called: list[Path] = []
-
-    def fake_prepare(_path: Path, destination: Path, *, offline: bool = False) -> Path:
-        called.append(destination)
-        return destination / "recipe.yaml"
-
-    monkeypatch.setattr(tools_mod, "prepare_experiment", fake_prepare)
-
-    svc = CorsiMcpService(workspace_root=tmp_path, smoke_max_attempts=1)
-    snap = svc.recipe_read("recipe.yaml")
-
-    blocked = svc.run_prepare("recipe.yaml", str(dest_dir), confirmed=False)
-    assert blocked["status"] == "confirmation_required"
-    assert blocked["recipe_sha256"] == snap["sha256"]
-    assert len(blocked["reasons"]) == 2
-    assert not dest_dir.exists()
-    assert not called
-
-    conflict = svc.run_prepare("recipe.yaml", str(dest_dir), confirmed=True, confirmed_sha256="0" * 64)
-    assert conflict["status"] == "hash_conflict"
-    assert conflict["current_sha256"] == snap["sha256"]
-    assert not called
-
-    prepared = svc.run_prepare("recipe.yaml", str(dest_dir), confirmed=True, confirmed_sha256=snap["sha256"])
-    assert prepared["status"] == "prepared"
-    assert called == [dest_dir.resolve()]
-
-
-@pytest.mark.unit
 def test_mcp_workspace_root_blocks_path_escape(tmp_path):
     root = tmp_path / "ws"
     root.mkdir()
@@ -153,131 +110,183 @@ def test_mcp_workspace_root_blocks_path_escape(tmp_path):
         svc.recipe_read(str(outside))
 
 
-@pytest.mark.unit
-def test_mcp_run_start_status_stop_and_cross_session_lookup(tmp_path, monkeypatch):
-    import sys
-    import time
+@pytest.mark.parametrize("absolute", [True, False])
+def test_official_receipt_matches_only_its_own_archive(tmp_path, monkeypatch, absolute):
+    from corsi.application.assistant_store import official_workspace
 
-    import corsi.mcp.tools as tools_mod
+    monkeypatch.setenv("CORSI_HOME", str(tmp_path))
+    root = official_workspace()
+    root.mkdir(parents=True)
+    shutil.copyfile(PROJECT / "examples/hello_world/recipe.yaml", root / "recipe.yaml")
+    service = CorsiMcpService(workspace_root=root)
+    preview = service.run_prepare("recipe.yaml", "trial")
+    destination = str(tmp_path / "runs/trial")
+    assert preview["destination"] == destination
+    card = service.run_start("recipe.yaml", "local_runs/trial")
+    path = destination if absolute else "local_runs/trial"
+    assert service.run_status(card["run_id"], run_dir=path)["destination"] == destination
+    with pytest.raises(ValueError):
+        service.run_status(card["run_id"], run_dir=str(tmp_path / "runs/other"))
+    with pytest.raises(ValueError):
+        CorsiMcpService(workspace_root=tmp_path / "local").run_status(card["run_id"], run_dir=destination)
 
-    recipe_path = tmp_path / "recipe.yaml"
-    recipe_path.write_text("name: bg-demo\n", encoding="utf-8")
-    dest_dir = tmp_path / "bg-run"
-    fake_plan = {
-        "name": "bg-demo",
-        "kind": "workspace",
-        "model_and_budget": {"loop": {"max_attempts": 1}},
-        "scope": {"editable": ["prompts/**"]},
-    }
-    monkeypatch.setattr(tools_mod, "build_plan", lambda _path: fake_plan)
-    monkeypatch.setattr(
-        tools_mod,
-        "prepare_experiment",
-        lambda _path, destination, *, offline=False: (destination.mkdir(parents=True, exist_ok=True) or destination / "recipe.yaml"),
-    )
 
-    by_name = {spec.name: spec.side_effect for spec in CorsiMcpService.tool_specs()}
-    assert by_name["run_start"] is ToolSideEffect.EXECUTE_RUN
-    assert by_name["run_status"] is ToolSideEffect.READ_ONLY
-    assert by_name["run_stop"] is ToolSideEffect.EXECUTE_RUN
+@pytest.mark.parametrize("method", ["run_prepare", "run_start"])
+def test_preview_cas_and_pending_even_below_threshold(tmp_path, method):
+    source = tmp_path / "recipe.yaml"
+    shutil.copyfile(PROJECT / "examples/hello_world/recipe.yaml", source)
+    service = CorsiMcpService(workspace_root=tmp_path, smoke_max_attempts=100)
+    preview = service.run_prepare("recipe.yaml", "trial")
+    assert preview["status"] == "preview" and preview["requires_approval"]
+    assert len(preview["plan"]) == 8 and not preview["reasons"]
+    assert not (tmp_path / "local_runs").exists()
+    assert service.run_start("recipe.yaml", "trial", expected_sha256="stale")["status"] == "hash_conflict"
+    with pytest.raises(TypeError):
+        getattr(service, method)("recipe.yaml", "trial", confirmed=True, confirmed_sha256=preview["recipe_sha256"])
+    card = service.run_start("recipe.yaml", "local_runs/trial", expected_sha256=preview["recipe_sha256"])
+    assert card["status"] == "pending" and not card["executed"]
+    assert not (tmp_path / "local_runs/trial").exists()
+    service.close()
+    new = CorsiMcpService(workspace_root=tmp_path)
+    assert new.run_status(card["run_id"])["status"] == "pending"
+    with pytest.raises(ValueError):
+        new.run_stop(card["run_id"])
+    with pytest.raises(ValueError):
+        new.run_status(card["run_id"], run_dir="local_runs/other")
+    source.write_text("name: changed", encoding="utf-8")
+    assert new.run_status(card["run_id"])["status"] == "superseded"
+    assert not (tmp_path / "local_runs/trial").exists()
 
-    # 1. Fast completion + secret redaction + cross-session lookup
-    svc_done = CorsiMcpService(
-        workspace_root=tmp_path,
-        run_command_builder=lambda _recipe, _dest: (
-            sys.executable,
-            "-c",
-            "print('api_key=sk-secret-12345'); print('DONE_OK')",
-        ),
-    )
-    started = svc_done.run_start("recipe.yaml", str(dest_dir))
-    assert started["status"] == "started"
-    run_id = started["run_id"]
-    deadline = time.monotonic() + 5.0
-    status = svc_done.run_status(run_id)
-    while status["status"] == "running" and time.monotonic() < deadline:
-        time.sleep(0.05)
-        status = svc_done.run_status(run_id)
-    assert status["status"] == "completed"
-    assert status["exit_code"] == 0
-    assert "DONE_OK" in status["log_tail"]
-    assert "sk-secret-12345" not in status["log_tail"]
 
-    # Cross-session lookup through a fresh CorsiMcpService instance
-    svc_other = CorsiMcpService(workspace_root=tmp_path)
-    cross = svc_other.run_status(run_id, run_dir=str(dest_dir))
-    assert cross["status"] == "completed"
-    assert cross["exit_code"] == 0
-
+@pytest.mark.parametrize(
+    "name",
+    [
+        "local_runs/.rsi_lab/jobs.json",
+        "local_runs/demo/input/recipe.yaml",
+        "private/config/model.yaml",
+        ".env",
+    ],
+)
+def test_user_root_and_managed_receipts_cannot_be_rewritten(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    service = CorsiMcpService()
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("name: protected", encoding="utf-8")
+    with pytest.raises(ValueError):
+        service.recipe_read(name)
+    with pytest.raises(ValueError):
+        service.recipe_patch(name, expected_sha256="", content="name: changed", validate=False)
     with pytest.raises(ValueError, match="escapes workspace_root"):
-        svc_other.run_status(run_id, run_dir=str(tmp_path.parent))
+        service.recipe_read("../outside.yaml")
 
-    # 2. Graceful stop via SIGTERM
-    dest_term = tmp_path / "term-run"
-    svc_term = CorsiMcpService(
-        workspace_root=tmp_path,
-        run_command_builder=lambda _recipe, _dest: (sys.executable, "-c", "import time; time.sleep(30)"),
-    )
-    try:
-        s2 = svc_term.run_start("recipe.yaml", str(dest_term))
-        assert svc_term.run_status(s2["run_id"])["status"] == "running"
-        stopped = svc_term.run_stop(s2["run_id"], timeout_sec=2.0)
-        assert stopped["status"] == "stopped"
-        assert svc_term.run_status(s2["run_id"])["status"] == "stopped"
-    finally:
-        svc_term.close()
 
-    # 3. SIGKILL escalation when process ignores SIGTERM
-    dest_kill = tmp_path / "kill-run"
-    svc_kill = CorsiMcpService(
-        workspace_root=tmp_path,
-        run_command_builder=lambda _recipe, _dest: (
-            sys.executable,
-            "-c",
-            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)",
-        ),
-    )
-    try:
-        s3 = svc_kill.run_start("recipe.yaml", str(dest_kill))
-        # Give child a moment to install SIG_IGN before sending SIGTERM
-        time.sleep(0.15)
-        stopped_k = svc_kill.run_stop(s3["run_id"], timeout_sec=0.2)
-        assert stopped_k["status"] == "stopped"
-        assert stopped_k["exit_code"] is not None
-        assert stopped_k["exit_code"] != 0
-    finally:
-        svc_kill.close()
+def test_workspace_recipe_is_proposed_and_pinned(tmp_path):
+    from corsi.application.assistant_store import AssistantStore
+
+    source = tmp_path / "recipe.yaml"
+    shutil.copyfile(PROJECT / "examples/kitchen_coop/recipe-container.yaml", source)
+    service = CorsiMcpService(workspace_root=tmp_path)
+    proposed = service.run_start("recipe.yaml", "example")
+    thread = proposed["run_id"]
+    card = AssistantStore(tmp_path).latest_proposal(thread)
+    assert card["plan_summary"]["sections"]["target"]["kind"] == "workspace"
+    assert card["requires_host_auth_ack"]
+    assert card["status"] == "pending"
+    assert not (tmp_path / "local_runs/example").exists()
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    with pytest.raises(ValueError):
+        CorsiMcpService(workspace_root=sibling).run_status(thread)
+    directory = tmp_path / "local_runs/.rsi_lab/experiment-assistant" / thread
+    (directory / "draft.yaml").write_text("name: changed", encoding="utf-8")
+    assert service.run_status(thread)["status"] == "superseded"
+
+
+def test_literal_credentials_are_not_returned_to_the_mcp_caller(tmp_path):
+    service = CorsiMcpService(workspace_root=tmp_path)
+    path = tmp_path / "recipe.yaml"
+    path.write_text("target:\n  api_key: secret-value\n", encoding="utf-8")
+    with pytest.raises(ValueError) as error:
+        service.recipe_read("recipe.yaml")
+    assert "secret-value" not in str(error.value)
+
+
+def test_legacy_run_is_read_only_redacted_and_never_signalled(tmp_path):
+    service = CorsiMcpService(workspace_root=tmp_path)
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    receipt = legacy / "mcp-run.json"
+    receipt.write_text(json.dumps(dict(run_id="legacy", exit_code=0)), encoding="utf-8")
+    (legacy / "mcp-run.log").write_text("api_key=sk-secret-12345\nDONE_OK", encoding="utf-8")
+    result = service.run_status("legacy", run_dir="legacy")
+    assert result["status"] == "completed" and result["read_only"]
+    assert "sk-secret" not in result["log_tail"] and "DONE_OK" in result["log_tail"]
+    receipt.write_text(json.dumps(dict(run_id="legacy", pid=1)), encoding="utf-8")
+    assert service.run_status("legacy", run_dir="legacy")["status"] == "unknown"
+    with pytest.raises(ValueError):
+        service.run_stop("legacy", run_dir="legacy")
+
+
+def test_liteagent_discovers_proposal_permissions_in_stdio(tmp_path):
+    from corsi.harness.liteagent.mcp_client import McpToolBridge
+
+    async def connect():
+        bridge = McpToolBridge()
+        spec = dict(
+            name="corsi-mcp", command=sys.executable, args=["-m", "corsi.mcp", "--workspace-root", str(tmp_path)]
+        )
+        try:
+            tools = await bridge.connect_servers([spec])
+            return {item.name: item.side_effect for item in tools}
+        finally:
+            await bridge.close()
+
+    effects = asyncio.run(connect())
+    assert effects["run_prepare"] == "read_only"
+    for action in ("run_start", "run_stop", "run_resume"):
+        assert effects[action] == "write_config"
 
 
 @pytest.mark.unit
-def test_mcp_run_start_respects_cas_and_confirmation_gate(tmp_path, monkeypatch):
+def test_mcp_recipe_plan_uses_preview_plan_isolated(tmp_path, monkeypatch):
     import corsi.mcp.tools as tools_mod
 
     recipe_path = tmp_path / "recipe.yaml"
-    recipe_path.write_text("name: gated\n", encoding="utf-8")
-    monkeypatch.setattr(
-        tools_mod,
-        "build_plan",
-        lambda _path: {
-            "name": "gated",
-            "kind": "workspace",
-            "algorithm": {"strategy": "default", "preset": None, "maturity": "GA"},
-            "orchestrator": {"use": "default", "operators": {}},
-            "target": {"kind": "workspace"},
-            "scope": {"editable": [], "readonly": [], "scope_limit": "none"},
-            "evaluation": {"benchmark": "dummy", "variant": None, "profile": None, "counts": None},
-            "environment": {"execution": "local", "images": [], "broker_required": False},
-            "model_and_budget": {
-                "target_model": {},
-                "worker_model": {},
-                "loop": {"max_attempts": 9},
-                "budget": {},
-            },
-            "provenance": {},
+    recipe_path.write_text("name: isolated-plan\n", encoding="utf-8")
+    fake_plan = {
+        "name": "isolated-plan",
+        "kind": "agent",
+        "algorithm": {"strategy": "default", "preset": None, "maturity": "GA"},
+        "orchestrator": {"use": "default", "operators": {}},
+        "target": {"kind": "agent", "backend": "local", "resources": None},
+        "scope": {"editable": ["prompts/**"], "readonly": [], "scope_limit": "none"},
+        "evaluation": {"benchmark": "dummy", "variant": None, "profile": None, "counts": None},
+        "environment": {"execution": "process", "images": [], "broker_required": False},
+        "model_and_budget": {
+            "target_model": {},
+            "worker_model": {},
+            "loop": {"max_attempts": 1},
+            "budget": {},
         },
-    )
-    svc = CorsiMcpService(workspace_root=tmp_path, smoke_max_attempts=1)
-    blocked = svc.run_start("recipe.yaml", str(tmp_path / "out"), confirmed=False)
-    assert blocked["status"] == "confirmation_required"
-    conflict = svc.run_start("recipe.yaml", str(tmp_path / "out"), confirmed=True, confirmed_sha256="0" * 64)
-    assert conflict["status"] == "hash_conflict"
+        "provenance": {},
+    }
+    captured_paths: list[Path] = []
+
+    def fake_preview(path: Path, **_kwargs):
+        captured_paths.append(path)
+        return {"plan": fake_plan, "config_sha256": "abc123", "warnings": ["w1"]}
+
+    def fail_build_plan(_path):
+        raise AssertionError("recipe_plan must not call in-process build_plan")
+
+    monkeypatch.setattr(tools_mod, "preview_plan_isolated", fake_preview)
+    monkeypatch.setattr("corsi.application.plan.build_plan", fail_build_plan)
+
+    svc = CorsiMcpService(workspace_root=tmp_path)
+    result = svc.recipe_plan("recipe.yaml")
+    assert captured_paths == [recipe_path.resolve()]
+    assert result["plan"] == tools_mod.review_sections(fake_plan)
+    assert result["config_sha256"] == "abc123"
+    assert result["warnings"] == ["w1"]
+    assert "Plan: isolated-plan" in result["summary_text"]

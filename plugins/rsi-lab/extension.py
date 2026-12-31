@@ -175,16 +175,21 @@ class RsiLabApplicationPlugin(ApplicationPluginExtension):
                     native_agent = api.build_native_launcher(
                         self._services.require_agent_client(), asyncio.get_running_loop(), user_id
                     )
-                payload = await asyncio.to_thread(
-                    api.dispatch,
-                    method,
-                    path,
-                    query,
-                    body,
-                    default_root=self._resolve_default_root(),
-                    gateway_port=gateway_port,
-                    native_agent=native_agent,
-                )
+                identity = api.load_core().models.owner
+                token = identity.set("workswarm:" + str(self._channel.connection_user_id(ws) or ""))
+                try:
+                    payload = await asyncio.to_thread(
+                        api.dispatch,
+                        method,
+                        path,
+                        query,
+                        body,
+                        default_root=self._resolve_default_root(),
+                        gateway_port=gateway_port,
+                        native_agent=native_agent,
+                    )
+                finally:
+                    identity.reset(token)
         except Exception as error:  # noqa: BLE001 - host RPC must never raise
             payload = self._failure(error)
         await self._respond(ws, req_id, payload)

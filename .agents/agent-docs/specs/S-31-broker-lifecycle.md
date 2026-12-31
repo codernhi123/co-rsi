@@ -66,7 +66,9 @@ Task 结束后最多进行 30 秒的有界结算，回收已经派发请求的�
 
 ### Git 工作区能力
 
-Git 工作区调用要求 Broker 提供 `task_workspace_v1`，并使用含所选 Harness 工作区入口的 Task 镜像。Broker 从 `CORSI_GIT_WORKSPACE_ARTIFACTS` 指定的受信工件存储核对回执和摘要，只读挂载工作区归档。沿用旧部署时也可从 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS` 查找受信工件。两个目录均配置时，优先使用当前配置，工件回执缺失时查询旧目录。Task 在自己的运行目录准备可写副本。[工作区与评分契约](S-38-swebench.md)
+以下 Broker 约束适用于历史受管任务。当前本地 ACP 路径按[工作区与评分契约](S-38-swebench.md)独立核对归档、导出补丁并标记用量来源。
+
+历史 Git 工作区调用要求 Broker 提供 `task_workspace_v1`，并使用含所选 Harness 工作区入口的 Task 镜像。Broker 从 `CORSI_GIT_WORKSPACE_ARTIFACTS` 指定的受信工件存储核对回执和摘要，只读挂载工作区归档。沿用旧部署时也可从 `CORSI_SWEBENCH_WORKSPACE_ARTIFACTS` 查找受信工件。两个目录均配置时，优先使用当前配置，工件回执缺失时查询旧目录。Task 在自己的运行目录准备可写副本。[工作区与评分契约](S-38-swebench.md)
 
 Harness 的工作区回调解释后端原生终态。Broker 确认容器回收与可信网关审计，并核对本次应回收的产物。补丁导出错误按失败保留。工作区的停止原因归档为 `workspace_stop`。
 

@@ -47,7 +47,8 @@ def test_diagnose_operators_do_not_inherit_optimize_operator(cls):
     assert not isinstance(op, OptimizeOperator)
 
 
-def test_agent_client_adapter_edit_matches_invoke_contract(tmp_path: Path):
+def test_agent_client_adapter_edit_matches_invoke_contract(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(Path, "delete", Path.unlink, raising=False)
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "editable.py").write_bytes(b"x = 1\n")

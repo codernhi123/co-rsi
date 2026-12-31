@@ -102,6 +102,10 @@ def test_standalone_examples_place_dockerfiles_under_docker_subdirectory(case):
     assert (case_dir / "docker" / "Dockerfile").is_file()
     assert not (case_dir / "plugin-runtime.Dockerfile").exists()
     assert not (case_dir / "Dockerfile").exists()
+    assert (case_dir / "recipe-local.yaml").is_file()
+    assert (case_dir / "recipe-container.yaml").is_file()
+    assert not (case_dir / "recipe-liteagent.yaml").exists()
+    assert not (case_dir / "recipe.yaml").exists()
 
 
 def test_resolve_fetch_ref_handles_dev_release_override_and_conflict(monkeypatch):

@@ -42,18 +42,24 @@ def main(root=None):
     parser.add_argument("--seat", type=int, default=0)
     parser.add_argument("--max-ticks", type=int)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--stdout-only",
+        action="store_true",
+        help="Print practice summary JSON without creating output files.",
+    )
     args = parser.parse_args()
     root = Path(root or Path.cwd())
     descriptor = json.loads((root / "context/game.json").read_bytes())
     if args.describe:
         progress_logger(__name__, sys.stdout).info("%s", json.dumps(descriptor, ensure_ascii=False))
         return
-    if not args.output:
+    if not args.stdout_only and not args.output:
         parser.error("--output is required for a test")
     policies = list(
         dict.fromkeys(root / item["policy"] for item in descriptor["players"] if (root / item["policy"]).is_file())
     )
-    declared = next((root / p["policy"] for p in descriptor["players"] if p["id"] == args.role), None)
+    active_role = args.role or os.environ.get("CORSI_ACTIVE_AGENT") or None
+    declared = next((root / p["policy"] for p in descriptor["players"] if p["id"] == active_role), None)
     policy = args.policy or declared or (policies[0] if len(policies) == 1 else None)
     if policy is None:
         parser.error("--policy is required when several players are visible")
@@ -69,7 +75,7 @@ def main(root=None):
 
         module, name = descriptor["implementation"].rsplit(":", 1)
         game = getattr(importlib.import_module(module), name)()
-        role = args.role or next(
+        role = active_role or next(
             (
                 p["id"]
                 for p in descriptor["players"]
@@ -85,6 +91,8 @@ def main(root=None):
         order.insert(args.seat, role)
         with tempfile.TemporaryDirectory(prefix="game-practice-") as temporary:
             value = game.practice(root, Path(temporary), source, role, args.seed, order, ticks)
-    args.output.mkdir(parents=True, exist_ok=False)
-    (args.output / "practice.json").write_text(json.dumps(value), encoding="utf-8")
-    progress_logger(__name__, sys.stdout).info("%s", json.dumps({k: v for k, v in value.items() if k != "decisions"}))
+    summary = {k: v for k, v in value.items() if k != "decisions"}
+    if not args.stdout_only:
+        args.output.mkdir(parents=True, exist_ok=False)
+        (args.output / "practice.json").write_text(json.dumps(value), encoding="utf-8")
+    progress_logger(__name__, sys.stdout).info("%s", json.dumps(summary))

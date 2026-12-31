@@ -86,6 +86,11 @@ def test_frontend_permission_handler_single_card_approve_and_reject(tmp_path):
         ex = PermissionRequest("s1", 3, "run_prepare", side_effect=ToolSideEffect.EXECUTE_RUN)
         assert (await handler.decide(ro)).outcome == "selected"
         assert (await handler.decide(wc)).outcome == "selected"
+        for effect in ToolSideEffect:
+            native = PermissionRequest("s1", 4, "run_shell", side_effect=effect)
+            assert (await handler.decide(native)).outcome == "cancelled"
+        mislabeled = PermissionRequest("s1", 5, "run_start", side_effect=ToolSideEffect.READ_ONLY)
+        assert (await handler.decide(mislabeled)).outcome == "cancelled"
         assert not cards
         assert (await handler.decide(ex)).outcome == "selected"
         assert len(cards) == 1

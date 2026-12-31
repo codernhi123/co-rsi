@@ -65,6 +65,7 @@ def test_suite1_single_version_source_and_catalog_tiers() -> None:
     assert {"agent", "workspace"} <= ga_kinds
     assert "workbuddy" not in fetched
     assert {"hello_world", "searchqa", "aime", "workspace_quickstart", "workbuddy_office"} <= fetched
+    assert {"kitchen_coop", "tank_arena", "tetris_group", "werewolf_arena"} <= fetched
 
     ws = get_example("workspace_quickstart")
     assert ws["maturity"] == "GA"

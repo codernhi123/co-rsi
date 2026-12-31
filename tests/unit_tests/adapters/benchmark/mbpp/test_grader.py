@@ -329,7 +329,9 @@ def test_grade_code_clamps_to_outer_execution_deadline(monkeypatch):
     ],
 )
 def test_container_runner_self_limits_and_supports_dataclass_annotations(code, expect_pass):
-    payload = json.dumps({**SAMPLE_REFERENCE, "token": "tok", "code": code, "timeout": 0.15}).encode("utf-8")
+    # The worker budget includes interpreter startup and dataclasses imports on busy CI workers.
+    timeout = 3.0 if expect_pass else 0.15
+    payload = json.dumps({**SAMPLE_REFERENCE, "token": "tok", "code": code, "timeout": timeout}).encode("utf-8")
     proc = subprocess.run(
         [sys.executable, "-I", "-B", "-u", "-c", grader._CONTAINER_RUNNER],
         input=payload,
@@ -338,7 +340,7 @@ def test_container_runner_self_limits_and_supports_dataclass_annotations(code, e
         check=False,
     )
     result = _res(code=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
-    assert grader._evaluate_result(result, token="tok", expected_tests=3) is expect_pass
+    assert grader._evaluate_result(result, token="tok", expected_tests=3) is expect_pass, result
 
 
 @pytest.mark.parametrize("expr", [

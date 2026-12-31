@@ -3,16 +3,23 @@
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
+import sys
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
-from corsi.application.recipe.loader import infer_strategy, load_config
+from corsi.application.recipe.loader import ConfigLoadError, infer_strategy, load_config
 from corsi.application.recipe.scope import query_experiment_scope
 from corsi.contracts.recipe import orchestrator_display_name
 from corsi.orchestration.presets import preset_maturity
 from corsi.orchestration.scope_limit import load_scope_limit
 from corsi.substrate.process.pythonpath import WorkspaceImportScope, active_pythonpath_override
 from corsi.substrate.storage.scope_guard import advisory_high_risk_editable_patterns
+from corsi.substrate.telemetry.log_redaction import redact_text, secrets_from
 
 _MODEL_KEYS = (
     "api_key_env",
@@ -247,6 +254,127 @@ def build_plan(config_path: str | Path, *, content: bytes | str | None = None) -
     if loaded.kind == "agent":
         return _agent_plan_payload(loaded)
     return _workspace_plan_payload(loaded)
+
+
+def review_sections(plan):
+    """Project the eight review sections without returning runtime credentials."""
+    fields = {
+        "algorithm": ("strategy", "preset", "maturity"),
+        "orchestrator": ("use", "display_name", "custom"),
+        "target": ("kind", "backend"),
+        "scope": ("editable", "readonly", "scope_limit"),
+        "evaluation": ("benchmark", "variant", "counts"),
+        "environment": ("execution", "images", "broker_required"),
+    }
+    summary = {key: {field: plan[key].get(field) for field in names} for key, names in fields.items()}
+    budget = plan["model_and_budget"]
+    summary["model_and_budget"] = {
+        "target": budget["target_model"].get("model_env"),
+        "worker": budget["worker_model"].get("model_env"),
+        "max_attempts": budget["loop"].get("max_attempts"),
+        "budget": {k: v for k, v in budget["budget"].items() if type(v) in (int, float)},
+    }
+    summary["provenance"] = {"field_count": len(plan["provenance"])}
+    return summary
+
+
+def _should_prepend_package_parent(package_parent: Path, python_executable: str | None) -> bool:
+    if python_executable is not None:
+        resolved_py = shutil.which(python_executable) or python_executable
+        try:
+            same_python = os.path.normpath(os.path.abspath(resolved_py)) == os.path.normpath(
+                os.path.abspath(sys.executable)
+            )
+        except OSError:
+            same_python = False
+        if not same_python:
+            return False
+    if any(part in {"site-packages", "dist-packages"} for part in package_parent.parts):
+        return False
+    return (package_parent / "pyproject.toml").is_file()
+
+
+def preview_plan_isolated(
+    config_path: str | Path,
+    *,
+    content: bytes | str | None = None,
+    timeout_seconds: float = 30.0,
+    python_executable: str | None = None,
+) -> dict[str, Any]:
+    """Expand a Recipe plan inside a short-lived subprocess to isolate parent imports."""
+    resolved_path = Path(config_path).expanduser().resolve()
+    cmd = [
+        python_executable or sys.executable,
+        "-m",
+        "corsi.application.plan_worker",
+        "--config",
+        str(resolved_path),
+    ]
+    content_bytes: bytes | None = None
+    if content is not None:
+        cmd.append("--content-stdin")
+        content_bytes = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+
+    package_parent_path = Path(__file__).resolve().parents[2]
+    env = dict(os.environ)
+    if _should_prepend_package_parent(package_parent_path, python_executable):
+        package_parent = str(package_parent_path)
+        existing_pythonpath = env.get("PYTHONPATH", "")
+        path_parts = [part for part in existing_pythonpath.split(os.pathsep) if part]
+        if package_parent not in path_parts:
+            env["PYTHONPATH"] = os.pathsep.join([package_parent, *path_parts])
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=content_bytes,
+            capture_output=True,
+            timeout=timeout_seconds,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ConfigLoadError(
+            f"Isolated plan preview timed out after {timeout_seconds}s for {resolved_path}"
+        ) from exc
+    except OSError as exc:
+        raise ConfigLoadError(
+            f"Isolated plan preview could not start worker for {resolved_path}: {exc}"
+        ) from exc
+
+    stdout_text = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+    stderr_text = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+    safe_stderr = redact_text(stderr_text, secrets_from()) if stderr_text else ""
+    stderr_snippet = f" | stderr: {safe_stderr[-500:]}" if safe_stderr else ""
+
+    if not stdout_text:
+        raise ConfigLoadError(
+            f"Isolated plan preview produced no JSON output (exit={proc.returncode}){stderr_snippet}"
+        )
+    try:
+        payload = json.loads(stdout_text)
+    except ValueError as exc:
+        raise ConfigLoadError(
+            f"Isolated plan preview returned malformed JSON (exit={proc.returncode}): {exc}{stderr_snippet}"
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise ConfigLoadError(f"Isolated plan preview returned unexpected payload type{stderr_snippet}")
+    if not payload.get("ok"):
+        error_type = payload.get("error_type") or "Error"
+        error_message = payload.get("error") or "Unknown error"
+        raise ConfigLoadError(f"Isolated plan preview failed ({error_type}): {error_message}{stderr_snippet}")
+
+    plan = payload.get("plan")
+    config_sha256 = payload.get("config_sha256")
+    if not isinstance(plan, dict) or not isinstance(config_sha256, str):
+        raise ConfigLoadError(f"Isolated plan preview returned incomplete result{stderr_snippet}")
+
+    return {
+        "plan": plan,
+        "config_sha256": config_sha256,
+        "warnings": list(plan.get("warnings") or []),
+    }
 
 
 def format_plan_text(plan: dict) -> str:

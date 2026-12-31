@@ -442,7 +442,7 @@ def test_run_prepare_uses_verify_confirmed_recipe_hash(tmp_path):
     recipe = tmp_path / "recipe.yaml"
     recipe.write_text("name: cas-demo\n", encoding="utf-8")
     svc = CorsiMcpService(workspace_root=tmp_path)
-    result = svc.run_prepare(str(recipe), str(tmp_path / "dest"), confirmed_sha256="deadbeef")
+    result = svc.run_prepare(str(recipe), str(tmp_path / "dest"), expected_sha256="deadbeef")
     assert result["status"] == "hash_conflict"
     assert result["expected_sha256"] == "deadbeef"
     assert result["current_sha256"] != "deadbeef"

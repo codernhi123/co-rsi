@@ -45,7 +45,12 @@ class ConfirmationCard:
 
 
 class FrontendPermissionHandler:
-    """Auto-allow reads and config edits; render one confirmation card for EXECUTE_RUN."""
+    """Restrict the interactive CLI to platform tools. Lab supplies its own policy."""
+
+    _READ_TOOLS = frozenset({
+        "catalog_list_examples", "catalog_get_example", "recipe_read", "recipe_plan",
+        "doctor_check", "report_read_records", "run_status", "run_prepare",
+    })
 
     def __init__(
         self,
@@ -59,8 +64,16 @@ class FrontendPermissionHandler:
         self._cwd_provider = cwd_provider
 
     async def decide(self, request: PermissionRequest) -> PermissionDecision:
-        if request.side_effect != ToolSideEffect.EXECUTE_RUN:
+        if request.side_effect == ToolSideEffect.READ_ONLY and request.tool_name in self._READ_TOOLS:
             return PermissionDecision(outcome="selected", option_id="allow_once")
+        if request.side_effect == ToolSideEffect.WRITE_CONFIG and request.tool_name in (
+            "recipe_patch", "run_start", "run_stop", "run_resume"
+        ):
+            return PermissionDecision(outcome="selected", option_id="allow_once")
+        if request.side_effect != ToolSideEffect.EXECUTE_RUN or request.tool_name not in (
+            "run_prepare", "run_start", "run_stop"
+        ):
+            return PermissionDecision(outcome="cancelled", reason="Use a registered CO-RSI tool")
         plan: dict[str, Any] | None = None
         summary = f"Execute run action requested by tool '{request.tool_name}'"
         recipe_path: Path | None = None
@@ -113,8 +126,9 @@ def default_corsi_mcp_spec(
         command.extend(["--workspace-root", str(workspace_root)])
     command.extend(["--smoke-max-attempts", str(smoke_max_attempts)])
     env: dict[str, str] = {}
-    if os.environ.get("PYTHONPATH"):
-        env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    for key in ("PYTHONPATH", "CORSI_HOME"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
     return McpServerSpec(name="corsi-mcp", transport="stdio", command=tuple(command), env=env)
 
 
@@ -203,6 +217,7 @@ class InteractiveHost:
         cwd: Path,
         inject_corsi_mcp: bool = True,
         extra_mcp_servers: Sequence[McpServerSpec] = (),
+        resume: tuple[str, Sequence[Mapping[str, str]]] | None = None,
         timeout_sec: float = 15.0,
     ) -> str:
         """Start an ACP backend process, initialize it, and open a new session."""
@@ -231,7 +246,12 @@ class InteractiveHost:
                     )
                 )
             mcp_servers.extend(extra_mcp_servers)
-            session_id = await client.new_session(resolved_cwd, mcp_servers=mcp_servers, timeout_sec=timeout_sec)
+            if resume is None:
+                session_id = await client.new_session(resolved_cwd, mcp_servers=mcp_servers, timeout_sec=timeout_sec)
+            else:
+                session_id = await client.load_session(
+                    resume[0], resolved_cwd, history=resume[1], mcp_servers=mcp_servers, timeout_sec=timeout_sec
+                )
         except BaseException:
             if client is not None:
                 await client.close()

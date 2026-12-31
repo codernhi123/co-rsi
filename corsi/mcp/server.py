@@ -15,6 +15,15 @@ from corsi.contracts.acp import ToolSideEffect
 from corsi.mcp.tools import CorsiMcpService
 
 
+class _ProposalServer(FastMCP):
+    """FastMCP normally drops extra fields. Reject obsolete confirmation flags explicitly."""
+
+    async def call_tool(self, name, arguments):
+        if name.startswith("run_") and {"confirmed", "confirmed_sha256", "confirm", "host_auth_ack"} & arguments.keys():
+            raise ValueError("MCP 不接受执行授权，请在独立版 Lab 中核对确认卡")
+        return await super().call_tool(name, arguments)
+
+
 def _tool_annotations(spec) -> ToolAnnotations:
     return ToolAnnotations(
         readOnlyHint=spec.side_effect == ToolSideEffect.READ_ONLY,
@@ -26,11 +35,16 @@ def build_mcp_server(service: CorsiMcpService | None = None) -> FastMCP:
     """Create a FastMCP server exposing CorsiMcpService tools over MCP."""
     svc = service or CorsiMcpService()
     specs = {spec.name: spec for spec in svc.tool_specs()}
-    server = FastMCP("corsi-mcp")
+    server = _ProposalServer("corsi-mcp")
 
     def _meta(name: str) -> dict[str, Any]:
         spec = specs[name]
-        return {"name": spec.name, "description": spec.description, "annotations": _tool_annotations(spec)}
+        return {
+            "name": spec.name,
+            "description": spec.description,
+            "annotations": _tool_annotations(spec),
+            "meta": {"corsi/approvalRequired": True} if name in ("run_start", "run_stop", "run_resume") else None,
+        }
 
     @server.tool(**_meta("catalog_list_examples"))
     async def catalog_list_examples(distribution: str | None = None, maturity: str | None = None) -> dict[str, Any]:
@@ -82,16 +96,14 @@ def build_mcp_server(service: CorsiMcpService | None = None) -> FastMCP:
     async def run_prepare(
         path: str,
         destination: str,
-        confirmed: bool = False,
-        confirmed_sha256: str | None = None,
+        expected_sha256: str | None = None,
         offline: bool = False,
     ) -> dict[str, Any]:
         return await asyncio.to_thread(
             svc.run_prepare,
             path,
             destination,
-            confirmed=confirmed,
-            confirmed_sha256=confirmed_sha256,
+            expected_sha256=expected_sha256,
             offline=offline,
         )
 
@@ -99,16 +111,14 @@ def build_mcp_server(service: CorsiMcpService | None = None) -> FastMCP:
     async def run_start(
         path: str,
         destination: str,
-        confirmed: bool = False,
-        confirmed_sha256: str | None = None,
+        expected_sha256: str | None = None,
         offline: bool = False,
     ) -> dict[str, Any]:
         return await asyncio.to_thread(
             svc.run_start,
             path,
             destination,
-            confirmed=confirmed,
-            confirmed_sha256=confirmed_sha256,
+            expected_sha256=expected_sha256,
             offline=offline,
         )
 
@@ -121,8 +131,12 @@ def build_mcp_server(service: CorsiMcpService | None = None) -> FastMCP:
         return await asyncio.to_thread(svc.run_status, run_id, run_dir=run_dir, tail_bytes=tail_bytes)
 
     @server.tool(**_meta("run_stop"))
-    async def run_stop(run_id: str, run_dir: str | None = None, timeout_sec: float = 5.0) -> dict[str, Any]:
-        return await asyncio.to_thread(svc.run_stop, run_id, run_dir=run_dir, timeout_sec=timeout_sec)
+    async def run_stop(run_id: str, run_dir: str | None = None) -> dict[str, Any]:
+        return await asyncio.to_thread(svc.run_stop, run_id, run_dir=run_dir)
+
+    @server.tool(**_meta("run_resume"))
+    async def run_resume(run_id: str, run_dir: str | None = None) -> dict[str, Any]:
+        return await asyncio.to_thread(svc.run_resume, run_id, run_dir=run_dir)
 
     return server
 
@@ -134,7 +148,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--smoke-max-attempts",
         type=int,
         default=1,
-        help="Maximum loop.max_attempts allowed without explicit run confirmation (default: 1).",
+        help="Loop count warning threshold for previews only. All runs require human approval.",
     )
     return parser.parse_args(argv)
 

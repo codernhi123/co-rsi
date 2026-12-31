@@ -86,7 +86,7 @@ def _assert_training(torch, role, parent_policy, candidate, archived_source):
 )
 def test_official_tetris_group_round_archives_training_and_formal_results(tmp_path):
     torch = pytest.importorskip("torch")
-    config = yaml.safe_load((CASE / "recipe.yaml").read_text(encoding="utf-8"))
+    config = yaml.safe_load((CASE / "recipe-container.yaml").read_text(encoding="utf-8"))
     command = tmp_path / "tetris-training-worker"
     command.write_text(
         f"#!{sys.executable}\n" + Path(__file__).with_name("group_round_worker.py").read_text(),

@@ -8,11 +8,12 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2308090b'/%3E%3Cpath d='M3 12V4h4.5a2.5 2.5 0 010 5H5l4 3' stroke='%2339ff88' fill='none' stroke-width='1.4'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="./fonts.css?v=20261116-startup" />
+    <link rel="stylesheet" href="./fonts.css?v=20261229-sandbox" />
     <link rel="stylesheet" href="./tokens.css?v=20261225-unified" />
-    <link rel="stylesheet" href="./experiment-assistant.css?v=20261118-mingshi-bee-merge1" />
+    <link rel="stylesheet" href="./assistant-markdown.css?v=20261229-tables" />
+    <link rel="stylesheet" href="./experiment-assistant.css?v=20261229-tables" />
     <script src="./theme.js?v=20261223-sync"></script>
-    <link rel="stylesheet" href="./styles.css?v=20261223-retry" />
+    <link rel="stylesheet" href="./styles.css?v=20261229-home" />
     <link rel="stylesheet" href="./model-settings.css?v=20261217-harness-merge1" />
   </head>
   <body class="booting">
@@ -26,13 +27,13 @@
     </section>
     <div class="scanline" aria-hidden="true"></div>
     <header class="topbar">
-      <div class="brand">
+      <button type="button" class="brand" id="homeButton" aria-label="返回 Co-RSI 首页" title="返回首页">
         <svg width="38" height="28" viewBox="0 0 76 50" aria-hidden="true">
           <defs><linearGradient id="brandWave"><stop stop-color="#08bafd"/><stop offset=".48" stop-color="#3066ff"/><stop offset="1" stop-color="#9763ff"/></linearGradient></defs>
           <path d="M38 25C27 9 22 8 17 8C0 8 0 42 17 42C31 42 45 8 59 8C76 8 76 42 59 42C52 42 47 38 38 25Z" fill="none" stroke="url(#brandWave)" stroke-width="8"/>
         </svg>
         <span class="brand-name">Co-RSI</span>
-      </div>
+      </button>
       <nav class="workbench-nav" aria-label="Co-RSI 导航">
         <a href="#/agent" data-nav="agent" id="agentLink" hidden>Co-RSI Agent</a>
         <a href="#/runs" data-nav="runs">实验记录</a>
@@ -41,9 +42,10 @@
       </nav>
       <div class="topbar-right">
         <details id="workspaceMenu" class="workspace-menu">
-          <summary>工作区 <span aria-hidden="true">⌄</span></summary>
+          <summary><span id="workspaceLabel">工作区</span> <span aria-hidden="true">⌄</span></summary>
           <div class="workspace-content">
             <span id="hostState" class="chip idle">连接宿主…</span>
+            <div id="workspaceList" class="workspace-list" hidden></div>
             <label for="rootInput">Co-RSI 项目根目录</label>
             <div class="rootbox">
               <input id="rootInput" spellcheck="false" placeholder="项目根目录的绝对路径" />
@@ -140,7 +142,7 @@
               <label class="field">
                 <span id="imageLabel">Docker 镜像</span>
                 <span class="inline">
-                  <select id="imageList" aria-label="本地 Docker 镜像"><option value="__custom__">手动输入镜像</option></select>
+                  <select id="imageList" aria-label="本地 Docker 镜像"><option value="">默认（无镜像时使用宿主机）</option><option value="__custom__">手动输入镜像</option></select>
                   <button id="imageRefresh" class="btn ghost tiny" title="刷新本地镜像">↻</button>
                 </span>
               </label>
@@ -189,6 +191,12 @@
                 <span>任务模板</span>
                 <select id="baseSelect"></select>
               </label>
+              <div id="executionModeField" hidden>
+                <label class="field">
+                  <span>运行方式</span>
+                  <select id="executionMode"></select>
+                </label>
+              </div>
               <div>
                 <button id="templateImport" class="btn ghost small" type="button">导入 YAML 模板</button>
                 <input id="templateFile" type="file" accept=".yaml,.yml,application/yaml,text/yaml" hidden />
@@ -310,6 +318,9 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg>
             <input type="search" id="runFilter" placeholder="搜索实验名称、基准或策略" aria-label="搜索实验名称、基准或策略" spellcheck="false" />
           </label>
+          <select id="runProject" aria-label="所属项目" hidden>
+            <option value="">全部项目</option>
+          </select>
           <select id="runOrder" aria-label="记录排序">
             <option value="recent">最近更新</option>
             <option value="oldest">最早更新</option>
@@ -324,7 +335,7 @@
             <label><input type="checkbox" id="autoRefresh" checked />自动刷新</label>
             <label title="同时扫描已结束的 Docker 容器，不影响本地记录"><input type="checkbox" id="showStopped" checked />含已结束容器</label>
           </div>
-              <p>统计当前搜索范围，最多 200 项。点击状态可筛选。</p>
+              <p>每个项目最多显示最近 200 项。点击状态可筛选。</p>
               <p id="workspaceStats"></p><span id="overviewTime"></span>
             </div>
           </details>
@@ -605,6 +616,11 @@
         <p id="assistantStatus" class="meta" role="status" hidden></p>
         <section id="assistantReview" hidden aria-label="待确认的实验方案">
           <dl id="assistantSummary" class="experiment-assistant-summary"></dl>
+          <p class="meta" id="assistantApproval"></p>
+          <label id="assistantRisk" hidden>
+            <input type="checkbox" id="assistantAck">
+            我知悉将复用宿主机登录态计费，平台无法精确限制费用。
+          </label>
           <details>
             <summary>查看配置 YAML</summary>
             <pre id="assistantYaml"></pre>
@@ -622,6 +638,7 @@
           <button class="btn ghost" id="assistantNew" type="button" hidden>新建对话</button>
           <button class="btn primary" id="assistantPlan" type="submit">生成方案</button>
           <button class="btn ghost" id="assistantApply" type="button" hidden>应用到新建实验</button>
+          <button class="btn ghost" id="assistantReject" type="button" hidden>暂不执行</button>
           <button class="btn primary" id="assistantRun" type="button" hidden>确认运行</button>
         </footer>
       </form>
@@ -642,12 +659,12 @@
       </div>
     </div>
     <div id="toast" class="toast" hidden></div>
-    <script src="./host-bridge.js?v=20261225-unified"></script>
-    <script src="./model-settings.js?v=20261228-directory"></script>
-    <script src="./assistant-store.js?v=20261228-history"></script>
-    <script src="./agent-view.js?v=20261226-keep-view"></script>
-    <script src="./agent.js?v=20261228-harness"></script>
-    <script src="./app.js?v=20261226-reviewed-plan"></script>
-    <script src="./experiment-assistant.js?v=20261228-reopen"></script>
+    <script src="./host-bridge.js?v=20261229-experiments"></script>
+    <script src="./model-settings.js?v=20261229-models"></script>
+    <script src="./assistant-store.js?v=20261229-tables"></script>
+    <script src="./agent-view.js?v=20261229-tables"></script>
+    <script src="./agent.js?v=20261229-home"></script>
+    <script src="./app.js?v=20261229-home"></script>
+    <script src="./experiment-assistant.js?v=20261229-experiments"></script>
   </body>
 </html>

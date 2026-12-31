@@ -3,11 +3,14 @@
 
 import json
 import shutil
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
-from corsi.harness.jiuwenswarm.environment import load_environment
+from corsi.application.assistant_store import config_directory, config_lock
+from corsi.harness.jiuwenswarm.environment import load_environment, setup_environment
 
 BUILTIN = "liteagent"
 ACP_COMMANDS = {
@@ -32,6 +35,10 @@ GUIDES = {
     "pi": "外部可选 ACP 适配器（pi-acp），默认零镜像 os_light 执行。",
     "workswarm": "仅适用于 agentic_mutator；需在 PATH 提供 jiuwenswarm-acp 或 jiuwenswarm-process。",
 }
+
+
+def managed_swarm():
+    return Path.home() / ".local/share/corsi/jiuwenswarm"
 
 
 def swarm_directory(value):
@@ -74,7 +81,7 @@ def swarm_runtime(directory):
 
 
 def registry_path(root):
-    path = root / "local_runs/.rsi_lab/harnesses.json"
+    path = config_directory() / "harnesses.json"
     if path.is_symlink() or path.resolve() != path:
         raise ValueError("Harness 接入记录不能指向其他位置")
     return path
@@ -105,12 +112,14 @@ def read(root):
 class Registry:
     """One registry per Web server. Never infer registration from installed packages."""
 
-    def __init__(self, root, core, planners):
+    def __init__(self, root, core, planners, *, planners_enabled=True):
         self.root = root
         self.core = core
         self.planners = planners
+        self.planners_enabled = planners_enabled
         self.available_commands = set()
         self.expires = 0
+        self._preview = threading.local()
 
     def profile(self, backend):
         return read(self.root)["profiles"].get(backend, "")
@@ -121,14 +130,29 @@ class Registry:
     def probe_commands(self, force=False):
         if force or time.monotonic() >= self.expires:
             self.available_commands = {
-                name for name, command in ACP_COMMANDS.items() if shutil.which(command[0]) is not None
+                name
+                for name, command in ACP_COMMANDS.items()
+                if name != "jiuwenswarm" and shutil.which(command[0]) is not None
             }
             self.available_commands.add(BUILTIN)
             self.expires = time.monotonic() + 30
         return self.available_commands
 
+    @contextmanager
+    def planning_request(self):
+        """Share discovery only within this HTTP request, never with a background planner or approval."""
+        self._preview.snapshots = {}
+        try:
+            yield
+        finally:
+            del self._preview.snapshots
+
     def view(self, *, probe=False):
         data = read(self.root)
+        snapshots = getattr(self._preview, "snapshots", None)
+        revision = data["revision"]
+        if not probe and snapshots is not None and revision in snapshots:
+            return snapshots[revision]
         profiles = data["profiles"]
         environment = data.get("planner_environment", "")
         runtime = self.planners(environment) or {}
@@ -142,7 +166,12 @@ class Registry:
             if "planner" in roles and not planner.get("available"):
                 reasons["planner"] = planner.get("reason") or "未启用规划服务"
             command = ACP_COMMANDS.get(name)
-            if name != BUILTIN and command and name not in available:
+            if name == "jiuwenswarm":
+                try:
+                    swarm_runtime(environment)
+                except ValueError as exc:
+                    reasons.update({role: str(exc) for role in roles if role != "planner"})
+            elif name != BUILTIN and command and name not in available:
                 cmd_text = " ".join(command)
                 reason = f"未检测到 ACP 命令 {cmd_text}" if self.expires else f"请检测本地 ACP 命令 {cmd_text}"
                 reasons.update({role: reason for role in roles if role != "planner"})
@@ -154,7 +183,14 @@ class Registry:
                     builtin=name == BUILTIN,
                     connected=name in profiles,
                     profile=profiles.get(name, ""),
-                    **({"planner_environment": environment} if name == "jiuwenswarm" else {}),
+                    **(
+                        dict(
+                            planner_environment=environment,
+                            managed_installed=(managed_swarm() / "backend.json").is_file(),
+                        )
+                        if name == "jiuwenswarm"
+                        else {}
+                    ),
                     version=planner.get("version", ""),
                     roles=roles,
                     ready=[role for role in roles if role not in reasons],
@@ -162,23 +198,49 @@ class Registry:
                     guide=GUIDES.get(name, f"外部可选 ACP 适配器（{default_cmd}），默认零镜像 os_light 执行。"),
                 )
             )
-        return dict(revision=data["revision"], items=items)
+        snapshot = dict(revision=revision, items=items)
+        if snapshots is not None:
+            snapshots[revision] = snapshot
+        return snapshot
+
+    def install_swarm(self, params):
+        """Only the pinned backend and the Lab user's fixed directory can be installed."""
+        if params.get("id") != "jiuwenswarm" or params.get("confirm") is not True:
+            raise ValueError("请确认安装并接入 JiuwenSwarm")
+        if set(params) - {"id", "action", "confirm", "revision", "profile", "root"}:
+            raise ValueError("自动安装仅支持默认受管目录")
+        data = read(self.root)
+        if params.get("revision") != data["revision"]:
+            raise ValueError("Harness 接入记录已更新，请重新检测")
+        directory = managed_swarm()
+        try:
+            result = setup_environment(directory)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ValueError(f"JiuwenSwarm 安装或校验失败：{str(exc)[:500]}") from exc
+        action = "update" if "jiuwenswarm" in data["profiles"] else "connect"
+        snapshot = self.change(dict(params, action=action, planner_environment=str(directory)))
+        return dict(snapshot, reused=result["reused"])
 
     def change(self, params):
         action, key = params.get("action"), params.get("id")
+        if action == "install":
+            return self.install_swarm(params)
         directory = None
         if key == "jiuwenswarm" and "planner_environment" in params and action in ("check", "connect", "update"):
             directory = swarm_directory(params["planner_environment"])
             if action == "check" and (directory or read(self.root).get("planner_environment")):
                 # Draft checks must never change the active planner or its advertised capabilities.
                 _, version = swarm_runtime(directory)
-                return dict(self.view(probe=True), checked_environment=directory, checked_version=version)
+                snapshot = self.view(probe=True)
+                item = next(row for row in snapshot["items"] if row["id"] == key)
+                roles = [role for role in item["roles"] if role != "planner" or self.planners_enabled]
+                return dict(snapshot, checked_environment=directory, checked_version=version, checked_roles=roles)
         if action == "check":
             return self.view(probe=True)
         if action not in ("connect", "disconnect", "update") or key not in self.core.models.LABELS:
             raise ValueError("不支持的 Harness 操作")
         snapshot = self.view(probe=True) if action != "disconnect" else None
-        with self.core.models.LOCK:
+        with self.core.models.LOCK, config_lock(config_directory()):
             data = read(self.root)
             if params.get("revision") != data["revision"]:
                 raise ValueError("Harness 接入记录已更新，请重新检测")
@@ -233,19 +295,33 @@ class Registry:
         if any(key and key not in ids for key in read(self.root)["profiles"].values()):
             raise ValueError("请先在 Harness 管理中更换仍在使用此模型的默认连接")
 
-    def validate_experiment(self, config):
+    def validate_experiment(self, config) -> str | None:
+        """Check the active roles and capture their shared JiuwenSwarm bin directory for host execution."""
         target = config.get("target") or {}
         legacy = config.get("agent") or {}
         backend = target.get("backend") or legacy.get("backend")
         if not backend:
-            return
+            return None
         self.require("target", backend)
+        selected = {backend}
         flow = config.get("orchestrator") or {}
         if (config.get("loop") or {}).get("max_attempts") == 0 or flow.get("use") == "evaluation":
-            return
+            return self._swarm_bin(selected)
         optimize = (config.get("operators") or flow.get("operators") or {}).get("optimize") or {}
         if isinstance(optimize, dict):
             agent = (optimize.get("config") or {}).get("agent") or {}
             self.require("worker", agent.get("backend"))
+            selected.add(agent.get("backend"))
         worker = self.core.models.worker_backend(config) or (legacy.get("worker") or {}).get("backend")
         self.require("worker", worker)
+        selected.add(worker)
+        return self._swarm_bin(selected)
+
+    def _swarm_bin(self, selected):
+        if "jiuwenswarm" not in selected:
+            return None
+        directory = read(self.root).get("planner_environment")
+        if directory:
+            binaries, _ = swarm_runtime(directory)
+            return str(binaries)
+        return None

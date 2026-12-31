@@ -14,6 +14,7 @@ from corsi.contracts.benchmark import (
 )
 from corsi.substrate.configuration import fields, text
 from corsi.substrate.json_io import load_json_strict
+from corsi.substrate.metering.external_usage import reported_token_counts
 from corsi.substrate.storage._archive_storage import read_regular
 
 from .local_images import available_instances, image_options
@@ -158,7 +159,16 @@ class SWEBench:
         usage = evidence.get("usage")
         if not isinstance(usage, dict):
             raise AdapterError(invalid_billing, fatal=True)
-        if evidence.get("external_usage_complete") is not True:
+        if "usage_source" in evidence:
+            if (
+                evidence["usage_source"] not in ("acp", "session")
+                or evidence.get("external_usage_complete") is not False
+                or evidence.get("usage_unknown") is not False
+            ):
+                raise AdapterError(invalid_billing, fatal=True)
+            if reported_token_counts(evidence.get("reported_usage")) != usage:
+                raise AdapterError(invalid_billing, fatal=True)
+        elif evidence.get("external_usage_complete") is not True:
             from corsi.substrate.sandbox.audit import verified_rate_limit_recovery
 
             recovered = evidence.get("recovered_gateway_rate_limit") is True
@@ -178,6 +188,8 @@ class SWEBench:
             raise AdapterError(str(exc), retryable=True, wait=30) from exc
         except ScoringError as exc:
             raise AdapterError(str(exc), fatal=True) from exc
+        if "usage_source" in evidence:
+            result = dict(result, usage_source=evidence["usage_source"])
         artifact = self.context.write_artifact(f"swebench-grades/{result['run_id']}.json", encode(result))
         return dict(
             scores={"resolved": result["resolved"], "tokens": usage["total_tokens"]},

@@ -71,6 +71,15 @@ class WerewolfGame(GameInterface):
             or [p["id"] for p in record["lineup"]] != request["group"]["order"]
         ):
             raise ValueError("Werewolf result identity mismatch")
+        lane_backends = {lane["id"]: lane["backend"] for lane in LANES}
+        override = request.get("backend_override")
+        expected_backends = (
+            [override] * len(LANES)
+            if override
+            else [lane_backends.get(name) for name in request["group"]["order"]]
+        )
+        if [p.get("backend") for p in record["lineup"]] != expected_backends:
+            raise ValueError("Werewolf result identity mismatch")
         expected_kind = "development" if request["development"] else "formal"
         if record.get("evaluation_kind") != expected_kind or output.get("evaluation_kind") != expected_kind:
             raise ValueError("Development and formal results cannot be interchanged")
@@ -106,7 +115,7 @@ class WerewolfGame(GameInterface):
             )
         return dict(result, admitted_at=admitted)
 
-    def practice(self, workspace, evidence, source, role, seed, order, ticks):
+    def practice(self, workspace, evidence, source, role, seed, order, ticks, *, rules=None):
         if role not in {p["id"] for p in LANES} or set(order) != {p["id"] for p in LANES}:
             raise ValueError("Unknown Harness role")
         from corsi.adapters.benchmark.games.werewolf.context.game.harness import dumps, load
@@ -121,7 +130,7 @@ class WerewolfGame(GameInterface):
             workspace,
             evidence,
             dict(seed=seed, evaluation_purpose="development", optimization_group=dict(order=order)),
-            {},
+            rules or {},
             policy_override={role: source},
         )
         record = json.loads((evidence / "replay.json").read_bytes())
@@ -184,10 +193,13 @@ class Target:
                 resource_directory=None,
                 resource_slots=1,
                 development_max_decisions=16,
+                backend_override=None,
             ),
         )
         if result["mode"] not in ("preview", "native") or min(result["decision_seconds"], result["game_seconds"]) <= 0:
             raise ValueError("Invalid task mode or game limits")
         if type(result["development_max_decisions"]) is not int or result["development_max_decisions"] < 1:
             raise ValueError("development_max_decisions must be positive")
+        if result["backend_override"] not in (None, "liteagent"):
+            raise ValueError("backend_override must be null or 'liteagent'")
         return result

@@ -73,6 +73,7 @@ def runtime_fingerprint():
 
 
 async def transform(product, method, payload, timeout=10):
+    from corsi.substrate.process.node_runtime import game_environment
     from corsi.substrate.process.supervision import ProcessRun
 
     run = ProcessRun()
@@ -85,10 +86,7 @@ async def transform(product, method, payload, timeout=10):
         ],
         dumps({"source": product["source"], "method": method, "input": payload}).encode(),
         cwd=ROOT,
-        env={
-            "PATH": os.environ.get("PATH", ""),
-            **({"SystemRoot": os.environ["SystemRoot"]} if "SystemRoot" in os.environ else {}),
-        },
+        env=game_environment({key: os.environ[key] for key in ("PATH", "SystemRoot") if key in os.environ}),
         timeout=timeout,
         output_limit=128 * 1024,
         fail_on_output_limit=True,

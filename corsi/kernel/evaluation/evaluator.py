@@ -1029,6 +1029,9 @@ class Evaluator:
                 )
                 failure = AdapterError(f"Invalid {stage} result: {exc}", facts=facts)
                 result = None
+            except TimeoutError as exc:
+                failure = AdapterError(f"{stage} timed out: {exc}", retryable=False, fatal=False)
+                result = None
             except AdapterError as exc:
                 failure = exc
                 result = None

@@ -150,8 +150,21 @@ def load_recipe(
         raise RecipeError([dict(path="recipe", reason="Recursive YAML aliases are unsupported")]) from None
 
 
+_PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+
+
 def _resource(value, base, path):
-    return str((base / text(value, path)).resolve())
+    raw = text(value, path)
+    if raw.startswith("pkg:corsi/"):
+        rel = raw.removeprefix("pkg:corsi/")
+        parts = rel.split("/")
+        if not rel or any(part in ("", ".", "..") for part in parts):
+            raise ConfigurationError(path, f"Invalid package resource path: {raw!r}")
+        resolved = (_PACKAGE_ROOT.joinpath(*parts)).resolve()
+        if not resolved.is_relative_to(_PACKAGE_ROOT):
+            raise ConfigurationError(path, f"Package resource path escapes corsi package: {raw!r}")
+        return str(resolved)
+    return str((base / raw).resolve())
 
 
 def _patterns(value, path):
@@ -1147,19 +1160,16 @@ def _normalize_components(
             )
     if errors:
         raise RecipeError(errors)
-    if (
-        worker
-        and worker["client"]["module"] == "corsi.substrate.metering.model_client"
-        and worker["model_name"] != worker["client"]["config"]["model"]
-    ):
-        raise RecipeError([dict(path="worker.model_name", reason="Must match client.config.model")])
+    if worker and worker["client"]["module"] == "corsi.substrate.metering.model_client":
+        worker_model = worker["client"]["config"].get("model")
+        if worker_model is not None and worker["model_name"] != worker_model:
+            raise RecipeError([dict(path="worker.model_name", reason="Must match client.config.model")])
     if experience and experience["model"]:
         em = experience["model"]
-        if (
-            em["client"]["module"] == "corsi.substrate.metering.model_client"
-            and em["model_name"] != em["client"]["config"]["model"]
-        ):
-            raise RecipeError([dict(path="experience.model.model_name", reason="Must match client.config.model")])
+        if em["client"]["module"] == "corsi.substrate.metering.model_client":
+            em_model = em["client"]["config"].get("model")
+            if em_model is not None and em["model_name"] != em_model:
+                raise RecipeError([dict(path="experience.model.model_name", reason="Must match client.config.model")])
     for key, path in (
         ("execution_timeout", "target.adapter"),
         ("grading_timeout", "evaluation.benchmark"),

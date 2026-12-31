@@ -74,7 +74,7 @@ export function renderTicker(matches = hooks.searchedRuns()) {
   document.querySelectorAll("button[data-run-status]").forEach((button) => {
     button.setAttribute("aria-pressed", String(state.runStatus === button.dataset.runStatus));
   });
-  const overview = state.overview;
+  const overview = state.runProjects?.length ? null : state.overview;
   const stats = overviewGroups(overview?.counts || {});
   const recent = (overview?.board || []).slice(0, 5);
   const evals = recent.reduce((sum, row) => sum + (row.evaluations ?? row.series?.length ?? 0), 0);
@@ -213,7 +213,8 @@ export function renderCompareSelection() {
   $("compareToggle").setAttribute("aria-pressed", String(state.compareMode));
   $("compareToggle").textContent = state.compareMode ? "退出多选" : "对比实验";
   $("compareSelection").hidden = !state.compareMode;
-  const summary = count ? `已选 ${count} / 10` : "选择 2–10 项实验";
+  const project = state.runProjects?.find((item) => item.root === state.compareRoot);
+  const summary = count ? `${project ? project.name + " · " : ""}已选 ${count} / 10` : "选择 2–10 项实验";
   if ($("compareCount").textContent !== summary) {
     $("compareCount").textContent = summary;
   }
@@ -231,6 +232,11 @@ export function renderCompareSelection() {
 
 export function toggleCompareRun(row) {
   const name = row.dataset.name;
+  const root = row.dataset.root || state.compareRoot || state.root;
+  if (state.comparePicked.size && root !== (state.compareRoot || state.root)) {
+    return hooks.toast("请选择同一项目的实验进行对比，切换项目前请清空已选实验。", "warn");
+  }
+  state.compareRoot = root;
   if (state.comparePicked.has(name)) {
     state.comparePicked.delete(name);
   } else if (state.comparePicked.size >= 10) {
@@ -249,7 +255,9 @@ export function openComparison() {
   state.comparePicked.forEach((name) => {
     params.append("run", name);
   });
-  location.hash = `#/compare?${params}`;
+  const href = hooks.workspaceRoute(`#/compare?${params}`, state.compareRoot);
+  if (href.startsWith("#")) location.hash = href;
+  else location.assign(href);
 }
 
 export const COMPARE_COLORS = Array.from({ length: 10 }, (_, index) => `var(--chart-${index + 1})`);
@@ -292,6 +300,7 @@ export async function loadComparison(names, request) {
     return;
   }
   state.compareMode = true;
+  state.compareRoot = state.root;
   state.comparePicked = new Set(names);
   try {
     const query = `/api/compare?root=${encodeURIComponent(state.root)}&names=${encodeURIComponent(names.join(","))}`;

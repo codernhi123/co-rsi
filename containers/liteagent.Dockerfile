@@ -21,6 +21,16 @@ RUN if [ -n "${UV_DEFAULT_INDEX:-}" ]; then export UV_DEFAULT_INDEX; else unset 
     uv sync --locked --no-dev --no-install-project
 COPY README.md LICENSE Third_Party_Open_Source_Software_Notice.txt ./
 COPY corsi ./corsi
+# Hatch builds the Lab host templates from the same assets as the source checkout.
+COPY examples/kitchen_coop/recipe-local.yaml examples/kitchen_coop/rsi-lab-artifact.yaml ./examples/kitchen_coop/
+COPY examples/kitchen_coop/seeds/team ./examples/kitchen_coop/seeds/team
+COPY examples/kitchen_coop/src/practice_service.py ./examples/kitchen_coop/src/
+COPY examples/tank_arena/recipe-local.yaml examples/tank_arena/rsi-lab-artifact.yaml ./examples/tank_arena/
+COPY examples/tank_arena/seed ./examples/tank_arena/seed
+COPY examples/tetris_group/recipe-local.yaml examples/tetris_group/rsi-lab-artifact.yaml ./examples/tetris_group/
+COPY examples/tetris_group/seed ./examples/tetris_group/seed
+COPY examples/werewolf_arena/recipe-local.yaml examples/werewolf_arena/rsi-lab-artifact.yaml ./examples/werewolf_arena/
+COPY examples/werewolf_arena/seed ./examples/werewolf_arena/seed
 RUN if [ -n "${UV_DEFAULT_INDEX:-}" ]; then export UV_DEFAULT_INDEX; else unset UV_DEFAULT_INDEX; fi; \
     if [ -n "${UV_INDEX_URL:-}" ]; then export UV_INDEX_URL; else unset UV_INDEX_URL; fi; \
     if [ -n "${PIP_INDEX_URL:-}" ]; then export UV_INDEX_URL="$PIP_INDEX_URL"; else unset PIP_INDEX_URL; fi; \

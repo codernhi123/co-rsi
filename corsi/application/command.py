@@ -93,6 +93,23 @@ def execute(args, cancelled, *, progress_factory=None):
     if input_path is not None:
         from corsi.application.recipe.loader import ConfigLoadError, detect_config_kind_from_path
 
+        base = getattr(args, "recipe_base_dir", None)
+        if base is not None:
+            try:
+                raw = input_path.read_bytes()
+                kind = detect_config_kind_from_path(input_path, content=raw)
+            except (OSError, yaml.YAMLError, ValueError) as error:
+                raise RunInputError("Cannot read the copied Workspace recipe") from error
+            if kind != "workspace":
+                raise RunInputError("--recipe-base-dir requires a Workspace recipe")
+            return _recipe(
+                args,
+                directory,
+                cancelled,
+                recipe_path=base / input_path.name,
+                content=raw,
+                progress_factory=progress_factory,
+            )
         try:
             kind = detect_config_kind_from_path(input_path)
         except (ConfigLoadError, OSError, yaml.YAMLError, ValueError) as exc:
@@ -130,7 +147,7 @@ def execute(args, cancelled, *, progress_factory=None):
     return _recipe(args, directory, cancelled, progress_factory=progress_factory)
 
 
-def _recipe(args, directory, cancelled, *, experiment_root=None, recipe_path=None, progress_factory=None):
+def _recipe(args, directory, cancelled, *, experiment_root=None, recipe_path=None, content=None, progress_factory=None):
     from corsi.kernel.recipe import load_recipe
     from corsi.kernel.state.run import create_run, resume_run
 
@@ -142,6 +159,7 @@ def _recipe(args, directory, cancelled, *, experiment_root=None, recipe_path=Non
         try:
             recipe = load_recipe(
                 recipe_path,
+                content=content,
                 components=False,
                 cancelled=cancelled,
                 pythonpath_override=pythonpath_override,

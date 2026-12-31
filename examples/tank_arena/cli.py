@@ -11,6 +11,7 @@ from pathlib import Path
 
 from corsi.adapters.benchmark.games.tank import rules
 from corsi.adapters.benchmark.games.tank.rules import ROLES
+from corsi.substrate.process.node_runtime import game_environment
 from corsi.substrate.process.supervision import ProcessRun
 
 HERE = Path(__file__).resolve().parent
@@ -79,7 +80,7 @@ def main():
         )
         run = ProcessRun()
         stdout, stderr = asyncio.run(run.execute([sys.executable, str(CONTEXT / "match.py")],
-            json.dumps(request).encode(), cwd=task, env=dict(os.environ), timeout=180,
+            json.dumps(request).encode(), cwd=task, env=game_environment(dict(os.environ)), timeout=180,
             output_limit=1024 * 1024, fail_on_output_limit=True))
         if run.process.returncode or not run.state.get("scope_closed"):
             raise RuntimeError(stderr.decode(errors="replace"))

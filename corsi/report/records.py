@@ -1164,10 +1164,23 @@ def summary(run_dir: Path, *, lightweight=False):
     primary = (config.get("evaluation") or {}).get("primary_metric") or config.get("primary_metric")
     result["round_progress"] = round_progress(result["attempts"], list(calls.values()), runtime, config)
     result["selected_version"] = overview(run_dir).get("selected_version")
-    from corsi.contracts.recipe import orchestrator_display_name
-
     flow = config.get("orchestrator") or {}
-    result["optimization_flow"] = orchestrator_display_name(flow, default=None)
+    try:
+        from corsi.contracts.recipe import orchestrator_display_name
+
+        result["optimization_flow"] = orchestrator_display_name(flow, default=None)
+    except ImportError:
+        if isinstance(flow, str):
+            result["optimization_flow"] = flow
+        elif isinstance(flow, dict):
+            if flow.get("use") is not None:
+                result["optimization_flow"] = str(flow["use"])
+            elif flow.get("module") is not None:
+                result["optimization_flow"] = f"{flow['module']}:{flow.get('name') or 'Orchestrator'}"
+            else:
+                result["optimization_flow"] = None
+        else:
+            result["optimization_flow"] = None
     result["evolution_tree"] = evolution_tree_view(
         result["attempts"],
         runtime,

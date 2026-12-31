@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 import yaml
 
+from corsi.contracts.acp import McpServerSpec
 from corsi.harness.runtime.protocol import RuntimeHandle
 from corsi.harness.transport.specs import build_acp_spawn_spec
 
@@ -82,7 +83,9 @@ def _write_dotenv_file(path: Path, values: Mapping[str, str]) -> None:
         os.chmod(path, 0o600)
 
 
-def _enforce_isolated_config(config_path: Path, *, work_mode: str | None) -> None:
+def _enforce_isolated_config(
+    config_path: Path, *, work_mode: str | None, mcp_server: McpServerSpec | None = None
+) -> None:
     """Disable cross-session memory plugin in config.yaml and apply optional work_mode."""
     config_path.parent.mkdir(parents=True, exist_ok=True)
     raw: Any = {}
@@ -104,6 +107,15 @@ def _enforce_isolated_config(config_path: Path, *, work_mode: str | None) -> Non
 
     if work_mode is not None:
         raw["work_mode"] = work_mode
+
+    if mcp_server is not None:
+        if mcp_server.transport != "stdio" or not mcp_server.command:
+            raise ValueError("JiuwenSwarm requires a stdio MCP command")
+        entry = mcp_server.to_acp_dict()
+        entry.update(enabled=True, transport="stdio", env=dict(mcp_server.env))
+        raw["mcp"] = {"servers": [entry]}
+        raw["progressive_tool_enabled"] = False
+        raw["progressive_tool_optimize"] = False
 
     config_path.write_text(yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
@@ -243,6 +255,7 @@ class JiuwenSwarmRuntimeProvider:
         model_env: Mapping[str, str] | None = None,
         work_mode: str | None = None,
         force_init: bool = True,
+        mcp_server: McpServerSpec | None = None,
         ready_timeout_sec: float = 30.0,
         stop_timeout_sec: float = 5.0,
     ) -> None:
@@ -255,6 +268,7 @@ class JiuwenSwarmRuntimeProvider:
         self._model_env = dict(model_env) if model_env else {}
         self._work_mode = work_mode
         self._force_init = force_init
+        self._mcp_server = mcp_server
         self._ready_timeout_sec = ready_timeout_sec
         self._stop_timeout_sec = stop_timeout_sec
 
@@ -270,6 +284,10 @@ class JiuwenSwarmRuntimeProvider:
         adapter_command: Sequence[str] = (),
     ) -> RuntimeHandle:
         """Initialize an isolated home, launch jiuwenswarm-app, and wait for gateway readiness."""
+        if bin_dir is None and self.backend == "jiuwenswarm" and not (self._app_bin or self._acp_bin or self._init_bin):
+            from corsi.harness.jiuwenswarm.environment import selected_bin_dir
+
+            bin_dir = selected_bin_dir()
         if bin_dir is None:
             resolved_app = _resolve_executable(self._app_bin, "jiuwenswarm-app", required=True)
             resolved_init = _resolve_executable(self._init_bin, "jiuwenswarm-init", required=False)
@@ -284,6 +302,8 @@ class JiuwenSwarmRuntimeProvider:
 
         supplied_home = home_dir if home_dir is not None else self._home_dir
         owns_home_dir = supplied_home is None
+        if self._mcp_server and not owns_home_dir:
+            raise ValueError("MCP injection requires a temporary JiuwenSwarm home")
         if supplied_home is None:
             resolved_home = Path(tempfile.mkdtemp(prefix="corsi-jiuwenswarm-home-")).resolve()
         else:
@@ -298,6 +318,12 @@ class JiuwenSwarmRuntimeProvider:
                 merged_env.update({str(k): str(v) for k, v in model_env.items()})
             # Keep CO-RSI's host/venv site-packages out of the isolated JiuwenSwarm runtime.
             merged_env.pop("PYTHONPATH", None)
+
+            if bin_dir is not None:
+                merged_env.pop("PYTHONHOME", None)
+                merged_env["VIRTUAL_ENV"] = str(bin_dir.parent)
+                base_path = merged_env.get("PATH") or os.environ.get("PATH") or "/usr/bin:/bin"
+                merged_env["PATH"] = _dedupe_path_entries([str(bin_dir), *base_path.split(os.pathsep)])
 
             workspace = resolved_home
             if resolved_init is not None:
@@ -316,7 +342,7 @@ class JiuwenSwarmRuntimeProvider:
                     shutil.copytree(candidate_path, workspace, dirs_exist_ok=True)
 
             config_path = workspace / "config" / "config.yaml"
-            _enforce_isolated_config(config_path, work_mode=self._work_mode)
+            _enforce_isolated_config(config_path, work_mode=self._work_mode, mcp_server=self._mcp_server)
 
             base_path = merged_env.get("PATH") or os.environ.get("PATH") or "/usr/bin:/bin"
             path_entries = [str(resolved_app.parent)]

@@ -144,6 +144,8 @@ class Harness:
     task_options: tuple = ()
     task_kinds: tuple = ("text",)
     model_api: bool = True
+    environment_default: str | None = None
+    host_runtime: str | None = None
     environment_check: str | None = None
     environment_setup: str | None = None
     resource_check: str | None = None
@@ -386,6 +388,8 @@ HARNESSES = {
         worker="corsi.adapters.worker.jiuwenswarm:JiuwenSwarmWorker",
         worker_label="JiuwenSwarm",
         model_api=False,
+        environment_default="corsi.harness.jiuwenswarm.environment:selected_environment",
+        host_runtime="corsi.harness.jiuwenswarm.environment:host_runtime",
         environment_check="corsi.harness.jiuwenswarm.environment:check_environment",
         environment_setup="corsi.harness.jiuwenswarm.environment:setup_environment",
         environment_load="corsi.harness.jiuwenswarm.environment:load_environment",

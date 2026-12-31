@@ -26,6 +26,11 @@
     "/api/start",
     "/api/dataset-import",
     "/api/experiment-assistant",
+    "/api/assistant/threads",
+    "/api/assistant/threads/delete",
+    "/api/assistant/events",
+    "/api/assistant/drafts/undo",
+    "/api/assistant/proposals",
     "/api/stop",
     "/api/resume",
     "/api/checkpoints",
@@ -38,6 +43,7 @@
     "/api/compare",
     "/api/settings",
   ]);
+  const PROPOSAL_DECISION = /^\/api\/assistant\/proposals\/[a-f0-9]{32}\/(?:approve|reject)$/;
 
   const pending = new Map();
   let socket = null;
@@ -209,10 +215,10 @@
     } catch (error) {
       return Promise.reject(error);
     }
-    if (!API_PATHS.has(url.pathname)) {
+    const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
+    if (!API_PATHS.has(url.pathname) && !(method === "POST" && PROPOSAL_DECISION.test(url.pathname))) {
       return Promise.reject(new Error(`CO-RSI 只支持宿主接口，拒绝访问 ${url.pathname}`));
     }
-    const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
     const query = {};
     for (const [key, value] of url.searchParams.entries()) query[key] = value;
     let body = {};

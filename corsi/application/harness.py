@@ -26,6 +26,49 @@ from corsi.kernel.recipe import bind_target_scoped_filter as bind_target_scoped_
 ACE_REFLECTION_GRADER = ("corsi.algorithm.ace.reflection_grading", "ACEReflectionBenchmark")
 
 
+def bind_host_environments(config, *, operation):
+    """Resolve registered defaults once for new preparations, leaving explicit role paths intact."""
+    target = config["target"]
+    roles = [target]
+    if operation != "evaluate" and config["loop"]["max_attempts"] and config.get("worker"):
+        roles.append(config["worker"])
+    for role in roles:
+        runtime = role.get("runtime", role)
+        if role.get("environment") or runtime.get("container_image") or runtime.get("gateway_url"):
+            continue
+        backend = role.get("backend", target["backend"])
+        if role is not target and backend == target["backend"]:
+            continue
+        selected = (
+            experiment_harness(backend, config["evaluation"]["benchmark"]) if role is target else harness(backend)
+        )
+        if not selected.external or not selected.environment_default:
+            continue
+        directory = resolve(selected.environment_default)()
+        if directory:
+            role["environment"] = directory
+
+
+def host_paths(backend, environment, *, cancelled=None):
+    """Use the same runtime binding for recipe planning and materialization."""
+    selected = harness(backend)
+    if selected.host_runtime:
+        native = resolve(selected.host_runtime)(environment)
+        if native is not None:
+            return native
+    if cancelled is None:
+        managed = load_managed_environment(backend, environment)
+    else:
+        managed = resolve(selected.environment_check)(environment, cancelled=cancelled)
+        if managed["backend"] != backend:
+            raise ValueError("Backend differs from managed environment")
+    return dict(
+        source_dir=managed["source_dir"],
+        python_executable=managed["python_executable"],
+        environment=str(Path(environment).resolve()),
+    )
+
+
 def experiment_harness(backend, benchmark):
     selected = harness(backend)
     if not selected.sandbox_options_factory or not isinstance(benchmark, dict):
@@ -44,10 +87,7 @@ def _runtime(backend, source_dir, python_executable, environment, cancelled, *, 
     if environment is not None:
         if source_dir is not None or python_executable is not None or not selected.external:
             raise ValueError("Use one registered managed environment, not source/path overrides")
-        managed = resolve(selected.environment_check)(environment, cancelled=cancelled)
-        if managed["backend"] != backend:
-            raise ValueError("Backend differs from managed environment")
-        source_dir, python_executable = managed["source_dir"], managed["python_executable"]
+        return selected, host_paths(backend, environment, cancelled=cancelled)
     if selected.external:
         if source_dir is None or python_executable is None:
             raise ValueError("External harness requires fixed source and independent interpreter")
@@ -55,8 +95,6 @@ def _runtime(backend, source_dir, python_executable, environment, cancelled, *, 
             source_dir=str(Path(source_dir).resolve()),
             python_executable=os.path.abspath(python_executable),
         )
-        if environment is not None:
-            native["environment"] = str(Path(environment).resolve())
     else:
         if source_dir is not None or python_executable is not None:
             raise ValueError("Bundled harness uses its registered resources and current interpreter")
@@ -145,7 +183,10 @@ def worker_configuration(backend, native, options, *, cancelled=None, operators=
             local=not options.get("container_image") and options.get("environment") is not None,
         )
         options["worker_execution"] = execution
-        if execution == "acp":
+        # Local ACP workers use the same pinned interpreter as process workers.
+        host_bound = options.get("environment") or (actual_backend == backend and native.get("python_executable"))
+        custom_runtime = options.get("gateway_url") or options.get("acp_command")
+        if execution == "acp" and (not host_bound or custom_runtime):
             return worker, dict(options, backend=actual_backend, **worker["options"])
     if "container_image" in options and options["container_image"] is None:
         options = {key: value for key, value in options.items() if key != "container_image"}
@@ -162,9 +203,7 @@ def worker_configuration(backend, native, options, *, cancelled=None, operators=
         if name == backend and environment is None:
             worker_native = native
         elif environment is not None and cancelled is None:
-            managed = load_managed_environment(name, environment)
-            worker_native = {key: managed[key] for key in ("source_dir", "python_executable")}
-            worker_native["environment"] = environment
+            worker_native = host_paths(name, environment)
         else:
             _, worker_native = _runtime(name, None, None, environment, cancelled)
         return dict(worker, backend=name), dict(config, backend=name, **worker_native)

@@ -125,21 +125,53 @@ class AgentCoreClient:
 
         result = fields(
             config,
-            {"timeout": 30, "max_tokens": 4096, "temperature": None},
-            ("model", "client_provider", "api_base", "api_key_env"),
+            {
+                "model": None,
+                "model_env": None,
+                "api_base": None,
+                "api_base_env": None,
+                "timeout": 30,
+                "max_tokens": 4096,
+                "temperature": None,
+            },
+            ("client_provider", "api_key_env"),
         )
-        for key in ("model", "client_provider", "api_base", "api_key_env"):
+        for key in ("client_provider", "api_key_env"):
             text(result[key], key)
         if not result["api_key_env"].isidentifier():
             raise ConfigurationError("api_key_env", "Expected an environment variable name")
-        url = urlsplit(result["api_base"])
+        if result["model"] is None and result["model_env"] is None:
+            raise ConfigurationError("model", "Specify either model or model_env")
+        if result["model"] is not None:
+            text(result["model"], "model")
+        else:
+            result.pop("model")
+        if result["model_env"] is not None:
+            text(result["model_env"], "model_env")
+            if not result["model_env"].isidentifier():
+                raise ConfigurationError("model_env", "Expected an environment variable name")
+        else:
+            result.pop("model_env")
+        if result["api_base"] is None and result["api_base_env"] is None:
+            raise ConfigurationError("api_base", "Specify either api_base or api_base_env")
         url_error = "Expected an HTTP service URL without credentials"
-        if url.scheme not in ("http", "https") or not url.hostname:
-            raise ConfigurationError("api_base", url_error)
-        if url.username or url.password:
-            raise ConfigurationError("api_base", url_error)
-        if url.query or url.fragment:
-            raise ConfigurationError("api_base", url_error)
+        if result["api_base"] is not None:
+            text(result["api_base"], "api_base")
+            url = urlsplit(result["api_base"])
+            if url.scheme not in ("http", "https") or not url.hostname:
+                raise ConfigurationError("api_base", url_error)
+            if url.username or url.password:
+                raise ConfigurationError("api_base", url_error)
+            if url.query or url.fragment:
+                raise ConfigurationError("api_base", url_error)
+        else:
+            result.pop("api_base")
+        if result["api_base_env"] is not None:
+            text(result["api_base_env"], "api_base_env")
+            if not result["api_base_env"].isidentifier():
+                raise ConfigurationError("api_base_env", "Expected an environment variable name")
+        else:
+            result.pop("api_base_env")
         number(result["timeout"], "timeout")
         integer(result["max_tokens"], "max_tokens", 1)
         if result["temperature"] is not None:
@@ -149,20 +181,37 @@ class AgentCoreClient:
     def __init__(
         self,
         *,
-        model,
         client_provider,
-        api_base,
         api_key_env,
+        model=None,
+        model_env=None,
+        api_base=None,
+        api_base_env=None,
         timeout=30,
         max_tokens=4096,
         temperature=None,
     ):
+        from urllib.parse import urlsplit
+
+        resolved_model = os.environ[model_env] if model is None and model_env else model
+        resolved_base = os.environ[api_base_env] if api_base is None and api_base_env else api_base
+        if not resolved_model:
+            raise ValueError("AgentCoreClient requires model or a populated model_env")
+        if not resolved_base:
+            raise ValueError("AgentCoreClient requires api_base or a populated api_base_env")
+        parsed = urlsplit(resolved_base)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("api_base must be an HTTP(S) URL without credentials")
+        if parsed.username or parsed.password:
+            raise ValueError("api_base must be an HTTP(S) URL without credentials")
+        if parsed.query or parsed.fragment:
+            raise ValueError("api_base must not contain query or fragment")
         try:
             from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
         except ImportError:
             self.model = _OpenAICompatFallbackModel(
-                model=model,
-                api_base=api_base,
+                model=resolved_model,
+                api_base=resolved_base,
                 api_key=os.environ[api_key_env],
                 timeout=timeout,
                 max_tokens=max_tokens,
@@ -173,14 +222,14 @@ class AgentCoreClient:
         self.model = Model(
             ModelClientConfig(
                 client_provider=client_provider,
-                api_base=api_base,
+                api_base=resolved_base,
                 api_key=os.environ[api_key_env],
                 timeout=timeout,
                 max_retries=0,
                 # Synchronous operators can run each request in a new event loop.
                 use_shared_llm_http_client=False,
             ),
-            ModelRequestConfig(model=model, max_tokens=max_tokens, temperature=temperature),
+            ModelRequestConfig(model=resolved_model, max_tokens=max_tokens, temperature=temperature),
         )
 
     async def invoke(self, *, messages, **kwargs):

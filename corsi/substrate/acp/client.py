@@ -23,6 +23,7 @@ from corsi.contracts.acp import (
     TurnResult,
 )
 from corsi.substrate.acp.jsonrpc import (
+    ERR_INVALID_PARAMS,
     ERR_METHOD_NOT_FOUND,
     METHOD_INITIALIZE,
     METHOD_REQUEST_PERMISSION,
@@ -55,9 +56,21 @@ class AllowAllPermissionHandler:
         options = request.raw_params.get("options")
         option_id = "allow_once"
         if isinstance(options, list) and options:
-            first = options[0]
-            if isinstance(first, Mapping) and first.get("optionId"):
-                option_id = str(first.get("optionId"))
+            preferred = None
+            for opt in options:
+                if (
+                    isinstance(opt, Mapping)
+                    and opt.get("kind") in ("allow_once", "allow_always")
+                    and opt.get("optionId")
+                ):
+                    preferred = str(opt.get("optionId"))
+                    break
+            if preferred is not None:
+                option_id = preferred
+            else:
+                first = options[0]
+                if isinstance(first, Mapping) and first.get("optionId"):
+                    option_id = str(first.get("optionId"))
         return PermissionDecision(outcome="selected", option_id=option_id)
 
 
@@ -98,11 +111,15 @@ class ACPClient:
         wire_log_path: Path | None = None,
         client_capabilities: Mapping[str, Any] | None = None,
         client_info: Mapping[str, str] | None = None,
+        repository: Path | None = None,
     ) -> None:
         self._stream = stream
         self._permission_handler = permission_handler or DenyAllPermissionHandler()
         self._wire_logger = WireLogger(wire_log_path) if wire_log_path is not None else None
         self._client_capabilities = dict(client_capabilities) if client_capabilities is not None else {}
+        self._repository = repository
+        if repository is not None:
+            self._client_capabilities["fs"] = {"readTextFile": True, "writeTextFile": True}
         self._client_info = dict(client_info) if client_info is not None else {"name": "corsi", "version": "0.1.0"}
         self.agent_capabilities: dict[str, Any] = {}
         self.agent_info: dict[str, Any] = {}
@@ -241,7 +258,18 @@ class ACPClient:
                 self._background_tasks.add(task)
                 task.add_done_callback(self._background_tasks.discard)
                 return
-            # Fail closed on all reverse callbacks (including fs/* and terminal/*).
+            file_request = method in ("fs/read_text_file", "fs/write_text_file")
+            if self._repository is not None and len(self._active_turns) == 1 and file_request:
+                from corsi.substrate.acp.repository import repository_file
+
+                try:
+                    result = repository_file(self._repository, method, body)
+                except (OSError, ValueError):
+                    await self._send(make_error(request_id, ERR_INVALID_PARAMS, "Invalid checkout file or content"))
+                else:
+                    await self._send(make_result(request_id, result))
+                return
+            # All other reverse callbacks, including terminal access, remain disabled.
             await self._send(
                 make_error(request_id, ERR_METHOD_NOT_FOUND, f"Method not found: {method}")  # type: ignore[arg-type]
             )
@@ -253,18 +281,22 @@ class ACPClient:
         event = normalize_session_update(params, step_id=self._next_step_id(), timestamp=time.time())
         self._emit_event(session_id or None, event)
 
-    async def _handle_permission_request(self, request_id: int | str, params: Mapping[str, Any]) -> None:
-        session_id = str(params.get("sessionId") or "")
+    async def _permission_decision(
+        self, session_id: str, request_id: int | str, params: Mapping[str, Any]
+    ) -> PermissionDecision:
+        raw_side_effect = params.get("sideEffect")
+        if isinstance(raw_side_effect, str):
+            try:
+                side_effect = ToolSideEffect(raw_side_effect)
+            except ValueError:
+                side_effect = ToolSideEffect.UNKNOWN
+        else:
+            side_effect = ToolSideEffect.UNKNOWN
         tool_call = params.get("toolCall")
         tool_map = tool_call if isinstance(tool_call, Mapping) else {}
         tool_name = str(tool_map.get("title") or tool_map.get("name") or params.get("toolName") or "unknown")
         raw_args = tool_map.get("rawInput") or params.get("arguments")
         arguments = dict(raw_args) if isinstance(raw_args, Mapping) else {}
-        raw_side_effect = str(params.get("sideEffect") or ToolSideEffect.READ_ONLY.value)
-        try:
-            side_effect = ToolSideEffect(raw_side_effect)
-        except ValueError:
-            side_effect = ToolSideEffect.READ_ONLY
         request = PermissionRequest(
             session_id=session_id,
             request_id=request_id,
@@ -273,8 +305,12 @@ class ACPClient:
             side_effect=side_effect,
             raw_params=dict(params),
         )
+        return await self._permission_handler.decide(request)
+
+    async def _handle_permission_request(self, request_id: int | str, params: Mapping[str, Any]) -> None:
+        session_id = str(params.get("sessionId") or "")
         try:
-            decision = await self._permission_handler.decide(request)
+            decision = await self._permission_decision(session_id, request_id, params)
             await self._send(make_result(request_id, decision.to_acp_result()))
         except asyncio.CancelledError:
             with contextlib.suppress(OSError):
@@ -332,6 +368,7 @@ class ACPClient:
         *,
         mcp_servers: Sequence[McpServerSpec] = (),
         timeout_sec: float = 15.0,
+        mode: str | None = None,
     ) -> str:
         """Create a new ACP session with optional MCP server definitions."""
         params = {
@@ -339,6 +376,8 @@ class ACPClient:
             "mcpServers": [spec.to_acp_dict() for spec in mcp_servers],
         }
         try:
+            if self._repository is not None:
+                params.update(workspace_dir=str(self._repository), mode=mode)
             result = await self._request(METHOD_SESSION_NEW, params, timeout_sec=timeout_sec)
         except (JsonRpcError, OSError) as exc:
             raise ProtocolHandshakeError(f"ACP session/new failed: {exc}") from exc
@@ -354,6 +393,7 @@ class ACPClient:
         *,
         mcp_servers: Sequence[McpServerSpec] = (),
         timeout_sec: float = 15.0,
+        history: Sequence[Mapping[str, str]] | None = None,
     ) -> str:
         """Resume an existing ACP session when supported by the peer."""
         if not self.agent_capabilities.get("loadSession"):
@@ -363,6 +403,10 @@ class ACPClient:
             "cwd": str(cwd),
             "mcpServers": [spec.to_acp_dict() for spec in mcp_servers],
         }
+        if history is not None:
+            if self.agent_capabilities.get("corsiHistory") is not True:
+                raise RuntimeError("ACP peer does not accept projected chat history")
+            params["_meta"] = {"corsiHistory": list(history)}
         try:
             await self._request(METHOD_SESSION_LOAD, params, timeout_sec=timeout_sec)
         except (JsonRpcError, OSError) as exc:
@@ -410,7 +454,8 @@ class ACPClient:
                     partial_events=tuple(turn.events),
                     timed_out=True,
                 )
-            if cancel_waiter in done and turn.max_turns_reached:
+            limited = cancel_waiter in done and turn.max_turns_reached
+            if limited:
                 # Keep request_task alive during cancel()'s grace window so compliant
                 # peers settle politely and remain reusable for subsequent turns.
                 await self.cancel(session_id, close_session=False)
@@ -418,29 +463,29 @@ class ACPClient:
                     request_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, BaseException):
                         await request_task
-                return TurnResult(
-                    output_text="".join(turn.text_parts),
-                    stop_reason="max_turns",
-                    events=tuple(turn.events),
-                    reported_usage=None,
-                )
-            try:
-                result = request_task.result()
-            except (OSError, JsonRpcError) as exc:
-                raise TransportInterruptedError(
-                    f"ACP prompt interrupted: {exc}",
-                    partial_events=tuple(turn.events),
-                ) from exc
+                # A cooperative peer can settle the prompt with a final usage receipt on cancel.
+                result = {}
+                if not request_task.cancelled():
+                    with contextlib.suppress(OSError, JsonRpcError):
+                        result = request_task.result()
+            else:
+                try:
+                    result = request_task.result()
+                except (OSError, JsonRpcError) as exc:
+                    raise TransportInterruptedError(
+                        f"ACP prompt interrupted: {exc}",
+                        partial_events=tuple(turn.events),
+                    ) from exc
             if not isinstance(result, Mapping):
                 result = {}
-            raw_stop = str(result.get("stopReason") or "end_turn")
+            raw_stop = "max_turns" if limited else str(result.get("stopReason") or "end_turn")
             stop_reason = raw_stop if raw_stop in ("end_turn", "max_turns", "cancelled", "error") else "end_turn"
             raw_usage = result.get("usage")
             reported_usage = dict(raw_usage) if isinstance(raw_usage, Mapping) else None
-            output_text = "".join(turn.text_parts)
+            # A server may stream several tool rounds before returning its final answer.
+            # An explicit empty answer also supersedes provisional narration.
             raw_output_text = result.get("outputText")
-            if not output_text and isinstance(raw_output_text, str):
-                output_text = raw_output_text
+            output_text = raw_output_text if isinstance(raw_output_text, str) else "".join(turn.text_parts)
             return TurnResult(
                 output_text=output_text,
                 stop_reason=stop_reason,  # type: ignore[arg-type]

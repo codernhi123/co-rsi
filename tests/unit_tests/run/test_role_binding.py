@@ -17,7 +17,7 @@ def test_frozen_recipe_uses_same_worker_operation_selection_as_preview(tmp_path,
     native = dict(backend="jiuwenswarm", source_dir=str(tmp_path), python_executable=sys.executable)
     monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.load_environment", lambda _: native)
     monkeypatch.setattr("corsi.harness.jiuwenswarm.environment.check_environment", lambda *a, **kw: native)
-    monkeypatch.setattr("corsi.application.experiment.load_managed_environment", lambda *a, **kw: native)
+    monkeypatch.setattr("corsi.application.harness.load_managed_environment", lambda *a, **kw: native)
     raw = configuration(benchmark="searchqa", method="ahe", harness="jiuwenswarm")
     raw["worker"].update(edit_max_turns=9, edit_timeout=321, max_calls=30, llm_max_retries=1)
     raw["worker"].pop("timeout", None)

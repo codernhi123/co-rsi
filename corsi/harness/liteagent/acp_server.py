@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import contextlib
 import os
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -17,7 +18,7 @@ from corsi.harness.liteagent.core import LiteAgentCore, LiteAgentCoreConfig
 from corsi.harness.liteagent.mcp_client import McpToolBridge
 from corsi.substrate.acp.server import ACPServer, EmitUpdateFn, RequestPermissionFn
 
-_EXECUTE_RUN_FALLBACK_TOOLS = frozenset({"run_prepare", "run_start", "run_stop"})
+_EXECUTE_RUN_FALLBACK_TOOLS = frozenset({"run_prepare", "run_start", "run_stop", "run_resume"})
 
 
 def _load_candidate_system_prompt(candidate_dir: str | None) -> str | None:
@@ -60,6 +61,25 @@ class LiteAgentAcpBackend:
         bridge = McpToolBridge()
         await bridge.connect_servers(mcp_servers, cwd=cwd if cwd and cwd != "." else None)
         self._sessions[session_id] = _LiteAgentSession(session_id=session_id, cwd=cwd, bridge=bridge)
+        return session_id
+
+    async def load_session(self, session_id, cwd, mcp_servers, *, history=None):
+        """Only restore a host-projected transcript. Never open a client-supplied history path."""
+        if not re.fullmatch(r"lite-[a-f0-9]{12,32}", session_id) or session_id in self._sessions:
+            raise ValueError("Invalid or active LiteAgent session")
+        if not isinstance(history, list) or not 1 <= len(history) <= 40:
+            raise ValueError("Expected a bounded transcript")
+        messages = []
+        for item in history:
+            if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+                raise ValueError("Invalid transcript role")
+            content = item.get("content")
+            if not isinstance(content, str) or len(content) > 4000:
+                raise ValueError("Invalid transcript content")
+            messages.append({"role": item["role"], "content": content})
+        bridge = McpToolBridge()
+        await bridge.connect_servers(mcp_servers, cwd=cwd if cwd and cwd != "." else None)
+        self._sessions[session_id] = _LiteAgentSession(session_id, cwd, bridge, messages)
         return session_id
 
     async def prompt(
@@ -143,6 +163,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--base-url", help="OpenAI-compatible base URL override.")
     parser.add_argument("--api-key", help="API key override.")
     parser.add_argument("--system-prompt", help="System prompt override.")
+    parser.add_argument("--allow-history-load", action="store_true", help="Accept Lab-projected chat history.")
+    parser.add_argument("--stream", action="store_true", help="Forward model text deltas over ACP.")
     parser.add_argument("--max-turns", type=int, default=10, help="Maximum ReAct iterations per prompt.")
     parser.add_argument(
         "--ask-permission-for-writes",
@@ -160,6 +182,7 @@ async def _serve(args: argparse.Namespace) -> None:
         base_url=args.base_url,
         system_prompt=system_prompt,
         max_turns=args.max_turns,
+        stream=args.stream,
     )
     backend = LiteAgentAcpBackend(
         LiteAgentCore(config),
@@ -168,7 +191,11 @@ async def _serve(args: argparse.Namespace) -> None:
     server = ACPServer(
         backend,
         agent_info={"name": "corsi-liteagent", "version": "0.1.0"},
-        agent_capabilities={"loadSession": False, "closeSession": True},
+        agent_capabilities={
+            "loadSession": args.allow_history_load,
+            "corsiHistory": args.allow_history_load,
+            "closeSession": True,
+        },
     )
     try:
         await server.serve()

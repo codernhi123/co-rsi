@@ -31,9 +31,10 @@ def test_validation_prepares_the_candidate_offline(dataset, tmp_path):
         assert credentials.name == "validation.env"
         assert steps == ("prepare",)
         calls.append(("prepare", relative))
-        return [{"argv": ["docker", "run", "prepare"]}]
+        return [{"argv": ["docker", "run", "prepare"], "container": "test-prepare"}]
 
-    def run(name, argv, log):
+    def run(staged, name, argv, log):
+        assert staged == repo
         assert argv == expected
         assert log.name == "prepare-0.log"
         recipe = repo / "local_runs" / name / "experiment/input/recipe.yaml"

@@ -6,6 +6,30 @@ import { state } from "../state/store.js";
 import { $, escapeHtml, statusChip } from "../ui/dom.js";
 import { fmtTime, fmtTimeFull, fmtTokens } from "../utils/format.js";
 
+function runKey(run) {
+  return run.workspace_root ? JSON.stringify([run.workspace_root, run.name]) : run.name;
+}
+
+function updateProjects(projects = [], unavailable = []) {
+  state.runProjects = projects;
+  state.unavailableProjects = unavailable;
+  const selector = $("runProject");
+  selector.hidden = !projects.length;
+  const markup = JSON.stringify(projects);
+  if (!projects.length || selector.dataset.options === markup) return;
+  const previous = selector.value;
+  const names = projects.map((item) => item.name);
+  const options = projects.map(({ root, name }) => {
+    const label = names.indexOf(name) === names.lastIndexOf(name) ? name : root;
+    const option = new Option(label, root);
+    option.title = root;
+    return option;
+  });
+  selector.replaceChildren(new Option("全部项目", ""), ...options);
+  if (projects.some((item) => item.root === previous)) selector.value = previous;
+  selector.dataset.options = markup;
+}
+
 export async function loadRuns(options = {}) {
   if (!state.root) {
     return;
@@ -36,12 +60,15 @@ export async function loadRunsInner(request, stopped, light) {
   const workspace = state.workspaceRequest;
   const isCurrent = () => state.root === root && state.workspaceRequest === workspace && state.runsRequest === request;
   try {
+    const scope =
+      window.rsiLabHost?.runtime === "standalone" && window.rsiLabHost.frontendRoot ? "&scope=registered" : "";
     const payload = await hooks.api(
-      `/api/runs?root=${encodeURIComponent(root)}&stopped=${stopped}${light ? "&light=1" : "&summary=1"}`,
+      `/api/runs?root=${encodeURIComponent(root)}&stopped=${stopped}${light ? "&light=1" : "&summary=1"}${scope}`,
     );
     if (!isCurrent()) {
       return;
     }
+    updateProjects(payload.projects, payload.unavailable);
     state.runs = payload.runs || [];
     state.runsLoaded = true;
     state.runsError = "";
@@ -133,16 +160,19 @@ export function filteredRuns(rows = searchedRuns()) {
 
 export function searchedRuns() {
   const filter = $("runFilter").value.trim().toLowerCase();
+  const project = state.runProjects?.length && $("runProject").value;
   return state.runs.filter((run) => {
+    if (project && run.workspace_root !== project) return false;
     if ($("archiveOnly").checked && !isArchiveCopy(run)) {
       return false;
     }
     if (!filter) {
       return true;
     }
-    const config = state.runSummaries?.get(run.name)?.config;
+    const config = state.runSummaries?.get(runKey(run))?.config;
     return [
       run.name,
+      run.workspace_name,
       config?.scenario,
       hooks.runLabel(config?.scenario_label || config?.scenario),
       config?.method,
@@ -151,6 +181,7 @@ export function searchedRuns() {
 }
 
 export function resetRunFilters(status = "all") {
+  $("runProject").value = "";
   $("runFilter").value = "";
   state.runStatus = status;
   $("archiveOnly").checked = false;
@@ -171,28 +202,32 @@ export function updateLabRows(node, html) {
     return;
   }
   const focused = document.activeElement;
-  const focusKey = focused?.closest?.("[data-name]")?.dataset.name;
+  const key = (item) => item?.dataset.key || item?.dataset.name;
+  const focusKey = key(focused?.closest?.("[data-name]"));
   const restore = focusKey && node.contains(focused);
-  const expanded = new Set(Array.from(node.querySelectorAll("details[open]"), (item) => item.dataset.name));
+  const expanded = new Set(Array.from(node.querySelectorAll("details[open]"), key));
   node.innerHTML = html;
   node.labMarkup = html;
   if (expanded.size) {
     node.querySelectorAll("details").forEach((item) => {
-      item.open = expanded.has(item.dataset.name);
+      item.open = expanded.has(key(item));
     });
   }
   if (restore) {
     const match = Array.from(node.querySelectorAll("[data-name]")).find(
-      (item) => item.dataset.name === focusKey && (item.tagName === "DETAILS") === (focused.tagName === "SUMMARY"),
+      (item) => key(item) === focusKey && (item.tagName === "DETAILS") === (focused.tagName === "SUMMARY"),
     );
     (match?.querySelector("summary") || match)?.focus({ preventScroll: true });
   }
 }
 
 export function runRow(run) {
-  const row = state.runSummaries?.get(run.name);
+  const row = state.runSummaries?.get(runKey(run));
   const config = row?.config || {};
-  const picked = state.comparePicked.has(run.name);
+  const root = run.workspace_root || state.root;
+  const picked = (state.compareRoot || state.root) === root && state.comparePicked.has(run.name);
+  const identity = run.workspace_root ? ` data-root="${escapeHtml(root)}" data-key="${escapeHtml(runKey(run))}"` : "";
+  const project = run.workspace_name ? `${escapeHtml(run.workspace_name)} · ` : "";
   const name = escapeHtml(run.name);
   const label = hooks.runLabel(config.scenario_label || config.scenario);
   const method = config.method && config.method[0].toUpperCase() + config.method.slice(1);
@@ -212,14 +247,14 @@ export function runRow(run) {
   const roundTitle = row?.rounds_started !== null && row?.rounds_started !== undefined ? "轮次" : "尝试次数";
   const pressedAttr = state.compareMode ? `aria-pressed="${picked}"` : "";
   const agentLink = hooks.assistantEnabled()
-    ? `<a href="${escapeHtml(hooks.agentRouteForRun(run.name))}">Agent 对话</a>`
+    ? `<a href="${escapeHtml(hooks.workspaceRoute(hooks.agentRouteForRun(run.name), root))}">Agent 对话</a>`
     : "";
   return `<article class="record-item">
-    <button class="run-row" data-name="${name}" ${pressedAttr}
+    <button class="run-row" data-name="${name}"${identity} ${pressedAttr}
       title="${escapeHtml(run.container || run.run_root || run.name)}">
       <span class="run-identity">${check}${hooks.scenarioMark(label)}
         <span class="record-title"><strong class="run-name">${escapeHtml(label) || name}</strong>
-        <small>${label ? name : source}</small></span>
+        <small>${project}${label ? name : source}</small></span>
       </span>
       <span class="record-method">${escapeHtml(method) || "—"}</span>
       <span class="run-state">${status}</span>
@@ -228,13 +263,13 @@ export function runRow(run) {
       <span class="run-tokens">${tokens}</span>
       ${runTime(run)}
     </button>
-    <details class="run-insights" data-name="${name}">
+    <details class="run-insights" data-name="${name}"${identity}>
       <summary title="配置与评测" aria-label="展开 ${name} 的配置与评测"></summary>
       <div class="recent-config">
         <span>来源 ${source}</span>${hint ? `<span class="record-hint">${escapeHtml(hint)}</span>` : ""}
         ${archive || "<span>暂无评测摘要，请进入实验详情查看。</span>"}${trend}
         ${agentLink}
-        <a href="${escapeHtml(hooks.runRoute(run.name))}">实验详情</a>
+        <a href="${escapeHtml(hooks.workspaceRoute(hooks.runRoute(run.name), root))}">实验详情</a>
       </div>
     </details>
   </article>`;
@@ -247,10 +282,13 @@ export function displayRoundLimit(config, count, fallback = config?.max_attempts
 
 export function renderRuns() {
   hooks.renderCompareSelection();
-  state.runSummaries = new Map((state.overview?.board || []).map((row) => [row.name, row]));
+  const current = state.runProjects?.length ? state.root : null;
+  state.runSummaries = new Map(
+    (state.overview?.board || []).map((row) => [runKey({ name: row.name, workspace_root: current }), row]),
+  );
   for (const run of state.runs) {
     if (run.summary) {
-      state.runSummaries.set(run.name, {
+      state.runSummaries.set(runKey(run), {
         ...run.summary,
         image: run.job?.image,
         error: run.sync_error || run.status_detail || run.job?.error,
@@ -270,10 +308,20 @@ export function renderRuns() {
   if ($("runCount").textContent !== summary) {
     $("runCount").textContent = summary;
   }
-  $("runsWarning").hidden = !state.runsError || !state.runs.length;
-  $("runsWarning").textContent = state.runsError ? `刷新失败，保留上次记录。${state.runsError}` : "";
+  const missing = state.unavailableProjects || [];
+  $("runsWarning").textContent =
+    state.runsError && state.runs.length
+      ? `刷新失败，保留上次记录。${state.runsError}`
+      : missing.length
+        ? `部分项目暂时无法读取（${missing.join("、")}）`
+        : "";
+  $("runsWarning").hidden = !$("runsWarning").textContent;
   $("runReset").disabled =
-    !$("archiveOnly").checked && !$("runFilter").value && state.runStatus === "all" && $("runOrder").value === "recent";
+    !$("runProject").value &&
+    !$("archiveOnly").checked &&
+    !$("runFilter").value &&
+    state.runStatus === "all" &&
+    $("runOrder").value === "recent";
   let html = visible.map(runRow).join("");
   if (!visible.length) {
     const message = state.runs.length

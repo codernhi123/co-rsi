@@ -11,18 +11,21 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
+from subprocess import SubprocessError
 from tempfile import TemporaryDirectory
 
 from corsi.adapters.shared.backends import create_target
 from corsi.adapters.shared.task_workspace import (
     LEGACY_WORKSPACE as LEGACY_WORKSPACE,
 )
+from corsi.adapters.shared.task_workspace import WORKSPACE_STOP_EVENT, validate_workspace_harness
 from corsi.adapters.target.base import Target
 from corsi.contracts.benchmark import AdapterError, execution_spec, validate_execution_input
 from corsi.harness.harness_options import native_llm, native_options, normalize_native_target
 from corsi.substrate.configuration import number, text
-from corsi.substrate.metering.external_usage import collect_usage, usage_is_complete
+from corsi.substrate.metering.external_usage import collect_usage, reported_token_counts, usage_is_complete
 from corsi.substrate.process.pythonpath import filtered_pythonpath_value
+from corsi.substrate.sandbox import git_workspace
 from corsi.substrate.storage.archive import Archive
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 from corsi.substrate.telemetry.log_redaction import redact
@@ -47,6 +50,14 @@ class _TaskArtifacts:
     def write_patch(self, name, data):
         reference = self.archive.write_artifact(f"{name}.patch", data)
         return dict(reference, path=f"agent-outputs/{reference['path']}")
+
+
+class UnsupportedWorkspaceOptions(ValueError):
+    """A host ACP workspace cannot enforce these requested runtime guarantees."""
+
+    def __init__(self, options):
+        self.options = tuple(options)
+        super().__init__("Local ACP Git workspace cannot enforce " + ", ".join(options))
 
 
 class LocalTarget(Target):
@@ -98,10 +109,33 @@ class LocalTarget(Target):
             return
         kind = spec["workspace"].get("kind")
         if kind == "git":
-            raise ValueError(
-                "LocalTarget does not support workspace kind 'git'; "
-                "use SandboxAgentTarget(transport='acp') for sandboxed repository tasks"
-            )
+            from corsi.harness.registry import harness
+
+            backend = config.get("backend", "liteagent")
+            selected = harness(backend)
+            custom_runtime = any(config.get(key) for key in ("gateway_url", "container_image", "acp_command"))
+            local_acp = config.get("transport", selected.transport) == "acp" and not custom_runtime
+            if (
+                spec.get("result") != {"kind": "git_patch"}
+                or not local_acp
+                or config.get("acp_backend", backend) != backend
+            ):
+                raise ValueError(
+                    "LocalTarget does not support workspace kind 'git' with this configuration; "
+                    "use a local ACP repository Target with a git_patch result"
+                )
+            validate_workspace_harness(selected)
+            unsupported = [
+                key for key in ("trusted_model_gateway", "model_only_network", "max_calls", "upstream_stream")
+                if config.get(key)
+            ]
+            if config.get("metering") == "gateway":
+                unsupported.append("metering=gateway")
+            if config.get("isolation_level") not in (None, "os_light"):
+                unsupported.append("isolation_level")
+            if unsupported:
+                raise UnsupportedWorkspaceOptions(unsupported)
+            return
         if kind == "interactive_env":
             from corsi.contracts.environment import InteractiveEnvironment
             from corsi.harness.registry import harness, resolve
@@ -190,11 +224,17 @@ class LocalTarget(Target):
         started = time.monotonic()
         spec = execution_spec(getattr(self, "execution", {}))
         workspace_kind = spec.get("workspace", {}).get("kind")
-        if workspace_kind == "git":
-            raise ValueError(
-                "LocalTarget does not support workspace kind 'git'; "
-                "use SandboxAgentTarget(transport='acp') for sandboxed repository tasks"
-            )
+        git_mode = workspace_kind == "git"
+        if git_mode:
+            self.validate_execution_spec(self.config, spec)
+        deadline = started + min(float(timeout), float(self.execution_timeout))
+
+        def remaining():
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise TimeoutError("Git workspace execution deadline exceeded")
+            return seconds
+
         workspace = validate_execution_input(spec, getattr(task, "execution_input", None))
         env_mode = workspace is not None and workspace_kind == "interactive_env"
 
@@ -278,13 +318,29 @@ class LocalTarget(Target):
                 snapshot = store.load(snapshot_id)
                 resources = stack.enter_context(store.materialize(snapshot))
                 model_env["CORSI_CANDIDATE_DIR"] = str(resources)
-            working = stack.enter_context(TemporaryDirectory(prefix="corsi-agent-acp-"))
-            endpoint_dir = Path(stack.enter_context(TemporaryDirectory(prefix="corsi-mcp-ep-")))
+            working = Path(stack.enter_context(TemporaryDirectory(prefix="corsi-agent-acp-"))).resolve()
+            if git_mode:
+                try:
+                    archive = Path(git_workspace.workspace_mounts(workspace)[0]["Source"])
+                    working = git_workspace.stage_workspace(
+                        workspace, working / "repository", timeout=remaining(), archive=archive
+                    )
+                except TimeoutError:
+                    raise
+                except (OSError, ValueError, SubprocessError) as exc:
+                    raise AdapterError(f"Git workspace preparation failed: {exc}", fatal=True) from exc
+            endpoint_dir = Path(stack.enter_context(TemporaryDirectory(prefix="corsi-mcp-ep-"))).resolve()
             gateway_url = self.config.get("gateway_url")
             selected_entry = HARNESSES.get(backend)
             uses_jiuwenswarm_runtime = bool(
                 selected_entry is not None and selected_entry.runtime_provider == "jiuwenswarm"
             )
+            jiuwen_repository = git_mode and uses_jiuwenswarm_runtime
+            if jiuwen_repository:
+                from corsi.harness.jiuwenswarm.repository import repository_prompt, session_usage
+
+                prompt = repository_prompt(resources, prompt, working)
+            session_id = None
             raw_candidate_binary = self.config.get("candidate_binary")
             candidate_binary = Path(raw_candidate_binary) if raw_candidate_binary else None
             runtime_provider = None
@@ -308,11 +364,17 @@ class LocalTarget(Target):
             elif uses_jiuwenswarm_runtime and not command:
                 from corsi.harness.runtime.jiuwenswarm import JiuwenSwarmRuntimeProvider, resolve_managed_bin_dir
 
+                mode = None
+                if git_mode:
+                    from corsi.harness.jiuwenswarm.task_policy import WORKSPACE_MODE
+
+                    mode = WORKSPACE_MODE
                 runtime_bin_dir = resolve_managed_bin_dir(
                     python_executable=self.config.get("python_executable"),
                     environment=self.config.get("environment"),
                 )
                 runtime_provider = JiuwenSwarmRuntimeProvider(
+                    work_mode=mode,
                     backend=backend,
                     home_dir=home_dir,
                     model_env=model_env or None,
@@ -320,7 +382,7 @@ class LocalTarget(Target):
             transport = create_transport("acp", session_mode="stateless", max_turns=self.config.get("max_turns"))
 
             async def _run_prompt(working_dir, effective_prompt, mcp_servers, deadline_sec):
-                nonlocal runtime_handle
+                nonlocal runtime_handle, session_id
                 if runtime_provider is not None:
                     start_kwargs = {
                         "working_dir": Path(working_dir),
@@ -348,9 +410,13 @@ class LocalTarget(Target):
                         cwd=Path(working_dir),
                         mcp_servers=mcp_servers,
                         permission_handler=AllowAllPermissionHandler(),
+                        **({"repository_mode": mode} if jiuwen_repository else {}),
                     )
                     try:
-                        return await session.prompt(effective_prompt, timeout_sec=deadline_sec)
+                        if jiuwen_repository:
+                            session_id = session.session_id
+                        limit = remaining() if git_mode else deadline_sec
+                        return await session.prompt(effective_prompt, timeout_sec=limit)
                     finally:
                         await session.close()
                 finally:
@@ -422,6 +488,47 @@ class LocalTarget(Target):
 
             try:
                 turn, env_error, env_artifact = asyncio.run(_run_with_env(working))
+                patch_artifact = None
+                if git_mode and turn.stop_reason in ("end_turn", "max_turns"):
+                    try:
+                        patch = git_workspace.export_patch(Path(working), workspace["base_commit"], timeout=remaining())
+                        outputs = _TaskArtifacts(self.directory, self.run_id)
+                        patch_artifact = outputs.write_patch(uuid.uuid4().hex, patch)
+                    except TimeoutError as exc:
+                        reported = turn.reported_usage
+                        if jiuwen_repository and reported is None and session_id:
+                            reported = session_usage(
+                                home_dir, session_id, working, turn_limited=turn.stop_reason == "max_turns"
+                            )
+                        token_usage = _build_token_usage(reported)
+                        evidence = redact(
+                            {
+                                "snapshot_id": snapshot_id,
+                                "task_id": task.task_id,
+                                "content_id": task.content_id,
+                                "repetition": task.repetition,
+                                "answer": turn.output_text,
+                                "stop_reason": turn.stop_reason,
+                                "error": f"Git patch export timed out: {exc}",
+                                "failure_kind": "TimeoutError",
+                                "reported_usage": reported,
+                                "usage_unknown": token_usage["usage_unknown"],
+                                "events": [{"kind": ev.kind, "payload": dict(ev.payload)} for ev in turn.events],
+                            },
+                            extra_secrets,
+                        )
+                        facts = {
+                            "status": "failed",
+                            "output": evidence,
+                            "artifacts": [],
+                            "elapsed": time.monotonic() - started,
+                            "token_usage": token_usage,
+                        }
+                        raise AdapterError(
+                            f"Git patch export timed out: {exc}", retryable=False, fatal=False, facts=facts
+                        ) from exc
+                    except (OSError, ValueError, SubprocessError) as exc:
+                        env_error = f"Git patch export failed: {exc}"
             except TransportInterruptedError as exc:
                 partial_events = [
                     {"kind": ev.kind, "payload": dict(ev.payload)} for ev in exc.partial_events
@@ -449,6 +556,8 @@ class LocalTarget(Target):
                     "token_usage": _build_token_usage(None),
                 }
                 raise AdapterError(f"ACP target interrupted: {exc}", cancelled=True, facts=facts) from exc
+            except TimeoutError:
+                raise
             except (ProtocolHandshakeError, JsonRpcError, OSError) as exc:
                 evidence = redact(
                     {
@@ -476,6 +585,10 @@ class LocalTarget(Target):
                 raise AdapterError(f"ACP target transport error: {exc}", fatal=True, facts=facts) from exc
 
         reported = turn.reported_usage if turn is not None else None
+        usage_source = "acp"
+        if jiuwen_repository and reported is None and session_id:
+            reported = session_usage(home_dir, session_id, working, turn_limited=turn.stop_reason == "max_turns")
+            usage_source = "session"
         token_usage = _build_token_usage(reported)
         if env_error is not None:
             evidence = redact(
@@ -529,7 +642,25 @@ class LocalTarget(Target):
             "elapsed": time.monotonic() - started,
             "token_usage": token_usage,
         }
-        if env_mode and env_artifact is not None:
+        if patch_artifact is not None:
+            if token_usage["complete"]:
+                counts = reported_token_counts(reported)
+                if counts is None:
+                    facts.update(status="failed", token_usage=_build_token_usage(None))
+                    evidence["usage_unknown"] = True
+                    raise AdapterError("Inconsistent ACP token usage", fatal=True, facts=facts)
+                evidence["usage"] = counts
+                facts["usage"] = {"tokens": counts["total_tokens"]}
+                calls = reported.get("model_calls")
+                if type(calls) is int and calls > 0:
+                    token_usage["call_count"] = calls
+            # Aggregate counts are usable for local comparisons, not a gateway audit receipt.
+            evidence["external_usage_complete"] = False
+            evidence["usage_source"] = usage_source
+            evidence["trace"] = [dict(type=WORKSPACE_STOP_EVENT, reason=turn.stop_reason)]
+            facts["artifacts"] = [patch_artifact]
+            facts["result_artifacts"] = {"git_patch": patch_artifact}
+        elif env_mode and env_artifact is not None:
             facts["result_artifacts"] = {spec["result"]["artifact_name"]: env_artifact}
         else:
             facts["answer"] = evidence["answer"]

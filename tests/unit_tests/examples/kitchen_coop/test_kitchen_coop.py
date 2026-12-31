@@ -369,7 +369,7 @@ def test_official_target_rejects_missing_or_mismatched_lineup(tmp_path):
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 
     case = ROOT / "examples/kitchen_coop"
-    config = load_recipe(case / ("selfplay.yaml" if self_play else "recipe.yaml")).config
+    config = load_recipe(case / ("selfplay.yaml" if self_play else "recipe-container.yaml")).config
     source = tmp_path / "source"
     shutil.copytree(config["target"]["source"], source)
     config["target"]["source"] = str(source)

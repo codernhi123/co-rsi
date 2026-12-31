@@ -50,7 +50,14 @@ async def match(request):
         name: (validate(json.loads(sources.get(name, ""))) if name in sources else load(root / "agents" / name))
         for name in order
     }
-    plan = dict(seed=group["seed"], roles=roles, lineup=[lanes.get(name) for name in order], index=request["cohort"])
+    backend_override = request.get("backend_override")
+    if backend_override not in (None, "liteagent"):
+        raise ValueError("backend_override must be null or 'liteagent'")
+    lineup = [
+        dict(lanes.get(name), backend=backend_override) if backend_override else lanes.get(name)
+        for name in order
+    ]
+    plan = dict(seed=group["seed"], roles=roles, lineup=lineup, index=request["cohort"])
     record = await play(
         plan,
         products,

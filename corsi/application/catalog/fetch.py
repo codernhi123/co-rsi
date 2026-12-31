@@ -318,6 +318,11 @@ def fetch_example(
 ) -> dict:
     """Fetch an official example via Git sparse checkout or local source directory into `dest`."""
     entry = get_example(name)
+    if entry.get("distribution") != "fetch":
+        raise ValueError(
+            f"Example {name!r} is local-only (distribution={entry.get('distribution')!r}) "
+            "and cannot be fetched"
+        )
     resolved_dest = Path(dest).expanduser().resolve()
     _ensure_dest_writable(resolved_dest, force=force)
     rel_path = _safe_relative_posix_path(str(entry.get("path") or f"examples/{name}"))

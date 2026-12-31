@@ -151,7 +151,7 @@ SWE-bench 的 AHE 与默认双轨迹源码流程共用受管 JiuwenSwarm 工作�
 3. 编排器逐角色检查候选并替换该角色，保留其他父本对手。Target 执行同一计划，Benchmark 返回任务指标。Gate 消费可比的父子报告，按任务指定指标裁决该角色是否晋升。
 4. 框架提交各角色终态。编排器等齐后组合已接受的变更，未晋升角色沿用父本。下一轮读取发布的阵容；中断恢复复用冻结计划、已完成调用和评价。
 
-Tetris 以角色排名和存活时间为比较指标，训练方向和比赛评价在案例维护。轮数、并发和时限从案例 Recipe 读取。 [Tetris Recipe](../../../../examples/tetris_group/recipe.yaml) · [算子名称](../../specs/S-01-operator-contracts.md#8-算子注册与查询) · [角色算子](../../specs/S-08-basic-operators.md#通用产物策略与任务知识) · [群体编排](../../specs/S-21-orchestration.md#14-群体产物编排) · [专项设计](../D-20261105-operator-library/design.md)
+Tetris 以角色排名和存活时间为比较指标，训练方向和比赛评价在案例维护。轮数、并发和时限从案例 Recipe 读取。 [Tetris Recipe](../../../../examples/tetris_group/recipe-container.yaml) · [算子名称](../../specs/S-01-operator-contracts.md#8-算子注册与查询) · [角色算子](../../specs/S-08-basic-operators.md#通用产物策略与任务知识) · [群体编排](../../specs/S-21-orchestration.md#14-群体产物编排) · [专项设计](../D-20261105-operator-library/design.md)
 
 
 ## 行为契约与经验

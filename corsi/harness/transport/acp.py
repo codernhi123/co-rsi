@@ -6,6 +6,7 @@ from __future__ import annotations
 import shutil
 import uuid
 from collections.abc import Callable, Sequence
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,20 @@ from corsi.contracts.acp import (
 from corsi.harness.transport.base import SessionMode, build_workspace_sync_header
 from corsi.substrate.acp import ACPClient, SubprocessStdioStream
 from corsi.substrate.sandbox.mcp_relay import STANDALONE_FIFO_RELAY_SCRIPT, HostMcpPipeBridge
+from corsi.substrate.telemetry.runtime_logging import emit
+
+
+def _observe_tool(event: AgentEvent) -> None:
+    """Publish lifecycle signals only. Tool titles, arguments and results may contain user data."""
+    if event.kind == "tool_call":
+        category = event.payload.get("kind")
+        if category in ("read", "edit", "delete", "move", "search", "execute", "think", "fetch"):
+            emit("agent_tool_started", tool_kind=category)
+        else:
+            emit("agent_tool_started")
+    status = event.payload.get("status")
+    if status in ("completed", "failed"):
+        emit(f"agent_tool_{status}")
 
 
 class ACPSession:
@@ -68,11 +83,20 @@ class ACPSession:
                 )
                 + text
             )
+        # The ACP reader task can outlive a turn and its run event scope.
+        context = copy_context()
+
+        def forward(event: AgentEvent) -> None:
+            if event.kind in ("tool_call", "tool_result"):
+                context.run(_observe_tool, event)
+            if on_event is not None:
+                on_event(event)
+
         try:
             turn = await self._client.prompt(
                 self._session_id,
                 effective_text,
-                on_event=on_event,
+                on_event=forward,
                 max_turns=self._max_turns,
                 timeout_sec=timeout_sec,
             )
@@ -125,6 +149,7 @@ class ACPTransport:
         wire_log_path: Path | None = None,
         resume_session_id: str | None = None,
         previous_safe_to_resume: bool = True,
+        repository_mode: str | None = None,
     ) -> ACPSession:
         """Open a host or sandboxed ACP session with optional dual-pipe MCP bridges."""
         bridges: list[HostMcpPipeBridge] = []
@@ -172,6 +197,7 @@ class ACPTransport:
                 permission_handler=permission_handler,
                 wire_log_path=wire_log_path,
                 client_capabilities={},
+                repository=cwd if repository_mode and sandbox is None else None,
             )
             await client.initialize()
             should_resume = (
@@ -183,7 +209,9 @@ class ACPTransport:
             if should_resume and resume_session_id is not None:
                 session_id = await client.load_session(resume_session_id, cwd, mcp_servers=resolved_mcp_specs)
             else:
-                session_id = await client.new_session(cwd, mcp_servers=resolved_mcp_specs)
+                session_id = await client.new_session(
+                    cwd, mcp_servers=resolved_mcp_specs, **({"mode": repository_mode} if repository_mode else {})
+                )
         except BaseException:
             for bridge in bridges:
                 await bridge.close()

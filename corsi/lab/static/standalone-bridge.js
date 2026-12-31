@@ -24,6 +24,10 @@
     }
     if (!response.ok || !meta?.success) throw new Error(meta?.error || "Lab 服务不可用");
     window.rsiLabHost.capabilities = meta.capabilities;
+    window.rsiLabHost.frontendRoot = meta.frontend_root;
+    window.rsiLabHost.registeredWorkspaces = Array.isArray(meta.registered_workspaces)
+      ? meta.registered_workspaces
+      : [];
     const node = document.getElementById("hostState");
     if (node) {
       node.textContent = "Lab 服务就绪";

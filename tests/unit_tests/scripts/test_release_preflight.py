@@ -325,3 +325,65 @@ def test_write_evidence_manifest_records_sizes_hashes_and_pip_status(tmp_path: P
     assert data["checks"]["uv_pip_check"] == "PASS"
     assert data["checks"]["standard_pip_install_and_check"] == "SKIPPED_OFFLINE"
     assert data["python_versions"] == ["3.11", "3.13"]
+
+
+def test_validate_uv_lock_and_catalog_static_guards(tmp_path: Path) -> None:
+    import yaml
+
+    # Real repo passes all three static guards (offline uv.lock check).
+    release_preflight.validate_uv_lock(release_preflight.ROOT, online=False)
+    assert release_preflight.validate_catalog_recipes(release_preflight.ROOT)
+    assert release_preflight.validate_catalog_container_probes(release_preflight.ROOT)
+
+    # Bare docker probe on container_image is rejected.
+    bad_cat = tmp_path / "corsi" / "application" / "catalog"
+    bad_cat.mkdir(parents=True)
+    (bad_cat / "catalog.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "examples": {
+                    "shell_container": {
+                        "readiness_tier": "container_image",
+                        "preflight_probes": [{"kind": "binary", "name": "docker"}],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="bare docker probe"):
+        release_preflight.validate_catalog_container_probes(tmp_path)
+
+    # Concrete arch_images docker_image probe passes.
+    (bad_cat / "catalog.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "examples": {
+                    "pinned_container": {
+                        "readiness_tier": "container_image",
+                        "preflight_probes": [
+                            {"kind": "binary", "name": "docker"},
+                            {"kind": "docker_image", "arch_images": {"arm64": "py@sha256:a", "amd64": "py@sha256:b"}},
+                        ],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert release_preflight.validate_catalog_container_probes(tmp_path) == ["pinned_container"]
+
+    # Non-recipe file referenced as catalog recipe is rejected.
+    bad_recipe = tmp_path / "examples" / "demo" / "rsi-lab-artifact.yaml"
+    bad_recipe.parent.mkdir(parents=True)
+    bad_recipe.write_text("runner: demo-product\ntitle: Demo\n", encoding="utf-8")
+    (bad_cat / "catalog.yaml").write_text(
+        yaml.safe_dump({"examples": {"demo": {"recipe": "examples/demo/rsi-lab-artifact.yaml"}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="failed to parse"):
+        release_preflight.validate_catalog_recipes(tmp_path)
+
+    # Missing uv.lock raises FileNotFoundError.
+    with pytest.raises(FileNotFoundError, match=r"uv\.lock"):
+        release_preflight.validate_uv_lock(tmp_path, online=False)

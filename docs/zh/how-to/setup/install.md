@@ -11,9 +11,11 @@
 
 ## 环境要求
 
-Linux、macOS 和 Windows WSL2（Ubuntu，不支持纯原生 Windows）使用 Python 3.11–3.13。Windows 用户须在 WSL2 终端中执行下列命令，并将仓库放在 WSL2 原生 Linux 文件系统（如 `~/`，避免 `/mnt/<盘符>`）。安装、检查 LiteAgent 和预览实验只需要 Python 和安装工具。运行 SearchQA 时需要 Docker 和模型服务。
+Linux、macOS 和 Windows WSL2（Ubuntu，不支持纯原生 Windows）使用 Python 3.11–3.13。Windows 用户须在 WSL2 终端中执行下列命令，并将仓库放在 WSL2 原生 Linux 文件系统（如 `~/`，避免 `/mnt/<盘符>`）。默认 SearchQA 需要可用的模型服务，可在本机运行。
 
-Windows 上启动启用了 WSL2 后端的 Docker Desktop。要确认 Docker 已就绪，在 WSL2 终端运行：
+若要在没有系统 Node.js 24 的环境中本机运行四款游戏，可按需安装可选依赖 `corsi[games]`（`nodejs-wheel-binaries`，Linux 和 macOS 约 60 MB），运行时位于 Python 环境中，不修改系统 PATH。更新已有安装时，请在原环境中执行 `python -m pip install --upgrade corsi` 或在更新源码后执行 `uv sync --locked`。
+
+如果要在 Windows 上使用容器模式，请启动启用了 WSL2 后端的 Docker Desktop。要确认 Docker 已就绪，在 WSL2 终端运行：
 
 ```sh
 docker info --format '{{.OSType}}'

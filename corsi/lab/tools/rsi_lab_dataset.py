@@ -254,7 +254,7 @@ def cancel(core, root, job_id, *, native_agent=None):
     if state.get("step") == "agent":
         if (native_agent or launch_native_chat)(job_root, state["gateway_port"], action="cancel"):
             raise ValueError("Agent 未确认取消，请查看对应任务状态")
-    elif state.get("step") == "validate":
+    elif state.get("step") == "validate" and state.get("validation_container"):
         docker = shutil.which("docker")
         if not docker:
             raise ValueError("找不到 Docker")
@@ -405,7 +405,6 @@ def _candidate_changes(core, staged, baseline, relative, slug):
 
 def _validate_candidate(core, staged, job_root, relative, local, attempt):
     smoke = f"dataset-check-{job_root.name[:12]}-{attempt}"
-    _update(core, job_root, step="validate", validation_container=f"rsi-step-{smoke}-prepare")
     offline_env = job_root / "validation.env"
     offline_env.write_text(
         "OPENAI_API_KEY=offline-validation\nOPENAI_BASE_URL=http://127.0.0.1:1\nMODEL_NAME=offline-validation\n",
@@ -433,9 +432,10 @@ def _validate_candidate(core, staged, job_root, relative, local, attempt):
             str(output_dir),
             *(["--offline"] if local else []),
         ]
+    _update(core, job_root, step="validate", validation_container=command["container"] if image else None)
     log = job_root / f"prepare-{attempt}.log"
     _check_cancelled(job_root)
-    code = core.run_preparation_step(smoke, argv, log)
+    code = core.run_preparation_step(staged, smoke, argv, log)
     if code:
         lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[-24:]
         return next(

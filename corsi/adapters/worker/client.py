@@ -225,6 +225,7 @@ class AgentClient:
         )
         if effective_transport in ("acp", "command"):
             from corsi.adapters.worker.agent import ACPWorker
+            from corsi.harness.runtime.jiuwenswarm import resolve_managed_bin_dir
 
             if backend == "codex" and config.get("allow_web_search"):
                 raise ValueError("Codex Worker requires disabled web search")
@@ -233,6 +234,9 @@ class AgentClient:
                 acp_backend,
                 dict(llm, timeout=config.get("timeout")),
                 adapter_command=config.get("acp_command") or (),
+                bin_dir=resolve_managed_bin_dir(
+                    python_executable=config.get("python_executable"), environment=config.get("environment")
+                ),
                 max_turns=config.get("max_turns"),
                 transport_kind=effective_transport,
                 gateway_url=config.get("gateway_url"),

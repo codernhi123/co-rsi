@@ -26,7 +26,7 @@ def test_production_recipe_and_plugin_declare_private_roles():
     case = PROJECT / "examples/tank_arena"
     catalog = load_catalog()
     assert catalog["artifacts"]["tank_arena"] == "examples/tank_arena/rsi-lab-artifact.yaml"
-    recipe = yaml.safe_load((case / "recipe.yaml").read_text())
+    recipe = yaml.safe_load((case / "recipe-container.yaml").read_text())
     assert recipe["orchestrator"]["use"] == "artifact_group"
     assert recipe["orchestrator"]["config"]["persistent_sessions"] is False
     optimize = recipe["orchestrator"]["operators"]["optimize"]

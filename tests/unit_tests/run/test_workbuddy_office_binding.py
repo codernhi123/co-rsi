@@ -121,7 +121,9 @@ def _office_tasks(office, mode):
 
 
 @pytest.mark.usefixtures("configuration_checks")
-def test_jiuwenswarm_office_same_tasks_and_native_prompt(office):
+def test_jiuwenswarm_office_same_tasks_and_native_prompt(office, monkeypatch):
+    # Office runs in its task image even if the local JiuwenSwarm installation is unavailable.
+    monkeypatch.setenv("CORSI_JIUWENSWARM_BIN_DIR", str(office["root"] / "missing" / "bin"))
     assert _office_tasks(office, "baseline") == _office_tasks(office, "gepa")
 
 

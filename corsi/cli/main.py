@@ -189,6 +189,12 @@ def _parser():
                     type=Path,
                     help="Alias for --config on direct Workspace configurations.",
                 )
+            if name == "prepare":
+                command.add_argument(
+                    "--recipe-base-dir",
+                    type=Path,
+                    help="Resolve relative inputs of a copied Workspace --recipe from its original directory.",
+                )
             resume = command if name == "prepare" else inputs
             resume.add_argument("--resume", action="store_true", help=resume_help.get(name))
             command.add_argument("--dataset-cache", type=Path, help=cache_help)
@@ -312,6 +318,14 @@ def _parser():
     inputs.add_argument("--config", type=Path, help=config_help)
     inputs.add_argument("--recipe", type=Path, help="Alias for --config on Workspace configurations.")
     inputs.add_argument("--experiment", type=Path, help="Alias for --config on Agent configurations.")
+    inputs.add_argument(
+        "--example",
+        help="Catalog example name to run read-only readiness preflight probes against.",
+    )
+    doctor.add_argument(
+        "--mode",
+        help="Execution mode to preflight with --example (e.g. os_light or container).",
+    )
     doctor.add_argument("--active", action="store_true", help="Run a local process supervision self-check.")
     doctor.add_argument(
         "--components",
@@ -403,8 +417,13 @@ def _parser():
     )
     example_actions = example.add_subparsers(dest="example_action", required=True, title="actions")
     ex_list = example_actions.add_parser("list", help="List official examples in the catalog.")
-    ex_list.add_argument("--distribution", choices=("fetch",), help="Filter by distribution mode.")
+    ex_list.add_argument("--distribution", choices=("fetch", "local"), help="Filter by distribution mode.")
     ex_list.add_argument("--maturity", choices=("GA", "Experimental"), help="Filter by support maturity.")
+    ex_list.add_argument(
+        "--tier",
+        choices=("zero_container", "local_venv", "container_image", "specialized_hw"),
+        help="Filter by readiness tier.",
+    )
     ex_list.add_argument("--format", choices=("text", "json"), default="text", help=format_help)
 
     ex_show = example_actions.add_parser("show", help="Show details for one official example.")
@@ -464,7 +483,7 @@ def _parser():
         "--smoke-max-attempts",
         type=int,
         default=1,
-        help="Maximum loop.max_attempts allowed without confirmation (default: 1).",
+        help="Loop count warning threshold for previews only. All runs require human approval.",
     )
 
     lite_acp = commands.add_parser(
@@ -496,16 +515,22 @@ def _parser():
 
 @contextmanager
 def _cancellation():
+    import threading
+
     state = [False]
 
     def interrupt(signum, frame):
         state[0] = True
 
-    old = signal.signal(signal.SIGINT, interrupt)
+    previous = {}
     try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                previous[sig] = signal.signal(sig, interrupt)
         yield lambda: state[0]
     finally:
-        signal.signal(signal.SIGINT, old)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 @contextmanager
@@ -766,6 +791,16 @@ def _execute(args, cancelled):
         except (ValueError, OSError, yaml.YAMLError) as exc:
             raise CliConfigurationError(str(exc)) from exc
     if args.command == "doctor":
+        if args.example:
+            from corsi.application.doctor import preflight_example
+
+            try:
+                result = preflight_example(args.example, execution_mode=args.mode)
+            except ValueError as exc:
+                raise CliConfigurationError(str(exc)) from exc
+            code = doctor_exit_code(result, strict=args.strict)
+            result["exit_code"] = code
+            return result, code
         from corsi.application.doctor import diagnose
 
         result = diagnose(
@@ -886,12 +921,16 @@ def _execute(args, cancelled):
                 cancelled=cancelled,
             ), 0
     if args.command == "example":
-        from corsi.application.catalog.catalog import get_example, list_examples
+        from corsi.application.catalog.catalog import get_example, list_examples_with_tiers
         from corsi.application.catalog.fetch import fetch_example
 
         try:
             if args.example_action == "list":
-                items = list_examples(distribution=args.distribution, maturity=args.maturity)
+                items = list_examples_with_tiers(
+                    readiness_tier=args.tier,
+                    distribution=args.distribution,
+                    maturity=args.maturity,
+                )
                 return {"examples": items, "count": len(items)}, 0
             if args.example_action == "show":
                 return get_example(args.name), 0
@@ -929,6 +968,9 @@ def _execute(args, cancelled):
 
 
 def _validate_args(parser, args):
+    if args.command == "prepare" and args.recipe_base_dir is not None:
+        if not args.recipe or args.resume or not args.recipe_base_dir.is_dir():
+            parser.error("--recipe-base-dir requires a directory and a new Workspace --recipe")
     if args.command == "doctor":
         if args.image and not args.deep:
             parser.error("--image requires --deep")
@@ -1186,6 +1228,8 @@ def main(argv=None):
             _write_line(f"{item['status'].upper():7} {item['id']} [{item.get('mode', 'static')}]: {item['reason']}")
             if item.get("remediation") and item["status"] in ("fail", "warn", "blocked"):
                 _write_line("        " + item["remediation"])
+        for notice in result.get("notices") or ():
+            _write_line(f"NOTICE  {notice}")
         return code
     if args.format == "json":
         _write_line(json.dumps(result, ensure_ascii=False, allow_nan=False))

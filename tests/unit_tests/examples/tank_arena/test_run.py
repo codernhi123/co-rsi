@@ -32,7 +32,7 @@ def test_launcher_freezes_seed_and_exports_run_plan(tmp_path, monkeypatch):
         assert cwd == work / "runtime"
         if argv[4] == "prepare":
             recipe = Path(argv[argv.index("--recipe") + 1])
-            assert recipe == cwd / "examples/tank_arena/recipe.yaml"
+            assert recipe == cwd / "examples/tank_arena/recipe-container.yaml"
             config = yaml.safe_load(recipe.read_bytes())
             seed = recipe.parent / config["target"]["source"]
             assert {p.parent.name for p in seed.glob("agents/*/policy.js")} == set(decisions)

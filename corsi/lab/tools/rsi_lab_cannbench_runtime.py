@@ -242,7 +242,10 @@ def run(mode, rounds):
 def export(snapshot, filename):
     if not re.fullmatch("[a-f0-9]{64}", snapshot) or not re.fullmatch(r"[a-zA-Z0-9_.-]+\.zip", filename):
         raise ValueError("Invalid export request")
-    from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
+    try:
+        from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
+    except ImportError as exc:
+        raise RuntimeError("导出快照需要安装 corsi 运行时。") from exc
 
     exports = _PUBLIC / "exports"
     exports.mkdir(exist_ok=True)

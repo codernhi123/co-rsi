@@ -1,0 +1,109 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+name: tetris-six-directions-local
+target:
+  kind: workspace
+  source: ./seed
+  context: pkg:corsi/adapters/benchmark/games/tetris/context
+  include:
+  - agents/**
+  - context/tools/tetris_arena/**
+  - context/tools/tetris_battle/**
+  - context/game/**
+  - context/objectives/**
+  - context/task.json
+  - context/KNOWLEDGE.md
+  - context/game.json
+  - context/probe.py
+  - context/GAME_API.md
+  adapter:
+    module: corsi.adapters.target.games.tetris
+    name: Target
+scope:
+  editable:
+  - agents/**
+  readonly:
+  - context/**
+orchestrator:
+  use: artifact_group
+  config:
+    num_agents: 6
+    optimization_workers: 6
+    persistent_sessions: false
+    evaluation_seed: 17
+    showcase: true
+    report_train: true
+  operators:
+    optimize:
+      module: corsi.orchestration.operator.optimize.private_artifact
+      name: PrivateArtifactAgent
+      config:
+        timeout: 1900
+        history_directory: tetris-history
+        uid_base: null
+        benchmark_tools: []
+        session_service:
+          module: corsi.adapters.target.games.tetris
+          name: PracticeService
+          config:
+            max_calls: 32
+        agent:
+          backend: command
+          command: '{python}'
+          model: ''
+          env:
+          - PYTHONPATH
+          - PYTHONDONTWRITEBYTECODE
+          - OPENAI_API_KEY
+          - OPENAI_BASE_URL
+          - MODEL_NAME
+          - CORSI_MODEL_API_KEY
+          - CORSI_MODEL_BASE_URL
+          - CORSI_MODEL_NAME
+          args:
+          - -m
+          - corsi.adapters.worker.native_edit
+          - --backend
+          - liteagent
+          - --workspace
+          - '{workspace}'
+          - --prompt-file
+          - '{prompt_file}'
+          - --state-dir
+          - '{state_dir}'
+          - --seconds
+          - '1800'
+          - --max-tokens
+          - 'none'
+    filter:
+      use: resource_guard
+    gate:
+      use: group_lexicographic
+      config:
+        criteria:
+        - metric: '{agent}.rank'
+          direction: minimize
+        - metric: '{agent}.survival_ticks'
+          direction: maximize
+loop:
+  scheduling:
+    quotas:
+      search:
+        frontier: 6
+      compute:
+        slots: 12
+  max_attempts: 1
+  stage_timeout: 60
+  stage_overrides:
+    optimize:
+      timeout: 1960
+  max_retries: 0
+  total_timeout: 21600
+evaluation:
+  benchmark:
+    use: tetris
+  primary_metric: expectimax.rank
+  execution_timeout: 180
+  grading_timeout: 15
+  total_timeout: 1500
+  recovery:
+    max_retries: 0

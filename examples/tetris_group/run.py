@@ -25,7 +25,7 @@ def freeze(platform, root):
     if (platform / "examples/__init__.py").is_file():
         shutil.copyfile(platform / "examples/__init__.py", runtime / "examples/__init__.py")
     shutil.copyfile(platform / "pyproject.toml", runtime / "pyproject.toml")
-    return runtime, runtime / case / "recipe.yaml"
+    return runtime, runtime / case / "recipe-container.yaml"
 
 
 def main():

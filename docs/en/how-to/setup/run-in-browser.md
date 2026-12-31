@@ -12,7 +12,7 @@ After [installing from source](install.md#install-from-source), run from the rep
 uv run corsi-lab
 ```
 
-Open <http://127.0.0.1:8080>. The top bar reports that the Lab service is ready, and the project root defaults to the checkout where the service was started. Open **New experiment** and confirm SearchQA templates appear. Each service binds to one workspace; to switch checkouts, stop the service and pass its absolute path explicitly:
+Open <http://127.0.0.1:8080>. The standalone Agent opens the built-in workspace. Open **New experiment** and confirm SearchQA templates appear. To use a specific checkout, stop the service and pass its absolute path.
 
 ```sh
 uv run corsi-lab --root /absolute/path/to/co-rsi
@@ -20,13 +20,25 @@ uv run corsi-lab --root /absolute/path/to/co-rsi
 
 On Windows WSL2, pass the native WSL2 Linux absolute path (avoid `/mnt/<drive>`). Pass `--port 8082` if the web port is occupied. The web service listens only on localhost and the terminal must stay open.
 
+Click the Co-RSI logo in the upper left to return to the Agent home page. Active experiments keep running. Open **Conversation history** to revisit a saved chat or start a separate discussion under an existing experiment. Deleting the experiment leaves its chats in recent history. Reusing the name creates a separate experiment. Resuming an external CLI from a different discussion still requires billing confirmation.
+
+Standalone Lab registers its startup directory. **Experiment records** defaults to **All projects** and includes the built-in workspace and experiments under each Lab project's `local_runs/`. Each project shows up to 200 recent records. Filter by project to distinguish identical names. Opening a record uses its original workspace for logs and controls. Choose runs from one project for comparison. Explicit `--root` and desktop plugin sessions stay within their workspace. Existing archives remain in place. The list skips symbolic links to run directories or archive files. To include runs stored in another project, start Lab once from that project’s directory to register it.
+
+Agent replies support Markdown tables. Scroll horizontally within a wide table to see the remaining columns.
+
+The built-in workspace includes local templates for Kitchen Coop, Tank Arena, Tetris and Werewolf. CO-RSI installs Node.js 24 with the Python package. Configure a model connection and check the game card. A full checkout also offers optional Docker templates.
+
+If the runtime is missing, run `uv sync --locked` in the checkout or `python -m pip install --upgrade corsi` in the Lab environment and recheck. To override the runtime, set `CORSI_NODE` to the absolute path of an executable named `node` before launching Lab. An invalid override fails preflight. Without an override, games use the installed runtime first and fall back to PATH.
+
+SWE-Bench requires Docker for official grading even when the agent runs locally. A successful basic check does not guarantee cached images. The official grader downloads missing instance images on demand. Recipes specifying `local_images` require preinstalled images.
+
 Browsing local records does not require a model call. SearchQA runs over zero-image unified ACP by default; if you want containerized LiteAgent isolation, optionally build the `liteagent` image:
 
 ```sh
 docker build -f containers/liteagent.Dockerfile -t corsi-liteagent:latest .
 ```
 
-Open **Model settings** and save the answering model connection. The planner, Target and Worker share the default connection unless you assign separate ones. During plan review, select an editable Target or Worker on the loop to change it for this experiment only. Review the revised plan before confirming. Keep the same answering model and data splits for both baseline and evolution. The default SearchQA smoke sample ships with the framework. See [SearchQA setup](../../../../examples/searchqa/README.md) for dataset, image, and Worker settings.
+Open **Model settings** and save the answering model connection. Lab ignores an old `model.env` for new experiments. Resuming a run uses its recorded credential file. The planner, Target and Worker share the default connection unless you assign separate ones. During plan review, select an editable Target or Worker on the loop to change it for this experiment only. Review the revised plan before confirming. Keep the same answering model and data splits for both baseline and evolution. The default SearchQA smoke sample ships with the framework. See [SearchQA setup](../../../../examples/searchqa/README.md) for dataset, image, and Worker settings.
 
 In a source checkout, Lab fills in the Broker’s default reasoning effort for containerized Targets and Workers when generating a plan. If policies conflict, check the template’s `reasoning_effort`, call limits and image. Standalone workspaces on native Windows require WSL2 to run the host CLI. You can also use Docker from a source checkout.
 
@@ -110,7 +122,7 @@ Point `--root` to the original platform checkout to reuse its `local_runs/`, inc
 
 Only one Lab service should manage a workspace. Stop the old WorkSwarm Gateway before switching to the standalone service. To keep Gateway running, browse an independent copy of the records instead. Original experiment containers can continue running. If Docker is unavailable, archived results remain readable while execution status may be unknown.
 
-**Experiment records** lists up to 200 runs. Search by name, benchmark or strategy, then select a status to filter the results. Select it again to clear the filter. Expand a row for configuration and trends. **Filters and display** includes refresh settings and a separate workspace snapshot covering up to 400 runs. When the assistant is enabled, switch between **Agent chat** and **Experiment details** beside the run name to stay on the same experiment.
+**Experiment records** lists up to 200 recent runs per project. Search by name, benchmark or strategy, then select a status to filter the results. Select it again to clear the filter. Expand a row for configuration and trends. **Filters and display** includes refresh settings and a separate workspace snapshot covering up to 400 runs. When the assistant is enabled, switch between **Agent chat** and **Experiment details** beside the run name to stay on the same experiment.
 
 The theme button shows the theme you can switch to. Your choice survives a reload if the browser allows local storage.
 

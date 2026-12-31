@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import logging
@@ -19,6 +20,8 @@ SOURCE = Path(__file__).resolve().parent
 SHARED_APP = SOURCE.parents[1] / "corsi/lab"
 SHARED_RECORDS = SOURCE.parents[1] / "corsi/report/records.py"
 BUNDLED_RECORDS = "tools/_corsi_view_records.py"
+BUNDLED_ASSISTANT = "tools/_corsi_assistant_store.py"
+BUNDLED_SERVICE = "tools/_corsi_assistant_service.py"
 IGNORED = shutil.ignore_patterns(
     "__pycache__",
     "*.pyc",
@@ -32,6 +35,9 @@ IGNORED = shutil.ignore_patterns(
     "*.log",
 )
 REQUIRED_FILES = (
+    BUNDLED_RECORDS,
+    BUNDLED_ASSISTANT,
+    BUNDLED_SERVICE,
     "extension.yaml",
     "extension.py",
     "manifest.json",
@@ -57,6 +63,7 @@ REQUIRED_FILES = (
     "frontend/dist/theme.js",
     "frontend/dist/app.js",
     "frontend/dist/assistant-store.js",
+    "frontend/dist/assistant-markdown.css",
     "frontend/dist/agent.js",
     "frontend/dist/agent-view.js",
     "frontend/dist/agent-view.css",
@@ -108,6 +115,16 @@ def validate_source(source: Path) -> None:
         raise ValueError(f"部署脚本只处理 {PACKAGE_ID} 插件。")
 
 
+def _embed_webfonts(dist: Path) -> None:
+    """Opaque desktop frames cannot fetch fonts from a Gateway without font CORS headers."""
+    stylesheet = dist / "fonts.css"
+    css = stylesheet.read_text(encoding="utf-8")
+    for font in (dist / "fonts").glob("*.woff2"):
+        encoded = base64.b64encode(font.read_bytes()).decode("ascii")
+        css = css.replace(f'url("./fonts/{font.name}")', f'url("data:font/woff2;base64,{encoded}")')
+    stylesheet.write_text(css, encoding="utf-8")
+
+
 def install(
     destination: Path,
     *,
@@ -129,7 +146,10 @@ def install(
             shutil.copytree(SHARED_APP / "tools", package / "tools", dirs_exist_ok=True, ignore=IGNORED)
             shutil.copytree(SHARED_APP / "config", package / "config", dirs_exist_ok=True, ignore=IGNORED)
             shutil.copytree(SHARED_APP / "static", package / "frontend/dist", dirs_exist_ok=True, ignore=IGNORED)
+            _embed_webfonts(package / "frontend/dist")
             (package / BUNDLED_RECORDS).write_bytes(SHARED_RECORDS.read_bytes())
+            shutil.copyfile(SHARED_APP.parent / "application/assistant_store.py", package / BUNDLED_ASSISTANT)
+            shutil.copyfile(SHARED_APP.parent / "application/assistant_service.py", package / BUNDLED_SERVICE)
             return install(destination, source=package, upgrade=upgrade, backup_dir=backup_dir)
     validate_source(source)
     incoming = package_files(source)

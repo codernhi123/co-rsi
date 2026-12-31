@@ -11,6 +11,7 @@ import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
 
+from corsi.substrate.process.node_runtime import game_environment
 from corsi.substrate.process.supervision import ProcessRun
 from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 
@@ -179,13 +180,16 @@ def run_match(
             raise ValueError("Practice override must name a declared player")
         for player in request["roster"]:
             player["source"] = policy_override.get(player["id"], player["source"])
+    child_env = execution_environment() if env is None else env
+    if game_id in ("tank", "kitchen", "tetris"):
+        child_env = game_environment(child_env)
     run = ProcessRun()
     stdout, stderr = asyncio.run(
         run.execute(
             command,
             json.dumps(request).encode(),
             cwd=evidence if cwd is None else cwd,
-            env=execution_environment() if env is None else env,
+            env=child_env,
             timeout=timeout,
             output_limit=output_limit,
             fail_on_output_limit=True,

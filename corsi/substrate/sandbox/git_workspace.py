@@ -57,9 +57,9 @@ def workspace_mounts(task):
     )
 
 
-def stage_workspace(task, destination: Path, *, timeout: float) -> Path:
+def stage_workspace(task, destination: Path, *, timeout: float, archive: Path | None = None) -> Path:
     """Create a private writable checkout and verify its original Git identity."""
-    workspace = unpack_artifact(task["artifact"], Path(WORKSPACE_ARCHIVE), destination)
+    workspace = unpack_artifact(task["artifact"], archive or Path(WORKSPACE_ARCHIVE), destination)
     if export_patch(workspace, task["base_commit"], timeout=timeout):
         raise ValueError("Repository workspace contains changes relative to its base")
     head = (

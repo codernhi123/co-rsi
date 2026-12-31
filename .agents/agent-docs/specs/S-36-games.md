@@ -23,6 +23,8 @@ files:
 
 ## 执行与评分
 
+安装 CO-RSI 时通过 `nodejs-wheel-binaries` 提供 Node.js 24。四款游戏的本机预检与执行共用 `corsi/substrate/process/node_runtime.py`。显式声明的 `CORSI_NODE` 应为名为 `node` 的可执行文件绝对路径，配置无效时预检失败。未指定时优先使用 Python 环境内的运行时，缺失时回退到系统 PATH。预检只检查文件可执行性。对局和练习只为子进程设置 PATH，保留原有环境过滤。
+
 `context/game.json` 声明 corsi-game/1、game_id、实现和玩家策略。每个正式 Target 负责引擎协议和结果身份检查，可直接调用共享的快照物化、受管执行与回放发布操作。确认进程范围关闭后才能发布回放。俄罗斯方块的正式 Target 通过模块级操作执行，导出描述仍指向原有实现入口。失败、截断或身份不符不能产生完整评分。纯本地游戏声明实际零模型调用，狼人杀汇总已观测的调用，未知计数保持不完整。
 
 游戏配方以 `use: tank`、`use: tetris`、`use: werewolf` 或 `use: kitchen` 绑定库中的 Benchmark。共享 `GameBenchmark` 准备 v2 任务，具体实现通过统一 `grade` 对已关联的执行结果评分。需要比较各席策略的 Test 世界按既定玩家顺序轮换全部席位。GameBenchmark 支持显式 train/val/test 种子列表，列表须非空、无重复且互不重叠，公开自测种子不能进入正式留出集。世界种子取任务输入，群体种子仅安排座位。artifact_group 的 evaluation_seed 可固定跨轮座位；省略新增配置时保留原配置规范化结果。report_train 和 showcase 默认关闭，启用时在既有受管调用和 Journal 键下提交，恢复复用原随机展示种子与结果。Test 只评估最终选中版本，不用于选择。

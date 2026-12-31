@@ -1,4 +1,6 @@
 /* Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved. */
+@import "./assistant-markdown.css?v=20261229-tables";
+
 :host {
   display: block;
   width: 100%;
@@ -696,6 +698,15 @@ h1 {
 .chat-head strong {
   font-size: 15px;
   font-weight: 650;
+  flex: none;
+}
+
+.conversation-experiment {
+  margin-right: auto;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .chat-head span {
@@ -1025,6 +1036,12 @@ h1 {
   font-size: 13px;
 }
 
+@media (max-width: 610px) {
+  .composer-settings .btn-text {
+    display: none;
+  }
+}
+
 .planner-toggle,
 .composer-settings {
   min-height: 38px;
@@ -1100,6 +1117,27 @@ h1 {
     padding-block: 6px;
     flex: none;
   }
+}
+
+.handoff-note {
+  align-self: center;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.approval-summary,
+.approval-risk {
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.approval-risk input {
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+  accent-color: var(--accent);
 }
 
 /* ------------------------------------------------------------------ pending continue card */
@@ -1634,6 +1672,7 @@ h1 {
   border: 1px solid var(--line);
   color: var(--ink);
 }
+.case-guide button:nth-last-child(2):has(+ button[hidden]),
 .case-guide button:last-child {
   background: var(--accent);
   color: var(--surface);
@@ -1830,6 +1869,11 @@ footer {
   color: var(--accent);
 }
 
+.yaml-code mark {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: var(--ink);
+}
+
 .yaml-code {
   margin: 0;
   padding: 12px 14px;
@@ -1848,6 +1892,12 @@ footer {
   grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
   gap: 10px;
   font-variant-numeric: tabular-nums;
+}
+
+@container (min-width: 520px) {
+  .stats-grid:has(> :nth-child(6):last-child) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 .stat-box {
@@ -1871,6 +1921,43 @@ footer {
   font-size: clamp(16px, 1.8vw, 21px);
   font-weight: 600;
   color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.run-recent {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.run-recent small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.run-recent button {
+  margin-left: auto;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.run-recent ol {
+  width: 100%;
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.8;
+  font-variant-numeric: tabular-nums;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.run-failure {
+  color: var(--bad);
   overflow-wrap: anywhere;
 }
 
@@ -2376,7 +2463,7 @@ footer {
   padding-block: 6px;
 }
 
-/* Live task: a six-step dial, with the same underlying particle canvas. */
+/* Live task: a stage dial, with the same underlying particle canvas. */
 .is-working .engine.has-orbit {
   --size: min(46cqw, clamp(300px, 44dvh, 410px));
   margin-block: 12px;
@@ -2668,4 +2755,199 @@ footer {
     width: 100%;
     padding: 7px;
   }
+}
+
+.tools .cancel-reply {
+  margin-left: auto;
+}
+.msg-body .assistant-markdown,
+.msg-body .assistant-markdown > p:last-child {
+  display: inline;
+}
+
+/* History opens over the workspace so the home composer stays centered. */
+.home-tools {
+  position: absolute;
+  top: 18px;
+  left: 22px;
+  z-index: 2;
+}
+.thread-toggle {
+  min-height: 34px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+.thread-drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  margin: 0;
+  width: min(340px, 94vw);
+  max-height: none;
+  height: 100dvh;
+  border: 0;
+  border-right: 1px solid var(--line);
+  padding: 22px 16px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 10px 0 36px var(--shade);
+}
+.thread-drawer[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.thread-drawer::backdrop {
+  background: rgba(12, 25, 53, 0.22);
+}
+.thread-drawer header,
+.thread-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.thread-drawer header {
+  padding-left: 8px;
+  font-size: 17px;
+}
+.thread-icon {
+  padding: 0;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 8px;
+}
+.thread-icon .btn-text {
+  display: none;
+}
+.thread-create {
+  flex: none;
+  color: var(--accent);
+  background: var(--wash);
+  font-weight: 600;
+}
+.thread-create .btn-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-drawer summary[aria-current]::after {
+  content: "当前";
+  margin-left: 8px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+.experiment-actions {
+  display: flex;
+  gap: 4px;
+  padding-left: 16px;
+}
+.experiment-actions button {
+  padding: 0 8px;
+  color: var(--accent);
+  font-size: 13px;
+  min-height: 32px;
+}
+.thread-content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.thread-drawer h3 {
+  margin: 6px 8px 10px;
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+.thread-content section + section {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.thread-drawer summary {
+  cursor: pointer;
+  padding: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.thread-drawer details > :is(.thread-row, p) {
+  margin-left: 16px;
+}
+.thread-row,
+.thread-drawer p {
+  font-size: 13px;
+}
+.thread-drawer p {
+  margin: 8px;
+  color: var(--muted);
+}
+.thread-drawer p:empty {
+  display: none;
+}
+.thread-row button:first-child {
+  flex: 1;
+  min-width: 0;
+  padding: 0 8px;
+  justify-content: space-between;
+}
+.thread-row .btn-text,
+.thread-row small {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.thread-row small {
+  max-width: 36%;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.thread-row [aria-current="true"] {
+  color: var(--accent);
+  background: var(--wash);
+}
+.thread-row .thread-remove,
+.thread-row .thread-icon:hover {
+  color: var(--bad);
+}
+@media (hover: hover) {
+  .thread-row:not(:hover, :focus-within) .thread-icon {
+    opacity: 0;
+  }
+}
+@media (max-width: 650px) {
+  .bar .thread-toggle .btn-text {
+    display: none;
+  }
+  .home-tools {
+    left: 12px;
+    top: 10px;
+  }
+}
+.project-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: middle;
+}
+.case-setup-command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--code-bg);
+}
+.case-setup-command code {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
 }

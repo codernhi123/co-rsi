@@ -14,7 +14,7 @@
 
 正式游戏规则配置为 `{}`，Benchmark仍可通过 `seed_sets` 设置数据集。练习允许300–6300拍片段，不能参与正式准入。本地碰撞兜底投影、进度事件间隔和计算限制的执行方式与官方未证明一致；物理规则的已验证范围见行为测试。播放器为本地2.5D绘制，按记录帧插值播放，页面不会触发新对局。
 
-运行镜像：`docker build -f examples/kitchen_coop/docker/Dockerfile -t corsi-kitchen-coop:local .`。实验入口 `run.py --rounds N` 会冻结源码并执行doctor、prepare、run、report，凭据通过独立只读环境文件挂载，不进入源码或归档。
+免容器 `os_light` 默认入口为 `recipe-local.yaml`（Node.js 24 随 CO-RSI 安装，无需 Docker），直接通过 `corsi prepare/run --recipe examples/kitchen_coop/recipe-local.yaml` 或 RSI Lab 启动；容器强隔离入口为 `recipe-container.yaml`（配套 `docker/Dockerfile`，提供 Linux UID/Landlock 多用户隔离）。实验入口 `run.py --rounds N` 会冻结源码并执行doctor、prepare、run、report，凭据通过独立只读环境文件挂载，不进入源码或归档。
 
 ## 公开事件还原（v2）
 

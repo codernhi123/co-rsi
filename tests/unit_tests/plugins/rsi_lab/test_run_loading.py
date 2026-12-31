@@ -47,6 +47,29 @@ def test_branch_detail_uses_verified_bindings_and_public_benchmark_fields(lab):
     assert "digest mismatch" in damaged["archive_error"]
 
 
+def test_all_run_layouts_stay_within_the_selected_workspace(lab, tmp_path):
+    api, core, root = lab
+    official = core.models.storage.frontend_archive(core.models.storage.official_workspace())
+    RecordBuilder(official / "elsewhere/run").call("official")
+    private = tmp_path / "unregistered/run"
+    RecordBuilder(private).call("unregistered")
+    local = root / "local_runs"
+    RecordBuilder(local / "mine/experiment/run").call("mine")
+    (local / "alias").symlink_to(private.parent, target_is_directory=True)
+    (local / "nested").mkdir()
+    (local / "nested/run").symlink_to(private, target_is_directory=True)
+    (local / "linked-file").mkdir()
+    (local / "linked-file/archive.jsonl").symlink_to(private / "archive.jsonl")
+
+    result = api.dispatch("GET", "/api/runs", query={"root": str(root), "scope": "all"})
+
+    assert result["success"]
+    assert {row["run_name"] for row in result["runs"]} == {"mine"}
+    overview = api.dispatch("GET", "/api/runs", query={"root": str(root), "light": "1"})
+    assert overview["success"]
+    assert {row["name"] for row in overview["runs"]} == {"mine"}
+
+
 def test_record_list_attaches_matching_summary_without_opening_the_task_file(lab):
     api, core, root = lab
     run = RecordBuilder(root / "local_runs/branch/run")
@@ -141,6 +164,7 @@ def test_windows_branch_reuses_saved_model_file(lab, monkeypatch):
     job = core.read_jobs(root)["jobs"]["branch"]
     (root / ".env").write_text("MODEL_NAME=other\n", encoding="utf-8")
     preview = core._resume_windows_branch(root, "branch", run, {}, job)
+    assert core._execution_names("branch", job, None) == [preview["commands"][0]["container"]]
     assert core.docker_mount(original, "/run/model.env", readonly=True) in preview["commands"][0]["argv"]
     original.unlink()
     with pytest.raises(core.LabError, match="模型凭证文件不存在"):

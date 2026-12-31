@@ -112,6 +112,11 @@ def test_cli_prepare_run_evaluate_report_and_entrypoint_parity(recipe_file, tmp_
         before = contents(directory)
         assert checked(*args) == report
         after = contents(directory)
+        # Reopening the run renews the lease even when the evaluation is reused.
+        previous_owner = json.loads(before.pop("run-owner.json"))
+        current_owner = json.loads(after.pop("run-owner.json"))
+        assert current_owner.pop("started_at") >= previous_owner.pop("started_at")
+        assert current_owner == previous_owner
         previous_log = before.pop("logs/runtime.log")
         current_log = after.pop("logs/runtime.log")
         for path in list(after):

@@ -78,6 +78,13 @@ samp {
   align-items: center;
   gap: 8px;
   flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+.brand:hover .brand-name {
+  color: var(--accent);
 }
 .brand-glyph {
   color: var(--accent);
@@ -3339,6 +3346,13 @@ body:has(:is(.gallery-quick, .detail, .comparison, .runs):not([hidden])) .workbe
   gap: 12px;
   padding: 16px var(--edge);
 }
+.run-filters:has(#runProject:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 18%) 158px auto auto;
+}
+#runProject {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 .run-filters :is(input[type="search"], select),
 .list-options summary {
   height: 38px;
@@ -3639,6 +3653,10 @@ body:has(:is(.gallery-quick, .detail, .comparison, .runs):not([hidden])) .workbe
     gap: 8px;
     padding-block: 12px;
   }
+  .run-filters:has(#runProject:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  #runProject:not([hidden]),
   .run-search {
     grid-column: 1 / -1;
   }

@@ -11,16 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Dual Evolution Workflows**: Supports both AI Agent evolution and general local-code workspace evolution under unified evaluation contracts, scope enforcement, and cost tracking.
 - **Zero-Image Out-of-the-Box Runtime**: Installs as a single `corsi` Python package that runs in any empty directory over unified ACP with local OS sandboxing; an optional OCI image template is provided in the source distribution for container isolation.
 - **Minimal Configuration & Reproducible Runs**: Declarative `recipe.yaml` files with preset expansion, pre-run compatibility validation, and resumable checkpointed execution.
-- **Built-in Web Workbench**: Standalone `corsi-lab` launches a local browser UI and integrated planning assistant in any workspace with no external service dependencies.
+- **Built-in Web Workbench**: Standalone `corsi-lab` lets users plan experiments, approve actions, and browse existing runs across registered projects. The package includes local templates for four games (install the optional `corsi[games]` extra or use host `node` for Node.js 24).
 
 ### Added
 
 - **Core CLI Workflow**: `corsi init`, `doctor`, `plan`, `prepare`, `run`, `evaluate`, and `report` with `--version` and standardized `--format json|text` output.
-- **Workspace, Example & Integration Commands**: `corsi example {list,show,fetch}` (25 official fetchable examples via Git sparse checkout and overwrite protection), `corsi harness {list,setup}`, `corsi checkpoint`, `corsi chat`, `corsi mcp serve`, `corsi liteagent-acp`, and `corsi agent`.
+- **Workspace, Example & Integration Commands**: `corsi example {list,show,fetch}` (31 official fetchable examples via Git sparse checkout and overwrite protection), `corsi harness {list,setup}`, `corsi checkpoint`, `corsi chat`, `corsi mcp serve`, `corsi liteagent-acp`, and `corsi agent`.
 - **GA Algorithm Presets**: `gepa`, `ace`, `ahe`, `opro`, `rrsi`, and `skillopt` configurable via `orchestrator.preset`.
 - **Built-in GA Benchmarks**: `hello_world`, `searchqa`, `aime`, `hotpotqa`, `nq`, `triviaqa`, `musique`, and `local_command`.
 - **GA Agent Harnesses**: Built-in `liteagent` (native on Linux `x86_64` and Apple Silicon) and `jiuwenswarm` (`linux/amd64` + Python 3.12).
-- **Optional Dependency Extras**: Installable on demand via `corsi[openjiuwen]`, `corsi[cannbench]`, and `corsi[spreadsheetbench]`.
+- **Optional Dependency Extras**: Installable on demand via `corsi[openjiuwen]`, `corsi[cannbench]`, `corsi[spreadsheetbench]`, `corsi[swebench]`, `corsi[workbuddy]`, and `corsi[games]`.
 - **Bilingual Documentation**: English and Chinese guides and references (`docs/{en,zh}/`), including the [Support Matrix](docs/en/reference/support-matrix.md) and [中文支持矩阵](docs/zh/reference/support-matrix.md).
 
 ### Experimental & Known Limitations

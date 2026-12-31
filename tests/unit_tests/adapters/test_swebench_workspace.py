@@ -1,8 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Surviving SWE-bench workspace, patch, failure classification, and grading contracts."""
 
+import errno
 import hashlib
 import json
+import os
 import subprocess
 import tarfile
 from types import SimpleNamespace
@@ -242,3 +244,319 @@ def test_swebench_grades_only_verified_rate_limit_recovery(monkeypatch):
     success["usage"] = None
     with pytest.raises(AdapterError, match="billing incomplete"):
         grader.grade(task, output, timeout=1)
+
+
+@pytest.mark.parametrize(
+    ("source", "invalid"),
+    [
+        ("acp", dict(external_usage_complete=True)),
+        ("session", dict(external_usage_complete=True)),
+        ("acp", dict(usage_unknown=True)),
+        ("session", dict(usage_unknown=True)),
+        ("acp", dict(reported_usage=None)),
+        ("session", dict(reported_usage=None)),
+        ("acp", dict(reported_usage=dict(input_tokens=3, output_tokens=3))),
+        ("session", dict(reported_usage=dict(input_tokens=3, output_tokens=3))),
+        ("acp", dict(reported_usage=dict(input_tokens=4, output_tokens=2, total_tokens=5))),
+        ("session", dict(reported_usage=dict(input_tokens=4, output_tokens=2, total_tokens=5))),
+        ("acp", dict(reported_usage=dict(input_tokens=4, output_tokens=2, prompt_tokens=5))),
+        ("session", dict(reported_usage=dict(input_tokens=4, output_tokens=2, prompt_tokens=5))),
+    ],
+)
+def test_local_swebench_grades_reported_usage_without_gateway_claims(source, invalid, monkeypatch):
+    from corsi.adapters.benchmark.swebench import benchmark
+
+    identity = dict(task_id="one", content_id="abc", repetition=0)
+    task = SimpleNamespace(**identity, split="test")
+    private = {"one": dict(content_id="abc", split="test", instance={})}
+    artifacts = []
+    context = SimpleNamespace(
+        read_artifact=lambda ref: json.dumps(private).encode(),
+        read_execution_artifact=lambda output, kind: b"patch",
+        write_artifact=lambda name, data: artifacts.append(json.loads(data)),
+    )
+    grader = benchmark.SWEBench(context, "ref")
+    monkeypatch.setattr(benchmark, "evaluate_patch", lambda *a, **kw: dict(run_id="one", resolved=1))
+    payload = dict(
+        **identity, usage_source=source, external_usage_complete=False, usage_unknown=False,
+        usage=dict(prompt_tokens=4, completion_tokens=2, total_tokens=6),
+        reported_usage=dict(input_tokens=4, output_tokens=2),
+    )
+    output = dict(**identity, status="completed", payload=payload)
+    assert grader.grade(task, output, timeout=1)["scores"] == {"resolved": 1, "tokens": 6}
+    assert artifacts[0]["usage_source"] == source
+    with pytest.raises(AdapterError, match="billing incomplete"):
+        grader.grade(task, dict(output, payload=dict(payload, **invalid)), timeout=1)
+    assert len(artifacts) == 1
+
+
+def test_acp_git_workspace_publishes_private_checkout_diff(tmp_path, monkeypatch):
+    from corsi.adapters.benchmark.swebench.benchmark import EXECUTION
+    from corsi.contracts.acp import TurnResult
+    from corsi.contracts.benchmark import Task
+    from corsi.harness import transport
+    from corsi.kernel.evaluation.evaluator import _execution_result
+    from corsi.substrate.preparation import ScoringContext
+
+    repo = tmp_path / "original"
+    repo.mkdir()
+    git = git_executable()
+    subprocess.run([git, "init", "-q"], cwd=repo, check=True)
+    (repo / "code").write_text("before\n")
+    subprocess.run([git, "add", "code"], cwd=repo, check=True)
+    subprocess.run([git, "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "base"],
+                   cwd=repo, check=True)
+    commit = subprocess.check_output([git, "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    store = tmp_path / "store"
+    artifact = workspace_source.publish_workspace(repo, commit, store)
+    monkeypatch.setenv(git_workspace.WORKSPACE_STORE, str(store))
+    binding = {"workspace": {"artifact": artifact, "base_commit": commit}}
+    task = Task("t", "c", "train", {"prompt": "fix"}, execution_input=binding)
+    runtime = dict(directory=tmp_path, run_id="run", conditions=EXECUTION)
+    target = AgentTarget.from_runtime({"backend": "dsh"}, runtime)
+    checkouts = []
+
+    class Session:
+        async def open_session(self, spec, *, cwd, **kwargs):
+            checkouts.append(cwd)
+            return self
+
+        async def prompt(self, prompt, *, timeout_sec):
+            code = checkouts[-1] / "code"
+            assert code.read_text() == "before\n"
+            code.write_text("after\n")
+            return TurnResult("done", stop_reason, reported_usage={"input_tokens": 7, "output_tokens": 3})
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(transport, "create_transport", lambda *args, **kwargs: Session())
+    context = ScoringContext(
+        {"public_artifacts": [], "private_artifacts": []}, {}, directory=tmp_path, run_id="run", root_id="root"
+    )
+    # Verify checkout cleanup across successive executions.
+    for stop_reason in ("end_turn", "max_turns"):  # test-lint: allow-loop
+        facts = target.execute("root", task, timeout=20)
+        scoring = _execution_result(facts, task, "root", target, spec=EXECUTION)
+        assert "answer" not in scoring
+        assert scoring["payload"]["external_usage_complete"] is False
+        assert scoring["payload"]["usage_source"] == "acp"
+        assert scoring["payload"]["trace"] == [{"type": "workspace_stop", "reason": stop_reason}]
+        assert scoring["payload"]["usage"] == {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+        assert facts["usage"] == {"tokens": 10}
+        assert b"-before\n+after" in context.read_execution_artifact(scoring, "git_patch")
+        assert not checkouts[-1].exists()
+    assert (repo / "code").read_text() == "before\n"
+    (store / (artifact["key"] + ".tar.gz")).write_bytes(b"changed")
+    with pytest.raises(AdapterError, match="content differs"):
+        target.execute("root", task, timeout=20)
+    assert len(checkouts) == 2
+
+
+@pytest.mark.parametrize("invalid_path", ["../private", "absolute", "dir/private", "link", "alias", ".git/config"])
+def test_repository_file_callbacks_stay_in_checkout(tmp_path, invalid_path):
+    from corsi.substrate.acp.repository import repository_file
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".git").mkdir()
+    outside = tmp_path / "private"
+    outside.write_text("unchanged")
+    (root / "link").symlink_to(outside)
+    (root / "alias").hardlink_to(outside)
+    (root / "dir").symlink_to(tmp_path)
+    path = str(outside) if invalid_path == "absolute" else invalid_path
+    with pytest.raises((ValueError, OSError)):
+        repository_file(root, "fs/write_text_file", dict(path=path, content="bad"))
+    with pytest.raises((ValueError, OSError)):
+        repository_file(root, "fs/read_text_file", dict(path=path))
+    assert outside.read_text() == "unchanged"
+    assert not (root / ".git/config").exists()
+    repository_file(root, "fs/write_text_file", dict(path="code", content="a\nb\nc\n"))
+    assert repository_file(root, "fs/read_text_file", dict(path="code", offset=2, limit=1)) == {"content": "b\n"}
+
+
+def test_repository_file_closes_descriptor_when_stream_setup_fails(tmp_path, monkeypatch):
+    from corsi.substrate.acp.repository import repository_file
+
+    path = "src/pkg/code"
+    (tmp_path / path).parent.mkdir(parents=True)
+    repository_file(tmp_path, "fs/write_text_file", dict(path=path, content="original"))
+    opened = []
+
+    def fail_stream(fd, *args, **kwargs):
+        opened.append(fd)
+        raise OSError("stream setup failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fdopen", fail_stream)
+        with pytest.raises(OSError, match="stream setup failed"):
+            repository_file(tmp_path, "fs/write_text_file", dict(path=path, content="replacement"))
+    with pytest.raises(OSError) as error:
+        os.fstat(opened[0])
+    assert error.value.errno == errno.EBADF
+    assert repository_file(tmp_path, "fs/read_text_file", dict(path=path)) == {"content": "original"}
+
+
+def test_jiuwenswarm_repository_requires_bound_complete_usage(tmp_path):
+    from corsi.harness.jiuwenswarm.repository import session_usage
+
+    session = tmp_path / "agent/sessions/internal"
+    session.mkdir(parents=True)
+    metadata = dict(channel_metadata=dict(acp_original_session_id="id", cwd="/checkout"))
+    (session / "metadata.json").write_text(json.dumps(metadata))
+    usage = dict(input_tokens=31, output_tokens=11, total_tokens=42)
+    rows = [
+        dict(event_type="chat.llm_call_start"),
+        dict(event_type="chat.llm_call_end"),
+        dict(event_type="chat.usage_summary", usage=usage),
+        dict(event_type="chat.request_completed", status="success"),
+    ]
+
+    def receipt(records, *, turn_limited=False):
+        data = "\n".join(json.dumps({"request_id": "one", **item}) for item in records)
+        (session / "history.jsonl").write_text(data)
+        return session_usage(tmp_path, "id", "/checkout", turn_limited=turn_limited)
+
+    assert receipt(rows) == dict(usage, model_calls=1)
+    assert session_usage(tmp_path, "other", "/checkout") is None
+    assert session_usage(tmp_path, "id", "/other") is None
+    assert receipt(rows[:-1]) is None
+    assert receipt(rows[1:]) is None
+    assert receipt([*rows, rows[2]]) is None
+    assert receipt([*rows, dict(rows[0], request_id="two")]) is None
+    cancelled = [*rows[:-1], dict(rows[-1], status="cancelled")]
+    assert receipt(cancelled) is None
+    assert receipt(cancelled, turn_limited=True) == dict(usage, model_calls=1)
+    assert receipt(cancelled[1:], turn_limited=True) is None
+    incomplete = dict(rows[2], usage=dict(usage, missing_usage_calls=1))
+    assert receipt([*rows[:2], incomplete, cancelled[-1]], turn_limited=True) is None
+    assert receipt([*cancelled, rows[-1]], turn_limited=True) is None
+    assert receipt([*rows[:-1], dict(rows[-1], status="failed")], turn_limited=True) is None
+    usage["total_tokens"] = 0
+    assert receipt(rows) is None
+
+
+def test_repository_file_and_session_usage_handle_symlinked_parent_dir(tmp_path):
+    from corsi.harness.jiuwenswarm.repository import session_usage
+    from corsi.substrate.acp.repository import repository_file
+
+    real_tmp = tmp_path / "real_tmp"
+    real_repo = real_tmp / "repo"
+    real_repo.mkdir(parents=True)
+    link_tmp = tmp_path / "link_tmp"
+    link_tmp.symlink_to(real_tmp)
+    alias_tmp = tmp_path / "alias_tmp"
+    alias_tmp.symlink_to(real_tmp)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (real_repo / "escape").symlink_to(outside)
+
+    # Reading/writing via symlinked root, resolved path, and symlinked alias parent all work.
+    link_root = link_tmp / "repo"
+    repository_file(link_root, "fs/write_text_file", dict(path=str(real_repo / "a.txt"), content="hello\n"))
+    assert repository_file(link_root, "fs/read_text_file", dict(path=str(link_root / "a.txt"))) == {
+        "content": "hello\n"
+    }
+    assert repository_file(link_root, "fs/read_text_file", dict(path=str(alias_tmp / "repo" / "a.txt"))) == {
+        "content": "hello\n"
+    }
+    # Symlinks inside the checkout itself must still be rejected.
+    with pytest.raises((ValueError, OSError)):
+        repository_file(link_root, "fs/read_text_file", dict(path=str(real_repo / "escape")))
+    with pytest.raises((ValueError, OSError)):
+        repository_file(link_root, "fs/write_text_file", dict(path=str(link_root / "escape"), content="bad"))
+    assert outside.read_text() == "secret"
+
+    # session_usage matches checkout across symlinked parent dir.
+    home = tmp_path / "home"
+    session = home / "agent/sessions/internal"
+    session.mkdir(parents=True)
+    metadata = dict(channel_metadata=dict(acp_original_session_id="sid-1", cwd=str(real_repo)))
+    (session / "metadata.json").write_text(json.dumps(metadata))
+    usage = dict(input_tokens=10, output_tokens=5, total_tokens=15)
+    rows = [
+        dict(request_id="r1", event_type="chat.llm_call_start"),
+        dict(request_id="r1", event_type="chat.llm_call_end"),
+        dict(request_id="r1", event_type="chat.usage_summary", usage=usage),
+        dict(request_id="r1", event_type="chat.request_completed", status="success"),
+    ]
+    (session / "history.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+    assert session_usage(home, "sid-1", link_root) == dict(usage, model_calls=1)
+
+
+@pytest.mark.parametrize("stage", ["stage_workspace", "export_patch", "prompt_timeout", "prompt_oserror"])
+def test_acp_timeout_error_not_misclassified_as_transport_fatal(tmp_path, monkeypatch, stage):
+    from corsi.adapters.benchmark.swebench.benchmark import EXECUTION
+    from corsi.contracts.acp import TurnResult
+    from corsi.contracts.benchmark import Task
+    from corsi.harness import transport
+
+    repo = tmp_path / "original"
+    repo.mkdir()
+    git = git_executable()
+    subprocess.run([git, "init", "-q"], cwd=repo, check=True)
+    (repo / "code").write_text("before\n")
+    subprocess.run([git, "add", "code"], cwd=repo, check=True)
+    subprocess.run(
+        [git, "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "base"],
+        cwd=repo,
+        check=True,
+    )
+    commit = subprocess.check_output([git, "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    store = tmp_path / "store"
+    artifact = workspace_source.publish_workspace(repo, commit, store)
+    monkeypatch.setenv(git_workspace.WORKSPACE_STORE, str(store))
+    binding = {"workspace": {"artifact": artifact, "base_commit": commit}}
+    task = Task("t", "c", "train", {"prompt": "fix"}, execution_input=binding)
+    runtime = dict(directory=tmp_path, run_id="run", conditions=EXECUTION)
+    target = AgentTarget.from_runtime({"backend": "dsh"}, runtime)
+
+    if stage == "stage_workspace":
+        monkeypatch.setattr(
+            git_workspace,
+            "stage_workspace",
+            lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("stage deadline")),
+        )
+    elif stage == "export_patch":
+        real_export = git_workspace.export_patch
+        export_calls = 0
+
+        def _timeout_after_stage(*args, **kwargs):
+            nonlocal export_calls
+            export_calls += 1
+            if export_calls == 1:
+                return real_export(*args, **kwargs)
+            raise TimeoutError("export deadline")
+
+        monkeypatch.setattr(git_workspace, "export_patch", _timeout_after_stage)
+
+    class Session:
+        async def open_session(self, spec, *, cwd, **kwargs):
+            return self
+
+        async def prompt(self, prompt, *, timeout_sec):
+            if stage == "prompt_timeout":
+                raise TimeoutError("prompt deadline")
+            if stage == "prompt_oserror":
+                raise OSError("broken pipe")
+            return TurnResult("done", "end_turn", reported_usage={"input_tokens": 1, "output_tokens": 1})
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(transport, "create_transport", lambda *args, **kwargs: Session())
+    if stage == "prompt_oserror":
+        with pytest.raises(AdapterError, match="ACP target transport error") as exc_info:
+            target.execute("root", task, timeout=20)
+        assert exc_info.value.fatal is True
+    elif stage == "export_patch":
+        with pytest.raises(AdapterError, match="Git patch export timed out") as exc_info:
+            target.execute("root", task, timeout=20)
+        assert exc_info.value.fatal is False
+        assert exc_info.value.facts["output"]["failure_kind"] == "TimeoutError"
+        assert exc_info.value.facts["token_usage"]["usage_unknown"] is False
+        assert exc_info.value.facts["token_usage"]["usage"] == {"input_tokens": 1, "output_tokens": 1}
+    else:
+        with pytest.raises(TimeoutError):
+            target.execute("root", task, timeout=20)

@@ -101,7 +101,20 @@ export function initWiring() {
     });
   }
   window.addEventListener("hashchange", () => hooks.showRoute());
+  $("homeButton").addEventListener("click", () => {
+    if (!hooks.assistantEnabled()) {
+      location.hash = "#/runs";
+    } else if (hooks.closeModelSettings()) {
+      window.rsiAgent.goHome(state.root);
+    }
+  });
   $("rootBtn").addEventListener("click", () => hooks.connect());
+  $("workspaceList")?.addEventListener("click", (event) => {
+    const option = event.target.closest("[data-workspace-root]");
+    if (!option) return;
+    $("rootInput").value = option.dataset.workspaceRoot;
+    void hooks.connect();
+  });
   $("rootInput").addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       hooks.connect();
@@ -251,6 +264,11 @@ export function initWiring() {
   $("datasetApply").addEventListener("click", () => hooks.applyDatasetJob());
   $("apiSave").addEventListener("click", () => hooks.saveApiSettings());
   $("configHint").addEventListener("click", (event) => {
+    const recheck = event.target.closest("[data-recheck-preflight]");
+    if (recheck) {
+      void hooks.connect();
+      return;
+    }
     const trigger = event.target.closest("[data-open-api]");
     if (!trigger) {
       return;
@@ -258,6 +276,7 @@ export function initWiring() {
     location.hash = "#/settings";
   });
   $("imageRefresh").addEventListener("click", () => hooks.loadImages(true));
+  $("imageInput").addEventListener("input", () => hooks.refreshImageHealth());
   $("imageList").addEventListener("change", () => {
     const picker = $("imageList");
     const input = $("imageInput");
@@ -267,11 +286,13 @@ export function initWiring() {
     } else {
       input.focus();
     }
+    hooks.refreshImageHealth();
   });
   $("refreshBtn").addEventListener("click", () => {
     void hooks.loadOverview();
     void hooks.loadRuns();
   });
+  $("runProject").addEventListener("change", () => hooks.renderRuns());
   $("runFilter").addEventListener("input", () => hooks.renderRuns());
   $("archiveOnly").addEventListener("change", () => hooks.renderRuns());
   $("runOrder").addEventListener("change", () => hooks.renderRuns());
@@ -288,7 +309,9 @@ export function initWiring() {
     if (state.compareMode) {
       hooks.toggleCompareRun(row);
     } else {
-      location.hash = hooks.runRoute(row.dataset.name);
+      const href = hooks.workspaceRoute(hooks.runRoute(row.dataset.name), row.dataset.root);
+      if (href.startsWith("#")) location.hash = href;
+      else location.assign(href);
     }
   });
   $("comparePickedList").addEventListener("click", (event) => {
@@ -375,6 +398,7 @@ export function initWiring() {
     if (!state.selected) {
       return;
     }
+    state.compareRoot = state.root;
     state.comparePicked = new Set([state.selected]);
     state.compareMode = true;
     hooks.resetRunFilters();

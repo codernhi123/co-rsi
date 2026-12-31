@@ -86,6 +86,7 @@ export function normalizeHarnesses(rawHarnesses) {
       roles,
       ready,
       reasons,
+      managedInstalled: item.managed_installed === true,
       plannerEnvironment: typeof item.planner_environment === "string" ? item.planner_environment : null,
       guide: typeof item.guide === "string" ? item.guide.trim() : "",
       profile: typeof item.profile === "string" ? item.profile.trim() : "",

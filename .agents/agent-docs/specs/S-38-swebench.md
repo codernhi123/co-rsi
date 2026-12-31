@@ -12,12 +12,14 @@ files:
 - corsi/adapters/benchmark/swebench/benchmark.py
 - corsi/contracts/benchmark.py
 - corsi/application/experiment_run.py
-- corsi/adapters/target/sandbox_agent.py
+- corsi/adapters/target/agent.py
 ---
 
 # SWE-bench 评估与双轨迹规约
 
 ## 任务与评分
+
+Lab 预检通过表示基础环境可用。默认官方评分器在评分时按题拉取缺少的实例镜像，使用 `local_images` 的配方要求预装并核对镜像身份。首页与新建实验页区分这两种策略，预检不拉取镜像。
 
 原生进程被 SIGKILL 且缺少终止回执时，重试要求进程及作用域已结束、Task 容器已删除、可信网关账单完整且无违规。已结算请求计入原执行。
 
@@ -27,9 +29,13 @@ Experiment 通过 `benchmark.use: swebench` 绑定官方评分器。`benchmark.c
 
 准备基础提交时，Git 拉取超时与其他可恢复网络错误共用尝试额度。耗尽尝试后报告提交和失败原因，且不发布工作区索引。[工作区准备默认值](../../../corsi/substrate/defaults/swebench_workspace.yaml)
 
-配方装配核对所选 Harness 的工作区入口。Broker 从可信存储核对工作区工件并只读挂载，Task 底座校验基础提交和初始状态，为本次执行准备私有可写副本。Harness 在指定目录按后端工具策略运行。JiuwenSwarm 的配置、日志和会话文件写入 checkout 旁的私有运行目录。Task 底座用独立 Git index 导出相对于冻结基础提交的补丁。Target 在结构化执行结果中关联实例身份并发布 `result_artifacts.git_patch`。Benchmark 按名称读取并核对补丁摘要，按官方评分入口要求解析 UTF-8 文本，再核对当前实例和官方报告。成功解析正式报告后记录 `resolved`，并单独使用可信网关账单计算 `tokens`。空补丁和未解决报告仍可产生零分。无法核验的报告按评分错误处理。
+配方装配核对所选 Harness 的工作区入口。工作区底座从可信存储核对工件摘要、基础提交和初始状态，为本次执行准备私有可写副本。Harness 在指定目录按后端工具策略运行。JiuwenSwarm 的配置、日志和会话文件写入 checkout 旁的私有运行目录。工作区底座用独立 Git index 导出相对于冻结基础提交的补丁。Target 在结构化执行结果中关联实例身份并发布 `result_artifacts.git_patch`。Benchmark 按名称读取并核对补丁摘要，按官方评分入口要求解析 UTF-8 文本，再核对当前实例和官方报告。成功解析正式报告后记录 `resolved`。空补丁和未解决报告仍可产生零分。无法核验的报告按评分错误处理。
 
-工作区任务使用具备 `task_workspace_v1` 的 Broker 和当前工作区入口镜像。任务内容身份绑定同一基础提交和工作区工件。归档比较用该身份核对两侧题目及输入。
+本地 ACP 通过宿主机的独立 Git 工作区生成补丁，由 Docker 运行官方测试。要求可信模型网关、模型专用网络、网关流式转发或模型调用次数硬限制的配方不能使用该入口。历史 Broker 工作区协议使用 `task_workspace_v1`。
+
+本地执行在 Target 和评分记录中以 `usage_source` 区分 ACP 上报的 `acp` 和本次 JiuwenSwarm 会话的 `session`。评分器核对输入、输出及总数后记录 `tokens`，缺失或矛盾时拒绝评分。这两种来源均保持 `external_usage_complete=false`，不得用作可信网关账单。历史网关执行仍按原审计与恢复规则校验。
+
+任务内容身份绑定同一基础提交和工作区工件。归档比较用该身份核对两侧题目及输入。
 
 双轨迹及先导报告从已评分执行的 `workspace_stop` 及历史 `swebench_stop` 事件读取停止原因。 [工作区停止事件](S-31-broker-lifecycle.md#git-工作区能力)
 

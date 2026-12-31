@@ -9,15 +9,19 @@ import re
 import shutil
 import threading
 import uuid
+from contextlib import nullcontext
 from contextvars import copy_context
+from pathlib import Path
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}(?:-source)?")
 _ACTIVE = set()
+_CANCEL_EVENTS = {}
 _LOCK = threading.RLock()
 _STREAM_CV = threading.Condition(_LOCK)
 _LIVE_STREAMS = {}
 _PUBLIC_FORM_FIELDS = (
+    "execution_mode",
     "base",
     "name",
     "optimization_object",
@@ -29,6 +33,7 @@ _PUBLIC_FORM_FIELDS = (
     "harness_revision",
 )
 _PLAN_FIELDS = {
+    "execution_mode",
     "base",
     "max_attempts",
     "num_epochs",
@@ -45,35 +50,211 @@ def _directory(core, root, job_id):
     if not _ID.fullmatch(job_id):
         raise ValueError("无效的实验助手任务 ID")
     directory = core.lab_state_dir(root) / "experiment-assistant" / job_id
-    if directory.is_symlink():
+    if directory.is_symlink() or directory.resolve() != directory.parent.resolve() / directory.name:
         raise ValueError("无效的实验助手任务目录")
     return directory
 
 
 def _record(core, directory):
     state = core.read_managed_json(directory / "status.json")
-    if not isinstance(state, dict):
+    owner = core.models.owner.get()
+    if not isinstance(state, dict) or state.get("id") != directory.name or state.get("owner", "standalone") != owner:
         raise ValueError("找不到这条实验助手任务")
     return state
 
 
-def _save(core, directory, state):
+def _attached(core, root, state):
+    name = state.get("run_name")
+    if not name:
+        return True
+    job = core.read_jobs(root)["jobs"].get(name) or {}
+    return state.get("experiment_uid") == job.get("experiment_uid")
+
+
+def _service(core, directory):
+    root = directory.parents[3]
+    store = core.models.storage.AssistantStore(root, core.models.owner.get())
+
+    def read_run(name):
+        try:
+            return core.describe_run(root, name, read_only=True)
+        except core.LabError as error:
+            raise ValueError(error.message) from error
+
+    return core.models.assistant_service.AssistantSessionService(
+        store, directory, read_job=lambda name: core.read_jobs(root)["jobs"].get(name), read_run=read_run
+    )
+
+
+def _save(core, directory, state, *, offer=None):
     core.write_managed_json(directory / "status.json", state)
+    if state.get("history"):
+        service = _service(core, directory)
+        service.store.save_turn(state)
+        if offer:
+            service.propose(state, "run_" + offer)
 
 
-def _update_live_stream(job_id, revision, session_state):
+def _recover_if_present(core, directory):
+    if (directory / "status.json").is_file():
+        def read_state():
+            with _LOCK:
+                return _record(core, directory)
+
+        _service(core, directory).recover_dispatch(read_state)
+
+
+def _default_planner_runtime(core, root):
+    registry = core.models.registry.get()
+    if not registry:
+        return ""
+    items = registry.view().get("items") or []
+    ready = [item["id"] for item in items if item.get("connected") and "planner" in (item.get("ready") or ())]
+    if "liteagent" in ready:
+        return "liteagent"
+    return ready[0] if ready else ""
+
+
+def propose_control(core, root, params):
+    action = params.get("action")
+    if not params.get("id") and action in ("stop", "resume") and params.get("run_name"):
+        name = params["run_name"]
+        if not isinstance(name, str):
+            raise ValueError("无效的实验名")
+        prompt = "停止实验" if action == "stop" else "恢复实验"
+        with core.control_dispatch(), _LOCK:
+            core.require_experiment(root, name, params.get("experiment_uid"))
+            directory, state = _discussion_state(core, root, name, prompt)
+            state.update(status="started", control_only=True, message="请核对操作并确认，实验尚未变更。")
+            _record_action(state, state["message"])
+            service = _service(core, directory)
+            proposal = service.prepare_proposal(state, "run_" + action)
+            _init_discussion(core, directory)
+            _save(core, directory, state)
+            service.store.propose(**proposal)
+            return _public(core, directory, state)
+    directory = _directory(core, root, str(params.get("id", "")))
+    _recover_if_present(core, directory)
+    with _LOCK:
+        state = _record(core, directory)
+        revision = params.get("revision")
+        if type(revision) is not int or revision != state.get("revision"):
+            raise ValueError("方案已有更新，请重新核对")
+        if action not in ("start", "stop", "resume"):
+            raise ValueError("无效的实验操作")
+        _service(core, directory).propose(state, "run_" + action)
+        return _public(core, directory, state)
+
+
+def decide_proposal(core, root, proposal_id, params, *, approve):
+    directory = _directory(core, root, str(params.get("id", "")))
+    service = _service(core, directory)
+
+    def read_state():
+        with _LOCK:
+            return _record(core, directory)
+
+    def dispatch(state, card):
+        name = card["experiment_id"]
+        if card["action"] == "run_start":
+            _start_reviewed(core, root, directory, state, card)
+        else:
+            if card["action"] == "run_stop":
+                result = core.stop_run(root, name)
+                message = "已提交停止请求，等待确认退出。"
+            else:
+                result = core.resume_run(root, dict(name=name, dry_run=False, confirm=True))
+                message = "已提交恢复请求，等待框架检查。"
+            if not result.get("success"):
+                raise ValueError(result.get("error") or "操作未完成，请检查实验状态")
+            with _LOCK:
+                state["dispatched_proposal_id"] = card["proposal_id"]
+                _record_action(state, message)
+                _save(core, directory, state)
+        return core.run_directory(root, name)
+
+    already_executed = False
+    with _LOCK:
+        _record(core, directory)
+        current = service.store.latest_proposal(directory.name)
+        if not current or current["proposal_id"] != proposal_id:
+            raise ValueError("操作已被替代，请重新核对")
+        if approve and current["status"] == "executed":
+            already_executed = True
+    if already_executed:
+        return status(core, root, directory.name)
+    control = core.control_dispatch() if approve else nullcontext()
+    with core.models.storage.dispatch_lock(directory), control:
+        service.decide(
+            proposal_id,
+            approve=approve,
+            ack=params.get("host_auth_ack"),
+            read_state=read_state,
+            dispatch=dispatch,
+        )
+    with _LOCK:
+        return _public(core, directory, _record(core, directory))
+
+
+def threads(core, root, *, projects=None):
+    store = core.models.storage.AssistantStore(root, core.models.owner.get())
+    project = {"project_id": store.project, "name": root.name or str(root), "workspace_root": str(root)}
+    all_projects = projects is not None
+    if projects is None:
+        projects = [project]
+    registered = {item["workspace_root"] for item in projects}
+    if str(root) not in registered:
+        projects = [*projects, project]
+        registered.add(str(root))
+    recent = [item for item in store.threads(all_projects=all_projects) if item["workspace_root"] in registered]
+    jobs = {}
+    for item in recent:
+        name = item["bound_experiment_id"]
+        if name:
+            workspace = item["workspace_root"]
+            if workspace not in jobs:
+                jobs[workspace] = core.read_jobs(Path(workspace))["jobs"]
+            current = jobs[workspace].get(name) or {}
+            if current.get("experiment_uid") != item["experiment_uid"]:
+                item.update(bound_experiment_id=None, latest_run_dir=None)
+    return dict(success=True, projects=projects, threads=recent)
+
+
+def events(core, root, job_id, after_seq):
+    store = core.models.storage.AssistantStore(root, core.models.owner.get())
+    return dict(success=True, events=store.events(job_id, after_seq))
+
+
+def delete_thread(core, root, job_id):
+    directory = _directory(core, root, job_id)
+    if directory.exists():
+        _recover_if_present(core, directory)
+    with _LOCK:
+        if directory in _ACTIVE:
+            raise ValueError("请先等待或停止当前回复")
+        if directory.exists():
+            _record(core, directory)
+        store = core.models.storage.AssistantStore(root, core.models.owner.get())
+        store.delete(job_id)
+        if directory.exists():
+            shutil.rmtree(directory)
+        _LIVE_STREAMS.pop(directory, None)
+    return dict(success=True)
+
+
+def _update_live_stream(directory, revision, session_state, store):
     if not isinstance(session_state, dict):
         return
     stream = session_state.get("stream") if isinstance(session_state.get("stream"), dict) else {}
     steps = session_state.get("steps") if isinstance(session_state.get("steps"), list) else stream.get("steps", [])
-    events = session_state.get("events") if isinstance(session_state.get("events"), list) else []
+    session_events = session_state.get("events")
     with _LOCK:
-        prev = _LIVE_STREAMS.get(job_id)
+        prev = _LIVE_STREAMS.get(directory)
         seq = int(prev.get("seq", 0)) + 1 if isinstance(prev, dict) else 1
-        _LIVE_STREAMS[job_id] = {
+        snapshot = {
             "revision": revision,
             "seq": seq,
-            "events": list(events),
+            "events": list(session_events) if isinstance(session_events, list) else [],
             "steps": list(steps),
             "stream": {
                 "seq": int(stream.get("seq", seq)),
@@ -83,13 +264,36 @@ def _update_live_stream(job_id, revision, session_state):
                 "steps": list(steps),
             },
         }
+        if store is not None and prev and prev["revision"] == revision:
+            store.append_progress(directory.name, revision, prev["stream"], snapshot["stream"])
+        _LIVE_STREAMS[directory] = snapshot
         _STREAM_CV.notify_all()
+
+
+def _native_count(receipt):
+    count = receipt.get("tool_calls") if isinstance(receipt, dict) else None
+    return count if type(count) is int and count >= 0 else 0
+
+
+def _native_steps(state, receipt):
+    """Publish only this turn's call count. Native arguments and results stay in WorkSwarm."""
+    if "native_tool_start" not in state:
+        return []
+    count = _native_count(receipt) - state["native_tool_start"]
+    if count <= 0:
+        return []
+    progress = {"planning": "running", "failed": "error"}.get(state["status"], "done")
+    return [dict(id="native-tools", kind="tool", label=f"WorkSwarm 调用工具 {count} 次", status=progress)]
 
 
 def _public(core, directory, state):
     visible = ("id", "status", "message", "reply", "summary", "preview", "run_name", "planner_runtime", "planner_model")
     result = {key: state[key] for key in visible if key in state}
-    for key in ("planner_profile", "roles", "steps"):
+    if (state.get("form") or {}).get("origin") == "mcp":
+        result["origin"] = "mcp"
+        if state.get("status") == "started" and not state.get("planner_runtime"):
+            result["control_only"] = True
+    for key in ("planner_profile", "roles", "steps", "proposal", "experiment_uid", "control_only"):
         if key in state:
             result[key] = state[key]
     native = (
@@ -99,11 +303,25 @@ def _public(core, directory, state):
     )
     result["native"] = {key: native[key] for key in ("project_id", "session_id", "title") if key in native}
     result["revision"] = state.get("revision", 1)
-    live = _LIVE_STREAMS.get(state.get("id", ""))
+    if state.get("history") and state["status"] != "planning":
+        card = _service(core, directory).current(state)
+        if card:
+            result["action_proposal"] = card
+            if card["status"] == "pending":
+                result["proposal"] = card["action"].removeprefix("run_")
+            else:
+                result.pop("proposal", None)
+    live = _LIVE_STREAMS.get(directory)
     live_match = isinstance(live, dict) and live.get("revision") == result["revision"]
+    if live_match and state["status"] == "planning" and "native_tool_start" in state:
+        steps = _native_steps(state, native)
+        if steps and steps != live["steps"]:
+            _update_live_stream(directory, result["revision"], {"steps": steps}, _service(core, directory).store)
+            live = _LIVE_STREAMS[directory]
     if native.get("provider") == "standalone":
         result.setdefault("planner_runtime", native.get("planner_runtime", "codex"))
-        if state["status"] != "started" and native.get("revision", 1) == result["revision"]:
+        show_stream = not state.get("cancelled") and state["status"] != "started"
+        if show_stream and native.get("revision", 1) == result["revision"]:
             result["events"] = native.get("events", [])
             if isinstance(native.get("steps"), list):
                 result["steps"] = native["steps"]
@@ -118,60 +336,192 @@ def _public(core, directory, state):
             result["stream"] = dict(live["stream"])
     if isinstance(state.get("stream"), dict) and "stream" not in result:
         result["stream"] = state["stream"]
+    if state["status"] == "review" and state.get("draft_sha256"):
+        result.update(
+            draft_sha256=state["draft_sha256"],
+            changed_lines=state.get("changed_lines", []),
+            can_undo=bool(state.get("undo_review")),
+        )
     if state.get("planner_runtime") and state["status"] == "review":
         form = state["form"]
         result["form"] = {key: value for key, value in form.items() if key in _PUBLIC_FORM_FIELDS}
     if state.get("history"):
         result["history"] = state["history"]
+    result["can_switch"] = bool(state.get("planner_runtime")) and state["status"] in (
+        "review",
+        "clarify",
+        "failed",
+        "started",
+    )
+    result["can_chat"] = result["can_switch"] or bool(state.get("run_name") and state["status"] == "started")
     result["can_revise"] = bool(
         state["status"] in ("review", "clarify", "failed")
         and (state.get("local_preview") or (native.get("project_id") and native.get("session_id")))
     )
     if state["status"] == "planning":
+        result["can_cancel"] = directory in _CANCEL_EVENTS and not _CANCEL_EVENTS[directory].is_set()
         progress = result["events"][-1] if result.get("events") else native.get("progress")
-        if isinstance(progress, str) and not progress.startswith("桌面任务已"):
+        if directory in _CANCEL_EVENTS and not result["can_cancel"]:
+            result["message"] = "正在停止生成…"
+        elif isinstance(progress, str) and not progress.startswith("桌面任务已"):
             result["message"] = progress
+    if not _attached(core, directory.parents[3], state):
+        for key in ("run_name", "proposal", "action_proposal", "control_only", "reply", "stream", "steps"):
+            result.pop(key, None)
+        result.update(
+            status="archived", can_chat=False, can_switch=False, can_revise=False,
+            message="原实验已移除，仅可查看历史对话。",
+        )
     return {"success": True, **result}
 
 
-def stream_state(core, root, job_id, *, launcher=None, gateway_port=0):
-    payload = status(core, root, job_id, launcher=launcher, gateway_port=gateway_port)
+def stream_state(core, root, job_id, *, after_seq=None, launcher=None, gateway_port=0):
+    """Read the job and its cursor together so a newer turn cannot leak into an older frame."""
+    directory = _directory(core, root, job_id)
     with _LOCK:
-        live = _LIVE_STREAMS.get(job_id)
-        if isinstance(live, dict) and live.get("revision") == payload.get("revision"):
+        payload = status(core, root, job_id, launcher=launcher, gateway_port=gateway_port)
+        live = _LIVE_STREAMS.get(directory)
+        streaming = isinstance(live, dict) and live.get("revision") == payload.get("revision")
+        if streaming:
             seq = int(live.get("seq", 0))
         else:
             seq = int(((payload.get("stream") or {}).get("seq")) or 0)
-    return payload, seq
+        result = incremental(core, root, payload, after_seq)
+        if streaming and seq and "conversation_events" in result:
+            # The client already has all text and tool steps through last_seq.
+            result["stream"] = {"seq": live["stream"]["seq"], "incremental": True}
+            result.pop("steps", None)
+        return result, seq
 
 
-def wait_stream(core, root, job_id, last_seq, timeout=15.0):
+def incremental(core, root, payload, cursor):
+    """Old clients receive full snapshots. New clients retain settled history by sequence."""
+    if cursor is None or payload.get("status") == "archived":
+        return payload
+    store = core.models.storage.AssistantStore(root, core.models.owner.get())
+    try:
+        updates = store.events(payload["id"], int(cursor))
+    except core.models.storage.UnknownThread:
+        # Existing project-only tasks may predate the shared database.
+        return payload
+    result = dict(payload, conversation_events=updates, last_seq=updates[-1]["seq"] if updates else int(cursor))
+    result.pop("history", None)
+    return result
+
+
+def wait_stream(core, root, job_id, last_seq, timeout=15.0, *, after_seq=None):
     directory = _directory(core, root, job_id)
     with _LOCK:
         state = _record(core, directory)
-        live = _LIVE_STREAMS.get(job_id)
+        live = _LIVE_STREAMS.get(directory)
         current_seq = (
             int(live.get("seq", 0))
             if isinstance(live, dict) and live.get("revision") == state.get("revision", 1)
             else 0
         )
-        if state.get("status") != "planning" or current_seq != last_seq:
-            return stream_state(core, root, job_id)
-        _STREAM_CV.wait(timeout=timeout)
-        return stream_state(core, root, job_id)
+        if state.get("status") == "planning" and current_seq == last_seq:
+            _STREAM_CV.wait(timeout=timeout)
+        return stream_state(core, root, job_id, after_seq=after_seq)
+
+
+def conversation_for_run(core, root, name):
+    """Open the latest available thread, with a fallback for pre-index archives."""
+    store = core.models.storage.AssistantStore(root, core.models.owner.get())
+    for thread in store.threads(experiment=name):
+        directory = _directory(core, root, thread["thread_id"])
+        state = core.read_managed_json(directory / "status.json") or {}
+        if (state.get("run_name") == name and state.get("owner", "standalone") == store.owner
+                and _attached(core, root, state)):
+            return status(core, root, directory.name)
+    match = re.fullmatch(r"assistant-([0-9a-f]{16})(?:-v[0-9]+)?", name)
+    job = core.read_jobs(root)["jobs"].get(name) or {}
+    if job.get("reviewed_recipe"):
+        config = job.get("experiment") or ""
+        match = re.fullmatch(r"local_runs/\.rsi_lab/configs/mcp/([0-9a-f]{32})\.yaml", config)
+    if not match:
+        return None
+    parent = core.lab_state_dir(root) / "experiment-assistant"
+    for directory in parent.glob(match[1] + "*"):
+        if directory.is_symlink() or not _ID.fullmatch(directory.name):
+            continue
+        state = core.read_managed_json(directory / "status.json") or {}
+        if state.get("owner", "standalone") != core.models.owner.get():
+            continue
+        if state.get("id") != directory.name or state.get("run_name") != name:
+            continue
+        if not _attached(core, root, state):
+            continue
+        if job.get("reviewed_recipe") and state.get("experiment") != job.get("experiment"):
+            continue
+        if state.get("planner_runtime") or (state.get("form") or {}).get("origin") == "mcp":
+            return status(core, root, directory.name)
+    return None
 
 
 def status(core, root, job_id, *, launcher=None, gateway_port=0):
     directory = _directory(core, root, job_id)
+    _recover_if_present(core, directory)
     with _LOCK:
+        if not (directory / "status.json").exists():
+            store = core.models.storage.AssistantStore(root, core.models.owner.get())
+            history = store.history(job_id)
+            message = "原工作区的规划文件已清理，可查看历史或新建对话。"
+            history.append({"role": "assistant", "text": message})
+            return dict(
+                success=True,
+                id=job_id,
+                status="archived",
+                history=history,
+                message=message,
+                can_chat=False,
+                can_revise=False,
+            )
         state = _record(core, directory)
+        if state["status"] == "review" and state.get("experiment") and state.get("history"):
+            service = _service(core, directory)
+            card = service.store.latest_proposal(job_id)
+            if card and card["status"] == "executed" and card["action"] == "run_start":
+                name = card["experiment_id"]
+                job = core.read_jobs(root)["jobs"].get(name)
+                if job and job.get("experiment") == state["experiment"]:
+                    return _mark_started(core, directory, state, name)
         if state["status"] == "planning" and directory not in _ACTIVE:
             if launcher is not None:
                 # Reattach the durable standalone task; submission is idempotent.
                 return _start_planning(core, launcher, root, directory, state, gateway_port)
-            state.update(status="failed", message="规划任务已中断，请重新生成方案。")
+            if state.get("run_name"):
+                state.update(status="started", message="助手回复已中断，请重试。")
+                _record_action(state, state["message"])
+            elif state.get("prior_review"):
+                state.update(state.pop("prior_review"))
+                state.update(status="review", message="修改已中断，已保留上一版方案。")
+            else:
+                state.update(status="failed", message="规划任务已中断，请重新生成方案。")
             _save(core, directory, state)
         return _public(core, directory, state)
+
+
+def inspect_case(core, root, job_id, revision, template, execution_mode=None):
+    directory = _directory(core, root, job_id)
+    with _LOCK:
+        state = _record(core, directory)
+        if state.get("revision") != revision or state.get("status") != "planning":
+            raise ValueError("会话轮次已过期")
+    artifacts, _ = core.list_artifact_templates(root)
+    for row in core.list_experiments(root) + artifacts:
+        if row.get("path") == template and not row.get("error"):
+            if execution_mode:
+                if execution_mode not in [option["mode"] for option in row.get("execution_modes", [])]:
+                    raise ValueError("当前模板不支持所选运行方式")
+                row = dict(row, execution_mode=execution_mode, execution_modes=[])
+            checked = core.case_preflight(root, [row], core.read_settings(root))[0]
+            return checked.get("preflight") or {"unknown": True}
+    raise ValueError("当前项目没有此模板")
+
+
+def _uses_artifact_runner(row):
+    # Werewolf optimizes Harness files through the game artifact runner.
+    return row["path"].startswith("artifact:") or "artifact" in row.get("optimization_objects", ())
 
 
 def _catalog(core, root, *, shortcut_path=""):
@@ -187,6 +537,8 @@ def _catalog(core, root, *, shortcut_path=""):
         "operators",
         "worker_backend",
         "runtime_image",
+        "execution_mode",
+        "execution_modes",
         "optimization_objects",
         "counts",
         "max_attempts",
@@ -206,10 +558,11 @@ def _catalog(core, root, *, shortcut_path=""):
     for row in rows:
         if row.get("error") or not row.get("benchmark"):
             continue
-        harness = row.get("backend") and "artifact" not in row.get("optimization_objects", ())
+        artifact = _uses_artifact_runner(row)
+        harness = row.get("backend") and not artifact
         if registry and harness and row["backend"] not in targets:
             continue
-        if row.get("backend") or "artifact" in row.get("optimization_objects", ()):
+        if harness or artifact:
             selected[row["path"]] = {key: row[key] for key in keys if key in row}
             if shortcut_path == row["path"]:
                 if row.get("quick_error"):
@@ -223,7 +576,7 @@ def _catalog(core, root, *, shortcut_path=""):
     return selected
 
 
-def validate_plan(plan, catalog, method_ids, job_id):
+def validate_plan(plan, catalog, method_ids, experiment_key):
     if not isinstance(plan, dict) or plan.keys() - _PLAN_FIELDS:
         raise ValueError("Agent 返回的实验方案含有未知字段，请重新描述需求。")
     if not isinstance(plan.get("base"), str) or plan["base"] not in catalog:
@@ -232,7 +585,7 @@ def validate_plan(plan, catalog, method_ids, job_id):
     if type(attempts) is not int or attempts < 0:
         raise ValueError("方案需要明确指定运行轮数。")
     row = catalog[plan["base"]]
-    artifact = "artifact" in row.get("optimization_objects", ())
+    artifact = _uses_artifact_runner(row)
     method = plan.get("method", "")
     method_error = "所选模板不支持这个实验方法。"
     if not isinstance(method, str):
@@ -244,13 +597,18 @@ def validate_plan(plan, catalog, method_ids, job_id):
             raise ValueError(method_error)
     if row.get("frozen_only") and attempts:
         raise ValueError("这个模板只支持冻结评估，请选择可演进的模板。")
+    label = re.sub(r"[^a-z0-9]+", "-", str(row.get("benchmark") or "").lower()).strip("-") or "experiment"
     form = {
         "base": row["path"],
-        "name": f"assistant-{job_id[:16]}",
+        "name": f"{label[:32]}-{experiment_key}",
         "optimization_object": "artifact" if artifact else "harness",
         "max_attempts": attempts,
         "training_mode": "attempts",
     }
+    if "execution_mode" in plan:
+        if not artifact or plan["execution_mode"] not in [item["mode"] for item in row.get("execution_modes", [])]:
+            raise ValueError("当前模板不支持所选运行方式")
+        form["execution_mode"] = plan["execution_mode"]
     if method:
         form["method"] = method
     if "num_epochs" in plan:
@@ -304,12 +662,14 @@ def _runtime(core, root, row, form):
         key = form.get("role_profiles", {}).get("target", "")
         profile = core.models.selected(saved, "target", key, row.get("backend"))
         return row.get("runtime_image") or settings.get("image"), profile["model"] if profile else settings.get("model")
-    _, _, manifest = core.artifact_template(root, row["path"])
+    _, _, manifest = core.artifact_template(root, row["path"], execution_mode=form.get("execution_mode"))
     if core.models.artifact_worker(manifest):
         key = form.get("role_profiles", {}).get("worker", "")
         profile = core.models.selected(core.models.read(root), "worker", key)
         if profile:
             settings["model"] = profile["model"]
+    if manifest.get("execution_mode") == "os_light":
+        return "宿主 CLI", settings.get("model")
     return manifest.get("runtime_image") or core.ARTIFACT_IMAGE, settings.get("model")
 
 
@@ -337,7 +697,7 @@ def _preview_bindings(core, config, attempts, row=None):
     return {key: value for key, value in labels.items() if key in ("target", "worker", "scope")}
 
 
-def _summarize(core, preview, form, row, image, model):
+def _summarize(core, root, preview, form, row, image, model):
     config = core.parse_experiment_yaml(preview)
     loop = config.get("loop") or {}
     budget = loop.get("budget") or {}
@@ -358,8 +718,12 @@ def _summarize(core, preview, form, row, image, model):
         "cost_limit": budget.get("cost_limit"),
         "model": model,
         "image": image,
+        "execution": core.assistant_execution(root, form, image),
         **_preview_bindings(core, config, attempts, row),
     }
+    sections = core.assistant_plan(root, form, preview)
+    if sections:
+        summary["sections"] = sections
     summary.update(core.round_plan(summary, config))
     if form.get("num_epochs"):
         summary["num_epochs"] = form["num_epochs"]
@@ -397,7 +761,7 @@ def _role(models, saved, overrides, name, backend, choices, external=False):
     if registry and source == "共享默认" and registry.profile(backend):
         source = "Harness 默认"
     if not connection:
-        source = "外部 CLI" if external else "模板环境"
+        source = "外部 CLI" if external else "未选择模型连接"
     if connection:
         source += " · " + connection["name"]
     return dict(
@@ -434,9 +798,10 @@ def _configure_worker(form, row, overrides, saved):
 
 def _worker_role(core, saved, overrides, config, cli):
     if cli:
-        operators = config.get("operators") or (config.get("orchestrator") or {}).get("operators", {})
-        binding = operators.get("optimize", {}).get("config", {})
-        worker = _short_identifier((binding.get("agent") or {}).get("backend")) or "inherit"
+        op_backends = core.models.assistant_service.operator_agent_backends(config)
+        external = core.models.assistant_service.EXTERNAL_BACKENDS
+        chosen = next((b for b in op_backends if b in external), op_backends[0] if op_backends else None)
+        worker = _short_identifier(chosen) or "inherit"
         return _role(core.models, saved, overrides, "worker", worker, ("codex", "workswarm"), True)
     worker = _short_identifier(core.models.worker_backend(config))
     if worker:
@@ -445,7 +810,7 @@ def _worker_role(core, saved, overrides, config, cli):
     return None
 
 
-def _review(core, root, state, plan, *, catalog=None):
+def _review(core, root, state, plan, *, catalog=None, methods=None):
     if catalog is None:
         catalog = _catalog(core, root)
     if state.get("template_path") and state["revision"] == 1 and isinstance(plan, dict):
@@ -454,8 +819,11 @@ def _review(core, root, state, plan, *, catalog=None):
         # A card requests the template's bindings, including fixed stages and their config.
         plan = dict(plan)
         plan.pop("operators", None)
-    methods = {item["id"] for item in core.list_method_templates(root)}
-    form, row = validate_plan(plan, catalog, methods, state["id"])
+    if methods is None:
+        methods = {item["id"] for item in core.list_method_templates(root)}
+    # Proposed names survive draft edits without encoding the conversation identity.
+    key = state.setdefault("experiment_key", uuid.uuid4().hex[:12])
+    form, row = validate_plan(plan, catalog, methods, key)
     # Keep the reviewed epoch limit when a follow-up only changes other fields.
     prior = state.get("form") or {}
     if state.get("planner_runtime") and prior.get("num_epochs") and "num_epochs" not in form:
@@ -475,11 +843,21 @@ def _review(core, root, state, plan, *, catalog=None):
         if change and change not in targets:
             raise ValueError("当前任务没有唯一匹配的 Target 模板")
         if target in targets:
-            form, row = validate_plan(dict(plan, base=targets[target]), catalog, methods, state["id"])
+            form, row = validate_plan(dict(plan, base=targets[target]), catalog, methods, key)
         roles["target"] = _role(core.models, saved, overrides, "target", row["backend"], targets)
         form["role_profiles"] = {name: item["profile"] for name, item in overrides.items()}
         cli = _configure_worker(form, row, overrides, saved)
     elif form["optimization_object"] == "artifact":
+        if row.get("execution_mode"):
+            mode = prior.get("execution_mode") if prior.get("base") == row["path"] else None
+            if state.get("template_path") == row["path"] and state["revision"] == 1 and state.get("execution_mode"):
+                form["execution_mode"] = state["execution_mode"]
+            form.setdefault("execution_mode", mode or row["execution_mode"])
+            if len(row.get("execution_modes") or []) > 1:
+                selected = dict(row, execution_mode=form["execution_mode"], execution_modes=[])
+                check = core.case_preflight(root, [selected], core.read_settings(root))[0]["preflight"]
+                if check.get("unknown") or check.get("issues"):
+                    raise ValueError("；".join(check.get("issues") or ["无法确认所选运行方式的依赖"]))
         form["role_profiles"] = {"worker": overrides.get("worker", {}).get("profile", "")}
     if state["revision"] > 1:
         form["name"] += f"-v{state['revision']}"
@@ -488,10 +866,10 @@ def _review(core, root, state, plan, *, catalog=None):
         form["harness_revision"] = registry.revision()
     preview = _preview(core, root, form)
     image, model = _runtime(core, root, row, form)
-    summary = _summarize(core, preview, form, row, image, model)
+    summary = _summarize(core, root, preview, form, row, image, model)
     config = core.parse_experiment_yaml(preview)
     if form["optimization_object"] == "artifact" and summary.get("worker"):
-        _, _, manifest = core.artifact_template(root, row["path"])
+        _, _, manifest = core.artifact_template(root, row["path"], execution_mode=form.get("execution_mode"))
         if core.models.artifact_worker(manifest):
             worker = summary["worker"]
             roles["worker"] = _role(core.models, saved, overrides, "worker", worker, [worker])
@@ -513,6 +891,18 @@ def _review(core, root, state, plan, *, catalog=None):
                 "container_image"
             )
             core.models.run_environment(root, form, config, bool(broker))
+    directory = _directory(core, root, state["id"])
+    with _LOCK:
+        event = _CANCEL_EVENTS.get(directory)
+        if event and event.is_set():
+            return
+        prior = None
+        if state.get("draft_sha256"):
+            prior = _record(core, directory)
+            prior.update(prior.get("prior_review", {}))
+            _check_draft_unlocked(core, root, prior)
+        _service(core, directory).publish_draft(state, preview, prior)
+        _CANCEL_EVENTS.pop(directory, None)
     state.pop("experiment", None)
     state.update(
         status="review",
@@ -527,10 +917,88 @@ def _review(core, root, state, plan, *, catalog=None):
 
 def _record_action(state, message):
     # A local action supersedes the last model response without starting a new planning turn.
-    for key in ("reply", "steps", "stream"):
+    for key in ("reply", "steps", "stream", "proposal"):
         state.pop(key, None)
     if state.get("history"):
         state["history"].append({"role": "assistant", "text": message})
+
+
+def switch_planner(core, root, params, driver):
+    directory = _directory(core, root, str(params.get("id", "")))
+    with _LOCK:
+        state = _record(core, directory)
+        if directory in _ACTIVE or not _public(core, directory, state)["can_switch"]:
+            raise ValueError("请等当前回复结束后再切换助手")
+        revision = params.get("revision")
+        if type(revision) is not int or revision != state["revision"]:
+            raise ValueError("对话已有更新，请先刷新")
+        previous = state["planner_runtime"]
+        runtime = params.get("planner_runtime")
+        if not runtime or runtime not in core.models.BACKENDS["planner"]:
+            raise ValueError("不支持的规划助手")
+        core.models.registry.get().require("planner", runtime)
+        binding = core.models.planner_binding(root, runtime, params.get("planner_profile", ""))
+        model = params.get("planner_model", "") or binding.get("planner_default", "")
+        if not isinstance(model, str) or not re.fullmatch(r"[\w.:/@+-]{0,160}", model):
+            raise ValueError("无效的规划模型名称")
+        if runtime not in ("liteagent", "jiuwenswarm") and model:
+            raise ValueError("该后端自行管理模型")
+        new_profile = binding.get("planner_profile", "")
+        if (runtime, new_profile, model, binding.get("planner_version")) == (
+            previous,
+            state.get("planner_profile", ""),
+            state.get("planner_model", ""),
+            state.get("planner_version"),
+        ):
+            return _public(core, directory, state)
+        brief = driver.handoff(_service(core, directory), state)
+        labels = core.models.LABELS
+        target = labels.get(runtime, runtime)
+        if previous == runtime:
+            message = f"已切换 {target} 的模型连接，下一轮将使用交接摘要。"
+        else:
+            message = f"已从 {labels.get(previous, previous)} 切换至 {target}，下一轮将使用交接摘要。"
+        for key in ("planner_version", "planner_default", "reply", "stream", "steps", "proposal"):
+            state.pop(key, None)
+        state.update(binding)
+        state["history"].append(dict(role="harness_switched", text=message, previous=previous, current=runtime))
+        state.update(
+            revision=revision + 1,
+            planner_runtime=runtime,
+            planner_profile=new_profile,
+            planner_model=model,
+            handoff=brief,
+            history_start=len(state["history"]),
+            message=message,
+        )
+        _save(core, directory, state)
+        return _public(core, directory, state)
+
+
+def _check_draft_unlocked(core, root, state):
+    name = state["form"]["name"]
+    if state.get("run_name") or name in core.read_jobs(root)["jobs"] or core.run_directory(root, name).exists():
+        raise ValueError("已有运行，请新建对话调整配置")
+
+
+def undo_draft(core, root, params):
+    directory = _directory(core, root, str(params.get("id", "")))
+    with _LOCK:
+        state = _record(core, directory)
+        if (
+            state["status"] != "review"
+            or type(params.get("revision")) is not int
+            or params["revision"] != state["revision"]
+        ):
+            raise ValueError("方案已有更新，请刷新后重试")
+        _check_draft_unlocked(core, root, state)
+        if state.get("undo_review"):
+            _check_draft_unlocked(core, root, state["undo_review"])
+        _service(core, directory).undo(state, params.get("base_sha256"))
+        state["message"] = "已撤回最近一次修改，恢复上一版草稿。请重新核对后确认。"
+        _record_action(state, state["message"])
+        _save(core, directory, state, offer="start")
+        return _public(core, directory, state)
 
 
 def change_role(core, root, job_id, params):
@@ -554,35 +1022,75 @@ def change_role(core, root, job_id, params):
         _review(core, root, state, state["plan"])
         state["message"] = f"已更新 {name.title()}，请核对第 {state['revision']} 版方案。"
         _record_action(state, state["message"])
-        _save(core, directory, state)
+        _save(core, directory, state, offer="start")
         return _public(core, directory, state)
 
 
-def _accepts_on_update(launch_native):
+def _accepts_option(launch_native, name):
     try:
         sig = inspect.signature(launch_native)
     except (TypeError, ValueError):
         return False
-    return "on_update" in sig.parameters or any(
-        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
-    )
+    if name in sig.parameters:
+        return True
+    return name == "on_update" and any(param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values())
+
+
+def bound_run(core, root, job_id, revision):
+    """Resolve a read-only query without recovering or changing an interrupted turn."""
+    with _LOCK:
+        state = _record(core, _directory(core, root, job_id))
+        if state.get("id") != job_id or state.get("revision") != revision or not state.get("run_name"):
+            raise ValueError("当前会话没有关联实验或版本已更新")
+        if not _attached(core, root, state):
+            raise ValueError("原实验已移除，仅可查看历史对话")
+        return state["run_name"]
+
+
+def cancel_generation(core, root, job_id, revision):
+    directory = _directory(core, root, job_id)
+    with _LOCK:
+        state = _record(core, directory)
+        if type(revision) is not int or state["revision"] != revision:
+            raise ValueError("对话已有更新，请刷新后重试。")
+        if state["status"] == "planning":
+            if directory not in _CANCEL_EVENTS:
+                raise ValueError("当前会话不支持停止生成。")
+            _CANCEL_EVENTS[directory].set()
+        return _public(core, directory, state)
+
+
+def _cancelled_turn(core, directory):
+    state = _record(core, directory)
+    prior = state.pop("prior_review", None)
+    if prior:
+        state.update(prior)
+    restored = "started" if state.get("run_name") else ("review" if prior else "clarify")
+    state.update(status=restored, message="已停止生成。", reply="已停止生成。", cancelled=True)
+    return state
 
 
 def _run(core, launch_native, root, directory, gateway_port):
     state = _record(core, directory)
     workspace = directory / "workspace"
-    job_id = state["id"]
     revision = state.get("revision", 1)
+    offer = None
     try:
         options = {"action": "revise"} if revision > 1 else {}
         if state.get("planner_runtime"):
             options.update(runtime=state["planner_runtime"], model=state["planner_model"], revision=revision)
-        if _accepts_on_update(launch_native):
+        if _accepts_option(launch_native, "on_update"):
+            store = core.models.storage.AssistantStore(root, core.models.owner.get()) if state.get("history") else None
 
             def on_update(session_state):
-                _update_live_stream(job_id, revision, session_state)
+                _update_live_stream(directory, revision, session_state, store)
 
             options["on_update"] = on_update
+        event = _CANCEL_EVENTS.get(directory)
+        if event:
+            options["cancel_event"] = event
+            if event.is_set():
+                return
         code = launch_native(directory, gateway_port, **options)
         session_receipt = core.read_managed_json(directory / "agent-session.json") or {}
         if code:
@@ -593,8 +1101,8 @@ def _run(core, launch_native, root, directory, gateway_port):
         if state.get("planner_runtime") and session_receipt.get("revision") != revision:
             session_receipt = {}
         if (
-            state.get("planner_runtime")
-            and session_receipt.get("provider") == "standalone"
+            session_receipt.get("provider") == "standalone"
+            and session_receipt.get("revision") == revision
             and session_receipt.get("result_kind") == "answer"
         ):
             stream = session_receipt.get("stream")
@@ -606,7 +1114,7 @@ def _run(core, launch_native, root, directory, gateway_port):
                 raise ValueError("Agent 没有生成可用的实验方案。")
             plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
         with _LOCK:
-            live = _LIVE_STREAMS.get(job_id)
+            live = _LIVE_STREAMS.get(directory)
             live_snapshot = dict(live) if isinstance(live, dict) and live.get("revision") == revision else {}
         session_stream = session_receipt.get("stream") if isinstance(session_receipt.get("stream"), dict) else {}
         live_stream = live_snapshot.get("stream") if isinstance(live_snapshot.get("stream"), dict) else {}
@@ -630,42 +1138,91 @@ def _run(core, launch_native, root, directory, gateway_port):
             }
         question = plan.get("question") if isinstance(plan, dict) and plan.keys() == {"question"} else None
         answer = None
-        if state.get("planner_runtime") and isinstance(plan, dict) and plan.keys() == {"answer"}:
+        conversational = state.get("planner_runtime") or state.get("run_name")
+        if conversational and isinstance(plan, dict) and set(plan) == {"answer"}:
             answer = plan.get("answer")
-        previous = state.pop("prior_review", None)
-        if isinstance(answer, str) and answer.strip():
+        previous = state.get("prior_review")
+        proposal = session_receipt.get("proposal")
+        if state.get("run_name"):
+            response = answer or question
+            if not isinstance(response, str) or not response.strip():
+                raise ValueError("当前对话已关联实验，无法覆盖原方案。请新建对话规划其他实验。")
+            state.update(status="started", message=response.strip()[:16000], reply=response.strip()[:16000])
+            if proposal in ("stop", "resume"):
+                offer = proposal
+                state["proposal"] = proposal
+        elif isinstance(answer, str) and answer.strip():
             if previous:
                 state.update(previous)
+                if proposal == "start":
+                    offer = proposal
+                    state["proposal"] = proposal
             state.update(
                 status="review" if previous else "clarify", message=answer.strip()[:16000], reply=answer.strip()[:16000]
             )
         elif isinstance(question, str) and question.strip():
-            state.update(status="clarify", message=question.strip()[:500])
-            if reply:
-                state["reply"] = reply[:16000]
+            if previous:
+                state.update(previous)
+            state.update(status="review" if previous else "clarify", message=question.strip()[:500])
+            if reply or previous:
+                state["reply"] = (reply or state["message"])[:16000]
         else:
             _review(core, root, state, plan)
+            offer = "start"
             if reply:
                 state["reply"] = reply[:16000]
+        state.pop("handoff", None)
     except Exception as error:
-        state.pop("prior_review", None)
-        state.update(status="failed", message=str(error) or "无法生成实验方案。")
+        previous = state.get("prior_review")
+        if previous:
+            state.update(previous)
+        status_after_error = "started" if state.get("run_name") else ("review" if previous else "failed")
+        state.update(status=status_after_error, message=str(error) or "助手未完成回复。")
+        if previous:
+            state["message"] += " 已保留上一版方案。"
+            state["reply"] = state["message"]
     finally:
-        if state.get("planner_runtime") and state.get("history"):
-            state["history"].append({"role": "assistant", "text": state.get("reply") or state["message"]})
         with _LOCK:
-            _save(core, directory, state)
-            _ACTIVE.discard(directory)
-            _LIVE_STREAMS.pop(job_id, None)
-            _STREAM_CV.notify_all()
+            state.pop("prior_review", None)
+            event = _CANCEL_EVENTS.pop(directory, None)
+            if event and event.is_set():
+                state = _cancelled_turn(core, directory)
+                offer = None
+            if "native_tool_start" in state:
+                steps = _native_steps(state, core.read_managed_json(directory / "native-session.json"))
+                if steps:
+                    state["steps"] = steps
+                state.pop("native_tool_start")
+            if state.get("history"):
+                message = {"role": "assistant", "text": state.get("reply") or state["message"]}
+                if state.get("steps"):
+                    message["steps"] = state["steps"]
+                state["history"].append(message)
+            try:
+                _save(core, directory, state)
+                if offer:
+                    try:
+                        _service(core, directory).propose(state, "run_" + offer)
+                    except ValueError as error:
+                        state["message"] = f"未生成确认卡。{error}"
+                        _record_action(state, state["message"])
+                        _save(core, directory, state)
+            finally:
+                _ACTIVE.discard(directory)
+                _LIVE_STREAMS.pop(directory, None)
+                _STREAM_CV.notify_all()
 
 
 def _start_planning(core, launch_native, root, directory, state, gateway_port):
     with _LOCK:
+        if not state.get("planner_runtime") and state.get("history"):
+            state["native_tool_start"] = _native_count(core.read_managed_json(directory / "native-session.json"))
+        state.pop("cancelled", None)
+        state.pop("proposal", None)
         state.pop("reply", None)
         state.pop("steps", None)
         state.pop("stream", None)
-        _LIVE_STREAMS[state["id"]] = {
+        _LIVE_STREAMS[directory] = {
             "revision": state.get("revision", 1),
             "seq": 0,
             "events": [],
@@ -674,6 +1231,8 @@ def _start_planning(core, launch_native, root, directory, state, gateway_port):
         }
         _save(core, directory, state)
         _ACTIVE.add(directory)
+        if _accepts_option(launch_native, "cancel_event"):
+            _CANCEL_EVENTS[directory] = threading.Event()
         threading.Thread(
             target=copy_context().run,
             args=(_run, core, launch_native, root, directory, gateway_port),
@@ -689,6 +1248,54 @@ def _native_request(turns, revision, previous):
     return "上一版方案与最近几轮对话（按时间顺序）：" + json.dumps(context, ensure_ascii=False)
 
 
+def _discussion_request(core, root, name, prompt, revision):
+    detail = core.describe_run(root, name, read_only=True)
+    if detail["name"] != name:
+        raise ValueError("实验已变化，请重新选择")
+    filename = "plan.json" if revision == 1 else f"plan-v{revision}.json"
+    facts = {key: detail.get(key) for key in ("name", "status", "phase", "resume_available")}
+    return (
+        f'只读分析已有实验，禁止修改方案或执行操作。将 {{"answer":"回答"}} 写入 {filename}。'
+        + json.dumps({"experiment": facts, "user": prompt}, ensure_ascii=False)
+    )
+
+
+def _discussion_state(core, root, name, prompt):
+    pattern = r"[a-zA-Z0-9][a-zA-Z0-9._-]*(?:/[a-zA-Z0-9][a-zA-Z0-9._-]*)?"
+    if not isinstance(name, str) or not re.fullmatch(pattern, name):
+        raise ValueError("无效的实验名")
+    job = core.read_jobs(root)["jobs"].get(name) or {}
+    job_id = uuid.uuid4().hex
+    directory = _directory(core, root, job_id)
+    state = dict(
+        id=job_id, owner=core.models.owner.get(), revision=1, status="planning",
+        kind="experiment-assistant", slug="experiment", run_name=name,
+        experiment=job.get("experiment"), experiment_uid=job.get("experiment_uid"),
+        history=[{"role": "user", "text": prompt}],
+        message="Agent 正在分析实验记录。",
+    )
+    return directory, state
+
+
+def _init_discussion(core, directory):
+    workspace = directory / "workspace"
+    workspace.mkdir(parents=True)
+    core.write_managed_json(workspace / "catalog.json", {"templates": [], "methods": []})
+
+
+def _discuss_run(core, root, name, prompt, launch_native, gateway_port, runtime, model, binding):
+    """Start a separate conversation without copying another thread's plans, approvals or session."""
+    directory, state = _discussion_state(core, root, name, prompt)
+    request = _discussion_request(core, root, name, prompt, 1)
+    _init_discussion(core, directory)
+    if runtime:
+        state.update(planner_runtime=runtime, planner_model=model or binding.get("planner_default", ""), **binding)
+        state["turns"] = [{"user": prompt}]
+        request = _native_request(state["turns"], 1, {})
+    (directory / "request.txt").write_text(request, encoding="utf-8")
+    return _start_planning(core, launch_native, root, directory, state, gateway_port)
+
+
 def plan_experiment(
     core,
     launch_native,
@@ -702,7 +1309,12 @@ def plan_experiment(
     planner_model="",
     planner_profile="",
     template_path="",
+    execution_mode=None,
+    run_name="",
+    experiment_uid=None,
 ):
+    if run_name and (job_id or template_path):
+        raise ValueError("只能在新对话中关联已有实验")
     if not 1 <= len(prompt) <= 6000:
         raise ValueError("请输入实验需求，最多 6000 字符。")
     if planner_runtime not in core.models.BACKENDS["planner"]:
@@ -715,6 +1327,22 @@ def plan_experiment(
         directory = _directory(core, root, job_id)
         with _LOCK:
             existing = _record(core, directory)
+            unbound = existing.pop("control_only", False) or (
+                not existing.get("planner_runtime") and bool(existing.get("run_name"))
+            )
+            if unbound:
+                resolved_runtime = planner_runtime or _default_planner_runtime(core, root)
+                if resolved_runtime:
+                    if core.models.registry.get():
+                        core.models.registry.get().require("planner", resolved_runtime)
+                    binding = core.models.planner_binding(root, resolved_runtime, planner_profile)
+                    existing.update(
+                        planner_runtime=resolved_runtime,
+                        planner_model=planner_model or binding.get("planner_default", ""),
+                        **binding,
+                    )
+            existing.setdefault("kind", "experiment-assistant")
+            (directory / "workspace").mkdir(parents=True, exist_ok=True)
             view = _public(core, directory, existing)
             saved = view.get("planner_runtime"), existing.get("planner_model")
             if core.models.registry.get() and saved[0]:
@@ -723,11 +1351,15 @@ def plan_experiment(
                 raise ValueError("更换规划连接需要新建对话")
             if existing.get("planner_runtime") in ("liteagent", "jiuwenswarm"):
                 current = core.models.planner_binding(root, saved[0], existing.get("planner_profile", ""))
-                if current.get("planner_version") != existing.get("planner_version"):
+                if not existing.get("planner_version") and current:
+                    # A local preview or failed first turn may predate the first saved connection.
+                    existing.update(current)
+                    existing["planner_model"] = existing.get("planner_model") or current["planner_default"]
+                elif current.get("planner_version") != existing.get("planner_version"):
                     raise ValueError("规划连接已更改，请新建对话")
             if (planner_runtime or saved[0], planner_model or saved[1]) != saved:
                 raise ValueError("更换规划后端或模型需要新建对话")
-            if not view["can_revise"]:
+            if not (view["can_revise"] or view["can_chat"]):
                 raise ValueError("当前任务无法继续修改方案。")
             if type(revision) is not int or revision != view["revision"]:
                 raise ValueError("方案已有更新，请重新打开窗口查看。")
@@ -746,35 +1378,54 @@ def plan_experiment(
                 + "\n用户修改意见："
                 + json.dumps(prompt, ensure_ascii=False)
             )
-            if existing.get("planner_runtime") in ("liteagent", "jiuwenswarm"):
-                turns = existing["turns"][-10:]
-                if existing["status"] == "clarify":
-                    turns.append({"assistant": existing["message"]})
+            if existing.get("planner_runtime"):
+                start = existing.get("history_start", 0)
+                turns = [
+                    {entry["role"]: entry["text"][:4000]}
+                    for entry in existing.get("history", [])[start:][-10:]
+                    if entry.get("role") in ("user", "assistant")
+                ]
+                if not turns and not existing.get("history_start"):
+                    turns = existing.get("turns", [])[-10:]
+                if existing.get("planner_runtime") == "liteagent":
+                    # ACP already owns the prior messages, including after session/load.
+                    turns = []
                 turns.append({"user": prompt})
                 existing["turns"] = turns
                 request = _native_request(turns, next_revision, previous)
+            elif existing.get("run_name"):
+                request = _discussion_request(core, root, existing["run_name"], prompt, next_revision)
             (directory / "request.txt").write_text(request, encoding="utf-8")
-            if existing.get("planner_runtime"):
-                existing.setdefault("history", []).append({"role": "user", "text": prompt})
-                if existing["status"] == "review":
-                    existing["prior_review"] = {
-                        key: existing[key] for key in ("preview", "summary", "roles") if key in existing
-                    }
-            existing.pop("experiment", None)
-            existing.pop("preview", None)
-            existing.pop("summary", None)
-            existing.pop("roles", None)
-            existing.update(revision=next_revision, status="planning", message="Agent 正在修改实验方案。")
+            existing.setdefault("history", []).append({"role": "user", "text": prompt})
+            if existing["status"] == "review":
+                existing["prior_review"] = {
+                    key: existing[key] for key in ("experiment", "preview", "summary", "roles") if key in existing
+                }
+            if not existing.get("run_name"):
+                for key in ("experiment", "preview", "summary", "roles"):
+                    existing.pop(key, None)
+            existing.update(revision=next_revision, status="planning", message="Agent 正在处理你的问题。")
             return _start_planning(core, launch_native, root, directory, existing, gateway_port)
     binding = core.models.planner_binding(root, planner_runtime, planner_profile)
+    if run_name:
+        with core.control_dispatch(), _LOCK:
+            core.require_experiment(root, run_name, experiment_uid)
+            return _discuss_run(
+                core, root, run_name, prompt, launch_native, gateway_port, planner_runtime, planner_model, binding
+            )
     catalog = _catalog(core, root, shortcut_path=template_path if planner_runtime else "")
-    if not catalog:
+    if not catalog and not planner_runtime:
         raise ValueError("当前平台没有可用于规划的任务模板。")
     if not isinstance(template_path, str) or (template_path and template_path not in catalog):
         raise ValueError("所选模板不可用，请刷新模板列表。")
+    if execution_mode is not None:
+        options = catalog.get(template_path, {}).get("execution_modes", [])
+        if execution_mode not in [item["mode"] for item in options]:
+            raise ValueError("当前模板不支持所选运行方式")
     skills = core.platform_skills(root)
     native = planner_runtime in ("liteagent", "jiuwenswarm")
-    for name in ("corsi-experiment", "corsi-adapter"):
+    skill_names = ("corsi-experiment", "corsi-adapter") if catalog else ()
+    for name in skill_names:
         source = skills / name / "SKILL.md"
         if not source.is_file() or (native and source.resolve() != source):
             raise ValueError(f"仓库缺少 {name} skill")
@@ -782,7 +1433,7 @@ def plan_experiment(
     directory = _directory(core, root, job_id)
     workspace = directory / "workspace"
     workspace.mkdir(parents=True)
-    for name in ("corsi-experiment", "corsi-adapter"):
+    for name in skill_names:
         shutil.copytree(skills / name, workspace / ".agents" / "skills" / name, symlinks=native)
     methods = [item["id"] for item in core.list_method_templates(root)]
     # Shortcut defaults apply to the initial local preview only, never to the planner's template list.
@@ -803,6 +1454,8 @@ def plan_experiment(
     )
     state = {
         "id": job_id,
+        "owner": core.models.owner.get(),
+        "history": [{"role": "user", "text": prompt}],
         "slug": "experiment",
         "kind": "experiment-assistant",
         "revision": 1,
@@ -811,13 +1464,13 @@ def plan_experiment(
     }
     if template_path:
         state["template_path"] = template_path
+        state["execution_mode"] = execution_mode
     if planner_runtime:
         state.update(
             planner_runtime=planner_runtime,
             planner_model=planner_model or binding.get("planner_default", ""),
             **binding,
         )
-        state["history"] = [{"role": "user", "text": prompt}]
     if native:
         state["turns"] = [{"user": prompt}]
         request = _native_request(state["turns"], 1, {})
@@ -829,7 +1482,7 @@ def plan_experiment(
         plan = {"base": template_path, "max_attempts": row.get("max_attempts")}
         if epochs:
             plan["num_epochs"] = epochs
-        _review(core, root, state, plan, catalog=catalog)
+        _review(core, root, state, plan, catalog=catalog, methods=set(methods))
         state["local_preview"] = True
         summary = state.get("summary") or {}
         dataset = summary.get("dataset")
@@ -841,62 +1494,83 @@ def plan_experiment(
                 f"最多优化 {round_limit} 轮。请核对预算，尚未启动实验。"
             )
         state["history"].append({"role": "assistant", "text": state["message"]})
-        _save(core, directory, state)
+        _save(core, directory, state, offer="start")
         return _public(core, directory, state)
     return _start_planning(core, launch_native, root, directory, state, gateway_port)
 
 
 def _mark_started(core, directory, state, run_name):
+    job = core.read_jobs(directory.parents[3])["jobs"].get(run_name) or {}
+    state["experiment_uid"] = job.get("experiment_uid")
     state.update(status="started", run_name=run_name, message="实验已启动。")
     _record_action(state, f"实验 {run_name} 已启动。")
     _save(core, directory, state)
     return _public(core, directory, state)
 
 
-def start_experiment(core, root, job_id, confirm, revision=None):
-    if confirm is not True:
-        raise ValueError("请确认运行这份已核对的实验方案。")
-    directory = _directory(core, root, job_id)
-    with _LOCK:
-        state = _record(core, directory)
-        current_revision = state.get("revision", 1)
-        approved_revision = 1 if revision is None else revision
-        if type(approved_revision) is not int or approved_revision != current_revision:
-            raise ValueError("方案已有更新，请核对最新方案后再运行。")
-        if state["status"] == "started":
-            return _public(core, directory, state)
-        if state["status"] != "review":
-            raise ValueError("实验方案还未准备好。")
-        form = state["form"]
-        run_name = form["name"]
-        if run_name in core.read_jobs(root)["jobs"] and state.get("experiment"):
+def _start_reviewed(core, root, directory, state, card):
+    """Only the independent approval handler dispatches a claimed review."""
+    form = state["form"]
+    run_name = form["name"]
+    if run_name in core.read_jobs(root)["jobs"]:
+        raise ValueError("运行名已被占用，请先检查现有实验")
+    if form.get("connection_revision", "") != core.models.read(root)["revision"]:
+        raise ValueError("模型设置已变更，请重新核对方案后再运行")
+    registry = core.models.registry.get()
+    if registry and form.get("harness_revision", "") != registry.revision():
+        raise ValueError("Harness 接入已变更，请重新生成方案后再运行")
+    if form.get("origin") == "mcp":
+        if core.models.owner.get() != "standalone" or not core.models.verify_review:
+            raise ValueError("请在独立版 Lab 中审批此操作")
+        experiment = core.WORKSPACE_CONFIGS / "mcp" / (directory.name + ".yaml")
+        if state["experiment"] != experiment.as_posix():
+            raise ValueError("提案的配置位置已变化")
+        core.models.verify_review(root, state, root / experiment)
+        core.start_reviewed_recipe(root, run_name, experiment, state["preview"], form)
+        with _LOCK:
+            state["dispatched_proposal_id"] = card["proposal_id"]
             return _mark_started(core, directory, state, run_name)
-        if form.get("connection_revision", "") != core.models.read(root)["revision"]:
-            raise ValueError("模型设置已变更，请重新核对方案后再运行")
-        registry = core.models.registry.get()
-        if registry and form.get("harness_revision", "") != registry.revision():
-            raise ValueError("Harness 接入已变更，请重新生成方案后再运行")
-        preview = _preview(core, root, form)
-        row = _catalog(core, root).get(form["base"])
-        if (
-            preview != state["preview"]
-            or not row
-            or _runtime(core, root, row, form) != (state["summary"]["image"], state["summary"]["model"])
-        ):
-            raise ValueError("模板或运行配置已变化，请重新生成方案。")
-        if not state.get("experiment"):
-            state["experiment"] = core.create_experiment(root, form)["path"]
+    preview = _preview(core, root, form)
+    row = _catalog(core, root).get(form["base"])
+    if (
+        not row
+        or preview != state["preview"]
+        or core.assistant_plan(root, form, preview) != state["summary"].get("sections")
+    ):
+        raise ValueError("模板或运行配置已变化，请重新生成方案。")
+    if core.assistant_execution(root, form, state["summary"]["image"]) != state["summary"].get("execution") or _runtime(
+        core, root, row, form
+    ) != (state["summary"]["image"], state["summary"]["model"]):
+        raise ValueError("模板或运行配置已变化，请重新生成方案。")
+    if not state.get("experiment"):
+        state["experiment"] = core.create_experiment(root, form, freeze_preview=True)["path"]
+        with _LOCK:
             _save(core, directory, state)
-        core.start_run(
-            root,
-            {
-                "run_name": run_name,
-                "experiment": state["experiment"],
-                "image": state["summary"]["image"],
-                "connection_revision": form.get("connection_revision", ""),
-                "role_profiles": form.get("role_profiles", {}),
-                "dry_run": False,
-                "confirm": True,
-            },
-        )
+    experiment = state["experiment"]
+    service = core.models.assistant_service
+    if experiment.startswith(core.ARTIFACT_PREFIX):
+        saved, content = core.reviewed_artifact(root, experiment)
+        state["experiment_file"] = saved.relative_to(root).as_posix()
+        actual = service.digest(content.encode("utf-8"))
+    else:
+        saved = root / experiment
+        actual = service.file_digest(saved) if saved.is_relative_to(root) else None
+    if actual != card["config_sha256"]:
+        raise ValueError("生成的配置与已核对的草稿不一致，请重新生成方案")
+    result = core.start_run(
+        root,
+        {
+            "run_name": run_name,
+            "experiment": state["experiment"],
+            "image": state["summary"]["image"],
+            "connection_revision": form.get("connection_revision", ""),
+            "role_profiles": form.get("role_profiles", {}),
+            "dry_run": False,
+            "confirm": True,
+        },
+    )
+    if result.get("success") is False:
+        raise ValueError(result.get("error") or "启动实验失败，请检查实验配置")
+    with _LOCK:
+        state["dispatched_proposal_id"] = card["proposal_id"]
         return _mark_started(core, directory, state, run_name)

@@ -101,7 +101,7 @@ def test_concurrent_interrupt_resume_and_cold_gateway_view(tmp_path_factory, mon
         actual = {c["call_id"]: c["status"] for c in value["calls"]}
         return value if actual == expected else None
 
-    container = f"rsi-step-{name}-run"
+    container = f"rsi-step-{core.models.storage.project_id(root)}-{name}-run"
     try:
         dispatch(
             "POST",
@@ -156,7 +156,7 @@ print(json.dumps(api.dispatch('GET','/api/run',body=dict(root=sys.argv[2],name=s
         )
         stopped = wait_for(lambda: phase(dict(A="completed", B="interrupted")))
         assert stopped["resume_available"] and stopped["result"] is None
-        wait_for(lambda: not core._PIPELINES[name].is_alive())
+        wait_for(lambda: not core._PIPELINES[root, name].is_alive())
         dispatch("POST", "/api/resume", name=name, dry_run=False, confirm=True)
         (run_root / "controls/release-B").touch()
         completed = wait_for(lambda: phase(dict(A="completed", B="completed")))

@@ -24,7 +24,7 @@ def test_catalog_uses_unified_fetch_distribution_without_corsi_examples_package(
     assert list_examples(distribution="builtin") == []
     fetched = list_examples(distribution="fetch")
     names = {item["name"] for item in fetched}
-    assert len(fetched) == 25
+    assert len(fetched) == 31
     assert {"hello_world", "searchqa", "aime", "workspace_quickstart", "workbuddy_office"} <= names
 
     ga_names = {item["name"] for item in fetched if item["maturity"] == "GA"}
@@ -99,6 +99,12 @@ def test_optional_liteagent_dockerfile_is_standard_oci_outside_package():
     dockerfile = PROJECT / "containers" / "liteagent.Dockerfile"
     assert dockerfile.is_file()
     text = dockerfile.read_text(encoding="utf-8")
+    import tomllib
+
+    project = tomllib.loads((PROJECT / "pyproject.toml").read_text(encoding="utf-8"))
+    copied = {src for line in text.splitlines() if line.startswith("COPY ") for src in line.split()[1:-1]}
+    for source in project["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]:
+        assert source in copied, f"LiteAgent build is missing wheel input {source}"
     assert "syntax=" not in text
     assert "--mount=type=cache" not in text
     assert 'CMD ["liteagent-acp"]' in text

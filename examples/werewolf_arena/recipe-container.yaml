@@ -1,0 +1,276 @@
+name: werewolf-harness-group
+target:
+  kind: workspace
+  source: ./seed
+  context: ../../corsi/adapters/benchmark/games/werewolf/context
+  include:
+  - agents/jiuwenswarm-evidence/harness.json
+  - agents/jiuwenswarm-planning/harness.json
+  - agents/liteagent-evidence/harness.json
+  - agents/liteagent-planning/harness.json
+  - agents/codex-evidence/harness.json
+  - agents/codex-planning/harness.json
+  - context/**
+  adapter:
+    module: corsi.adapters.target.games.werewolf
+    name: Target
+    config:
+      mode: native
+      decision_seconds: 120
+      game_seconds: 3600
+      resource_directory: /tmp/werewolf-rollout-resources
+      resource_slots: 4
+scope:
+  editable:
+  - agents/jiuwenswarm-evidence/harness.json
+  - agents/jiuwenswarm-planning/harness.json
+  - agents/liteagent-evidence/harness.json
+  - agents/liteagent-planning/harness.json
+  - agents/codex-evidence/harness.json
+  - agents/codex-planning/harness.json
+  readonly:
+  - context/**
+orchestrator:
+  use: artifact_group
+  config:
+    num_agents: 6
+    optimization_workers: 6
+    rollout_workers: 4
+    persistent_sessions: false
+    evaluation_seed: 17
+    showcase: true
+    report_train: true
+  operators:
+    optimize:
+      use: artifact_single_agent
+      config:
+        timeout: 1920
+        max_log_bytes: 4194304
+        role_agents:
+          jiuwenswarm-evidence:
+            backend: command
+            command: /opt/corsi-env/bin/python
+            args:
+            - -m
+            - corsi.adapters.worker.native_edit
+            - --backend
+            - liteagent
+            - --workspace
+            - '{workspace}'
+            - --prompt-file
+            - '{prompt_file}'
+            - --state-dir
+            - '{state_dir}'
+            - --agent-id
+            - jiuwenswarm-evidence
+            - --editable
+            - agents/jiuwenswarm-evidence/harness.json
+            - --seconds
+            - '1800'
+            - --tools-file
+            - context/worker.json
+            - --resource-directory
+            - /tmp/werewolf-rollout-resources
+            - --resource-slots
+            - '4'
+            env:
+            - PYTHONPATH
+            - PYTHONDONTWRITEBYTECODE
+            - OPENAI_API_KEY
+            - OPENAI_BASE_URL
+            - MODEL_NAME
+            - CORSI_JIUWEN_BACKEND
+          jiuwenswarm-planning:
+            backend: command
+            command: /opt/corsi-env/bin/python
+            args:
+            - -m
+            - corsi.adapters.worker.native_edit
+            - --backend
+            - liteagent
+            - --workspace
+            - '{workspace}'
+            - --prompt-file
+            - '{prompt_file}'
+            - --state-dir
+            - '{state_dir}'
+            - --agent-id
+            - jiuwenswarm-planning
+            - --editable
+            - agents/jiuwenswarm-planning/harness.json
+            - --seconds
+            - '1800'
+            - --tools-file
+            - context/worker.json
+            - --resource-directory
+            - /tmp/werewolf-rollout-resources
+            - --resource-slots
+            - '4'
+            env:
+            - PYTHONPATH
+            - PYTHONDONTWRITEBYTECODE
+            - OPENAI_API_KEY
+            - OPENAI_BASE_URL
+            - MODEL_NAME
+            - CORSI_JIUWEN_BACKEND
+          liteagent-evidence:
+            backend: command
+            command: /opt/corsi-env/bin/python
+            args:
+            - -m
+            - corsi.adapters.worker.native_edit
+            - --backend
+            - liteagent
+            - --workspace
+            - '{workspace}'
+            - --prompt-file
+            - '{prompt_file}'
+            - --state-dir
+            - '{state_dir}'
+            - --agent-id
+            - liteagent-evidence
+            - --editable
+            - agents/liteagent-evidence/harness.json
+            - --seconds
+            - '1800'
+            - --tools-file
+            - context/worker.json
+            - --resource-directory
+            - /tmp/werewolf-rollout-resources
+            - --resource-slots
+            - '4'
+            env:
+            - PYTHONPATH
+            - PYTHONDONTWRITEBYTECODE
+            - OPENAI_API_KEY
+            - OPENAI_BASE_URL
+            - MODEL_NAME
+            - CORSI_JIUWEN_BACKEND
+          liteagent-planning:
+            backend: command
+            command: /opt/corsi-env/bin/python
+            args:
+            - -m
+            - corsi.adapters.worker.native_edit
+            - --backend
+            - liteagent
+            - --workspace
+            - '{workspace}'
+            - --prompt-file
+            - '{prompt_file}'
+            - --state-dir
+            - '{state_dir}'
+            - --agent-id
+            - liteagent-planning
+            - --editable
+            - agents/liteagent-planning/harness.json
+            - --seconds
+            - '1800'
+            - --tools-file
+            - context/worker.json
+            - --resource-directory
+            - /tmp/werewolf-rollout-resources
+            - --resource-slots
+            - '4'
+            env:
+            - PYTHONPATH
+            - PYTHONDONTWRITEBYTECODE
+            - OPENAI_API_KEY
+            - OPENAI_BASE_URL
+            - MODEL_NAME
+            - CORSI_JIUWEN_BACKEND
+          codex-evidence:
+            backend: command
+            command: /opt/corsi-env/bin/python
+            args:
+            - -m
+            - corsi.adapters.worker.native_edit
+            - --backend
+            - liteagent
+            - --workspace
+            - '{workspace}'
+            - --prompt-file
+            - '{prompt_file}'
+            - --state-dir
+            - '{state_dir}'
+            - --agent-id
+            - codex-evidence
+            - --editable
+            - agents/codex-evidence/harness.json
+            - --seconds
+            - '1800'
+            - --tools-file
+            - context/worker.json
+            - --resource-directory
+            - /tmp/werewolf-rollout-resources
+            - --resource-slots
+            - '4'
+            env:
+            - PYTHONPATH
+            - PYTHONDONTWRITEBYTECODE
+            - OPENAI_API_KEY
+            - OPENAI_BASE_URL
+            - MODEL_NAME
+            - CORSI_JIUWEN_BACKEND
+          codex-planning:
+            backend: command
+            command: /opt/corsi-env/bin/python
+            args:
+            - -m
+            - corsi.adapters.worker.native_edit
+            - --backend
+            - liteagent
+            - --workspace
+            - '{workspace}'
+            - --prompt-file
+            - '{prompt_file}'
+            - --state-dir
+            - '{state_dir}'
+            - --agent-id
+            - codex-planning
+            - --editable
+            - agents/codex-planning/harness.json
+            - --seconds
+            - '1800'
+            - --tools-file
+            - context/worker.json
+            - --resource-directory
+            - /tmp/werewolf-rollout-resources
+            - --resource-slots
+            - '4'
+            env:
+            - PYTHONPATH
+            - PYTHONDONTWRITEBYTECODE
+            - OPENAI_API_KEY
+            - OPENAI_BASE_URL
+            - MODEL_NAME
+            - CORSI_JIUWEN_BACKEND
+    filter:
+      use: resource_guard
+    gate:
+      use: group_lexicographic
+      config:
+        criteria:
+        - metric: '{agent}.balanced_win_rate'
+          direction: maximize
+loop:
+  max_attempts: 10
+  stage_timeout: 1980
+  max_retries: 0
+  scheduling:
+    quotas:
+      search:
+        frontier: 6
+      compute:
+        slots: 12
+evaluation:
+  benchmark:
+    use: werewolf
+    config:
+      cohorts: 1
+  primary_metric: jiuwenswarm-evidence.balanced_win_rate
+  execution_timeout: 3630
+  grading_timeout: 15
+  total_timeout: 21960
+  recovery:
+    max_retries: 0

@@ -109,10 +109,11 @@ def test_supervised_hard_timeout_keeps_unknown_worker_receipt(tmp_path):
             dict(snapshot_id="parent", split="train", metrics={}, items=[]),
             OperatorContext(call_id="attempt", config={}),
         ],
-        timeout=2,
+        # The deadline includes supervisor and worker startup before the 60 s hanging call.
+        timeout=10,
         model=config,
     )
-    assert result["status"] != "completed"
+    assert result["status"] == "failed" and result["reason"] == "timeout"
     assert list(executor.directory.glob("*/usage-starts/*.json"))
     store = SnapshotStore(tmp_path, FileRules(lambda _: True, "test"))
     archive = Archive(tmp_path, "test-run", snapshots={"test-run": store})

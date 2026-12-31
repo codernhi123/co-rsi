@@ -87,9 +87,12 @@ def test_four_step_blank_directory_onboarding_with_init_and_plan(tmp_path, capsy
 
     assert cli_main(["example", "list", "--format", "json"]) == 0
     listed_payload = json.loads(capsys.readouterr().out)
-    assert listed_payload["count"] == 25
-    assert len(listed_payload["examples"]) == 25
-    assert all(item["distribution"] == "fetch" for item in listed_payload["examples"])
+    from corsi.application.catalog.catalog import load_catalog
+
+    names = set(load_catalog()["examples"])
+    assert listed_payload["count"] == len(listed_payload["examples"]) == len(names)
+    assert {item["name"] for item in listed_payload["examples"]} == names
+    assert all(item["distribution"] in ("fetch", "local") for item in listed_payload["examples"])
 
 
 def test_harness_subcommands_return_structured_catalog_and_image_cli_is_retired(capsys):

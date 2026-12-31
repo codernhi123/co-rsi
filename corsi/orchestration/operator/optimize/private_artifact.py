@@ -57,11 +57,76 @@ class PrivateArtifactAgent(AgenticMutator):
     session_scope = None
 
     @staticmethod
-    def state_file(path, state):
-        return (
-            path.is_file()
-            and not path.is_symlink()
-            and not any(p.is_symlink() for p in path.parents if p != state.parent)
+    def state_file(path, state, *, base=None):
+        anchor = state if base is None else base
+        try:
+            relative = path.relative_to(anchor)
+        except ValueError:
+            return False
+        if not relative.parts or not path.is_file() or path.is_symlink():
+            return False
+        current = anchor
+        for part in relative.parts[:-1]:
+            current = current / part
+            if current.is_symlink():
+                return False
+        return True
+
+    @staticmethod
+    def _native_worker_usage(payload, call_id):
+        if not isinstance(payload, dict):
+            return None
+        turns = payload.get("turns")
+        if not isinstance(turns, list) or not turns:
+            return None
+        input_tokens = 0
+        output_tokens = 0
+        total_tokens = 0
+        calls = 0
+        missing_usage_calls = 0
+        for turn in turns:
+            if not isinstance(turn, dict):
+                missing_usage_calls += 1
+                continue
+            usage = turn.get("usage")
+            model_calls = usage.get("model_calls") if isinstance(usage, dict) else None
+            if not isinstance(model_calls, list):
+                missing_usage_calls += 1
+                continue
+            for item in model_calls:
+                calls += 1
+                entry = item.get("usage") if isinstance(item, dict) else None
+                if not isinstance(entry, dict):
+                    missing_usage_calls += 1
+                    continue
+                prompt_val = entry.get("prompt_tokens")
+                completion_val = entry.get("completion_tokens")
+                if not isinstance(prompt_val, int) or prompt_val < 0:
+                    missing_usage_calls += 1
+                    continue
+                if not isinstance(completion_val, int) or completion_val < 0:
+                    missing_usage_calls += 1
+                    continue
+                reported_total = entry.get("total_tokens")
+                computed_total = prompt_val + completion_val
+                if isinstance(reported_total, int) and reported_total != computed_total:
+                    missing_usage_calls += 1
+                    continue
+                input_tokens += prompt_val
+                output_tokens += completion_val
+                total_tokens += computed_total
+        if calls == 0 and missing_usage_calls == 0:
+            return None
+        return dict(
+            native_session_id=str(call_id),
+            sequence=0,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            calls=calls,
+            missing_usage_calls=missing_usage_calls,
+            complete=calls > 0 and missing_usage_calls == 0,
+            source="native_edit.liteagent",
         )
 
     @classmethod
@@ -71,7 +136,7 @@ class PrivateArtifactAgent(AgenticMutator):
         if not history.is_absolute():
             history = Path(base_dir) / history
         uid_base = config.pop("uid_base", 21000)
-        if type(uid_base) is not int or uid_base < 20000:
+        if uid_base is not None and (type(uid_base) is not int or uid_base < 20000):
             raise ValueError("Private worker UID base must be >=20000")
         result = super().normalize_config(config, base_dir=base_dir)
         if result["sandbox"]["profile"] != "process":
@@ -94,7 +159,9 @@ class PrivateArtifactAgent(AgenticMutator):
     def session_service(self, workspace, state, candidate, ctx):
         from corsi.orchestration.operator.optimize.agentic_mutator import service_factory
 
-        reference = self.config["session_service"]
+        reference = self.config.get("session_service")
+        if reference is None:
+            return None
         return service_factory(reference)(
             workspace,
             state,
@@ -133,7 +200,7 @@ class PrivateArtifactAgent(AgenticMutator):
             entry = dict(attempt=directory.name)
             for name in ("delivery-status.json", "failure.json"):
                 path = directory / name
-                if self.state_file(path, state):
+                if self.state_file(path, state, base=self.role_history):
                     try:
                         value = json.loads(path.read_bytes())
                         if not isinstance(value, dict):
@@ -147,14 +214,14 @@ class PrivateArtifactAgent(AgenticMutator):
             view["summary"].append(entry)
         for directory in recent:
             for path in directory.rglob("*"):
-                if self.state_file(path, state):
+                if self.state_file(path, state, base=self.role_history):
                     destination = target / path.relative_to(self.role_history)
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(path, destination)
         practice = self.role_history / "practice"
         if practice.is_dir() and not practice.is_symlink():
             paths = sorted(
-                (p for p in practice.iterdir() if self.state_file(p, state)),
+                (p for p in practice.iterdir() if self.state_file(p, state, base=self.role_history)),
                 key=lambda p: (p.stat().st_mtime_ns, p.name),
             )[-self.history_practices:]
             for path in paths:
@@ -162,9 +229,10 @@ class PrivateArtifactAgent(AgenticMutator):
                 destination.parent.mkdir(exist_ok=True)
                 shutil.copyfile(path, destination)
         (target / "index.json").write_text(json.dumps(view, ensure_ascii=False))
+        dir_mode = 0o555 if getattr(self, "private_uid", None) is not None else 0o755
         for path in target.rglob("*"):
-            path.chmod(0o555 if path.is_dir() else 0o444)
-        target.chmod(0o555)
+            path.chmod(dir_mode if path.is_dir() else 0o444)
+        target.chmod(dir_mode)
         state_view = getattr(ctx, "state", None)
         records = [to_plain_data(h) for h in state_view.records()] if state_view is not None else []
         return (
@@ -182,8 +250,17 @@ class PrivateArtifactAgent(AgenticMutator):
             observed = before
         self.archive_attempt(observed, state, log, ctx)
         receipt = state / "fresh-receipt.json"
+        native_worker = state / "native-worker.json"
         if self.state_file(receipt, state):
             usage = json.loads(receipt.read_text()).get("usage")
+            if usage:
+                ctx.record("native-usage", usage)
+        elif self.state_file(native_worker, state):
+            try:
+                worker_payload = json.loads(native_worker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                worker_payload = None
+            usage = self._native_worker_usage(worker_payload, ctx.call_id)
             if usage:
                 ctx.record("native-usage", usage)
         attempt = self.role_history / ctx.call_id.replace(":", "_")
@@ -202,6 +279,7 @@ class PrivateArtifactAgent(AgenticMutator):
         for name in (
             "resource-cleanup.json",
             "fresh-receipt.json",
+            "native-worker.json",
             "TASK.md",
             "native-protocol.jsonl",
             "native-stderr.txt",
@@ -246,7 +324,8 @@ class PrivateArtifactAgent(AgenticMutator):
         index = next(i for i, r in enumerate(entries) if r["id"] == ctx.config["agent_id"])
         role = entries[index]
         bound = copy.copy(self)
-        bound.role, bound.private_uid = role, self.uid_base + index
+        bound.role = role
+        bound.private_uid = None if self.uid_base is None else self.uid_base + index
         bound.role_history = self.history_directory / ctx.config["run_id"] / role["id"]
         bound.role_history.mkdir(parents=True, exist_ok=True, mode=0o700)
         raw = json.loads(diagnosis.summary)
@@ -259,8 +338,19 @@ class PrivateArtifactAgent(AgenticMutator):
         bound.task_instructions = instructions(files)
         bound.config = copy.deepcopy(self.config)
         bound.config["objective"] = role["objective"]
-        bound.config["agent"]["args"] += ["--uid", str(bound.private_uid)]
-        bound.config["session_service"]["config"]["history_directory"] = str(bound.role_history)
+        if bound.private_uid is not None:
+            bound.config["agent"]["args"] += ["--uid", str(bound.private_uid)]
+        agent_cfg = bound.config.get("agent") or {}
+        agent_args = list(agent_cfg.get("args") or [])
+        if agent_cfg.get("backend") == "command" and agent_args[:2] == ["-m", "corsi.adapters.worker.native_edit"]:
+            if "--agent-id" not in agent_args:
+                agent_args += ["--agent-id", role["id"]]
+            if "--editable" not in agent_args:
+                for pattern in role.get("editable") or ():
+                    agent_args += ["--editable", pattern]
+            bound.config["agent"]["args"] = agent_args
+        if bound.config.get("session_service") is not None:
+            bound.config["session_service"]["config"]["history_directory"] = str(bound.role_history)
         view = PrivateView(candidate, files, role)
         safe_diagnosis = DiagnosisReport(
             diagnosis.parent_snapshot_id,

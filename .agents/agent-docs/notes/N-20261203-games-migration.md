@@ -6,10 +6,10 @@ author: guoyork
 author_email: yongkang_guo@pku.edu.cn
 modules: [werewolf-arena, rsi-lab, operator-library, run-entry]
 files:
-- examples/tank_arena/recipe.yaml
-- examples/kitchen_coop/recipe.yaml
-- examples/tetris_group/recipe.yaml
-- examples/werewolf_arena/recipe.yaml
+- examples/tank_arena/recipe-container.yaml
+- examples/kitchen_coop/recipe-container.yaml
+- examples/tetris_group/recipe-container.yaml
+- examples/werewolf_arena/recipe-container.yaml
 - tests/system_tests/examples/games/test_game_interface.py
 - tests/unit_tests/plugins/rsi_lab/test_game_catalog.py
 ---

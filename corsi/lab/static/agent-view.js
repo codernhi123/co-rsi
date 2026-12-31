@@ -187,6 +187,7 @@
         ].map(([cx, cy]) => ["circle", { cx, cy, r: 2 }]),
       ],
       plus: [["path", { d: "M5 12h14M12 5v14" }]],
+      folder: [["path", { d: "M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" }]],
       history: [["path", { d: "M3 5v5h5M3.5 10A9 9 0 1 1 5 18M12 7v5l3 2" }]],
       lab: [["path", { d: "M9 3h6m-5 0v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M7 15h10" }]],
       sliders: [
@@ -630,17 +631,227 @@
     return btn;
   }
 
+  function createThreadDrawer(shell, onAction) {
+    const drawer = document.createElement("dialog");
+    drawer.className = "thread-drawer";
+    drawer.setAttribute("aria-label", "对话历史");
+    const head = document.createElement("header");
+    const title = document.createElement("strong");
+    title.textContent = "对话历史";
+    const close = button("关闭历史", "close", "thread-icon");
+    head.append(title, close);
+    const create = button("新建对话", "plus", "thread-create");
+    const content = document.createElement("div");
+    content.className = "thread-content";
+    const notice = document.createElement("p");
+    notice.setAttribute("role", "status");
+    drawer.append(head, create, content, notice);
+    shell.appendChild(drawer);
+    let active = "";
+    let generation = 0;
+
+    function select(target) {
+      drawer.close();
+      if (target) onAction("open-thread", target);
+      else onAction("new");
+    }
+
+    function confirmDelete(row, thread) {
+      const caption = document.createElement("span");
+      caption.textContent = "删除此对话？实验会保留";
+      const cancel = button("取消");
+      const remove = button("删除", "", "thread-remove");
+      const previous = [...row.childNodes];
+      row.replaceChildren(caption, cancel, remove);
+      cancel.focus();
+      cancel.onclick = () => row.replaceChildren(...previous);
+      remove.onclick = async () => {
+        cancel.disabled = true;
+        remove.disabled = true;
+        try {
+          await onAction("delete-thread", thread);
+          if (drawer.open) await refresh();
+        } catch (error) {
+          notice.textContent = error.message;
+          row.replaceChildren(...previous);
+        }
+      };
+    }
+
+    function projectBadgeText(root, projectNames, multiProject) {
+      if (!multiProject || !root) return "";
+      return projectNames.get(root) || root.split(/[\\/]/).filter(Boolean).pop() || root;
+    }
+
+    function threadRow(thread, experiment, projectLabel) {
+      const row = document.createElement("div");
+      row.className = "thread-row";
+      const open = button(thread.title);
+      open.title = thread.title;
+      open.setAttribute("aria-current", String(active === thread.thread_id));
+      open.onclick = () => select(thread);
+      if (projectLabel) {
+        const badge = document.createElement("small");
+        badge.className = "project-badge";
+        badge.textContent = projectLabel;
+        badge.title = thread.workspace_root || projectLabel;
+        open.appendChild(badge);
+      }
+      if (experiment) {
+        const tag = document.createElement("small");
+        tag.textContent = experiment;
+        tag.title = experiment;
+        open.appendChild(tag);
+      }
+      const remove = button("删除对话", "close", "thread-icon");
+      remove.setAttribute("aria-label", "删除对话 " + thread.title);
+      remove.onclick = () => confirmDelete(row, thread);
+      row.append(open, remove);
+      return row;
+    }
+
+    function section(label) {
+      const part = document.createElement("section");
+      const heading = document.createElement("h3");
+      heading.textContent = label;
+      part.appendChild(heading);
+      return part;
+    }
+
+    function renderList({ runs = [], threads = [], projects = [], currentRoot, runsUnavailable }) {
+      const tree = section("实验");
+      const recent = section("最近对话");
+      const projectNames = new Map();
+      for (const project of projects) {
+        const key = project.root || project.workspace_root;
+        if (key && project.name) projectNames.set(key, project.name);
+      }
+      const distinctRoots = new Set(projectNames.keys());
+      for (const run of runs) {
+        const root = run.workspace_root || currentRoot;
+        if (root) distinctRoots.add(root);
+        if (root && run.workspace_name && !projectNames.has(root)) projectNames.set(root, run.workspace_name);
+      }
+      for (const thread of threads) {
+        if (thread.workspace_root) distinctRoots.add(thread.workspace_root);
+      }
+      const multiProject = distinctRoots.size > 1;
+      const experiments = new Map();
+      function include(root, name) {
+        const key = JSON.stringify([root, name]);
+        if (!experiments.has(key)) experiments.set(key, { workspace_root: root, name, children: [] });
+        return experiments.get(key);
+      }
+      for (const run of runs) include(run.workspace_root || currentRoot, run.name);
+      for (const thread of threads) {
+        const name = thread.bound_experiment_id;
+        if (name) include(thread.workspace_root, name).children.push(thread);
+        recent.appendChild(
+          threadRow(thread, name, projectBadgeText(thread.workspace_root, projectNames, multiProject)),
+        );
+      }
+      for (const experiment of experiments.values()) {
+        const group = document.createElement("details");
+        const summary = document.createElement("summary");
+        const { name, children, workspace_root: expRoot } = experiment;
+        const current = children.some((thread) => thread.thread_id === active);
+        summary.textContent = name;
+        summary.title = expRoot ? `${name} (${expRoot})` : name;
+        const badgeText = projectBadgeText(expRoot, projectNames, multiProject);
+        if (badgeText) {
+          const badge = document.createElement("small");
+          badge.className = "project-badge";
+          badge.textContent = badgeText;
+          badge.title = expRoot;
+          summary.appendChild(badge);
+        }
+        if (current) summary.setAttribute("aria-current", "true");
+        group.open = current;
+        group.appendChild(summary);
+        const actions = document.createElement("div");
+        actions.className = "experiment-actions";
+        for (const [action, label] of [
+          ["discuss", "另开对话"],
+          ["show-run", "查看实验"],
+        ]) {
+          const link = button(label);
+          link.onclick = () => {
+            drawer.close();
+            onAction(action, experiment);
+          };
+          actions.appendChild(link);
+        }
+        group.appendChild(actions);
+        for (const thread of children) group.appendChild(threadRow(thread));
+        tree.appendChild(group);
+      }
+      if (!experiments.size || runsUnavailable) {
+        const empty = document.createElement("p");
+        empty.textContent = runsUnavailable
+          ? "部分实验暂时无法读取，请稍后重试。"
+          : "创建实验后，可以在这里查看相关对话。";
+        tree.appendChild(empty);
+      }
+      if (!threads.length) {
+        const empty = document.createElement("p");
+        empty.textContent = "开始对话后，记录会显示在这里。";
+        recent.appendChild(empty);
+      }
+      content.replaceChildren(tree, recent);
+    }
+
+    async function refresh() {
+      const request = ++generation;
+      notice.textContent = "正在读取对话…";
+      try {
+        const data = await onAction("threads");
+        if (!drawer.open || request !== generation) return;
+        renderList(data);
+        notice.textContent = "";
+      } catch (error) {
+        if (request === generation) notice.textContent = error.message;
+      }
+    }
+
+    close.onclick = () => drawer.close();
+    create.onclick = () => select("");
+    drawer.addEventListener("click", (event) => {
+      if (event.target === drawer && event.clientX > drawer.getBoundingClientRect().right) drawer.close();
+    });
+    const toggle = button("对话历史", "history", "secondary thread-toggle");
+    toggle.setAttribute("aria-haspopup", "dialog");
+    toggle.onclick = () => {
+      content.replaceChildren();
+      drawer.showModal();
+      refresh();
+    };
+    return {
+      toggle,
+      update(id, disabled) {
+        active = id;
+        toggle.disabled = disabled;
+      },
+      close() {
+        if (drawer.open) drawer.close();
+      },
+    };
+  }
+
   window.createAgentView = (host, onAction) => {
     const shadow = host.attachShadow({ mode: "open" });
 
     const stylesheet = document.createElement("link");
     stylesheet.rel = "stylesheet";
-    stylesheet.href = "./agent-view.css?v=20261223-layout";
+    stylesheet.href = "./agent-view.css?v=20261229-tables";
 
     const shell = document.createElement("div");
     shell.className = "shell is-home";
 
     const sprite = createSprite();
+    const historyDrawer = createThreadDrawer(shell, onAction);
+    const homeTools = document.createElement("div");
+    homeTools.className = "home-only home-tools";
+    shell.appendChild(homeTools);
 
     // Main dual-mode workspace
     const main = document.createElement("main");
@@ -736,7 +947,7 @@
       if (!monitor.open) focusKey = "";
     });
 
-    const stepDefs = [
+    const evolutionSteps = [
       ["select", "选择版本"],
       ["rollout", "执行采样"],
       ["diagnose", "诊断归因"],
@@ -744,7 +955,7 @@
       ["filter", "候选筛选"],
       ["gate", "验证准入"],
     ];
-    const sockets = [
+    const evolutionSockets = [
       ["编排策略", "swarm", [0]],
       ["评测基准", "lab", [1, 5]],
       ["修改范围", "sliders", [3, 4]],
@@ -755,48 +966,68 @@
     const wires = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     wires.setAttribute("viewBox", "0 0 100 100");
     wires.setAttribute("aria-hidden", "true");
-    graph.append(wires);
-    const nodes = stepDefs.map(([key, label], i) => {
-      const node = document.createElement("button");
-      node.type = "button";
-      node.className = "orbit-step";
-      node.dataset.stage = key;
-      node.setAttribute("aria-haspopup", "dialog");
-      const x = 50 + Math.sin((i * Math.PI) / 3) * 43;
-      const y = 50 - Math.cos((i * Math.PI) / 3) * 43;
-      node.style.left = `${x}%`;
-      node.style.top = `${y}%`;
-      const state = document.createElement("small");
-      node.append(document.createTextNode(label), state);
-      node.onclick = () => inspect(key);
-      graph.append(node);
-      return { node, state, x, y };
-    });
     engineOrb.append(graph);
     const links = document.createElement("div");
     links.className = "orbit-links";
-    const cards = sockets.map(([label, icon, indices], i) => {
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = "orbit-port";
-      card.setAttribute("aria-haspopup", "dialog");
-      const value = document.createElement("strong");
-      card.append(iconSvg(icon), document.createTextNode(label), value);
-      card.onclick = () => inspect(label);
-      links.append(card);
-      const paths = indices.map((index) => {
-        const path = document.createElementNS(wires.namespaceURI, "path");
-        const { x, y } = nodes[index];
-        const start = i % 2 ? 106 : -6;
-        const top = i < 2 ? 19 : 81;
-        const bend = i % 2 ? 98 : 2;
-        path.setAttribute("d", `M${start} ${top} C${bend} ${top} ${bend} ${y} ${x} ${y}`);
-        wires.append(path);
-        return path;
-      });
-      return { card, value, paths };
-    });
     engine.append(links);
+    const evaluationSockets = [
+      ["评测模式", "swarm", [0]],
+      ["评测基准", "lab", [0, 1]],
+      ["用量统计", "sliders", [2]],
+      ["评测版本", "versions", [1]],
+    ];
+    let sockets;
+    let stepDefs = [];
+    let nodes = [];
+    let cards = [];
+
+    function configureOrbit(model, evaluationOnly) {
+      const layout = evaluationOnly ? evaluationSockets : evolutionSockets;
+      if (layout === sockets) return;
+      sockets = layout;
+      stepDefs = evaluationOnly ? model.stages.map(({ stage, label }) => [stage, label]) : evolutionSteps;
+      focusKey = "";
+      graph.replaceChildren(wires);
+      wires.replaceChildren();
+      links.replaceChildren();
+      nodes = stepDefs.map(([key, label], i) => {
+        const node = document.createElement("button");
+        node.type = "button";
+        node.className = "orbit-step";
+        node.dataset.stage = key;
+        node.setAttribute("aria-haspopup", "dialog");
+        const x = 50 + Math.sin((i * 2 * Math.PI) / stepDefs.length) * 43;
+        const y = 50 - Math.cos((i * 2 * Math.PI) / stepDefs.length) * 43;
+        node.style.left = `${x}%`;
+        node.style.top = `${y}%`;
+        const state = document.createElement("small");
+        node.append(document.createTextNode(label), state);
+        node.onclick = () => inspect(key);
+        graph.append(node);
+        return { node, state, x, y };
+      });
+      cards = sockets.map(([label, icon, indices], i) => {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "orbit-port";
+        card.setAttribute("aria-haspopup", "dialog");
+        const value = document.createElement("strong");
+        card.append(iconSvg(icon), document.createTextNode(label), value);
+        card.onclick = () => inspect(label);
+        links.append(card);
+        const paths = indices.map((index) => {
+          const path = document.createElementNS(wires.namespaceURI, "path");
+          const { x, y } = nodes[index];
+          const start = i % 2 ? 106 : -6;
+          const top = i < 2 ? 19 : 81;
+          const bend = i % 2 ? 98 : 2;
+          path.setAttribute("d", `M${start} ${top} C${bend} ${top} ${bend} ${y} ${x} ${y}`);
+          wires.append(path);
+          return path;
+        });
+        return { card, value, paths };
+      });
+    }
 
     function renderTimeline(history) {
       timeline.hidden = !history?.tabs.length;
@@ -816,7 +1047,10 @@
             item.disabled = !!tab.inherited;
             if (tab.inherited) item.title = "来自检查点，本实验没有该轮独立调用记录";
             item.dataset.tone = tab.failed ? "bad" : tab.status === "已晋级" ? "ok" : "";
-            item.onclick = () => onAction("round", tab.key === liveKey ? null : tab.key);
+            item.onclick = () =>
+              sockets === evaluationSockets
+                ? inspect("evaluate")
+                : onAction("round", tab.key === liveKey ? null : tab.key);
             return item;
           }),
         );
@@ -847,7 +1081,10 @@
       renderTimeline(show ? orbit.history : null);
       if (!show) return;
       const plan = model.summary || {};
-      const values = [orbit.method || plan.method, plan.dataset, plan.scope, plan.worker];
+      configureOrbit(model, orbit.evaluationOnly);
+      const values = orbit.evaluationOnly
+        ? ["仅评测", plan.dataset, orbit.tokens, orbit.snapshot]
+        : [orbit.method || plan.method, plan.dataset, plan.scope, plan.worker];
       const tones = stepDefs.map(([key, label], i) => {
         const step = model.stages.find((item) => item.stage === key);
         const { node, state } = nodes[i];
@@ -941,7 +1178,7 @@
       if (!model.runName) return;
       monitor.dataset.run = model.runName;
       inspectRun.querySelector(".btn-text").textContent = model.canStop ? "监看进度" : "查看记录";
-      update.disabled = model.busy || model.disabled;
+      update.disabled = model.controlBusy || model.disabled;
       const panel = data?.orbit?.panels[focusKey];
       renderEvidence(panel?.issue, model.runName, data?.orbit?.history?.key);
       facts.hidden = !panel;
@@ -951,11 +1188,12 @@
         const label = stepDefs.find(([key]) => key === focusKey)?.[1];
         monitorTitle.textContent = (label || focusKey) + (panel.issue ? " · " + step.caption : "");
         summaryLine.textContent = panel.issue?.text || panel.intro;
-        warning.textContent = model.notice || "";
+        warning.textContent = model.notice || (step?.tone === "failed" && data?.reason) || "";
         warning.hidden = !warning.textContent;
         const fields = [...panel.fields];
         if (panel.issue) fields.unshift(["影响范围", panel.issue.impact], ["处理建议", panel.issue.advice]);
-        if (label) fields.push(["阶段状态", step?.status || "未配置"], ["算子", step?.operator]);
+        if (label) fields.push(["阶段状态", step?.status || "未配置"]);
+        if (step?.operator) fields.push(["算子", step.operator]);
         for (const [name, value] of fields) {
           const term = document.createElement("dt");
           const definition = document.createElement("dd");
@@ -1177,7 +1415,9 @@
     reviewNote.className = "actions-note";
     reviewNote.textContent = "如需调整，可在左侧对话输入修改意见。";
     const startBtn = button("确认调用真实模型并运行", "play", "primary");
-    reviewActions.append(reviewNote, startBtn);
+    const undoBtn = button("撤回上一版本", "", "ghost");
+    undoBtn.addEventListener("click", () => onAction("undo"));
+    reviewActions.append(reviewNote, undoBtn, startBtn);
     reviewCard.append(reviewHead, summaryList, yamlDetails, reviewActions);
 
     // Run Progress Card
@@ -1203,6 +1443,18 @@
     emptyMetrics.className = "empty-metrics";
     emptyMetrics.textContent = "等待同步实验阶段与指标…";
 
+    const recent = document.createElement("section");
+    recent.className = "run-recent";
+    const recentTitle = document.createElement("strong");
+    recentTitle.textContent = "最近事件";
+    const updated = document.createElement("small");
+    const moreEvents = button("查看记录", "", "secondary");
+    moreEvents.onclick = () => inspect();
+    const recentList = document.createElement("ol");
+    const failure = document.createElement("p");
+    failure.className = "run-failure";
+    recent.append(recentTitle, updated, moreEvents, recentList);
+
     const runActions = document.createElement("div");
     runActions.className = "actions";
     const stopBtn = button("停止运行", "stop", "danger-btn");
@@ -1211,7 +1463,7 @@
     const pipeline = document.createElement("ol");
     pipeline.className = "pipeline";
     pipeline.setAttribute("aria-label", "实验阶段与调用情况");
-    runCard.append(runHead, runStageLine, pipeline, statsGrid, emptyMetrics, runActions);
+    runCard.append(runHead, runStageLine, failure, pipeline, statsGrid, emptyMetrics, recent, runActions);
 
     // Non-review / non-run fallback actions
     const stateActions = document.createElement("div");
@@ -1232,8 +1484,10 @@
     chatHead.className = "chat-head task-only";
     const chatTitle = document.createElement("strong");
     chatTitle.textContent = "任务对话";
+    const experimentTag = document.createElement("small");
+    experimentTag.className = "conversation-experiment";
     const newBtn = button("新对话", "plus", "new-conversation");
-    chatHead.append(chatTitle, newBtn);
+    chatHead.append(chatTitle, experimentTag, newBtn);
 
     const messageLog = document.createElement("div");
     messageLog.className = "messages task-only";
@@ -1353,10 +1607,59 @@
     sendBtn.className = "send";
     sendBtn.setAttribute("aria-label", "发送");
     sendBtn.appendChild(iconSvg("arrow"));
-    tools.append(plannerToggle, composerControls, settingsBtn, sendBtn);
+    const cancelBtn = button("停止生成", "stop", "secondary cancel-reply");
+    cancelBtn.addEventListener("click", () => onAction("cancel"));
+    tools.append(plannerToggle, composerControls, settingsBtn, sendBtn, cancelBtn);
     composerForm.append(textarea, tools);
 
-    convSection.append(chatHead, messageLog, pendingCard, composerForm);
+    const proposalCard = document.createElement("section");
+    proposalCard.className = "pending-continue-card task-only";
+    proposalCard.hidden = true;
+    const proposalText = document.createElement("span");
+    proposalText.className = "pending-continue-badge";
+    proposalText.textContent = "Agent 提议 · 等待你确认，尚未执行";
+    const proposalActions = document.createElement("div");
+    proposalActions.className = "pending-continue-actions";
+    const confirmProposal = button("核对操作", "check", "primary pending-primary");
+    const dismissProposal = button("暂不执行", "close", "secondary pending-edit");
+    const approvalSummary = document.createElement("div");
+    approvalSummary.className = "approval-summary";
+    const risk = document.createElement("label");
+    const ack = document.createElement("input");
+    ack.type = "checkbox";
+    risk.className = "approval-risk";
+    risk.append(ack, "我知悉将复用宿主机登录态计费，平台无法精确限制费用。");
+    function proposalActionLabel(model) {
+      const proposed = model?.proposal?.action;
+      return proposed === "start" && model.canStart
+        ? "启动实验"
+        : proposed === "stop" && model.canStop
+          ? "停止实验"
+          : proposed === "resume" && model.canResume
+            ? "恢复实验"
+            : "";
+    }
+
+    function syncApprovalButtons(model) {
+      const label = proposalActionLabel(model);
+      const executing = model?.proposalResult?.status === "executing";
+      const ackBlocked = !risk.hidden && !ack.checked;
+      confirmProposal.hidden = !label;
+      confirmProposal.disabled = !label || ackBlocked || executing;
+      startBtn.disabled = !model?.canStart || ackBlocked || executing;
+      return label;
+    }
+
+    ack.addEventListener("change", () => {
+      syncApprovalButtons(currentModel);
+    });
+    confirmProposal.addEventListener("click", () =>
+      onAction("proposal", { ...currentModel.proposal, ack: ack.checked }),
+    );
+    dismissProposal.addEventListener("click", () => onAction("dismiss-proposal", currentModel.proposal));
+    proposalActions.append(confirmProposal, dismissProposal);
+    proposalCard.append(proposalText, approvalSummary, risk, proposalActions);
+    convSection.append(chatHead, messageLog, pendingCard, proposalCard, composerForm);
 
     const homeNotice = document.createElement("div");
     homeNotice.className = "home-notice home-only";
@@ -1449,7 +1752,17 @@
     guideTitle.id = "caseTitle";
     const guideInfo = document.createElement("p");
     guideInfo.setAttribute("role", "status");
+    const modePicker = document.createElement("select");
+    modePicker.className = "role-select";
+    modePicker.setAttribute("aria-label", "运行方式");
+    modePicker.onchange = () => onAction("case-mode", modePicker.value);
+    const planCase = document.createElement("button");
+    planCase.textContent = "确认并生成方案";
+    planCase.onclick = () => onAction("case-plan");
     const guideList = document.createElement("ul");
+    const guideNotices = document.createElement("ul");
+    guideNotices.className = "case-notices";
+    guideNotices.hidden = true;
     const actions = document.createElement("div");
     const closeGuide = document.createElement("button");
     closeGuide.textContent = "关闭";
@@ -1461,8 +1774,29 @@
     };
     const retry = document.createElement("button");
     retry.onclick = () => onAction("case-refresh");
-    actions.append(closeGuide, configure, retry);
-    guide.append(guideTitle, guideInfo, guideList, actions);
+    const setupBox = document.createElement("div");
+    setupBox.className = "case-setup-command";
+    setupBox.hidden = true;
+    const setupCode = document.createElement("code");
+    const copySetup = document.createElement("button");
+    copySetup.type = "button";
+    copySetup.textContent = "复制命令";
+    copySetup.onclick = async () => {
+      const command = setupCode.textContent;
+      if (!command) return;
+      try {
+        await navigator.clipboard.writeText(command);
+        copySetup.textContent = "已复制";
+        setTimeout(() => {
+          copySetup.textContent = "复制命令";
+        }, 1500);
+      } catch {
+        copySetup.textContent = "请手动复制";
+      }
+    };
+    setupBox.append(setupCode, copySetup);
+    actions.append(closeGuide, configure, retry, planCase);
+    guide.append(guideTitle, modePicker, guideInfo, guideNotices, guideList, setupBox, actions);
     guide.addEventListener("close", () => onAction("case-close"));
 
     const caseEmpty = document.createElement("div");
@@ -1476,7 +1810,7 @@
 
     const footer = document.createElement("footer");
     footer.className = "home-only";
-    footer.textContent = "本地预检不验证模型连通性。点击通过的案例会调用规划模型，确认方案后才启动实验。";
+    footer.textContent = "本地预检不验证模型连通性。点击案例先查看运行前检查，确认后再调用规划模型生成方案。";
 
     // Role override modal (Target / Worker in review state)
     const roleBackdrop = document.createElement("div");
@@ -1600,7 +1934,7 @@
     styleRetry.addEventListener("click", () => {
       styleRetry.hidden = true;
       loading.hidden = false;
-      stylesheet.href = "./agent-view.css?v=20261223-layout&retry=" + Date.now();
+      stylesheet.href = "./agent-view.css?v=20261229-tables&retry=" + Date.now();
     });
     stylesheet.addEventListener("error", () => {
       loading.hidden = true;
@@ -1675,6 +2009,7 @@
     }
 
     function emitModel(rawValue) {
+      if (currentModel.canSwitch) return;
       const nextValue = String(rawValue ?? "").trim();
       if (nextValue === lastEmittedModel) return;
       lastEmittedModel = nextValue;
@@ -1714,6 +2049,7 @@
     });
     modelInput.addEventListener("change", () => {
       modelComposing = false;
+      if (currentModel.canSwitch) return onAction("switch-model", modelInput.value);
       emitModel(modelInput.value);
     });
     function setPlannerOpen(open, restoreFocus = false) {
@@ -1999,7 +2335,10 @@
       submitComposer();
     });
 
-    newBtn.addEventListener("click", () => onAction("new"));
+    newBtn.addEventListener("click", () => {
+      if (currentModel.runName) onAction("discuss", { name: currentModel.runName });
+      else onAction("new");
+    });
     fallbackNewBtn.addEventListener("click", () => onAction("new"));
     settingsBtn.addEventListener("click", () => onAction("settings"));
 
@@ -2007,16 +2346,16 @@
     fallbackRefreshBtn.addEventListener("click", () => onAction("refresh"));
     startBtn.addEventListener("click", () => {
       if (currentModel.status === "review" && !currentModel.busy && !currentModel.disabled) {
-        onAction("start");
+        onAction("start", { ack: ack.checked });
       }
     });
     stopBtn.addEventListener("click", () => {
-      if (currentModel.canStop && !currentModel.busy && !currentModel.disabled) {
+      if (currentModel.canStop && !currentModel.controlBusy && !currentModel.disabled) {
         onAction("stop");
       }
     });
     resumeBtn.addEventListener("click", () => {
-      if (currentModel.canResume && !currentModel.busy && !currentModel.disabled) {
+      if (currentModel.canResume && !currentModel.controlBusy && !currentModel.disabled) {
         onAction("resume");
       }
     });
@@ -2032,12 +2371,12 @@
       if (!steps.length) return "";
       if (streaming) {
         const running = steps.findLast((item) => item.status === "running");
-        return running ? `正在规划 · ${steps.length} 步` : `执行中 · ${steps.length} 步`;
+        return running ? `正在处理 · ${steps.length} 步` : `执行中 · ${steps.length} 步`;
       }
       const skillStep = steps.find((item) => item.kind === "skill" || item.label.includes("技能"));
       if (steps.length === 1) return steps[0].label;
       if (skillStep) return `${skillStep.label} 等 ${steps.length} 步`;
-      return `已完成 ${steps.length} 步规划检查`;
+      return `已完成 ${steps.length} 步`;
     }
 
     function normalizeMsgSteps(msg) {
@@ -2054,6 +2393,11 @@
 
     function createMessageNode(msg) {
       const el = document.createElement("div");
+      if (msg.role === "harness_switched") {
+        el.className = "handoff-note";
+        el.textContent = msg.text;
+        return { el, user: false, handoff: true, text: msg.text };
+      }
       if (msg.user) {
         el.className = "message user";
         el.appendChild(document.createTextNode(String(msg.text ?? "")));
@@ -2100,7 +2444,7 @@
 
       const bodyWrap = document.createElement("div");
       bodyWrap.className = "msg-body";
-      const bodyText = document.createTextNode("");
+      const bodyText = document.createElement("div");
       const cursorEl = document.createElement("span");
       cursorEl.className = "stream-cursor";
       cursorEl.setAttribute("aria-hidden", "true");
@@ -2218,7 +2562,8 @@
       }
 
       if (text !== record.text || streaming !== record.streaming) {
-        record.bodyText.nodeValue = text;
+        if (window.rsiAssistantStore?.renderMarkdown) window.rsiAssistantStore.renderMarkdown(record.bodyText, text);
+        else record.bodyText.textContent = text;
         record.bodyWrap.hidden = !text && !streaming;
         record.cursorEl.hidden = !(streaming && Boolean(text));
         record.text = text;
@@ -2255,7 +2600,7 @@
       }
 
       if (prefixLen === renderedMessages.length && nextMessages.length >= renderedMessages.length) {
-        if (prefixLen > 0 && !renderedMessages[prefixLen - 1].user) {
+        if (prefixLen > 0 && !renderedMessages[prefixLen - 1].user && !renderedMessages[prefixLen - 1].handoff) {
           patchAssistantNode(renderedMessages[prefixLen - 1], nextMessages[prefixLen - 1], false);
         }
         for (let i = renderedMessages.length; i < nextMessages.length; i += 1) {
@@ -2302,7 +2647,7 @@
                 : "Target";
         title.textContent = model.summary?.target || model.summary?.backend || "暂无记录";
         sub.textContent =
-          history.testing && !history.historical
+          history.testing && !history.historical && history.hasProgress
             ? `已评 ${history.audit.evaluated_questions ?? "—"}/${history.audit.question_count ?? "—"} 题`
             : history.historical
               ? tab?.status
@@ -2314,13 +2659,13 @@
                   : tab
                     ? (tab.key === "test" ? tab.label + " · " : "") + tab.status
                     : model.runStatus);
-        if (history.testing && !history.historical && history.audit.question_count > 0) {
+        if (history.testing && !history.historical && history.hasProgress && history.audit.question_count > 0) {
           const bar = document.createElement("progress");
           bar.setAttribute("aria-label", "最终评测进度");
           bar.max = history.audit.question_count;
           bar.value = history.audit.evaluated_questions || 0;
           sub.append(bar);
-        } else if (history.complete && !history.historical && history.audit.question_count > 0) {
+        } else if (history.complete && !history.historical && history.hasProgress && history.audit.question_count > 0) {
           const line = document.createElement("small");
           line.textContent = `已评 ${history.audit.evaluated_questions ?? "—"}/${history.audit.question_count} 题`;
           sub.append(line);
@@ -2358,9 +2703,10 @@
 
     function renderComposerControls(model) {
       const hasRuntimes = model.runtimes.length > 0;
-      const showPlanner = !model.runName && (model.hasHarnessesMode || hasRuntimes);
+      const showPlanner =
+        (!model.runName || model.discussion || model.canSwitch) && (model.hasHarnessesMode || hasRuntimes);
       const hasProfiles = model.profiles.length > 0;
-      const isCodex = model.runtime.toLowerCase() === "codex";
+      const isCodex = model.runtime && !["liteagent", "jiuwenswarm"].includes(model.runtime.toLowerCase());
       plannerToggle.hidden = !showPlanner;
       plannerToggle.disabled = model.disabled || model.busy;
       if (!showPlanner || plannerToggle.disabled) setPlannerOpen(false);
@@ -2429,6 +2775,10 @@
           ? `原会话助手当前不可用（${activeRuntime.reason || "尚未接入"}），锁定会话不可切换。`
           : "已发送的对话沿用原助手和模型。";
         runtimeNote.dataset.tone = unavailableLocked ? "warn" : "locked";
+      } else if (model.canSwitch) {
+        runtimeNote.hidden = false;
+        runtimeNote.textContent = "切换后会把方案、运行概况和最近三轮对话摘要交给新助手。";
+        runtimeNote.dataset.tone = "locked";
       } else if (model.staleRuntimeLabel) {
         runtimeNote.hidden = false;
         runtimeNote.textContent = `原配置「${model.staleRuntimeLabel}」不可用（${model.staleReason || "尚未接入"}），请切换或前往接入。`;
@@ -2500,6 +2850,8 @@
         dark: Boolean(rawModel?.dark),
         disabled: Boolean(rawModel?.disabled),
         busy: Boolean(rawModel?.busy),
+        controlBusy: Boolean(rawModel?.controlBusy),
+        canCancel: Boolean(rawModel?.canCancel),
         home: Boolean(rawModel?.home),
         messages: Array.isArray(rawModel?.messages) ? rawModel.messages : [],
         draft: typeof rawModel?.draft === "string" ? rawModel.draft : "",
@@ -2517,6 +2869,12 @@
         metrics: Array.isArray(rawModel?.metrics) ? rawModel.metrics : [],
         monitor: rawModel?.monitor,
         stages: Array.isArray(rawModel?.stages) ? rawModel.stages : [],
+        proposal: rawModel?.proposal,
+        proposalResult: rawModel?.proposalResult,
+        canUndo: Boolean(rawModel?.canUndo),
+        changedLines: rawModel?.changedLines || [],
+        canChat: Boolean(rawModel?.canChat),
+        discussion: Boolean(rawModel?.discussion),
         canStart: Boolean(rawModel?.canStart),
         canStop: Boolean(rawModel?.canStop),
         canResume: Boolean(rawModel?.canResume),
@@ -2534,6 +2892,7 @@
         modelConfigRoles:
           rawModel?.modelConfigRoles && typeof rawModel.modelConfigRoles === "object" ? rawModel.modelConfigRoles : {},
         runtimeLocked: Boolean(rawModel?.runtimeLocked),
+        canSwitch: Boolean(rawModel?.canSwitch),
         profiles: normalizeProfiles(rawModel?.profiles),
         plannerProfile: typeof rawModel?.plannerProfile === "string" ? rawModel.plannerProfile : "",
         roles: {
@@ -2564,7 +2923,13 @@
         panelToggleBtn.setAttribute("aria-pressed", "true");
       }
 
-      newBtn.disabled = model.disabled || model.busy;
+      const tools = model.home ? homeTools : barLeft;
+      if (historyDrawer.toggle.parentNode !== tools) tools.prepend(historyDrawer.toggle);
+      historyDrawer.update(rawModel.threadId, model.disabled || model.busy);
+      newBtn.disabled = model.disabled || model.busy || rawModel.discussion;
+      const createLabel = model.runName ? "另开对话" : "新对话";
+      newBtn.querySelector(".btn-text").textContent = createLabel;
+      newBtn.setAttribute("aria-label", createLabel);
       // Ring state
       const ringActive = model.status === "planning" || model.busy || (Boolean(model.runName) && model.canStop);
       const ringStatic = model.status === "failed" && !model.busy;
@@ -2575,6 +2940,10 @@
       renderPorts(model);
 
       // Composer & cases
+      composerForm.hidden = rawModel.externalProposal && model.status === "review";
+      experimentTag.hidden = !model.runName;
+      experimentTag.textContent = model.runName;
+      experimentTag.title = model.runName;
       renderComposerControls(model);
       if (textarea.value !== model.draft) {
         if (shadow.activeElement !== textarea || !textarea.value || model.draft === "") {
@@ -2584,13 +2953,18 @@
       }
       const sendDisabled = model.disabled || model.busy;
       sendBtn.disabled = sendDisabled;
+      sendBtn.hidden = model.canCancel;
+      cancelBtn.hidden = !model.canCancel;
+      cancelBtn.disabled = model.disabled || model.controlBusy;
       textarea.placeholder = model.home
         ? "描述你的优化目标、评测基准与预算，或直接选择下方案例…"
         : model.status === "review"
           ? "输入修改意见（如：改成 2 轮、Token 预算 50000）…"
-          : model.runName
-            ? `输入“进度”${model.canStop ? "或“停止”" : model.canResume ? "或“恢复”" : ""}，也可以新建对话…`
-            : "继续补充需求或修改意见…";
+          : model.canChat && model.runName
+            ? "继续追问实验进展、结果或失败原因…"
+            : model.runName
+              ? `输入“进度”${model.canStop ? "或“停止”" : model.canResume ? "或“恢复”" : ""}，也可以新建对话…`
+              : "继续补充需求或修改意见…";
       textarea.title = model.disabled
         ? "请先连接工作区"
         : model.busy
@@ -2610,11 +2984,35 @@
       const check = rawModel.guide;
       if (model.home && check) {
         guideTitle.textContent = `${check.title} · ${check.label}`;
+        modePicker.hidden = !check.modes?.length;
+        modePicker.disabled = sendDisabled;
+        modePicker.replaceChildren(
+          ...(check.modes || []).map((mode) => {
+            const option = document.createElement("option");
+            option.value = mode;
+            option.textContent = mode === "os_light" ? "本机运行" : "Docker 容器";
+            option.selected = mode === check.mode;
+            return option;
+          }),
+        );
+        planCase.hidden = !check.ready;
+        planCase.disabled = sendDisabled || !check.ready;
         guideInfo.textContent = model.busy
           ? "正在重新检查，未调用模型…"
           : check.ready
-            ? "本地预检通过。关闭后再次点击卡片生成方案。"
-            : "未调用模型。补齐依赖后请重新检查。";
+            ? "本地环境已就绪。点「确认并生成方案」仅调用规划模型生成草案，不会下载数据或启动实验。"
+            : "未调用模型。补齐下方依赖后请点击「重新检查」。";
+        const notices = Array.isArray(check.notices) ? check.notices.filter(Boolean) : [];
+        guideNotices.hidden = !notices.length;
+        guideNotices.replaceChildren(
+          ...notices.map((notice) => {
+            const li = document.createElement("li");
+            li.textContent = notice;
+            return li;
+          }),
+        );
+        setupCode.textContent = check.setupCommand || "";
+        setupBox.hidden = !check.setupCommand;
         guideList.replaceChildren(
           ...(check.issues || []).map((issue) => {
             const li = document.createElement("li");
@@ -2641,6 +3039,42 @@
       // Working view details
       if (!model.home) {
         syncMessages(model.messages);
+        const proposed = model.proposal?.action;
+        const card = model.proposalResult;
+        if (ack.dataset.id !== card?.proposal_id) {
+          ack.dataset.id = card?.proposal_id || "";
+          ack.checked = false;
+        }
+        const outcome = {
+          failed: card?.failure_reason || "操作未完成，请检查实验状态。",
+          superseded: "方案已变化，原操作已失效。",
+          rejected: "已取消，未执行此操作。",
+          executing: "已确认，正在执行…",
+        }[card?.status];
+        proposalCard.hidden = (!model.proposal && !outcome) || model.busy || model.disabled;
+        const source = rawModel.externalProposal ? "外部 MCP" : "Agent";
+        proposalText.textContent = outcome || `${source} 提议 · 等待你确认，尚未执行`;
+        proposalActions.hidden = !model.proposal;
+        risk.hidden = !model.proposal?.requires_host_auth_ack;
+        const label = syncApprovalButtons(model);
+        const plan = card?.plan_summary || {};
+        const parts = [
+          plan.dataset || plan.template || card?.experiment_id,
+          plan.max_attempts != null && `${plan.round_limit ?? plan.max_attempts} 轮`,
+          plan.execution && (plan.execution === "host" ? "宿主机" : "容器"),
+          plan.token_limit == null && plan.cost_limit == null && proposed !== "stop" && "未设预算上限",
+          plan.token_limit != null && `${plan.token_limit} Token`,
+          plan.cost_limit != null && `费用上限 ${plan.cost_limit}`,
+          card?.config_sha256 && `SHA-256 ${card.config_sha256.slice(0, 12)}`,
+        ];
+        approvalSummary.title = card?.config_sha256 || "";
+        approvalSummary.textContent = parts.filter(Boolean).join(" · ");
+        if (proposed === "stop") approvalSummary.textContent += " · 停止后可能无法恢复";
+        if (proposed === "resume") approvalSummary.textContent += " · 续跑可能产生费用";
+        if (label) {
+          confirmProposal.querySelector(".btn-text").textContent = label;
+          confirmProposal.setAttribute("aria-label", label);
+        }
 
         const pending = model.pendingContinue;
         pendingCard.hidden = !pending;
@@ -2709,7 +3143,16 @@
           yamlDetails.hidden = !model.preview;
           if (model.preview) {
             if (lastPreviewKey !== model.preview) {
-              yamlPre.textContent = model.preview;
+              const changed = new Set(model.changedLines);
+              yamlSummary.textContent = changed.size ? "查看配置 YAML · 已标出改动" : "展开查看完整配置 YAML";
+              const lines = model.preview.split("\n");
+              yamlPre.replaceChildren(
+                ...lines.map((line, index) => {
+                  const row = document.createElement(changed.has(index + 1) ? "mark" : "span");
+                  row.textContent = line + (index < lines.length - 1 ? "\n" : "");
+                  return row;
+                }),
+              );
               yamlDetails.open = false;
               lastPreviewKey = model.preview;
             }
@@ -2721,7 +3164,13 @@
           reviewNote.textContent = hasEditableRole
             ? "点击环上 Target / Worker 可调整覆盖，或在左侧对话输入修改意见。"
             : "如需调整，可在左侧对话输入修改意见。";
-          startBtn.disabled = !model.canStart;
+          if (rawModel.externalProposal) reviewNote.textContent = "如需调整，请在 IDE 中修改源配置并重新提交。";
+          undoBtn.hidden = !model.canUndo;
+          undoBtn.disabled = !model.canStart || card?.status === "executing";
+          syncApprovalButtons(model);
+          const startLabel = model.proposal ? "确认调用真实模型并运行" : "申请启动实验";
+          startBtn.querySelector(".btn-text").textContent = startLabel;
+          startBtn.setAttribute("aria-label", startLabel);
         } else {
           lastPreviewKey = "";
         }
@@ -2732,7 +3181,10 @@
           runStatusEl.textContent = model.runStatus || STATUS_LABELS[model.status] || "运行中";
           runStatusEl.dataset.tone = model.canStop ? "info" : model.canResume ? "warn" : tone;
 
-          runStageLine.hidden = !model.stage || model.stage === model.monitor?.orbit?.history?.executionNote;
+          runStageLine.hidden =
+            !model.stage ||
+            model.stage === model.runStatus ||
+            model.stage === model.monitor?.orbit?.history?.executionNote;
           runActions.hidden = !model.canStop && !model.canResume;
           runStageLine.textContent = rawModel.recoveryGuide
             ? model.stage
@@ -2752,6 +3204,15 @@
             }),
           );
 
+          const data = model.monitor;
+          recent.hidden = !data;
+          failure.textContent = data?.reason || "";
+          failure.hidden = !failure.textContent || model.stage === data?.reason;
+          updated.textContent = data?.updated ? "记录更新 " + data.updated : "";
+          monitorRows(
+            recentList,
+            data?.events.length ? data.events.slice(0, 3) : [model.canStop ? "等待运行事件回传…" : "暂无执行事件"],
+          );
           statsGrid.hidden = model.metrics.length === 0;
           emptyMetrics.hidden = model.metrics.length > 0;
           if (model.metrics.length > 0) {
@@ -2787,10 +3248,10 @@
           }
 
           stopBtn.hidden = !model.canStop;
-          stopBtn.disabled = !model.canStop || model.busy || model.disabled;
+          stopBtn.disabled = !model.canStop || model.controlBusy || model.disabled;
           resumeBtn.hidden = !model.canResume;
           resumeBtn.querySelector(".btn-text").textContent = rawModel.recoveryGuide ? "查看恢复方案" : "恢复运行";
-          resumeBtn.disabled = !model.canResume || model.busy || model.disabled;
+          resumeBtn.disabled = !model.canResume || model.controlBusy || model.disabled;
         }
 
         stateActions.hidden = showReview || showRun;
@@ -2805,6 +3266,7 @@
 
     function suspend() {
       ring.pause();
+      historyDrawer.close();
       setPlannerOpen(false);
       closeRoleModal(false);
       if (monitor.open) monitor.close();

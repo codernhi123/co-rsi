@@ -141,6 +141,18 @@ def test_retired_run_dir_flag_is_rejected(name, tmp_path):
     assert main([name, "--run-dir", str(tmp_path)]) == 2
 
 
+def test_copied_recipe_base_only_applies_to_new_workspace_preparation(tmp_path):
+    output = tmp_path / "out"
+    recipe = tmp_path / "recipe.yaml"
+    args = ["prepare", "--recipe-base-dir", str(tmp_path), "--output", str(output)]
+    assert main([*args, "--resume"]) == 2
+    assert main([*args, "--config", str(recipe)]) == 2
+    assert main([*args, "--recipe", str(recipe)]) == 2
+    recipe.write_text("target: {kind: agent}", encoding="utf-8")
+    assert main([*args, "--recipe", str(recipe)]) == 2
+    assert not output.exists()
+
+
 def test_argument_failure_remains_json(capsys):
     assert main(["doctor", "--recipe", "one", "--experiment", "two", "--format", "json"]) == 2
     result = json.loads(capsys.readouterr().out)

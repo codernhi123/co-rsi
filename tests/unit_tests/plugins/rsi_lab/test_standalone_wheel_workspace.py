@@ -112,7 +112,7 @@ def test_standalone_empty_workspace_start_run_preview_prepare_and_resume(tmp_pat
         return
     launched = core.start_run(empty_ws, launch)
     assert launched["success"] is True
-    thread = core._PIPELINES.get("demo-standalone")
+    thread = core._PIPELINES.get((empty_ws, "demo-standalone"))
     if thread is not None:
         thread.join(timeout=60)
         assert not thread.is_alive()
@@ -183,3 +183,51 @@ def test_is_standalone_workspace_allows_regular_python_project(tmp_path: Path) -
     (repo_root / "corsi").mkdir(parents=True)
     (repo_root / "pyproject.toml").write_text("[project]\nname = 'corsi'\n", encoding="utf-8")
     assert core._is_standalone_workspace(repo_root) is False
+
+
+def test_swarm_launch_pins_the_selected_environment_across_directory_changes(tmp_path, monkeypatch):
+    from corsi.lab.harnesses import Registry
+
+    core = rsi_lab_api.load_core()
+    root = tmp_path / "workspace"
+    init_project(directory=root)
+    recipe = root / "recipe.yaml"
+    recipe.write_text(
+        "name: demo\ntarget: {kind: agent, backend: jiuwenswarm}\n"
+        "orchestrator: {preset: gepa}\nevaluation: {benchmark: {use: searchqa, profile: smoke}}\n",
+        encoding="utf-8",
+    )
+    core.save_model_env(root, dict(api_key="sk-test", base_url="http://127.0.0.1:9", model="mock-model"))
+    registry = Registry(root, core, lambda _: None, planners_enabled=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(core, "_docker_bin", lambda: None)
+    launches = []
+    monkeypatch.setattr(core, "launch_pipeline", lambda *args, env: launches.append(env["CORSI_JIUWENSWARM_BIN_DIR"]))
+
+    def register(name, action):
+        directory = tmp_path / name
+        binaries = directory / "bin"
+        binaries.mkdir(parents=True)
+        (directory / "pyvenv.cfg").touch()
+        for command in ("python", "jiuwenswarm-app", "jiuwenswarm-acp"):
+            (binaries / command).touch(mode=0o755)
+        registry.change(
+            dict(id="jiuwenswarm", action=action, revision=registry.revision(), planner_environment=str(directory))
+        )
+        return str(binaries)
+
+    original = register("original", "connect")
+    token = core.models.registry.set(registry)
+    try:
+        request = dict(experiment="recipe.yaml", dry_run=False, confirm=True)
+        core.start_run(root, dict(request, run_name="first"))
+        jobs = core.read_jobs(root)
+        jobs["jobs"]["first"]["status"] = "stopped"
+        core.save_jobs(root, jobs)
+        current = register("replacement", "update")
+        core.start_run(root, dict(request, run_name="second"))
+        monkeypatch.setattr(registry, "validate_experiment", lambda _: pytest.fail("resume reselected a runtime"))
+        core.resume_run(root, dict(name="first", dry_run=False, confirm=True))
+    finally:
+        core.models.registry.reset(token)
+    assert launches == [original, current, original]

@@ -108,6 +108,9 @@
     catalog: null,
     settings: null,
     runs: [],
+    runProjects: [],
+    unavailableProjects: [],
+    compareRoot: "",
     runsLoaded: false,
     runStatus: "all",
     selected: null,
@@ -971,7 +974,7 @@
     document.querySelectorAll("button[data-run-status]").forEach((button) => {
       button.setAttribute("aria-pressed", String(state.runStatus === button.dataset.runStatus));
     });
-    const overview = state.overview;
+    const overview = state.runProjects?.length ? null : state.overview;
     const stats = overviewGroups(overview?.counts || {});
     const recent = (overview?.board || []).slice(0, 5);
     const evals = recent.reduce((sum, row) => sum + (row.evaluations ?? row.series?.length ?? 0), 0);
@@ -1066,7 +1069,8 @@
     $("compareToggle").setAttribute("aria-pressed", String(state.compareMode));
     $("compareToggle").textContent = state.compareMode ? "退出多选" : "对比实验";
     $("compareSelection").hidden = !state.compareMode;
-    const summary = count ? `已选 ${count} / 10` : "选择 2–10 项实验";
+    const project = state.runProjects?.find((item) => item.root === state.compareRoot);
+    const summary = count ? `${project ? project.name + " · " : ""}已选 ${count} / 10` : "选择 2–10 项实验";
     if ($("compareCount").textContent !== summary) {
       $("compareCount").textContent = summary;
     }
@@ -1080,6 +1084,11 @@
   }
   function toggleCompareRun(row) {
     const name = row.dataset.name;
+    const root = row.dataset.root || state.compareRoot || state.root;
+    if (state.comparePicked.size && root !== (state.compareRoot || state.root)) {
+      return hooks.toast("请选择同一项目的实验进行对比，切换项目前请清空已选实验。", "warn");
+    }
+    state.compareRoot = root;
     if (state.comparePicked.has(name)) {
       state.comparePicked.delete(name);
     } else if (state.comparePicked.size >= 10) {
@@ -1097,7 +1106,9 @@
     state.comparePicked.forEach((name) => {
       params.append("run", name);
     });
-    location.hash = `#/compare?${params}`;
+    const href = hooks.workspaceRoute(`#/compare?${params}`, state.compareRoot);
+    if (href.startsWith("#")) location.hash = href;
+    else location.assign(href);
   }
   var COMPARE_COLORS = Array.from({ length: 10 }, (_, index) => `var(--chart-${index + 1})`);
   function comparisonGroup(row) {
@@ -1133,6 +1144,7 @@
       return;
     }
     state.compareMode = true;
+    state.compareRoot = state.root;
     state.comparePicked = new Set(names);
     try {
       const query = `/api/compare?root=${encodeURIComponent(state.root)}&names=${encodeURIComponent(names.join(","))}`;
@@ -1403,7 +1415,6 @@
       title: "坦克对战",
       label: "策略演进",
       attempts: 1,
-      image: "corsi-tank-arena:local",
       goal: "尝试改进一次策略，查看四个角色的得分和修改是否被采用。"
     },
     {
@@ -1437,8 +1448,23 @@
     }
     return base;
   }
+  function galleryPreflightIssues(base) {
+    const check = base?.preflight;
+    if (!check) {
+      return [];
+    }
+    const issues = [...check.issues || []];
+    if (check.missing_images?.length) {
+      issues.push(`缺少镜像：${check.missing_images.join("、")}`);
+    }
+    if (check.missing_environment?.length) {
+      issues.push(`缺少环境变量：${check.missing_environment.join("、")}`);
+    }
+    return issues;
+  }
   function galleryRunBlocked() {
-    return state.galleryBlocked || state.galleryStarting || Boolean(state.gallery && (!$("confirmRun").checked || hooks.currentBase()?.missing?.length));
+    const base = hooks.currentBase();
+    return state.galleryBlocked || state.galleryStarting || Boolean(state.gallery && (!$("confirmRun").checked || base?.missing?.length || galleryPreflightIssues(base).length));
   }
   function updateGalleryRunButton() {
     $("runBtn").disabled = Boolean(galleryRunBlocked() || !$("baseSelect").value);
@@ -1466,6 +1492,13 @@
       }
       if (base.missing?.length) {
         warnings.push(`缺少依赖：${base.missing.join("、")}。补齐后请重新连接`);
+      }
+      const preflightIssues = galleryPreflightIssues(base);
+      if (preflightIssues.length) {
+        warnings.push(...preflightIssues);
+      }
+      for (const notice of base.preflight?.notices || []) {
+        warnings.push(notice);
       }
       if (base.path === "artifact:paper_refinement") {
         warnings.push("编译论文还需 paper-tex:min");
@@ -1570,7 +1603,7 @@
     const suffix = preset.variant === "once" ? "evolution" : preset.variant;
     $("expName").value = `${preset.benchmark}-${suffix}-${Date.now()}`;
     const env = state.catalog.model_env;
-    $("apiBox").open = base.runner !== "cannbench-product" && !(env?.has_key || env?.repo_env);
+    $("apiBox").open = base.runner !== "cannbench-product" && !env?.has_key;
     hooks.renderGalleryMode();
   }
   registerHooks({
@@ -1614,6 +1647,7 @@
     loadImages: () => loadImages,
     openYamlEditor: () => openYamlEditor,
     refreshDatasetJob: () => refreshDatasetJob,
+    refreshImageHealth: () => refreshImageHealth,
     refreshTemplateHistory: () => refreshTemplateHistory,
     renderAgentBackends: () => renderAgentBackends,
     renderBaseOptions: () => renderBaseOptions,
@@ -1641,29 +1675,67 @@
   });
   function renderHealth(health, payload) {
     const chips = [];
-    chips.push(
-      !health.docker_available ? '<span class="chip bad">Docker 缺失</span>' : health.docker_error ? '<span class="chip warn">Docker 查询失败</span>' : '<span class="chip ok">Docker 就绪</span>'
+    const base = state.catalog && currentBase();
+    const needsRuntimeImage = Boolean(
+      $("imageInput").value.trim() || state.settings?.image?.trim() || base?.case_images?.length || base?.optimization_objects?.includes("artifact")
     );
-    if (health.docker_available && !health.docker_error) {
-      const count = health.image_count ?? (health.images || []).length;
+    const check = base?.mode_preflight?.[$("executionMode")?.value] || base?.preflight;
+    for (const issue of check?.issues || []) {
+      chips.push(`<span class="chip bad">${escapeHtml(issue)}</span>`);
+    }
+    if (check?.missing_images?.length) {
+      chips.push(`<span class="chip bad">缺少镜像：${escapeHtml(check.missing_images.join("、"))}</span>`);
+    }
+    if (check?.missing_environment?.length) {
+      chips.push(`<span class="chip bad">缺少环境变量：${escapeHtml(check.missing_environment.join("、"))}</span>`);
+    }
+    for (const notice of check?.notices || []) {
+      chips.push(`<span class="chip warn">${escapeHtml(notice)}</span>`);
+    }
+    const grading = check?.grading_requires_docker;
+    const packages = check?.python_issues || [];
+    if (check?.workspace_issue) {
+      chips.push(`<span class="chip bad">Git 工作区未就绪：${escapeHtml(check.workspace_issue)}</span>`);
+    }
+    if (packages.length) {
+      chips.push(`<span class="chip bad">Python 依赖：${escapeHtml(packages.join("、"))}</span>`);
+    }
+    if (check?.setup_command) {
+      chips.push(`<code class="chip">${escapeHtml(check.setup_command)}</code>`);
+      chips.push('<button type="button" class="btn ghost small" data-recheck-preflight="1">重新检测</button>');
+    }
+    const needsDocker = check?.docker_required ?? (needsRuntimeImage || grading);
+    if (grading) chips.push('<span class="chip">官方评分需要 Docker</span>');
+    if (check?.grading_image_policy === "on_demand") chips.push('<span class="chip">评分时按需下载镜像</span>');
+    if (check?.grading_image_policy === "local") chips.push('<span class="chip">需预装评分镜像</span>');
+    if (check?.usage_source === "local_acp") {
+      chips.push('<span class="chip">Token 由 Agent 上报，未经网关核验</span>');
+    }
+    if (needsDocker) {
       chips.push(
-        count ? `<span class="chip ok">${count} 个 CO-RSI 镜像</span>` : '<span class="chip warn">无 CO-RSI 镜像</span>'
+        !health.docker_available ? '<span class="chip bad">Docker 缺失</span>' : health.docker_error ? '<span class="chip warn">Docker 查询失败</span>' : '<span class="chip ok">Docker 就绪</span>'
       );
+      if (needsRuntimeImage && health.docker_available && !health.docker_error) {
+        const count = health.image_count ?? (health.images || []).length;
+        chips.push(
+          count ? `<span class="chip ok">${count} 个 CO-RSI 镜像</span>` : '<span class="chip warn">无 CO-RSI 镜像</span>'
+        );
+      }
     }
     const modelEnv = payload.model_env || {};
-    const envReady = modelEnv.has_key || modelEnv.repo_env;
+    const envReady = modelEnv.has_key;
     chips.push(
       envReady ? '<span class="chip ok model-credential">模型凭证就绪</span>' : '<span class="chip warn clickable model-credential" data-open-api="1">缺少模型凭证 · 点此填写</span>'
     );
     const warnings = (health.warnings || []).filter(
-      (item) => !item.startsWith("未找到模型凭证") && !item.startsWith("未找到 docker") && !item.startsWith("docker 查询失败")
+      (item) => (needsDocker || !item.startsWith("本机未找到配置的镜像")) && !item.startsWith("未找到模型凭证") && !item.startsWith("未找到 docker") && !item.startsWith("docker 查询失败")
     );
     warnings.forEach((item) => {
       chips.push(`<span class="chip warn">${escapeHtml(item)}</span>`);
     });
     const holder = $("ticker");
     if (holder) {
-      holder.title = [health.docker_error, ...warnings].filter(Boolean).join("\n");
+      holder.title = [needsDocker && health.docker_error, ...warnings].filter(Boolean).join("\n");
     }
     $("configHint").innerHTML = chips.join(" ");
   }
@@ -1694,9 +1766,7 @@
   }
   function syncSettingsToForm(payload) {
     const settings = payload.settings || {};
-    if (settings.image) {
-      $("imageInput").value = settings.image;
-    }
+    $("imageInput").value = settings.image || "";
     if (settings.agent_backend && harnessReady(settings.agent_backend, "worker")) {
       $("agentBackend").value = settings.agent_backend;
     }
@@ -1713,12 +1783,11 @@
       return;
     }
     const ready = Boolean(modelEnv?.has_key);
-    const fallback = Boolean(modelEnv?.repo_env);
-    node.textContent = ready ? "已配置" : fallback ? "用仓库 .env" : "未配置 · 必填";
-    node.className = `chip small ${ready ? "ok" : fallback ? "warn" : "bad"}`;
-    node.title = ready ? `密钥已写入 ${modelEnv.path}（不回显）` : fallback ? `未写入 model.env，启动时会复用 ${modelEnv.repo_env_path}` : "启动真实运行前必须填 API_KEY，或在仓库根放一份 .env";
+    node.textContent = ready ? "已配置" : "未配置";
+    node.className = "chip small " + (ready ? "ok" : "warn");
+    node.title = ready ? "已保存模型连接" : "需要模型的实验请先在环境配置中保存默认连接";
     if (hint) {
-      hint.textContent = ready ? `默认连接 · ${state.settings?.model || "已配置"}` : fallback ? `未写入；将复用 ${modelEnv.repo_env_path}` : "请先添加模型连接再启动实验";
+      hint.textContent = ready ? "默认连接 · " + (state.settings?.model || "已配置") : "请在环境配置中添加模型连接";
     }
   }
   async function refreshTemplateHistory() {
@@ -1850,6 +1919,7 @@
       select.value = preferred.path;
       applyBaseDefaults(preferred);
     } else {
+      if ($("executionModeField")) $("executionModeField").hidden = true;
       applyTemplateImage(null);
       $("benchmarkMeta").textContent = object === "model" ? state.catalog.model_warnings?.join(" · ") || "当前场景暂无模型模板。" : artifact ? state.catalog.artifact_warnings?.join(" · ") || "当前场景暂无产物模板。" : "";
       select.innerHTML = '<option value="">暂无兼容任务模板</option>';
@@ -1915,6 +1985,20 @@
     if (!item) {
       return;
     }
+    const modes = item.execution_modes || [];
+    const picker = $("executionMode");
+    if (picker && $("executionModeField")) {
+      $("executionModeField").hidden = modes.length < 2;
+      picker.innerHTML = modes.map(
+        ({ mode }) => `<option value="${escapeHtml(mode)}">${mode === "os_light" ? "本机运行" : "Docker 容器"}</option>`
+      ).join("");
+      picker.value = item.execution_mode || "";
+      picker.onchange = () => {
+        const selected = modes.find((option) => option.mode === picker.value);
+        applyTemplateImage(selected?.runtime_image || null);
+        updateYamlStatus();
+      };
+    }
     applyTemplateImage(item.runtime_image || null);
     updateYamlStatus();
     attemptsBeforeMethod = void 0;
@@ -1958,6 +2042,7 @@
   }
   function applyTemplateImage(image) {
     if ((state.templateImage?.recommended || null) === image) {
+      refreshImageHealth();
       return;
     }
     const input = $("imageInput");
@@ -1970,6 +2055,10 @@
       input.hidden = exists;
     }
     state.templateImage = image ? { recommended: image, previous } : null;
+    refreshImageHealth();
+  }
+  function refreshImageHealth() {
+    if (state.catalog) renderHealth(state.health || {}, state.catalog);
   }
   var BUNDLED_METHOD_TEMPLATES = [
     {
@@ -2308,6 +2397,7 @@
       agent_backend: $("agentBackend").value,
       agent_model: $("agentModel").value.trim()
     };
+    if (base?.execution_modes?.length > 1) payload.execution_mode = $("executionMode").value;
     if (base?.paper_template) {
       payload.paper_model = $("paperModel").value.trim();
       payload.paper_endpoint = $("paperEndpoint").value.trim();
@@ -2416,6 +2506,7 @@
     return JSON.stringify([
       $("optimizationObject").value,
       $("baseSelect").value,
+      $("executionMode")?.value,
       $("methodSelect").value,
       selectedScope().map((input) => input.value)
     ]);
@@ -2434,6 +2525,10 @@
     $("benchmarkSelect").value = base.benchmark;
     renderBaseOptions(form.base);
     if (currentBase()?.path !== form.base) throw new Error("模板无法加载，请重新选择。");
+    if (form.execution_mode && base.execution_modes?.length > 1) {
+      $("executionMode").value = form.execution_mode;
+      $("executionMode").onchange();
+    }
     $("expName").value = form.name;
     if (form.method) {
       $("methodSelect").value = form.method;
@@ -2734,7 +2829,20 @@
       const payload = experimentPayload();
       const connection_revision = state.modelConfig?.revision || "";
       const base = currentBase();
-      const runPreset = !connection_revision && usesPresetDefaults(base) && !activeYaml() && !payload.method && !payload.counts_mode && payload.max_attempts === void 0 && payload.num_epochs === void 0 && payload.token_limit === void 0 && payload.max_operator_calls === void 0 && payload.max_active_workers === void 0 && !Object.keys(payload.operators).length && (base.operators?.optimize !== "agentic_mutator" || !["codex", "workswarm"].includes(payload.agent_backend));
+      const check = base?.mode_preflight?.[payload.execution_mode] || base?.preflight;
+      if (!activeYaml() && check) {
+        const blockers = [...check.issues || []];
+        if (check.missing_images?.length) {
+          blockers.push(`缺少镜像：${check.missing_images.join("、")}`);
+        }
+        if (check.missing_environment?.length) {
+          blockers.push(`缺少环境变量：${check.missing_environment.join("、")}`);
+        }
+        if (blockers.length) {
+          throw new Error(blockers.join("、"));
+        }
+      }
+      const runPreset = !payload.execution_mode && !connection_revision && usesPresetDefaults(base) && !activeYaml() && !payload.method && !payload.counts_mode && payload.max_attempts === void 0 && payload.num_epochs === void 0 && payload.token_limit === void 0 && payload.max_operator_calls === void 0 && payload.max_active_workers === void 0 && !Object.keys(payload.operators).length && (base.operators?.optimize !== "agentic_mutator" || !["codex", "workswarm"].includes(payload.agent_backend));
       const experiment = runPreset ? { path: payload.base } : await hooks.post("/api/experiment", payload);
       if (cancelled()) {
         return;
@@ -2811,7 +2919,8 @@ ${command.display}`).join("\n\n");
       const result = await hooks.post("/api/settings", body);
       state.settings = result.settings;
       renderModelEnv(result.model_env);
-      renderHealth(state.health || {}, { model_env: result.model_env });
+      state.catalog.model_env = result.model_env;
+      refreshImageHealth();
       hooks.toast("已保存镜像与算子偏好", "ok");
     } catch (error) {
       hooks.toast(error.message, "bad");
@@ -2825,10 +2934,8 @@ ${command.display}`).join("\n\n");
     const coRsi = images.filter((item) => /^corsi/i.test(item.name));
     const others = images.filter((item) => !/^corsi/i.test(item.name));
     const group = (label, entries) => entries.length ? `<optgroup label="${label}">${entries.map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.name)}</option>`).join("")}</optgroup>` : "";
-    picker.innerHTML = group("CO-RSI", coRsi) + group("其他本地镜像", others) + '<option value="__custom__">手动输入镜像</option>';
-    const preferred = names.has("corsi-cannbench-runtime:local") ? "corsi-cannbench-runtime:local" : (coRsi[0] || images[0])?.name || "";
-    input.value = selected || preferred;
-    picker.value = names.has(input.value) ? input.value : "__custom__";
+    picker.innerHTML = '<option value="">默认（无镜像时使用宿主机）</option>' + group("CO-RSI", coRsi) + group("其他本地镜像", others) + '<option value="__custom__">手动输入镜像</option>';
+    picker.value = !selected || names.has(selected) ? selected : "__custom__";
     input.hidden = picker.value !== "__custom__";
   }
   async function loadImages(force = false) {
@@ -2850,6 +2957,7 @@ ${command.display}`).join("\n\n");
   }
   registerHooks({
     renderHealth,
+    refreshImageHealth,
     harnessReady,
     templateAvailable,
     renderAgentBackends,
@@ -3490,7 +3598,8 @@ ${command.display}`).join("\n\n");
     $("recoveryTitle").textContent = code === "unknown" ? "需要核对执行状态" : "无法直接恢复运行";
     $("recoveryReason").textContent = detail.recovery?.message || "上次执行未确认退出，请先确认原任务已停止。";
     const draft = $("recoveryDraft");
-    draft.hidden = !item.base || !["archived_failure", "identity", "limit", "prepare", "no_coverage"].includes(code);
+    const canCopy = ["archived_failure", "evaluation_incomplete", "identity", "limit", "prepare", "no_coverage"];
+    draft.hidden = !item.base || !canCopy.includes(code);
     draft.disabled = false;
     const summary = $("recoverySummary");
     const create = $("recoveryCreate");
@@ -3764,6 +3873,9 @@ ${command.display}`).join("\n\n");
     evaluationLabel: () => evaluationLabel,
     evaluationOnly: () => evaluationOnly,
     evaluationQuantity: () => evaluationQuantity,
+    eventSummary: () => eventSummary,
+    finalEvaluation: () => finalEvaluation,
+    hasQuestionProgress: () => hasQuestionProgress,
     labelResultCells: () => labelResultCells,
     loadCallRecord: () => loadCallRecord,
     loadDetail: () => loadDetail,
@@ -4003,7 +4115,7 @@ ${command.display}`).join("\n\n");
     return detail.selected_version || detail.result?.selected_version;
   }
   function evaluationOnly(detail) {
-    return detail.optimization_flow === "evaluation" || detail.result?.reason === "evaluation_only" || (detail.phase?.max_attempts ?? detail.config?.max_attempts) === 0;
+    return detail.job?.evaluate_only === true || detail.config?.method === "evaluation" || detail.optimization_flow === "evaluation" || detail.result?.reason === "evaluation_only" || (detail.phase?.max_attempts ?? detail.config?.max_attempts) === 0;
   }
   function runHeadline(detail, hasTest) {
     const phase = detail.phase || {};
@@ -4205,7 +4317,8 @@ ${command.display}`).join("\n\n");
     badge.textContent = badgeEntry[0];
     badge.className = `chip ${badgeEntry[1]}`;
     $("stopBtn").hidden = !(detail.status === "running" || detail.stop_requested);
-    $("stopBtn").disabled = Boolean(detail.stop_requested);
+    $("stopBtn").disabled = Boolean(detail.stop_requested) || detail.execution?.can_stop === false;
+    $("stopBtn").title = detail.execution?.can_stop === false ? "无法确认当前执行身份，请稍后刷新" : "";
     $("stopBtn").textContent = detail.stop_requested ? "停止中…" : "停止";
     $("resumeBtn").hidden = !detail.resume_available && !hooks.needsRecoveryGuide(detail);
     $("resumeBtn").textContent = hooks.needsRecoveryGuide(detail) ? "查看恢复方案" : "恢复";
@@ -4396,7 +4509,44 @@ ${command.display}`).join("\n\n");
       (row) => !row.reported && !row.complete && (row.attempt_id ? inRound(row) && !finished.has(row.attempt_id) : row.evaluation_id !== "baseline" || !detail.phase?.attempts_started)
     );
   }
+  function finalEvaluation(detail) {
+    const selected = retainedSnapshot(detail);
+    const isTest = (row) => row.split === "test" && !row.attempt_id && !row.is_showcase && !row.is_probe;
+    const progress = detail.evaluation_progress?.findLast(
+      (row) => isTest(row) && (!selected || !row.snapshot_id || row.snapshot_id === selected)
+    );
+    return progress || detail.evaluations?.findLast((row) => isTest(row) && (!selected || row.snapshot_id === selected));
+  }
+  function evaluationStages(detail) {
+    const audit = finalEvaluation(detail);
+    const kinds = new Set((detail.events || []).map((event) => event.kind));
+    const step = detail.job?.current_step;
+    const prepared = detail.phase?.has_preparation || kinds.has("snapshot_recorded") || step === "run";
+    const active = ["running", "preparing", "initializing"].includes(detail.status) && !detail.stop_requested && (!detail.execution?.status || detail.execution.status === "running");
+    const evaluating = audit || kinds.has("evaluation_started") || kinds.has("evaluation_call_completed");
+    const initialized = evaluating || kinds.has("snapshot_recorded");
+    const preparing = step === "prepare" || detail.status === "preparing";
+    const complete = audit && completeReport(audit);
+    const failed = audit?.complete && audit.coverage === 0;
+    const initializing = step === "init" || detail.status === "initializing" || step === "run" || kinds.has("initialization_entered");
+    const current = evaluating ? "evaluate" : preparing ? "prepare" : initializing ? "init" : "";
+    const inProgress = active && (!audit || activeEvaluations(detail).includes(audit));
+    return [
+      ["prepare", "数据准备", prepared && !preparing || initialized],
+      ["init", "版本初始化", initialized],
+      ["evaluate", "最终评测", complete]
+    ].map(([stage, label, done]) => {
+      const here = stage === current;
+      const error = here && (detail.status === "failed" || failed);
+      const running = here && inProgress;
+      const tone = done ? "done" : error ? "failed" : running ? "active" : "";
+      const caption = { done: "已完成", failed: "失败", active: "执行中" }[tone] || (here ? "未完成" : inProgress ? "等待中" : "暂无记录");
+      const quantity = stage === "evaluate" && audit ? evaluationQuantity(audit) : "";
+      return { stage, label, tone, caption, status: [caption, quantity].filter(Boolean).join(" · ") };
+    });
+  }
   function pipelineStages(detail, selection = currentRound(detail)) {
+    if (evaluationOnly(detail)) return evaluationStages(detail);
     const { round: current, inRound } = selection;
     const calls = (detail.calls || []).filter(inRound);
     const operators = detail.config?.operators || {};
@@ -4434,10 +4584,6 @@ ${command.display}`).join("\n\n");
     });
   }
   function renderPipeline(detail) {
-    if (evaluationOnly(detail)) {
-      $("pipeline").innerHTML = "";
-      return;
-    }
     const stageCards = pipelineStages(detail).map(({ label, operator, tone, status }) => {
       const binding = operator ? `<code class="stage-operator" title="${escapeHtml(operator)}">${escapeHtml(operator.split(".").at(-1))}</code>` : "";
       return `<div class="stage ${tone}"><span class="stage-label">${label}</span>${binding}<span class="stage-state">${status}</span></div>`;
@@ -4530,6 +4676,25 @@ ${command.display}`).join("\n\n");
     });
   }
   var EVENT_NAMES = {
+    run_entered: "进入运行环境",
+    run_left: "退出运行环境",
+    operation_entered: "开始执行任务",
+    operation_completed: "任务执行完成",
+    initialization_entered: "开始初始化",
+    preparation_committed: "保存准备结果",
+    preparation_reused: "复用准备结果",
+    execution_queued: "执行任务排队",
+    execution_dispatch: "派发执行任务",
+    execution_observed: "更新执行状态",
+    execution_finished: "执行任务结束",
+    runtime_recorded: "记录运行环境",
+    snapshot_recorded: "保存版本快照",
+    evaluation_call_completed: "评测调用完成",
+    usage_recorded: "记录用量",
+    evaluation_recorded: "保存评测结果",
+    agent_tool_started: "Agent 调用工具",
+    agent_tool_completed: "Agent 工具执行完成",
+    agent_tool_failed: "Agent 工具执行失败",
     attempt_started: "开始尝试",
     attempt_finished: "尝试结束",
     evaluation_completed: "评测完成",
@@ -4541,6 +4706,29 @@ ${command.display}`).join("\n\n");
     run_started: "运行开始",
     run_finished: "运行结束"
   };
+  function eventSummary(event) {
+    const kind = Object.hasOwn(EVENT_NAMES, event.kind) ? EVENT_NAMES[event.kind] : event.kind;
+    const category = {
+      read: "读取",
+      edit: "编辑",
+      delete: "删除",
+      move: "移动",
+      search: "搜索",
+      execute: "执行",
+      think: "分析",
+      fetch: "获取数据"
+    };
+    const parts = [
+      Object.hasOwn(category, event.tool_kind) && category[event.tool_kind],
+      STAGE_NAMES[event.stage] || { execute: "作答", grade: "评分" }[event.stage] || event.stage,
+      event.split,
+      event.attempt_id
+    ];
+    if (event.status && event.status !== "completed") {
+      parts.push(STATUS[event.status]?.[0] || ATTEMPT_OUTCOMES[event.status] || event.status);
+    }
+    return { kind, description: parts.filter(Boolean).join(" · ") };
+  }
   function renderTimeline(events) {
     const list = $("timeline");
     const sliced = events.slice(-200).reverse();
@@ -4549,22 +4737,23 @@ ${command.display}`).join("\n\n");
       return;
     }
     list.innerHTML = sliced.map((event) => {
-      const kind = Object.hasOwn(EVENT_NAMES, event.kind) ? EVENT_NAMES[event.kind] : event.kind;
-      const parts = [STAGE_NAMES[event.stage] || event.stage, event.split, event.attempt_id];
-      if (event.status && event.status !== "completed") {
-        parts.push(STATUS[event.status]?.[0] || ATTEMPT_OUTCOMES[event.status] || event.status);
-      }
+      const { kind, description } = eventSummary(event);
       const refs = [event.kind, event.stage, event.status, event.call_id, event.execution_id].filter(Boolean);
-      return `<li><span class="t">${escapeHtml(fmtTime(event.at))}</span><span class="k"><b>${escapeHtml(kind)}</b> ${escapeHtml(parts.filter(Boolean).join(" · "))}<code class="technical">${escapeHtml(refs.join(" · "))}</code></span></li>`;
+      return `<li><span class="t">${escapeHtml(fmtTime(event.at))}</span><span class="k"><b>${escapeHtml(kind)}</b> ${escapeHtml(description)}<code class="technical">${escapeHtml(refs.join(" · "))}</code></span></li>`;
     }).join("");
   }
+  function validCount(count, total) {
+    return Number.isSafeInteger(count) && Number.isSafeInteger(total) && count >= 0 && count <= total;
+  }
+  function hasQuestionProgress(row) {
+    return validCount(row?.evaluated_questions, row?.question_count);
+  }
   function evaluationQuantity(row) {
-    const valid = (count, total) => Number.isSafeInteger(count) && Number.isSafeInteger(total) && count >= 0 && count <= total;
     const parts = [];
-    if (valid(row?.evaluated_questions, row?.question_count)) {
+    if (hasQuestionProgress(row)) {
       parts.push(`已评 ${row.evaluated_questions}/${row.question_count} 题`);
     }
-    if (row?.repetitions > 1 && valid(row.valid_samples, row.planned)) {
+    if (row?.repetitions > 1 && validCount(row.valid_samples, row.planned)) {
       parts.push(`有效采样 ${row.valid_samples}/${row.planned}`);
     }
     if (Number.isSafeInteger(row?.failed_samples) && row.failed_samples > 0) {
@@ -4740,6 +4929,28 @@ ${command.display}`).join("\n\n");
     searchedRuns: () => searchedRuns,
     updateLabRows: () => updateLabRows
   });
+  function runKey(run) {
+    return run.workspace_root ? JSON.stringify([run.workspace_root, run.name]) : run.name;
+  }
+  function updateProjects(projects = [], unavailable = []) {
+    state.runProjects = projects;
+    state.unavailableProjects = unavailable;
+    const selector = $("runProject");
+    selector.hidden = !projects.length;
+    const markup = JSON.stringify(projects);
+    if (!projects.length || selector.dataset.options === markup) return;
+    const previous = selector.value;
+    const names = projects.map((item) => item.name);
+    const options = projects.map(({ root, name }) => {
+      const label = names.indexOf(name) === names.lastIndexOf(name) ? name : root;
+      const option = new Option(label, root);
+      option.title = root;
+      return option;
+    });
+    selector.replaceChildren(new Option("全部项目", ""), ...options);
+    if (projects.some((item) => item.root === previous)) selector.value = previous;
+    selector.dataset.options = markup;
+  }
   async function loadRuns(options = {}) {
     if (!state.root) {
       return;
@@ -4768,12 +4979,14 @@ ${command.display}`).join("\n\n");
     const workspace = state.workspaceRequest;
     const isCurrent = () => state.root === root && state.workspaceRequest === workspace && state.runsRequest === request;
     try {
+      const scope = window.rsiLabHost?.runtime === "standalone" && window.rsiLabHost.frontendRoot ? "&scope=registered" : "";
       const payload = await hooks.api(
-        `/api/runs?root=${encodeURIComponent(root)}&stopped=${stopped}${light ? "&light=1" : "&summary=1"}`
+        `/api/runs?root=${encodeURIComponent(root)}&stopped=${stopped}${light ? "&light=1" : "&summary=1"}${scope}`
       );
       if (!isCurrent()) {
         return;
       }
+      updateProjects(payload.projects, payload.unavailable);
       state.runs = payload.runs || [];
       state.runsLoaded = true;
       state.runsError = "";
@@ -4855,16 +5068,19 @@ ${command.display}`).join("\n\n");
   }
   function searchedRuns() {
     const filter = $("runFilter").value.trim().toLowerCase();
+    const project = state.runProjects?.length && $("runProject").value;
     return state.runs.filter((run) => {
+      if (project && run.workspace_root !== project) return false;
       if ($("archiveOnly").checked && !isArchiveCopy(run)) {
         return false;
       }
       if (!filter) {
         return true;
       }
-      const config = state.runSummaries?.get(run.name)?.config;
+      const config = state.runSummaries?.get(runKey(run))?.config;
       return [
         run.name,
+        run.workspace_name,
         config?.scenario,
         hooks.runLabel(config?.scenario_label || config?.scenario),
         config?.method
@@ -4872,6 +5088,7 @@ ${command.display}`).join("\n\n");
     });
   }
   function resetRunFilters(status = "all") {
+    $("runProject").value = "";
     $("runFilter").value = "";
     state.runStatus = status;
     $("archiveOnly").checked = false;
@@ -4886,27 +5103,31 @@ ${command.display}`).join("\n\n");
       return;
     }
     const focused = document.activeElement;
-    const focusKey = focused?.closest?.("[data-name]")?.dataset.name;
+    const key = (item) => item?.dataset.key || item?.dataset.name;
+    const focusKey = key(focused?.closest?.("[data-name]"));
     const restore = focusKey && node.contains(focused);
-    const expanded = new Set(Array.from(node.querySelectorAll("details[open]"), (item) => item.dataset.name));
+    const expanded = new Set(Array.from(node.querySelectorAll("details[open]"), key));
     node.innerHTML = html;
     node.labMarkup = html;
     if (expanded.size) {
       node.querySelectorAll("details").forEach((item) => {
-        item.open = expanded.has(item.dataset.name);
+        item.open = expanded.has(key(item));
       });
     }
     if (restore) {
       const match = Array.from(node.querySelectorAll("[data-name]")).find(
-        (item) => item.dataset.name === focusKey && item.tagName === "DETAILS" === (focused.tagName === "SUMMARY")
+        (item) => key(item) === focusKey && item.tagName === "DETAILS" === (focused.tagName === "SUMMARY")
       );
       (match?.querySelector("summary") || match)?.focus({ preventScroll: true });
     }
   }
   function runRow(run) {
-    const row = state.runSummaries?.get(run.name);
+    const row = state.runSummaries?.get(runKey(run));
     const config = row?.config || {};
-    const picked = state.comparePicked.has(run.name);
+    const root = run.workspace_root || state.root;
+    const picked = (state.compareRoot || state.root) === root && state.comparePicked.has(run.name);
+    const identity = run.workspace_root ? ` data-root="${escapeHtml(root)}" data-key="${escapeHtml(runKey(run))}"` : "";
+    const project = run.workspace_name ? `${escapeHtml(run.workspace_name)} · ` : "";
     const name = escapeHtml(run.name);
     const label = hooks.runLabel(config.scenario_label || config.scenario);
     const method = config.method && config.method[0].toUpperCase() + config.method.slice(1);
@@ -4922,13 +5143,13 @@ ${command.display}`).join("\n\n");
     const trend = row?.trend?.values?.filter(Number.isFinite).length > 1 ? hooks.recentTrend(row) : "";
     const roundTitle = row?.rounds_started !== null && row?.rounds_started !== void 0 ? "轮次" : "尝试次数";
     const pressedAttr = state.compareMode ? `aria-pressed="${picked}"` : "";
-    const agentLink = hooks.assistantEnabled() ? `<a href="${escapeHtml(hooks.agentRouteForRun(run.name))}">Agent 对话</a>` : "";
+    const agentLink = hooks.assistantEnabled() ? `<a href="${escapeHtml(hooks.workspaceRoute(hooks.agentRouteForRun(run.name), root))}">Agent 对话</a>` : "";
     return `<article class="record-item">
-    <button class="run-row" data-name="${name}" ${pressedAttr}
+    <button class="run-row" data-name="${name}"${identity} ${pressedAttr}
       title="${escapeHtml(run.container || run.run_root || run.name)}">
       <span class="run-identity">${check}${hooks.scenarioMark(label)}
         <span class="record-title"><strong class="run-name">${escapeHtml(label) || name}</strong>
-        <small>${label ? name : source}</small></span>
+        <small>${project}${label ? name : source}</small></span>
       </span>
       <span class="record-method">${escapeHtml(method) || "—"}</span>
       <span class="run-state">${status}</span>
@@ -4937,13 +5158,13 @@ ${command.display}`).join("\n\n");
       <span class="run-tokens">${tokens}</span>
       ${runTime(run)}
     </button>
-    <details class="run-insights" data-name="${name}">
+    <details class="run-insights" data-name="${name}"${identity}>
       <summary title="配置与评测" aria-label="展开 ${name} 的配置与评测"></summary>
       <div class="recent-config">
         <span>来源 ${source}</span>${hint ? `<span class="record-hint">${escapeHtml(hint)}</span>` : ""}
         ${archive || "<span>暂无评测摘要，请进入实验详情查看。</span>"}${trend}
         ${agentLink}
-        <a href="${escapeHtml(hooks.runRoute(run.name))}">实验详情</a>
+        <a href="${escapeHtml(hooks.workspaceRoute(hooks.runRoute(run.name), root))}">实验详情</a>
       </div>
     </details>
   </article>`;
@@ -4954,10 +5175,13 @@ ${command.display}`).join("\n\n");
   }
   function renderRuns() {
     hooks.renderCompareSelection();
-    state.runSummaries = new Map((state.overview?.board || []).map((row) => [row.name, row]));
+    const current = state.runProjects?.length ? state.root : null;
+    state.runSummaries = new Map(
+      (state.overview?.board || []).map((row) => [runKey({ name: row.name, workspace_root: current }), row])
+    );
     for (const run of state.runs) {
       if (run.summary) {
-        state.runSummaries.set(run.name, {
+        state.runSummaries.set(runKey(run), {
           ...run.summary,
           image: run.job?.image,
           error: run.sync_error || run.status_detail || run.job?.error,
@@ -4974,9 +5198,10 @@ ${command.display}`).join("\n\n");
     if ($("runCount").textContent !== summary) {
       $("runCount").textContent = summary;
     }
-    $("runsWarning").hidden = !state.runsError || !state.runs.length;
-    $("runsWarning").textContent = state.runsError ? `刷新失败，保留上次记录。${state.runsError}` : "";
-    $("runReset").disabled = !$("archiveOnly").checked && !$("runFilter").value && state.runStatus === "all" && $("runOrder").value === "recent";
+    const missing = state.unavailableProjects || [];
+    $("runsWarning").textContent = state.runsError && state.runs.length ? `刷新失败，保留上次记录。${state.runsError}` : missing.length ? `部分项目暂时无法读取（${missing.join("、")}）` : "";
+    $("runsWarning").hidden = !$("runsWarning").textContent;
+    $("runReset").disabled = !$("runProject").value && !$("archiveOnly").checked && !$("runFilter").value && state.runStatus === "all" && $("runOrder").value === "recent";
     let html = visible.map(runRow).join("");
     if (!visible.length) {
       const message = state.runs.length ? "没有匹配的实验，请调整筛选条件" : state.runsError ? `状态待确认 · ${escapeHtml(state.runsError)}` : hooks.emptyLab();
@@ -5011,18 +5236,63 @@ ${command.display}`).join("\n\n");
     connect: () => connect,
     currentRoute: () => currentRoute,
     openModelSettings: () => openModelSettings,
+    renderWorkspaceMenu: () => renderWorkspaceMenu,
     runLabel: () => runLabel,
     runRoute: () => runRoute,
+    safeReplaceState: () => safeReplaceState,
     showRoute: () => showRoute,
-    updateRunContext: () => updateRunContext
+    updateRunContext: () => updateRunContext,
+    workspaceRoute: () => workspaceRoute
   });
+  function safeReplaceState(url) {
+    try {
+      history.replaceState(null, "", url);
+    } catch {
+    }
+  }
+  function renderWorkspaceMenu(root, workspaces) {
+    const menu = $("workspaceMenu");
+    if (!menu) return;
+    const list = Array.isArray(workspaces) ? workspaces : window.rsiLabHost?.registeredWorkspaces || [];
+    const label = $("workspaceLabel");
+    if (label) {
+      const active = list.find((item) => item.workspace_root === root);
+      label.textContent = active?.name || (root ? root.split(/[\\/]/).filter(Boolean).pop() : "工作区") || "工作区";
+    }
+    const container = $("workspaceList");
+    if (container) {
+      container.hidden = list.length === 0;
+      if (list.length) {
+        const names = list.map((item) => item.name);
+        container.replaceChildren(
+          ...list.map((item) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn ghost small workspace-option";
+            btn.dataset.workspaceRoot = item.workspace_root;
+            btn.setAttribute("aria-current", String(item.workspace_root === root));
+            const display = names.indexOf(item.name) === names.lastIndexOf(item.name) ? item.name : item.workspace_root;
+            btn.textContent = display;
+            btn.title = item.workspace_root;
+            return btn;
+          })
+        );
+      } else {
+        container.replaceChildren();
+      }
+    }
+    if (window.rsiLabHost?.runtime === "standalone") {
+      menu.hidden = Boolean(root) && list.length === 0 && !window.rsiLabHost.frontendRoot;
+    }
+  }
   async function connect({ startup = false } = {}) {
     const root = $("rootInput").value.trim();
     if (!root) {
       hooks.toast("请填写 CO-RSI 项目根目录", "bad");
       return;
     }
-    if (state.root && state.root !== root) {
+    const changingRoot = state.root && state.root !== root;
+    if (changingRoot) {
       if (!closeModelSettings()) {
         return;
       }
@@ -5040,6 +5310,9 @@ ${command.display}`).join("\n\n");
       state.routeRequest = null;
       state.catalog = null;
       state.runs = [];
+      state.runProjects = [];
+      state.unavailableProjects = [];
+      state.compareRoot = "";
       state.overview = null;
       state.runSummaries = null;
       state.runsError = "";
@@ -5076,7 +5349,24 @@ ${command.display}`).join("\n\n");
       if (state.root !== root) {
         return;
       }
+      const resolvedRoot = payload.platform_root || root;
+      state.root = resolvedRoot;
+      $("rootInput").value = resolvedRoot;
+      labStorage.setItem("rsiLabRoot", resolvedRoot);
+      if (Array.isArray(payload.registered_workspaces) && window.rsiLabHost) {
+        window.rsiLabHost.registeredWorkspaces = payload.registered_workspaces;
+      }
+      renderWorkspaceMenu(resolvedRoot, payload.registered_workspaces);
+      if (changingRoot && payload.platform_root) {
+        const url = new URL(location.href);
+        url.searchParams.set("root", resolvedRoot);
+        const route = currentRoute();
+        if (route.page === "agent") url.hash = "#/agent";
+        if (route.page === "detail" || route.page === "compare") url.hash = "#/runs";
+        safeReplaceState(url);
+      }
       state.catalog = payload;
+      if (payload.frontend_root) window.rsiLabHost.frontendRoot = payload.frontend_root;
       state.settings = payload.settings || {};
       state.modelConfig = payload.model_config;
       state.harnesses = payload.harnesses;
@@ -5091,14 +5381,14 @@ ${command.display}`).join("\n\n");
         state.templateImage = null;
       }
       const refreshParam = startup ? "" : "&refresh=1";
-      const catalogReady = hooks.api(`/api/bootstrap?root=${encodeURIComponent(root)}${refreshParam}`).then(async (catalog) => {
-        if (state.root !== root || state.catalogReady !== catalogReady) {
+      const catalogReady = hooks.api(`/api/bootstrap?root=${encodeURIComponent(resolvedRoot)}${refreshParam}`).then(async (catalog) => {
+        if (state.root !== resolvedRoot || state.catalogReady !== catalogReady) {
           return null;
         }
         state.catalog = catalog;
         state.health = catalog.health || {};
         await hooks.refreshTemplateHistory();
-        if (state.root !== root || state.catalogReady !== catalogReady) {
+        if (state.root !== resolvedRoot || state.catalogReady !== catalogReady) {
           return null;
         }
         hooks.renderHealth(state.health, catalog);
@@ -5109,7 +5399,7 @@ ${command.display}`).join("\n\n");
         }
         return catalog;
       }).catch((error) => {
-        if (state.root === root && state.catalogReady === catalogReady) {
+        if (state.root === resolvedRoot && state.catalogReady === catalogReady) {
           hooks.toast(error.message, "bad");
         }
         return null;
@@ -5183,18 +5473,28 @@ ${command.display}`).join("\n\n");
       const names = [...new Set(new URLSearchParams(hash.slice("#/compare?".length)).getAll("run"))];
       return { page: "compare", names };
     }
-    const runAgent = assistantEnabled() && hash.startsWith("#/agent/run/");
+    const discussion = hash.startsWith("#/agent/discuss/");
+    const runAgent = assistantEnabled() && (discussion || hash.startsWith("#/agent/run/"));
     if (runAgent || hash.startsWith("#/runs/")) {
       try {
-        const name = decodeURIComponent(hash.slice(runAgent ? "#/agent/run/".length : "#/runs/".length));
+        const name = decodeURIComponent(
+          hash.slice(discussion ? "#/agent/discuss/".length : runAgent ? "#/agent/run/".length : "#/runs/".length)
+        );
         if (/^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)?$/i.test(name)) {
-          return runAgent ? { page: "agent", runName: name } : { page: "detail", name };
+          return runAgent ? { page: "agent", runName: name, discussion } : { page: "detail", name };
         }
       } catch {
         return { page: "runs" };
       }
     }
     return { page: "runs" };
+  }
+  function workspaceRoute(hash, root) {
+    if (!root || root === state.root) return hash;
+    const url = new URL(location.href);
+    url.searchParams.set("root", root);
+    url.hash = hash;
+    return url.href;
   }
   function runRoute(name) {
     return `#/runs/${encodeURIComponent(name)}`;
@@ -5225,7 +5525,7 @@ ${command.display}`).join("\n\n");
       onTab(tab) {
         const hash = tab === "models" ? "#/settings" : `#/settings/${tab}`;
         if (location.hash !== hash) {
-          history.replaceState(null, "", hash);
+          safeReplaceState(hash);
         }
       },
       harnesses: state.harnesses,
@@ -5324,7 +5624,7 @@ ${command.display}`).join("\n\n");
     const { page, name, names, jobId, gallery, runName } = currentRoute();
     if (page !== "settings") {
       if (!closeModelSettings()) {
-        history.replaceState(null, "", "#/settings");
+        safeReplaceState("#/settings");
         return;
       }
       state.lastRouteHash = location.hash || (page === "agent" ? "#/agent" : "#/lab");
@@ -5446,6 +5746,7 @@ ${command.display}`).join("\n\n");
     assistantEnabled,
     assistantJobKey,
     currentRoute,
+    workspaceRoute,
     runRoute,
     agentRouteForRun,
     closeModelSettings,
@@ -5553,7 +5854,20 @@ ${command.display}`).join("\n\n");
       });
     }
     window.addEventListener("hashchange", () => hooks.showRoute());
+    $("homeButton").addEventListener("click", () => {
+      if (!hooks.assistantEnabled()) {
+        location.hash = "#/runs";
+      } else if (hooks.closeModelSettings()) {
+        window.rsiAgent.goHome(state.root);
+      }
+    });
     $("rootBtn").addEventListener("click", () => hooks.connect());
+    $("workspaceList")?.addEventListener("click", (event) => {
+      const option = event.target.closest("[data-workspace-root]");
+      if (!option) return;
+      $("rootInput").value = option.dataset.workspaceRoot;
+      void hooks.connect();
+    });
     $("rootInput").addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         hooks.connect();
@@ -5698,6 +6012,11 @@ ${command.display}`).join("\n\n");
     $("datasetApply").addEventListener("click", () => hooks.applyDatasetJob());
     $("apiSave").addEventListener("click", () => hooks.saveApiSettings());
     $("configHint").addEventListener("click", (event) => {
+      const recheck = event.target.closest("[data-recheck-preflight]");
+      if (recheck) {
+        void hooks.connect();
+        return;
+      }
       const trigger = event.target.closest("[data-open-api]");
       if (!trigger) {
         return;
@@ -5705,6 +6024,7 @@ ${command.display}`).join("\n\n");
       location.hash = "#/settings";
     });
     $("imageRefresh").addEventListener("click", () => hooks.loadImages(true));
+    $("imageInput").addEventListener("input", () => hooks.refreshImageHealth());
     $("imageList").addEventListener("change", () => {
       const picker = $("imageList");
       const input = $("imageInput");
@@ -5714,11 +6034,13 @@ ${command.display}`).join("\n\n");
       } else {
         input.focus();
       }
+      hooks.refreshImageHealth();
     });
     $("refreshBtn").addEventListener("click", () => {
       void hooks.loadOverview();
       void hooks.loadRuns();
     });
+    $("runProject").addEventListener("change", () => hooks.renderRuns());
     $("runFilter").addEventListener("input", () => hooks.renderRuns());
     $("archiveOnly").addEventListener("change", () => hooks.renderRuns());
     $("runOrder").addEventListener("change", () => hooks.renderRuns());
@@ -5735,7 +6057,9 @@ ${command.display}`).join("\n\n");
       if (state.compareMode) {
         hooks.toggleCompareRun(row);
       } else {
-        location.hash = hooks.runRoute(row.dataset.name);
+        const href = hooks.workspaceRoute(hooks.runRoute(row.dataset.name), row.dataset.root);
+        if (href.startsWith("#")) location.hash = href;
+        else location.assign(href);
       }
     });
     $("comparePickedList").addEventListener("click", (event) => {
@@ -5821,6 +6145,7 @@ ${command.display}`).join("\n\n");
       if (!state.selected) {
         return;
       }
+      state.compareRoot = state.root;
       state.comparePicked = /* @__PURE__ */ new Set([state.selected]);
       state.compareMode = true;
       hooks.resetRunFilters();
@@ -5940,11 +6265,20 @@ ${command.display}`).join("\n\n");
       }
     }
     const fromUrl = new URLSearchParams(location.search).get("root");
-    if (fromUrl && !hooks.currentRoute().gallery) {
+    if (fromUrl && (window.rsiLabHost.runtime === "standalone" || !hooks.currentRoute().gallery)) {
+      const host = window.rsiLabHost;
+      if (host.runtime !== "standalone" && !host.capabilities) await host.defaultRoot();
       return fromUrl;
     }
     try {
       const configured = await window.rsiLabHost.defaultRoot();
+      const frontend = window.rsiLabHost.frontendRoot;
+      if (frontend && !fromUrl && !hooks.currentRoute().jobId) {
+        const url = new URL(location.href);
+        url.searchParams.set("root", frontend);
+        safeReplaceState(url);
+        return frontend;
+      }
       return configured || fromUrl || labStorage2.getItem("rsiLabRoot") || "";
     } catch (error) {
       const stored = labStorage2.getItem("rsiLabRoot");
@@ -6038,6 +6372,10 @@ ${command.display}`).join("\n\n");
     needsRecoveryGuide: (...args) => hooks.needsRecoveryGuide(...args),
     showRoute: (...args) => hooks.showRoute(...args),
     EVENT_NAMES,
+    eventSummary,
+    finalEvaluation,
+    completeReport,
+    hasQuestionProgress,
     STAGES,
     STAGE_NAMES,
     STATUS,
@@ -6064,6 +6402,7 @@ ${command.display}`).join("\n\n");
   (async function boot() {
     try {
       const root = await initialWorkspaceRoot();
+      renderWorkspaceMenu(root, window.rsiLabHost?.registeredWorkspaces);
       if (hooks.assistantEnabled() && !labStorage2.getItem("rsiLabTheme")) {
         document.documentElement.dataset.theme = "light";
       }

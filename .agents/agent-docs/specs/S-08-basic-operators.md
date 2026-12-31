@@ -308,7 +308,7 @@ Optimize 使用当前父本可见资源、诊断、历史与 Scope 制定编辑�
 - 原生 Jiuwen 会话默认只开放文件工具；训练可显式配置 bash、trusted_dirs，max_turns/max_tokens 可为 null，仍受墙钟与原生权限约束。专用实验容器可显式 allow_local_execution=true，使用原生宿主配置 permissions.file_guard.enabled=false 允许本地训练，非容器拒绝；默认不启用。shell_type=bash 通过原生工具参数指令提供，不改写 BashTool。max_turns=null 同步 react.max_iterations=null，显式工具列表关闭渐进工具替换。原生输出保持 32 MiB 有界容量。当前只导入正常完成且身份、停止与历史验证通过的交付，不启用超时草稿收集。
 - 通用 Agent 可配置 workspace_uid，沿用既有 Worker 探针和暂存目录授权；不改写宿主的会话、Recipe 或审批实现。
 
-[群体产物案例](../../../examples/tetris_group/README.md) · [Tetris Recipe](../../../examples/tetris_group/recipe.yaml) · [原专项设计（当前设计）](../designs/D-20261105-operator-library/design.md)
+[群体产物案例](../../../examples/tetris_group/README.md) · [Tetris Recipe](../../../examples/tetris_group/recipe-container.yaml) · [原专项设计（当前设计）](../designs/D-20261105-operator-library/design.md)
 
 ## 文件候选的逐角色Worker绑定
 

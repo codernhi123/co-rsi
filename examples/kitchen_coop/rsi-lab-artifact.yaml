@@ -1,7 +1,15 @@
 title: 合作厨房 · 自主协作演进
-description: 三关合作厨房、统一游戏接口、私有测试与团队得分晋升，展示当前最佳对局。
-recipe: recipe.yaml
-runtime_image: corsi-kitchen-coop:local
+description: 三关合作厨房、统一游戏接口、私有测试与团队得分晋升，展示当前最佳对局。默认本机免容器运行（recipe-local.yaml），可选容器强隔离（recipe-container.yaml）。
+recipe: recipe-local.yaml
+execution_mode: os_light
+default_execution_mode: os_light
+execution_modes:
+  os_light:
+    recipe: recipe-local.yaml
+  container:
+    recipe: recipe-container.yaml
+    runtime_image: corsi-kitchen-coop:local
+    dockerfile: docker/Dockerfile
 runtime_limits: {memory: 6g, cpus: 4, pids: 1024}
 run_paths:
   orchestrator.operators.optimize.config.history_directory: kitchen-history

@@ -20,6 +20,21 @@ def _token_count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def reported_token_counts(reported):
+    """Normalize one aggregate report, checking all supplied aliases and totals."""
+    if not isinstance(reported, Mapping) or reported.get("usage_unknown") or reported.get("missing_usage_calls"):
+        return None
+    prompt = reported.get("prompt_tokens", reported.get("input_tokens"))
+    completion = reported.get("completion_tokens", reported.get("output_tokens"))
+    if not _token_count(prompt) or not _token_count(completion):
+        return None
+    total = prompt + completion
+    for key, expected in (("input_tokens", prompt), ("output_tokens", completion), ("total_tokens", total)):
+        if key in reported and (not _token_count(reported[key]) or reported[key] != expected):
+            return None
+    return dict(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+
+
 def collect_usage(calls):
     """Retain valid counters, but never certify malformed or inconsistent usage."""
     if not isinstance(calls, (list, tuple)):

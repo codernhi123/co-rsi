@@ -8,7 +8,7 @@ examples:
   hello_world:
     name: hello_world
     title: Hello World
-    summary: Minimal environment, container bootstrap, and model connectivity check.
+    summary: Minimal LiteAgent environment and model connectivity check.
     maturity: GA
     distribution: fetch
     dependencies: core
@@ -19,6 +19,17 @@ examples:
     required_files:
       - README.md
       - recipe.yaml
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: offline_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "corsi example fetch hello_world"
 
   searchqa:
     name: searchqa
@@ -35,6 +46,17 @@ examples:
       - README.md
       - recipe.yaml
       - smoke_data.jsonl
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: offline_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "corsi example fetch searchqa"
 
   aime:
     name: aime
@@ -50,6 +72,19 @@ examples:
     required_files:
       - README.md
       - recipe.yaml
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: online_smoke
+    notices:
+      - "正式批准并启动实验时，若本机尚无缓存将自动联网下载评测数据（后续复用缓存；纯离线环境请先按 README 预缓存）。"
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "corsi example fetch aime"
 
   mbpp:
     name: mbpp
@@ -66,6 +101,23 @@ examples:
       - README.md
       - liteagent.yaml
       - liteagent-full.yaml
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: docker
+      - kind: docker_image
+        arch_images:
+          arm64: "python@sha256:d85015f061f0c189e6cc615135bf107d344b9eedcfaaf9d13c45aca0377c6a35"
+          amd64: "python@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217"
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "docker pull python@sha256:d85015f061f0c189e6cc615135bf107d344b9eedcfaaf9d13c45aca0377c6a35  # arm64 (amd64: python@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217) && corsi example fetch mbpp"
 
   gpqa:
     name: gpqa
@@ -82,6 +134,19 @@ examples:
       - README.md
       - liteagent.yaml
       - liteagent-full.yaml
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: online_smoke
+    notices:
+      - "正式批准并启动实验时，若本机尚无缓存将自动联网下载评测数据（后续复用缓存；纯离线环境请先按 README 预缓存）。"
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "corsi example fetch gpqa"
 
   appworld:
     name: appworld
@@ -93,8 +158,62 @@ examples:
     target_kind: agent
     default_harness: liteagent
     path: examples/appworld
+    recipe: examples/appworld/experiment.yaml
+    dockerfile: examples/appworld/docker/Dockerfile
+    runtime_image: corsi-appworld-runtime:local
     required_files:
       - README.md
+      - experiment.yaml
+      - evolution.yaml
+      - docker/Dockerfile
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: docker
+      - kind: docker_image
+        image: corsi-appworld-runtime:local
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "docker build --target liteagent -f containers/liteagent.Dockerfile -t corsi-runtime-base:local . && docker build -f examples/appworld/docker/Dockerfile -t corsi-appworld-runtime:local ."
+    execution_modes:
+      container:
+        recipe: examples/appworld/experiment.yaml
+        dockerfile: examples/appworld/docker/Dockerfile
+        runtime_image: corsi-appworld-runtime:local
+        readiness_tier: container_image
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: binary
+            name: docker
+          - kind: docker_image
+            image: corsi-appworld-runtime:local
+          - kind: env
+            var: OPENAI_API_KEY
+            optional: true
+        setup_command: "docker build --target liteagent -f containers/liteagent.Dockerfile -t corsi-runtime-base:local . && docker build -f examples/appworld/docker/Dockerfile -t corsi-appworld-runtime:local ."
+      os_light:
+        recipe: examples/appworld/experiment.yaml
+        readiness_tier: local_venv
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: file_exists
+            path: /opt/appworld-venv/bin/python
+          - kind: file_exists
+            path: /opt/appworld/data
+          - kind: env
+            var: OPENAI_API_KEY
+            optional: true
+        setup_command: "python3.11 -m venv /opt/appworld-venv && /opt/appworld-venv/bin/pip install -r corsi/adapters/benchmark/appworld/requirements.txt && /opt/appworld-venv/bin/appworld install && /opt/appworld-venv/bin/appworld download data --root /opt/appworld"
 
   alfworld:
     name: alfworld
@@ -110,6 +229,21 @@ examples:
     required_files:
       - README.md
       - tsi.yaml
+    readiness_tier: local_venv
+    default_execution_mode: os_light
+    supported_platforms: [linux]
+    smoke_profile: recipe_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: file_exists
+        path: examples/alfworld/.venvs/venv/bin/python
+      - kind: file_exists
+        path: examples/alfworld/.venvs/games.zip
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "python3.12 -m venv examples/alfworld/.venvs/venv && examples/alfworld/.venvs/venv/bin/python -m pip install -r corsi/adapters/benchmark/alfworld/requirements.txt # and download games.zip to examples/alfworld/.venvs/games.zip"
 
   polyglot:
     name: polyglot
@@ -122,10 +256,33 @@ examples:
     default_harness: jiuwenswarm
     path: examples/polyglot
     recipe: examples/polyglot/jiuwenswarm-skill.yaml
+    dockerfile: examples/polyglot/Dockerfile
+    runtime_image: corsi-polyglot:1
     required_files:
       - README.md
       - Dockerfile
       - jiuwenswarm-skill.yaml
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: docker
+      - kind: docker_image
+        image: corsi-polyglot:1
+      - kind: docker_image
+        arch_images:
+          arm64: "python@sha256:d85015f061f0c189e6cc615135bf107d344b9eedcfaaf9d13c45aca0377c6a35"
+          amd64: "python@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217"
+      - kind: harness_ready
+        harness: jiuwenswarm
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "docker build -t corsi-polyglot:1 - < examples/polyglot/Dockerfile && corsi example fetch polyglot # plus pinned Python 3.12 digest image and JiuwenSwarm runtime"
 
   spreadsheetbench:
     name: spreadsheetbench
@@ -141,6 +298,25 @@ examples:
     required_files:
       - README.md
       - tsi.yaml
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: docker
+      - kind: docker_image
+        arch_images:
+          arm64: "python@sha256:d85015f061f0c189e6cc615135bf107d344b9eedcfaaf9d13c45aca0377c6a35"
+          amd64: "python@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217"
+      - kind: python_module
+        module: openpyxl
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "uv pip install 'corsi[spreadsheetbench]' && docker pull python@sha256:d85015f061f0c189e6cc615135bf107d344b9eedcfaaf9d13c45aca0377c6a35  # arm64 (amd64: python@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217)"
 
   tau_bench:
     name: tau_bench
@@ -154,6 +330,24 @@ examples:
     required_files:
       - README.md
       - base.template.yaml
+    readiness_tier: local_venv
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: recipe_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: env_path_exists
+        var: TAU_TEST_PYTHON
+        path_kind: file
+      - kind: env_path_exists
+        var: TAU_TEST_ROOT
+        path_kind: dir
+        optional: true
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "corsi example fetch tau_bench # see examples/tau_bench/README.md for separate Python 3.12 tau2 venv and TAU_TEST_PYTHON/TAU_TEST_ROOT"
 
   cannbench:
     name: cannbench
@@ -164,9 +358,30 @@ examples:
     dependencies: optional
     target_kind: workspace
     path: examples/cannbench
-    recipe: examples/cannbench/rsi-lab-artifact.yaml
+    dockerfile: examples/cannbench/docker/Dockerfile
+    runtime_image: corsi-cannbench-runtime:local
     required_files:
       - README.md
+    readiness_tier: specialized_hw
+    default_execution_mode: specialized_hw
+    supported_platforms: [linux]
+    smoke_profile: hardware_only
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: npu-smi
+      - kind: binary
+        name: docker
+      - kind: docker_image
+        image: corsi-cannbench-runtime:local
+      - kind: python_module
+        module: paramiko
+      - kind: env_path_exists
+        var: CANNBENCH_ROOT
+        path_kind: dir
+        optional: true
+    setup_command: "uv pip install 'corsi[cannbench]' && docker build -f examples/cannbench/docker/Dockerfile -t corsi-cannbench-runtime:local . # requires Ascend CANN NPU host; see examples/cannbench/README.md"
 
   harbor:
     name: harbor
@@ -182,6 +397,21 @@ examples:
       - README.md
       - recipe.yaml
       - seed/agent/solve.sh
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: docker
+      - kind: docker_image
+        image: debian:bookworm-slim
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "docker pull debian:bookworm-slim && corsi example fetch harbor"
 
   jev_model_rsi:
     name: jev_model_rsi
@@ -197,6 +427,29 @@ examples:
       - README.md
       - jev_4b_model_rsi.yaml
       - harness_model_hybrid.yaml
+    readiness_tier: specialized_hw
+    default_execution_mode: specialized_hw
+    supported_platforms: [linux]
+    smoke_profile: hardware_only
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: nvidia-smi
+      - kind: python_module
+        module: torch
+      - kind: python_module
+        module: transformers
+      - kind: python_module
+        module: peft
+      - kind: python_module
+        module: datasets
+      - kind: file_exists
+        path: examples/jev_model_rsi/datasets/jev_train_pool_110k
+      - kind: env
+        var: CORSI_WORKER_API_KEY
+        optional: true
+    setup_command: "Requires CUDA GPU with PyTorch, Transformers, PEFT, Datasets, and datasets/jev_train_pool_110k; see examples/jev_model_rsi/README.md"
 
   kitchen_coop:
     name: kitchen_coop
@@ -207,10 +460,58 @@ examples:
     dependencies: optional
     target_kind: workspace
     path: examples/kitchen_coop
-    recipe: examples/kitchen_coop/recipe.yaml
+    recipe: examples/kitchen_coop/recipe-local.yaml
     required_files:
       - README.md
-      - recipe.yaml
+      - recipe-local.yaml
+      - recipe-container.yaml
+      - docker/Dockerfile
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: recipe_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: node
+        min_version: "22.13"
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "python -m pip install 'corsi[games]' # or install system Node.js >= 22.13 / set CORSI_NODE"
+    execution_modes:
+      os_light:
+        recipe: examples/kitchen_coop/recipe-local.yaml
+        readiness_tier: zero_container
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: binary
+            name: node
+            min_version: "22.13"
+          - kind: env
+            var: CORSI_MODEL_API_KEY
+            optional: true
+        setup_command: "python -m pip install 'corsi[games]' # or install system Node.js >= 22.13 / set CORSI_NODE"
+      container:
+        recipe: examples/kitchen_coop/recipe-container.yaml
+        dockerfile: examples/kitchen_coop/docker/Dockerfile
+        runtime_image: corsi-kitchen-coop:local
+        readiness_tier: container_image
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: binary
+            name: docker
+          - kind: docker_image
+            image: corsi-kitchen-coop:local
+          - kind: env
+            var: CORSI_MODEL_API_KEY
+            optional: true
+        setup_command: "docker build -f examples/kitchen_coop/docker/Dockerfile -t corsi-kitchen-coop:local ."
 
   paper_refinement:
     name: paper_refinement
@@ -222,9 +523,26 @@ examples:
     target_kind: workspace
     path: examples/paper_refinement
     recipe: examples/paper_refinement/recipe.yaml
+    dockerfile: examples/paper_refinement/docker/Dockerfile
+    runtime_image: paper-tex:min
     required_files:
       - README.md
       - recipe.yaml
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: docker
+      - kind: docker_image
+        image: paper-tex:min
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "docker build -t paper-tex:min examples/paper_refinement/docker"
 
   swebench:
     name: swebench
@@ -237,6 +555,31 @@ examples:
     path: examples/swebench
     required_files:
       - README.md
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    notices:
+      - "官方 SWE-bench 评分需要 Docker 运行测试容器，评分时可能按需拉取镜像"
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: git
+      - kind: binary
+        name: docker
+      - kind: python_module
+        module: swebench
+      - kind: python_module
+        module: pyarrow
+      - kind: python_module
+        module: docker
+      - kind: harness_ready
+        harness: jiuwenswarm
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "uv pip install 'corsi[swebench]' && docker info && corsi example fetch swebench # plus JiuwenSwarm runtime"
 
   swarm_rsi:
     name: swarm_rsi
@@ -255,6 +598,31 @@ examples:
       - jiuwenswarm-session-team-component-smoke.yaml
       - jiuwenswarm-predefined-team-baseline-smoke.yaml
       - jiuwenswarm-predefined-team-component-smoke.yaml
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    notices:
+      - "需要 JiuwenSwarm 运行时和 Docker，官方评分将运行 SWE-bench 测试容器"
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: git
+      - kind: binary
+        name: docker
+      - kind: python_module
+        module: swebench
+      - kind: python_module
+        module: pyarrow
+      - kind: python_module
+        module: docker
+      - kind: harness_ready
+        harness: jiuwenswarm
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "uv pip install 'corsi[swebench]' && docker info && corsi example fetch swarm_rsi # plus JiuwenSwarm runtime"
 
   deep_agent_java_rsi:
     name: deep_agent_java_rsi
@@ -270,6 +638,25 @@ examples:
       - README.md
       - pom.xml
       - corsi/recipe-evolve.yaml
+    readiness_tier: local_venv
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: recipe_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: java
+      - kind: binary
+        name: mvn
+      - kind: file_exists
+        path: examples/deep_agent_java_rsi/target/deep-agent-rsi-0.1.0.jar
+      - kind: file_exists
+        path: examples/deep_agent_java_rsi/corsi/datasets/searchqa/manifest.json
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "Install JDK and Maven (mvn), run mvn package in examples/deep_agent_java_rsi, and run corsi example fetch deep_agent_java_rsi"
 
   tank_arena:
     name: tank_arena
@@ -280,10 +667,58 @@ examples:
     dependencies: optional
     target_kind: workspace
     path: examples/tank_arena
-    recipe: examples/tank_arena/recipe.yaml
+    recipe: examples/tank_arena/recipe-local.yaml
     required_files:
       - README.md
-      - recipe.yaml
+      - recipe-local.yaml
+      - recipe-container.yaml
+      - docker/Dockerfile
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: recipe_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: node
+        min_version: "22.13"
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "python -m pip install 'corsi[games]' # or install system Node.js >= 22.13 / set CORSI_NODE"
+    execution_modes:
+      os_light:
+        recipe: examples/tank_arena/recipe-local.yaml
+        readiness_tier: zero_container
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: binary
+            name: node
+            min_version: "22.13"
+          - kind: env
+            var: CORSI_MODEL_API_KEY
+            optional: true
+        setup_command: "python -m pip install 'corsi[games]' # or install system Node.js >= 22.13 / set CORSI_NODE"
+      container:
+        recipe: examples/tank_arena/recipe-container.yaml
+        dockerfile: examples/tank_arena/docker/Dockerfile
+        runtime_image: corsi-tank-arena:local
+        readiness_tier: container_image
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: binary
+            name: docker
+          - kind: docker_image
+            image: corsi-tank-arena:local
+          - kind: env
+            var: CORSI_MODEL_API_KEY
+            optional: true
+        setup_command: "docker build -f examples/tank_arena/docker/Dockerfile -t corsi-tank-arena:local ."
 
   terminal_bench:
     name: terminal_bench
@@ -296,6 +731,26 @@ examples:
     path: examples/terminal_bench
     required_files:
       - README.md
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    notices:
+      - "需要自行配置固定 manifest.json 与可信 Harbor 桥接程序（CORSI_TB2_BRIDGE_CONFIG）"
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: docker
+      - kind: file_exists
+        path: examples/terminal_bench/manifest.json
+      - kind: env_path_exists
+        var: CORSI_TB2_BRIDGE_CONFIG
+        path_kind: file
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "docker info && corsi example fetch terminal_bench # create examples/terminal_bench/manifest.json and set CORSI_TB2_BRIDGE_CONFIG"
 
   tetris_group:
     name: tetris_group
@@ -306,24 +761,120 @@ examples:
     dependencies: optional
     target_kind: workspace
     path: examples/tetris_group
-    recipe: examples/tetris_group/recipe.yaml
+    recipe: examples/tetris_group/recipe-local.yaml
     required_files:
       - README.md
-      - recipe.yaml
+      - recipe-local.yaml
+      - recipe-container.yaml
+      - docker/Dockerfile
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: recipe_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: node
+        min_version: "22.13"
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "python -m pip install 'corsi[games]' # or install system Node.js >= 22.13 / set CORSI_NODE"
+    execution_modes:
+      os_light:
+        recipe: examples/tetris_group/recipe-local.yaml
+        readiness_tier: zero_container
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: binary
+            name: node
+            min_version: "22.13"
+          - kind: env
+            var: CORSI_MODEL_API_KEY
+            optional: true
+        setup_command: "python -m pip install 'corsi[games]' # or install system Node.js >= 22.13 / set CORSI_NODE"
+      container:
+        recipe: examples/tetris_group/recipe-container.yaml
+        dockerfile: examples/tetris_group/docker/Dockerfile
+        runtime_image: corsi-tetris-group:local
+        readiness_tier: container_image
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: binary
+            name: docker
+          - kind: docker_image
+            image: corsi-tetris-group:local
+          - kind: env
+            var: CORSI_MODEL_API_KEY
+            optional: true
+        setup_command: "docker build -f examples/tetris_group/docker/Dockerfile -t corsi-tetris-group:local ."
 
   werewolf_arena:
     name: werewolf_arena
     title: Werewolf Arena Multi-Agent Game
-    summary: Social deduction role strategy evolution example.
+    summary: Social deduction role strategy evolution. Defaults to local zero-container mode (recipe-local.yaml); optional container 3-backend mode in recipe-container.yaml.
     maturity: Experimental
     distribution: fetch
     dependencies: optional
     target_kind: workspace
     path: examples/werewolf_arena
-    recipe: examples/werewolf_arena/recipe.yaml
+    recipe: examples/werewolf_arena/recipe-local.yaml
     required_files:
       - README.md
-      - recipe.yaml
+      - recipe-local.yaml
+      - recipe-container.yaml
+      - docker/Dockerfile
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: recipe_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: node
+        min_version: "22.13"
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "python -m pip install 'corsi[games]' # or install system Node.js >= 22.13 / set CORSI_NODE"
+    execution_modes:
+      os_light:
+        recipe: examples/werewolf_arena/recipe-local.yaml
+        readiness_tier: zero_container
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: binary
+            name: node
+            min_version: "22.13"
+          - kind: env
+            var: OPENAI_API_KEY
+            optional: true
+        setup_command: "python -m pip install 'corsi[games]' # or install system Node.js >= 22.13 / set CORSI_NODE"
+      container:
+        recipe: examples/werewolf_arena/recipe-container.yaml
+        dockerfile: examples/werewolf_arena/docker/Dockerfile
+        runtime_image: corsi-werewolf-three-backends:local
+        readiness_tier: container_image
+        supported_platforms: [linux, darwin]
+        preflight_probes:
+          - kind: python_version
+            min_version: "3.11"
+          - kind: binary
+            name: docker
+          - kind: docker_image
+            image: corsi-werewolf-three-backends:local
+          - kind: env
+            var: OPENAI_API_KEY
+            optional: true
+        setup_command: "docker build -f examples/werewolf_arena/docker/Dockerfile -t corsi-werewolf-three-backends:local ."
 
   workbuddy_office:
     name: workbuddy_office
@@ -335,10 +886,30 @@ examples:
     target_kind: agent
     path: examples/workbuddy_office
     recipe: examples/workbuddy_office/eval50.yaml
+    runtime_image: workbuddy-office-agent:local
     required_files:
       - README.md
       - eval50.yaml
       - evolution.yaml
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux]
+    smoke_profile: container_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.12"
+      - kind: binary
+        name: git
+      - kind: binary
+        name: docker
+      - kind: docker_image
+        image: workbuddy-office-agent:local
+      - kind: python_module
+        module: httpx
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "uv pip install 'corsi[workbuddy]' && docker build --platform linux/amd64 -f examples/workbuddy_office/jiuwenswarm/Dockerfile -t corsi-jiuwenswarm-office:local . # or provide workbuddy-office-agent:local"
 
   workspace_quickstart:
     name: workspace_quickstart
@@ -356,6 +927,17 @@ examples:
       - task/objective.md
       - seed/solution.py
       - src/benchmark.py
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: offline_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "corsi example fetch workspace_quickstart"
 
   artifact_harness_coevolution:
     name: artifact_harness_coevolution
@@ -373,6 +955,202 @@ examples:
       - src/evaluator.py
       - seed/src/pipeline.py
       - seed/agent_harness/playbook.md
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: offline_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "corsi example fetch artifact_harness_coevolution"
+
+  configured_judge:
+    name: configured_judge
+    title: Configured Judge Binding
+    summary: Declarative deterministic and model-based evaluation plan binding example over the shared judge protocol.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: core
+    target_kind: workspace
+    path: examples/configured_judge
+    runnable_mode: reference_only
+    notices:
+      - "这是代码/脚本参考示例，无一键运行配方，请按 examples/configured_judge/README.md 手动使用"
+    required_files:
+      - README.md
+      - tasks.json
+      - src/gate.py
+      - src/target.py
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: custom_eval
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "corsi example fetch configured_judge"
+
+  humanevalplus_judge:
+    name: humanevalplus_judge
+    title: HumanEval+ Code Judge
+    summary: EvalPlus native execution grading combined with optional frozen model-based code judging.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/humanevalplus_judge
+    runnable_mode: reference_only
+    runtime_image: corsi-evalplus:0.3.1
+    notices:
+      - "这是代码/脚本参考示例，无一键运行配方，请按 examples/humanevalplus_judge/README.md 手动使用"
+    required_files:
+      - README.md
+      - gate.py
+      - target.py
+      - src/gate.py
+      - src/target.py
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: docker
+      - kind: docker_image
+        image: corsi-evalplus:0.3.1
+      - kind: env
+        var: CORSI_MODEL_API_KEY
+        optional: true
+    setup_command: "docker info && corsi example fetch humanevalplus_judge # requires corsi-evalplus:0.3.1 image"
+
+  mind2web:
+    name: mind2web
+    title: Mind2Web Offline Action Prediction
+    summary: Offline step-by-step web action prediction using LocalCommandTarget without browser, Docker, or API keys.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: core
+    target_kind: workspace
+    path: examples/mind2web
+    recipe: examples/mind2web/recipe.yaml
+    required_files:
+      - README.md
+      - recipe.yaml
+      - run.py
+      - summarize.py
+      - seed/run.py
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: offline_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: file_exists
+        path: .cache/mind2web/train_10.json
+    setup_command: "corsi example fetch mind2web # download train_10.json to .cache/mind2web/train_10.json, then run python -m examples.mind2web.run"
+
+  ppteval:
+    name: ppteval
+    title: PPT-Eval Native Evaluation
+    summary: Native Microsoft PPTVerifier evaluation adapter using an isolated Python 3.12 dependency environment.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: workspace
+    path: examples/ppteval
+    runnable_mode: reference_only
+    notices:
+      - "这是代码/脚本参考示例，无一键运行配方，请按 examples/ppteval/README.md 手动使用"
+    required_files:
+      - README.md
+      - evaluate_files.py
+      - fetch_source.py
+      - requirements.lock
+    readiness_tier: local_venv
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: custom_eval
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: file_exists
+        path: .cache/ppteval-venv/bin/python
+      - kind: file_exists
+        path: .cache/ppteval-source
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "uv venv .cache/ppteval-venv --python python3.12 && uv pip install --python .cache/ppteval-venv/bin/python -r examples/ppteval/requirements.lock && .venv/bin/python examples/ppteval/fetch_source.py --output .cache/ppteval-source --tasks 3-002 3-003 3-006 --download-pptx"
+
+  target_bridge:
+    name: target_bridge
+    title: Local and Bridged Targets
+    summary: Reference examples for LocalTarget, LocalCommandTarget, and custom SnapshotTarget bridges.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: core
+    target_kind: workspace
+    path: examples/target_bridge
+    runnable_mode: reference_only
+    notices:
+      - "这是代码/脚本参考示例，无一键运行配方，请按 examples/target_bridge/README.md 手动使用"
+    required_files:
+      - README.md
+      - local.py
+      - src/local.py
+      - seed/run.py
+    readiness_tier: zero_container
+    default_execution_mode: os_light
+    supported_platforms: [linux, darwin]
+    smoke_profile: custom_eval
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+    setup_command: "corsi example fetch target_bridge"
+
+  webarena_verified:
+    name: webarena_verified
+    title: WebArena-Verified Shopping Admin
+    summary: Interactive Shopping Admin browser evaluation using Playwright and an isolated WebArena-Verified evaluator venv.
+    maturity: Experimental
+    distribution: fetch
+    dependencies: optional
+    target_kind: agent
+    default_harness: liteagent
+    path: examples/webarena_verified
+    recipe: examples/webarena_verified/experiment.yaml
+    required_files:
+      - README.md
+      - experiment.yaml
+      - verdicts.py
+    readiness_tier: container_image
+    default_execution_mode: container
+    supported_platforms: [linux, darwin]
+    smoke_profile: container_smoke
+    preflight_probes:
+      - kind: python_version
+        min_version: "3.11"
+      - kind: binary
+        name: docker
+      - kind: python_module
+        module: playwright
+      - kind: file_exists
+        path: .venvs/webarena/bin/python
+      - kind: file_exists
+        path: .venvs/webarena-admin.txt
+      - kind: env
+        var: OPENAI_API_KEY
+        optional: true
+    setup_command: "uv pip install playwright==1.60.0 && python -m playwright install --only-shell chromium && uv venv --python 3.12 .venvs/webarena && uv pip install --python .venvs/webarena/bin/python -r corsi/adapters/benchmark/webarena_verified/requirements.txt # and prepare .venvs/webarena-admin.txt"
 
 configurations:
   hello_world/recipe.yaml: examples/hello_world/recipe.yaml

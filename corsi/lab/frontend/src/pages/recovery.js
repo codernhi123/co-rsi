@@ -289,7 +289,8 @@ export async function guideRecovery(name, detail) {
   $("recoveryTitle").textContent = code === "unknown" ? "需要核对执行状态" : "无法直接恢复运行";
   $("recoveryReason").textContent = detail.recovery?.message || "上次执行未确认退出，请先确认原任务已停止。";
   const draft = $("recoveryDraft");
-  draft.hidden = !item.base || !["archived_failure", "identity", "limit", "prepare", "no_coverage"].includes(code);
+  const canCopy = ["archived_failure", "evaluation_incomplete", "identity", "limit", "prepare", "no_coverage"];
+  draft.hidden = !item.base || !canCopy.includes(code);
   draft.disabled = false;
   const summary = $("recoverySummary");
   const create = $("recoveryCreate");

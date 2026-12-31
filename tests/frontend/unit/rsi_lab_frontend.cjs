@@ -181,6 +181,21 @@ test("unified default route opens Agent Home without hijacking manual or saved L
   assert.equal(run(`location.hash = ''; currentRoute().page`), "runs");
 });
 
+test("the home button respects unsaved settings and works without the assistant", () => {
+  const { run } = app();
+  run(`
+    location.hash = "#/settings";
+    state.modelEditor = { isDirty: () => true };
+    window.confirm = () => false;
+    const clickHome = $("homeButton").listeners.get("click");
+    clickHome();
+  `);
+  assert.equal(run("location.hash"), "#/settings");
+  assert.ok(run("state.modelEditor"));
+  run("state.modelEditor = null; window.rsiLabHost.capabilities.assistant = false; clickHome()");
+  assert.equal(run("location.hash"), "#/runs");
+});
+
 function agent() {
   const { run } = app({ blockedStorage: true });
   run(fs.readFileSync(path.join(__dirname, "../../../corsi/lab/static/assistant-store.js"), "utf8"));
@@ -203,14 +218,24 @@ function agent() {
     history = { replaceState(a,b,url) { location.hash = url; }, pushState(a,b,url) { location.hash = url; } };
     requests = [];
     review = {id:'a'.repeat(32), status:'review', revision:1, can_revise:true, preview:'name: sample'};
-    started = {...review, status:'started', run_name:'run-1', can_revise:false};
+    const cardFor = action => ({thread_id: review.id, proposal_id: action + '-id', status:'pending',
+      action:'run_'+action, config_sha256:'a'.repeat(64), revision:1});
+    review.action_proposal = cardFor('start');
+    started = {...review, status:'started', run_name:'run-1', can_revise:false, action_proposal:null};
     detail = { name:'run-1', status:'running', phase:{attempts_started:2, max_attempts:3, label:'验证'},
       calls:[{stage:'gate',status:'running'}], config:{operators:{gate:'test.Gate'}},
       usage:{summary:{tokens:1000,complete:false}} };
     post = async (path, body) => {
       requests.push({path,body});
-      if (body.action === 'plan') return {...review,revision:(body.revision || 0)+1};
-      started = {...started, revision:body.revision};
+      if (body.action === 'plan') {
+        started.revision = (body.revision || 0)+1;
+        return {...review,revision:started.revision};
+      }
+      if (path === '/api/assistant/proposals') {
+        started = {...started, action_proposal:cardFor(body.action)};
+        return started;
+      }
+      started = {...started, action_proposal:null};
       return started;
     };
     api = async path => path.startsWith('/api/bootstrap?') ? state.catalog : path.startsWith('/api/run?') ? detail : started;
@@ -365,6 +390,31 @@ test("standalone selects a planner once, restores events and keeps model overrid
   assert.equal(run(`act('settings'); location.hash`), "#/settings");
 });
 
+test("an idle conversation hands off without changing thread or losing the proposal", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`window.rsiLabHost = {capabilities:{planners:{default:'liteagent',runtimes:[
+    {id:'liteagent',available:true},{id:'jiuwenswarm',available:true}
+  ]}}};
+  started = {...review,can_switch:true,planner_runtime:"liteagent",history:[{role:"user",text:"规划实验"},
+    {role:"assistant",text:"已提交"}]};
+  post = async(path,body) => {
+    requests.push({path,body});
+    return {...started,revision:2,planner_runtime:body.planner_runtime,
+      history:[...started.history,{role:"harness_switched",text:"已切换助手"}]};
+  };
+  window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  assert.equal(run("model.runtimeLocked"), false);
+  run(`act('runtime','jiuwenswarm')`);
+  await settle();
+  assert.equal(run("requests[0].path"), "/api/assistant/switch");
+  assert.equal(run("requests[0].body.id"), "a".repeat(32));
+  assert.equal(run("model.runtime"), "jiuwenswarm");
+  assert.equal(run("model.messages.at(-1).role"), "harness_switched");
+  assert.equal(run("model.proposal.proposal_id"), "start-id");
+});
+
 test("planner and experiment role overrides travel separately and require a new review", async (t) => {
   const run = agent();
   t.after(() => run("window.rsiAgent.leave()"));
@@ -374,7 +424,8 @@ test("planner and experiment role overrides travel separately and require a new 
     act('new'); act('planner-profile','aux'); act('send','试验')`);
   await settle();
   assert.equal(run("requests[0].body.planner_profile"), "aux");
-  run(`post = async (path,body) => {requests.push({path,body}); return {...review,revision:2}};
+  run(`post = async (path,body) => {requests.push({path,body}); return {...review,revision:2,
+      action_proposal:{...cardFor('start'),proposal_id:'revised-id'}}};
     act('role',{role:'worker',backend:'liteagent',profile:'main'})`);
   await settle();
   assert.equal(run("requests[1].body.revision"), 1);
@@ -382,7 +433,7 @@ test("planner and experiment role overrides travel separately and require a new 
   assert.equal(run(`'planner_profile' in requests[1].body`), false);
   run(`act('start')`);
   await settle();
-  assert.equal(run("requests[2].body.revision"), 2);
+  assert.equal(run("requests[2].path"), "/api/assistant/proposals/revised-id/approve");
 });
 
 test("standalone streams steps, reasoning and reply into an inline live message without exposing raw JSON fences", async (t) => {
@@ -507,6 +558,10 @@ test("Agent revises by version, requires a click, suppresses duplicate starts an
   t.after(() => run("window.rsiAgent.leave()"));
   run(`act('case', 'artifact:cannbench')`);
   await settle();
+  assert.equal(run("model.guide.ready"), true);
+  assert.equal(run("requests.length"), 0);
+  run(`act('case-plan')`);
+  await settle();
   assert.match(run("requests[0].body.prompt"), /CANNBench/);
   assert.equal(run("requests[0].body.template_path"), "artifact:cannbench");
   assert.equal(run("model.preview"), "name: sample");
@@ -519,8 +574,8 @@ test("Agent revises by version, requires a click, suppresses duplicate starts an
   run(`act('start'); act('start')`);
   await settle();
   assert.equal(run("requests.length"), 3);
-  assert.equal(run("requests[2].body.confirm"), true);
-  assert.equal(run("requests[2].body.revision"), 2);
+  assert.equal(run("requests[2].path"), "/api/assistant/proposals/start-id/approve");
+  assert.equal(run("'confirm' in requests[2].body"), false);
   assert.equal(run("model.stage"), "验证");
   assert.equal(run("model.stages.length"), 1);
   assert.equal(run("model.stages[0].tone"), "active");
@@ -558,7 +613,8 @@ test("a branch uses its own run in Agent, including refresh, controls and the li
     const branchName = "assistant-parent-r1-new";
     location.hash = agentRouteForRun(branchName);
     const reads = [];
-    detail = {...detail, name:branchName};
+    detail = {...detail, name:branchName, experiment_uid:"branch-generation"};
+    started = {...started, run_name:branchName, experiment_uid:detail.experiment_uid, control_only:true};
     api = async path => {reads.push(path); return detail};
     window.rsiAgent.enter(state.root, currentRoute().jobId, true, currentRoute().runName)`);
   await settle();
@@ -566,18 +622,70 @@ test("a branch uses its own run in Agent, including refresh, controls and the li
   assert.equal(run("model.home"), false);
   assert.equal(run("location.hash"), "#/agent/run/assistant-parent-r1-new");
   assert.equal(run("model.canStop"), true);
-  run("window.confirm=()=>true; act('stop')");
+  run("act('stop')");
   await settle();
-  assert.equal(run("requests[0].body.name"), "assistant-parent-r1-new");
-  run("detail={...detail,status:'stopped',resume_available:true};act('refresh')");
+  assert.equal(run("requests[0].path"), "/api/assistant/proposals");
+  assert.equal(run("requests[0].body.run_name"), "assistant-parent-r1-new");
+  assert.equal(run("requests[0].body.experiment_uid"), "branch-generation");
+  assert.equal(run("model.proposal.action"), "stop");
+  run("detail={...detail,status:'stopped',resume_available:true};act('proposal',model.proposal)");
   await settle();
   run("act('resume')");
   await settle();
-  assert.equal(run("requests[1].body.name"), "assistant-parent-r1-new");
-  assert.equal(run("reads.every(url=>url.startsWith('/api/run?') && url.endsWith('name='+branchName))"), true);
+  assert.equal(run("requests[1].path"), "/api/assistant/proposals/stop-id/approve");
+  assert.equal(run("requests[2].path"), "/api/assistant/proposals");
+  assert.equal(run("requests[2].body.id"), "a".repeat(32));
+  assert.equal(run("requests[2].body.action"), "resume");
+  assert.equal(run("reads.every(url=>url.startsWith('/api/run?') && url.includes('name='+branchName))"), true);
   run("act('lab')");
   assert.equal(run("location.hash"), "#/runs/assistant-parent-r1-new");
   assert.equal(run("location.hash='#/agent/run/..%2Fother';currentRoute().page"), "runs");
+});
+
+test("a control-only conversation can choose a planner on its first question after reload", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`state.harnesses = {items:[{id:'liteagent',connected:true,ready:['planner']}]};
+    started = {...started,control_only:true,can_chat:true};
+    window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  assert.equal(run("model.runtimeLocked"), false);
+  run(`act("model", "planner-test"); act("send", "结果如何？")`);
+  await settle();
+  assert.equal(run("requests[0].body.planner_runtime"), "liteagent");
+  assert.equal(run("requests[0].body.planner_model"), "planner-test");
+  assert.equal(run("requests[0].body.id"), "a".repeat(32));
+});
+
+test("reopening a detached conversation preserves the last answer and shows the archive notice", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`started = {id:started.id, status:"archived", message:"原实验已移除", history:[
+      {role:"user",text:"结果如何？"}, {role:"assistant",text:"最后一条答复"}
+    ]};
+    window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  assert.equal(run("model.messages.map(row=>row.text).join('|')"), "结果如何？|最后一条答复|原实验已移除");
+  assert.equal(run("model.canResume"), false);
+});
+
+test("an open conversation cannot follow a new experiment using the same name", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`started.experiment_uid = "first";
+    detail.calls = [{call_id:"c1", details_available:true}];
+    const reads = [];
+    api = async path => { reads.push(path); return path.startsWith('/api/run?') ? detail : started; };
+    window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  assert.match(run("reads.at(-1)"), /experiment_uid=first/);
+  await run("act('record',{callId:'c1',part:'result',offset:0})");
+  assert.match(run("reads.at(-1)"), /call-record.*experiment_uid=first/);
+  await run(`api = async () => { throw Object.assign(new Error("原实验已移除"),{code:"EXPERIMENT_CHANGED"}); };
+    act("monitor-refresh")`);
+  assert.equal(run("model.runName"), "");
+  assert.equal(run("model.canStop"), false);
+  assert.match(run("model.messages.at(-1).text"), /原实验已移除/);
 });
 
 test("Agent opens a branch with its own benchmark and execution bindings without a planning session", async (t) => {
@@ -703,6 +811,93 @@ test("detail and records navigation return to the same run even without a planni
   assert.equal(run("location.hash"), "#/runs/branch-42");
 });
 
+test("started native conversations keep the run and send follow-ups to the same assistant", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`started.can_chat = true;
+    post = async (path, body) => {
+      requests.push({path, body});
+      started = {...started, revision:body.revision + 1, history:[{role:'assistant',text:'结合验证集分析'}]};
+      return {...started, status:'planning'};
+    };
+    window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  run(`act('send','为什么失败了？')`);
+  await settle();
+  assert.equal(run("requests[0].body.id"), run("started.id"));
+  assert.equal(run("requests[0].body.prompt"), "为什么失败了？");
+  assert.equal(run("model.runName"), "run-1");
+  assert.equal(run("model.messages.at(-1).text"), "结合验证集分析");
+  run(`act('send','继续')`);
+  await settle();
+  assert.equal(run("requests[1].body.revision"), 2);
+  for (const prompt of ["进度", "现在进度怎么样", "目前实验进度如何？", "目前一共多少题"]) {
+    run(`act('send','${prompt}')`);
+    await settle();
+    assert.equal(run("requests.at(-1).body.prompt"), prompt);
+    assert.equal(run("requests.at(-1).body.id"), run("started.id"));
+  }
+  run(`act('send','现在进度怎么样，为什么这么慢？')`);
+  await settle();
+  assert.equal(run("requests.at(-1).body.prompt"), "现在进度怎么样，为什么这么慢？");
+});
+
+test("opening an experiment record restores only its bound conversation", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`detail.conversation = {...started, can_chat:true, history:[{role:'assistant', text:'原实验已启动'}]};
+    window.rsiAgent.enter(state.root, '', true, 'run-1')`);
+  await settle();
+  assert.equal(run("model.canChat"), true);
+  assert.equal(run("model.messages.some(entry => entry.text === '原实验已启动')"), true);
+  run(`act('send','解释一下刚才的验证结果')`);
+  await settle();
+  assert.equal(run("requests[0].body.id"), run("started.id"));
+});
+
+test("a proposed action is bound to the reviewed revision and waits for explicit confirmation", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`started = {...review, proposal:"start",can_chat:true};
+    window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  run(`act('proposal', {...model.proposal, proposal_id:"obsolete"})`);
+  assert.equal(run("requests.length"), 0);
+  run(`act('proposal', model.proposal); act('proposal', model.proposal)`);
+  await settle();
+  assert.equal(run("requests.length"), 1);
+  assert.equal(run("requests[0].path"), "/api/assistant/proposals/start-id/approve");
+  assert.equal(run("requests[0].body.id"), "a".repeat(32));
+});
+
+test("draft undo submits only the reviewed revision and digest", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`started = {...review,can_undo:true,draft_sha256:"current", changed_lines:[2]};
+    window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  assert.equal(run("model.changedLines[0]"), 2);
+  run("act('undo');act('undo')");
+  await settle();
+  assert.equal(run("requests.length"), 1);
+  assert.equal(run("requests[0].path"), "/api/assistant/drafts/undo");
+  assert.equal(run("requests[0].body.base_sha256"), "current");
+  assert.equal(run("requests[0].body.revision"), 1);
+});
+
+test("a dismissed stop proposal persists the rejection and cannot issue a control request", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`started.action_proposal=cardFor("stop"); window.rsiAgent.enter(state.root, started.id, true)`);
+  await settle();
+  run(`const previous = model.proposal; act('dismiss-proposal', previous); act('proposal', previous)`);
+  await settle();
+  run(`act('proposal', previous)`);
+  assert.equal(run("model.proposal"), null);
+  assert.equal(run("requests.length"), 1);
+  assert.equal(run("requests[0].path"), "/api/assistant/proposals/stop-id/reject");
+});
+
 test("Agent controls use the bound run, require confirmation and do not map pause to stop", async (t) => {
   const run = agent();
   t.after(() => run("window.rsiAgent.leave()"));
@@ -715,18 +910,24 @@ test("Agent controls use the bound run, require confirmation and do not map paus
     run("window.rsiAssistantStore.getConversation(state.root, started.id).at(-1).text"),
     run("model.messages.at(-1).text"),
   );
-  run(`window.confirm = () => false; act('stop'); window.confirm = () => true;
-    act('send','不要停止'); act('send','暂停'); act('resume')`);
+  run(`act('send','不要停止'); act('send','暂停'); act('resume')`);
   assert.equal(run("requests.length"), 0);
-  run(`detail = {...detail, status:'stopped', resume_available:true}; act('send','停止实验')`);
+  run(`act('send','停止实验')`);
   await settle();
-  assert.equal(run("requests[0].path"), "/api/stop");
-  assert.equal(run("requests[0].body.name"), "run-1");
+  assert.equal(run("requests[0].path"), "/api/assistant/proposals");
+  assert.equal(run("requests[0].body.action"), "stop");
+  assert.equal(run("requests[0].body.id"), "a".repeat(32));
+  run(`detail = {...detail, status:'stopped', resume_available:true}; act('proposal', model.proposal)`);
+  await settle();
+  assert.equal(run("requests[1].path"), "/api/assistant/proposals/stop-id/approve");
   assert.equal(run("model.canResume"), true);
   run(`act('send','继续运行')`);
   await settle();
-  assert.equal(run("requests[1].path"), "/api/resume");
-  assert.equal(run("requests[1].body.confirm"), true);
+  assert.equal(run("requests[2].path"), "/api/assistant/proposals");
+  assert.equal(run("requests[2].body.action"), "resume");
+  run(`act('proposal', model.proposal)`);
+  await settle();
+  assert.equal(run("requests[3].path"), "/api/assistant/proposals/resume-id/approve");
 });
 
 test("late replies cannot rebind a different workspace or resurrect a discarded plan", async (t) => {
@@ -1705,6 +1906,26 @@ test("host bridge forwards resume and event pagination over the registered RPC",
   assert.equal(requests[0].params.path, "/api/resume");
   assert.equal(requests[1].params.path, "/api/events");
   assert.equal(requests[2].params.path, "/api/call-record");
+  const id = "a".repeat(32);
+  const post = { method: "POST", body: JSON.stringify({ id }) };
+  const root = "/api/assistant";
+  await sandbox.window.fetch(`${root}/threads`);
+  await sandbox.window.fetch(`${root}/events?id=${id}&after_seq=5`);
+  assert.equal(requests.at(-1).params.query.after_seq, "5");
+  for (const route of [
+    "threads/delete",
+    "drafts/undo",
+    "proposals",
+    `proposals/${id}/approve`,
+    `proposals/${id}/reject`,
+  ]) {
+    await sandbox.window.fetch(`${root}/${route}`, post);
+    assert.equal(requests.at(-1).params.path, `${root}/${route}`);
+    assert.equal(requests.at(-1).params.body.id, id);
+  }
+  await assert.rejects(sandbox.window.fetch(`${root}/proposals/${id}/approve`), /拒绝访问/);
+  await assert.rejects(sandbox.window.fetch(`${root}/proposals/invalid/approve`, post), /拒绝访问/);
+  await assert.rejects(sandbox.window.fetch(`${root}/proposals/${id}/execute`, post), /拒绝访问/);
 });
 
 test("scope rendering consumes the fixed path and ignores responses from the previous template", async () => {
@@ -2058,18 +2279,18 @@ test("each new root edge gets its own point color even in a later round", () => 
   assert.notEqual(fills[4], fills[1]);
   assert.notEqual(fills[4], fills[2]);
   const shipped = fs.readFileSync(path.join(__dirname, "../../../corsi/lab/static/index.html"), "utf8");
-  assert.match(shipped, /app\.js\?v=20261226-reviewed-plan/);
-  assert.match(shipped, /host-bridge\.js\?v=20261225-unified/);
-  assert.match(shipped, /assistant-store\.js\?v=20261228-history/);
-  assert.match(shipped, /agent\.js\?v=20261228-harness/);
-  assert.match(shipped, /agent-view\.js\?v=20261226-keep-view/);
-  assert.match(shipped, /experiment-assistant\.js\?v=20261228-reopen/);
-  assert.match(shipped, /styles\.css\?v=20261223-retry/);
+  assert.match(shipped, /app\.js\?v=20261229-home/);
+  assert.match(shipped, /host-bridge\.js\?v=20261229-experiments/);
+  assert.match(shipped, /assistant-store\.js\?v=20261229-tables/);
+  assert.match(shipped, /agent\.js\?v=20261229-home/);
+  assert.match(shipped, /agent-view\.js\?v=20261229-tables/);
+  assert.match(shipped, /experiment-assistant\.js\?v=20261229-experiments/);
+  assert.match(shipped, /styles\.css\?v=20261229-home/);
   assert.doesNotMatch(shipped, /data-(nav|page)="overview"|id="recentRuns"/);
   assert.equal(shipped.match(/data-nav="runs"/g).length, 1);
   const ids = Array.from(shipped.matchAll(/\sid="([^"]+)"/g), (match) => match[1]);
   assert.equal(new Set(ids).size, ids.length, "shared navigation must not reuse detail panel IDs");
-  assert.match(shipped, /model-settings\.js\?v=20261228-directory/);
+  assert.match(shipped, /model-settings\.js\?v=20261229-models/);
 });
 
 test("custom node inspector opens on hover, escapes content and stays within viewport", () => {
@@ -2186,6 +2407,20 @@ test("archived failure without checkpoints can preview a new draft without launc
   assert.equal(run("location.hash"), "#/new", element("recoverySummary").textContent);
   assert.match(run("activeYaml().content"), /^name: source-copy-/);
   assert.equal(element("confirmRun").checked, false);
+});
+
+test("a stopped frozen evaluation offers a new draft without querying checkpoints or restarting", async () => {
+  const { element, run } = app();
+  element("recoveryDialog").showModal = function () {
+    this.open = true;
+  };
+  await run(`state.selected='source'; state.detail={name:'source',status:'stopped',resume_available:false,
+    job:{experiment:'original.yaml'}, recovery:{code:'evaluation_incomplete',message:'冻结评测已归档'}};
+    const actions=[]; post=async path=>actions.push(path); resumeSelected()`);
+  assert.equal(element("recoveryReason").textContent, "冻结评测已归档");
+  assert.equal(element("recoveryCreate").hidden, true);
+  assert.equal(element("recoveryDraft").hidden, false);
+  assert.equal(run("actions.length"), 0);
 });
 
 test("unknown execution only shows inspection advice without querying checkpoints or restarting", async () => {
@@ -2492,7 +2727,8 @@ test("baseline, terminal and non-paper runs keep their own controls and progress
     renderPipeline({...unfinished,status:'failed'});`);
   assert.doesNotMatch(element("pipeline").innerHTML, /stage active|1 运行/);
   run("renderPipeline({...unfinished,config:{max_attempts:0}})");
-  assert.equal(element("pipeline").innerHTML, "");
+  assert.match(element("pipeline").innerHTML, /数据准备.*版本初始化.*最终评测/);
+  assert.doesNotMatch(element("pipeline").innerHTML, /GATE|运行中/);
   assert.equal(run("hasPaperView({job:{kind:'artifact'},config:{scenario:'tank_arena'}})"), false);
   assert.equal(run("hasPaperView({job:{kind:'artifact'},config:{scenario:'paper_refinement'}})"), true);
 });
@@ -2926,10 +3162,41 @@ test("cached Agent cards follow Harness changes without reloading templates", as
   assert.equal(run("reads"), 0);
   run(`setConnection(true);
     api = async () => ({ ...state.catalog, harnesses: {items:state.harnesses.items.slice(0,1)} });
-    act("case", "examples/searchqa/recipe.yaml")`);
+    act("case", "examples/searchqa/recipe.yaml");
+    act("case-plan")`);
   await settle();
   assert.match(run("model.caseChecks[0].label"), /缺 1 项/);
   assert.equal(run("requests.length"), 0);
+});
+
+test("local game cards use their artifact runner even when optimizing a Harness", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  await run(`api = async () => ({experiments:[{...state.catalog.experiments[0],
+    path:'artifact:werewolf_arena', benchmark:'werewolf_arena', optimization_objects:['harness'], backend:null,
+    preflight:{docker_required:false, docker:null, missing_images:[], missing_environment:[]}}]});
+    act('case','artifact:cannbench');
+    act('case-plan')`);
+  assert.equal(run("model.caseChecks[0].path"), "artifact:werewolf_arena");
+  assert.equal(run("model.caseChecks[0].ready"), true);
+});
+
+test("dual mode cards recheck the selected runtime and pin it to the plan", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  await run(`const ready = {docker_required:true,docker:true,missing_images:[],missing_environment:[]};
+    state.catalog.experiments = [{path:'artifact:game',benchmark:'game',execution_mode:'os_light',
+      execution_modes:[{mode:'os_light'},{mode:'container'}],
+      preflight:{...ready,docker_required:false,issues:['需要 Node.js']},mode_preflight:{container:ready}}];
+    api = async () => state.catalog;
+    act('case','artifact:game')`);
+  assert.match(run("model.guide.issues.join()"), /Node.js/);
+  run("act('case-mode','container')");
+  assert.equal(run("model.guide.ready"), true);
+  assert.equal(run("requests.length"), 0);
+  await run("act('case-plan')");
+  assert.equal(run("requests[0].body.execution_mode"), "container");
+  assert.equal(run("requests[0].body.template_path"), "artifact:game");
 });
 
 test("case preflight blocks stale ready cards and never plans when rechecking", async (t) => {
@@ -2939,12 +3206,121 @@ test("case preflight blocks stale ready cards and never plans when rechecking", 
   await run(`const base = state.catalog.experiments[0];
     api = async path => ({experiments:[{...base, runner:'cannbench-product',
       missing:['CANNBENCH_ROOT','CORSI_CANNBENCH_PASSWORD','corsi-cannbench-runtime:local']}]});
-    act('case', 'artifact:cannbench')`);
+    act('case', 'artifact:cannbench');
+    act('case-plan')`);
   assert.match(run("model.caseChecks[0].label"), /缺 3 项/);
   assert.match(run("model.caseChecks[0].issues.join()"), /env.rsi-lab.*credentials.env.*corsi-cannbench-runtime/);
   await run(`api = async () => state.catalog; act('case-refresh')`);
   assert.equal(run("model.caseChecks[0].ready"), true);
   assert.equal(run("requests.length"), 0);
+});
+
+test("host case skips Docker but still checks required environment", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  await run(`const check = {docker_required:false,docker:null,missing_images:[],missing_environment:['MODEL_NAME']};
+    state.catalog.experiments = [{path:'demo',backend:'liteagent',benchmark:'searchqa',optimization_objects:['harness'],preflight:check}];
+    api = async () => state.catalog;
+    act('case','demo')`);
+  assert.equal(run("model.guide.label"), "缺少运行配置");
+  assert.doesNotMatch(run("model.guide.issues.join()"), /Docker/);
+  await run("check.missing_environment = []; act('case-refresh')");
+  assert.equal(run("model.caseChecks[0].ready"), true);
+});
+
+test("SWE-Bench explains Docker for grading and rechecks without a runner image", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`const check = {grading_requires_docker:true,grading_image_policy:'on_demand',usage_source:'local_acp',docker_required:true,docker:false,missing_images:[],missing_environment:[]};
+    state.catalog.experiments = [{path:'demo',backend:'jiuwenswarm',benchmark:'swebench',preflight:check}];
+    api = async () => state.catalog;
+    act('case','demo')`);
+  assert.match(run("model.caseChecks[0].strategy"), /官方评分需要 Docker/);
+  assert.match(run("model.caseChecks[0].strategy"), /Token 由 Agent 上报/);
+  assert.equal(run("model.guide.label"), "Docker 不可用");
+  assert.match(run("model.guide.issues.join()"), /官方评分需要 Docker/);
+  await run("check.docker = true; check.workspace_issue = '需要本地 ACP Target'; act('case-refresh')");
+  assert.equal(run("model.guide.label"), "Git 工作区未就绪");
+  assert.match(run("model.guide.issues.join()"), /本地 ACP Target/);
+  await run("delete check.workspace_issue; act('case-refresh')");
+  assert.equal(run("model.caseChecks[0].ready"), true);
+  assert.equal(run("model.caseChecks[0].label"), "基础环境已就绪");
+  assert.match(run("model.caseChecks[0].strategy"), /评分时按需下载镜像/);
+  await run("check.grading_image_policy = 'local'; act('case-refresh')");
+  assert.match(run("model.caseChecks[0].strategy"), /需预装评分镜像/);
+  assert.doesNotMatch(run("model.caseChecks[0].strategy"), /下载/);
+  assert.equal(run("requests.length"), 0);
+});
+
+test("SWE-Bench dependency issues surface setupCommand without online install", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`const check = {grading_requires_docker:true,docker_required:true,docker:true,
+      missing_images:[],missing_environment:[],python_issues:['pyarrow>=16（未安装）','swebench==4.1.0（当前 3.0）'],
+      setup_command:"pip install 'corsi[swebench]'"};
+    state.catalog.experiments = [{path:'demo',backend:'jiuwenswarm',benchmark:'swebench',preflight:check}];
+    act('case','demo')`);
+  assert.equal(run("model.guide.label"), "Python 依赖未就绪");
+  assert.match(run("model.guide.issues.join()"), /pyarrow.*swebench==4.1.0/);
+  assert.equal(run("model.guide.installSwebench"), undefined);
+  assert.equal(run("model.guide.setupCommand"), "pip install 'corsi[swebench]'");
+  await run("act('case-install')");
+  assert.equal(run("requests.length"), 0);
+});
+
+test("agent-view guards approval buttons via proposalActionLabel and syncApprovalButtons", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../../../corsi/lab/static/agent-view.js"), "utf8");
+  assert.match(source, /function proposalActionLabel\(model\)/);
+  assert.match(source, /function syncApprovalButtons\(model\)/);
+  assert.match(source, /confirmProposal\.disabled\s*=\s*!label\s*\|\|\s*ackBlocked\s*\|\|\s*executing/);
+  assert.match(source, /startBtn\.disabled\s*=\s*!model\?\.canStart\s*\|\|\s*ackBlocked\s*\|\|\s*executing/);
+  assert.match(source, /ack\.addEventListener\("change",\s*\(\)\s*=>\s*\{\s*syncApprovalButtons\(currentModel\);/);
+  assert.doesNotMatch(source, /case-install/);
+});
+
+test("manual grading requirement does not imply a CO-RSI runner image", () => {
+  const { run, element } = app();
+  run(`state.catalog = {experiments:[{path:'demo',preflight:{grading_requires_docker:true,grading_image_policy:'on_demand',usage_source:'local_acp'}}]};
+    $('baseSelect').value = 'demo';
+    state.health = {docker_available:true, image_count:0};
+    refreshImageHealth()`);
+  assert.match(element("configHint").innerHTML, /官方评分需要 Docker/);
+  assert.match(element("configHint").innerHTML, /未经网关核验/);
+  assert.match(element("configHint").innerHTML, /评分时按需下载镜像/);
+  assert.doesNotMatch(element("configHint").innerHTML, /无 CO-RSI 镜像/);
+});
+
+test("manual setup shows the selected workspace failure even with Docker ready", () => {
+  const { run, element } = app();
+  run(`state.catalog = {experiments:[
+    {path:'restricted',preflight:{grading_requires_docker:true,workspace_issue:'本地 ACP 无法保证 <max_calls>'}},
+    {path:'local',preflight:{grading_requires_docker:true}}
+  ]};
+  state.health = {docker_available:true};
+  $('baseSelect').value = 'restricted';
+  refreshImageHealth()`);
+  assert.match(element("configHint").innerHTML, /Git 工作区未就绪.*本地 ACP 无法保证 &lt;max_calls&gt;/);
+  assert.match(element("configHint").innerHTML, /Docker 就绪/);
+  run("$('baseSelect').value = 'local'; refreshImageHealth()");
+  assert.doesNotMatch(element("configHint").innerHTML, /Git 工作区未就绪|max_calls/);
+});
+
+test("manual image selection keeps host default and only shows relevant Docker status", () => {
+  const { run, element } = app();
+  run(`state.catalog = {experiments:[{path:'demo'}]};
+    $('baseSelect').value = 'demo';
+    state.health = {docker_available:false, docker_error:'offline'};
+    renderImagePicker([{name:'corsi-cannbench-runtime:local'}]);
+    refreshImageHealth()`);
+  assert.equal(element("imageInput").value, "");
+  assert.doesNotMatch(element("configHint").innerHTML, /Docker/);
+  assert.match(element("configHint").innerHTML, /模型凭证/);
+  assert.equal(element("ticker").title, "");
+  run(`$('imageInput').value = 'runner'; renderImagePicker([]); refreshImageHealth()`);
+  assert.equal(element("imageInput").value, "runner");
+  assert.match(element("configHint").innerHTML, /Docker 缺失/);
+  run(`$('imageInput').value = ''; currentBase().case_images = ['worker']; refreshImageHealth()`);
+  assert.match(element("configHint").innerHTML, /Docker 缺失/);
 });
 
 test("case cards require fresh Docker evidence before planning", async (t) => {
@@ -2953,7 +3329,8 @@ test("case cards require fresh Docker evidence before planning", async (t) => {
   await run(`const row = state.catalog.experiments[0];
     let check = {...row.preflight, missing_images:['kitchen:local'], build:'docker build example'};
     api = async () => ({experiments:[{...row,preflight:check}]});
-    act('case','artifact:cannbench')`);
+    act('case','artifact:cannbench');
+    act('case-plan')`);
   assert.match(run("model.guide.issues.join()"), /kitchen:local.*docker build example/);
   await run(`check = {...row.preflight,docker:false}; act('case-refresh')`);
   assert.equal(run("model.guide.label"), "Docker 不可用");
@@ -2972,11 +3349,11 @@ test("case cards require fresh Docker evidence before planning", async (t) => {
 test("case preflight rejects check failures and a late response after leaving", async (t) => {
   const run = agent();
   t.after(() => run("window.rsiAgent.leave()"));
-  await run(`api = async () => {throw Error('offline')}; act('case', 'artifact:cannbench')`);
+  await run(`api = async () => {throw Error('offline')}; act('case', 'artifact:cannbench'); act('case-plan')`);
   assert.equal(run("model.guide.label"), "待复查");
   await run(`api = async () => state.catalog; act('case-refresh')`);
   run(`api = () => new Promise(resolve => finish = resolve); act('case', 'artifact:cannbench');
-    window.rsiAgent.leave(); finish(state.catalog)`);
+    act('case-plan'); window.rsiAgent.leave(); finish(state.catalog)`);
   await settle();
   assert.equal(run("requests.length"), 0);
 });
@@ -3065,10 +3442,72 @@ test("unregistered case labels use the scenario or benchmark without leaking rec
 test("case refresh cannot silently substitute another recipe for the selected benchmark", async (t) => {
   const run = agent();
   t.after(() => run("window.rsiAgent.leave()"));
-  await run(`api = async () => ({experiments:[{...state.catalog.experiments[0],path:'replacement'}]});
+  run(`api = async () => ({experiments:[{...state.catalog.experiments[0],path:'replacement'}]});
     act('case','artifact:cannbench')`);
+  await run("act('case-plan')");
   assert.equal(run("model.guide.label"), "模板已变更");
   assert.equal(run("requests.length"), 0);
+});
+
+test("unified case panel surfaces notices and merges probe issues with image build hints", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  await run(`const base = state.catalog.experiments[0];
+    state.catalog.experiments = [{...base, benchmark:'aime', path:'examples/aime/recipe.yaml',
+      preflight:{docker_required:false, docker:null, missing_images:[], missing_environment:[],
+        notices:['正式批准并启动实验时，若本机尚无缓存将自动联网下载评测数据']}}];
+    api = async () => state.catalog;
+    act('case','examples/aime/recipe.yaml')`);
+  assert.equal(run("model.guide.ready"), true);
+  assert.equal(run("model.guide.label"), "本地就绪 · 首次需联网");
+  assert.equal(run("model.guide.notices[0]"), "正式批准并启动实验时，若本机尚无缓存将自动联网下载评测数据");
+  assert.equal(run("requests.length"), 0);
+
+  await run(`state.catalog.experiments = [{...base, benchmark:'aime', path:'examples/aime/recipe.yaml',
+      preflight:{docker_required:true, docker:true, missing_images:['appworld:local'],
+        build:'docker build -t appworld:local .', missing_environment:[], issues:['缺少 Python 模块 openpyxl']}}];
+    act('case-refresh')`);
+  const merged = run("model.guide.issues.join(' | ')");
+  assert.match(merged, /openpyxl/);
+  assert.match(merged, /appworld:local/);
+  assert.match(merged, /docker build -t appworld:local/);
+
+  await run(`state.catalog.experiments = [{...base, benchmark:'aime', path:'examples/aime/recipe.yaml',
+      preflight:{docker_required:true, docker:true, missing_images:['appworld:local'],
+        build:'docker build -t appworld:local .', missing_environment:[], issues:['缺少本地 Docker 镜像：appworld:local']}}];
+    act('case-refresh')`);
+  assert.equal(run("model.guide.label"), "缺少运行镜像");
+  assert.equal(run("model.guide.issues.filter(i => i.includes('appworld:local')).length"), 2);
+});
+
+test("manual config and gallery display and block missing_images and missing_environment", async () => {
+  const { run, element } = app();
+  run(`const writes = [];
+    post = async (url, payload) => { writes.push({url, payload}); return {}; };
+    state.catalog = {experiments:[{path:'demo', benchmark:'tank_arena', optimization_objects:['artifact'],
+      preflight:{docker_required:true, docker:true, missing_images:['demo:local'],
+        missing_environment:['DEMO_TOKEN'], notices:['需要联网拉数']}}]};
+    $('baseSelect').value = 'demo';
+    state.health = {docker_available:true};
+    refreshImageHealth()`);
+  const hint = element("configHint").innerHTML;
+  assert.match(hint, /缺少镜像：demo:local/);
+  assert.match(hint, /缺少环境变量：DEMO_TOKEN/);
+  assert.match(hint, /需要联网拉数/);
+  run("$('confirmRun').checked = true; $('expName').value = 'demo-run'");
+  await run("createAndRun()");
+  assert.equal(run("writes.filter(c => c.url === '/api/start').length"), 0);
+
+  const tankPreset = run("GALLERY_PRESETS.find(item => item.caseId === 'tank-arena')");
+  assert.equal(tankPreset.image, undefined);
+  run(`state.gallery = GALLERY_PRESETS.find(item => item.caseId === 'tank-arena');
+    state.catalog.experiments[0].path = 'artifact:tank_arena';
+    $('baseSelect').value = 'artifact:tank_arena';
+    $('confirmRun').checked = true;
+    updateGalleryDependencies()`);
+  assert.equal(run("galleryRunBlocked()"), true);
+  assert.match(element("galleryDependencies").textContent, /demo:local/);
+  assert.match(element("galleryDependencies").textContent, /DEMO_TOKEN/);
 });
 
 test("orbit separates baseline from current round and hides evolution for evaluation only", async (t) => {
@@ -3091,7 +3530,10 @@ test("orbit separates baseline from current round and hides evolution for evalua
   assert.doesNotMatch(run("model.monitor.orbit.byStage.rollout.join()"), /old/);
   assert.equal(run('model.stages.find(s=>s.stage==="rollout").tone'), "active");
   await run(`detail.optimization_flow='evaluation'; act('monitor-refresh')`);
-  assert.equal(run("model.monitor.orbit.enabled"), false);
+  assert.equal(run("model.monitor.orbit.enabled"), true);
+  assert.equal(run("model.monitor.orbit.evaluationOnly"), true);
+  assert.equal(run("model.monitor.orbit.history.tabs.length"), 0);
+  assert.equal(run("model.monitor.orbit.panels.gate"), undefined);
   assert.equal(run("requests.length"), 0);
 });
 
@@ -3271,6 +3713,13 @@ function beeHarness({ runtime = "plugin", assistant = true, page = "new" } = {})
   const calls = [];
   const reviewJob = {
     id: "b".repeat(32),
+    action_proposal: {
+      proposal_id: "bee-id",
+      thread_id: "b".repeat(32),
+      action: "run_start",
+      config_sha256: "a".repeat(64),
+      status: "pending",
+    },
     status: "review",
     revision: 1,
     can_revise: true,
@@ -3292,6 +3741,8 @@ function beeHarness({ runtime = "plugin", assistant = true, page = "new" } = {})
       createElement: (tag) => {
         const child = {
           tag,
+          localName: tag,
+          classList: { add() {} },
           className: "",
           textContent: "",
           children: [],
@@ -3346,7 +3797,7 @@ function beeHarness({ runtime = "plugin", assistant = true, page = "new" } = {})
     },
     post: async (url, body) => {
       calls.push({ method: "POST", url, body });
-      if (body.action === "start")
+      if (url.endsWith("/approve"))
         return { ...reviewJob, status: "started", run_name: "assistant-run-1", can_revise: false };
       return reviewJob;
     },
@@ -3466,8 +3917,8 @@ test("WorkSwarm plugin #/new shows the bee and shares assistant-store for plan, 
 
   // Confirming run starts via shared store and navigates to run detail route.
   await makeEl("assistantRun").listeners.get("click")();
-  assert.equal(calls[2].body.action, "start");
-  assert.equal(calls[2].body.confirm, true);
+  assert.equal(calls[2].url, "/api/assistant/proposals/bee-id/approve");
+  assert.equal("confirm" in calls[2].body, false);
   assert.equal(run("location.hash"), "#/runs/assistant-run-1");
   assert.equal(makeEl("experimentAssistant").open, false);
 });
@@ -3583,6 +4034,7 @@ test("act(new) in agent.js clears #experimentBee in the same workspace", async (
   const clearedEvents = [];
   agentRun("window.rsiAssistantStore = null");
   const fakeStore = {
+    pendingProposal: () => null,
     storedJobId: () => "d".repeat(32),
     clearJob(root, source) {
       clearedEvents.push({ root, source });
@@ -3624,6 +4076,38 @@ test("restoring streamed text replaces the partial reply in the Agent and the be
   run(`store.setConversation(state.root,review.id,partial);
     store.commitJob(state.root,completed,'bee')`);
   assert.equal(run("store.getConversation(state.root,review.id).map(m=>m.text).join('/')"), "需求/完整回答");
+});
+
+test("reopening or losing an approval response rechecks the card without replaying it", async () => {
+  for (const runtime of ["standalone", "plugin"]) {
+    const { context, makeEl, run, reviewJob } = beeHarness({ runtime });
+    const open = () => makeEl("experimentBee").listeners.get("click")({ detail: 0 });
+    const button = makeEl("assistantRun");
+    run('window.rsiAssistantStore.rememberJob("/project","b".repeat(32))');
+    open();
+    await settle();
+    assert.equal(button.disabled, false);
+    makeEl("assistantClose").listeners.get("click")();
+    open();
+    assert.equal(button.disabled, true);
+    assert.equal(makeEl("assistantReject").disabled, true);
+    await settle();
+    let attempts = 0;
+    context.post = async () => {
+      attempts++;
+      throw new Error("response lost");
+    };
+    context.api = async () => ({
+      ...reviewJob,
+      status: "started",
+      run_name: "already-started",
+      action_proposal: { ...reviewJob.action_proposal, status: "executed" },
+    });
+    await button.listeners.get("click")();
+    assert.equal(button.hidden, true);
+    await button.listeners.get("click")();
+    assert.equal(attempts, 1);
+  }
 });
 
 test("a late status read cannot restore confirmation after a shared launch", async () => {
@@ -3807,4 +4291,163 @@ test("standalone bee keeps the running experiment bound when asking for progress
   assert.equal(calls[0].method, "GET");
   assert.match(run('window.rsiAssistantStore.getConversation("/project","b".repeat(32))[1].text'), /运行中/);
   assert.equal(makeEl("assistantOpenHome").href, "#/agent/" + "b".repeat(32));
+});
+
+test("evaluation monitor shares stage evidence, actual test progress and bounded activity", async (t) => {
+  const run = agent();
+  t.after(() => run("window.rsiAgent.leave()"));
+  run(`detail={name:detail.name,status:"running",job:{evaluate_only:true,current_step:"prepare"},
+    config:{counts:{train:2,val:1,test:1},primary_metric:"correct"},phase:{attempts_started:0}};
+    window.rsiAgent.enter(state.root,started.id,true)`);
+  await settle();
+  assert.equal(run("model.stages[0].tone"), "active");
+  assert.equal(run("model.metrics.length"), 0);
+  await run(`detail.job.current_step="run"; detail.phase.has_preparation=true; act("monitor-refresh")`);
+  assert.equal(run("model.stages.map(s=>s.tone).join()"), "done,active,");
+  await run(`detail.evaluation_progress=[
+    {split:"test",snapshot_id:"snap",evaluated_questions:0,question_count:1},
+    {split:"test",is_probe:true,evaluated_questions:1,question_count:3}];
+    detail.events=Array(40).fill({kind:"agent_tool_started",tool_kind:"search",message:"hidden"});
+    act("monitor-refresh")`);
+  assert.equal(run("model.stages.map(s=>s.tone).join()"), "done,done,active");
+  assert.equal(run("model.metrics[0].value"), "0 / 1");
+  assert.equal(run("model.monitor.orbit.panels.evaluate.progress[0].total"), 1);
+  assert.equal(run("model.monitor.events.length"), 30);
+  assert.equal(run("model.monitor.events[0]"), "Agent 调用工具 · 搜索");
+  assert.equal(run("model.monitor.orbit.tokens"), "等待回传");
+  await run(`detail.status="failed"; detail.status_detail="评分失败";
+    Object.assign(detail.evaluation_progress[0],{complete:true,coverage:0,failed_samples:1});
+    detail.evaluations=[{split:"test",snapshot_id:"snap",complete:true,coverage:0,metrics:{correct:0}}];
+    act("monitor-refresh")`);
+  assert.equal(run("model.stages.at(-1).tone"), "failed");
+  assert.equal(run("model.monitor.reason"), "评分失败");
+  assert.doesNotMatch(run("model.metrics.map(m=>m.label).join()"), /轮次|正确率/);
+  await run(`detail.status="completed";detail.status_detail="";
+    Object.assign(detail.evaluation_progress[0],{coverage:1,evaluated_questions:1,failed_samples:0});
+    detail.evaluations[0].coverage=1;
+    detail.usage={summary:{tokens:312,complete:false},calls:2};
+    Object.assign(detail.job,{started_at:"2026-12-28T09:00:00Z",finished_at:"2026-12-28T09:01:15Z"});
+    act("monitor-refresh")`);
+  assert.equal(run("model.stages.at(-1).tone"), "done");
+  assert.equal(run("model.metrics.at(-1).value"), "0%");
+  assert.match(run("model.metrics.map(m=>m.value).join()"), /1 分 15 秒/);
+});
+
+test("older evaluation reports restore completed stages without inventing question counts", () => {
+  const { run } = app();
+  run(`const legacy={status:"completed",config:{max_attempts:0},selected_version:"keep",
+    evaluations:[{split:"test",snapshot_id:"keep",complete:true,coverage:1},
+      {split:"test",snapshot_id:"other",complete:false}]}`);
+  assert.equal(run("pipelineStages(legacy).map(s=>s.tone).join()"), "done,done,done");
+  assert.equal(run("hasQuestionProgress(finalEvaluation(legacy))"), false);
+  assert.equal(run("pipelineStages({...legacy, evaluations:[]}).some(s=>s.tone)"), false);
+});
+
+test("shared history resumes from each thread's cursor and ignores overlapping deliveries", async () => {
+  for (const runtime of ["plugin", "standalone"]) {
+    const { context, run } = beeHarness({ runtime, assistant: true });
+    const requests = [];
+    const id = "a".repeat(32);
+    const events = [
+      { thread_id: id, seq: 1, kind: "user_message", payload: { text: "查询进度" } },
+      { thread_id: id, seq: 2, kind: "tool_step", payload: { steps: [{ label: "读取进度" }] } },
+      { thread_id: id, seq: 3, kind: "assistant_message", payload: { delta: "第", offset: 0 } },
+      { thread_id: id, seq: 4, kind: "assistant_message", payload: { text: "第二轮" } },
+    ];
+    context.api = async (url) => {
+      requests.push(new URL(url, "http://localhost").searchParams.get("after_seq"));
+      return { id, conversation_events: requests.length === 1 ? events.slice(0, 3) : events.slice(1) };
+    };
+    const store = run("window.rsiAssistantStore");
+    assert.equal((await store.fetchStatus("/project", id)).history.length, 1);
+    const result = await store.fetchStatus("/project", id);
+    assert.equal(result.history.length, 2);
+    assert.equal(result.history.at(-1).steps[0].label, "读取进度");
+    assert.equal(result.history.at(-1).text, "第二轮");
+    await assert.rejects(store.fetchStatus("/other", id), /对话记录不连续/);
+    assert.deepEqual(requests, ["0", "3", "0"]);
+  }
+});
+
+test("an interrupted SSE turn resumes via polling across Unicode deltas, tool resets and late frames", async () => {
+  const { context, run } = beeHarness({ runtime: "standalone", assistant: true });
+  const store = run("window.rsiAssistantStore");
+  const id = "b".repeat(32);
+  const root = "/project";
+  const row = (seq, kind, payload) => ({ thread_id: id, seq, kind, payload });
+  const frame = (seq, events) => ({
+    id,
+    status: "planning",
+    stream: { incremental: true, seq },
+    last_seq: seq,
+    conversation_events: events,
+  });
+  const first = frame(2, [
+    row(1, "user_message", { text: "检查运行" }),
+    row(2, "assistant_message", { delta: "🔎", offset: 0 }),
+  ]);
+  const polls = [
+    first,
+    frame(6, [
+      row(4, "assistant_message", { field: "reasoning", delta: "检查模板", offset: 0 }),
+      row(5, "tool_step", { steps: [{ label: "读取模板" }] }),
+      row(6, "assistant_message", { delta: "已读取", offset: 0 }),
+    ]),
+  ];
+  const cursors = [];
+  context.api = async (url) => {
+    cursors.push(new URL(url, "http://localhost").searchParams.get("after_seq"));
+    return polls.shift();
+  };
+  const handlers = {};
+  context.EventSource = class {
+    constructor(url) {
+      assert.equal(new URL(url, "http://localhost").searchParams.get("after_seq"), "2");
+    }
+    addEventListener(type, listener) {
+      handlers[type] = listener;
+    }
+    close() {}
+  };
+  assert.equal((await store.fetchStatus(root, id)).stream.text, "🔎");
+  let update;
+  const handle = store.openStream(root, id, {
+    onFrame: (job) => {
+      update = job;
+    },
+  });
+  handlers.state({
+    data: JSON.stringify(
+      frame(4, [
+        row(3, "assistant_message", { delta: "搜索", offset: 1 }),
+        row(4, "assistant_message", { field: "reasoning", delta: "检查模板", offset: 0 }),
+      ]),
+    ),
+  });
+  assert.equal(update.stream.text, "🔎搜索");
+  assert.equal(update.stream.reasoning, "检查模板");
+  handlers.error();
+  assert.equal(handle.closed, true);
+  const resumed = await store.fetchStatus(root, id);
+  assert.equal(resumed.stream.text, "已读取");
+  assert.equal(resumed.stream.reasoning, "检查模板");
+  assert.equal(resumed.steps[0].label, "读取模板");
+  assert.equal(resumed.history.length, 1);
+  polls.push(
+    {
+      id,
+      status: "review",
+      last_seq: 7,
+      conversation_events: [row(7, "assistant_message", { text: "已完成" })],
+    },
+    first,
+  );
+  const done = await store.fetchStatus(root, id);
+  assert.equal(done.history[1].text, "已完成");
+  assert.equal(done.history[1].steps[0].label, "读取模板");
+  assert.equal((await store.fetchStatus(root, id)).status, "review");
+  polls.push(frame(8, [row(8, "assistant_message", { delta: "错位", offset: 2 })]), first);
+  await assert.rejects(store.fetchStatus(root, id), /对话记录不连续/);
+  assert.equal((await store.fetchStatus(root, id)).stream.text, "🔎");
+  assert.deepEqual(cursors, ["0", "4", "6", "7", "7", "0"]);
 });

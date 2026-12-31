@@ -508,6 +508,11 @@
     },
     "rsi-lab": {
       "sources": [
+        "corsi/application/assistant_recipes.py",
+        "corsi/application/assistant_service.py",
+        "corsi/mcp/",
+        "corsi/application/assistant_store.py",
+        "corsi/contracts/assistant.py",
         "corsi/lab/",
         "plugins/rsi-lab/",
         "tests/plugins/"
@@ -614,6 +619,7 @@
         "tests/system_tests/cli/test_doctor.py"
       ],
       "live_env": [
+        "tests/system_tests/examples/tank_arena/test_tank_arena.py",
         "tests/system_tests/examples/tank_arena/test_tank_engine.py"
       ]
     },
@@ -632,6 +638,7 @@
     },
     "example-games": {
       "sources": [
+        "corsi/substrate/process/node_runtime.py",
         "corsi/adapters/benchmark/games/",
         "corsi/adapters/target/games/",
         "examples/kitchen_coop/"
@@ -640,7 +647,8 @@
         "tests/system_tests/cli/test_doctor.py"
       ],
       "live_env": [
-        "tests/system_tests/examples/games/test_game_interface.py"
+        "tests/system_tests/examples/games/test_game_interface.py",
+        "tests/system_tests/examples/games/test_game_storage.py"
       ]
     },
     "example-artifact-harness-coevolution": {
@@ -687,6 +695,7 @@
     },
     "packaging": {
       "sources": [
+        "CHANGELOG.md",
         "pyproject.toml"
       ],
       "replay_e2e": [

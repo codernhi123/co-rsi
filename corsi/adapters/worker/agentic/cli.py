@@ -66,6 +66,7 @@ def normalize_agent(config):
         "session_id",
         "model",
         "provider",
+        "python",
     }
     if any(set(re.findall(r"\{([a-z_]+)\}", arg)) - placeholders for arg in agent["args"]):
         raise ValueError("Unknown Agent argument placeholder")
@@ -187,6 +188,7 @@ def launch(agent, workspace, state, prompt_file, session_id, *, trusted_dirs=(),
         session_id=session_id,
         model=agent["model"],
         provider=agent["provider"],
+        python=sys.executable,
         prompt=prompt_file.read_text(encoding="utf-8"),
     )
     args = []
@@ -195,7 +197,8 @@ def launch(agent, workspace, state, prompt_file, session_id, *, trusted_dirs=(),
             argument = argument.replace("{" + name + "}", value)
         args.append(argument)
     backend = agent["backend"]
-    argv = [agent["command"] or COMMANDS.get(backend, ""), *args]
+    raw_command = agent["command"] or COMMANDS.get(backend, "")
+    argv = [raw_command.replace("{python}", sys.executable), *args]
     stdin = None
     if backend == "workswarm":
         if tool_arguments:

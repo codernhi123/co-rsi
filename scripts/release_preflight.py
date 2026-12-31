@@ -166,6 +166,7 @@ REQUIRED_WHEEL_ENTRIES = (
     "corsi/harness/dsh/seed/AGENTS.md",
     "corsi/harness/pi/seed/AGENTS.md",
     "corsi/harness/liteagent/runner.py",
+    "corsi/harness/runtime/jiuwenswarm.py",
     "corsi/harness/jiuwenswarm/environment.py",
     "corsi/harness/jiuwenswarm/runtime/run_agent.py",
     # Benchmarks (Item 4)
@@ -178,8 +179,12 @@ REQUIRED_WHEEL_ENTRIES = (
     "corsi/application/catalog/catalog.yaml",
     "corsi/application/catalog/catalog.py",
     "corsi/application/catalog/fetch.py",
+    # Only the host templates and seeds are installed. Full examples remain fetchable.
+    "corsi/substrate/process/node_runtime.py",
+    "corsi/lab/game_templates/kitchen_coop/src/practice_service.py",
     # RSI Lab frontend assets (Item 8)
     "corsi/lab/static/index.html",
+    "corsi/lab/static/assistant-markdown.css",
     "corsi/lab/server.py",
 )
 FORBIDDEN_TOP_LEVEL = frozenset(
@@ -412,6 +417,8 @@ def _clean_env(xdg_home: Path) -> dict[str, str]:
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
+    env.pop("CORSI_NODE", None)
+    env["CORSI_HOME"] = str(xdg_home / "corsi-home")
     env["XDG_CONFIG_HOME"] = str(xdg_home)
     return env
 
@@ -503,9 +510,7 @@ def audit_wheel(wheel_path: Path) -> None:
         raise RuntimeError(
             f"Wheel contains forbidden runtime root assets (CONTAINER_NO_FRAMEWORK_BASE): {forbidden_runtime}"
         )
-    missing = [
-        req for req in REQUIRED_WHEEL_ENTRIES if not any(entry == req or entry.startswith(req) for entry in names)
-    ]
+    missing = [req for req in REQUIRED_WHEEL_ENTRIES if req not in names]
     if missing:
         raise RuntimeError(f"Wheel is missing required entries: {missing}")
     missing_licenses = [
@@ -650,7 +655,6 @@ if missing:
 def _verify_core_wheel_imports_and_lab(
     venv_python: Path,
     venv_dir: Path,
-    empty_lab: Path,
     run_cwd: Path,
     env: dict[str, str],
 ) -> None:
@@ -659,11 +663,14 @@ import importlib
 import json
 import tempfile
 import threading
+import urllib.parse
 import urllib.request
 from pathlib import Path
 import yaml
 import corsi
 import corsi.application.catalog.catalog as catalog
+from corsi.application.assistant_store import official_workspace
+from corsi.application.doctor import preflight_example
 from corsi.adapters.benchmark.registry import BENCHMARKS
 from corsi.application.plan import build_plan
 from corsi.lab.server import make_server
@@ -694,6 +701,7 @@ if not isinstance(cases, dict) or not cases.get("configurations"):
 if catalog.list_examples(distribution="builtin"):
     raise RuntimeError("Expected 0 builtin examples")
 fetch_names = {{item["name"] for item in catalog.list_examples(distribution="fetch")}}
+games = {{"kitchen_coop", "tank_arena", "tetris_group", "werewolf_arena"}}
 expected_fetch_names = {set(EXPECTED_FETCH_EXAMPLES)!r}
 if fetch_names != expected_fetch_names or not set({GA_EXAMPLES!r}) <= fetch_names:
     raise RuntimeError(
@@ -745,13 +753,13 @@ with tempfile.TemporaryDirectory(prefix="corsi-presets-") as ptmp:
     else:
         raise RuntimeError("Expected invalid prompt-only skillopt recipe to be rejected")
 
-server = make_server(Path({str(empty_lab)!r}), port=0)
+server = make_server(port=0)
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
 try:
     port = server.server_address[1]
     base = f"http://127.0.0.1:{{port}}"
-    for route in ("/", "/host-bridge.js"):
+    for route in ("/", "/host-bridge.js", "/assistant-markdown.css"):
         with urllib.request.urlopen(base + route, timeout=10) as resp:
             if resp.status != 200 or not resp.read():
                 raise RuntimeError(f"Unexpected Lab response on {{route}}: {{resp.status}}")
@@ -769,6 +777,31 @@ try:
                 raise RuntimeError(f"Unexpected blank Lab bootstrap payload: {{data!r}}")
             if route == "/api/runs" and data.get("runs") != []:
                 raise RuntimeError(f"Expected empty Lab runs in blank workspace: {{data!r}}")
+    query = urllib.parse.urlencode(dict(root=str(official_workspace()), refresh=1))
+    with urllib.request.urlopen(base + "/api/bootstrap?" + query, timeout=15) as resp:
+        rows = json.load(resp)["experiments"]
+    available = {{row["benchmark"]: row for row in rows if row.get("benchmark") in games}}
+    if set(available) != games:
+        raise RuntimeError(f"Missing wheel game templates: {{games - set(available)}}")
+    for name, row in available.items():
+        check = row["preflight"]
+        if check.get("unknown") or check["docker_required"]:
+            raise RuntimeError(f"Unexpected game requirements: {{name}} {{check}}")
+        checks = preflight_example(name)["checks"]
+        if not any(c["id"] == "probe.binary.node" for c in checks):
+            raise RuntimeError(f"Game node preflight probe missing: {{name}} {{checks}}")
+        body = dict(action="preview-yaml", base=row["path"], name="smoke", root=str(official_workspace()))
+        request = urllib.request.Request(base + "/api/experiment", data=json.dumps(body).encode(),
+                                         headers={{"Content-Type": "application/json"}})
+        with urllib.request.urlopen(request, timeout=15) as resp:
+            recipe = yaml.safe_load(json.load(resp)["content"])
+        for key in ("source", "context"):
+            resource = Path(recipe["target"][key])
+            if not resource.is_relative_to(venv_root) or not resource.is_dir():
+                raise RuntimeError(f"Missing {{name}} {{key}}: {{resource}}")
+        service = recipe["orchestrator"]["operators"]["optimize"]["config"].get("session_service")
+        if service:
+            getattr(importlib.import_module(service["module"]), service["name"])
 finally:
     server.shutdown()
     server.server_close()
@@ -1109,9 +1142,7 @@ def smoke_test_installed_wheel(
     """Install the built wheel in an isolated temp venv and run expanded L2/L3/L4/L5/L6 checks."""
     venv_dir = scratch_dir / "venv"
     run_cwd = scratch_dir / "run"
-    empty_lab = scratch_dir / "empty-lab"
     run_cwd.mkdir(parents=True, exist_ok=True)
-    empty_lab.mkdir(parents=True, exist_ok=True)
     _run([uv_bin, "venv", *_venv_flags(online), "--python", sys.executable, str(venv_dir)], cwd=scratch_dir)
     venv_python = venv_dir / "bin" / "python"
     venv_corsi = venv_dir / "bin" / "corsi"
@@ -1122,7 +1153,7 @@ def smoke_test_installed_wheel(
     _run([uv_bin, "pip", "check", "--python", str(venv_python)], cwd=scratch_dir)
     env = _clean_env(scratch_dir / "xdg")
 
-    _verify_core_wheel_imports_and_lab(venv_python, venv_dir, empty_lab, run_cwd, env)
+    _verify_core_wheel_imports_and_lab(venv_python, venv_dir, run_cwd, env)
     _verify_cli_surface(venv_corsi, run_cwd, env)
     workspace_dir = _verify_example_fetch_suite(venv_python, venv_corsi, run_cwd, scratch_dir, env)
     _verify_workspace_execution_and_lab(venv_python, venv_corsi, workspace_dir, scratch_dir, env)
@@ -1136,16 +1167,131 @@ def smoke_test_installed_wheel(
     )
 
 
+def validate_uv_lock(root: Path = ROOT, *, online: bool = False) -> None:
+    """Verify uv.lock exists and matches pyproject.toml."""
+    lock_path = root / "uv.lock"
+    if not lock_path.is_file():
+        raise FileNotFoundError(f"Missing uv.lock under {root}")
+    uv_bin = shutil.which("uv")
+    if uv_bin is None:
+        raise RuntimeError("uv executable not found on PATH for uv.lock validation")
+    cmd = [uv_bin, "lock", "--check"]
+    if not online:
+        cmd.append("--offline")
+    _run(cmd, cwd=root)
+
+
+def validate_catalog_recipes(root: Path = ROOT) -> list[str]:
+    """Verify every recipe referenced in catalog.yaml exists and parses with load_config."""
+    catalog_path = root / "corsi" / "application" / "catalog" / "catalog.yaml"
+    if not catalog_path.is_file():
+        raise FileNotFoundError(f"Missing catalog manifest: {catalog_path}")
+    data = yaml.safe_load(catalog_path.read_text(encoding="utf-8")) or {}
+    examples = data.get("examples") or {}
+    root_str = str(root.resolve())
+    inserted = False
+    if root_str not in sys.path:
+        sys.path.append(root_str)
+        inserted = True
+    try:
+        from corsi.application.recipe.loader import load_config
+
+        checked: list[str] = []
+        seen: set[tuple[str, str]] = set()
+        for name, meta in examples.items():
+            if not isinstance(meta, dict):
+                continue
+            candidates: list[tuple[str, str]] = []
+            if isinstance(meta.get("recipe"), str) and meta["recipe"].strip():
+                candidates.append((str(name), str(meta["recipe"]).strip()))
+            raw_modes = meta.get("execution_modes")
+            if isinstance(raw_modes, dict):
+                for mode_name, mode_cfg in raw_modes.items():
+                    if isinstance(mode_cfg, dict) and isinstance(mode_cfg.get("recipe"), str) and mode_cfg["recipe"]:
+                        candidates.append((f"{name}:{mode_name}", str(mode_cfg["recipe"]).strip()))
+            for label, recipe_rel in candidates:
+                key = (label, recipe_rel)
+                if key in seen:
+                    continue
+                seen.add(key)
+                recipe_path = (root / recipe_rel).resolve()
+                if not recipe_path.is_file():
+                    raise FileNotFoundError(f"Example {label} references missing recipe: {recipe_rel}")
+                try:
+                    load_config(recipe_path, components=False)
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Example {label} recipe {recipe_rel} failed to parse ({type(exc).__name__}): {exc}"
+                    ) from exc
+                checked.append(f"{label}={recipe_rel}")
+        return checked
+    finally:
+        if inserted and root_str in sys.path:
+            sys.path.remove(root_str)
+
+
+_CONCRETE_CONTAINER_PROBES = frozenset(
+    {"docker_image", "harness_ready", "file_exists", "env_path_exists", "python_module"}
+)
+
+
+def validate_catalog_container_probes(root: Path = ROOT) -> list[str]:
+    """Reject container_image entries that only declare a bare docker binary probe."""
+    catalog_path = root / "corsi" / "application" / "catalog" / "catalog.yaml"
+    if not catalog_path.is_file():
+        raise FileNotFoundError(f"Missing catalog manifest: {catalog_path}")
+    data = yaml.safe_load(catalog_path.read_text(encoding="utf-8")) or {}
+    examples = data.get("examples") or {}
+    checked: list[str] = []
+    for name, meta in examples.items():
+        if not isinstance(meta, dict):
+            continue
+        targets: list[tuple[str, dict[str, Any]]] = [(str(name), meta)]
+        raw_modes = meta.get("execution_modes")
+        if isinstance(raw_modes, dict):
+            for mode_name, mode_cfg in raw_modes.items():
+                if isinstance(mode_cfg, dict):
+                    merged = dict(meta)
+                    merged.update(mode_cfg)
+                    targets.append((f"{name}:{mode_name}", merged))
+        for label, cfg in targets:
+            if cfg.get("readiness_tier") != "container_image":
+                continue
+            probes = cfg.get("preflight_probes") or []
+            runtime_image = str(cfg.get("runtime_image") or "").strip()
+            has_concrete = bool(runtime_image) or any(
+                isinstance(probe, dict) and probe.get("kind") in _CONCRETE_CONTAINER_PROBES for probe in probes
+            )
+            if not has_concrete:
+                raise RuntimeError(
+                    f"Container example {label} only declares a bare docker probe without concrete image or "
+                    "prerequisite probes"
+                )
+            checked.append(label)
+    return checked
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     args = _parse_args(argv)
     if args.check_catalog:
         checked_examples = validate_catalog_examples(ROOT)
-        logger.info("Verified %d fetch example(s) in catalog.yaml", len(checked_examples))
+        checked_recipes = validate_catalog_recipes(ROOT)
+        checked_containers = validate_catalog_container_probes(ROOT)
+        validate_uv_lock(ROOT, online=args.online)
+        logger.info(
+            "Verified %d fetch example(s), %d recipe(s), %d container probe spec(s), and uv.lock",
+            len(checked_examples),
+            len(checked_recipes),
+            len(checked_containers),
+        )
         return 0
     if args.mode:
         _check_dependency_mode(args.mode)
     validate_catalog_examples(ROOT)
+    validate_catalog_recipes(ROOT)
+    validate_catalog_container_probes(ROOT)
+    validate_uv_lock(ROOT, online=args.online)
     uv_bin = shutil.which("uv")
     if uv_bin is None:
         raise RuntimeError("uv executable not found on PATH")

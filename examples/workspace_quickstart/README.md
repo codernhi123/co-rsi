@@ -28,10 +28,12 @@ corsi evaluate --output ./runs/baseline --snapshot <root_id> --split train --eva
 
 ## 3. 启动演进（需配置模型环境变量）
 
-编辑 `recipe.yaml` 中的 `worker.client.config`（`model` / `api_base`）并导出 `CORSI_MODEL_API_KEY`，然后运行：
+导出 `CORSI_MODEL_API_KEY`、`CORSI_MODEL_BASE_URL` 与 `CORSI_MODEL_NAME`（与 `recipe.yaml` 中的 `api_key_env` / `api_base_env` / `model_env` 对应），然后运行：
 
 ```sh
 export CORSI_MODEL_API_KEY="your-api-key"
+export CORSI_MODEL_BASE_URL="https://your-openai-compatible-endpoint/v1"
+export CORSI_MODEL_NAME="your-model-name"
 corsi run --config recipe.yaml --output ./runs/evo
 corsi report --output ./runs/evo --format json
 ```

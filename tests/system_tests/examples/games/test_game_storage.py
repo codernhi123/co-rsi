@@ -5,7 +5,6 @@ import importlib
 import importlib.util
 import json
 import os
-import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -49,8 +48,6 @@ class LabError(RuntimeError):
 
 @pytest.mark.parametrize("game_id,module_name,source,rules", CASES, ids=[c[0] for c in CASES])
 def test_scoring_training_and_showcase_retention(tmp_path, game_id, module_name, source, rules):
-    if game_id != "werewolf" and not shutil.which("node"):
-        pytest.skip("Node.js required for real game system test")
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 
     module = importlib.import_module(module_name)
@@ -280,7 +277,6 @@ def test_game_environment_retains_windows_systemroot_without_model_secrets(monke
     assert "MODEL_API_KEY" not in env
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="Node.js required for real game system test")
 def test_kitchen_capture_modes_and_formal_fragment_guard(tmp_path):
     from corsi.adapters.benchmark.games.kitchen.benchmark import Benchmark
     from corsi.adapters.target.games.game import archive_evidence

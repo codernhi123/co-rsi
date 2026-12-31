@@ -166,3 +166,54 @@ def test_builtin_hello_world_uses_the_public_jiuwenswarm_contract(tmp_path):
     assert result["selection"]["kind"] == "frozen"
     assert result["selection"]["frozen_reason"] == "initial"
     assert result["methods"]["ahe"] == dict(available=False, reason="该模板只评估冻结资源")
+
+
+@pytest.mark.parametrize("execution", ["process", "acp", None])
+def test_selected_jiuwenswarm_environment_is_bound_once_for_both_roles(tmp_path, monkeypatch, execution):
+    from corsi.adapters.worker.client import AgentClient
+    from tests.support.paths import PROJECT
+
+    template = PROJECT / "examples/swebench/jiuwenswarm-component-smoke.yaml"
+    if execution != "process":
+        config = yaml.safe_load(template.read_text())
+        if execution:
+            config["worker"]["execution"] = execution
+        else:
+            config["worker"].pop("execution")
+        template = tmp_path / "template.yaml"
+        template.write_text(yaml.safe_dump(config))
+    original = load_experiment(template)
+    plans = []
+    # Compare fingerprints after switching runtime directories.
+    for name in ("first", "second"):  # test-lint: allow-loop
+        binaries = tmp_path / name / "bin"
+        binaries.mkdir(parents=True)
+        (binaries.parent / "pyvenv.cfg").touch()
+        for command in ("python", "jiuwenswarm-app", "jiuwenswarm-acp"):
+            (binaries / command).touch(mode=0o755)
+        monkeypatch.setenv("CORSI_JIUWENSWARM_BIN_DIR", str(binaries))
+        assert load_experiment(template) == original
+        plan = plan_experiment(template, tmp_path / "out")
+        plans.append(plan)
+        assert plan["resolved"]["config"]["target"]["environment"] == str(binaries.parent)
+        for role in (plan["recipe"]["target"]["adapter"], plan["recipe"]["worker"]["client"]):
+            assert role["config"]["python_executable"] == str(binaries / "python")
+    assert plans[0]["resolved"]["sha256"] != plans[1]["resolved"]["sha256"]
+    separate = yaml.safe_load(template.read_text())
+    separate["worker"]["environment"] = str(tmp_path / "first")
+    path = tmp_path / "separate.yaml"
+    path.write_text(yaml.safe_dump(separate))
+    recipe = plan_experiment(path, tmp_path / "out")["recipe"]
+    assert recipe["target"]["adapter"]["config"]["python_executable"] == str(binaries / "python")
+    worker = AgentClient.normalize_config(recipe["worker"]["client"]["config"], base_dir=tmp_path)
+    assert worker["python_executable"] == str(tmp_path / "first/bin/python")
+    (binaries / "jiuwenswarm-acp").unlink()
+    with pytest.raises(ValueError, match="jiuwenswarm-acp"):
+        plan_experiment(template, tmp_path / "out")
+    restored = plan_experiment(template, tmp_path / "out", frozen=plans[0]["resolved"])
+    assert restored["recipe"] == plans[0]["recipe"]
+    explicit = yaml.safe_load(template.read_text())
+    explicit["target"]["environment"] = str(tmp_path / "first")
+    path = tmp_path / "explicit.yaml"
+    path.write_text(yaml.safe_dump(explicit))
+    assert plan_experiment(path, tmp_path / "out")["resolved"]["sha256"] == plans[0]["resolved"]["sha256"]

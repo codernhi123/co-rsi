@@ -411,8 +411,8 @@ def start_model_run(
     dry_run = bool(payload.get("dry_run", True))
     if not dry_run and payload.get("confirm") is not True:
         raise core.LabError("CONFIRM_REQUIRED", "启动真实运行需要 confirm=true")
-    run_root = core.local_runs_dir(root) / run_name
-    if run_root.resolve().parent != core.local_runs_dir(root).resolve():
+    run_root = core.run_directory(root, run_name)
+    if not core.is_run_directory(root, run_root):
         raise core.LabError("MODEL_RUN_PATH", "模型运行目录超出工作区")
     if (run_root / "input" / "artifact.json").is_file():
         raise core.LabError("RUN_EXISTS", "运行名已绑定到另一份实验配置")

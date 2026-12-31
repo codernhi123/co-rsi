@@ -53,6 +53,7 @@ class LiteAgentCoreConfig:
     max_history_messages: int = 40
     temperature: float | None = None
     timeout_sec: float = 120.0
+    stream: bool = False
 
     @classmethod
     def from_env(
@@ -63,6 +64,7 @@ class LiteAgentCoreConfig:
         base_url: str | None = None,
         system_prompt: str | None = None,
         max_turns: int = 10,
+        stream: bool = False,
     ) -> LiteAgentCoreConfig:
         """Build configuration from explicit overrides or standard OpenAI-compatible env vars."""
         resolved_model = model or os.environ.get("MODEL_NAME") or os.environ.get("OPENAI_MODEL") or "gpt-4o-mini"
@@ -74,6 +76,7 @@ class LiteAgentCoreConfig:
             base_url=resolved_url,
             system_prompt=system_prompt or cls.system_prompt,
             max_turns=max_turns,
+            stream=stream,
         )
 
 
@@ -85,6 +88,21 @@ class CoreTurnResult:
     stop_reason: str
     reported_usage: dict[str, int] | None
     messages: list[dict[str, Any]]
+
+
+def _approval_receipt(name: str, content: str) -> str:
+    if name not in ("propose_control", "run_start", "run_stop", "run_resume"):
+        return ""
+    try:
+        receipt = json.loads(content)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(receipt, dict) or receipt.get("executed") is not False:
+        return ""
+    action = {"start": "启动", "stop": "停止", "resume": "恢复"}.get(receipt.get("pending_confirmation"))
+    if name != "propose_control" and action:
+        return f"已提出{action}实验的建议，请在独立版 Lab 对话历史中核对 MCP 确认卡。尚未执行。"
+    return f"已提出{action}实验的建议，请在确认卡上核对。尚未执行。" if action else ""
 
 
 def _truncate_history(messages: Sequence[dict[str, Any]], max_messages: int) -> list[dict[str, Any]]:
@@ -177,6 +195,26 @@ def _accumulate_usage(
     return merged, False
 
 
+async def _stream_completion(client, request, emit):
+    """Forward content deltas and let the OpenAI SDK assemble fragmented tool calls."""
+    from openai import APIStatusError
+
+    emitted = False
+    try:
+        async with client.chat.completions.stream(**request, stream_options={"include_usage": True}) as stream:
+            async for event in stream:
+                if event.type == "content.delta" and event.delta:
+                    emitted = True
+                    content = {"type": "text", "text": event.delta}
+                    await emit({"sessionUpdate": "agent_message_chunk", "content": content})
+            return await stream.get_final_completion(), emitted
+    except APIStatusError as exc:
+        if emitted or exc.status_code not in (400, 422, 501):
+            raise
+        # Compatibility for endpoints rejecting streaming or stream_options before generation.
+        return await client.chat.completions.create(**request), False
+
+
 class LiteAgentCore:
     """Lightweight OpenAI-compatible ReAct loop with zero openjiuwen dependency."""
 
@@ -240,9 +278,19 @@ class LiteAgentCore:
                 request_kwargs["tools"] = openai_tools
             if self.config.temperature is not None:
                 request_kwargs["temperature"] = self.config.temperature
-            response = await _await_cancellable(client.chat.completions.create(**request_kwargs), cancelled)
-            if response is _CANCELLED:
+            streaming = self.config.stream and on_event is not None
+            completion = (
+                _stream_completion(client, request_kwargs, on_event)
+                if streaming
+                else client.chat.completions.create(**request_kwargs)
+            )
+            outcome = await _await_cancellable(completion, cancelled)
+            if outcome is _CANCELLED:
                 return CoreTurnResult("", "cancelled", usage_total, history)
+            if streaming:
+                response, emitted = outcome
+            else:
+                response, emitted = outcome, False
             usage_total, usage_poisoned = _accumulate_usage(
                 usage_total,
                 getattr(response, "usage", None),
@@ -256,7 +304,7 @@ class LiteAgentCore:
             tool_calls = getattr(msg, "tool_calls", None) or []
             if not tool_calls:
                 history.append({"role": "assistant", "content": text})
-                if on_event is not None and text:
+                if on_event is not None and text and not emitted:
                     await on_event({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
                 return CoreTurnResult(text, "end_turn", usage_total, history)
 
@@ -274,7 +322,7 @@ class LiteAgentCore:
                 ],
             }
             history.append(assistant_entry)
-            if on_event is not None and text:
+            if on_event is not None and text and not emitted:
                 await on_event({"sessionUpdate": "thought", "content": {"type": "text", "text": text}})
 
             for tc in tool_calls:
@@ -328,5 +376,16 @@ class LiteAgentCore:
                 history.append({"role": "tool", "tool_call_id": tc.id, "content": result_text})
                 if on_event is not None:
                     await on_event({"sessionUpdate": "tool_call_update", "title": name, "content": result_text})
+
+                receipt = _approval_receipt(name, result_text)
+                if receipt:
+                    # End immediately, even if a parallel completion also suggested more calls.
+                    assistant_entry["tool_calls"] = assistant_entry["tool_calls"][: len(history) - turn_start_len - 1]
+                    history.append({"role": "assistant", "content": receipt})
+                    if on_event:
+                        await on_event(
+                            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": receipt}}
+                        )
+                    return CoreTurnResult(receipt, "end_turn", usage_total, history)
 
         return CoreTurnResult("", "max_turns", usage_total, history)

@@ -36,13 +36,45 @@ def test_game_catalog_loads_current_group_recipe(catalog, name, players, configu
     assert flow["config"]["evaluation_seed"] == 17
     assert flow["config"]["showcase"] and flow["config"]["report_train"]
     source = Path(recipe["target"]["source"])
-    context = source / "context" if name == "kitchen_coop" else Path(recipe["target"]["context"])
+    resolved_context = Path(recipe["target"]["context"])
+    assert "pkg:corsi/" not in recipe["target"]["context"] and resolved_context.is_dir()
+    context = source / "context" if name == "kitchen_coop" else resolved_context
     descriptor = json.loads((context / "game.json").read_bytes())
     assert descriptor["protocol"] == "corsi-game/1" and len(descriptor["players"]) == players
     assert len(core._artifact_editable_files(recipe, source)) >= players
     if name in ("tank_arena", "kitchen_coop", "tetris_group"):
         assert flow["operators"]["optimize"]["name"] == "PrivateArtifactAgent"
         assert manifest["runtime_limits"] == dict(memory="6g", cpus=4, pids=1024)
+
+
+def test_artifact_recipe_resolves_pkg_corsi_and_rejects_escape(catalog, tmp_path):
+    core, _ = catalog
+    (tmp_path / "seed").mkdir()
+    recipe_path = tmp_path / "recipe-local.yaml"
+    recipe_path.write_text(
+        "name: detached-pkg-test\n"
+        "target:\n"
+        "  kind: workspace\n"
+        "  source: seed\n"
+        "  context: pkg:corsi/adapters/benchmark/games/tank/context\n",
+        encoding="utf-8",
+    )
+    resolved = core._artifact_recipe(recipe_path, {}, {}, operator_root=tmp_path)
+    context_path = Path(resolved["target"]["context"])
+    assert context_path.is_dir()
+    assert context_path.as_posix().endswith("adapters/benchmark/games/tank/context")
+
+    recipe_path.write_text(
+        "name: detached-pkg-escape\n"
+        "target:\n"
+        "  kind: workspace\n"
+        "  source: seed\n"
+        "  context: pkg:corsi/../pyproject.toml\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(core.LabError) as exc:
+        core._artifact_recipe(recipe_path, {}, {}, operator_root=tmp_path)
+    assert exc.value.code == "ARTIFACT_RESOURCE"
 
 
 def test_token_display_keeps_unknown_and_partial_usage_explicit(catalog):

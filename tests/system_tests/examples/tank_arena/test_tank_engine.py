@@ -2,7 +2,6 @@
 
 import gzip
 import runpy
-import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,14 +9,12 @@ from types import SimpleNamespace
 import pytest
 
 from corsi.adapters.benchmark.games.tank.context import engine
+from corsi.substrate.process.node_runtime import resolve_node_executable
 from tests.support.paths import PROJECT
 
 pytestmark = pytest.mark.live_env
 
-requires_node = pytest.mark.skipif(shutil.which("node") is None, reason="Game execution requires Node.js")
 
-
-@pytest.mark.skipif(not shutil.which("node"), reason="Node >=22 required")
 @pytest.mark.parametrize(
     "source",
     [
@@ -31,7 +28,9 @@ def test_isolated_policy_host_rejects_timeout_and_host_objects(monkeypatch, sour
     monkeypatch.setitem(sys.modules, "engine", engine)
     source_path = PROJECT / "corsi/adapters/benchmark/games/tank/context/match.py"
     Controller = runpy.run_path(str(source_path))["Controller"]
-    host = Controller()
+    node = resolve_node_executable()
+    assert node
+    host = Controller(node)
     try:
         assert host.call(dict(source=source, seed=1))["ready"]
         assert "error" in host.call(dict(observation={}))
@@ -40,12 +39,13 @@ def test_isolated_policy_host_rejects_timeout_and_host_objects(monkeypatch, sour
     assert host.process.poll() is not None
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="Node >=22 required")
 def test_isolated_policy_hosts_timeout_imports_and_no_host_objects(monkeypatch):
     monkeypatch.setitem(sys.modules, "engine", engine)
     source_path = PROJECT / "corsi/adapters/benchmark/games/tank/context/match.py"
     Controller = runpy.run_path(str(source_path))["Controller"]
-    host = Controller()
+    node = resolve_node_executable()
+    assert node
+    host = Controller(node)
     try:
         source = "let n=0; function act(o){return {speech:[String(++n)],commands:[]}}"
         assert host.call(dict(source=source, seed=1))["ready"]
@@ -55,7 +55,6 @@ def test_isolated_policy_hosts_timeout_imports_and_no_host_objects(monkeypatch):
         host.close()
 
 
-@requires_node
 @pytest.mark.parametrize("game", ["tank", "tetris"])
 def test_practice_native_and_python_share_frozen_role_and_budget(tmp_path, monkeypatch, game):
     import importlib
@@ -72,7 +71,7 @@ def test_practice_native_and_python_share_frozen_role_and_budget(tmp_path, monke
 
     root = PROJECT
     recipes = {"tank": "tank_arena", "tetris": "tetris_group"}
-    config = load_recipe(root / "examples" / recipes[game] / "recipe.yaml").config
+    config = load_recipe(root / "examples" / recipes[game] / "recipe-local.yaml").config
     snapshot = _source_snapshot(config["target"], config["scope"])
     files = {path: entry.content for path, entry in snapshot.files.items()}
     assert "context/task.json" in files

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -28,41 +27,16 @@ from corsi.harness.liteagent.acp_server import (
 )
 from corsi.harness.liteagent.core import CoreTurnResult, LiteAgentCore, LiteAgentCoreConfig, ToolDefinition
 from corsi.harness.transport.base import validate_metering_preflight
-from corsi.mcp.runs import default_run_command
 from corsi.mcp.tools import CorsiMcpService
 from corsi.substrate.storage.policy_guard import PolicyDegradationError, enforce_host_harness_trust
 
 
-def test_default_run_command_uses_cli_module_entry(tmp_path: Path) -> None:
-    recipe = tmp_path / "recipe.yaml"
-    dest = tmp_path / "out"
-    cmd = default_run_command(recipe, dest)
-    assert cmd[0] == sys.executable
-    assert cmd[1] == "-c"
-    assert "from corsi.cli.main import main" in cmd[2]
-    assert "run" in cmd
-    assert "--recipe" in cmd
-    assert str(recipe) in cmd
-    assert "--output" in cmd
-    assert str(dest / "run") in cmd
-
-
-def test_run_prepare_requires_confirmed_sha256_above_threshold(tmp_path: Path, monkeypatch) -> None:
-    recipe = tmp_path / "recipe.yaml"
-    recipe.write_text("name: demo\nloop:\n  max_attempts: 5\n", encoding="utf-8")
-    svc = CorsiMcpService(workspace_root=tmp_path, smoke_max_attempts=1)
-    monkeypatch.setattr(
-        "corsi.mcp.tools.build_plan",
-        lambda _p: {
-            "target_kind": "agent",
-            "model_and_budget": {"loop": {"max_attempts": 5}},
-            "scope": {"editable": []},
-        },
-    )
-    monkeypatch.setattr("corsi.mcp.tools.format_plan_text", lambda _plan: "plan")
-    res = svc.run_prepare(str(recipe), str(tmp_path / "dest"), confirmed=True, confirmed_sha256=None)
-    assert res["status"] == "confirmation_required"
-    assert any("confirmed_sha256" in reason for reason in res["reasons"])
+@pytest.mark.parametrize("method", ["run_prepare", "run_start", "run_stop", "run_resume"])
+def test_external_mcp_tools_cannot_confirm_or_launch(tmp_path: Path, method) -> None:
+    service = CorsiMcpService(workspace_root=tmp_path)
+    with pytest.raises(TypeError, match="confirmed"):
+        getattr(service, method)("recipe.yaml", confirmed=True)
+    assert not list(tmp_path.iterdir())
 
 
 def test_liteagent_acp_side_effect_and_candidate_prompt(tmp_path: Path) -> None:

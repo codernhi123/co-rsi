@@ -38,6 +38,9 @@ else:
 def main(result_stream):
     runtime = json.loads(Path("context/runtime.json").read_text(encoding="utf-8"))
     order = [lane["id"] for lane in LANES]
+    backend_override = os.environ.get("CORSI_WEREWOLF_BACKEND_OVERRIDE") or None
+    if backend_override not in (None, "liteagent"):
+        raise ValueError("Invalid CORSI_WEREWOLF_BACKEND_OVERRIDE")
     with tempfile.TemporaryDirectory(prefix="werewolf-local-probe-") as output:
         value = asyncio.run(
             match(
@@ -45,6 +48,7 @@ def main(result_stream):
                     group=dict(order=order, seed=secrets.randbits(32)),
                     cohort=0,
                     mode="native",
+                    backend_override=backend_override,
                     decision_seconds=runtime["decision_seconds"],
                     game_seconds=runtime["game_seconds"],
                     development=True,

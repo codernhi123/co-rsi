@@ -7,10 +7,12 @@ import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
-
 
 def export_snapshot(run_dir: Path, snapshot_id: str, target: Path) -> None:
+    try:
+        from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
+    except ImportError as exc:
+        raise RuntimeError("导出快照需要安装 corsi 运行时。") from exc
     store = SnapshotStore(run_dir, FileRules(lambda _: True, "export"), create=False)
     snapshot = store.load(snapshot_id)
     target.parent.mkdir(parents=True, exist_ok=True)

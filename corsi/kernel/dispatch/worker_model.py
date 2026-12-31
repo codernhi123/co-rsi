@@ -540,8 +540,11 @@ class AgentClientAdapter:
         from corsi.substrate.storage.snapshot_store import ScopeViolation
 
         ws_path = Path(ws_dir).resolve()
-        has_candidate_api = callable(getattr(workspace, "write_bytes", None)) and callable(
-            getattr(workspace, "delete", None)
+        # Some libraries extend pathlib.Path with delete(), but its writes still take only data.
+        has_candidate_api = (
+            not isinstance(workspace, Path)
+            and callable(getattr(workspace, "write_bytes", None))
+            and callable(getattr(workspace, "delete", None))
         )
         files = tree(ws_path)
         scope_dict = None

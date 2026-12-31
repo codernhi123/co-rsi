@@ -2,7 +2,6 @@ name: swebench-jiuwenswarm-component-smoke
 target:
   kind: agent
   backend: jiuwenswarm
-  environment: /opt/corsi-backends/jiuwenswarm
   resources: swebench_resources
   components:
     prompt:
@@ -15,15 +14,11 @@ target:
     region and use bash for focused checks when feasible. The official tests run separately. Briefly state
     the changes and the checks you performed.
   runtime:
-    max_calls: 24
     max_tokens: 32768
     max_turns: 24
-    model_only_network: true
     prompt_profile: native
     reasoning_effort: high
     timeout: 540
-    trusted_model_gateway: true
-    upstream_stream: true
 worker:
   api_key_env: OPENAI_API_KEY
   base_url_env: OPENAI_BASE_URL
@@ -35,7 +30,6 @@ worker:
   model_env: WORKER_MODEL_NAME
   reasoning_effort: high
   timeout: 600
-  upstream_stream: true
 scope:
   editable:
   - prompt
@@ -115,5 +109,3 @@ evaluation:
     initial_delay: 1
     max_delay: 10
     max_retries: 2
-broker:
-  max_calls: 24

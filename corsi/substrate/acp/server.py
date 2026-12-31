@@ -227,7 +227,10 @@ class ACPServer:
             cwd = str(body.get("cwd") or ".")
             mcp_servers = list(body.get("mcpServers") or ())
             try:
-                loaded_id = await load_session(session_id, cwd, mcp_servers)
+                options = {}
+                if self._agent_capabilities.get("corsiHistory"):
+                    options["history"] = (body.get("_meta") or {}).get("corsiHistory")
+                loaded_id = await load_session(session_id, cwd, mcp_servers, **options)
             except Exception as exc:
                 await self._send(stream, make_error(request_id, ERR_INTERNAL, str(exc)))  # type: ignore[arg-type]
                 return

@@ -85,6 +85,7 @@ export function mount(host, options = {}) {
   let harnessState = hasHarnesses ? normalizeHarnesses(options.harnesses) : { revision: "", items: [] };
   let swarmDirectory = harnessState.items.find((item) => item.id === "jiuwenswarm")?.plannerEnvironment;
   let checkedDirectory = null;
+  let checkedRoles = [];
   const harnessDraftProfiles = new Map();
   for (const item of harnessState.items) {
     harnessDraftProfiles.set(item.id, item.profile);
@@ -224,7 +225,11 @@ export function mount(host, options = {}) {
   const profilesTitle = el("h3", "ms-card-title", "模型连接");
   profilesTitle.id = profilesHeadingId;
   const profilesCount = el("span", "ms-count-chip", "0");
-  const profilesSub = el("span", "ms-card-sub", "统一维护 API 地址、模型与服务端密钥");
+  const profilesSub = el(
+    "span",
+    "ms-card-sub",
+    "默认连接可供规划助手、Target 和 Worker 共用，也可在角色配置中分别指定。",
+  );
   profilesTitleWrap.append(profilesTitle, profilesCount, profilesSub);
 
   const addProfileBtn = el("button", "ms-btn ms-btn-soft ms-btn-sm");
@@ -794,13 +799,12 @@ export function mount(host, options = {}) {
     if (harnessBusy || destroyed) {
       return;
     }
-    if (
-      action === "install" &&
-      !window.confirm(
-        "使用 uv 联网下载 WorkSwarm 0.2.9b1 及其依赖，安装到用户目录下的独立 Python 环境？\n只安装规划 SDK，不更改当前 Python 环境，不构建 Docker 镜像。",
-      )
-    ) {
-      return;
+    const managedInstall = action === "install" && window.rsiLabHost?.runtime === "standalone";
+    if (action === "install") {
+      const message = managedInstall
+        ? "将校验并接入 ~/.local/share/corsi/jiuwenswarm，供规划助手、Target 和 Worker 共用。若尚未安装，将联网下载锁定的源码和依赖。继续吗？"
+        : "使用 uv 联网下载 WorkSwarm 0.2.9b1 及其依赖，安装到用户目录下的独立 Python 环境？\n只安装规划 SDK，不更改当前 Python 环境，不构建 Docker 镜像。";
+      if (!window.confirm(message)) return;
     }
     setAlert(null);
     confirmDisconnectId = "";
@@ -816,7 +820,7 @@ export function mount(host, options = {}) {
           action,
           id,
           ...(action === "install" ? { confirm: true } : {}),
-          ...(id === "jiuwenswarm" && swarmDirectory != null && action !== "disconnect"
+          ...(id === "jiuwenswarm" && swarmDirectory != null && action !== "disconnect" && !managedInstall
             ? { planner_environment: swarmDirectory.trim() }
             : {}),
           revision: harnessState.revision,
@@ -847,7 +851,14 @@ export function mount(host, options = {}) {
         if (action === "check" && nextHarnesses.checked_environment != null) {
           swarmDirectory = nextHarnesses.checked_environment;
           checkedDirectory = swarmDirectory;
-          setAlert("规划助手环境检测通过。请点击「接入」或「保存接入设置」使更改生效。", "ok");
+          checkedRoles = nextHarnesses.checked_roles || ["planner"];
+          const saved = findHarness(id);
+          setAlert(
+            saved?.connected && saved.plannerEnvironment === swarmDirectory
+              ? "当前 JiuwenSwarm 环境已通过检测。"
+              : "JiuwenSwarm 环境检测通过。请点击「接入」或「保存接入设置」使更改生效。",
+            "ok",
+          );
           return;
         }
         swarmDirectory = findHarness(id)?.plannerEnvironment;
@@ -855,7 +866,11 @@ export function mount(host, options = {}) {
       }
       const targetItem = id ? findHarness(id) : null;
       const label = targetItem ? targetItem.label : id;
-      if (action === "install") {
+      if (managedInstall) {
+        catalogOpen = false;
+        highlightedHarnessId = id;
+        setAlert(nextHarnesses.reused ? "已校验并接入现有 JiuwenSwarm 环境。" : "已安装并接入 JiuwenSwarm。", "ok");
+      } else if (action === "install") {
         const ready = targetItem?.ready.includes("planner");
         setAlert(
           ready
@@ -890,7 +905,7 @@ export function mount(host, options = {}) {
         setAlert(`已接入「${label}」。可在「角色配置」中选用其就绪角色。`, "ok");
         alertBox.scrollIntoView?.({ block: "nearest" });
       } else if (action === "update") {
-        setAlert(`已更新「${label}」的默认模型配置。`, "ok");
+        setAlert(`已更新「${label}」的接入设置。`, "ok");
       } else if (action === "disconnect") {
         setAlert(`已断开「${label}」的接入。`, "ok");
       }
@@ -918,12 +933,13 @@ export function mount(host, options = {}) {
 
   function buildHarnessItemCard(item, { isCatalog = false } = {}) {
     const isSwarm = item.id === "jiuwenswarm" && item.plannerEnvironment != null;
+    const managedAction = isSwarm && window.rsiLabHost?.runtime === "standalone";
     const directoryChanged = () => isSwarm && swarmDirectory.trim() !== item.plannerEnvironment;
     const directoryChecked = () => isSwarm && checkedDirectory === swarmDirectory.trim();
     const environmentChanged = directoryChanged();
     const environmentChecked = directoryChecked();
-    if (environmentChecked && !item.ready.includes("planner")) {
-      item = { ...item, ready: [...item.ready, "planner"] };
+    if (environmentChecked) {
+      item = { ...item, ready: checkedRoles };
     }
     const usable = usableRolesForHarness(item);
     const isBusyThis = harnessBusy && harnessBusyId === item.id;
@@ -957,7 +973,7 @@ export function mount(host, options = {}) {
 
     const statusRow = el("div", "ms-harness-status-row");
     if (environmentChecked && environmentChanged) {
-      statusRow.appendChild(el("span", "ms-badge ms-badge-info", "规划环境已通过检测 · 待保存"));
+      statusRow.appendChild(el("span", "ms-badge ms-badge-info", "环境已通过检测 · 待保存"));
     } else if (item.connected) {
       if (item.roles.length > 0 && usable.length === item.roles.length) {
         statusRow.appendChild(el("span", "ms-badge ms-badge-ok", "已接入 · 全角色就绪"));
@@ -971,7 +987,12 @@ export function mount(host, options = {}) {
     } else if (usable.length > 0) {
       statusRow.appendChild(el("span", "ms-badge ms-badge-info", "检测就绪 · 尚未接入"));
     } else {
-      statusRow.appendChild(el("span", "ms-badge ms-badge-warn", "未就绪 · 不可接入"));
+      const status = managedAction
+        ? item.managedInstalled
+          ? "已安装 · 待校验"
+          : "待安装或指定目录"
+        : "未就绪 · 不可接入";
+      statusRow.appendChild(el("span", "ms-badge ms-badge-warn", status));
     }
 
     if (item.connected && draftProfile !== item.profile) {
@@ -1040,7 +1061,7 @@ export function mount(host, options = {}) {
     // Default model connection binding (saved models only; empty allowed)
     if (isSwarm) {
       const field = el("div", "ms-field ms-harness-model-field");
-      const label = el("label", "ms-field-label", "规划助手环境目录（Lab 主机）");
+      const label = el("label", "ms-field-label", "JiuwenSwarm 环境目录（Lab 主机）");
       const input = el("input", "ms-input is-mono");
       input.id = "msSwarmDirectory_" + uid;
       label.setAttribute("for", input.id);
@@ -1052,7 +1073,7 @@ export function mount(host, options = {}) {
         swarmDirectory = input.value;
         if (directoryChecked()) return;
         checkedDirectory = null;
-        setAlert(directoryChanged() ? "请重检变更后的规划助手目录，再保存接入设置。" : null, "warn");
+        setAlert(directoryChanged() ? "请重检变更后的环境目录，再保存接入设置。" : null, "warn");
         if (environmentChecked) {
           // Drop the draft's readiness badge and roles when editing a verified directory.
           const cursor = input.selectionStart;
@@ -1071,7 +1092,7 @@ export function mount(host, options = {}) {
         swarmDirectory = "~/.local/share/corsi/jiuwenswarm";
         if (!directoryChecked()) {
           checkedDirectory = null;
-          setAlert(directoryChanged() ? "已填入受管目录。请点击「重检」核对规划环境。" : null, "warn");
+          setAlert(directoryChanged() ? "已填入受管目录。请点击「重检」核对环境。" : null, "warn");
         }
         renderHarnesses();
       });
@@ -1079,7 +1100,7 @@ export function mount(host, options = {}) {
         label,
         input,
         useDefault,
-        el("p", "ms-field-hint", "仅影响新助手会话。可填受管目录或可信虚拟环境根目录。首次准备请展开下方安装说明。"),
+        el("p", "ms-field-hint", "规划助手、Target 和 Worker 共用此目录。更改仅影响新会话和新实验。"),
       );
       card.appendChild(field);
     }
@@ -1120,6 +1141,27 @@ export function mount(host, options = {}) {
       runHarnessAction("check", item.id, draftProfile);
     });
     actions.appendChild(checkBtn);
+    if (managedAction && (!item.connected || usable.length < item.roles.length)) {
+      const button = el(
+        "button",
+        "ms-btn ms-btn-soft ms-btn-sm",
+        item.managedInstalled ? "校验并接入受管环境" : "一键安装并接入",
+      );
+      button.type = "button";
+      button.disabled = busyLocked;
+      button.addEventListener("click", () => runHarnessAction("install", item.id, draftProfile));
+      actions.appendChild(button);
+      if (isBusyThis && harnessBusyAction === "install") {
+        const progress = el(
+          "div",
+          "ms-field-hint",
+          item.managedInstalled ? "正在校验受管环境…" : "正在安装并校验依赖，首次安装可能需要几分钟…",
+        );
+        progress.setAttribute("role", "status");
+        progress.prepend(el("progress"));
+        card.appendChild(progress);
+      }
+    }
     if (
       window.rsiLabHost?.runtime !== "standalone" &&
       item.id === "jiuwenswarm" &&

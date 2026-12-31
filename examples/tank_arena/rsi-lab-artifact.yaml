@@ -1,7 +1,15 @@
 title: 坦克竞技场 · 四方向群体优化
-description: 本地四人坦克、JavaScript策略、固定父本与轮换座位，提供独立回放。
-recipe: recipe.yaml
-runtime_image: corsi-tank-arena:local
+description: 本地四人坦克、JavaScript策略、固定父本与轮换座位，提供独立回放。默认本机免容器运行（recipe-local.yaml），可选容器强隔离（recipe-container.yaml）。
+recipe: recipe-local.yaml
+execution_mode: os_light
+default_execution_mode: os_light
+execution_modes:
+  os_light:
+    recipe: recipe-local.yaml
+  container:
+    recipe: recipe-container.yaml
+    runtime_image: corsi-tank-arena:local
+    dockerfile: docker/Dockerfile
 runtime_limits: {memory: 6g, cpus: 4, pids: 1024}
 run_paths:
   orchestrator.operators.optimize.config.history_directory: tank-history

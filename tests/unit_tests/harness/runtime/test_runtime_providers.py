@@ -14,6 +14,7 @@ import pytest
 import yaml
 from dotenv import dotenv_values
 
+from corsi.contracts.acp import McpServerSpec
 from corsi.harness.runtime import (
     DirectCliRuntimeProvider,
     JiuwenSwarmRuntimeProvider,
@@ -177,15 +178,24 @@ def test_direct_cli_provider_preserves_caller_home_and_cleans_on_error(tmp_path)
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "selected_directory,nested,force",
-    [(False, False, True), (False, True, True), (False, True, False), (True, False, False), (True, True, False)],
+    [
+        (False, False, True),
+        (False, True, True),
+        (False, True, False),
+        (True, False, False),
+        (True, True, False),
+        ("launcher", False, False),
+    ],
 )
-def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path, selected_directory, nested, force):
+def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path, selected_directory, nested, force, monkeypatch):
     stdin_record = tmp_path / "init_stdin.txt"
     pid_file = tmp_path / "app.pid"
     init_bin = _make_fake_init(
         tmp_path / "bin" / "jiuwenswarm-init", record_stdin_path=stdin_record, nested=nested, force=force
     )
     app_bin = _make_fake_app(tmp_path / "bin" / "jiuwenswarm-app", pid_file=pid_file)
+    if selected_directory == "launcher":
+        monkeypatch.setenv("CORSI_JIUWENSWARM_BIN_DIR", str(app_bin.parent))
     acp_dir = app_bin.parent if selected_directory else tmp_path / "acp_bin"
     acp_bin = _write_exec_script(acp_dir / "jiuwenswarm-acp", "pass")
 
@@ -210,12 +220,13 @@ def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path, selected_di
 
     handle = asyncio.run(
         provider.start(
-            bin_dir=app_bin.parent if selected_directory else None,
+            bin_dir=app_bin.parent if selected_directory is True else None,
             candidate_dir=candidate_dir,
             model_env={
                 "OPENAI_BASE_URL": "http://127.0.0.1:19999/v1",
                 "OPENAI_API_KEY": "sk-egress-test",
                 "MODEL_NAME": "gpt-test",
+                "PYTHONPATH": str(tmp_path / "lab-site-packages"),
             },
         )
     )
@@ -245,6 +256,7 @@ def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path, selected_di
         assert cfg["memory"]["plugin"]["default_enabled"] is False
         assert cfg["work_mode"] == "auto"
         assert cfg["candidate_key"] is True
+        assert "mcp" not in cfg
         assert (workspace / "skills" / "demo.md").read_text(encoding="utf-8") == "# Demo skill\n"
 
         # All three dotenv files exist with mode 0o600 and mapped EgressGateway values.
@@ -270,6 +282,9 @@ def test_jiuwenswarm_provider_full_lifecycle_and_isolation(tmp_path, selected_di
 
         # SpawnSpec has isolated HOME, gateway_url, and PATH containing app_bin and acp_bin dirs.
         assert handle.spawn_spec.command == (str(acp_bin.resolve()), "--gateway-url", handle.gateway_url)
+        assert "PYTHONPATH" not in handle.spawn_spec.env
+        if selected_directory:
+            assert handle.spawn_spec.env["VIRTUAL_ENV"] == str(app_bin.parent.parent)
         assert handle.spawn_spec.env["HOME"] == str((owned_home / "acp_home").resolve())
         path_parts = handle.spawn_spec.env["PATH"].split(":")
         assert str(app_bin.parent.resolve()) in path_parts
@@ -294,6 +309,27 @@ def test_jiuwenswarm_provider_early_exit_reports_stderr_and_cleans_up(tmp_path):
     )
     with pytest.raises(RuntimeError, match="exited early with code 9.*fatal config mismatch"):
         asyncio.run(provider.start())
+
+
+@pytest.mark.unit
+def test_planner_mcp_injection_is_local_to_the_temporary_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    app_bin = _make_fake_app(tmp_path / "bin" / "jiuwenswarm-app")
+    server = McpServerSpec(name="lab", command=(sys.executable, "-m", "corsi.lab.planner_mcp"))
+    provider = JiuwenSwarmRuntimeProvider(app_bin=app_bin, mcp_server=server)
+    handle = asyncio.run(provider.start())
+    try:
+        cfg = yaml.safe_load(Path(handle.metadata["config_path"]).read_text())
+        assert not cfg["progressive_tool_enabled"]
+        assert not cfg["progressive_tool_optimize"]
+        entry, = cfg["mcp"]["servers"]
+        assert entry["enabled"] and entry["transport"] == "stdio"
+        assert (entry["command"], *entry["args"]) == server.command
+    finally:
+        asyncio.run(provider.stop(handle))
+    assert not handle.home_dir.exists()
+    with pytest.raises(ValueError, match="temporary"):
+        asyncio.run(provider.start(home_dir=tmp_path / "existing"))
 
 
 @pytest.mark.unit

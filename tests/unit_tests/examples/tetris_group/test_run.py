@@ -27,7 +27,7 @@ def test_launcher_uses_frozen_official_recipe(tmp_path, monkeypatch, fail_run):
         monkeypatch.setenv(key, "")
     runtime = root / "runtime"
     case = Path("examples/tetris_group")
-    recipe = runtime / case / "recipe.yaml"
+    recipe = runtime / case / "recipe-container.yaml"
     output = str(root / "run")
     calls = []
 
@@ -53,7 +53,7 @@ def test_launcher_uses_frozen_official_recipe(tmp_path, monkeypatch, fail_run):
     if not fail_run:
         expected.append(["report", "--output", output])
     assert calls == expected
-    source = yaml.safe_load((PROJECT / case / "recipe.yaml").read_text())
+    source = yaml.safe_load((PROJECT / case / "recipe-container.yaml").read_text())
     optimize = source["orchestrator"]["operators"]["optimize"]["config"]
     optimize["agent"]["model"] = "test-model"
     optimize["history_directory"] = str(root / "tetris-history")

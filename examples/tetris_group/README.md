@@ -1,21 +1,11 @@
 # Six-direction Tetris group optimization
 
-`recipe.yaml` binds the generic group method to the task-owned Tetris evaluator,
+`recipe-container.yaml` binds the generic group method to the task-owned Tetris evaluator,
 six direction files, and wrappers around the original parent planners. Rank is minimized first;
 survival ticks are maximized when ranks tie. Failed or rejected proposals retain
 their role's parent version.
 
-The plugin uses the existing training runtime with the standard RSI Lab Python
-entry point. Build the local wrapper before starting through RSI Lab:
-
-```powershell
-docker build --network none -f examples/tetris_group/docker/Dockerfile -t corsi-tetris-group:local .
-```
-
-The base image `corsi-runtime-base:local` must already contain the Jiuwen
-Process CLI backend under `/opt/corsi-backends/jiuwenswarm`, Node.js and PyTorch.
-The task layer copies the task code and adds no dependencies or credentials. RSI Lab mounts the selected
-checkout read-only and supplies credentials through its existing environment flow.
+`recipe-local.yaml` is the default zero-container (`os_light`) entry point (CO-RSI installs Node.js 24, no Docker required) for CLI and RSI Lab. `recipe-container.yaml` (paired with `docker/Dockerfile`) provides the Linux UID/Landlock container-isolated execution mode.
 
 Select the registered Tetris task and generic group method in RSI Lab. Set the
 round count and total wall-clock limit for the intended run; model and credential

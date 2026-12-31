@@ -1,7 +1,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Workspace-private model connections and role bindings for RSI Lab."""
+"""User-private model connections and role bindings for RSI Lab."""
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -11,6 +12,25 @@ import uuid
 from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlsplit
+
+
+def _bundled(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+if Path(__file__).with_name("_corsi_assistant_store.py").is_file():
+    storage = _bundled("_corsi_assistant_store")
+    assistant_service = _bundled("_corsi_assistant_service")
+    verify_review = None
+else:
+    from corsi.application import assistant_service as assistant_service
+    from corsi.application import assistant_store as storage
+    from corsi.application.assistant_recipes import verify_review as verify_review
+
+owner = ContextVar("assistant_owner", default="standalone")
 
 LOCK = threading.RLock()
 # Set only while dispatching a standalone request. Embedded hosts own their environment.
@@ -27,10 +47,7 @@ WORKER_ENV = dict(api_key_env="WORKER_API_KEY", base_url_env="WORKER_BASE_URL", 
 
 
 def directory(root):
-    folder = root / "local_runs/.rsi_lab/model-connections"
-    if folder.resolve() != folder:
-        raise ValueError("模型设置目录不能指向其他位置")
-    return folder
+    return storage.config_directory(owner.get())
 
 
 def read(root):
@@ -69,27 +86,8 @@ def public(config):
     return dict(profiles=rows, roles=roles, default_id=config["default_id"], revision=config["revision"])
 
 
-def legacy(root, settings):
-    """Offer a pre-existing Lab connection for migration, never import an ambient key."""
-    path = directory(root).parent / "model.env"
-    if not path.is_file() or path.is_symlink():
-        return None
-    values = {}
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
-        name, _, value = line.partition("=")
-        values[name.strip()] = value.strip()
-    fields = {key: values.get(name) for key, name in settings["env_names"].items()}
-    if not all(fields.values()) or fields["base_url"] != settings["base_url"]:
-        return None
-    return dict(id="legacy", name="Lab 默认连接", **fields)
-
-
 def settings_view(root, settings):
-    config = read(root)
-    prior = None if config["revision"] else legacy(root, settings)
-    if prior:
-        config.update(profiles=[prior], default_id="legacy")
-    return public(config)
+    return public(read(root))
 
 
 def profile(row, previous):
@@ -155,16 +153,13 @@ def normalize(data, prior):
 
 
 def save(root, settings, data, write_json):
-    with LOCK:
+    with LOCK, storage.config_lock(directory(root)):
         current = read(root)
         if data.get("revision") != current["revision"]:
             raise ValueError("设置已被其他页面更新，请重新打开设置")
         if registry.get():
             registry.get().validate_settings(data)
         prior = {item["id"]: item for item in current["profiles"]}
-        old = None if current["revision"] else legacy(root, settings)
-        if old:
-            prior["legacy"] = old
         config = normalize(data, prior)
         folder = directory(root)
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -176,6 +171,24 @@ def save(root, settings, data, write_json):
 
 def default_path(root, config):
     return directory(root) / config["revision"] / "default.env"
+
+
+def pipeline_environment(env_file):
+    """The host CLI normally loads .env from its cwd and prefers inherited values."""
+    managed = set(TARGET_ENV.values()) | set(WORKER_ENV.values())
+    managed.update({
+        "OPENAI_MODEL", "OPENAI_API_BASE", "API_KEY", "BASE_URL", "UV_ENV_FILE", "CORSI_MODEL_ENV_FILE",
+        "CORSI_MODEL_API_KEY", "CORSI_MODEL_BASE_URL", "CORSI_MODEL_NAME",
+        "CORSI_JUDGE_API_KEY", "CORSI_JUDGE_BASE_URL", "CORSI_JUDGE_MODEL",
+    })
+    env = {key: value for key, value in os.environ.items() if key not in managed}
+    # Skip implicit .env discovery even on an offline or CLI-only run.
+    env["CORSI_MODEL_ENV_FILE"] = str(env_file or os.devnull)
+    return env
+
+
+def needs_connection(target, worker):
+    return target in ("liteagent", "jiuwenswarm") or worker in ("liteagent", "jiuwenswarm")
 
 
 def _environment_values(target, worker):

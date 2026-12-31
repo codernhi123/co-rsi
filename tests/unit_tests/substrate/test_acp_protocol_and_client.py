@@ -45,6 +45,23 @@ class FakeBackend:
         return f"sess-{self.counter}"
 
     async def prompt(self, session_id, text, emit_update, request_permission):
+        if self.mode == "permissions":
+            outcomes = []
+            options = [
+                {"optionId": "reject-1", "name": "Reject", "kind": "reject_once"},
+                {"optionId": "allow-1", "name": "Allow", "kind": "allow_once"},
+            ]
+            for fields in ({}, {"sideEffect": None}, {"sideEffect": "shell"}, {"sideEffect": "read_only"}):
+                title = "recipe_read" if fields.get("sideEffect") == "read_only" else "run_shell"
+                reply = await request_permission({"toolCall": {"title": title}, "options": options, **fields})
+                out = reply["outcome"]
+                outcomes.append(f"{out['outcome']}:{out.get('optionId', '')}")
+            return {"stopReason": "end_turn", "outputText": ",".join(outcomes)}
+        if self.mode == "tool_round":
+            await emit_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "checking"}})
+            await emit_update({"sessionUpdate": "tool_call", "title": "status"})
+            await emit_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+            return {"stopReason": "end_turn", "outputText": text}
         if self.mode == "normal":
             sys.stdout.buffer.write(b"DEBUG stray stdout line before json\\n")
             sys.stdout.buffer.flush()
@@ -57,6 +74,7 @@ class FakeBackend:
             for rid, method, params in (
                 ("esc-1", "fs/read_text_file", {"path": "/etc/passwd"}),
                 ("esc-2", "terminal/create", {"command": "id"}),
+                ("write", "fs/write_text_file", {"path": "code.txt", "content": "updated"}),
             ):
                 sys.stdout.buffer.write(encode_message({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}))
                 sys.stdout.buffer.flush()
@@ -90,6 +108,8 @@ class FakeBackend:
                 return {"stopReason": "end_turn"}
             for i in range(5):
                 if session_id in self.cancelled:
+                    if text == "first":
+                        return {"stopReason": "cancelled", "usage": {"input_tokens": 10, "output_tokens": 2}}
                     return {"stopReason": "cancelled"}
                 await emit_update({"sessionUpdate": "tool_call", "title": f"t-{i}"})
                 await asyncio.sleep(0.03)
@@ -143,6 +163,82 @@ def test_jsonrpc_codec_rejects_batching_and_null_id_and_strips_noise():
 
 
 @pytest.mark.unit
+def test_unknown_permissions_are_cancelled_before_policy_dispatch(tmp_path):
+    from corsi.application.interactive_host import FrontendPermissionHandler
+    from corsi.contracts.acp import PermissionDecision, PermissionRequest, ToolSideEffect
+    from corsi.substrate.acp import DenyAllPermissionHandler
+
+    async def scenario():
+        for handler, expected in (
+            (
+                DenyAllPermissionHandler(),
+                "cancelled:,cancelled:,cancelled:,cancelled:",
+            ),
+            (
+                FrontendPermissionHandler(on_confirm=lambda _card: PermissionDecision("selected", "allow-1")),
+                "cancelled:,cancelled:,cancelled:,selected:allow_once",
+            ),
+            (
+                AllowAllPermissionHandler(),
+                "selected:allow-1,selected:allow-1,selected:allow-1,selected:allow-1",
+            ),
+        ):
+            stream = await SubprocessStdioStream.spawn(_spawn_fake_server("permissions", tmp_path), cwd=tmp_path)
+            client = ACPClient(stream, permission_handler=handler)
+            try:
+                await client.initialize()
+                session = await client.new_session(tmp_path)
+                turn = await client.prompt(session, "permissions")
+                assert turn.output_text == expected
+            finally:
+                await client.close()
+
+        req_always = PermissionRequest(
+            "s1",
+            1,
+            "tool",
+            side_effect=ToolSideEffect.UNKNOWN,
+            raw_params={
+                "options": [
+                    {"optionId": "reject-1", "kind": "reject_once"},
+                    {"optionId": "always-1", "kind": "allow_always"},
+                ]
+            },
+        )
+        decision = await AllowAllPermissionHandler().decide(req_always)
+        assert decision.outcome == "selected"
+        assert decision.option_id == "always-1"
+
+        req_fallback = PermissionRequest(
+            "s1",
+            2,
+            "tool",
+            raw_params={"options": [{"optionId": "custom-0", "kind": "other"}]},
+        )
+        assert req_fallback.side_effect == ToolSideEffect.UNKNOWN
+        assert (await AllowAllPermissionHandler().decide(req_fallback)).option_id == "custom-0"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.unit
+def test_acp_final_output_supersedes_tool_round_narration(tmp_path):
+    async def scenario():
+        stream = await SubprocessStdioStream.spawn(_spawn_fake_server("tool_round", tmp_path), cwd=tmp_path)
+        client = ACPClient(stream)
+        try:
+            await client.initialize()
+            session = await client.new_session(tmp_path)
+            for answer in ("done", ""):
+                turn = await client.prompt(session, answer)
+                assert turn.output_text == answer
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.unit
 def test_acp_loopback_streams_events_redacts_wire_log_and_strips_noise(tmp_path):
     async def scenario():
         wire_log = tmp_path / "acp-wire.jsonl"
@@ -179,11 +275,12 @@ def test_acp_loopback_streams_events_redacts_wire_log_and_strips_noise(tmp_path)
 
 
 @pytest.mark.unit
-def test_acp_anti_escape_rejects_fs_and_terminal_callbacks(tmp_path):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_acp_anti_escape_rejects_fs_and_terminal_callbacks(tmp_path, enabled):
     async def scenario():
         wire_log = tmp_path / "anti-escape.jsonl"
         stream = await SubprocessStdioStream.spawn(_spawn_fake_server("anti_escape", tmp_path), cwd=tmp_path)
-        client = ACPClient(stream, wire_log_path=wire_log)
+        client = ACPClient(stream, wire_log_path=wire_log, repository=tmp_path if enabled else None)
         try:
             await client.initialize()
             session_id = await client.new_session(tmp_path)
@@ -196,7 +293,12 @@ def test_acp_anti_escape_rejects_fs_and_terminal_callbacks(tmp_path):
                 if rec["direction"] == "out" and "error" in rec["payload"]
             ]
             error_ids = {err["id"]: err["error"]["code"] for err in errors}
-            assert error_ids == {"esc-1": -32601, "esc-2": -32601}
+            if enabled:
+                assert error_ids == {"esc-1": -32602, "esc-2": -32601}
+                assert (tmp_path / "code.txt").read_text() == "updated"
+            else:
+                assert error_ids == {"esc-1": -32601, "esc-2": -32601, "write": -32601}
+                assert not (tmp_path / "code.txt").exists()
         finally:
             await client.close()
 
@@ -270,12 +372,15 @@ def test_acp_four_step_cancel_kills_stubborn_process_and_reports_uncertain(tmp_p
 
     import corsi.substrate.acp.stdio as stdio_mod
 
-    monkeypatch.setattr(stdio_mod, "process_alive", lambda _pid: True)
-
     async def scenario_uncertain():
         stream = await SubprocessStdioStream.spawn(_spawn_fake_server("stubborn", tmp_path), cwd=tmp_path)
-        with pytest.raises(ExecutionUncertain):
-            await stream.terminate_process_group(grace_timeout_sec=0.05, verify_timeout_sec=0.05)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(stdio_mod, "process_alive", lambda _pid: True)
+                with pytest.raises(ExecutionUncertain):
+                    await stream.terminate_process_group(grace_timeout_sec=0.05, verify_timeout_sec=0.05)
+        finally:
+            await stream.close()
 
     asyncio.run(scenario_uncertain())
 
@@ -295,8 +400,11 @@ def test_terminate_process_group_polls_transient_teardown(tmp_path, monkeypatch)
 
     async def scenario():
         stream = await SubprocessStdioStream.spawn(_spawn_fake_server("stubborn", tmp_path), cwd=tmp_path)
-        await stream.terminate_process_group(grace_timeout_sec=0.05, verify_timeout_sec=0.5)
-        assert checks["count"] >= 3
+        try:
+            await stream.terminate_process_group(grace_timeout_sec=0.05, verify_timeout_sec=0.5)
+            assert checks["count"] >= 3
+        finally:
+            await stream.close()
 
     asyncio.run(scenario())
 
@@ -344,8 +452,23 @@ def test_acp_polite_max_turns_settles_quickly_and_reuses_process(tmp_path):
             turn1 = await client.prompt(session_id, "first", max_turns=2)
             elapsed = time.monotonic() - started
             assert turn1.stop_reason == "max_turns"
+            assert turn1.reported_usage == {"input_tokens": 10, "output_tokens": 2}
             assert elapsed < 1.5
             assert stream.returncode is None
+
+            missing = await client.prompt(session_id, "no receipt", max_turns=1)
+            assert missing.stop_reason == "max_turns"
+            assert missing.reported_usage is None
+
+            started_tool = asyncio.Event()
+            pending = asyncio.create_task(
+                client.prompt(session_id, "first", on_event=lambda event: started_tool.set(), max_turns=10)
+            )
+            await asyncio.wait_for(started_tool.wait(), timeout=2)
+            await client.cancel(session_id, close_session=False)
+            cancelled = await pending
+            assert cancelled.stop_reason == "cancelled"
+            assert cancelled.reported_usage == turn1.reported_usage
 
             turn2 = await client.prompt(session_id, "second")
             assert turn2.stop_reason == "end_turn"

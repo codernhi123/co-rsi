@@ -16,6 +16,8 @@ pytestmark = pytest.mark.replay_e2e
 
 def test_fetched_workspace_quickstart_prepares_and_evaluates_out_of_repo(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("CORSI_MODEL_API_KEY", "dummy-key-for-offline-eval")
+    monkeypatch.setenv("CORSI_MODEL_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("CORSI_MODEL_NAME", "dummy-model-for-offline-eval")
     workspace = tmp_path / "ws-demo"
     fetch_example(
         "workspace_quickstart",

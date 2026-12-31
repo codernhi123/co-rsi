@@ -1,8 +1,9 @@
-name: kitchen-emergent-cooperation
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+name: kitchen-emergent-cooperation-local
 target:
   kind: workspace
   source: seeds/team
-  context: ../../corsi/adapters/benchmark/games/kitchen/context
+  context: pkg:corsi/adapters/benchmark/games/kitchen/context
   exclude: ["**/__pycache__/**", "**/*.pyc"]
   include:
   - agents/**
@@ -32,24 +33,41 @@ orchestrator:
       config:
         timeout: 1900
         history_directory: kitchen-history
-        uid_base: 21000
-        benchmark_tools: [practice]
+        uid_base: null
+        benchmark_tools: []
         session_service:
-          module: examples.kitchen_coop.src.practice_service
+          module: corsi.adapters.target.games.kitchen
           name: PracticeService
           config:
             max_calls: 32
         agent:
-          backend: jiuwenswarm_isolated
-          command: /opt/corsi-env/bin/python
-          model: DeepSeek-V4.1-Flash-1017
+          backend: command
+          command: '{python}'
+          model: ''
           env:
           - PYTHONPATH
+          - PYTHONDONTWRITEBYTECODE
+          - OPENAI_API_KEY
+          - OPENAI_BASE_URL
+          - MODEL_NAME
           - CORSI_MODEL_API_KEY
           - CORSI_MODEL_BASE_URL
+          - CORSI_MODEL_NAME
           args:
-          - --timeout
+          - -m
+          - corsi.adapters.worker.native_edit
+          - --backend
+          - liteagent
+          - --workspace
+          - '{workspace}'
+          - --prompt-file
+          - '{prompt_file}'
+          - --state-dir
+          - '{state_dir}'
+          - --seconds
           - '1800'
+          - --max-tokens
+          - 'none'
     filter:
       use: resource_guard
       config:

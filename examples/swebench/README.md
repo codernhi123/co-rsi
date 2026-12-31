@@ -6,6 +6,8 @@ SWE-bench Verified 固定版本及单 Skill TSI 的接入方式见 [Verified 说
 
 ## 快速开始
 
+在 Lab 中试运行时，可以选择[冻结基线冒烟配方](jiuwenswarm-baseline-smoke.yaml)或[组件演进冒烟配方](jiuwenswarm-component-smoke.yaml)。两者都使用本地 ACP 生成补丁，并通过 Docker 调用官方评分器。运行记录的 `usage_source` 为 `acp` 或 `session`，分别表示 Agent 直接上报或从本次会话汇总的 Token。请将这类数据与可信网关的审计账单分开比较。已声明可信网关或网络隔离要求的研究配方不能直接在本地 ACP 下执行。
+
 在 Linux 控制器上准备 Docker、SWE-bench 4.1.0、PyArrow 和[模型环境](../../.env.example)。JiuwenSwarm 使用 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL_NAME`。演进配方另使用 `WORKER_MODEL_NAME`。双轨迹配方还使用 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_API_KEY`，其中 URL 应包含供应商的 Messages 路径前缀。
 
 从仓库根目录运行。基线配方用 `evaluate`，演进配方用 `run --audit-final`，每份配方使用独立输出目录。

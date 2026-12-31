@@ -30,7 +30,7 @@ def _group_recipe(tmp_path):
     seed.mkdir(parents=True, exist_ok=True)
     for role in ("alpha", "beta"):
         (seed / f"{role}.py").write_text("x = 1\n", encoding="utf-8")
-    doc = yaml.safe_load((PROJECT / "examples/tetris_group/recipe.yaml").read_text(encoding="utf-8"))
+    doc = yaml.safe_load((PROJECT / "examples/tetris_group/recipe-container.yaml").read_text(encoding="utf-8"))
     doc["target"]["source"] = str(seed)
     return doc
 

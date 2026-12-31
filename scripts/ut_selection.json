@@ -238,15 +238,39 @@
     },
     "example-catalog-and-init": {
       "sources": [
+        "corsi/substrate/process/node_runtime.py",
         "corsi/application/catalog/catalog.yaml",
+        "corsi/application/catalog/catalog.py",
+        "corsi/application/doctor.py",
         "corsi/application/init.py",
         "examples/hello_world/recipe.yaml",
         "examples/searchqa/recipe.yaml",
         "examples/aime/recipe.yaml"
       ],
       "tests": [
+        "tests/unit_tests/application/test_catalog_tiers_and_preflight.py",
         "tests/unit_tests/examples/test_example_catalog_and_init.py",
         "tests/unit_tests/plugins/rsi_lab/test_catalog_portability.py"
+      ]
+    },
+    "isolated-plan-and-run-discovery": {
+      "sources": [
+        "corsi/contracts/run_lease.py",
+        "corsi/substrate/process/process_scope.py",
+        "corsi/substrate/storage/run_registry.py",
+        "corsi/application/home.py",
+        "corsi/application/plan.py",
+        "corsi/application/plan_worker.py",
+        "corsi/application/run_discovery.py",
+        "corsi/kernel/state/run.py",
+        "corsi/mcp/runs.py",
+        "corsi/mcp/tools.py"
+      ],
+      "tests": [
+        "tests/unit_tests/contracts/test_run_lease_and_home.py",
+        "tests/unit_tests/kernel/test_run_owner_liveness.py",
+        "tests/unit_tests/application/test_run_discovery_and_isolated_plan.py",
+        "tests/unit_tests/mcp/test_corsi_mcp_tools.py"
       ]
     },
     "example-mind2web": {
@@ -327,7 +351,8 @@
         "corsi/adapters/benchmark/games/kitchen/context/PUBLIC_RULES.md",
         "corsi/adapters/benchmark/games/kitchen/context/engine.py",
         "corsi/adapters/benchmark/games/kitchen/context/observation.schema.json",
-        "examples/kitchen_coop/recipe.yaml",
+        "examples/kitchen_coop/recipe-container.yaml",
+        "examples/kitchen_coop/recipe-local.yaml",
         "examples/kitchen_coop/seeds/self-play/agents/team/policy.js",
         "examples/kitchen_coop/seeds/team/agents/player_1/metadata.json",
         "examples/kitchen_coop/seeds/team/agents/player_1/policy.js",
@@ -352,13 +377,19 @@
       "tests": [
         "tests/unit_tests/plugins/rsi_lab/test_artifact_jobs.py",
         "tests/unit_tests/plugins/rsi_lab/test_case_preflight.py",
-        "tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py"
+        "tests/unit_tests/plugins/rsi_lab/test_rsi_lab.py",
+        "tests/unit_tests/plugins/rsi_lab/test_track_a_lab_integration.py"
       ]
     },
     "lab-assistant-backend": {
       "sources": [
+        "corsi/application/assistant_service.py",
+        "corsi/application/assistant_store.py",
+        "corsi/contracts/assistant.py",
         "corsi/lab/config/shortcuts.yaml",
         "corsi/lab/acp_planner.py",
+        "corsi/lab/skills/corsi-lab/SKILL.md",
+        "corsi/lab/planner_context.py",
         "corsi/lab/planner_mcp.py",
         "corsi/lab/http.py",
         "corsi/lab/server.py",
@@ -370,6 +401,7 @@
         "plugins/rsi-lab/tools/rsi_lab_experiment_assistant.py"
       ],
       "tests": [
+        "tests/unit_tests/application/test_assistant_service.py",
         "tests/unit_tests/plugins/rsi_lab/test_acp_planner.py",
         "tests/unit_tests/plugins/rsi_lab/test_lab_planning.py",
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab_experiment_assistant.py"
@@ -377,13 +409,17 @@
     },
     "lab-artifact-game-recipe": {
       "sources": [
-        "examples/tank_arena/recipe.yaml",
+        "examples/tank_arena/recipe-container.yaml",
+        "examples/tank_arena/recipe-local.yaml",
         "examples/tank_arena/rsi-lab-artifact.yaml",
-        "examples/kitchen_coop/recipe.yaml",
+        "examples/kitchen_coop/recipe-container.yaml",
+        "examples/kitchen_coop/recipe-local.yaml",
         "examples/kitchen_coop/rsi-lab-artifact.yaml",
-        "examples/tetris_group/recipe.yaml",
+        "examples/tetris_group/recipe-container.yaml",
+        "examples/tetris_group/recipe-local.yaml",
         "examples/tetris_group/rsi-lab-artifact.yaml",
-        "examples/werewolf_arena/recipe.yaml",
+        "examples/werewolf_arena/recipe-container.yaml",
+        "examples/werewolf_arena/recipe-local.yaml",
         "examples/werewolf_arena/rsi-lab-artifact.yaml"
       ],
       "tests": [
@@ -430,6 +466,7 @@
         "tests/unit_tests/plugins/rsi_lab/test_rsi_lab_harness.py",
         "tests/unit_tests/plugins/rsi_lab/test_run_loading.py",
         "tests/unit_tests/plugins/rsi_lab/test_standalone_wheel_workspace.py",
+        "tests/unit_tests/plugins/rsi_lab/test_track_a_lab_integration.py",
         "tests/unit_tests/run/test_single_file_experiment.py"
       ]
     },
@@ -724,7 +761,8 @@
     },
     "tank-private-role-declaration": {
       "sources": [
-        "examples/tank_arena/recipe.yaml",
+        "examples/tank_arena/recipe-container.yaml",
+        "examples/tank_arena/recipe-local.yaml",
         "examples/tank_arena/rsi-lab-artifact.yaml",
         "examples/tank_arena/seed/context/task.json"
       ],
@@ -1176,20 +1214,15 @@
     },
     "corsi-mcp-shell": {
       "sources": [
-        "corsi/mcp/__main__.py"
+        "corsi/mcp/",
+        "corsi/application/assistant_recipes.py",
+        "corsi/application/assistant_service.py",
+        "corsi/application/plan.py"
       ],
       "tests": [
-        "tests/unit_tests/mcp/test_corsi_mcp_tools.py"
-      ]
-    },
-    "liteagent-acp-core": {
-      "sources": [
-        "corsi/harness/liteagent/core.py",
-        "corsi/harness/liteagent/mcp_client.py",
-        "corsi/harness/liteagent/acp_server.py"
-      ],
-      "tests": [
-        "tests/unit_tests/harness/test_liteagent_acp.py"
+        "tests/unit_tests/mcp/test_corsi_mcp_tools.py",
+        "tests/unit_tests/adapters/test_acp_evolution_wiring.py",
+        "tests/unit_tests/harness/test_consumer_wiring.py"
       ]
     },
     "agent-transport-and-relay": {

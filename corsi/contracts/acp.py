@@ -16,6 +16,7 @@ class ToolSideEffect(StrEnum):
     READ_ONLY = "read_only"
     WRITE_CONFIG = "write_config"
     EXECUTE_RUN = "execute_run"
+    UNKNOWN = "unknown"
 
 
 class StdioStream(Protocol):
@@ -99,7 +100,7 @@ class PermissionRequest:
     request_id: str | int
     tool_name: str
     arguments: Mapping[str, Any] = field(default_factory=dict)
-    side_effect: ToolSideEffect = ToolSideEffect.READ_ONLY
+    side_effect: ToolSideEffect = ToolSideEffect.UNKNOWN
     raw_params: Mapping[str, Any] = field(default_factory=dict)
 
 

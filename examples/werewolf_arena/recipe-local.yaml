@@ -1,8 +1,9 @@
-name: werewolf-harness-group
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+name: werewolf-harness-group-local
 target:
   kind: workspace
   source: ./seed
-  context: ../../corsi/adapters/benchmark/games/werewolf/context
+  context: pkg:corsi/adapters/benchmark/games/werewolf/context
   include:
   - agents/jiuwenswarm-evidence/harness.json
   - agents/jiuwenswarm-planning/harness.json
@@ -16,9 +17,10 @@ target:
     name: Target
     config:
       mode: native
+      backend_override: liteagent
       decision_seconds: 120
       game_seconds: 3600
-      resource_directory: /tmp/werewolf-rollout-resources
+      resource_directory: null
       resource_slots: 4
 scope:
   editable:
@@ -49,12 +51,12 @@ orchestrator:
         role_agents:
           jiuwenswarm-evidence:
             backend: command
-            command: /opt/corsi-env/bin/python
+            command: '{python}'
             args:
             - -m
             - corsi.adapters.worker.native_edit
             - --backend
-            - jiuwenswarm
+            - liteagent
             - --workspace
             - '{workspace}'
             - --prompt-file
@@ -69,25 +71,26 @@ orchestrator:
             - '1800'
             - --tools-file
             - context/worker.json
-            - --resource-directory
-            - /tmp/werewolf-rollout-resources
-            - --resource-slots
-            - '4'
+            - --probe-env
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE=liteagent
             env:
             - PYTHONPATH
             - PYTHONDONTWRITEBYTECODE
             - OPENAI_API_KEY
             - OPENAI_BASE_URL
             - MODEL_NAME
-            - CORSI_JIUWEN_BACKEND
+            - CORSI_MODEL_API_KEY
+            - CORSI_MODEL_BASE_URL
+            - CORSI_MODEL_NAME
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE
           jiuwenswarm-planning:
             backend: command
-            command: /opt/corsi-env/bin/python
+            command: '{python}'
             args:
             - -m
             - corsi.adapters.worker.native_edit
             - --backend
-            - jiuwenswarm
+            - liteagent
             - --workspace
             - '{workspace}'
             - --prompt-file
@@ -102,20 +105,21 @@ orchestrator:
             - '1800'
             - --tools-file
             - context/worker.json
-            - --resource-directory
-            - /tmp/werewolf-rollout-resources
-            - --resource-slots
-            - '4'
+            - --probe-env
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE=liteagent
             env:
             - PYTHONPATH
             - PYTHONDONTWRITEBYTECODE
             - OPENAI_API_KEY
             - OPENAI_BASE_URL
             - MODEL_NAME
-            - CORSI_JIUWEN_BACKEND
+            - CORSI_MODEL_API_KEY
+            - CORSI_MODEL_BASE_URL
+            - CORSI_MODEL_NAME
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE
           liteagent-evidence:
             backend: command
-            command: /opt/corsi-env/bin/python
+            command: '{python}'
             args:
             - -m
             - corsi.adapters.worker.native_edit
@@ -135,20 +139,21 @@ orchestrator:
             - '1800'
             - --tools-file
             - context/worker.json
-            - --resource-directory
-            - /tmp/werewolf-rollout-resources
-            - --resource-slots
-            - '4'
+            - --probe-env
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE=liteagent
             env:
             - PYTHONPATH
             - PYTHONDONTWRITEBYTECODE
             - OPENAI_API_KEY
             - OPENAI_BASE_URL
             - MODEL_NAME
-            - CORSI_JIUWEN_BACKEND
+            - CORSI_MODEL_API_KEY
+            - CORSI_MODEL_BASE_URL
+            - CORSI_MODEL_NAME
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE
           liteagent-planning:
             backend: command
-            command: /opt/corsi-env/bin/python
+            command: '{python}'
             args:
             - -m
             - corsi.adapters.worker.native_edit
@@ -168,25 +173,26 @@ orchestrator:
             - '1800'
             - --tools-file
             - context/worker.json
-            - --resource-directory
-            - /tmp/werewolf-rollout-resources
-            - --resource-slots
-            - '4'
+            - --probe-env
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE=liteagent
             env:
             - PYTHONPATH
             - PYTHONDONTWRITEBYTECODE
             - OPENAI_API_KEY
             - OPENAI_BASE_URL
             - MODEL_NAME
-            - CORSI_JIUWEN_BACKEND
+            - CORSI_MODEL_API_KEY
+            - CORSI_MODEL_BASE_URL
+            - CORSI_MODEL_NAME
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE
           codex-evidence:
             backend: command
-            command: /opt/corsi-env/bin/python
+            command: '{python}'
             args:
             - -m
             - corsi.adapters.worker.native_edit
             - --backend
-            - codex
+            - liteagent
             - --workspace
             - '{workspace}'
             - --prompt-file
@@ -201,25 +207,26 @@ orchestrator:
             - '1800'
             - --tools-file
             - context/worker.json
-            - --resource-directory
-            - /tmp/werewolf-rollout-resources
-            - --resource-slots
-            - '4'
+            - --probe-env
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE=liteagent
             env:
             - PYTHONPATH
             - PYTHONDONTWRITEBYTECODE
             - OPENAI_API_KEY
             - OPENAI_BASE_URL
             - MODEL_NAME
-            - CORSI_JIUWEN_BACKEND
+            - CORSI_MODEL_API_KEY
+            - CORSI_MODEL_BASE_URL
+            - CORSI_MODEL_NAME
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE
           codex-planning:
             backend: command
-            command: /opt/corsi-env/bin/python
+            command: '{python}'
             args:
             - -m
             - corsi.adapters.worker.native_edit
             - --backend
-            - codex
+            - liteagent
             - --workspace
             - '{workspace}'
             - --prompt-file
@@ -234,17 +241,18 @@ orchestrator:
             - '1800'
             - --tools-file
             - context/worker.json
-            - --resource-directory
-            - /tmp/werewolf-rollout-resources
-            - --resource-slots
-            - '4'
+            - --probe-env
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE=liteagent
             env:
             - PYTHONPATH
             - PYTHONDONTWRITEBYTECODE
             - OPENAI_API_KEY
             - OPENAI_BASE_URL
             - MODEL_NAME
-            - CORSI_JIUWEN_BACKEND
+            - CORSI_MODEL_API_KEY
+            - CORSI_MODEL_BASE_URL
+            - CORSI_MODEL_NAME
+            - CORSI_WEREWOLF_BACKEND_OVERRIDE
     filter:
       use: resource_guard
     gate:

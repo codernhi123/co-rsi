@@ -510,7 +510,9 @@ def _assemble(
     if identity is None:
         if recipe is None:
             raise RunConflict("Recipe is required to complete initial identity capture")
-        if any(p.name not in ("run.lock", "runtime", "run-format.json") for p in directory.iterdir()):
+        if any(
+            p.name not in ("run.lock", "runtime", "run-format.json", "run-owner.json") for p in directory.iterdir()
+        ):
             raise RunConflict("Directory contains content without a Recipe run identity")
         pending = directory / "runtime"
         if pending.exists() and any(not p.name.startswith(".archive-") or not p.is_file() for p in pending.iterdir()):

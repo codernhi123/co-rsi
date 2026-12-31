@@ -48,7 +48,7 @@ def main():
     shutil.copyfile(args.platform / "pyproject.toml", runtime / "pyproject.toml")
     os.environ["PYTHONPATH"] = str(runtime) + ":" + str(runtime / "src")
     case = runtime / 'examples/kitchen_coop'
-    recipe_path = case / ('selfplay.yaml' if args.self_play else 'recipe.yaml')
+    recipe_path = case / ('selfplay.yaml' if args.self_play else 'recipe-container.yaml')
     recipe = yaml.safe_load(recipe_path.read_text())
     optimize = recipe["orchestrator"]["operators"]["optimize"]["config"]
     optimize["agent"]["model"] = model

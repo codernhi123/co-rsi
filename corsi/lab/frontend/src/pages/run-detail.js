@@ -246,6 +246,8 @@ export function retainedSnapshot(detail) {
 
 export function evaluationOnly(detail) {
   return (
+    detail.job?.evaluate_only === true ||
+    detail.config?.method === "evaluation" ||
     detail.optimization_flow === "evaluation" ||
     detail.result?.reason === "evaluation_only" ||
     (detail.phase?.max_attempts ?? detail.config?.max_attempts) === 0
@@ -514,7 +516,8 @@ export function renderDetail() {
   badge.textContent = badgeEntry[0];
   badge.className = `chip ${badgeEntry[1]}`;
   $("stopBtn").hidden = !(detail.status === "running" || detail.stop_requested);
-  $("stopBtn").disabled = Boolean(detail.stop_requested);
+  $("stopBtn").disabled = Boolean(detail.stop_requested) || detail.execution?.can_stop === false;
+  $("stopBtn").title = detail.execution?.can_stop === false ? "无法确认当前执行身份，请稍后刷新" : "";
   $("stopBtn").textContent = detail.stop_requested ? "停止中…" : "停止";
   $("resumeBtn").hidden = !detail.resume_available && !hooks.needsRecoveryGuide(detail);
   $("resumeBtn").textContent = hooks.needsRecoveryGuide(detail) ? "查看恢复方案" : "恢复";
@@ -759,7 +762,53 @@ export function activeEvaluations(detail) {
   );
 }
 
+export function finalEvaluation(detail) {
+  const selected = retainedSnapshot(detail);
+  const isTest = (row) => row.split === "test" && !row.attempt_id && !row.is_showcase && !row.is_probe;
+  const progress = detail.evaluation_progress?.findLast(
+    (row) => isTest(row) && (!selected || !row.snapshot_id || row.snapshot_id === selected),
+  );
+  // Older archives may have a final report without per-question progress.
+  return progress || detail.evaluations?.findLast((row) => isTest(row) && (!selected || row.snapshot_id === selected));
+}
+
+function evaluationStages(detail) {
+  const audit = finalEvaluation(detail);
+  const kinds = new Set((detail.events || []).map((event) => event.kind));
+  const step = detail.job?.current_step;
+  const prepared = detail.phase?.has_preparation || kinds.has("snapshot_recorded") || step === "run";
+  const active =
+    ["running", "preparing", "initializing"].includes(detail.status) &&
+    !detail.stop_requested &&
+    (!detail.execution?.status || detail.execution.status === "running");
+  const evaluating = audit || kinds.has("evaluation_started") || kinds.has("evaluation_call_completed");
+  const initialized = evaluating || kinds.has("snapshot_recorded");
+  const preparing = step === "prepare" || detail.status === "preparing";
+  const complete = audit && completeReport(audit);
+  const failed = audit?.complete && audit.coverage === 0;
+  const initializing =
+    step === "init" || detail.status === "initializing" || step === "run" || kinds.has("initialization_entered");
+  const current = evaluating ? "evaluate" : preparing ? "prepare" : initializing ? "init" : "";
+  const inProgress = active && (!audit || activeEvaluations(detail).includes(audit));
+  return [
+    ["prepare", "数据准备", (prepared && !preparing) || initialized],
+    ["init", "版本初始化", initialized],
+    ["evaluate", "最终评测", complete],
+  ].map(([stage, label, done]) => {
+    const here = stage === current;
+    const error = here && (detail.status === "failed" || failed);
+    const running = here && inProgress;
+    const tone = done ? "done" : error ? "failed" : running ? "active" : "";
+    const caption =
+      { done: "已完成", failed: "失败", active: "执行中" }[tone] ||
+      (here ? "未完成" : inProgress ? "等待中" : "暂无记录");
+    const quantity = stage === "evaluate" && audit ? evaluationQuantity(audit) : "";
+    return { stage, label, tone, caption, status: [caption, quantity].filter(Boolean).join(" · ") };
+  });
+}
+
 export function pipelineStages(detail, selection = currentRound(detail)) {
+  if (evaluationOnly(detail)) return evaluationStages(detail);
   const { round: current, inRound } = selection;
   const calls = (detail.calls || []).filter(inRound);
   const operators = detail.config?.operators || {};
@@ -803,10 +852,6 @@ export function pipelineStages(detail, selection = currentRound(detail)) {
 }
 
 export function renderPipeline(detail) {
-  if (evaluationOnly(detail)) {
-    $("pipeline").innerHTML = "";
-    return;
-  }
   const stageCards = pipelineStages(detail)
     .map(({ label, operator, tone, status }) => {
       const binding = operator
@@ -926,6 +971,25 @@ export function renderCalls(detail) {
 }
 
 export const EVENT_NAMES = {
+  run_entered: "进入运行环境",
+  run_left: "退出运行环境",
+  operation_entered: "开始执行任务",
+  operation_completed: "任务执行完成",
+  initialization_entered: "开始初始化",
+  preparation_committed: "保存准备结果",
+  preparation_reused: "复用准备结果",
+  execution_queued: "执行任务排队",
+  execution_dispatch: "派发执行任务",
+  execution_observed: "更新执行状态",
+  execution_finished: "执行任务结束",
+  runtime_recorded: "记录运行环境",
+  snapshot_recorded: "保存版本快照",
+  evaluation_call_completed: "评测调用完成",
+  usage_recorded: "记录用量",
+  evaluation_recorded: "保存评测结果",
+  agent_tool_started: "Agent 调用工具",
+  agent_tool_completed: "Agent 工具执行完成",
+  agent_tool_failed: "Agent 工具执行失败",
   attempt_started: "开始尝试",
   attempt_finished: "尝试结束",
   evaluation_completed: "评测完成",
@@ -938,6 +1002,30 @@ export const EVENT_NAMES = {
   run_finished: "运行结束",
 };
 
+export function eventSummary(event) {
+  const kind = Object.hasOwn(EVENT_NAMES, event.kind) ? EVENT_NAMES[event.kind] : event.kind;
+  const category = {
+    read: "读取",
+    edit: "编辑",
+    delete: "删除",
+    move: "移动",
+    search: "搜索",
+    execute: "执行",
+    think: "分析",
+    fetch: "获取数据",
+  };
+  const parts = [
+    Object.hasOwn(category, event.tool_kind) && category[event.tool_kind],
+    STAGE_NAMES[event.stage] || { execute: "作答", grade: "评分" }[event.stage] || event.stage,
+    event.split,
+    event.attempt_id,
+  ];
+  if (event.status && event.status !== "completed") {
+    parts.push(STATUS[event.status]?.[0] || ATTEMPT_OUTCOMES[event.status] || event.status);
+  }
+  return { kind, description: parts.filter(Boolean).join(" · ") };
+}
+
 export function renderTimeline(events) {
   const list = $("timeline");
   const sliced = events.slice(-200).reverse();
@@ -947,29 +1035,31 @@ export function renderTimeline(events) {
   }
   list.innerHTML = sliced
     .map((event) => {
-      const kind = Object.hasOwn(EVENT_NAMES, event.kind) ? EVENT_NAMES[event.kind] : event.kind;
-      const parts = [STAGE_NAMES[event.stage] || event.stage, event.split, event.attempt_id];
-      if (event.status && event.status !== "completed") {
-        parts.push(STATUS[event.status]?.[0] || ATTEMPT_OUTCOMES[event.status] || event.status);
-      }
+      const { kind, description } = eventSummary(event);
       const refs = [event.kind, event.stage, event.status, event.call_id, event.execution_id].filter(Boolean);
       return (
         `<li><span class="t">${escapeHtml(fmtTime(event.at))}</span>` +
-        `<span class="k"><b>${escapeHtml(kind)}</b> ${escapeHtml(parts.filter(Boolean).join(" · "))}` +
+        `<span class="k"><b>${escapeHtml(kind)}</b> ${escapeHtml(description)}` +
         `<code class="technical">${escapeHtml(refs.join(" · "))}</code></span></li>`
       );
     })
     .join("");
 }
 
+function validCount(count, total) {
+  return Number.isSafeInteger(count) && Number.isSafeInteger(total) && count >= 0 && count <= total;
+}
+
+export function hasQuestionProgress(row) {
+  return validCount(row?.evaluated_questions, row?.question_count);
+}
+
 export function evaluationQuantity(row) {
-  const valid = (count, total) =>
-    Number.isSafeInteger(count) && Number.isSafeInteger(total) && count >= 0 && count <= total;
   const parts = [];
-  if (valid(row?.evaluated_questions, row?.question_count)) {
+  if (hasQuestionProgress(row)) {
     parts.push(`已评 ${row.evaluated_questions}/${row.question_count} 题`);
   }
-  if (row?.repetitions > 1 && valid(row.valid_samples, row.planned)) {
+  if (row?.repetitions > 1 && validCount(row.valid_samples, row.planned)) {
     parts.push(`有效采样 ${row.valid_samples}/${row.planned}`);
   }
   if (Number.isSafeInteger(row?.failed_samples) && row.failed_samples > 0) {

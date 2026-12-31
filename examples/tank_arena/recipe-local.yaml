@@ -1,0 +1,110 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+name: tank-four-directions-local
+target:
+  kind: workspace
+  source: seed
+  context: pkg:corsi/adapters/benchmark/games/tank/context
+  include:
+  - agents/**
+  - context/**
+  adapter:
+    module: corsi.adapters.target.games.tank
+    name: Target
+scope:
+  editable:
+  - agents/**
+  readonly:
+  - context/**
+orchestrator:
+  use: artifact_group
+  config:
+    num_agents: 4
+    optimization_workers: 4
+    rollout_workers: 4
+    persistent_sessions: false
+    evaluation_seed: 17
+    showcase: true
+    report_train: true
+  operators:
+    optimize:
+      module: corsi.orchestration.operator.optimize.private_artifact
+      name: PrivateArtifactAgent
+      config:
+        timeout: 1900
+        history_directory: tank-history
+        uid_base: null
+        benchmark_tools: []
+        session_service:
+          module: corsi.adapters.target.games.tank
+          name: PracticeService
+          config:
+            max_calls: 32
+        agent:
+          backend: command
+          command: '{python}'
+          model: ''
+          env:
+          - PYTHONPATH
+          - PYTHONDONTWRITEBYTECODE
+          - OPENAI_API_KEY
+          - OPENAI_BASE_URL
+          - MODEL_NAME
+          - CORSI_MODEL_API_KEY
+          - CORSI_MODEL_BASE_URL
+          - CORSI_MODEL_NAME
+          args:
+          - -m
+          - corsi.adapters.worker.native_edit
+          - --backend
+          - liteagent
+          - --workspace
+          - '{workspace}'
+          - --prompt-file
+          - '{prompt_file}'
+          - --state-dir
+          - '{state_dir}'
+          - --seconds
+          - '1800'
+          - --max-tokens
+          - 'none'
+    filter:
+      use: resource_guard
+      config:
+        required_entries:
+          agents/hunter/policy.js: true
+          agents/collector/policy.js: true
+          agents/guardian/policy.js: true
+          agents/tactician/policy.js: true
+    gate:
+      use: group_lexicographic
+      config:
+        criteria:
+        - metric: '{agent}.faults'
+          direction: minimize
+        - metric: '{agent}.rank'
+          direction: minimize
+        - metric: '{agent}.score'
+          direction: maximize
+evaluation:
+  benchmark:
+    use: tank
+  primary_metric: hunter.rank
+  execution_timeout: 180
+  grading_timeout: 10
+  total_timeout: 1800
+  recovery:
+    max_retries: 0
+loop:
+  max_attempts: 3
+  max_retries: 0
+  stage_timeout: 60
+  stage_overrides:
+    optimize:
+      timeout: 1960
+  total_timeout: 10800
+  scheduling:
+    quotas:
+      search:
+        frontier: 4
+      compute:
+        slots: 8

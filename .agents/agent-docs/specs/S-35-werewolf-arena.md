@@ -45,7 +45,7 @@ Codex 玩家复用固定官方SDK的原生thread和循环，使用独立目录�
 
 ## 配方和迁移
 
-RSI Lab 按 optimization_object: harness 展示「狼人杀 · 六人 Harness 群体优化」。正式包中的 `examples/werewolf_arena/seed/context/task.json` 声明六个可编辑产品。`examples/werewolf_arena/recipe.yaml` 绑定六个优化 Worker，并将游戏材料声明为只读。配方在准备时把游戏材料与六个种子 Harness 捕获到同一初始快照。
+RSI Lab 按 optimization_object: harness 展示「狼人杀 · 六人 Harness 群体优化」。正式包中的 `examples/werewolf_arena/seed/context/task.json` 声明六个可编辑产品。本机配方 `examples/werewolf_arena/recipe-local.yaml` 和容器配方 `examples/werewolf_arena/recipe-container.yaml` 均绑定六个优化 Worker，并将游戏材料声明为只读。配方在准备时把游戏材料与六个种子 Harness 捕获到同一初始快照。
 
 本次替代 D-20261123-1607-werewolf-harness 的八席阵容与单次独立玩家调用部分；游戏可见性、文件Scope、严格晋升与中间产物机制继续有效。用户明确要求直接开发，不新增或伪造设计批准。
 ## 玩家增量观察与表达

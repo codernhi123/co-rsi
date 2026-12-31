@@ -30,10 +30,6 @@ def game_workspace(tmp_path, game_id, source):
     return workspace
 
 
-requires_node = pytest.mark.skipif(shutil.which("node") is None, reason="Game execution requires Node.js")
-
-
-@requires_node
 @pytest.mark.parametrize("game_id", ["tank", "tetris", "kitchen"])
 def test_game_run_and_practice_use_same_public_contract(tmp_path, game_id):
     from corsi.adapters.target.games.kitchen import KitchenGame
@@ -73,6 +69,18 @@ def test_game_run_and_practice_use_same_public_contract(tmp_path, game_id):
     assert json.loads(gzip.decompress((folder / "replay.json.gz").read_bytes()))
     assert not (folder / "replay.html").exists()
     assert not (tmp_path / "evidence/replay.json").exists()
+
+
+def test_werewolf_policy_runs_without_host_node(monkeypatch):
+    import asyncio
+
+    from corsi.adapters.benchmark.games.werewolf.context.game.harness import load, transform
+
+    monkeypatch.delenv("CORSI_NODE", raising=False)
+    monkeypatch.setenv("PATH", "")
+    policy = load(ROOT / "examples/werewolf_arena/seed/agents/liteagent-evidence")
+    payload = dict(observation={"seat": 3}, memory={})
+    assert asyncio.run(transform(policy, "prepare", payload))["observation"] == {"seat": 3}
 
 
 def test_werewolf_development_is_ineligible_for_formal_scoring(tmp_path):
@@ -119,7 +127,6 @@ def test_werewolf_development_is_ineligible_for_formal_scoring(tmp_path):
     assert published["purpose"] == "showcase"
 
 
-@requires_node
 def test_game_target_executes_frozen_snapshot_scores_and_publishes(tmp_path):
     from corsi.adapters.benchmark.games.tank.benchmark import Benchmark
     from corsi.adapters.target.games.tank import Target
@@ -167,9 +174,9 @@ def test_game_target_executes_frozen_snapshot_scores_and_publishes(tmp_path):
     ("recipe_path", "benchmark_name"),
     [
         ("examples/tank_arena/baseline.yaml", "tank"),
-        ("examples/tank_arena/recipe.yaml", "tank"),
-        ("examples/tetris_group/recipe.yaml", "tetris"),
-        ("examples/werewolf_arena/recipe.yaml", "werewolf"),
+        ("examples/tank_arena/recipe-container.yaml", "tank"),
+        ("examples/tetris_group/recipe-container.yaml", "tetris"),
+        ("examples/werewolf_arena/recipe-container.yaml", "werewolf"),
     ],
 )
 def test_official_game_recipe_loads_registered_benchmark(recipe_path, benchmark_name, tmp_path):
@@ -188,7 +195,7 @@ def test_official_game_recipe_loads_registered_benchmark(recipe_path, benchmark_
 def test_game_context_rejects_source_shadowing_and_editable_material(tmp_path):
     from corsi.kernel.assembly import RunConflict, _source_snapshot
 
-    config = load_recipe(ROOT / "examples/tank_arena/recipe.yaml").config
+    config = load_recipe(ROOT / "examples/tank_arena/recipe-container.yaml").config
     target = config["target"]
     source = tmp_path / "source"
     target["source"] = str(source)
@@ -223,7 +230,6 @@ def test_tetris_terminal_ranking_distinguishes_winner_survivors_and_ties():
         standings(100, {"eliminated": 80}, "eliminated")
 
 
-@requires_node
 def test_tetris_formal_target_composes_execution_without_practice(tmp_path, monkeypatch):
     from corsi.adapters.benchmark.games.tetris.benchmark import Benchmark
     from corsi.adapters.target.games import Game, tetris
@@ -231,7 +237,7 @@ def test_tetris_formal_target_composes_execution_without_practice(tmp_path, monk
     from corsi.kernel.assembly import _source_snapshot
     from corsi.substrate.storage.snapshot_store import FileRules, SnapshotStore
 
-    config = load_recipe(ROOT / "examples/tetris_group/recipe.yaml").config
+    config = load_recipe(ROOT / "examples/tetris_group/recipe-container.yaml").config
     snapshot = _source_snapshot(config["target"], config["scope"])
     store = SnapshotStore(tmp_path, FileRules(lambda _: True, "tetris-formal-test"))
     store.save(snapshot)

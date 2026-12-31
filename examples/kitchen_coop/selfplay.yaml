@@ -28,7 +28,6 @@ orchestrator:
         agent:
           backend: jiuwenswarm_isolated
           command: /opt/corsi-env/bin/python
-          model: DeepSeek-V4.1-Flash-1017
           env: [PYTHONPATH, CORSI_MODEL_API_KEY, CORSI_MODEL_BASE_URL]
           args: [--uid, *worker_uid, --timeout, '1800']
     filter:

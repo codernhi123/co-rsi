@@ -67,11 +67,21 @@ async function initialWorkspaceRoot() {
     }
   }
   const fromUrl = new URLSearchParams(location.search).get("root");
-  if (fromUrl && !hooks.currentRoute().gallery) {
+  if (fromUrl && (window.rsiLabHost.runtime === "standalone" || !hooks.currentRoute().gallery)) {
+    // The Gateway publishes assistant capabilities only on its metadata channel.
+    const host = window.rsiLabHost;
+    if (host.runtime !== "standalone" && !host.capabilities) await host.defaultRoot();
     return fromUrl;
   }
   try {
     const configured = await window.rsiLabHost.defaultRoot();
+    const frontend = window.rsiLabHost.frontendRoot;
+    if (frontend && !fromUrl && !hooks.currentRoute().jobId) {
+      const url = new URL(location.href);
+      url.searchParams.set("root", frontend);
+      router.safeReplaceState(url);
+      return frontend;
+    }
     return configured || fromUrl || labStorage.getItem("rsiLabRoot") || "";
   } catch (error) {
     const stored = labStorage.getItem("rsiLabRoot");
@@ -171,6 +181,10 @@ window.rsiLabApp = {
   needsRecoveryGuide: (...args) => hooks.needsRecoveryGuide(...args),
   showRoute: (...args) => hooks.showRoute(...args),
   EVENT_NAMES: runDetail.EVENT_NAMES,
+  eventSummary: runDetail.eventSummary,
+  finalEvaluation: runDetail.finalEvaluation,
+  completeReport: runDetail.completeReport,
+  hasQuestionProgress: runDetail.hasQuestionProgress,
   STAGES: store.STAGES,
   STAGE_NAMES: runDetail.STAGE_NAMES,
   STATUS: store.STATUS,
@@ -200,6 +214,7 @@ $("gameReplayReload").addEventListener("click", () => hooks.loadGameReplay(true)
 (async function boot() {
   try {
     const root = await initialWorkspaceRoot();
+    router.renderWorkspaceMenu(root, window.rsiLabHost?.registeredWorkspaces);
     if (hooks.assistantEnabled() && !labStorage.getItem("rsiLabTheme")) {
       document.documentElement.dataset.theme = "light";
     }

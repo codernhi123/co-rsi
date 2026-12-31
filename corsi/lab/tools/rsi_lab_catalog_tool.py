@@ -40,7 +40,7 @@ class RsiLabCatalogTool(Tool):
                 name="rsi_lab_catalog",
                 description=(
                     "读取 CO-RSI 测评平台的可选清单：benchmark 场景、六大算子阶段的组件、"
-                    "实验 YAML 预设、已有运行数量，以及 docker/镜像/.env 等执行环境检查结果。"
+                    "实验 YAML 预设、已有运行数量，以及 Docker、镜像和模型连接等执行环境检查结果。"
                     "准备新建 RSI 实验前先用它确认可选项与运行条件。需配合 rsi-lab skill 使用。"
                 ),
                 input_params={

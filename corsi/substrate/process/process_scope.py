@@ -117,6 +117,7 @@ class ProcessProbe:
             fields = raw.rsplit(") ", 1)[1].split()
             return dict(pid=pid, pgid=int(fields[2]), start=fields[19], zombie=fields[0] == "Z")
         row = _BSDInfo()
+        ctypes.set_errno(0)
         size = self.api.proc_pidinfo(pid, 3, 0, ctypes.byref(row), ctypes.sizeof(row))
         if size != ctypes.sizeof(row):
             error = ctypes.get_errno()
@@ -231,6 +232,94 @@ def safe_process_identity(pid: int) -> dict | None:
         return ProcessProbe().identity(pid)
     except ExecutionUncertain:
         return None
+
+
+def _is_valid_pid(pid: object) -> bool:
+    return isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+
+
+def format_proc_start_token(backend: str, start: str) -> str:
+    """Format a backend-scoped process start identity token."""
+    return f"{backend}:{start}"
+
+
+def get_proc_start_token(pid: int) -> str | None:
+    """Return a backend-scoped start token for a live non-zombie pid, or None."""
+    if not _is_valid_pid(pid) or os.name == "nt":
+        return None
+    try:
+        probe = ProcessProbe()
+        identity = probe.identity(pid)
+    except (ExecutionUncertain, OSError):
+        return None
+    if not isinstance(identity, dict) or identity.get("zombie"):
+        return None
+    start = identity.get("start")
+    if not isinstance(start, str) or not start.strip():
+        return None
+    return format_proc_start_token(probe.backend, start)
+
+
+def get_process_group_id(pid: int) -> int | None:
+    """Return the process group ID for pid, or None if unavailable."""
+    if not _is_valid_pid(pid) or os.name == "nt" or not hasattr(os, "getpgid"):
+        return None
+    try:
+        return os.getpgid(pid)
+    except OSError:
+        return None
+
+
+def process_identity_state(pid: int, expected_token: str | None) -> str:
+    """Classify pid against expected_token as 'match', 'dead', 'mismatch', or 'unknown'.
+
+    Zombie processes and absent PIDs are treated as 'dead' so callers do not
+    report an already-exited zombie as a live PID-identity mismatch.
+    """
+    if not _is_valid_pid(pid):
+        return "dead"
+    if os.name == "nt":
+        return "unknown"
+    try:
+        probe = ProcessProbe()
+        identity = probe.identity(pid)
+    except (ExecutionUncertain, OSError):
+        return "unknown"
+    if identity is None or identity.get("zombie"):
+        return "dead"
+    if not isinstance(expected_token, str) or not expected_token:
+        return "mismatch"
+    start = identity.get("start")
+    if not isinstance(start, str) or not start.strip():
+        return "unknown"
+    return "match" if format_proc_start_token(probe.backend, start) == expected_token else "mismatch"
+
+
+def verify_process_identity(pid: int, expected_token: str) -> bool:
+    """Return True only when pid is alive (non-zombie) and matches expected_token."""
+    return process_identity_state(pid, expected_token) == "match"
+
+
+def _should_signal_process_group(pid: int, pgid: int) -> bool:
+    if not _is_valid_pid(pgid) or pgid != pid:
+        return False
+    if not hasattr(os, "killpg") or not hasattr(os, "getpgrp"):
+        return False
+    return get_process_group_id(pid) == pgid and pgid != os.getpgrp()
+
+
+def signal_process_group_verified(pid: int, pgid: int, expected_token: str, sig: int) -> bool:
+    """Re-verify process start identity and send sig to its group or pid."""
+    if not verify_process_identity(pid, expected_token):
+        return False
+    try:
+        if _should_signal_process_group(pid, pgid):
+            os.killpg(pgid, sig)
+        else:
+            os.kill(pid, sig)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def safe_killpg(

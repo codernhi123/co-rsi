@@ -58,7 +58,6 @@ export const GALLERY_PRESETS = [
     title: "坦克对战",
     label: "策略演进",
     attempts: 1,
-    image: "corsi-tank-arena:local",
     goal: "尝试改进一次策略，查看四个角色的得分和修改是否被采用。",
   },
   {
@@ -100,11 +99,27 @@ export function galleryTemplate(preset) {
   return base;
 }
 
+function galleryPreflightIssues(base) {
+  const check = base?.preflight;
+  if (!check) {
+    return [];
+  }
+  const issues = [...(check.issues || [])];
+  if (check.missing_images?.length) {
+    issues.push(`缺少镜像：${check.missing_images.join("、")}`);
+  }
+  if (check.missing_environment?.length) {
+    issues.push(`缺少环境变量：${check.missing_environment.join("、")}`);
+  }
+  return issues;
+}
+
 export function galleryRunBlocked() {
+  const base = hooks.currentBase();
   return (
     state.galleryBlocked ||
     state.galleryStarting ||
-    Boolean(state.gallery && (!$("confirmRun").checked || hooks.currentBase()?.missing?.length))
+    Boolean(state.gallery && (!$("confirmRun").checked || base?.missing?.length || galleryPreflightIssues(base).length))
   );
 }
 
@@ -136,6 +151,13 @@ export function updateGalleryDependencies() {
     }
     if (base.missing?.length) {
       warnings.push(`缺少依赖：${base.missing.join("、")}。补齐后请重新连接`);
+    }
+    const preflightIssues = galleryPreflightIssues(base);
+    if (preflightIssues.length) {
+      warnings.push(...preflightIssues);
+    }
+    for (const notice of base.preflight?.notices || []) {
+      warnings.push(notice);
     }
     if (base.path === "artifact:paper_refinement") {
       warnings.push("编译论文还需 paper-tex:min");
@@ -245,7 +267,7 @@ export function applyGalleryRoute(gallery, force = false) {
   const suffix = preset.variant === "once" ? "evolution" : preset.variant;
   $("expName").value = `${preset.benchmark}-${suffix}-${Date.now()}`;
   const env = state.catalog.model_env;
-  $("apiBox").open = base.runner !== "cannbench-product" && !(env?.has_key || env?.repo_env);
+  $("apiBox").open = base.runner !== "cannbench-product" && !env?.has_key;
   hooks.renderGalleryMode();
 }
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import base64
 import difflib
+import errno
 import hashlib
 import importlib.util
 import json
@@ -23,10 +24,12 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
@@ -60,11 +63,12 @@ GEPA_OPERATORS = (
 LAB_STATE_DIR = ".rsi_lab"
 WORKSPACE_CONFIGS = Path("local_runs") / LAB_STATE_DIR / "configs"
 DOCKER_INPUT_DIRS = ("corsi", "examples", WORKSPACE_CONFIGS.as_posix())
+GAME_TEMPLATES = Path(__file__).resolve().parents[1] / "game_templates"
 OFFICIAL_CASES = Path("corsi/application/catalog/catalog.yaml")
 OFFICIAL_CASES_LEGACY = Path("corsi/application/catalog/official_cases.json")
 SAFE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
-_PROCESSES: dict[str, Any] = {}
+_PROCESSES: dict[tuple[Path, str], Any] = {}
 _JOBS_LOCK = threading.Lock()
 _CONTROL_LOCK = threading.RLock()
 _SYNC_LOCK = threading.RLock()
@@ -88,6 +92,13 @@ class LabError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+@contextmanager
+def control_dispatch():
+    """Keep a reviewed job generation stable until its stop or resume is dispatched."""
+    with _CONTROL_LOCK:
+        yield
 
 
 @contextmanager
@@ -148,12 +159,27 @@ def resolve_platform_root(raw: Any) -> Path:
     return root.resolve()
 
 
+def _example_source(root: Path) -> Path:
+    """Only the built-in standalone project may read cases from the running source checkout."""
+    if root.parts[-2:] != ("workspaces", "official") or models.owner.get() != "standalone":
+        return root
+    if root != models.storage.official_workspace():
+        return root
+    checkout = Path(__file__).resolve().parents[3]
+    if (checkout / OFFICIAL_CASES).is_file() and (checkout / "pyproject.toml").is_file():
+        return checkout
+    return root
+
+
+example_source = _example_source
+
+
 def platform_skills(root: Path) -> Path:
     """Find the project skills in a current or nested source checkout."""
     skills = root / ".agents" / "skills"
     if not skills.is_dir() and root.parts[-2:] == ("CO-RSI", "v1_mvp"):
         return root.parent.parent / ".agents" / "skills"
-    return skills
+    return skills if skills.is_dir() else _example_source(root) / ".agents/skills"
 
 
 def platform_health(root: Path) -> dict[str, Any]:
@@ -190,7 +216,7 @@ def platform_health(root: Path) -> dict[str, Any]:
         if image not in images:
             warnings.append(f"本机未找到配置的镜像 {image}，请在实验设置中选择可用镜像")
     if env_file is None:
-        warnings.append("未找到模型凭证 .env（需要 OPENAI_API_KEY / OPENAI_BASE_URL / MODEL_NAME）")
+        warnings.append("未找到模型凭证，请在「环境配置 → 模型管理」保存默认连接")
     return {
         "docker_available": bool(docker),
         "docker_path": docker,
@@ -200,21 +226,8 @@ def platform_health(root: Path) -> dict[str, Any]:
         "env_file": str(env_file) if env_file else None,
         "warnings": warnings,
         "experiments": len(list(_selectable_configs(root))),
-        "local_runs": sum(1 for child in (root / "local_runs").iterdir() if child.is_dir())
-        if (root / "local_runs").is_dir()
-        else 0,
+        "local_runs": sum(1 for _ in _run_folders(root)),
     }
-
-
-def find_env_file(root: Path) -> Path | None:
-    """Locate the model credential file the container mounts as /run/model.env."""
-    candidates = (root / ".env",)
-    if root.parts[-2:] == ("CO-RSI", "v1_mvp"):
-        candidates += (root.parent.parent / ".env", root.parent / ".env")
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
 
 
 def _yaml_module() -> Any:
@@ -224,6 +237,810 @@ def _yaml_module() -> Any:
         return yaml
     except ImportError:
         return None
+
+
+_RUN_MARKERS = ("run-format.json", "run.lock", "run-owner.json", "archive.jsonl")
+_ZERO_CORSI_COMPLETED_REASONS = frozenset(
+    {
+        "attempt_limit",
+        "delivery_limit",
+        "budget_exhausted",
+        "deadline",
+        "evaluation_only",
+        "completed",
+        "finished",
+        "converged",
+        "no_candidates",
+    }
+)
+_ZERO_CORSI_STOP_REASONS = frozenset(
+    {"cancelled", "canceled", "stopped", "user_stopped", "interrupted", "sigterm", "signal"}
+)
+
+
+def _orchestrator_display_name(flow: Any, *, default: str | None = "default") -> str | None:
+    try:
+        from corsi.contracts.recipe import orchestrator_display_name
+
+        return orchestrator_display_name(flow, default=default)
+    except ImportError:
+        if flow is None:
+            return "default"
+        if isinstance(flow, str):
+            if ":" in flow:
+                module, name = flow.split(":", 1)
+                return f"{module}:{name or 'Orchestrator'}"
+            return flow
+        if isinstance(flow, dict):
+            if flow.get("use") is None and flow.get("module") is None:
+                return default
+            if flow.get("module") is not None:
+                return f"{flow['module']}:{flow.get('name') or 'Orchestrator'}"
+            return str(flow.get("use") if flow.get("use") is not None else "default")
+        return default
+
+
+def _orchestrator_key(flow: Any) -> str:
+    try:
+        from corsi.contracts.recipe import orchestrator_key
+
+        return orchestrator_key(flow)
+    except ImportError:
+        return _orchestrator_display_name(flow, default="default") or "default"
+
+
+def _read_run_owner(run_dir: Path | None) -> dict[str, Any] | None:
+    if run_dir is None:
+        return None
+    owner_file = run_dir / "run-owner.json"
+    if not owner_file.is_file() or owner_file.is_symlink():
+        return None
+    data = _read_json(owner_file)
+    return data if isinstance(data, dict) else None
+
+
+def _is_container_owner(run_dir: Path | None) -> bool:
+    owner = _read_run_owner(run_dir)
+    return owner is not None and owner.get("execution_mode") == "container"
+
+
+def _is_local_run_dir(directory: Path, *, require_marker: bool = False) -> bool:
+    try:
+        from corsi.application.run_discovery import is_local_run_dir
+
+        return is_local_run_dir(directory, require_marker=require_marker)
+    except ImportError:
+        try:
+            if directory.is_symlink() or directory.resolve() != directory.parent.resolve() / directory.name:
+                return False
+            if any((directory / name).is_symlink() for name in _RUN_MARKERS):
+                return False
+            return not require_marker or any((directory / name).is_file() for name in _RUN_MARKERS)
+        except (OSError, RuntimeError):
+            return False
+
+
+def _probe_host_pid_alive(pid: int) -> bool | None:
+    try:
+        from corsi.application.run_discovery import probe_host_pid_alive
+
+        return probe_host_pid_alive(pid)
+    except ImportError:
+        if os.name == "nt":
+            return None
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return None
+        return True
+
+
+def _get_proc_start_token(pid: int) -> str | None:
+    try:
+        from corsi.substrate.process.process_scope import get_proc_start_token
+
+        return get_proc_start_token(pid)
+    except ImportError:
+        if os.name == "nt":
+            return None
+        try:
+            proc_stat = Path(f"/proc/{pid}/stat")
+            if proc_stat.is_file():
+                text = proc_stat.read_text(encoding="utf-8", errors="replace")
+                end = text.rfind(")")
+                if end != -1:
+                    fields = text[end + 2:].split()
+                    if len(fields) > 19:
+                        return f"procfs:{fields[19]}"
+        except OSError:
+            pass
+        return f"pid:{pid}"
+
+
+def _process_identity_state(pid: int, token: str) -> str:
+    try:
+        from corsi.substrate.process.process_scope import process_identity_state
+
+        return process_identity_state(pid, token)
+    except ImportError:
+        if token.startswith("pid:"):
+            alive = _probe_host_pid_alive(pid)
+            return "unknown" if alive is None else ("match" if alive else "mismatch")
+        current = _get_proc_start_token(pid)
+        if current is None:
+            return "unknown"
+        return "match" if current == token else "mismatch"
+
+
+def _get_process_group_id(pid: int) -> int | None:
+    try:
+        from corsi.substrate.process.process_scope import get_process_group_id
+
+        return get_process_group_id(pid)
+    except ImportError:
+        try:
+            return os.getpgid(pid) if hasattr(os, "getpgid") else pid
+        except OSError:
+            return None
+
+
+def _signal_process_group_verified(pid: int, pgid: int, token: str, sig: int) -> None:
+    try:
+        from corsi.substrate.process.process_scope import signal_process_group_verified
+
+        signal_process_group_verified(pid, pgid, token, sig)
+    except ImportError:
+        if _process_identity_state(pid, token) != "match":
+            return
+        try:
+            if os.name == "nt":
+                os.kill(pid, sig)
+            else:
+                os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+
+
+def _probe_lock_held(lock_path: Path) -> bool | None:
+    if not lock_path.is_file():
+        return False
+    if os.name == "nt":
+        return None
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    try:
+        with lock_path.open("r+b") as handle:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno in (errno.EAGAIN, getattr(errno, "EWOULDBLOCK", errno.EAGAIN), errno.EACCES):
+                    return True
+                return None
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            return False
+    except OSError:
+        return None
+
+
+def _resolve_run_liveness(run_dir: Path) -> Any:
+    try:
+        from corsi.kernel.state.run import resolve_run_liveness
+
+        return resolve_run_liveness(run_dir)
+    except ImportError:
+        raw_owner = _read_run_owner(run_dir)
+        owner = None
+        if raw_owner is not None:
+            owner_data = dict(raw_owner)
+            owner = SimpleNamespace(
+                execution_mode=owner_data.get("execution_mode"),
+                entry_source=owner_data.get("entry_source"),
+                pid=owner_data.get("pid"),
+                pgid=owner_data.get("pgid"),
+                proc_start_token=owner_data.get("proc_start_token"),
+                to_dict=lambda data=owner_data: dict(data),
+            )
+        lock_held = _probe_lock_held(run_dir / "run.lock")
+        is_container = owner is not None and owner.execution_mode == "container"
+        if lock_held is None:
+            return SimpleNamespace(
+                status="unobserved",
+                lock_held=False,
+                can_stop=False,
+                can_resume=False,
+                reason="lock_probe_failed",
+                owner=owner,
+            )
+        if lock_held:
+            return SimpleNamespace(
+                status="running",
+                lock_held=True,
+                can_stop=not is_container and owner is not None and bool(owner.pid),
+                can_resume=False,
+                reason=None,
+                owner=owner,
+            )
+        finished_file = run_dir / "runtime" / f"{hashlib.sha256(b'run:finished').hexdigest()}.json"
+        finished = _read_json(finished_file) if finished_file.is_file() else None
+        if isinstance(finished, dict):
+            raw_reason = str(finished.get("reason") or finished.get("status") or "").strip().lower()
+            if raw_reason in _ZERO_CORSI_STOP_REASONS:
+                return SimpleNamespace(
+                    status="stopped",
+                    lock_held=False,
+                    can_stop=False,
+                    can_resume=not is_container,
+                    reason=raw_reason,
+                    owner=owner,
+                )
+            if raw_reason in _ZERO_CORSI_COMPLETED_REASONS:
+                return SimpleNamespace(
+                    status="completed",
+                    lock_held=False,
+                    can_stop=False,
+                    can_resume=False,
+                    reason=raw_reason,
+                    owner=owner,
+                )
+            if raw_reason:
+                return SimpleNamespace(
+                    status="failed",
+                    lock_held=False,
+                    can_stop=False,
+                    can_resume=not is_container,
+                    reason=raw_reason,
+                    owner=owner,
+                )
+        if is_container:
+            return SimpleNamespace(
+                status="unobserved",
+                lock_held=False,
+                can_stop=False,
+                can_resume=False,
+                reason="container_liveness_unverified",
+                owner=owner,
+            )
+        status = "failed" if owner is not None else "unobserved"
+        reason = "process_exited_without_terminal_event" if owner is not None else None
+        return SimpleNamespace(
+            status=status, lock_held=False, can_stop=False, can_resume=owner is not None, reason=reason, owner=owner
+        )
+
+
+def _resolve_host_liveness_status(liveness: Any, job: dict[str, Any]) -> str:
+    try:
+        from corsi.application.run_discovery import resolve_host_liveness_status
+
+        return resolve_host_liveness_status(liveness, job)
+    except ImportError:
+        status = job.get("status")
+        if liveness.status == "unobserved" and status in ("stopped", "failed"):
+            return status
+        if liveness.status == "failed" and status in ("stopping", "stopped"):
+            if job.get("stop_requested_at") or liveness.reason == "process_exited_without_terminal_event":
+                return status
+        return liveness.status
+
+
+def _host_execution_state(host_run_dir: Path | None, job: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        from corsi.application.run_discovery import host_execution_state
+
+        return host_execution_state(host_run_dir, job)
+    except ImportError:
+        status = job.get("status")
+        if host_run_dir and any((host_run_dir / marker).is_file() for marker in ("run.lock", "run-owner.json")):
+            liveness = _resolve_run_liveness(host_run_dir)
+            if liveness.owner is not None and liveness.owner.execution_mode == "container":
+                return None
+            if liveness.status == "running":
+                return dict(
+                    status="running",
+                    source="lease",
+                    lock_held=True,
+                    can_stop=liveness.can_stop,
+                    owner=liveness.owner.to_dict() if liveness.owner is not None else None,
+                    error=liveness.reason,
+                )
+            if liveness.status in ("completed", "stopped", "failed"):
+                resolved_status = _resolve_host_liveness_status(liveness, job)
+                return dict(
+                    status=resolved_status,
+                    source="lease",
+                    lock_held=False,
+                    can_resume=liveness.can_resume,
+                    error=None if resolved_status == "stopped" else liveness.reason,
+                )
+        if job.get("host") and status in ("running", "stopping"):
+            host_pid = _host_pid_int(job.get("host_pid"))
+            host_token = job.get("host_proc_start_token")
+            has_token = isinstance(host_token, str) and bool(host_token)
+            if host_pid is None and not job.get("current_step"):
+                return dict(status="unknown", source="process", error="缺少宿主进程及运行阶段记录")
+            if host_pid is not None and has_token:
+                id_state = _process_identity_state(host_pid, host_token)
+                if id_state == "match":
+                    return dict(status="running", source="process")
+                if id_state == "unknown":
+                    return dict(status="unknown", source="process", error="无法确认宿主进程状态")
+            elif host_pid is not None:
+                alive = _probe_host_pid_alive(host_pid)
+                if alive is not False:
+                    return dict(
+                        status="unknown",
+                        source="process",
+                        error="缺少宿主进程身份令牌，无法确认宿主进程状态",
+                    )
+            return dict(
+                status="failed",
+                source="process",
+                retryable=True,
+                error="prepare 阶段中断或进程已退出，可重新运行",
+            )
+        return None
+
+
+def _stop_run_verified(run_dir: Path) -> Any:
+    try:
+        from corsi.kernel.state.run import stop_run_verified
+
+        return stop_run_verified(run_dir)
+    except ImportError:
+        liveness = _resolve_run_liveness(run_dir)
+        if liveness.owner is not None and liveness.owner.execution_mode == "container":
+            return SimpleNamespace(
+                status=liveness.status,
+                lock_held=liveness.lock_held,
+                can_stop=False,
+                can_resume=False,
+                reason="container_owned",
+                owner=liveness.owner,
+            )
+        if not liveness.lock_held or liveness.owner is None or not liveness.owner.pid:
+            return liveness
+        pid = _host_pid_int(liveness.owner.pid)
+        token = liveness.owner.proc_start_token
+        if pid is None or not isinstance(token, str) or not token:
+            return liveness
+        if _process_identity_state(pid, token) != "match":
+            return _resolve_run_liveness(run_dir)
+        pgid = _host_pid_int(liveness.owner.pgid) or _get_process_group_id(pid) or pid
+        try:
+            _signal_process_group_verified(pid, pgid, token, signal.SIGTERM)
+        except PermissionError:
+            return SimpleNamespace(
+                status="running",
+                lock_held=True,
+                can_stop=False,
+                can_resume=False,
+                reason="permission_denied",
+                owner=liveness.owner,
+            )
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and _resolve_run_liveness(run_dir).lock_held:
+            time.sleep(0.05)
+        if _resolve_run_liveness(run_dir).lock_held:
+            try:
+                _signal_process_group_verified(pid, pgid, token, signal.SIGKILL)
+            except PermissionError:
+                return SimpleNamespace(
+                    status="running",
+                    lock_held=True,
+                    can_stop=False,
+                    can_resume=False,
+                    reason="permission_denied",
+                    owner=liveness.owner,
+                )
+            kill_deadline = time.monotonic() + 2.0
+            while time.monotonic() < kill_deadline and _resolve_run_liveness(run_dir).lock_held:
+                time.sleep(0.05)
+        return _resolve_run_liveness(run_dir)
+
+
+def _gepa_budget(config: dict[str, Any], train_size: int, dev_size: int, repetitions: int = 1):
+    try:
+        from corsi.algorithm.gepa.config import budget
+
+        return budget(config, train_size, dev_size, repetitions)
+    except ImportError:
+        if not train_size or not dev_size:
+            raise ValueError("Population search requires nonempty Train and validation tasks") from None
+        size = min(config["reflection_minibatch_size"], train_size)
+        cost = (2 * size + dev_size) * repetitions
+        baseline = dev_size * repetitions
+        epoch_batches = (train_size + size - 1) // size
+        iterations = None if config.get("num_epochs") is None else config["num_epochs"] * epoch_batches
+        limit = config.get("max_metric_calls")
+        if limit is None:
+            limit = max(100, baseline + (iterations if iterations is not None else 10) * cost)
+        return limit, cost, iterations
+
+
+def _fallback_normalize_platform(raw_platform: str | None = None) -> str:
+    value = (sys.platform if raw_platform is None else raw_platform).lower()
+    if value.startswith("linux"):
+        return "linux"
+    if value.startswith("darwin"):
+        return "darwin"
+    if value.startswith("win"):
+        return "win32"
+    return value
+
+
+def _fallback_normalize_arch(raw_machine: str | None = None) -> str:
+    import platform
+
+    value = (platform.machine() if raw_machine is None else raw_machine).lower()
+    if value in ("arm64", "aarch64"):
+        return "arm64"
+    if value in ("amd64", "x86_64"):
+        return "amd64"
+    return value
+
+
+def _fallback_resolve_node() -> str | None:
+    try:
+        from corsi.substrate.process.node_runtime import resolve_node_executable
+
+        return resolve_node_executable()
+    except ImportError:
+        override = os.environ.get("CORSI_NODE")
+        if override:
+            path = Path(override)
+            if not path.is_absolute() or path.name != "node" or os.pathsep in override:
+                return None
+            return shutil.which(override)
+        return shutil.which("node")
+
+
+def _fallback_parse_version(raw: str) -> tuple[int, ...] | None:
+    text = str(raw).strip()
+    if not text:
+        return None
+    parts: list[int] = []
+    for token in text.split("."):
+        if not token or not token.isascii() or not token.isdigit():
+            return None
+        parts.append(int(token))
+    return tuple(parts)
+
+
+def _fallback_read_node_version(executable: str) -> tuple[int, ...] | None:
+    try:
+        from corsi.substrate.process.node_runtime import read_node_version
+
+        return read_node_version(executable)
+    except ImportError:
+        try:
+            proc = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if proc.returncode != 0:
+            return None
+        lines = (proc.stdout or proc.stderr or "").strip().splitlines()
+        if not lines:
+            return None
+        match = re.match(r"^v?(\d+(?:\.\d+)*)(?:[-+].*)?$", lines[0].strip())
+        return _fallback_parse_version(match.group(1)) if match else None
+
+
+def _fallback_version_ok(current: tuple[int, ...] | None, min_version: str) -> bool:
+    if not current:
+        return False
+    target = _fallback_parse_version(min_version)
+    if target is None:
+        return False
+    width = max(len(current), len(target))
+    return current + (0,) * (width - len(current)) >= target + (0,) * (width - len(target))
+
+
+def _fallback_file_candidates(rel_path: str, base: Path, example_path: str | None) -> list[Path]:
+    candidate = Path(rel_path)
+    if candidate.is_absolute():
+        return [candidate]
+    targets = [base / candidate]
+    if example_path:
+        prefix = str(example_path).rstrip("/") + "/"
+        normalized_rel = rel_path.replace("\\", "/")
+        if normalized_rel.startswith(prefix):
+            stripped = normalized_rel.removeprefix(prefix)
+            if stripped:
+                targets.append(base / stripped)
+    return targets
+
+
+def _fallback_check_jiuwenswarm(probe_env: dict[str, str]) -> tuple[bool, str, dict[str, Any]]:
+    pinned = probe_env.get("CORSI_JIUWENSWARM_BIN_DIR")
+    if pinned:
+        directory = Path(pinned)
+        if not directory.is_absolute() or directory.name != "bin":
+            return False, "CORSI_JIUWENSWARM_BIN_DIR 必须是绝对 bin 目录", {"harness": "jiuwenswarm"}
+        missing = [
+            name
+            for name in ("jiuwenswarm-app", "jiuwenswarm-acp")
+            if not (directory / name).is_file() or not os.access(directory / name, os.X_OK)
+        ]
+        if missing:
+            return False, f"CORSI_JIUWENSWARM_BIN_DIR 缺少可执行文件：{', '.join(missing)}", {"harness": "jiuwenswarm"}
+        return True, "", {"harness": "jiuwenswarm", "bin_dir": str(directory)}
+    managed_root = probe_env.get("CORSI_JIUWENSWARM_ENV") or probe_env.get("CORSI_JIUWEN_BACKEND")
+    if managed_root:
+        env_root = Path(managed_root)
+        bin_dir = env_root / "venv" / "bin" if (env_root / "venv" / "bin").is_dir() else env_root / "bin"
+        missing = [
+            name
+            for name in ("jiuwenswarm-app", "jiuwenswarm-acp")
+            if not (bin_dir / name).is_file() or not os.access(bin_dir / name, os.X_OK)
+        ]
+        if missing:
+            return False, f"托管 JiuwenSwarm 环境缺少可执行文件：{', '.join(missing)}", {"harness": "jiuwenswarm"}
+        return True, "", {"harness": "jiuwenswarm", "bin_dir": str(bin_dir)}
+    search_path = probe_env.get("PATH")
+    missing_path = [
+        name
+        for name in ("jiuwenswarm-app", "jiuwenswarm-acp")
+        if not (shutil.which(name) if search_path is None else shutil.which(name, path=search_path))
+    ]
+    if missing_path:
+        return False, f"JiuwenSwarm 运行时未就绪（缺少 {', '.join(missing_path)}）", {"harness": "jiuwenswarm"}
+    return True, "", {"harness": "jiuwenswarm"}
+
+
+def _fallback_inspect_docker_image(image: str) -> bool:
+    if not image or image.startswith("-"):
+        return False
+    return docker_text(["image", "inspect", "--format", "{{.Id}}", image], timeout=5) is not None
+
+
+def _fallback_preflight_entry(example_id, entry, *, execution_mode=None, root=None, env=None, binary_cache=None):
+    import platform
+
+    raw_entry = dict(entry or {})
+    default_mode = raw_entry.get("default_execution_mode")
+    raw_modes = raw_entry.get("execution_modes")
+    available_modes: list[str] = []
+    effective = dict(raw_entry)
+    if isinstance(raw_modes, dict) and raw_modes:
+        available_modes = list(raw_modes.keys())
+        mode = execution_mode or default_mode or available_modes[0]
+        override = raw_modes.get(mode)
+        if isinstance(override, dict):
+            effective.update(override)
+    else:
+        mode = execution_mode or default_mode
+        if isinstance(default_mode, str) and default_mode:
+            available_modes = [default_mode]
+
+    base = Path(root).resolve() if root is not None else Path.cwd().resolve()
+    example_path = effective.get("path") or raw_entry.get("path")
+    tier = effective.get("readiness_tier")
+    runnable_mode = str(effective.get("runnable_mode") or "recipe")
+    notices = [str(item) for item in (effective.get("notices") or []) if str(item).strip()]
+    supported_platforms = list(effective.get("supported_platforms") or [])
+    probes = list(effective.get("preflight_probes") or [])
+    checks: list[dict[str, Any]] = []
+    probe_env = dict(os.environ if env is None else env)
+
+    platform_name = _fallback_normalize_platform()
+    if supported_platforms and platform_name not in supported_platforms:
+        checks.append(
+            {
+                "id": "platform",
+                "status": "fail",
+                "required": True,
+                "reason": f"当前平台 {platform_name} 不在支持列表 {supported_platforms} 中",
+                "evidence": {"platform": platform_name, "supported_platforms": supported_platforms},
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "platform",
+                "status": "pass",
+                "required": True,
+                "reason": "",
+                "evidence": {"platform": platform_name, "supported_platforms": supported_platforms},
+            }
+        )
+
+    if runnable_mode == "reference_only":
+        checks.append(
+            {
+                "id": "example.runnable_mode",
+                "status": "fail",
+                "required": True,
+                "reason": "这是代码/脚本参考示例，无一键运行配方，请按 README.md 手动使用",
+                "evidence": {"runnable_mode": "reference_only"},
+            }
+        )
+
+    explicit_images: set[str] = set()
+    for probe in probes:
+        if not isinstance(probe, dict):
+            continue
+        kind = probe.get("kind")
+        optional = bool(probe.get("optional", False))
+        required = bool(probe.get("required", not optional))
+        missing_status = "fail" if required else "warn"
+        status = "pass"
+        reason = ""
+        evidence: dict[str, Any] = {}
+        probe_id = f"probe.{kind}"
+        if kind == "python_version":
+            min_ver = str(probe.get("min_version") or "3.11")
+            cur = _fallback_parse_version(platform.python_version())
+            if not _fallback_version_ok(cur, min_ver):
+                status = missing_status
+                reason = f"需要 Python >= {min_ver}（当前 {platform.python_version()}）"
+            probe_id = f"probe.python_version.{min_ver}"
+        elif kind == "binary":
+            name = str(probe.get("name") or "").strip()
+            min_version = str(probe.get("min_version") or "").strip()
+            probe_id = f"probe.binary.{name}"
+            cache_key = (tier, name, optional, min_version)
+            if binary_cache is not None and cache_key in binary_cache:
+                checks.append(binary_cache[cache_key])
+                continue
+            if name == "node":
+                found_path = _fallback_resolve_node()
+                if not found_path:
+                    status = missing_status
+                    reason = (
+                        "未找到 Node.js。请安装 pip install 'corsi[games]'、系统 node (>=22.13)，或设置 CORSI_NODE。"
+                    )
+                elif min_version:
+                    cur_node = _fallback_read_node_version(found_path)
+                    cur_str = ".".join(str(p) for p in cur_node) if cur_node else None
+                    evidence = {"binary": name, "path": found_path, "current": cur_str, "min_version": min_version}
+                    if not _fallback_version_ok(cur_node, min_version):
+                        status = missing_status
+                        reason = (
+                            f"Node.js 版本过低（当前 {cur_str}，需要 >= {min_version}）"
+                            if cur_str
+                            else f"无法确认 Node.js 版本（需要 >= {min_version}）"
+                        )
+            else:
+                found_path = shutil.which(name) if name else None
+                found = found_path is not None
+                if name == "docker" and found and tier == "container_image":
+                    found = docker_text(["info", "--format", "{{.ServerVersion}}"], timeout=5) is not None
+                if not found:
+                    status = missing_status
+                    reason = f"未找到命令 {name}"
+                else:
+                    evidence = {"binary": name, "path": found_path}
+            entry_check = {
+                "id": probe_id,
+                "status": status,
+                "required": required,
+                "reason": reason,
+                "evidence": evidence,
+            }
+            if binary_cache is not None:
+                binary_cache[cache_key] = entry_check
+            checks.append(entry_check)
+            continue
+        elif kind == "docker_image":
+            arch_images = probe.get("arch_images")
+            if isinstance(arch_images, dict) and arch_images:
+                host_arch = _fallback_normalize_arch()
+                image = str(arch_images.get(host_arch) or "").strip()
+                if not image:
+                    status = missing_status
+                    probe_id = f"probe.docker_image.{host_arch}"
+                    reason = f"未配置当前架构 {host_arch} 对应的 Docker 镜像"
+                    evidence = {"arch": host_arch, "arch_images": dict(arch_images)}
+                    checks.append(
+                        {"id": probe_id, "status": status, "required": required, "reason": reason, "evidence": evidence}
+                    )
+                    continue
+            else:
+                image = str(probe.get("image") or "").strip()
+            probe_id = f"probe.docker_image.{image}"
+            evidence = {"image": image}
+            if image:
+                explicit_images.add(image)
+            if not _fallback_inspect_docker_image(image):
+                status = missing_status
+                reason = f"缺少本地 Docker 镜像：{image}"
+        elif kind == "harness_ready":
+            harness = str(probe.get("harness") or "").strip()
+            probe_id = f"probe.harness_ready.{harness}"
+            if harness == "jiuwenswarm":
+                ok, reason, evidence = _fallback_check_jiuwenswarm(probe_env)
+                if not ok:
+                    status = missing_status
+            else:
+                status = missing_status
+                reason = f"不支持的 Harness 探针：{harness}"
+                evidence = {"harness": harness}
+        elif kind == "env_path_exists":
+            var = str(probe.get("var") or "").strip()
+            path_kind = str(probe.get("path_kind") or "any").strip()
+            raw_value = str(probe_env.get(var) or "").strip() if var else ""
+            probe_id = f"probe.env_path_exists.{var}"
+            evidence = {"var": var, "path_kind": path_kind}
+            if not raw_value:
+                status = missing_status
+                reason = f"缺少环境变量 {var}"
+            else:
+                evidence["path"] = raw_value
+                expanded = Path(raw_value).expanduser()
+                target = expanded if expanded.is_absolute() else (base / expanded)
+                if path_kind == "file":
+                    ok = target.is_file()
+                elif path_kind == "dir":
+                    ok = target.is_dir()
+                else:
+                    ok = target.exists()
+                if not ok:
+                    status = missing_status
+                    reason = f"环境变量 {var} 指向的路径不存在或类型不符：{raw_value}"
+        elif kind == "file_exists":
+            rel_path = str(probe.get("path") or "").strip()
+            probe_id = f"probe.file_exists.{rel_path}"
+            evidence = {"path": rel_path}
+            targets = _fallback_file_candidates(rel_path, base, example_path) if rel_path else []
+            if not any(target.exists() for target in targets):
+                status = missing_status
+                reason = f"缺少必需文件或目录：{rel_path}"
+        elif kind == "env":
+            var = str(probe.get("var") or "")
+            probe_id = f"probe.env.{var}"
+            evidence["var"] = var
+            if not probe_env.get(var):
+                status = missing_status
+                reason = f"缺少环境变量 {var}"
+        elif kind == "python_module":
+            module = str(probe.get("module") or "")
+            probe_id = f"probe.python_module.{module}"
+            evidence["module"] = module
+            try:
+                spec = importlib.util.find_spec(module)
+            except (ImportError, ValueError):
+                spec = None
+            if spec is None:
+                status = missing_status
+                reason = f"缺少 Python 模块 {module}"
+        checks.append({"id": probe_id, "status": status, "required": required, "reason": reason, "evidence": evidence})
+
+    runtime_image = effective.get("runtime_image")
+    if isinstance(runtime_image, str):
+        runtime_image = runtime_image.strip()
+        if runtime_image and runtime_image not in explicit_images:
+            present = _fallback_inspect_docker_image(runtime_image)
+            checks.append(
+                {
+                    "id": f"probe.docker_image.{runtime_image}",
+                    "status": "pass" if present else "fail",
+                    "required": True,
+                    "reason": "" if present else f"缺少本地 Docker 镜像：{runtime_image}",
+                    "evidence": {"image": runtime_image},
+                }
+            )
+
+    has_failure = any(item["status"] == "fail" and item["required"] for item in checks)
+    return {
+        "schema_version": 1,
+        "operation": "preflight_example",
+        "example_id": example_id,
+        "example": example_id,
+        "execution_mode": mode,
+        "default_execution_mode": default_mode,
+        "available_execution_modes": available_modes,
+        "readiness_tier": tier,
+        "runnable_mode": runnable_mode,
+        "runnable": not has_failure,
+        "checks": checks,
+        "notices": notices,
+        "missing_setup_hint": None if not has_failure else effective.get("setup_command"),
+    }
 
 
 yaml_module = _yaml_module
@@ -410,6 +1227,9 @@ def _relative_to(base: Path, path: Path) -> str:
     try:
         return path.relative_to(base).as_posix()
     except ValueError:
+        source = _example_source(base)
+        if path.is_relative_to(source / "examples"):
+            return path.relative_to(source).as_posix()
         pkg = _package_corsi_dir()
         if pkg is not None and path.is_relative_to(pkg):
             return ("corsi" / path.relative_to(pkg)).as_posix()
@@ -505,8 +1325,28 @@ def _check_docker_splits(root, config, directory):
             raise LabError("DATASET_PATH", f"找不到 {split} 数据文件：{value}，请检查模板和数据集。")
 
 
+def _shared_templates(source):
+    """Expose only catalogued example recipes, never arbitrary files in the checkout."""
+    catalog = _official_cases(source)
+    for name, entry in (catalog.get("examples") or {}).items():
+        if not SAFE_NAME_RE.fullmatch(name) or not isinstance(entry, dict):
+            continue
+        directory = source / (entry.get("path") or f"examples/{name}")
+        if entry.get("recipe"):
+            paths = [source / entry["recipe"]]
+        elif directory.is_dir():
+            yaml_files = sorted(directory.glob("*.yaml"))
+            paths = yaml_files if yaml_files else [directory / "recipe.yaml"]
+        else:
+            paths = [directory / "recipe.yaml"]
+        for path in paths:
+            if path.is_file() and path.resolve() == path and not path.name.startswith("_"):
+                yield path
+
+
 def _selectable_configs(root: Path, *, catalog=None):
     visited = set()
+    source = _example_source(root)
     root_recipe = (root / "recipe.yaml").resolve()
     if root_recipe.is_file():
         visited.add(root_recipe)
@@ -524,6 +1364,10 @@ def _selectable_configs(root: Path, *, catalog=None):
             resolved = path.resolve()
             if resolved not in visited:
                 visited.add(resolved)
+                yield path
+    if source != root:
+        for path in _shared_templates(source):
+            if not (root / path.relative_to(source)).exists():
                 yield path
     for directory, pattern in (
         (root / "examples", "*/recipe.yaml"),
@@ -610,6 +1454,11 @@ def _paper_template(root: Path) -> Path:
 
 def _config_path(root: Path, identifier: str) -> Path:
     path = (root / identifier).resolve()
+    if not path.is_file() and identifier.startswith("examples/"):
+        source = _example_source(root)
+        candidate = source / identifier
+        if source != root and candidate in _shared_templates(source):
+            return candidate
     if not path.is_file() and identifier.startswith("corsi/"):
         pkg = _package_corsi_dir()
         if pkg is not None:
@@ -867,6 +1716,24 @@ def _shortcut_epochs(examples: dict) -> dict[str, int | None]:
     return shortcuts
 
 
+def workspace_runtime(config, agent):
+    """Project only public capability requirements for both catalog and launch checks."""
+    runtime = agent.get("runtime") or {}
+    values = ("transport", "acp_backend", "metering", "isolation_level")
+    flags = (
+        "model_only_network", "trusted_model_gateway", "max_calls", "upstream_stream",
+        "gateway_url", "container_image", "acp_command",
+    )
+    requirements = {key: runtime[key] for key in values if key in runtime}
+    requirements.update({key: True for key in flags if runtime.get(key)})
+    if (config.get("broker") or {}).get("max_calls"):
+        requirements["max_calls"] = True
+    isolation = (config.get("sandbox") or {}).get("isolation_level")
+    if isolation and isolation != "os_light":
+        requirements["isolation_level"] = isolation
+    return requirements
+
+
 def list_experiments(root: Path) -> list[dict[str, Any]]:
     """List every selectable experiment preset with its effective benchmark and budget."""
     rows: list[dict[str, Any]] = []
@@ -895,7 +1762,7 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
         rel = _relative_to(root, path)
         row: dict[str, Any] = {
             "path": rel,
-            "origin": ("example" if path.is_relative_to(root / "examples") else "workspace"),
+            "origin": ("example" if rel.startswith("examples/") else "workspace"),
             "name": path.stem,
             "benchmark": None,
             "scoring": None,
@@ -916,7 +1783,7 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
         config = resolved["config"]
         benchmark = (config.get("evaluation") or {}).get("benchmark")
         if not isinstance(benchmark, dict) or not (benchmark.get("use") or benchmark.get("name")):
-            if path == root / paper_template:
+            if rel == paper_template.as_posix():
                 loop = config["loop"]
                 scope = config["scope"]
                 rows.append(
@@ -958,9 +1825,7 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
                 "name": config.get("name") or path.stem,
                 "composed": "composition" in resolved,
                 "official_variant": path.is_relative_to(_corsi_root(root) / "examples"),
-                "research_group": path.relative_to(root / "examples").parts[0]
-                if path.is_relative_to(root / "examples/swebench")
-                else None,
+                "research_group": "swebench" if rel.startswith("examples/swebench/") else None,
                 "benchmark": benchmark.get("use") or benchmark.get("name"),
                 "optimization_objects": ["harness"],
                 "scoring": benchmark.get("variant"),
@@ -990,6 +1855,9 @@ def list_experiments(root: Path) -> list[dict[str, Any]]:
                 "parser": resolved["parser"],
             }
         )
+        if row["benchmark"] == "swebench":
+            row["workspace_runtime"] = workspace_runtime(config, agent)
+            row["local_grading_images"] = bool((benchmark.get("config") or {}).get("local_images"))
         row.update(round_plan(row, config))
         if rel in shortcuts and row["method"] == "gepa" and row.get("rounds_per_epoch"):
             epochs = shortcuts.get(rel)
@@ -1256,7 +2124,7 @@ def _artifact_runtime_roots(root: Path) -> tuple[list[Path], list[str]]:
         runtime = resolve_platform_root(extra) if extra else root
     except LabError as exc:
         return [root], [exc.message]
-    return list(dict.fromkeys((root, runtime))), []
+    return list(dict.fromkeys((root, runtime, _example_source(root)))), []
 
 
 artifact_runtime_roots = _artifact_runtime_roots
@@ -1281,24 +2149,108 @@ def _artifact_templates(root: Path) -> tuple[dict[str, tuple[Path, Path]], list[
                 continue
             key = f"{ARTIFACT_PREFIX}{path.parent.name}"
             templates.setdefault(key, (runtime, path))
+    # Only the built-in workspace gets the wheel's host-only games. Explicit projects
+    # retain their own templates, and a source checkout takes precedence.
+    if models.owner.get() == "standalone" and root == models.storage.official_workspace():
+        for path in sorted(GAME_TEMPLATES.glob("*/rsi-lab-artifact.yaml")):
+            key = ARTIFACT_PREFIX + path.parent.name
+            templates.setdefault(key, (GAME_TEMPLATES.parents[2], path))
     return templates, warnings
 
 
-def _load_artifact_template(path: Path) -> tuple[Path, dict[str, Any]]:
-    manifest = _parse_experiment_yaml(path.read_text(encoding="utf-8"))
-    if manifest.get("runner") == "cannbench-product":
-        return path, manifest
-    recipe = (path.parent / manifest.get("recipe", "recipe.yaml")).resolve()
+def _resolve_artifact_mode_manifest(
+    path: Path,
+    manifest: dict[str, Any],
+    execution_mode: str | None = None,
+) -> tuple[Path, dict[str, Any], str]:
+    raw_modes = manifest.get("execution_modes")
+    default_mode = manifest.get("default_execution_mode") or (
+        "os_light" if _is_os_light_artifact(manifest) else "container"
+    )
+    if isinstance(raw_modes, dict) and raw_modes:
+        selected = execution_mode or default_mode
+        if selected not in raw_modes or not isinstance(raw_modes[selected], dict):
+            allowed = ", ".join(raw_modes.keys())
+            raise LabError("ARTIFACT_MODE", f"不支持的执行模式：{selected}（可选：{allowed}）")
+        mode_cfg = raw_modes[selected]
+        effective = deepcopy(manifest)
+        for field, value in mode_cfg.items():
+            effective[field] = deepcopy(value)
+        effective["execution_mode"] = selected
+        effective["default_execution_mode"] = default_mode
+        if selected == "os_light":
+            effective.pop("runtime_image", None)
+            effective.pop("runtime_python", None)
+        recipe_rel = effective.get("recipe", manifest.get("recipe", "recipe.yaml"))
+    else:
+        selected = execution_mode or default_mode
+        if execution_mode is not None and execution_mode != default_mode:
+            raise LabError("ARTIFACT_MODE", f"不支持的执行模式：{execution_mode}（可选：{default_mode}）")
+        effective = deepcopy(manifest)
+        effective["execution_mode"] = selected
+        effective["default_execution_mode"] = default_mode
+        recipe_rel = effective.get("recipe", "recipe.yaml")
+    recipe = (path.parent / recipe_rel).resolve()
     if (
         not recipe.is_relative_to(path.parent.resolve())
         or recipe.suffix not in (".yaml", ".yml")
         or not recipe.is_file()
     ):
         raise LabError("ARTIFACT_RECIPE", f"产物模板的 Recipe 不可用：{path}")
-    return recipe, manifest
+    return recipe, effective, selected
 
 
-def _artifact_template(root: Path, key: str) -> tuple[Path, Path, dict[str, Any]]:
+def _artifact_execution_modes_summary(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_modes = manifest.get("execution_modes")
+    default_mode = manifest.get("default_execution_mode") or (
+        "os_light" if _is_os_light_artifact(manifest) else "container"
+    )
+    if isinstance(raw_modes, dict) and raw_modes:
+        items = []
+        for mode_name, mode_cfg in raw_modes.items():
+            if not isinstance(mode_cfg, dict):
+                continue
+            items.append(
+                {
+                    "mode": str(mode_name),
+                    "default": mode_name == default_mode,
+                    "recipe": mode_cfg.get("recipe"),
+                    "runtime_image": mode_cfg.get("runtime_image"),
+                    "dockerfile": mode_cfg.get("dockerfile"),
+                    "docker_required": mode_name != "os_light",
+                }
+            )
+        return items
+    return [
+        {
+            "mode": default_mode,
+            "default": True,
+            "recipe": manifest.get("recipe", "recipe.yaml"),
+            "runtime_image": manifest.get("runtime_image"),
+            "dockerfile": manifest.get("dockerfile"),
+            "docker_required": default_mode != "os_light",
+        }
+    ]
+
+
+def _load_artifact_template(path: Path, *, execution_mode: str | None = None) -> tuple[Path, dict[str, Any]]:
+    manifest = _parse_experiment_yaml(path.read_text(encoding="utf-8"))
+    if manifest.get("runner") == "cannbench-product":
+        return path, manifest
+    if path.is_relative_to(GAME_TEMPLATES):
+        # Container recipes and Dockerfiles are distributed with the full example.
+        manifest["execution_modes"] = {"os_light": manifest["execution_modes"]["os_light"]}
+        manifest["description"] = manifest.get("description", "").partition("。")[0] + "。游戏运行时随 CO-RSI 安装。"
+    recipe, effective, _ = _resolve_artifact_mode_manifest(path, manifest, execution_mode=execution_mode)
+    return recipe, effective
+
+
+def _artifact_template(
+    root: Path,
+    key: str,
+    *,
+    execution_mode: str | None = None,
+) -> tuple[Path, Path, dict[str, Any]]:
     templates, _ = _artifact_templates(root)
     if key == "artifact:cannbench_operator" and key not in templates:
         key = "artifact:cannbench"
@@ -1306,7 +2258,7 @@ def _artifact_template(root: Path, key: str) -> tuple[Path, Path, dict[str, Any]
     if template is None:
         raise LabError("ARTIFACT_TEMPLATE", f"未找到已注册的产物模板：{key}")
     runtime, path = template
-    recipe, manifest = _load_artifact_template(path)
+    recipe, manifest = _load_artifact_template(path, execution_mode=execution_mode)
     return runtime, recipe, manifest
 
 
@@ -1503,6 +2455,32 @@ def _artifact_task_agents(source: Path, context: Path):
     return (_read_json(task) or {}).get("agents", [])
 
 
+def _corsi_package_root() -> Path:
+    candidate = GAME_TEMPLATES.parents[1].resolve()
+    if (candidate / "adapters").is_dir():
+        return candidate
+    try:
+        import corsi as _corsi_pkg
+
+        return Path(_corsi_pkg.__file__).resolve().parent
+    except (ImportError, AttributeError, TypeError):
+        return candidate
+
+
+def _resolve_artifact_path(base_dir: Path, raw: Any) -> tuple[Path, bool]:
+    if isinstance(raw, str) and raw.startswith("pkg:corsi/"):
+        rel = raw.removeprefix("pkg:corsi/")
+        parts = rel.split("/")
+        if not rel or any(part in ("", ".", "..") for part in parts):
+            raise LabError("ARTIFACT_RESOURCE", f"非法的包内资源路径：{raw}")
+        pkg_root = _corsi_package_root()
+        resolved = pkg_root.joinpath(*parts).resolve()
+        if not resolved.is_relative_to(pkg_root):
+            raise LabError("ARTIFACT_RESOURCE", f"包内资源路径越界：{raw}")
+        return resolved, True
+    return (base_dir / raw).resolve(), False
+
+
 def _artifact_recipe(
     path: Path,
     manifest: dict[str, Any],
@@ -1515,21 +2493,36 @@ def _artifact_recipe(
     recipe = _parse_experiment_yaml(path.read_text(encoding="utf-8"))
     _reject_yaml_credentials(recipe)
     target, source_key = _artifact_field(recipe, "target.source")
-    source = (path.parent / target[source_key]).resolve()
-    context = (path.parent / target.get("context", source / "context")).resolve()
+    if path.is_relative_to(GAME_TEMPLATES):
+        # Resolve checkout-relative resources against the installed package.
+        raw_ctx = target.get("context")
+        if isinstance(raw_ctx, str) and raw_ctx.startswith("../../corsi/"):
+            target["context"] = str(GAME_TEMPLATES.parents[1] / raw_ctx.removeprefix("../../corsi/"))
+        service = _operator_bindings(recipe).get("optimize", {}).get("config", {}).get("session_service")
+        if service and service["module"].startswith("examples."):
+            service["module"] = "corsi.lab.game_templates." + service["module"].removeprefix("examples.")
+    source, _ = _resolve_artifact_path(path.parent, target[source_key])
+    raw_context = target.get("context")
+    if raw_context is None:
+        context, context_is_pkg = (source / "context").resolve(), False
+    else:
+        context, context_is_pkg = _resolve_artifact_path(path.parent, raw_context)
     owning_root = operator_root or runtime
-    if owning_root is not None and (not source.is_relative_to(owning_root) or not context.is_relative_to(owning_root)):
-        raise LabError("ARTIFACT_RESOURCE", "产物目标和上下文须位于运行时目录内")
+    pkg_root = _corsi_package_root()
+    context_allowed = context_is_pkg and context.is_relative_to(pkg_root)
+    if owning_root is not None:
+        source_invalid = not source.is_relative_to(owning_root)
+        context_invalid = not context.is_relative_to(owning_root) and not context_allowed
+        if source_invalid or context_invalid:
+            raise LabError("ARTIFACT_RESOURCE", "产物目标和上下文须位于运行时目录内")
     if overrides.get("method"):
         method = artifact_method(owning_root, overrides["method"])
         agents = _artifact_task_agents(source, context)
         if overrides["method"] == "artifact_group" and (not isinstance(agents, list) or len(agents) < 2):
             raise LabError("METHOD_INCOMPATIBLE", "群体方法要求任务提供至少两个 Agent 的目标文件和编辑范围")
         previous = _operator_bindings(recipe)
-        from corsi.contracts.recipe import orchestrator_key
-
         flow = deepcopy(method["orchestrator"])
-        same_method = orchestrator_key(recipe.get("orchestrator")) == orchestrator_key(flow)
+        same_method = _orchestrator_key(recipe.get("orchestrator")) == _orchestrator_key(flow)
         if same_method:
             flow["config"].update(deepcopy(recipe["orchestrator"].get("config", {})))
         for stage, binding in previous.items():
@@ -1551,7 +2544,7 @@ def _artifact_recipe(
     roots = ("target.source", "target.context") if "context" in target else ("target.source",)
     for field in dict.fromkeys((*roots, *manifest.get("relative_paths", []))):
         section, key = _artifact_field(recipe, field)
-        resolved = (path.parent / section[key]).resolve()
+        resolved, _ = _resolve_artifact_path(path.parent, section[key])
         if runtime is not None:
             if not resolved.is_relative_to(runtime):
                 raise LabError("ARTIFACT_RESOURCE", f"资源须位于运行时目录内：{field}")
@@ -1657,6 +2650,10 @@ def list_artifact_templates(root: Path) -> tuple[list[dict[str, Any]], list[str]
                     "orchestrator_config": recipe.get("orchestrator", {}).get("config", {}),
                     "scheduling": loop.get("scheduling", {}),
                     "runtime_image": manifest.get("runtime_image"),
+                    "execution_mode": "os_light" if _is_os_light_artifact(manifest) else "container",
+                    "default_execution_mode": manifest.get("default_execution_mode")
+                    or ("os_light" if _is_os_light_artifact(manifest) else "container"),
+                    "execution_modes": _artifact_execution_modes_summary(manifest),
                     "task_agents": agents,
                     "method_operators": {
                         method: {stage: _describe_operator(binding) for stage, binding in bindings.items()}
@@ -1692,7 +2689,12 @@ def create_artifact_experiment(root: Path, payload: dict[str, Any]) -> dict[str,
         raise LabError("ARTIFACT_CONFIG", "任务划分和方法模板由产物 Recipe 固定")
     name = _safe_name(payload.get("name"), "实验名")
     template = str(payload.get("base") or "")
-    runtime, path, manifest = _artifact_template(root, template)
+    requested_mode = payload.get("execution_mode")
+    if requested_mode is not None and not isinstance(requested_mode, str):
+        raise LabError("ARTIFACT_MODE", "execution_mode 须为字符串")
+    requested_mode = requested_mode.strip() or None if isinstance(requested_mode, str) else None
+    runtime, path, manifest = _artifact_template(root, template, execution_mode=requested_mode)
+    effective_mode = manifest.get("execution_mode") or ("os_light" if _is_os_light_artifact(manifest) else "container")
     if manifest.get("runner") == "cannbench-product":
         values = _cannbench_runner().configuration(sys.modules[__name__], runtime, payload)
         result = dict(
@@ -1732,45 +2734,100 @@ def create_artifact_experiment(root: Path, payload: dict[str, Any]) -> dict[str,
     overrides["concurrency"] = {
         key: payload[key] for key in ("max_operator_calls", "max_active_workers") if key in payload
     }
+    descriptor = {"template": template, "overrides": overrides}
+    if requested_mode is not None:
+        overrides["execution_mode"] = effective_mode
+        descriptor["execution_mode"] = effective_mode
     recipe = _artifact_recipe(path, manifest, overrides, operator_root=runtime)
     result = {
         "success": True,
         "path": f"{ARTIFACT_PREFIX}{name}",
         "chain": [template],
         "preview": action == "preview-yaml",
+        "execution_mode": effective_mode,
         "surface": recipe.get("scope"),
     }
     if result.get("preview"):
         return dict(result, content=_yaml_module().safe_dump(recipe, allow_unicode=True, sort_keys=False))
-    descriptor = _artifact_descriptor(root, name)
+    descriptor_path = _artifact_descriptor(root, name)
     with _JOBS_LOCK:
-        if descriptor.exists() and not payload.get("overwrite"):
+        if descriptor_path.exists() and not payload.get("overwrite"):
             raise LabError("EXPERIMENT_EXISTS", f"产物实验配置已存在：{name}")
-        _write_json(descriptor, {"template": template, "overrides": overrides})
+        _write_json(descriptor_path, descriptor)
     return result
+
+
+def reviewed_artifact(root: Path, experiment: str) -> tuple[Path, str]:
+    """Render the descriptor the artifact runner will consume for a new run."""
+    path = _artifact_descriptor(root, experiment.removeprefix(ARTIFACT_PREFIX))
+    descriptor = _read_json(path)
+    runtime, source, manifest = _artifact_template(
+        root, descriptor["template"], execution_mode=descriptor.get("execution_mode")
+    )
+    recipe = descriptor["overrides"]
+    if manifest.get("runner") != "cannbench-product":
+        recipe = _artifact_recipe(source, manifest, recipe, operator_root=runtime)
+    return path, _yaml_module().safe_dump(recipe, allow_unicode=True, sort_keys=False)
+
+
+def _read_env_file_values(env_file: Path | None, allowed: set[str]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if env_file is None:
+        return values
+    for line in env_file.read_text(encoding="utf-8-sig").splitlines():
+        match = re.fullmatch(r"(?:export\s+)?([a-zA-Z_][a-zA-Z_0-9]*)\s*=\s*(.*)", line.strip())
+        if match:
+            key, value = match.groups()
+            if key in allowed:
+                value = value.strip()
+                values[key] = value[1:-1] if value[:1] in ("'", '"') and value[-1:] == value[:1] else value
+    return values
+
+
+def read_model_probe_env(env_file: Path) -> dict[str, str]:
+    values = _read_env_file_values(env_file, {"OPENAI_API_KEY", "CORSI_MODEL_API_KEY"})
+    key = values.get("OPENAI_API_KEY") or values.get("CORSI_MODEL_API_KEY")
+    if key:
+        values.setdefault("OPENAI_API_KEY", key)
+        values.setdefault("CORSI_MODEL_API_KEY", key)
+    return values
+
+
+def _artifact_allowed_env_keys(manifest: dict[str, Any]) -> tuple[set[str], dict[str, str]]:
+    required = set(manifest.get("required_environment", []))
+    mappings = dict(manifest.get("environment_fallbacks") or {})
+    fields = set((manifest.get("recipe_environment") or {}).values())
+    allowed = required | set(mappings) | set(mappings.values()) | fields
+    return allowed, mappings
 
 
 def _artifact_environment(
     env_file: Path | None, manifest: dict[str, Any], *, overrides: dict[str, str] | None = None
 ) -> tuple[dict[str, str], list[str]]:
-    env = os.environ.copy()
-    required = set(manifest.get("required_environment", []))
-    mappings = manifest.get("environment_fallbacks") or {}
-    fields = set((manifest.get("recipe_environment") or {}).values())
-    allowed = required | set(mappings) | set(mappings.values()) | fields
-    if env_file is not None:
-        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
-            match = re.fullmatch(r"(?:export\s+)?([a-zA-Z_][a-zA-Z_0-9]*)\s*=\s*(.*)", line.strip())
-            if match:
-                key, value = match.groups()
-                if key in allowed:
-                    value = value.strip()
-                    env[key] = value[1:-1] if value[:1] in ("'", '"') and value[-1:] == value[:1] else value
+    env = models.pipeline_environment(env_file)
+    allowed, mappings = _artifact_allowed_env_keys(manifest)
+    explicit = _read_env_file_values(env_file, allowed)
+    env.update(explicit)
     if overrides:
-        env.update((key, value) for key, value in overrides.items() if key in allowed)
+        override_values = {key: value for key, value in overrides.items() if key in allowed}
+        explicit.update(override_values)
+        env.update(override_values)
     for key, fallback in mappings.items():
-        if not env.get(key) and env.get(fallback):
+        if key not in explicit and fallback in explicit and explicit[fallback]:
+            env[key] = explicit[fallback]
+        elif not env.get(key) and env.get(fallback):
             env[key] = env[fallback]
+    # Read CORSI_MODEL_* alias candidates from env_file without expanding returned keys.
+    alias_pairs = (
+        ("OPENAI_API_KEY", "CORSI_MODEL_API_KEY"),
+        ("OPENAI_BASE_URL", "CORSI_MODEL_BASE_URL"),
+        ("MODEL_NAME", "CORSI_MODEL_NAME"),
+    )
+    alias_explicit = _read_env_file_values(env_file, {fallback for _, fallback in alias_pairs})
+    for target, fallback in alias_pairs:
+        fallback_val = alias_explicit.get(fallback)
+        if target in allowed and target not in explicit and fallback_val:
+            env[target] = fallback_val
     return env, sorted(allowed)
 
 
@@ -1802,6 +2859,10 @@ def _artifact_container(
         "PYTHONUTF8=1",
         "--env",
         "PYTHONUNBUFFERED=1",
+        "--env",
+        "CORSI_EXECUTION_MODE=container",
+        "--env",
+        "CORSI_ENTRY_SOURCE=lab",
         "--mount",
         docker_mount(runtime, "/rsi-platform", readonly=True),
         "--mount",
@@ -1830,6 +2891,111 @@ def _artifact_docker_bind_root(path: Path) -> str:
     return path.as_posix()
 
 
+def _is_os_light_artifact(manifest: dict[str, Any]) -> bool:
+    if manifest.get("runner") == "cannbench-product":
+        return False
+    return manifest.get("execution_mode") == "os_light"
+
+
+def _adapt_os_light_private_artifact(recipe: dict[str, Any], python_executable: str) -> None:
+    """Rewrite isolated-UID game optimizer config to OS-light directory-view + liteagent."""
+    optimize = _operator_bindings(recipe).get("optimize")
+    if not isinstance(optimize, dict):
+        return
+    if optimize.get("module") != "corsi.orchestration.operator.optimize.private_artifact":
+        return
+    if optimize.get("name") != "PrivateArtifactAgent":
+        return
+    opt_config = optimize.get("config")
+    if not isinstance(opt_config, dict):
+        return
+    agent = opt_config.get("agent")
+    if not isinstance(agent, dict) or agent.get("backend") != "jiuwenswarm_isolated":
+        return
+    opt_config["uid_base"] = None
+    opt_config["benchmark_tools"] = []
+    opt_config["session_service"] = None
+    opt_config["agent"] = {
+        "backend": "command",
+        "command": python_executable,
+        "model": str(agent.get("model") or ""),
+        "env": [
+            "PYTHONPATH",
+            "PYTHONDONTWRITEBYTECODE",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "MODEL_NAME",
+            "CORSI_MODEL_API_KEY",
+            "CORSI_MODEL_BASE_URL",
+            "CORSI_MODEL_NAME",
+        ],
+        "args": [
+            "-m",
+            "corsi.adapters.worker.native_edit",
+            "--backend",
+            "liteagent",
+            "--workspace",
+            "{workspace}",
+            "--prompt-file",
+            "{prompt_file}",
+            "--state-dir",
+            "{state_dir}",
+            "--seconds",
+            "1800",
+            "--max-tokens",
+            "none",
+        ],
+    }
+
+
+def _rewrite_os_light_python_commands(value: Any, python_executable: str) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: (
+                python_executable
+                if key == "command" and item == "/opt/corsi-env/bin/python"
+                else _rewrite_os_light_python_commands(item, python_executable)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_rewrite_os_light_python_commands(item, python_executable) for item in value]
+    return value
+
+
+def _os_light_host_recipe(
+    source: Path,
+    task_manifest: dict[str, Any],
+    overrides: dict[str, Any],
+    runtime: Path,
+    run_root: Path,
+    env: dict[str, str],
+    *,
+    merged_manifest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    recipe = _artifact_recipe(
+        source,
+        task_manifest,
+        overrides,
+        runtime=None,
+        env=env,
+        operator_root=runtime,
+    )
+    if overrides.get("method"):
+        active_manifest = _artifact_method_manifest(runtime, task_manifest, overrides["method"], recipe)
+    else:
+        active_manifest = merged_manifest if merged_manifest is not None else task_manifest
+    for field, relative in (active_manifest.get("run_paths") or {}).items():
+        if not isinstance(relative, str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
+            continue
+        section, key = _artifact_field(recipe, field)
+        section[key] = str((run_root / relative).resolve())
+    python_executable = _framework_python(runtime)
+    _adapt_os_light_private_artifact(recipe, python_executable)
+    recipe = _rewrite_os_light_python_commands(recipe, python_executable)
+    return recipe
+
+
 def _artifact_pipeline(
     root: Path, run_root: Path, experiment: str, env_file: Path | None, dry_run: bool
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, dict[str, str]]:
@@ -1842,18 +3008,93 @@ def _artifact_pipeline(
         descriptor = running_input
     if not isinstance(descriptor, dict):
         raise LabError("ARTIFACT_CONFIG", f"产物实验配置不存在：{experiment}")
-    runtime, source, manifest = _artifact_template(root, descriptor["template"])
+    requested_mode = descriptor.get("execution_mode") or (descriptor.get("overrides") or {}).get("execution_mode")
+    runtime, source, manifest = _artifact_template(root, descriptor["template"], execution_mode=requested_mode)
     task_manifest = manifest
     if descriptor["overrides"].get("method"):
         manifest = _artifact_method_manifest(runtime, manifest, descriptor["overrides"]["method"])
     env, keys = _artifact_environment(env_file, manifest)
-    image = manifest.get("runtime_image") or ARTIFACT_IMAGE
-    docker_images = manifest.get("docker_images") or []
+    is_os_light = _is_os_light_artifact(manifest)
     run_dir = run_root / "run"
     identity = (run_dir / RECIPE_IDENTITY).is_file()
     prepared = f"runtime/{hashlib.sha256(b'recipe:prepared').hexdigest()}.json"
     steps = ("run",) if identity and (run_dir / prepared).is_file() else ("init", "run")
     commands = []
+    if is_os_light:
+        existing_pythonpath = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            f"{runtime}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(runtime)
+        )
+        env["CORSI_ENTRY_SOURCE"] = "lab"
+        env["CORSI_EXECUTION_MODE"] = "os_light"
+        allowed_keys, _ = _artifact_allowed_env_keys(manifest)
+        alias_keys = {
+            "CORSI_MODEL_API_KEY",
+            "CORSI_MODEL_BASE_URL",
+            "CORSI_MODEL_NAME",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "MODEL_NAME",
+        }
+        explicit_values = _read_env_file_values(env_file, allowed_keys | alias_keys)
+        for target, fallback in (
+            ("OPENAI_API_KEY", "CORSI_MODEL_API_KEY"),
+            ("OPENAI_BASE_URL", "CORSI_MODEL_BASE_URL"),
+            ("MODEL_NAME", "CORSI_MODEL_NAME"),
+        ):
+            if fallback in explicit_values and target not in explicit_values and explicit_values[fallback]:
+                env[target] = explicit_values[fallback]
+            elif not env.get(target) and env.get(fallback):
+                env[target] = env[fallback]
+        python_executable = _framework_python(runtime)
+        for step in steps:
+            command = "prepare" if step == "init" else "run"
+            argv = [python_executable, "-m", "corsi", command, "--output", str(run_dir), "--format", "json"]
+            if step == "init" and not identity:
+                argv += ["--recipe", str(recipe_path)]
+            if run_dir.is_dir() or step == "run":
+                argv.append("--resume")
+            commands.append(
+                {
+                    "step": step,
+                    "argv": argv,
+                    "container": None,
+                    "host": True,
+                    "execution_mode": "os_light",
+                    "cwd": str(runtime),
+                    "display": " ".join(_quote(item) for item in argv),
+                    "log": str(run_root / "logs" / f"lab-{step}.log"),
+                }
+            )
+        if dry_run:
+            return commands, None, env
+        missing = [key for key in manifest.get("required_environment", []) if not env.get(key)]
+        if missing:
+            raise LabError("ARTIFACT_ENV", f"缺少运行配置：{', '.join(missing)}")
+        saved = (
+            None
+            if recipe_path.is_file() and running_input
+            else {
+                "recipe": _os_light_host_recipe(
+                    source,
+                    task_manifest,
+                    descriptor["overrides"],
+                    runtime,
+                    run_root,
+                    env,
+                    merged_manifest=manifest,
+                ),
+                "descriptor": dict(
+                    descriptor,
+                    experiment=experiment,
+                    scenario_label=manifest.get("title"),
+                    execution_mode="os_light",
+                ),
+            }
+        )
+        return commands, saved, env
+    image = manifest.get("runtime_image") or ARTIFACT_IMAGE
+    docker_images = manifest.get("docker_images") or []
     for step in steps:
         container = f"rsi-artifact-{hashlib.sha256(str(run_root).encode()).hexdigest()[:16]}-{step}"
         argv = _artifact_container(
@@ -1893,7 +3134,12 @@ def _artifact_pipeline(
         if recipe_path.is_file() and running_input
         else {
             "recipe": _artifact_recipe(source, task_manifest, descriptor["overrides"], runtime, env),
-            "descriptor": dict(descriptor, experiment=experiment, scenario_label=manifest.get("title")),
+            "descriptor": dict(
+                descriptor,
+                experiment=experiment,
+                scenario_label=manifest.get("title"),
+                execution_mode="container",
+            ),
         }
     )
     return commands, saved, env
@@ -1903,8 +3149,8 @@ def start_artifact_run(root: Path, run_name: str, experiment: str, payload: dict
     dry_run = bool(payload.get("dry_run", True))
     if not dry_run and payload.get("confirm") is not True:
         raise LabError("CONFIRM_REQUIRED", "启动真实运行需要 confirm=true")
-    run_root = local_runs_dir(root) / run_name
-    if run_root.resolve().parent != local_runs_dir(root).resolve():
+    run_root = run_directory(root, run_name)
+    if not is_run_directory(root, run_root):
         raise LabError("ARTIFACT_RUN_PATH", "产物运行目录超出工作区")
     configured = _read_json(_artifact_descriptor(root, experiment.removeprefix(ARTIFACT_PREFIX)))
     frozen = _read_json(run_root / "input" / "artifact.json")
@@ -1916,7 +3162,9 @@ def start_artifact_run(root: Path, run_name: str, experiment: str, payload: dict
                 raise LabError("RUN_EXISTS", "运行配置已变化，请使用新的运行名")
         configured = frozen
     if isinstance(configured, dict):
-        runtime, _, manifest = _artifact_template(root, configured["template"])
+        runtime, _, manifest = _artifact_template(
+            root, configured["template"], execution_mode=configured.get("execution_mode")
+        )
         if manifest.get("runner") == "cannbench-product":
             return _cannbench_runner().start(
                 sys.modules[__name__],
@@ -1931,6 +3179,15 @@ def start_artifact_run(root: Path, run_name: str, experiment: str, payload: dict
             )
     env_file = models.artifact_environment(root, payload, manifest) if isinstance(configured, dict) else None
     env_file = env_file or resolve_env_file(root, payload)
+    if not dry_run and not payload.get("resume") and isinstance(configured, dict):
+        example_id = configured["template"].removeprefix(ARTIFACT_PREFIX)
+        entry = _official_cases(_example_source(root)).get("examples", {}).get(example_id) or {}
+        if entry.get("execution_modes"):
+            probes = example_preflight(
+                root, example_id, configured.get("execution_mode"), entry=entry, env_file=env_file
+            )
+            if not probes["runnable"]:
+                raise LabError("EXAMPLE_NOT_READY", "；".join(_example_issues(probes)))
     commands, saved, env = _artifact_pipeline(root, run_root, experiment, env_file, dry_run)
     if dry_run:
         return {
@@ -1945,7 +3202,9 @@ def start_artifact_run(root: Path, run_name: str, experiment: str, payload: dict
         jobs = read_jobs(root)
         previous = jobs["jobs"].get(run_name) or {}
         if previous.get("status") in ("running", "stopping"):
-            raise LabError("RUN_BUSY", f"运行 {run_name} 仍在执行中")
+            observed = execution_state(root, run_name, previous)
+            if observed.get("status") in ("running", "stopping", "unknown"):
+                raise LabError("RUN_BUSY", f"运行 {run_name} 仍在执行中或状态未确认")
         if previous.get("status") == "completed":
             raise LabError("RUN_EXISTS", "运行已完成，新实验请使用新的运行名")
         if saved and (run_root / "run").exists():
@@ -1958,18 +3217,21 @@ def start_artifact_run(root: Path, run_name: str, experiment: str, payload: dict
                 encoding="utf-8",
             )
             _write_json(run_root / "input" / "artifact.json", saved["descriptor"])
+        is_os_light = bool(commands) and all(item.get("execution_mode") == "os_light" for item in commands)
         job = {
             "run_name": run_name,
             "run_root": str(run_root),
             "experiment": experiment,
             "kind": "artifact",
+            "host": is_os_light,
+            "execution_mode": "os_light" if is_os_light else "container",
             "env_file": str(env_file) if env_file else None,
             "status": "running",
             "current_step": commands[0]["step"],
             "started_at": now_iso(),
             "steps": [item["step"] for item in commands],
             "logs": {item["step"]: item["log"] for item in commands},
-            "containers": {item["step"]: item["container"] for item in commands},
+            "containers": {} if is_os_light else {item["step"]: item["container"] for item in commands},
         }
         jobs["jobs"][run_name] = job
         save_jobs(root, jobs)
@@ -1979,8 +3241,8 @@ def start_artifact_run(root: Path, run_name: str, experiment: str, payload: dict
 
 def export_artifact(root: Path, raw_name: str) -> dict[str, Any]:
     name = _safe_name(raw_name, "运行名")
-    run_root = local_runs_dir(root) / name
-    if run_root.resolve().parent != local_runs_dir(root).resolve():
+    run_root = run_directory(root, name)
+    if not is_run_directory(root, run_root):
         raise LabError("ARTIFACT_RUN_PATH", "产物运行目录超出工作区")
     descriptor = _read_json(run_root / "input" / "artifact.json")
     if not isinstance(descriptor, dict):
@@ -1994,24 +3256,41 @@ def export_artifact(root: Path, raw_name: str) -> dict[str, Any]:
         raise LabError("ARTIFACT_NOT_READY", "运行还没有选中版本可导出")
     runtime, _, manifest = _artifact_template(root, descriptor["template"])
     target = run_root / "exports" / f"{name}-{selected[:12]}.zip"
+    target.parent.mkdir(parents=True, exist_ok=True)
     script = Path(__file__).with_name("rsi_lab_snapshot_export.py")
-    image = manifest.get("runtime_image") or ARTIFACT_IMAGE
-    argv = _artifact_container(run_root, runtime, image, python=manifest.get("runtime_python"))
-    argv[-1:-1] = ["--network", "none", "--mount", docker_mount(script, "/rsi-export.py", readonly=True)]
-    exported = subprocess.run(
-        [
-            *argv,
-            "/rsi-export.py",
-            "/work/run",
-            selected,
-            (PurePosixPath("/work") / target.relative_to(run_root).as_posix()).as_posix(),
-        ],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-        check=False,
-    )
+    if _is_os_light_artifact(manifest):
+        export_env = dict(os.environ)
+        existing_pythonpath = export_env.get("PYTHONPATH")
+        export_env["PYTHONPATH"] = (
+            f"{runtime}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(runtime)
+        )
+        exported = subprocess.run(
+            [_framework_python(runtime), str(script), str(run_root / "run"), selected, str(target)],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            env=export_env,
+            check=False,
+        )
+    else:
+        image = manifest.get("runtime_image") or ARTIFACT_IMAGE
+        argv = _artifact_container(run_root, runtime, image, python=manifest.get("runtime_python"))
+        argv[-1:-1] = ["--network", "none", "--mount", docker_mount(script, "/rsi-export.py", readonly=True)]
+        exported = subprocess.run(
+            [
+                *argv,
+                "/rsi-export.py",
+                "/work/run",
+                selected,
+                (PurePosixPath("/work") / target.relative_to(run_root).as_posix()).as_posix(),
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
     if exported.returncode:
         raise LabError("ARTIFACT_EXPORT", f"快照导出失败：{exported.stderr.strip()[-500:]}")
     return {"success": True, "path": str(target), "selected_version": selected}
@@ -2217,12 +3496,48 @@ print(json.dumps({key: operator_slots(use)[1] for key, use in json.load(sys.stdi
 
 def local_runs_dir(root: Path) -> Path:
     """Return the platform's run workspace directory."""
-    return root / "local_runs"
+    return models.storage.run_parent(root)
+
+
+def run_directory(root: Path, name: str) -> Path:
+    return models.storage.run_directory(root, name)
+
+
+def _run_parents(root: Path) -> tuple[Path, ...]:
+    primary = local_runs_dir(root)
+    if root.resolve() == models.storage.official_workspace():
+        legacy = root / "local_runs"
+        return (primary,) if primary == legacy else (primary, legacy)
+    try:
+        legacy = models.storage.legacy_host_archive(root)
+    except ValueError:
+        return (primary,)
+    if legacy != primary and legacy.exists() and not legacy.is_symlink():
+        return (primary, legacy)
+    return (primary,)
+
+
+def is_run_directory(root: Path, path: Path) -> bool:
+    return any(path.resolve().parent == folder.resolve() for folder in _run_parents(root))
+
+
+def _run_folders(root: Path):
+    parents = _run_parents(root)
+    for folder in parents:
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        for child in folder.iterdir():
+            if child.name.startswith(".") or not child.is_dir():
+                continue
+            if child.is_symlink():
+                continue
+            if folder == parents[0] or not (parents[0] / child.name).exists():
+                yield child
 
 
 def lab_state_dir(root: Path) -> Path:
     """Return the lab's own state directory inside the run workspace."""
-    return local_runs_dir(root) / LAB_STATE_DIR
+    return root / "local_runs" / LAB_STATE_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -3040,7 +4355,7 @@ def resolve_run_root(root: Path, name: str, *, refresh: bool = False) -> tuple[P
         run_root = container_mirror_root(root) / name
         sync_container_run(root, container, force=refresh)
         return run_root, container
-    host_root = local_runs_dir(root) / name
+    host_root = run_directory(root, name)
     if host_root.is_dir():
         has_root_files = (
             (host_root / "input" / "recipe.yaml").is_file()
@@ -3273,7 +4588,7 @@ def _merge_container_rows(root: Path, rows: list[dict[str, Any]], include_stoppe
                 "operator": container.get("operator") or None,
                 "method": container.get("method") or None,
                 "max_attempts": container.get("max_attempts"),
-                "host_root": str(local_runs_dir(root) / name),
+                "host_root": str(run_directory(root, name)),
                 "data_loaded": has_archive,
                 "sync_error": None if sync.get("success") else sync.get("error"),
             }
@@ -3320,15 +4635,17 @@ def discover_runs(
     *,
     overview_only: bool = False,
     include_summary: bool = False,
+    registered: bool = False,
+    local_only: bool = False,
 ) -> list[dict[str, Any]]:
     """List run roots under ``local_runs`` cheaply, without parsing whole archives."""
-    runs_dir = local_runs_dir(root)
     rows: list[dict[str, Any]] = []
-    for child in runs_dir.iterdir() if runs_dir.is_dir() else []:
-        if not child.is_dir() or child.name.startswith("."):
-            continue
+    jobs = read_jobs(root)["jobs"]
+    for child in _run_folders(root):
         pairs = discover_run_dirs(child)
         if not pairs:
+            if registered and child.name not in jobs and not (child / "input/recipe.yaml").is_file():
+                continue
             prepared = (child / "input" / "recipe.yaml").is_file()
             if not (prepared or (child / "result.json").is_file() or (child / "logs").is_dir()):
                 continue
@@ -3346,6 +4663,8 @@ def discover_runs(
             )
             continue
         for name, run_dir in pairs:
+            if not _is_local_run_dir(run_dir, require_marker=registered):
+                continue
             tail = _scan_runtime_log(run_dir)
             updated = iso_to_ts(tail.get("updated_at"))
             if updated is None:
@@ -3371,9 +4690,9 @@ def discover_runs(
                     "has_result": (child / "result.json").is_file(),
                 }
             )
-    rows = _apply_job_states(root, rows)
-    rows = _merge_container_rows(root, rows, include_stopped_containers)
-    jobs = read_jobs(root)["jobs"]
+    if not local_only:
+        rows = _apply_job_states(root, rows)
+        rows = _merge_container_rows(root, rows, include_stopped_containers)
     if overview_only:
         rows.sort(key=lambda item: item.get("updated_ts") or 0, reverse=True)
         rows = rows[:limit]
@@ -3383,8 +4702,8 @@ def discover_runs(
             job = jobs.get(row["name"]) or {}
             generation = job.get("started_at")
             saved = _terminal_receipt(root, row["name"], generation)
-            process = _PROCESSES.get(row["name"])
-            pipeline = _PIPELINES.get(row["name"])
+            process = _PROCESSES.get((root, row["name"]))
+            pipeline = _PIPELINES.get((root, row["name"]))
             copy = _archive_copy_execution(row.get("run_dir")) if not job and not row.get("container") else None
             process_live = process is not None and process.poll() is None
             pipeline_live = pipeline and pipeline.is_alive() and job.get("status") in ("running", "stopping")
@@ -3394,10 +4713,21 @@ def discover_runs(
             elif copy:
                 status = copy["status"]
                 if status == "completed":
-                    status, copy = _audited_display(status, copy, _list_run_state(root, Path(row["run_dir"])))
+                    status, copy = _audited_display(
+                        status, copy, _list_run_state(root, Path(row["run_dir"]), read_only=local_only)
+                    )
+            elif _has_host_lease_overview(row, job):
+                liveness = _resolve_run_liveness(Path(row["run_dir"]))
+                status = _resolve_host_liveness_status(liveness, job)
+                if status == "unobserved":
+                    status = "unknown"
+                row["execution_mode"] = (
+                    liveness.owner.execution_mode if liveness.owner is not None else job.get("execution_mode")
+                )
             elif saved.get("finalized") is True:
                 status = saved.get("status") or row.get("status")
-                if status == "completed" and not saved.get("audited") and row.get("run_dir"):
+                needs_audit = status == "completed" and not saved.get("audited") and row.get("run_dir")
+                if needs_audit and not local_only:
                     status = _audit_legacy_receipt(root, row, saved)
             elif job.get("status") in ("stopped", "failed", "interrupted"):
                 status = job["status"]
@@ -3458,7 +4788,7 @@ def discover_runs(
         cache_errors = execution["status"] in ("exited", "stopped", "failed", "interrupted") or (
             not row.get("live") and row.get("container_state") in ("mirror", "volume")
         )
-        return _list_run_state(root, Path(row["run_dir"]), cache_errors=cache_errors)
+        return _list_run_state(root, Path(row["run_dir"]), cache_errors=cache_errors, read_only=local_only)
 
     recipes = (_read_json(lab_state_dir(root) / "recipe-summaries.json") or {}) if include_summary else {}
 
@@ -3482,7 +4812,7 @@ def discover_runs(
             saved = _local_model_module().apply_list_projection(_self_module(), job, saved, row)
         status, execution, usage = _run_display_state(
             root, row["name"], job, saved, execution,
-            sync_error=row.get("sync_error"), exit_synced=row.pop("_exit_synced", False),
+            sync_error=row.get("sync_error"), exit_synced=row.pop("_exit_synced", False), read_only=local_only,
         )
         row.update(
             status=status,
@@ -3500,6 +4830,8 @@ def discover_runs(
             else:
                 metrics = saved
             row["summary"] = _record_summary(metrics, configs[index])
+            if registered and job:
+                row["job"] = {key: job[key] for key in ("image", "error") if key in job}
     return rows
 
 
@@ -3535,7 +4867,7 @@ IMAGE_TTL = 30.0
 
 
 def settings_path(root: Path) -> Path:
-    return lab_state_dir(root) / "settings.json"
+    return models.directory(root) / "settings.json"
 
 
 def read_settings(root: Path) -> dict[str, Any]:
@@ -3591,10 +4923,10 @@ def _read_env_file(path: Path) -> dict[str, str]:
 
 
 def model_env_path(root: Path) -> Path:
-    connections = models.read(root)
-    if connections["revision"]:
-        return models.default_path(root, connections)
-    return lab_state_dir(root) / "model.env"
+    path = models.default_path(root, models.read(root))
+    if path.is_symlink():
+        raise ValueError("模型凭证文件不能为符号链接")
+    return path
 
 
 def model_env_state(root: Path) -> dict[str, Any]:
@@ -3602,7 +4934,7 @@ def model_env_state(root: Path) -> dict[str, Any]:
     path = model_env_path(root)
     names: list[str] = []
     has_key = False
-    if path.is_file():
+    if models.read(root)["revision"] and path.is_file():
         try:
             for line in path.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
@@ -3615,58 +4947,27 @@ def model_env_state(root: Path) -> dict[str, Any]:
                     has_key = True
         except OSError:
             pass
-    repo_env = find_env_file(root)
     return {
         "path": str(path),
         "exists": path.is_file(),
         "names": names,
         "has_key": has_key,
-        "repo_env": repo_env is not None,
-        "repo_env_path": str(repo_env) if repo_env else None,
     }
 
 
 def save_model_env(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Write the three model credentials into the lab env file (values never echoed back)."""
+    """The single-connection endpoint also creates an explicit, versioned Lab connection."""
     if models.read(root)["revision"]:
         raise ValueError("当前工作区已启用多连接，请在模型设置中修改")
-    settings = read_settings(root)
-    names = settings["env_names"]
-    path = model_env_path(root)
-    current: dict[str, str] = {}
-    if path.is_file():
-        try:
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if "=" in line and not line.strip().startswith("#"):
-                    key, value = line.split("=", 1)
-                    current[key.strip()] = value
-        except OSError:
-            current = {}
-    mapping = {
-        names["api_key"]: payload.get("api_key"),
-        names["base_url"]: payload.get("base_url"),
-        names["model"]: payload.get("model"),
-    }
-    for key, value in mapping.items():
-        if isinstance(value, str) and value.strip():
-            current[key] = value.strip()
-        elif isinstance(value, str) and not value.strip():
-            current.pop(key, None)
-    lines = [f"{key}={value}" for key, value in current.items() if value]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not lines and path.is_file():
-        path.unlink()
-        return {"success": True, **model_env_state(root)}
-    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    profile = {key: payload.get(key, "") for key in ("api_key", "base_url", "model")}
+    profile.update(id="default", name="Lab 默认连接")
+    config = dict(revision="", profiles=[profile], default_id="default", roles={})
+    models.save(root, read_settings(root), config, write_managed_json)
     return {"success": True, **model_env_state(root)}
 
 
 def resolve_env_file(root: Path, payload: dict[str, Any] | None = None) -> Path | None:
-    """Pick the env file for a run: explicit → lab-managed → repository ``.env``."""
+    """Use only a user-selected file or the connection saved in Lab."""
     payload = payload or {}
     explicit = str(payload.get("env_file") or "").strip()
     if explicit:
@@ -3674,70 +4975,273 @@ def resolve_env_file(root: Path, payload: dict[str, Any] | None = None) -> Path 
         if not candidate.is_file():
             raise LabError("ENV_FILE_MISSING", f"模型凭证文件不存在：{candidate}")
         return candidate
+    if not models.read(root)["revision"]:
+        return None
     managed = model_env_path(root)
     if managed.is_file() and managed.stat().st_size > 0:
         return managed
-    return find_env_file(root)
+    return None
 
 
-def _artifact_case_check(root, key, templates):
+def _artifact_case_check(root, key, templates, *, execution_mode: str | None = None, probe_env=None):
     runtime, path = templates[key]
-    _, manifest = _load_artifact_template(path)
-    image = manifest.get("runtime_image") or ARTIFACT_IMAGE
+    _, manifest = _load_artifact_template(path, execution_mode=execution_mode)
     env_file, overrides = models.preview_artifact_environment(root, manifest)
     if not env_file and not overrides:
         env_file = resolve_env_file(root)
     env, _ = _artifact_environment(env_file, manifest, overrides=overrides)
+    if probe_env is not None:
+        probe_env.update(_probe_environment(env_file, overrides))
     missing = [name for name in manifest.get("required_environment", []) if not env.get(name)]
-    build = path.parent / "plugin-runtime.Dockerfile"
+    if _is_os_light_artifact(manifest):
+        return [], missing, None, "os_light"
+    image = manifest.get("runtime_image") or ARTIFACT_IMAGE
+    candidates = []
+    if manifest.get("dockerfile"):
+        candidates.append(path.parent / str(manifest["dockerfile"]))
+    candidates.extend([path.parent / "plugin-runtime.Dockerfile", path.parent / "docker/Dockerfile"])
     hint = None
     base = root.resolve()
-    build = build.resolve()
-    if runtime.resolve() == base and build.is_file() and build.is_relative_to(base):
-        relative = build.relative_to(base).as_posix()
-        if re.fullmatch(r"examples/[a-z0-9._-]+/plugin-runtime[.]Dockerfile", relative) and re.fullmatch(
-            r"[a-z0-9][a-z0-9._:/-]*", image
-        ):
-            hint = f"docker build -f {relative} -t {image} ."
-    return [image, *(manifest.get("docker_images") or [])], missing, hint
+    for build in candidates:
+        build = build.resolve()
+        if runtime.resolve() == base and build.is_file() and build.is_relative_to(base):
+            relative = build.relative_to(base).as_posix()
+            valid_path = re.fullmatch(
+                r"examples/[a-z0-9._-]+/(?:plugin-runtime\.Dockerfile|docker/Dockerfile)", relative
+            )
+            if valid_path and re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*", image):
+                hint = f"docker build -f {relative} -t {image} ."
+                break
+    return [image, *(manifest.get("docker_images") or [])], missing, hint, "container"
+
+
+def _probe_environment(env_file, overrides=None):
+    env = models.pipeline_environment(env_file)
+    if env_file:
+        env.update(read_model_probe_env(env_file))
+    if overrides:
+        key = overrides.get("OPENAI_API_KEY") or overrides.get("CORSI_MODEL_API_KEY")
+        if key:
+            env.update(OPENAI_API_KEY=key, CORSI_MODEL_API_KEY=key)
+    return env
+
+
+def example_preflight(root, example_id, mode=None, *, entry=None, env_file=None, env=None, binary_cache=None):
+    if env is None:
+        env = _probe_environment(env_file or resolve_env_file(root))
+    source = _example_source(root)
+    try:
+        from corsi.application.doctor import preflight_entry, preflight_example
+
+        if entry is None:
+            return preflight_example(example_id, execution_mode=mode, root=source, env=env)
+        return preflight_entry(
+            example_id, entry, execution_mode=mode, root=source, env=env, binary_cache=binary_cache
+        )
+    except ImportError:
+        resolved = entry if entry is not None else (_official_cases(source).get("examples") or {}).get(example_id) or {}
+        return _fallback_preflight_entry(
+            example_id, resolved, execution_mode=mode, root=source, env=env, binary_cache=binary_cache
+        )
+
+
+def _example_issues(result):
+    issues = []
+    for item in result["checks"]:
+        if item["status"] != "fail" or not item["required"]:
+            continue
+        item_id = str(item.get("id") or "")
+        evidence = item.get("evidence") or {}
+        if item_id == "probe.binary.node":
+            current = evidence.get("current")
+            min_version = evidence.get("min_version") or "22.13"
+            if evidence.get("path"):
+                detail = (
+                    f"Node.js 版本过低（当前 {current}，需要 >= {min_version}）。"
+                    if current
+                    else f"无法确认 Node.js 版本（需要 >= {min_version}）。"
+                )
+                issues.append(detail + "请安装 pip install 'corsi[games]'、升级系统 node，或设置 CORSI_NODE。")
+            else:
+                issues.append(
+                    f"未找到 Node.js。请安装 pip install 'corsi[games]'、"
+                    f"系统 node (>={min_version})，或设置 CORSI_NODE。"
+                )
+        elif item_id == "probe.binary.docker":
+            issues.append("请安装并启动 Docker。")
+        elif item_id.startswith("probe.binary."):
+            binary = evidence.get("binary") or item_id.removeprefix("probe.binary.")
+            issues.append(f"缺少必需命令：{binary}")
+        elif item_id.startswith("probe.docker_image."):
+            image = evidence.get("image") or item_id.removeprefix("probe.docker_image.")
+            arch = evidence.get("arch")
+            issues.append(f"未配置当前架构 {arch} 对应的 Docker 镜像" if arch else f"缺少本地 Docker 镜像：{image}")
+        elif item_id.startswith("probe.harness_ready."):
+            harness = evidence.get("harness") or item_id.removeprefix("probe.harness_ready.")
+            issues.append(f"外部 Harness 运行时未就绪：{harness}")
+        elif item_id.startswith("probe.env_path_exists."):
+            var = evidence.get("var") or item_id.removeprefix("probe.env_path_exists.")
+            path_value = evidence.get("path")
+            if path_value:
+                issues.append(f"环境变量 {var} 指向的路径不存在或类型不符：{path_value}")
+            else:
+                issues.append(f"缺少环境变量 {var}")
+        elif item_id.startswith("probe.file_exists."):
+            rel_path = evidence.get("path") or item_id.removeprefix("probe.file_exists.")
+            issues.append(f"缺少必需文件或目录：{rel_path}")
+        elif item_id.startswith("probe.python_module."):
+            module = evidence.get("module") or item_id.removeprefix("probe.python_module.")
+            issues.append(f"缺少 Python 模块 {module}")
+        elif item_id == "platform":
+            supported = ", ".join(evidence.get("supported_platforms") or [])
+            platform_name = evidence.get("platform") or ""
+            issues.append(f"当前平台 {platform_name} 不受支持（支持：{supported}）" if supported else item["reason"])
+        elif item_id == "example.runnable_mode":
+            issues.append("这是代码/脚本参考示例，无一键运行配方，请按 README.md 手动使用。")
+        elif evidence.get("var"):
+            issues.append("缺少环境变量 " + evidence["var"])
+        else:
+            issues.append(item["reason"])
+    return issues
+
+
+def _match_official_example(catalog_examples: dict[str, Any], key: str, benchmark: str | None, *, artifact: bool):
+    if artifact:
+        example_id = key.removeprefix(ARTIFACT_PREFIX)
+        entry = catalog_examples.get(example_id)
+        return (example_id, entry) if isinstance(entry, dict) else (None, None)
+    if key:
+        for candidate_id, candidate in catalog_examples.items():
+            if not isinstance(candidate, dict):
+                continue
+            entry_path = str(candidate.get("path") or "").rstrip("/")
+            recipes = {str(candidate.get("recipe"))} if candidate.get("recipe") else set()
+            modes = candidate.get("execution_modes")
+            if isinstance(modes, dict):
+                for mode_cfg in modes.values():
+                    if isinstance(mode_cfg, dict) and mode_cfg.get("recipe"):
+                        recipes.add(str(mode_cfg["recipe"]))
+            dir_match = bool(entry_path) and (key == entry_path or key.startswith(entry_path + "/"))
+            if key in recipes or dir_match:
+                return candidate_id, candidate
+    if benchmark:
+        entry = catalog_examples.get(benchmark)
+        if isinstance(entry, dict):
+            entry_path = str(entry.get("path") or "").rstrip("/")
+            dir_match = bool(entry_path) and (key == entry_path or key.startswith(entry_path + "/"))
+            if key == entry.get("recipe") or dir_match:
+                return benchmark, entry
+    return None, None
 
 
 def case_preflight(root, rows, settings):
     """Attach live checks to response copies only, never to the cached catalog."""
-    output = docker_text(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], timeout=5)
-    available = set(output.splitlines()) if output is not None else set()
+
+    @cache
+    def connection_ready():
+        return model_env_state(root)["has_key"]
+
+    @cache
+    def local_images():
+        output = docker_text(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], timeout=5)
+        return set(output.splitlines()) if output is not None else None
+
+    @cache
+    def official():
+        return _official_cases(_example_source(root)).get("examples", {})
+
     templates = None
-    result = []
-    for row in rows:
+    binary_cache = {}
+
+    def checked(row):
+        nonlocal templates
         key = row.get("path", "")
-        artifact = "artifact" in (row.get("optimization_objects") or [])
-        if row.get("error") or not (row.get("backend") or artifact):
-            result.append(row)
-            continue
-        check = {"docker": output is not None, "missing_images": [], "missing_environment": []}
+        artifact = key.startswith(ARTIFACT_PREFIX) or "artifact" in (row.get("optimization_objects") or [])
+        if row.get("error") or not (row.get("backend") or artifact or key):
+            return row
+        check = {"docker": None, "missing_images": [], "missing_environment": []}
+        if not artifact and models.needs_connection(row.get("backend"), row.get("worker_backend")):
+            check["needs_connection"] = not connection_ready()
         try:
             hint = None
+            primary_image = row.get("runtime_image")
+            execution_mode = "container"
+            probe_env = None
             if artifact and row.get("runner") != "cannbench-product":
                 if templates is None:
                     templates, _ = _artifact_templates(root)
-                images, missing, hint = _artifact_case_check(root, key, templates)
+                probe_env = {}
+                images, missing, hint, execution_mode = _artifact_case_check(
+                    root, key, templates, execution_mode=row.get("execution_mode"), probe_env=probe_env
+                )
                 check["missing_environment"] = missing
+                check["execution_mode"] = execution_mode
             else:
-                primary_image = row.get("runtime_image") or settings.get("image") or DEFAULT_IMAGE
-                images = []
-                for img in (primary_image, *(row.get("case_images") or [])):
-                    if img:
-                        images.append(img)
-            if output is not None:
+                if not artifact and row.get("backend") and not _is_standalone_workspace(root):
+                    primary_image = primary_image or str(settings.get("image") or "").strip() or DEFAULT_IMAGE
+                images = [img for img in (primary_image, *(row.get("case_images") or [])) if img]
+            example_id, entry = _match_official_example(
+                official(), key, row.get("benchmark"), artifact=artifact
+            )
+            has_preflight_meta = bool(
+                entry
+                and (
+                    entry.get("preflight_probes")
+                    or entry.get("execution_modes")
+                    or entry.get("runtime_image")
+                    or entry.get("notices")
+                    or entry.get("runnable_mode") == "reference_only"
+                )
+            )
+            if has_preflight_meta and example_id and entry is not None:
+                mode = execution_mode if artifact and entry.get("execution_modes") else None
+                probes = example_preflight(
+                    root, example_id, mode, entry=entry, env=probe_env, binary_cache=binary_cache
+                )
+                check["readiness_tier"] = probes["readiness_tier"]
+                check["issues"] = _example_issues(probes)
+                if probes.get("missing_setup_hint"):
+                    check["setup_command"] = probes["missing_setup_hint"]
+                if probes.get("notices"):
+                    check["notices"] = list(probes["notices"])
+                if probes.get("runnable_mode") == "reference_only":
+                    check["runnable_mode"] = "reference_only"
+            # The official SWE-bench grader runs tests in Docker even with a host agent.
+            if row.get("benchmark") == "swebench":
+                check["grading_requires_docker"] = True
+                check["grading_image_policy"] = "local" if row.get("local_grading_images") else "on_demand"
+                if models.registry.get() and not (artifact or primary_image):
+                    check["usage_source"] = "local_acp"
+            check["docker_required"] = (
+                bool(images)
+                or (artifact and execution_mode != "os_light")
+                or bool(check.get("grading_requires_docker"))
+            )
+            available = local_images() if check["docker_required"] else None
+            if check["docker_required"]:
+                check["docker"] = available is not None
+            if available is not None:
                 for image in dict.fromkeys(images):
                     tag = image if ":" in image.rsplit("/", 1)[-1] else image + ":latest"
                     if tag not in available:
                         check["missing_images"].append(image)
-                if hint and images[0] in check["missing_images"]:
+                if hint and images and images[0] in check["missing_images"]:
                     check["build"] = hint
-        except (LabError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (LabError, OSError, ValueError, KeyError, TypeError, AttributeError, ImportError):
             check["unknown"] = True
-        result.append(dict(row, preflight=check))
+        return dict(row, preflight=check)
+
+    result = [checked(row) for row in rows]
+    for row in result:
+        modes = row.get("execution_modes") or []
+        if len(modes) < 2 or "preflight" not in row:
+            continue
+        for option in modes:
+            if option["mode"] == row.get("execution_mode"):
+                continue
+            alternate = dict(row, execution_mode=option["mode"], runtime_image=option.get("runtime_image"))
+            alternate_check = checked(alternate)["preflight"]
+            row.setdefault("mode_preflight", {})[option["mode"]] = alternate_check
     return result
 
 
@@ -3772,7 +5276,7 @@ def _read_archive_quick(run_dir: Path) -> dict[str, Any]:
     return _read_archive(run_dir)
 
 
-def _list_run_state(root: Path, run_dir: Path | None, *, cache_errors=False) -> dict[str, Any]:
+def _list_run_state(root: Path, run_dir: Path | None, *, cache_errors=False, read_only=False) -> dict[str, Any]:
     """Reuse a persisted management projection without replaying its usage files.
 
     Archive commits and native usage supplements invalidate the projection. A
@@ -3807,6 +5311,8 @@ def _list_run_state(root: Path, run_dir: Path | None, *, cache_errors=False) -> 
         return cached["summary"]
     summary = _quick_run_state(run_dir)
     has_read_errors = summary.get("error") or (summary.get("usage") or {}).get("errors")
+    if read_only:
+        return summary
     if summary.get("run_id") and (cache_errors or not has_read_errors):
         try:
             _write_json(path, dict(version=_OVERVIEW_VERSION, signature=signature, summary=summary))
@@ -3963,9 +5469,7 @@ def _build_overview_config(
     primary_metric = declaration.get("primary_metric", primary_metric)
     method = _experiment_method(recorded) or _experiment_method(config) or row.get("method")
     if not method:
-        from corsi.contracts.recipe import orchestrator_display_name
-
-        method = orchestrator_display_name(recorded.get("orchestrator") or {}, default=None)
+        method = _orchestrator_display_name(recorded.get("orchestrator") or {}, default=None)
     # The experiment YAML describes inputs to the compiler. The prepared recipe
     # contains the method-specific bindings resolved for this particular run.
     recipe_operators = {}
@@ -4167,11 +5671,9 @@ def _round_limit(config):
         return min(steps, cap) if positive(cap) else steps
 
     if method in ("gepa", "population"):
-        from corsi.algorithm.gepa.config import budget
-
         if not positive(train, counts.get("val"), epochs, options.get("reflection_minibatch_size")):
             return None
-        _, _, iterations = budget({"max_metric_calls": None, **options}, train, counts["val"])
+        _, _, iterations = _gepa_budget({"max_metric_calls": None, **options}, train, counts["val"])
         return bounded(iterations)
     if method in ("ace", "skillopt", "evo_harness"):
         return bounded(epochs * ((train + size - 1) // size)) if positive(train, size, epochs) else None
@@ -4194,9 +5696,7 @@ def round_plan(summary, recipe):
     """Keep a GEPA epoch's batch count separate from the experiment's attempt cap."""
     flow = recipe.get("orchestrator") or {}
     options = flow.get("config") or {}
-    from corsi.contracts.recipe import orchestrator_display_name
-
-    method = summary.get("method") or orchestrator_display_name(flow, default=None)
+    method = summary.get("method") or _orchestrator_display_name(flow, default=None)
     display = dict(summary, method=method, orchestrator_config=options)
     limit = _round_limit(display)
     if limit is None and method in ("gepa", "population") and isinstance(options, dict):
@@ -4435,6 +5935,13 @@ def read_jobs(root: Path) -> dict[str, Any]:
 
 
 def save_jobs(root: Path, payload: dict[str, Any]) -> None:
+    # Keep one identity across retries and resumes, even when the job record is rebuilt.
+    # Leave pre-upgrade jobs without a UID so existing threads remain readable.
+    missing = [(name, job) for name, job in payload["jobs"].items() if "experiment_uid" not in job]
+    if missing:
+        previous = read_jobs(root)["jobs"]
+        for name, job in missing:
+            job["experiment_uid"] = previous[name].get("experiment_uid") if name in previous else uuid.uuid4().hex
     _write_json(_jobs_path(root), payload)
 
 
@@ -4499,7 +6006,7 @@ def adopt_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 execution=execution_state(root, name, previous),
                 adopted=False,
             )
-        if previous or (local_runs_dir(root) / name).exists() or (container_mirror_root(root) / name).exists():
+        if previous or run_directory(root, name).exists() or (container_mirror_root(root) / name).exists():
             raise LabError("RUN_CONFLICT", "运行名已有记录或目录，请换名")
         for existing_name, existing in jobs.items():
             identities = _execution_names(existing_name, existing or {}, None)
@@ -4880,6 +6387,11 @@ def _recovery_guidance(run_dir, job, execution, archive):
         return dict(code="unknown", message="无法确认执行状态。请检查原进程或容器，重新载入产物后再试。")
     result = archive.get("result")
     reason = (result or {}).get("reason")
+    if reason == "evaluation_incomplete":
+        return dict(
+            code="evaluation_incomplete",
+            message="冻结评测已归档，部分样本未完成。原目录恢复会复用该结果，请检查停止原因和预算后新建实验。",
+        )
     audit_error = _final_evaluation_failure(archive)
     if audit_error:
         return dict(code="no_coverage", message=audit_error)
@@ -4909,7 +6421,16 @@ def _recovery_guidance(run_dir, job, execution, archive):
     return None
 
 
-def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]:
+def require_experiment(root: Path, name: str, expected: str | None) -> None:
+    """A legacy archive can have no UID. A missing query parameter means initial discovery."""
+    if expected is None:
+        return
+    job = read_jobs(root)["jobs"].get(name) or {}
+    if (job.get("experiment_uid") or "") != ("" if expected == "legacy" else expected):
+        raise LabError("EXPERIMENT_CHANGED", "原实验已移除，请重新选择实验。")
+
+
+def describe_run(root: Path, name: str, refresh: bool = False, *, read_only: bool = False) -> dict[str, Any]:
     """Return the full read model the lab UI shows for one run."""
     run_root, container = resolve_run_root(root, name, refresh=refresh)
     if container is not None:
@@ -4929,11 +6450,15 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
     job = jobs.get(name) or jobs.get(run_root.name)
     is_cannbench = (job or {}).get("runner") == "cannbench-product"
     local_model = _local_model_module()
-    if job and job.get("status") == "stopping" and name not in _STOPPING:
-        stop_run(root, name)
+    if not read_only and (job or {}).get("status") == "stopping" and (root, name) not in _STOPPING:
+        try:
+            stop_run(root, name)
+        except LabError as exc:
+            if exc.code != "STOP_UNCONFIRMED":
+                raise
     execution = _run_execution(root, name, job, container, run_dir)
     terminal_sync = None
-    if container and execution["status"] == "exited":
+    if not read_only and container and execution["status"] == "exited":
         terminal_sync = _sync_exited_archive(root, name, job, container)
         mirrored = run_root / "run"
         if (mirrored / "archive.jsonl").is_file():
@@ -4978,6 +6503,7 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
         sync_error=(terminal_sync or {}).get("error")
         or (_read_mirror_meta(run_root).get("sync_error") if container is not None else None),
         exit_synced=(terminal_sync or {}).get("success") is True,
+        read_only=read_only,
     )
     for call in archive.get("calls") or []:
         if not call.get("finished_at") and execution["status"] not in ("running", "stopping"):
@@ -5085,10 +6611,11 @@ def describe_run(root: Path, name: str, refresh: bool = False) -> dict[str, Any]
     return {
         "success": True,
         "name": name,
+        "experiment_uid": (job or {}).get("experiment_uid"),
         "run_root": str(run_root),
         "kind": "container" if container is not None else "host",
         "container": container,
-        "host_root": str(local_runs_dir(root) / name),
+        "host_root": str(run_directory(root, name)),
         "run_dir": str(run_dir) if run_dir else None,
         "status": status,
         "status_detail": execution.get("error") or "",
@@ -5318,13 +6845,31 @@ def _composed_templates(root, paths):
 _SCOPE_QUERY = """
 import json
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from corsi.application.recipe.scope import query_experiment_scope
+from corsi.substrate.process.pythonpath import WorkspaceImportScope
+
+_IMPORT_SCOPE_LOCK = threading.Lock()
 
 def query(request):
     try:
+        if not isinstance(request, dict):
+            raise TypeError("scope query request must be a mapping")
+        template = request.get("template")
+        raw_pythonpath = (template or {}).get("pythonpath") if isinstance(template, dict) else None
+        if raw_pythonpath is None:
+            pythonpath = ()
+        elif isinstance(raw_pythonpath, (list, tuple)):
+            pythonpath = tuple(raw_pythonpath)
+        else:
+            raise TypeError("template.pythonpath must be a list or tuple")
+        if pythonpath:
+            with _IMPORT_SCOPE_LOCK:
+                with WorkspaceImportScope(pythonpath):
+                    return query_experiment_scope(**request)
         return query_experiment_scope(**request)
-    except (ValueError, OSError, TypeError, KeyError) as error:
+    except Exception as error:
         return {"error": str(error)}
 with ThreadPoolExecutor(max_workers=4) as pool:
     responses = list(pool.map(query, json.load(sys.stdin)))
@@ -5368,9 +6913,15 @@ def _framework_python(root):
 
 def framework_json(root: Path, script, *args, payload=None):
     python = _framework_python(root)
+    pythonpath = str(root)
+    if python == sys.executable and not (root / "corsi").is_dir():
+        existing = os.environ.get("PYTHONPATH", "")
+        parts = [part for part in existing.split(os.pathsep) if part and part != pythonpath]
+        if parts:
+            pythonpath = os.pathsep.join([pythonpath, *parts])
     env = dict(
         os.environ,
-        PYTHONPATH=str(root),
+        PYTHONPATH=pythonpath,
         PYTHONDONTWRITEBYTECODE="1",
     )
     try:
@@ -5506,10 +7057,10 @@ def save_experiment_yaml(root: Path, payload: dict[str, Any], *, surface=None) -
 
 
 def _paper_config(root, destination, name, settings):
-    template = _paper_template(root)
-    recipe, _ = load_mapping(root / template)
+    template = _config_path(root, _paper_template(root).as_posix())
+    recipe, _ = load_mapping(template)
     recipe["name"] = name
-    paper = os.path.relpath(root / template.parent / "seed", destination).replace(os.sep, "/")
+    paper = os.path.relpath(template.parent / "seed", destination).replace(os.sep, "/")
     recipe["target"]["source"] = paper
     recipe["evaluation"]["benchmark"]["config"]["paper"] = paper
     model = settings.get("paper_model")
@@ -5598,7 +7149,7 @@ def _create_paper_experiment(root, payload):
     )
 
 
-def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+def create_experiment(root: Path, payload: dict[str, Any], *, freeze_preview=False) -> dict[str, Any]:
     """Save a new experiment YAML in the user's run workspace."""
     action = payload.get("action")
     if payload.get("optimization_object") == "artifact" or str(payload.get("base", "")).startswith(ARTIFACT_PREFIX):
@@ -5722,8 +7273,15 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 configured[stage] = {"use": choice}
         orchestrator_use = selection["orchestrator_use"]
         if isinstance(orchestrator_use, str) and ":" in orchestrator_use:
-            raise ValueError(f"Lab 模板生成仅支持内置编排器，不支持外置编排器: {orchestrator_use}")
-        flow = dict(use=orchestrator_use, config=algorithm, operators=configured)
+            module_name, symbol_name = orchestrator_use.rsplit(":", 1)
+            flow = dict(
+                module=module_name.strip(),
+                name=symbol_name.strip(),
+                config=algorithm,
+                operators=configured,
+            )
+        else:
+            flow = dict(use=orchestrator_use, config=algorithm, operators=configured)
         lines.extend(_yaml_config_lines({"orchestrator": flow, "scope": policy}, 0))
     if not method:
         bindings = {
@@ -5777,7 +7335,7 @@ def create_experiment(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 lines.extend(_yaml_config_lines(bindings, 2))
     content = "\n".join(lines) + "\n"
     bind_models = payload.get("worker_backend") or models.read(root)["revision"]
-    needs_expansion = unified_scope or action == "preview-yaml" or "num_epochs" in payload
+    needs_expansion = freeze_preview or unified_scope or action == "preview-yaml" or "num_epochs" in payload
     if needs_expansion or bind_models:
         parent = resolve_experiment(root, base_rel, rebase_to=target_dir)["config"]
         overrides = _parse_experiment_yaml(content)
@@ -5894,6 +7452,42 @@ def _uses_managed_experiments(root: Path, run_root: Path) -> bool:
     return not (run_root / "run").exists() and not (run_root / "input" / "recipe.yaml").is_file()
 
 
+_ASSISTANT_PLAN = """
+import json
+import sys
+from corsi.application.plan import build_plan, review_sections
+
+summary = review_sections(build_plan(sys.argv[1], content=json.load(sys.stdin).encode("utf-8")))
+print(json.dumps(summary, ensure_ascii=True))
+"""
+
+
+def assistant_plan(root: Path, form, preview):
+    """Compile the eight plan sections in the framework process, without exposing raw runtime settings."""
+    if not (_corsi_root(root) / "application/plan.py").is_file():
+        return None
+    if form["optimization_object"] == "artifact":
+        if form["base"].startswith(ARTIFACT_PREFIX):
+            _, path, manifest = _artifact_template(root, form["base"], execution_mode=form.get("execution_mode"))
+            if manifest.get("runner") == "cannbench-product":
+                return None
+            target = path
+        else:
+            target = _workspace_config_dir(root, "paper") / (form["name"] + ".yaml")
+    else:
+        target = _workspace_config_dir(root, "generated") / (form["name"] + ".yaml")
+    return framework_json(root, _ASSISTANT_PLAN, target, payload=preview)
+
+
+def assistant_execution(root: Path, form, image) -> str:
+    if form.get("optimization_object") == "artifact":
+        if not form["base"].startswith(ARTIFACT_PREFIX):
+            return "host"
+        _, _, manifest = _artifact_template(root, form["base"], execution_mode=form.get("execution_mode"))
+        return "host" if _is_os_light_artifact(manifest) else "container"
+    return "host" if _is_standalone_workspace(root) or not (image or DEFAULT_IMAGE) else "container"
+
+
 def _is_standalone_workspace(root: Path) -> bool:
     return not (root / "corsi").is_dir()
 
@@ -5905,14 +7499,16 @@ def _standalone_pipeline(
     steps: tuple[str, ...],
     *,
     evaluate_only: bool = False,
+    workspace_recipe: bool = False,
+    recipe_base=None,
+    offline: bool = False,
 ) -> list[dict[str, Any]]:
     """Build host CLI commands for launching managed runs in an empty/standalone workspace."""
     root = root.resolve()
     run_root = run_root.resolve()
-    experiment_dir = run_root / "experiment"
-    cache_dir = (local_runs_dir(root) / LAB_STATE_DIR / "dataset-cache").resolve()
+    experiment_dir = run_root / ("run" if workspace_recipe else "experiment")
+    cache_dir = (lab_state_dir(root) / "dataset-cache").resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    config_arg = str(_config_path(root, experiment_rel))
     commands: list[dict[str, Any]] = []
     for step in steps:
         if step == "init":
@@ -5923,8 +7519,8 @@ def _standalone_pipeline(
                 "-m",
                 "corsi",
                 "prepare",
-                "--config",
-                config_arg,
+                "--recipe" if workspace_recipe else "--config",
+                str(_config_path(root, experiment_rel)),
                 "--output",
                 str(experiment_dir),
                 "--dataset-cache",
@@ -5932,6 +7528,8 @@ def _standalone_pipeline(
                 "--format",
                 "json",
             ]
+            if workspace_recipe:
+                argv.extend(["--recipe-base-dir", str(recipe_base)])
         elif step == "run":
             action = "evaluate" if evaluate_only else "run"
             argv = [
@@ -5951,6 +7549,8 @@ def _standalone_pipeline(
                 argv.append("--audit-final")
         else:
             raise LabError("STEP_INVALID", f"不支持的流水线步骤：{step}")
+        if offline:
+            argv.append("--offline")
         commands.append(
             {
                 "step": step,
@@ -5962,6 +7562,22 @@ def _standalone_pipeline(
             }
         )
     return commands
+
+
+def _pipeline_user(run_root, image):
+    """Keep private bind-mounted archives readable by Lab on rootful Linux Docker."""
+    if not sys.platform.startswith("linux") or os.getuid() == 0:
+        return []
+    paths = (run_root, run_root / "run", run_root / "experiment")
+    if any(path.exists() and path.stat().st_uid != os.getuid() for path in paths):
+        return []
+    security = docker_text(["info", "--format", "{{json .SecurityOptions}}"], timeout=5)
+    if not security or "rootless" in security or "userns" in security:
+        return []
+    user = docker_text(["image", "inspect", image, "--format", "{{.Config.User}}"], timeout=5)
+    if user is None or user.strip().split(":")[0] not in ("", "0", "root"):
+        return []
+    return ["--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"]
 
 
 def build_pipeline(
@@ -5987,10 +7603,10 @@ def build_pipeline(
         if _has_scope_query(root):
             _check_docker_splits(root, load_mapping(path)[0], path.parent)
         config_id = (PurePosixPath("/opt/corsi") / _relative_to(root, path)).as_posix()
-    run_root = (local_runs_dir(root) / run_name).resolve()
+    run_root = run_directory(root, run_name).resolve()
     managed = not checkpoint_branch and _uses_managed_experiments(root, run_root)
     work = docker_mount(run_root, "/work")
-    cache_dir = local_runs_dir(root) / LAB_STATE_DIR / "dataset-cache"
+    cache_dir = lab_state_dir(root) / "dataset-cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     dataset_cache = docker_mount(cache_dir.resolve(), "/cache")
     inputs = []
@@ -6009,7 +7625,7 @@ def build_pipeline(
                 source = PurePosixPath(portable[2:])
         if source.is_relative_to("/work") and source != PurePosixPath("/work"):
             relative = source.relative_to("/work")
-            host_run = local_runs_dir(root) / relative
+            host_run = run_directory(root, str(relative))
         else:
             host_run = Path(transfer_from)
         if not (host_run / "archive.jsonl").is_file() and (host_run.parent / "experiment/run/archive.jsonl").is_file():
@@ -6018,7 +7634,7 @@ def build_pipeline(
         if (
             host_run.is_dir()
             and source_has_metadata
-            and host_run.resolve().is_relative_to(local_runs_dir(root).resolve())
+            and any(host_run.resolve().is_relative_to(folder.resolve()) for folder in _run_parents(root))
         ):
             # Include the frozen experiment metadata beside run/ for source-method verification.
             source_mount = [
@@ -6041,7 +7657,10 @@ def build_pipeline(
     entrypoint = ["--entrypoint", "sh", image, "-ec", stage_source, "rsi-lab"]
     docker = _docker_bin() or "docker"
     commands: list[dict[str, Any]] = []
+    project = models.storage.project_id(root)
+    user = _pipeline_user(run_root, image)
     for step in steps:
+        container = f"rsi-step-{project}-{run_name}-{step}"
         docker_run = [
             docker,
             "run",
@@ -6049,9 +7668,14 @@ def build_pipeline(
             "--init",
             "--sig-proxy=false",
             "--name",
-            f"rsi-step-{run_name}-{step}",
+            container,
             "--env",
             "TMPDIR=/tmp",
+            "--env",
+            "CORSI_EXECUTION_MODE=container",
+            "--env",
+            "CORSI_ENTRY_SOURCE=lab",
+            *user,
         ]
         if managed:
             if step == "init":
@@ -6165,6 +7789,7 @@ def build_pipeline(
                 "display": " ".join(_quote(item) for item in argv),
                 "log": str(run_root / "logs" / f"lab-{step}.log"),
                 "managed": managed,
+                "container": container,
             }
         )
     return commands
@@ -6230,12 +7855,46 @@ def start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             raise LabError("RUN_CONFLICT", "运行名已用于接管容器，请换名或使用恢复入口")
         steps = payload.get("steps") or PIPELINE_STEPS
         if "run" in steps and "prepare" not in steps and job.get("kind") not in ("artifact", "model"):
-            if job or _is_checkpoint_branch(local_runs_dir(root) / _safe_name(name, "运行名")):
+            if job or _is_checkpoint_branch(run_directory(root, _safe_name(name, "运行名"))):
                 return resume_run(root, dict(payload, name=name))
         return _start_run(root, payload)
 
 
-def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+def start_reviewed_recipe(root, name, experiment, preview, form):
+    """Accept only the claimed external recipe snapshot, never a caller-supplied HTTP launch flag."""
+    path = root / experiment
+    with _CONTROL_LOCK:
+        run = run_directory(root, name)
+        if name != _safe_name(name, "运行名") or run.resolve() != run:
+            raise ValueError("运行位置无效")
+        if run.exists() or name in read_jobs(root)["jobs"]:
+            raise ValueError("运行名已被占用，请新建提案")
+        if path.resolve() != path or not path.is_relative_to(root / WORKSPACE_CONFIGS / "mcp"):
+            raise ValueError("审批配置文件位置无效")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        content = preview.encode("utf-8")
+        if path.exists():
+            # A previous approved attempt may have failed preflight before creating the job.
+            if not path.is_file() or path.read_bytes() != content:
+                raise ValueError("审批配置文件已变化，请重新提交提案")
+        else:
+            with path.open("xb") as stream:
+                stream.write(content)
+        payload = dict(
+            run_name=name,
+            experiment=experiment.as_posix(),
+            connection_revision=form["connection_revision"],
+            dry_run=False,
+            confirm=True,
+        )
+        return _start_run(
+            root, payload, reviewed=True, offline=form["offline"], recipe_base=(root / form["base"]).parent
+        )
+
+
+def _start_run(
+    root: Path, payload: dict[str, Any], *, reviewed=False, offline=False, recipe_base=None
+) -> dict[str, Any]:
     """Launch prepare → init → run for one experiment, streaming logs into the run root."""
     run_name = _safe_name(payload.get("run_name") or payload.get("name"), "运行名")
     experiment_rel = str(payload.get("experiment") or "").strip()
@@ -6250,22 +7909,31 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     steps = tuple(str(step) for step in raw_steps if str(step) in PIPELINE_STEPS)
     if not steps:
         raise LabError("STEPS_INVALID", "steps 至少包含 prepare/init/run 之一")
-    run_root = local_runs_dir(root) / run_name
+    run_root = run_directory(root, run_name)
     if (run_root / "input" / "artifact.json").is_file() or (
         run_root / "input" / local_model.MODEL_INPUT_FILENAME
     ).is_file():
         raise LabError("RUN_EXISTS", "运行名已绑定到另一份实验配置，请选择新的运行名")
     evaluate_only = False
+    swarm_bin = None
+    workspace_store = None
     harness_image = None
     frozen = _prepared_config(run_root)
     old_job = read_jobs(root)["jobs"].get(run_name) or {}
+    if "prepare" not in steps and old_job.get("reviewed_recipe"):
+        reviewed = True
+        offline = old_job.get("offline", False)
     paper = (
         Path(experiment_rel).parent == WORKSPACE_CONFIGS / "paper"
         or (old_job.get("host") is True and old_job.get("execution") != "standalone")
     )
-    standalone = (not paper) and (_is_standalone_workspace(root) or old_job.get("execution") == "standalone")
+    standalone = not paper and (
+        reviewed or _is_standalone_workspace(root) or old_job.get("execution") == "standalone"
+    )
     env_file = resolve_env_file(root, payload)
     if paper:
+        if not env_file and "run" in steps and not payload.get("dry_run", True):
+            raise LabError("MODEL_REQUIRED", "请在「环境配置 → 模型管理」保存默认模型连接后再启动实验")
         init = bool({"prepare", "init"} & set(steps))
         config = _paper_config_path(root, experiment_rel) if init else None
         if not init and (old_job.get("host") is not True or not (run_root / "run").is_dir()):
@@ -6276,15 +7944,26 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         image = "宿主 CLI + paper-tex:min"
         commands = _paper_pipeline(root, run_root, config, env_file, steps)
     else:
-        if "prepare" not in steps and frozen.is_file():
+        resuming_review = reviewed and "prepare" not in steps
+        if resuming_review:
+            resolved = {"path": experiment_rel, "config": {}}
+        elif reviewed:
+            resolved = {"path": experiment_rel, "config": load_mapping(_config_path(root, experiment_rel))[0]}
+        elif "prepare" not in steps and frozen.is_file():
             resolved = {"path": experiment_rel, "config": load_mapping(frozen)[0]}
         else:
             resolved = resolve_experiment(root, experiment_rel)
         if not _experiment_method(resolved["config"]):
             _validate_gepa(_operator_bindings(resolved["config"]))
         cfg = resolved["config"]
-        if models.registry.get():
-            models.registry.get().validate_experiment(cfg)
+        workspace_recipe = reviewed and (cfg.get("target") or {}).get("kind") == "workspace"
+        if resuming_review:
+            # The archive layout is fixed at prepare time, independent of later edits to YAML.
+            workspace_recipe = old_job.get("workspace_recipe", (run_root / "run/archive.jsonl").is_file())
+        if "prepare" not in steps:
+            swarm_bin = old_job.get("jiuwenswarm_bin")
+        elif models.registry.get():
+            swarm_bin = models.registry.get().validate_experiment(cfg)
         if isinstance(cfg.get("target"), dict) and cfg["target"].get("kind") == "agent":
             target_cfg = cfg["target"]
             runtime_cfg = target_cfg.get("runtime") or {}
@@ -6298,9 +7977,14 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         needs_broker = bool(runtime_cfg.get("container_image") or worker_cfg.get("container_image"))
         if "prepare" in steps and not payload.get("env_file"):
             env_file = models.run_environment(root, payload, cfg, needs_broker) or env_file
+        if not env_file and "run" in steps and not payload.get("dry_run", True):
+            if models.needs_connection(backend, models.worker_backend(cfg)):
+                raise LabError("MODEL_REQUIRED", "请在「环境配置 → 模型管理」保存默认模型连接后再启动实验")
         harness_image = HARNESS_IMAGES.get(backend)
         previous = old_job if "prepare" not in steps else None
-        if previous:
+        if workspace_recipe:
+            evaluate_only = False
+        elif previous:
             evaluate_only = bool(previous.get("evaluate_only"))
         elif (resolved.get("composition") or cfg).get("mode") in (
             "baseline",
@@ -6321,6 +8005,15 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         if "prepare" in steps and ((run_root / "run").is_dir() or (run_root / "experiment").exists()):
             raise LabError("RUN_EXISTS", f"运行目录已存在：{run_root}，请换名或恢复原运行")
         if standalone:
+            benchmark = (cfg.get("evaluation") or {}).get("benchmark") or {}
+            if "prepare" not in steps:
+                workspace_store = old_job.get("git_workspace_store")
+            elif (benchmark.get("use") or benchmark.get("name")) == "swebench":
+                configured_store = os.getenv("CORSI_GIT_WORKSPACE_ARTIFACTS") or os.getenv(
+                    "CORSI_SWEBENCH_WORKSPACE_ARTIFACTS"
+                )
+                if not configured_store:
+                    workspace_store = str(lab_state_dir(root).resolve() / "git-workspaces")
             harness_image = None
             image = "宿主 CLI"
             commands = _standalone_pipeline(
@@ -6329,6 +8022,9 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 experiment_rel,
                 steps,
                 evaluate_only=evaluate_only,
+                workspace_recipe=workspace_recipe,
+                recipe_base=recipe_base,
+                offline=offline,
             )
         else:
             commands = build_pipeline(
@@ -6394,8 +8090,17 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         "error": None,
         "logs": {item["step"]: item["log"] for item in commands},
     }
+    if not job["host"]:
+        job["containers"] = {item["step"]: item["container"] for item in commands}
     if standalone:
         job["execution"] = "standalone"
+        if reviewed:
+            job.update(reviewed_recipe=True, workspace_recipe=workspace_recipe, offline=offline)
+        if workspace_store:
+            Path(workspace_store).mkdir(parents=True, exist_ok=True)
+            job["git_workspace_store"] = workspace_store
+        if swarm_bin:
+            job["jiuwenswarm_bin"] = swarm_bin
     with _JOBS_LOCK:
         jobs = read_jobs(root)
         still = jobs["jobs"].get(run_name)
@@ -6407,10 +8112,13 @@ def _start_run(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             raise LabError("RUN_BUSY", f"运行 {run_name} 仍在执行中")
         jobs["jobs"][run_name] = job
         save_jobs(root, jobs)
-    if standalone:
-        pipeline_env = dict(os.environ)
+    if standalone or paper:
+        pipeline_env = models.pipeline_environment(env_file)
+        if workspace_store:
+            pipeline_env["CORSI_GIT_WORKSPACE_ARTIFACTS"] = workspace_store
+        if swarm_bin:
+            pipeline_env["CORSI_JIUWENSWARM_BIN_DIR"] = swarm_bin
         if env_file is not None:
-            pipeline_env["CORSI_MODEL_ENV_FILE"] = str(env_file)
             env_values = _read_env_file(env_file)
             if not pipeline_env.get("WORKER_MODEL_NAME") and not env_values.get("WORKER_MODEL_NAME"):
                 model_name = pipeline_env.get("MODEL_NAME") or env_values.get("MODEL_NAME")
@@ -6490,7 +8198,10 @@ def _paper_events(run_dir: Path) -> list[dict[str, Any]]:
 def _load_snapshot(run_dir: Path, snapshot_id: str) -> dict[str, Any]:
     if not SNAPSHOT_ID_RE.fullmatch(snapshot_id or ""):
         raise LabError("SNAPSHOT_INVALID", f"快照 ID 不合法：{snapshot_id}")
-    from corsi.substrate.storage.snapshot_store import FileRules, SnapshotError, SnapshotStore
+    try:
+        from corsi.substrate.storage.snapshot_store import FileRules, SnapshotError, SnapshotStore
+    except ImportError as exc:
+        raise LabError("SNAPSHOT_UNAVAILABLE", "读取快照需要安装 corsi 运行时") from exc
 
     try:
         snapshot = SnapshotStore(run_dir, FileRules(lambda _: True, "rsi-lab"), create=False).load(snapshot_id)
@@ -6610,7 +8321,7 @@ def _paper_list(run_dir: Path, run_root: Path, config: dict[str, Any]) -> dict[s
                 "status": event.get("status"),
                 "reason": event.get("reason"),
             }
-    cache = config["cache_dir"] / "build"
+    build_cache = config["cache_dir"] / "build"
     rows = []
     loaded: dict[str, dict[str, Any]] = {}
     for snapshot_id in order:
@@ -6636,7 +8347,7 @@ def _paper_list(run_dir: Path, run_root: Path, config: dict[str, Any]) -> dict[s
                 build_key = _paper_build_key(snapshot["files"], config)
             except LabError:
                 build_key = None
-        result = _read_json(cache / build_key / "result.json") if build_key else None
+        result = _read_json(build_cache / build_key / "result.json") if build_key else None
         rows.append(
             {
                 **row,
@@ -6711,8 +8422,8 @@ def _paper_compile(root: Path, run_root: Path, files: dict[str, bytes], config: 
         raise LabError("PAPER_COMPILE", "该运行没有记录产物模板，无法在平台内编译")
     runtime, _, manifest = _artifact_template(root, descriptor["template"])
     host_root = run_root.resolve()
-    cache = config["cache_dir"].resolve()
-    if not cache.is_relative_to(host_root):
+    cache_dir = config["cache_dir"].resolve()
+    if not cache_dir.is_relative_to(host_root):
         raise LabError("PAPER_COMPILE", "编译缓存不在运行目录内，无法在容器中编译")
     preview = run_root / PAPER_PREVIEW_DIR
     preview.mkdir(parents=True, exist_ok=True)
@@ -6743,7 +8454,7 @@ def _paper_compile(root: Path, run_root: Path, files: dict[str, bytes], config: 
             inside(source),
             config["image"],
             str(timeout),
-            inside(cache),
+            inside(cache_dir),
             config["main"],
         ]
         try:
@@ -6924,6 +8635,76 @@ def _execute_pipeline(
         _job_update(root, run_name, status="failed", finished_at=now_iso(), error=str(exc))
 
 
+def preview_recipe_plan(
+    root: Path,
+    recipe_path: str | Path,
+    *,
+    content: bytes | str | None = None,
+    timeout_seconds: float = 30.0,
+) -> dict[str, Any]:
+    """Preview any Agent, Workspace, or external-orchestrator Recipe in an isolated subprocess."""
+    try:
+        from corsi.application.plan import preview_plan_isolated
+    except ImportError as exc:
+        raise LabError("CORSI_UNAVAILABLE", "预览配方计划需要安装 corsi 运行时") from exc
+
+    root_resolved = root.resolve()
+    raw_path = Path(recipe_path)
+    resolved = raw_path.resolve() if raw_path.is_absolute() else (root_resolved / raw_path).resolve()
+    if not resolved.is_relative_to(root_resolved):
+        raise LabError("RECIPE_PATH_OUTSIDE_WORKSPACE", f"配方路径超出工作区：{recipe_path}")
+    return preview_plan_isolated(
+        resolved,
+        content=content,
+        timeout_seconds=timeout_seconds,
+        python_executable=_framework_python(root_resolved),
+    )
+
+
+def discover_workspace_runs(root: Path) -> list[dict[str, Any]]:
+    """Discover only the selected workspace's own archives and local runs."""
+    try:
+        from corsi.application.run_discovery import discover_runs as _discover_all_runs
+
+        parents = [parent for parent in _run_parents(root) if not parent.is_symlink()]
+        return _discover_all_runs(parents)
+    except ImportError:
+        rows = discover_runs(root, local_only=True, overview_only=True)
+        return [
+            dict(row, run_name=row.get("name"), lock_held=bool(row.get("live")))
+            for row in rows
+        ]
+
+
+def _has_host_lease_overview(row: dict[str, Any], job: dict[str, Any]) -> bool:
+    """Return True when an overview row represents a host run with lease markers."""
+    run_dir = row.get("run_dir")
+    if row.get("container") or not run_dir:
+        return False
+    if job and not job.get("host"):
+        return False
+    target = Path(run_dir)
+    if _is_container_owner(target):
+        return False
+    return (target / "run.lock").is_file() or (target / "run-owner.json").is_file()
+
+
+def _resolve_host_run_dir(root: Path, name: str, job: dict[str, Any] | None = None) -> Path | None:
+    candidates: list[Path] = []
+    raw_run_root = (job or {}).get("run_root")
+    if isinstance(raw_run_root, str) and raw_run_root:
+        candidates.append(Path(raw_run_root))
+    candidates.append(run_directory(root, name))
+    for base in candidates:
+        for candidate in (base / "experiment" / "run", base / "run", base):
+            if any(
+                (candidate / marker).exists()
+                for marker in ("run.lock", "run-owner.json", "run-format.json", "archive.jsonl")
+            ):
+                return candidate
+    return None
+
+
 def _pipeline_steps(
     root: Path, run_name: str, commands: list[dict[str, Any]], env: dict[str, str] | None = None
 ) -> None:
@@ -6939,14 +8720,26 @@ def _pipeline_steps(
             ):
                 return
             log_path.parent.mkdir(parents=True, exist_ok=True)
-            process = (
-                _start_step(run_name, command["argv"], log_path, env=env)
-                if env is not None
-                else _start_step(run_name, command["argv"], log_path)
+            step_env = env
+            if command.get("host") or command.get("execution_mode") == "os_light":
+                step_env = models.pipeline_environment(None) if env is None else dict(env)
+                step_env.setdefault("CORSI_ENTRY_SOURCE", "lab")
+                step_env.setdefault("CORSI_EXECUTION_MODE", "os_light")
+            process = _start_step(
+                (root, run_name),
+                command["argv"],
+                log_path,
+                env=step_env,
+                cwd=command.get("cwd"),
             )
             if command.get("host") and process is not None:
-                _job_update(root, run_name, host_pid=process.pid)
-        code = _wait_step(run_name, process)
+                _job_update(
+                    root,
+                    run_name,
+                    host_pid=process.pid,
+                    host_proc_start_token=_get_proc_start_token(process.pid),
+                )
+        code = _wait_step((root, run_name), process)
         if env is not None and step == "run":
             _extract_result(log_path, log_path.parent.parent / "result.json")
         final_code = code
@@ -6970,7 +8763,14 @@ def _pipeline_steps(
     )
 
 
-def _start_step(run_name: str, argv: list[str], log_path: Path, *, env=None):
+def _start_step(
+    key: tuple[Path, str],
+    argv: list[str],
+    log_path: Path,
+    *,
+    env=None,
+    cwd: str | Path | None = None,
+):
     with log_path.open("a", encoding="utf-8", errors="replace") as stream:
         stream.write("$ " + " ".join(_quote(item) for item in argv) + "\n\n")
         stream.flush()
@@ -6980,32 +8780,34 @@ def _start_step(run_name: str, argv: list[str], log_path: Path, *, env=None):
                 stdout=stream,
                 stderr=subprocess.STDOUT,
                 env=env,
+                cwd=str(cwd) if cwd is not None else None,
                 start_new_session=os.name != "nt",
                 creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             )
         except OSError as exc:
             stream.write(f"\n启动失败：{exc}\n")
             return None
-        _PROCESSES[run_name] = process
+        _PROCESSES[key] = process
         return process
 
 
-def _wait_step(run_name, process):
+def _wait_step(key, process):
     if process is None:
         return 127
     try:
         return process.wait()
     finally:
-        if _PROCESSES.get(run_name) is process:
-            _PROCESSES.pop(run_name, None)
+        if _PROCESSES.get(key) is process:
+            _PROCESSES.pop(key, None)
 
 
-def run_preparation_step(run_name: str, argv: list[str], log_path: Path) -> int:
+def run_preparation_step(root: Path, run_name: str, argv: list[str], log_path: Path) -> int:
     """Run a preparation process with existing job tracking and append its log.
 
     Return the exit code, or 127 if the process could not be started.
     """
-    return _wait_step(run_name, _start_step(run_name, argv, log_path))
+    key = (root, run_name)
+    return _wait_step(key, _start_step(key, argv, log_path))
 
 
 def _failed_check_diagnostic(line):
@@ -7062,7 +8864,15 @@ def _extract_result(log_path: Path, target: Path) -> None:
 def _validate_scheduling(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise LabError("SCHEDULING_INVALID", "scheduling 必须是 JSON 对象")
-    from corsi.substrate.configuration import ConfigurationError, scheduling_options
+    try:
+        from corsi.substrate.configuration import ConfigurationError, scheduling_options
+    except ImportError:
+        allowed = {"parallelism", "profile", "devices", "quotas", "max_staleness", "clock_budget"}
+        unknown = set(value) - allowed
+        if unknown:
+            bad_field = sorted(unknown)[0]
+            raise LabError("SCHEDULING_INVALID", f"无效的 scheduling 配置：Unknown field {bad_field}") from None
+        return deepcopy(value)
 
     try:
         return scheduling_options(value)
@@ -7075,13 +8885,20 @@ def _effective_concurrency(archive):
         return None
     sched = archive.get("scheduling")
     if isinstance(sched, dict) and (sched or not archive.get("concurrency")):
-        from corsi.kernel.scheduling import resolve_scheduling_config
+        try:
+            from corsi.kernel.scheduling import resolve_scheduling_config
 
-        resolved = resolve_scheduling_config(sched)
-        return dict(
-            max_operator_calls=resolved.search_frontier,
-            max_active_workers=resolved.compute_slots,
-        )
+            resolved = resolve_scheduling_config(sched)
+            return dict(
+                max_operator_calls=resolved.search_frontier,
+                max_active_workers=resolved.compute_slots,
+            )
+        except ImportError:
+            parallel = sched.get("parallelism") if isinstance(sched.get("parallelism"), dict) else {}
+            return dict(
+                max_operator_calls=parallel.get("search_frontier", 1),
+                max_active_workers=parallel.get("compute_slots", 1),
+            )
     raw = archive.get("concurrency") or {}
     return dict(
         max_operator_calls=raw.get("max_operator_calls", raw.get("calls", 1)),
@@ -7143,26 +8960,49 @@ def _inspect_listing(names):
     return states, errors
 
 
+def _has_lease_markers(run_dir: Path | None, *, require_owner: bool = False) -> bool:
+    if run_dir is None:
+        return False
+    has_lock = (run_dir / "run.lock").is_file()
+    has_owner = (run_dir / "run-owner.json").is_file()
+    return (has_lock and has_owner) if require_owner else (has_lock or has_owner)
+
+
+def _host_pid_int(value):
+    try:
+        from corsi.application.run_discovery import host_pid_int
+
+        return host_pid_int(value)
+    except ImportError:
+        return value if type(value) is int and value > 0 else None
+
+
 def execution_state(root: Path, name: str, job=None, container=None, *, inspection=None):
     """Observe execution independently of immutable experiment outcomes."""
     job = job or {}
     status = job.get("status")
-    process = _PROCESSES.get(name)
+    process = _PROCESSES.get((root, name))
     if process is not None and process.poll() is None:
         return dict(status="running", source="process")
-    thread = _PIPELINES.get(name)
+    thread = _PIPELINES.get((root, name))
     if thread and thread.is_alive() and status in ("running", "stopping"):
-        return dict(status="running", source="pipeline")
-    if job.get("host") and status in ("running", "stopping"):
-        if job.get("host_pid"):
-            try:
-                os.kill(job["host_pid"], 0)
-            except ProcessLookupError:
-                if status == "running":
-                    return dict(status="interrupted", source="process")
-            except PermissionError:
-                pass
-        return dict(status="unknown", source="process", error="无法确认原进程状态")
+        return dict(status="running", source="pipeline", can_stop=not job.get("host"))
+    # Explicit 3-way dispatch: (1) archive_copy snapshot, (2) os_light host lease, (3) container.
+    is_host_job = bool(job.get("host"))
+    is_container_job = container is not None or bool(
+        job.get("container") or job.get("containers") or job.get("container_id")
+    )
+    if not is_host_job and not is_container_job and not job:
+        host_run_dir = _resolve_host_run_dir(root, name, job)
+        copy = _archive_copy_execution(host_run_dir) if host_run_dir is not None else None
+        if copy is not None:
+            return copy
+    if is_host_job or (not job and container is None):
+        host_run_dir = _resolve_host_run_dir(root, name, job)
+        if not _is_container_owner(host_run_dir) and (is_host_job or _has_lease_markers(host_run_dir)):
+            observed = _host_execution_state(host_run_dir, job)
+            if observed is not None:
+                return observed
     if container is not None and container.get("running"):
         return dict(status="running", source="container")
     names = _execution_names(name, job, container)
@@ -7319,7 +9159,9 @@ def _audited_display(status, execution, archive):
     return status, execution
 
 
-def _run_display_state(root, name, job, archive, execution, *, sync_error=None, exit_synced=False):
+def _run_display_state(
+    root, name, job, archive, execution, *, sync_error=None, exit_synced=False, read_only=False
+):
     job = job or {}
     generation = job.get("started_at") or archive.get("run_id")
     usage = dict(archive.get("usage") or {})
@@ -7348,7 +9190,7 @@ def _run_display_state(root, name, job, archive, execution, *, sync_error=None, 
         if previous and (previous.get("status") != "completed" or previous.get("finalized")):
             if execution["status"] == "unknown" or (status == "unknown" and read_error):
                 status, execution = _audited_display(previous["status"], execution, archive)
-                if status != previous["status"] and not archive.get("error"):
+                if not read_only and status != previous["status"] and not archive.get("error"):
                     _store_display(root, name, dict(previous, status=status, audited=True))
                     _invalidate_display_views(root)
                 return status, execution, dict(previous["usage"])
@@ -7366,12 +9208,12 @@ def _run_display_state(root, name, job, archive, execution, *, sync_error=None, 
             elif not read_error:
                 finalized = True
                 changed = True
-        elif status == "running" and previous.get("finalized"):
+        elif not read_only and status == "running" and previous.get("finalized"):
             try:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
-        if status != "unknown":
+        if not read_only and status != "unknown":
             receipt = dict(
                 generation=generation, status=status, usage=usage, finalized=finalized,
                 audited=finalized, exit_synced=synced,
@@ -7529,7 +9371,7 @@ def checkpoint_request(root, payload):
         destination = _safe_name(payload.get("branch_name"), "分支名")
         workspace = local_runs_dir(root)
         workspace.mkdir(exist_ok=True)
-        request["output"] = str(workspace / destination)
+        request["output"] = str(run_directory(root, destination))
     if container is not None and not (directory / "snapshots").is_dir():
         if container.get("mirror_only"):
             raise LabError("CHECKPOINT_ARCHIVE", "镜像缺少完整快照，需要可访问的正式运行目录")
@@ -7592,6 +9434,7 @@ def _resume_windows_branch(root, name, run_root, payload, job):
             started_at=now_iso(),
             steps=["run"],
             logs={"run": commands[0]["log"]},
+            containers={"run": commands[0]["container"]},
         )
         save_jobs(root, jobs)
     launch_pipeline(root, name, commands)
@@ -7627,7 +9470,7 @@ def _resume_branch(root, name, run_root, payload, job):
             started_at=now_iso(),
         )
         save_jobs(root, jobs)
-    env = dict(os.environ, PYTHONPATH=str(root))
+    env = dict(models.pipeline_environment(env_file), PYTHONPATH=str(root))
     launch_pipeline(root, name, [command], env=env)
     return dict(success=True, dry_run=False, run_name=name)
 
@@ -7639,7 +9482,7 @@ def resume_run(root: Path, payload: dict[str, Any]):
         job = read_jobs(root)["jobs"].get(name)
         run_root, container = resolve_run_root(root, name)
         state = execution_state(root, name, job, container)
-        thread = _PIPELINES.get(name)
+        thread = _PIPELINES.get((root, name))
         branch = container is None and _is_checkpoint_branch(run_root)
         fresh_branch = branch and job is None and state["source"] == "unobserved"
         busy = state["status"] in ("running", "stopping", "unknown") and not fresh_branch
@@ -7657,6 +9500,13 @@ def resume_run(root: Path, payload: dict[str, Any]):
         if job and job.get("experiment") and container is None:
             if job.get("source") == "adopted":
                 raise LabError("RESUME_ENTRY_UNKNOWN", "无法确认接管容器的原运行入口")
+            if job.get("kind") == "artifact":
+                return start_artifact_run(
+                    root,
+                    name,
+                    job["experiment"],
+                    dict(payload, env_file=job.get("env_file"), resume=True),
+                )
             return _start_run(
                 root,
                 dict(
@@ -7700,15 +9550,29 @@ def resume_run(root: Path, payload: dict[str, Any]):
         raise LabError("RESUME_ENTRY_UNKNOWN", "缺少原启动配置或可重启容器，无法确定恢复入口")
 
 
-_PIPELINES: dict[str, threading.Thread] = {}
-_STOPPING: set[str] = set()
+_PIPELINES: dict[tuple[Path, str], threading.Thread] = {}
+_STOPPING: set[tuple[Path, str]] = set()
 
 
 def launch_pipeline(root, name, commands, env=None):
     args = (root, name, commands, env) if env is not None else (root, name, commands)
-    thread = threading.Thread(target=_execute_pipeline, args=args, name=f"rsi-lab-{name}", daemon=True)
-    _PIPELINES[name] = thread
-    thread.start()
+    # MCP runs in a different process and cannot inspect _PIPELINES during step transitions.
+    lease = ExitStack()
+    job = read_jobs(root)["jobs"].get(name) or {}
+    if job.get("reviewed_recipe"):
+        lease.enter_context(models.storage.pipeline_lock(run_directory(root, name)))
+
+    def execute():
+        with lease:
+            _execute_pipeline(*args)
+
+    thread = threading.Thread(target=execute, name=f"rsi-lab-{name}", daemon=True)
+    _PIPELINES[root, name] = thread
+    try:
+        thread.start()
+    except RuntimeError:
+        lease.close()
+        raise
 
 
 def _stop_execution(root, name, names):
@@ -7726,7 +9590,7 @@ def _stop_execution(root, name, names):
         # A daemon failure must not look like confirmed container absence.
         if docker_text(["info", "--format", "{{.ServerVersion}}"], timeout=15) is None:
             raise LabError("STOP_UNCONFIRMED", "无法向 Docker 确认执行已退出")
-        process = _PROCESSES.get(name)
+        process = _PROCESSES.get((root, name))
         if process is not None and process.poll() is None:
             process.terminate()
             try:
@@ -7748,49 +9612,105 @@ def _stop_execution(root, name, names):
         _job_update(root, name, status="stopping", error=str(exc))
     finally:
         with _CONTROL_LOCK:
-            _STOPPING.discard(name)
+            _STOPPING.discard((root, name))
 
 
 def _stop_host_run(root, name):
     try:
-        process = _PROCESSES.get(name)
-        if process and process.poll() is None:
-            if os.name == "nt":
-                process.send_signal(signal.CTRL_BREAK_EVENT)
+        job = read_jobs(root)["jobs"].get(name) or {}
+        run_dir = _resolve_host_run_dir(root, name, job)
+        lease_checked = False
+        if _has_lease_markers(run_dir, require_owner=True):
+            lease_checked = True
+            liveness = _stop_run_verified(run_dir)
+            if liveness.lock_held:
+                raise LabError("STOP_UNCONFIRMED", liveness.reason or "宿主进程身份无法确认或未退出")
+
+        # Always verify and stop any live child process or tracked host_pid even if
+        # stale lease markers from an earlier step already showed lock_held=False.
+        process = _PROCESSES.get((root, name))
+        if process is not None and process.poll() is None:
+            if lease_checked:
+                try:
+                    process.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            if process.poll() is None:
+                if os.name == "nt":
+                    process.send_signal(signal.CTRL_BREAK_EVENT)
+                else:
+                    os.killpg(process.pid, signal.SIGINT)
+                if process.wait(timeout=45) not in (0, 130, -signal.SIGINT):
+                    raise LabError("STOP_UNCONFIRMED", "宿主进程未确认完成停止交接")
+        elif process is None:
+            host_pid = _host_pid_int(job.get("host_pid"))
+            host_token = job.get("host_proc_start_token")
+            has_token = isinstance(host_token, str) and bool(host_token)
+            if host_pid is None or not has_token:
+                if not lease_checked:
+                    raise LabError("STOP_UNCONFIRMED", "缺少宿主进程身份令牌，无法确认停止")
+                if host_pid is not None and _probe_host_pid_alive(host_pid) is not False:
+                    raise LabError("STOP_UNCONFIRMED", "缺少宿主进程身份令牌，无法确认宿主进程已退出")
             else:
-                os.killpg(process.pid, signal.SIGINT)
-            if process.wait(timeout=45) not in (0, 130, -signal.SIGINT):
-                raise LabError("STOP_UNCONFIRMED", "宿主进程未确认完成停止交接")
+                id_state = _process_identity_state(host_pid, host_token)
+                if id_state == "unknown":
+                    raise LabError("STOP_UNCONFIRMED", "无法确认宿主进程身份，拒绝发送信号")
+                if id_state == "mismatch" and not lease_checked:
+                    raise LabError("STOP_UNCONFIRMED", "宿主进程身份不匹配，拒绝发送信号")
+                if id_state == "match":
+                    pgid = _get_process_group_id(host_pid) or host_pid
+                    _signal_process_group_verified(host_pid, pgid, host_token, signal.SIGTERM)
+                    deadline = time.monotonic() + 10.0
+                    while time.monotonic() < deadline and _process_identity_state(host_pid, host_token) == "match":
+                        time.sleep(0.05)
+                    if _process_identity_state(host_pid, host_token) == "match":
+                        _signal_process_group_verified(host_pid, pgid, host_token, signal.SIGKILL)
+                        kill_deadline = time.monotonic() + 2.0
+                        while (
+                            time.monotonic() < kill_deadline
+                            and _process_identity_state(host_pid, host_token) == "match"
+                        ):
+                            time.sleep(0.05)
+                    if _process_identity_state(host_pid, host_token) in ("match", "unknown"):
+                        raise LabError("STOP_UNCONFIRMED", "宿主进程未在超时内退出")
         _job_update(root, name, status="stopped", finished_at=now_iso(), current_step=None, error=None)
     except (LabError, OSError, subprocess.SubprocessError) as exc:
         _job_update(root, name, status="stopping", error=str(exc))
     finally:
         with _CONTROL_LOCK:
-            _STOPPING.discard(name)
+            _STOPPING.discard((root, name))
 
 
 def stop_run(root: Path, run_name: str) -> dict[str, Any]:
     name = _safe_name(run_name, "运行名")
     with _CONTROL_LOCK:
-        if name in _STOPPING:
+        if (root, name) in _STOPPING:
             return dict(success=True, stopped=False, status="stopping")
         job = read_jobs(root)["jobs"].get(name)
         container = _container_index(root).get(name) if not job else None
+        is_host_job = bool(job and job.get("host"))
+        is_container_job = container is not None or bool(
+            job and (job.get("container") or job.get("containers") or job.get("container_id"))
+        )
+        host_run_dir = _resolve_host_run_dir(root, name, job) if (is_host_job or not is_container_job) else None
+        has_host_lease = _has_lease_markers(host_run_dir, require_owner=True)
+        host = is_host_job or (not job and not is_container_job and has_host_lease)
         names = _execution_names(name, job or {}, container)
-        if not names:
+        if not names and not host:
             raise LabError("JOB_NOT_FOUND", "没有可控制的运行")
-        host = bool(job and job.get("host"))
         if host:
-            if execution_state(root, name, job)["status"] == "unknown":
-                raise LabError("STOP_UNCONFIRMED", "无法确认宿主进程身份")
-        elif not _docker_bin():
+            observed = execution_state(root, name, job)
+            if observed["status"] != "running" or not observed.get("can_stop", observed["source"] == "process"):
+                raise LabError("STOP_UNCONFIRMED", "无法核对正在运行的宿主进程身份，未提交停止请求")
+        if not host and not _docker_bin():
             raise LabError("STOP_UNCONFIRMED", "Docker 不可用，无法确认停止")
         with _JOBS_LOCK:
             jobs = read_jobs(root)
-            current = jobs["jobs"].setdefault(name, dict(run_name=name, container=names[0]))
+            fallback_entry = dict(run_name=name, host=True) if host else dict(run_name=name, container=names[0])
+            current = jobs["jobs"].setdefault(name, fallback_entry)
             current.update(status="stopping", stop_requested_at=now_iso(), error=None)
             save_jobs(root, jobs)
-        _STOPPING.add(name)
+        _STOPPING.add((root, name))
         target, args = (_stop_host_run, (root, name)) if host else (_stop_execution, (root, name, names))
         threading.Thread(target=target, args=args, daemon=True, name=f"rsi-stop-{name}").start()
         return dict(success=True, stopped=False, status="stopping")
@@ -7808,16 +9728,49 @@ def delete_run(
     Deleting is irreversible, so running experiments are refused (stop them first) and
     ``dry_run`` reports exactly what would be removed without touching anything.
     """
+    with control_dispatch():
+        return _delete_run(root, run_name, delete_volume=delete_volume, dry_run=dry_run)
+
+
+def _delete_run(root: Path, run_name: str, *, delete_volume: bool, dry_run: bool) -> dict[str, Any]:
     name = _safe_name(run_name, "运行名")
     active = read_jobs(root)["jobs"].get(name) or {}
     if active.get("source") == "adopted":
         return _delete_adopted_run(root, name, dry_run=dry_run)
-    if active.get("kind") in ("artifact", "model") and active.get("status") in ("running", "stopping"):
+    # Check live host lock/process before deleting any host run directory;
+    # allow deleting dead artifact runs whose stale jobs.json still says running.
+    host_run_dir = _resolve_host_run_dir(root, name, active)
+    host_lock_active = False
+    if _has_lease_markers(host_run_dir) and not _is_container_owner(host_run_dir):
+        host_liveness = _resolve_run_liveness(host_run_dir)
+        host_lock_active = (
+            host_liveness.lock_held
+            or host_liveness.status == "running"
+            or host_liveness.reason == "lock_probe_failed"
+        )
+    process = _PROCESSES.get((root, name))
+    pipeline = _PIPELINES.get((root, name))
+    in_proc_active = (
+        (root, name) in _STOPPING
+        or (process is not None and process.poll() is None)
+        or (pipeline is not None and pipeline.is_alive() and active.get("status") in ("running", "stopping"))
+    )
+    if host_lock_active or in_proc_active:
+        raise LabError("RUN_ACTIVE", f"实验仍在运行，请先停止再删除：{name}")
+    if active.get("host") and active.get("status") in ("running", "stopping"):
+        observed = execution_state(root, name, active)
+        if observed.get("status") in ("running", "stopping", "unknown"):
+            raise LabError("RUN_ACTIVE", f"实验仍在运行，请先停止再删除：{name}")
+    if (
+        active.get("kind") in ("artifact", "model")
+        and not active.get("host")
+        and active.get("status") in ("running", "stopping")
+    ):
         raise LabError("RUN_ACTIVE", f"实验仍在运行，请先停止再删除：{name}")
     container = _container_index(root).get(name)
     if container is not None:
         name = str(container.get("run_name") or name)
-    host_root = local_runs_dir(root) / name
+    host_root = run_directory(root, name)
     mirror_root = container_mirror_root(root) / name
     container_name = str((container or {}).get("container") or f"{CONTAINER_PREFIX}{name}")
     volume_name = str((container or {}).get("volume") or "")

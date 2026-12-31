@@ -11,9 +11,11 @@ After installation, you can run `corsi`, verify local LiteAgent resources, and e
 
 ## System requirements
 
-Linux, macOS, and Windows WSL2 (Ubuntu; pure native Windows is unsupported) require Python 3.11–3.13. On Windows, run all commands inside a WSL2 terminal and keep checkouts on the native WSL2 Linux filesystem (such as `~/`, avoiding `/mnt/<drive>`). Installation, LiteAgent checks, and config previews require only Python and installer tools. Running SearchQA also requires Docker and a model endpoint.
+Linux, macOS, and Windows WSL2 (Ubuntu; pure native Windows is unsupported) require Python 3.11–3.13. On Windows, run all commands inside a WSL2 terminal and keep checkouts on the native WSL2 Linux filesystem (such as `~/`, avoiding `/mnt/<drive>`). The default SearchQA example runs locally with a model endpoint.
 
-On Windows, start Docker Desktop with the WSL2 backend enabled. Verify Linux container mode inside the WSL2 terminal:
+To run the four local games without a system Node.js 24 installation, install the optional `corsi[games]` extra (`nodejs-wheel-binaries`, about 60 MB on Linux and macOS); it stays inside the Python environment and leaves the system PATH unchanged. To upgrade an existing installation, run `python -m pip install --upgrade corsi` in that environment or update your checkout and run `uv sync --locked`.
+
+For container mode on Windows, start Docker Desktop with the WSL2 backend enabled. Verify Linux container mode inside the WSL2 terminal:
 
 ```sh
 docker info --format '{{.OSType}}'

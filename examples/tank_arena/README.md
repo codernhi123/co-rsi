@@ -33,7 +33,7 @@ uv run python -m examples.tank_arena.cli render logs/tank-baseline/game-rollouts
 
 ## 群体演进与 RSI Lab
 
-`recipe.yaml` 与俄罗斯方块使用同一通用群体方法。研究方向由各自的objective prompt提供：hunter基于规则、collector训练神经网络、guardian基于搜索、tactician最大化期望收益。算法、网络结构、搜索方式和收益模型由优化agent自行选择。每席只可修改自己的 `agents/<role>/**`，可保存训练代码、内嵌权重和简洁证据，对局仍只执行 `policy.js`。
+`recipe-container.yaml` 与俄罗斯方块使用同一通用群体方法。研究方向由各自的objective prompt提供：hunter基于规则、collector训练神经网络、guardian基于搜索、tactician最大化期望收益。算法、网络结构、搜索方式和收益模型由优化agent自行选择。每席只可修改自己的 `agents/<role>/**`，可保存训练代码、内嵌权重和简洁证据，对局仍只执行 `policy.js`。
 
 每轮冻结父本，四个 Worker 并行修改；对每个候选只替换一个角色，用相同种子和四种座位对照。Gate 依次最小化本人故障数、最小化名次、最大化积分；严格提升才晋升，失败保留父本。默认3个Valid世界各轮换四席，全部候选有变化时每轮12局基线加48局候选评测。方向符合性依据实际prompt、提案、代码和训练产物另行核对，不将正式得分或自述当作训练证据。
 
@@ -45,11 +45,7 @@ uv run python -m examples.tank_arena.cli render logs/tank-baseline/game-rollouts
 
 每轮各席使用全新的Jiuwen进程，不续接上轮原生会话。私有工作区只含自己策略和公共context；每席使用不同非root UID，并通过Linux Landlock禁止读取其他工作区、平台归档和对手策略。训练与练习只能使用自己的临时目录及平台私有自测API，返回自己的实际观察、动作与成绩。自己的提案、代码、训练和对局证据独立归档，下一轮按只读文件提供，即使候选未晋升也保留；正式反馈仅含本人指标。框架确认受管进程结束，并回收本席UID下遗留子进程和临时工作区，不保留常驻Agent。
 
-先准备 `corsi-runtime-base:local`，其中需要 Node、Python、CPU PyTorch和Jiuwen后端的公共运行副本 `/opt/corsi-process`；执行隔离要求Linux Landlock可用，不支持时拒绝启动。然后构建任务镜像：
-
-```sh
-docker build --network none -f examples/tank_arena/docker/Dockerfile -t corsi-tank-arena:local .
-```
+免容器 `os_light` 默认入口为 `recipe-local.yaml`（Node.js 24 随 CO-RSI 安装，无需 Docker），可通过 `corsi prepare/run --recipe examples/tank_arena/recipe-local.yaml` 或 RSI Lab 启动；容器强隔离入口为 `recipe-container.yaml`（配套 `docker/Dockerfile`，提供 Linux UID/Landlock 多用户隔离）。
 
 RSI Lab 的产物任务列表提供“坦克竞技场 · 四方向群体优化”。从已有模型环境选择 `MODEL_NAME`、`CORSI_MODEL_API_KEY`、`CORSI_MODEL_BASE_URL`，设置轮数后启动。已有 Tetris 归档无需修改；坦克使用新的规则身份、快照和运行目录。
 

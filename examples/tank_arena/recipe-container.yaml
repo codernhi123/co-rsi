@@ -41,7 +41,7 @@ orchestrator:
         agent:
           backend: jiuwenswarm_isolated
           command: /opt/corsi-env/bin/python
-          model: DeepSeek-V4.1-Flash-1017
+          model: ''
           env:
           - PYTHONPATH
           - CORSI_MODEL_API_KEY

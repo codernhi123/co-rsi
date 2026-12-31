@@ -34,6 +34,10 @@ class FakeTransportBackend:
         return f"tr-{self.count}"
 
     async def prompt(self, session_id, text, emit_update, request_permission):
+        if self.mode == "tools":
+            await emit_update({"sessionUpdate": "tool_call", "kind": "read", "title": "private-title"})
+            await emit_update({"sessionUpdate": "tool_call_update", "status": "in_progress"})
+            await emit_update({"sessionUpdate": "tool_call_update", "status": "completed", "rawOutput": "private-data"})
         if self.mode == "crash":
             await emit_update({"sessionUpdate": "tool_call", "title": "before_crash"})
             sys.exit(137)
@@ -131,3 +135,37 @@ def test_metering_preflight_blocks_non_gateway_rl_and_exact_usage():
         validate_metering_preflight(metering="external", capture_rl_trajectories=True)
     with pytest.raises(ValueError, match="requires_usage"):
         validate_metering_preflight(metering="none", requires_usage=True)
+
+
+@pytest.mark.unit
+def test_tool_observations_follow_prompt_scope_without_payloads(tmp_path):
+    from corsi.kernel.state.journal import Journal
+    from corsi.report.records import events
+    from corsi.substrate.storage.archive import Archive
+    from corsi.substrate.storage.run_events import RunEvents, event_scope
+
+    async def scenario():
+        session = await ACPTransport().open_session(
+            _server_spec("tools"), cwd=tmp_path, permission_handler=AllowAllPermissionHandler(),
+        )
+        try:
+            archive = Archive(tmp_path, "run")
+            Journal(archive).event("start", "attempt_started", attempt_id="start")
+            service = RunEvents(archive)
+            for call_id in ("first", "second"):
+                received = []
+                with event_scope(service, {"call_id": call_id}):
+                    turn = await session.prompt("private-prompt", on_event=received.append)
+                assert turn.output_text == "private-prompt"
+                assert received[0].payload["title"] == "private-title"
+                assert list(turn.events) == received
+            rows = list(events(tmp_path, "observations"))
+            assert [(row["call_id"], row["kind"]) for row in rows] == [
+                (call, kind) for call in ("first", "second") for kind in ("agent_tool_started", "agent_tool_completed")
+            ]
+            assert rows[0]["tool_kind"] == "read"
+            assert "private-" not in str(rows)
+        finally:
+            await session.close()
+
+    asyncio.run(scenario())

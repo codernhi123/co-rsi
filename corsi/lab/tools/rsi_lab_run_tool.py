@@ -106,7 +106,7 @@ class RsiLabRunTool(Tool):
                         },
                         "env_file": {
                             "type": "string",
-                            "description": "模型凭证 .env 路径，默认查找 Lab 工作目录和仓库配置",
+                            "description": "显式指定的模型凭证文件路径，省略时使用 Lab 已保存的连接",
                         },
                         "steps": {
                             "type": "array",

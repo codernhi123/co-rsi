@@ -14,21 +14,64 @@ void toast;
 
 export function renderHealth(health, payload) {
   const chips = [];
-  chips.push(
-    !health.docker_available
-      ? '<span class="chip bad">Docker 缺失</span>'
-      : health.docker_error
-        ? '<span class="chip warn">Docker 查询失败</span>'
-        : '<span class="chip ok">Docker 就绪</span>',
+  const base = state.catalog && currentBase();
+  const needsRuntimeImage = Boolean(
+    $("imageInput").value.trim() ||
+      state.settings?.image?.trim() ||
+      base?.case_images?.length ||
+      base?.optimization_objects?.includes("artifact"),
   );
-  if (health.docker_available && !health.docker_error) {
-    const count = health.image_count ?? (health.images || []).length;
+  const check = base?.mode_preflight?.[$("executionMode")?.value] || base?.preflight;
+  for (const issue of check?.issues || []) {
+    chips.push(`<span class="chip bad">${escapeHtml(issue)}</span>`);
+  }
+  if (check?.missing_images?.length) {
+    chips.push(`<span class="chip bad">缺少镜像：${escapeHtml(check.missing_images.join("、"))}</span>`);
+  }
+  if (check?.missing_environment?.length) {
+    chips.push(`<span class="chip bad">缺少环境变量：${escapeHtml(check.missing_environment.join("、"))}</span>`);
+  }
+  for (const notice of check?.notices || []) {
+    chips.push(`<span class="chip warn">${escapeHtml(notice)}</span>`);
+  }
+  const grading = check?.grading_requires_docker;
+  const packages = check?.python_issues || [];
+  if (check?.workspace_issue) {
+    chips.push(`<span class="chip bad">Git 工作区未就绪：${escapeHtml(check.workspace_issue)}</span>`);
+  }
+  if (packages.length) {
+    chips.push(`<span class="chip bad">Python 依赖：${escapeHtml(packages.join("、"))}</span>`);
+  }
+  if (check?.setup_command) {
+    chips.push(`<code class="chip">${escapeHtml(check.setup_command)}</code>`);
+    chips.push('<button type="button" class="btn ghost small" data-recheck-preflight="1">重新检测</button>');
+  }
+  const needsDocker = check?.docker_required ?? (needsRuntimeImage || grading);
+  if (grading) chips.push('<span class="chip">官方评分需要 Docker</span>');
+  if (check?.grading_image_policy === "on_demand") chips.push('<span class="chip">评分时按需下载镜像</span>');
+  if (check?.grading_image_policy === "local") chips.push('<span class="chip">需预装评分镜像</span>');
+  if (check?.usage_source === "local_acp") {
+    chips.push('<span class="chip">Token 由 Agent 上报，未经网关核验</span>');
+  }
+  if (needsDocker) {
     chips.push(
-      count ? `<span class="chip ok">${count} 个 CO-RSI 镜像</span>` : '<span class="chip warn">无 CO-RSI 镜像</span>',
+      !health.docker_available
+        ? '<span class="chip bad">Docker 缺失</span>'
+        : health.docker_error
+          ? '<span class="chip warn">Docker 查询失败</span>'
+          : '<span class="chip ok">Docker 就绪</span>',
     );
+    if (needsRuntimeImage && health.docker_available && !health.docker_error) {
+      const count = health.image_count ?? (health.images || []).length;
+      chips.push(
+        count
+          ? `<span class="chip ok">${count} 个 CO-RSI 镜像</span>`
+          : '<span class="chip warn">无 CO-RSI 镜像</span>',
+      );
+    }
   }
   const modelEnv = payload.model_env || {};
-  const envReady = modelEnv.has_key || modelEnv.repo_env;
+  const envReady = modelEnv.has_key;
   chips.push(
     envReady
       ? '<span class="chip ok model-credential">模型凭证就绪</span>'
@@ -36,14 +79,17 @@ export function renderHealth(health, payload) {
   );
   const warnings = (health.warnings || []).filter(
     (item) =>
-      !item.startsWith("未找到模型凭证") && !item.startsWith("未找到 docker") && !item.startsWith("docker 查询失败"),
+      (needsDocker || !item.startsWith("本机未找到配置的镜像")) &&
+      !item.startsWith("未找到模型凭证") &&
+      !item.startsWith("未找到 docker") &&
+      !item.startsWith("docker 查询失败"),
   );
   warnings.forEach((item) => {
     chips.push(`<span class="chip warn">${escapeHtml(item)}</span>`);
   });
   const holder = $("ticker");
   if (holder) {
-    holder.title = [health.docker_error, ...warnings].filter(Boolean).join("\n");
+    holder.title = [needsDocker && health.docker_error, ...warnings].filter(Boolean).join("\n");
   }
   $("configHint").innerHTML = chips.join(" ");
 }
@@ -92,9 +138,7 @@ export function updateAgentHint() {
 
 export function syncSettingsToForm(payload) {
   const settings = payload.settings || {};
-  if (settings.image) {
-    $("imageInput").value = settings.image;
-  }
+  $("imageInput").value = settings.image || "";
   if (settings.agent_backend && harnessReady(settings.agent_backend, "worker")) {
     $("agentBackend").value = settings.agent_backend;
   }
@@ -112,20 +156,11 @@ export function renderModelEnv(modelEnv) {
     return;
   }
   const ready = Boolean(modelEnv?.has_key);
-  const fallback = Boolean(modelEnv?.repo_env);
-  node.textContent = ready ? "已配置" : fallback ? "用仓库 .env" : "未配置 · 必填";
-  node.className = `chip small ${ready ? "ok" : fallback ? "warn" : "bad"}`;
-  node.title = ready
-    ? `密钥已写入 ${modelEnv.path}（不回显）`
-    : fallback
-      ? `未写入 model.env，启动时会复用 ${modelEnv.repo_env_path}`
-      : "启动真实运行前必须填 API_KEY，或在仓库根放一份 .env";
+  node.textContent = ready ? "已配置" : "未配置";
+  node.className = "chip small " + (ready ? "ok" : "warn");
+  node.title = ready ? "已保存模型连接" : "需要模型的实验请先在环境配置中保存默认连接";
   if (hint) {
-    hint.textContent = ready
-      ? `默认连接 · ${state.settings?.model || "已配置"}`
-      : fallback
-        ? `未写入；将复用 ${modelEnv.repo_env_path}`
-        : "请先添加模型连接再启动实验";
+    hint.textContent = ready ? "默认连接 · " + (state.settings?.model || "已配置") : "请在环境配置中添加模型连接";
   }
 }
 
@@ -313,6 +348,7 @@ export function renderBaseOptions(preferredPath = "") {
     select.value = preferred.path;
     applyBaseDefaults(preferred);
   } else {
+    if ($("executionModeField")) $("executionModeField").hidden = true;
     applyTemplateImage(null);
     $("benchmarkMeta").textContent =
       object === "model"
@@ -392,6 +428,23 @@ export function applyBaseDefaults(item) {
   if (!item) {
     return;
   }
+  const modes = item.execution_modes || [];
+  const picker = $("executionMode");
+  if (picker && $("executionModeField")) {
+    $("executionModeField").hidden = modes.length < 2;
+    picker.innerHTML = modes
+      .map(
+        ({ mode }) =>
+          `<option value="${escapeHtml(mode)}">${mode === "os_light" ? "本机运行" : "Docker 容器"}</option>`,
+      )
+      .join("");
+    picker.value = item.execution_mode || "";
+    picker.onchange = () => {
+      const selected = modes.find((option) => option.mode === picker.value);
+      applyTemplateImage(selected?.runtime_image || null);
+      updateYamlStatus();
+    };
+  }
   applyTemplateImage(item.runtime_image || null);
   updateYamlStatus();
   attemptsBeforeMethod = undefined;
@@ -441,6 +494,7 @@ export function applyBaseDefaults(item) {
 
 export function applyTemplateImage(image) {
   if ((state.templateImage?.recommended || null) === image) {
+    refreshImageHealth();
     return;
   }
   const input = $("imageInput");
@@ -453,6 +507,11 @@ export function applyTemplateImage(image) {
     input.hidden = exists;
   }
   state.templateImage = image ? { recommended: image, previous } : null;
+  refreshImageHealth();
+}
+
+export function refreshImageHealth() {
+  if (state.catalog) renderHealth(state.health || {}, state.catalog);
 }
 
 export const BUNDLED_METHOD_TEMPLATES = [
@@ -859,6 +918,7 @@ export function collectForm() {
     agent_backend: $("agentBackend").value,
     agent_model: $("agentModel").value.trim(),
   };
+  if (base?.execution_modes?.length > 1) payload.execution_mode = $("executionMode").value;
   if (base?.paper_template) {
     payload.paper_model = $("paperModel").value.trim();
     payload.paper_endpoint = $("paperEndpoint").value.trim();
@@ -971,6 +1031,7 @@ export function yamlTemplateSelection() {
   return JSON.stringify([
     $("optimizationObject").value,
     $("baseSelect").value,
+    $("executionMode")?.value,
     $("methodSelect").value,
     selectedScope().map((input) => input.value),
   ]);
@@ -993,6 +1054,10 @@ export function applyAssistantPlan({ form, summary, preview }) {
   $("benchmarkSelect").value = base.benchmark;
   renderBaseOptions(form.base);
   if (currentBase()?.path !== form.base) throw new Error("模板无法加载，请重新选择。");
+  if (form.execution_mode && base.execution_modes?.length > 1) {
+    $("executionMode").value = form.execution_mode;
+    $("executionMode").onchange();
+  }
   $("expName").value = form.name;
   if (form.method) {
     $("methodSelect").value = form.method;
@@ -1319,7 +1384,21 @@ export async function createAndRun() {
     const payload = experimentPayload();
     const connection_revision = state.modelConfig?.revision || "";
     const base = currentBase();
+    const check = base?.mode_preflight?.[payload.execution_mode] || base?.preflight;
+    if (!activeYaml() && check) {
+      const blockers = [...(check.issues || [])];
+      if (check.missing_images?.length) {
+        blockers.push(`缺少镜像：${check.missing_images.join("、")}`);
+      }
+      if (check.missing_environment?.length) {
+        blockers.push(`缺少环境变量：${check.missing_environment.join("、")}`);
+      }
+      if (blockers.length) {
+        throw new Error(blockers.join("、"));
+      }
+    }
     const runPreset =
+      !payload.execution_mode &&
       !connection_revision &&
       usesPresetDefaults(base) &&
       !activeYaml() &&
@@ -1413,7 +1492,8 @@ export async function saveApiSettings() {
     const result = await hooks.post("/api/settings", body);
     state.settings = result.settings;
     renderModelEnv(result.model_env);
-    renderHealth(state.health || {}, { model_env: result.model_env });
+    state.catalog.model_env = result.model_env;
+    refreshImageHealth();
     hooks.toast("已保存镜像与算子偏好", "ok");
   } catch (error) {
     hooks.toast(error.message, "bad");
@@ -1434,12 +1514,11 @@ export function renderImagePicker(images) {
           .join("")}</optgroup>`
       : "";
   picker.innerHTML =
-    group("CO-RSI", coRsi) + group("其他本地镜像", others) + '<option value="__custom__">手动输入镜像</option>';
-  const preferred = names.has("corsi-cannbench-runtime:local")
-    ? "corsi-cannbench-runtime:local"
-    : (coRsi[0] || images[0])?.name || "";
-  input.value = selected || preferred;
-  picker.value = names.has(input.value) ? input.value : "__custom__";
+    '<option value="">默认（无镜像时使用宿主机）</option>' +
+    group("CO-RSI", coRsi) +
+    group("其他本地镜像", others) +
+    '<option value="__custom__">手动输入镜像</option>';
+  picker.value = !selected || names.has(selected) ? selected : "__custom__";
   input.hidden = picker.value !== "__custom__";
 }
 
@@ -1463,6 +1542,7 @@ export async function loadImages(force = false) {
 
 registerHooks({
   renderHealth,
+  refreshImageHealth,
   harnessReady,
   templateAvailable,
   renderAgentBackends,

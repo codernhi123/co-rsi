@@ -25,6 +25,8 @@ from corsi.adapters.benchmark.registration import registration
 from corsi.adapters.benchmark.swebench import workspace_source
 from corsi.adapters.shared.task_workspace import main as workspace_task_main
 from corsi.algorithm.ahe.operators.optimize.workspace_policy import workspace_limits
+from corsi.adapters.benchmark.swebench.benchmark import EXECUTION
+from corsi.adapters.target.agent import LocalTarget
 from corsi.harness import registry
 from corsi.harness.jiuwenswarm import release_identity
 from corsi.substrate.sandbox.git_workspace import export_patch
@@ -39,6 +41,7 @@ for backend in ('dsh', 'jiuwenswarm', 'jiuwenswarm-source'):
     assert 'repository_patch' in spec.task_kinds
     assert callable(registry.resolve(spec.task))
     assert callable(registry.resolve(spec.resources))
+    LocalTarget.validate_execution_spec(dict(backend=backend), EXECUTION)
 assert release_identity()["runtime_version"] == "4"
 assert len(release_identity()["task_policy_sha256"]) == 64
 benchmark = resolve_type(dict(use='swebench', config=dict(manifest='manifest.json')))

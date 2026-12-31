@@ -54,7 +54,7 @@ _FALLBACK_READ_ONLY_TOOLS = frozenset(
         "run_status",
     }
 )
-_FALLBACK_EXECUTE_RUN_TOOLS = frozenset({"run_prepare", "run_start", "run_stop"})
+_FALLBACK_EXECUTE_RUN_TOOLS = frozenset({"run_prepare", "run_start", "run_stop", "run_resume"})
 
 
 class McpToolBridge:
@@ -110,7 +110,12 @@ class McpToolBridge:
                         read_only = read_only_hint
                     else:
                         read_only = tool_name in _FALLBACK_READ_ONLY_TOOLS
-                    if read_only:
+                    metadata = getattr(tool, "meta", None) or {}
+                    proposal = spec.get("name") == "corsi-mcp" and tool_name in ("run_start", "run_stop", "run_resume")
+                    write_hint = destructive_hint is False and read_only_hint is False
+                    if proposal and write_hint and metadata.get("corsi/approvalRequired") is True:
+                        side_effect = "write_config"
+                    elif read_only:
                         side_effect = "read_only"
                     elif destructive_hint is True or tool_name in _FALLBACK_EXECUTE_RUN_TOOLS:
                         side_effect = "execute_run"
