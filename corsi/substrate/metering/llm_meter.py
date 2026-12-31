@@ -26,6 +26,7 @@ class CallContext:
     task_id: str | None = None
     scope_id: str | None = None
     worker_snapshot_id: str | None = None
+    worker_model_role: str | None = None
 
     def __post_init__(self):
         if not self.run_id or self.purpose not in (
@@ -39,10 +40,12 @@ class CallContext:
 
 
 def serialize_call_context(context: CallContext) -> dict:
-    """Serialize CallContext while omitting worker_snapshot_id when unset."""
+    """Serialize CallContext while omitting unset optional role/snapshot identifiers."""
     data = asdict(context)
     if data.get("worker_snapshot_id") is None:
         data.pop("worker_snapshot_id", None)
+    if data.get("worker_model_role") is None:
+        data.pop("worker_model_role", None)
     return data
 
 

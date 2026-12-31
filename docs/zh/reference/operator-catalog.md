@@ -1,6 +1,6 @@
 # 内置 Operator
 
-按阶段查找 Recipe 使用的注册名（共 95 项，源自 `corsi.orchestration.registry.builtin_registry()`）。编排器与算法目录见[内置编排器与算法目录](orchestrator-catalog.md)。
+按阶段查找 Recipe 使用的注册名（共 99 项，源自 `corsi.orchestration.registry.builtin_registry()`）。编排器与算法目录见[内置编排器与算法目录](orchestrator-catalog.md)。
 
 | Stage | 注册名 | 实现 | 职责说明 |
 | --- | --- | --- | --- |
@@ -31,6 +31,7 @@
 | diagnose | `skillopt_reflection` | [SkillOptDiagnose](../../../corsi/algorithm/skillopt/operators/diagnose/skillopt_reflection.py) | Interpret public Train evidence for the selected parent. |
 | diagnose | `structured_rca_diagnoser` | [StructuredRCADiagnoser](../../../corsi/orchestration/operator/diagnose/structured_rca_diagnoser.py) | Default structured diagnosis with optional read-only history. |
 | diagnose | `textgrad_backward` | [TextGradBackwardDiagnoser](../../../corsi/algorithm/textgrad/operators/diagnose/textgrad_backward.py) | Compute per-sample textual gradients (two-hop chain rule or one-hop... |
+| diagnose | `wallace_digester` | [WallaceDigester](../../../corsi/algorithm/wallace/operators/diagnose/wallace_digester.py) | 无状态诊断算子；在临时内存库中消化 Train 轨迹批次并写入 Archive 产物 `wallace-digests`。 |
 | experience | `facts_only` | [FactsOnlyExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | experience | `model_summary` | [ModelExperience](../../../corsi/orchestration/experience/summary.py) | Helper class that provides a standard way to create an ABC using |
 | filter | `ace_playbook_guard` | [ACEPlaybookGuard](../../../corsi/algorithm/ace/operators/filter/ace_playbook_guard.py) | Check whether a candidate may proceed to formal evaluation. |
@@ -43,6 +44,7 @@
 | filter | `resource_guard` | [ResourceGuard](../../../corsi/orchestration/operator/filter/resource_guard.py) | Validate a candidate using the resolved Recipe Scope and comparison c... |
 | filter | `rrsi_critic` | [RRSICritic](../../../corsi/algorithm/rrsi/operators/filter/rrsi_critic.py) | Check whether a candidate may proceed to formal evaluation. |
 | filter | `task_function_filter` | [TaskFunctionFilter](../../../corsi/orchestration/operator/filter/task_function.py) | Check whether a candidate may proceed to formal evaluation. |
+| filter | `wallace_package_guard` | [WallacePackageGuard](../../../corsi/algorithm/wallace/operators/filter/wallace_package_guard.py) | 评测前强制执行 Wallace RSI 静态检查、安全规则与包解析。 |
 | gate | `ahe_attribution_gate` | [AHEAttributionGate](../../../corsi/algorithm/ahe/operators/gate/ahe_attribution_gate.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `group_lexicographic` | [GroupLexicographic](../../../corsi/orchestration/operator/gate/group_lexicographic.py) | Admit candidates using comparable formal evaluation results. |
 | gate | `hybrid_coplay_gate` | [HybridCoPlayGate](../../../corsi/orchestration/operator/gate/hybrid_coplay_gate.py) | 支持 official / self / hybrid 三模式的无状态多题验证集准入。 |
@@ -84,6 +86,7 @@
 | optimize | `skillopt_update` | [SkillOptOptimize](../../../corsi/algorithm/skillopt/operators/optimize/skillopt_update.py) | Modify the candidate through Scope-checked file capabilities. |
 | optimize | `targeted_component_mutator` | [TargetedComponentMutator](../../../corsi/orchestration/operator/optimize/targeted_component_mutator.py) | Modify the candidate through Scope-checked file capabilities. |
 | optimize | `textgrad_updater` | [TextGradOptimizer](../../../corsi/algorithm/textgrad/operators/optimize/textgrad_updater.py) | Apply Textual Gradient Descent (TGD) updates to editable UTF-8 text... |
+| optimize | `wallace_agent_proposer` | [WallaceAgentProposer](../../../corsi/algorithm/wallace/operators/optimize/wallace_proposer.py) | 带草稿/编辑/提交工具与研究子代理的 Wallace RSI ReAct 提议算子。 |
 | rollout | `ace_task_stream_sampler` | [ACETaskStreamSampler](../../../corsi/algorithm/ace/operators/rollout/ace_task_stream_sampler.py) | Plan Train execution or request compatible recorded evidence. |
 | rollout | `cached_failure_sampler` | [CachedFailureSampler](../../../corsi/orchestration/operator/rollout/cached_failure_sampler.py) | Plan Train execution or request compatible recorded evidence. |
 | rollout | `full_or_random_sampler` | [FullOrRandomSampler](../../../corsi/orchestration/operator/rollout/full_or_random_sampler.py) | Plan Train execution or request compatible recorded evidence. |
@@ -99,3 +102,4 @@
 | select | `hyperagents_parent_selector` | [HyperAgentsParentSelector](../../../corsi/algorithm/hyperagents/operators/select/hyperagents_parent_selector.py) | Select one parent from the HyperAgents archive using dynamic top-k mi... |
 | select | `latest_accepted` | [LatestAccepted](../../../corsi/orchestration/operator/select/latest_accepted.py) | Helper class that provides a standard way to create an ABC using |
 | select | `pareto_selector` | [ParetoSelector](../../../corsi/orchestration/operator/select/pareto_selector.py) | Helper class that provides a standard way to create an ABC using |
+| select | `wallace_wrs_selector` | [WallaceWRSSelector](../../../corsi/algorithm/wallace/operators/select/wallace_wrs_selector.py) | 使用加权随机采样（WRS）选择可抽样 Wallace RSI 父节点。 |

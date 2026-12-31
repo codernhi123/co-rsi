@@ -328,7 +328,15 @@ class RuntimeLifecycleMixin:
         )
         return self.terminal(attempt)
 
-    def finish_candidate_search(self, reason, *, retained_attempts, selected_attempt, evaluation_id):
+    def finish_candidate_search(
+        self,
+        reason,
+        *,
+        retained_attempts,
+        selected_attempt,
+        evaluation_id,
+        selected_evaluation=None,
+    ):
         """Publish an explicit search selection with candidate-side evidence."""
         retained_attempts = tuple(retained_attempts)
         selected = self.terminal(selected_attempt)
@@ -345,7 +353,13 @@ class RuntimeLifecycleMixin:
             raise InvalidOperatorOutput("Selected attempt must belong to the search output")
         reference = dict(run_id=self.run_id, evaluation_id=evaluation_id)
         if reference not in selected["search_decision"]["candidate_evaluations"]:
-            raise InvalidEvaluationResult("Search selection requires evidence for the selected attempt")
+            val_report = self.evaluation_report(evaluation_id) if evaluation_id is not None else None
+            if not isinstance(val_report, dict) or val_report.get("attempt_id") != selected_attempt:
+                raise InvalidEvaluationResult("Search selection requires evidence for the selected attempt")
+            reference = _selection_evidence(self, self._kernel, snapshot, evaluation_id)
+        extra = dict(selected_search=dict(attempt_id=selected_attempt, evaluation=reference))
+        if selected_evaluation is not None:
+            extra["selected_evaluation"] = _selection_evidence(self, self._kernel, snapshot, selected_evaluation)
         self._kernel.archive.validate_search_decision(
             attempt_id=selected_attempt,
             parent=selected["parent"],
@@ -356,7 +370,7 @@ class RuntimeLifecycleMixin:
             reason,
             list(dict.fromkeys(versions)),
             snapshot,
-            selected_search=dict(attempt_id=selected_attempt, evaluation=reference),
+            **extra,
         )
 
     def gate_reports(self, attempt, parent, candidate, *, parent_report=None, score_train=True):
@@ -1197,7 +1211,7 @@ class RuntimeLifecycleMixin:
         inherited = self._checkpoint_artifact(call_key, name)
         if inherited is not None:
             artifact = inherited["value"]
-            if max_bytes is not None and len(json.dumps(artifact).encode()) > max_bytes:
+            if max_bytes is not None and len(json.dumps(artifact, ensure_ascii=False).encode("utf-8")) > max_bytes:
                 raise InvalidOperatorOutput(f"Artifact exceeds size limit: {call_key}/{name}")
             return artifact
         is_committed = kernel.journal.get(call_key) is not None

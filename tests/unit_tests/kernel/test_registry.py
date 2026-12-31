@@ -52,6 +52,7 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("diagnose", "skillopt_reflection"),
             ("diagnose", "structured_rca_diagnoser"),
             ("diagnose", "textgrad_backward"),
+            ("diagnose", "wallace_digester"),
             ("experience", "facts_only"),
             ("experience", "model_summary"),
             ("gate", "ahe_attribution_gate"),
@@ -71,6 +72,7 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("filter", "novelty_and_minibatch_guard"),
             ("filter", "rrsi_critic"),
             ("filter", "task_function_filter"),
+            ("filter", "wallace_package_guard"),
             ("optimize", "ace_playbook"),
             ("optimize", "ace_playbook_updater"),
             ("optimize", "adas_code_applier"),
@@ -102,6 +104,7 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("optimize", "skillopt_update"),
             ("optimize", "targeted_component_mutator"),
             ("optimize", "textgrad_updater"),
+            ("optimize", "wallace_agent_proposer"),
             ("rollout", "ace_task_stream_sampler"),
             ("rollout", "cached_failure_sampler"),
             ("rollout", "full_or_random_sampler"),
@@ -117,12 +120,13 @@ def test_builtin_discovery_without_imports(monkeypatch):
             ("select", "hyperagents_parent_selector"),
             ("select", "latest_accepted"),
             ("select", "pareto_selector"),
+            ("select", "wallace_wrs_selector"),
         ]
     )
     assert selected.module == "corsi.orchestration.operator.select.greedy_best"
     assert selected.implementation == "GreedyBest"
     assert selected in registry.list("select")
-    assert len(registry.list("select")) == 11
+    assert len(registry.list("select")) == 12
     with pytest.raises(FrozenInstanceError):
         selected.name = "changed"
 

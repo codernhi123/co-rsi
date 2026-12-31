@@ -26,7 +26,8 @@ class ModelProbe:
             def redirect_request(request, fp, code, msg, headers, newurl):
                 raise HTTPError(request.full_url, code, "Probe redirects are disabled", headers, fp)
 
-        base = config.get("api_base") or os.environ.get(config.get("base_url_env", ""), "")
+        base_env = config.get("api_base_env") or config.get("base_url_env") or ""
+        base = config.get("api_base") or os.environ.get(base_env, "")
         model = config.get("model") or os.environ.get(config.get("model_env", ""), "")
         key = os.environ[config["api_key_env"]]
         if not base or not model:

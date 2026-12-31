@@ -22,6 +22,9 @@ from corsi.contracts.methods import (
     completed as completed,
 )
 from corsi.contracts.methods import (
+    is_wallace_proposer as is_wallace_proposer,
+)
+from corsi.contracts.methods import (
     recipe_method as recipe_method,
 )
 from corsi.contracts.methods import (
@@ -179,6 +182,21 @@ def configure(config, *, sources=None, method=None):
 def harness_adaptations(policy, *, instruction_file, editable_paths=None):
     """Provide resource settings for the standard bindings in the method Recipe."""
     method = policy["strategy"]
+    if method == "wallace":
+        return dict(
+            select=dict(
+                module="corsi.algorithm.wallace.operators.select.wallace_wrs_selector",
+                name="WallaceWRSSelector",
+                config={},
+            ),
+            diagnose=dict(config={}),
+            optimize=dict(config={}),
+            filter=dict(
+                module="corsi.algorithm.wallace.operators.filter.wallace_package_guard",
+                name="WallacePackageGuard",
+                config={},
+            ),
+        )
     if method in ("skillopt", "evo_harness", "skilladam"):
         return dict(diagnose=dict(config={}), optimize=dict(config={}))
     if method in (

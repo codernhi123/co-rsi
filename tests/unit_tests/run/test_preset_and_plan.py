@@ -244,3 +244,60 @@ def test_minimal_gepa_searchqa_smoke_prepares_offline_end_to_end(tmp_path, monke
     assert prepared_doc["orchestrator"]["use"] == "population"
     assert prepared_doc["scope"]["editable"] == ["prompts/system.md"]
     assert (input_dir / "dataset" / "manifest.json").is_file()
+
+
+def test_plan_exposes_worker_models_when_declared_and_omits_when_absent(tmp_path):
+    from corsi.application.experiment import ExperimentError
+    from corsi.application.plan import format_plan_text
+
+    # Without worker.models -> key omitted.
+    plain_cfg = tmp_path / "plain.yaml"
+    plain_cfg.write_text(yaml.safe_dump(_minimal_gepa_doc(), sort_keys=False), encoding="utf-8")
+    plain_plan = build_plan(plain_cfg)
+    assert "worker_models" not in plain_plan["model_and_budget"]
+
+    # Non-metered Worker (e.g. GEPA AgentClient) rejects worker.models upfront instead of ignoring it.
+    bad_gepa = _minimal_gepa_doc()
+    bad_gepa["worker"] = {
+        "model_env": "PRIMARY_MODEL",
+        "models": {"research": {"model_env": "RESEARCH_MODEL"}},
+    }
+    bad_cfg = tmp_path / "bad_gepa_models.yaml"
+    bad_cfg.write_text(yaml.safe_dump(bad_gepa, sort_keys=False), encoding="utf-8")
+    with pytest.raises(ExperimentError, match="worker.models requires a metered model Worker"):
+        load_experiment(bad_cfg)
+
+    # With worker.models on a metered model Worker (Wallace) -> surfaced in JSON and text summary.
+    doc = {
+        "name": "searchqa-wallace-models",
+        "target": {"kind": "agent", "backend": "liteagent", "resources": "benchmark-evolution"},
+        "scope": {"editable": ["prompt"]},
+        "orchestrator": {
+            "use": "wallace",
+            "config": {"window_size": 1, "proposal_concurrency": 1},
+            "operators": {
+                "select": {"use": "wallace_wrs_selector"},
+                "diagnose": {"use": "wallace_digester"},
+                "optimize": {"use": "wallace_agent_proposer"},
+                "filter": {"use": "wallace_package_guard"},
+            },
+        },
+        "evaluation": {"repetitions": 1, "benchmark": {"use": "searchqa", "profile": "smoke"}},
+        "loop": {"max_attempts": 2},
+        "worker": {
+            "model_env": "PRIMARY_MODEL",
+            "models": {
+                "research": {"model_env": "RESEARCH_MODEL"},
+                "digester": {"model_env": "DIGESTER_MODEL"},
+            },
+        },
+    }
+    models_cfg = tmp_path / "with_models.yaml"
+    models_cfg.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    models_plan = build_plan(models_cfg)
+    assert models_plan["model_and_budget"]["worker_models"] == {
+        "digester": {"model_env": "DIGESTER_MODEL"},
+        "research": {"model_env": "RESEARCH_MODEL"},
+    }
+    rendered = format_plan_text(models_plan)
+    assert "worker_models=[digester=DIGESTER_MODEL, research=RESEARCH_MODEL]" in rendered

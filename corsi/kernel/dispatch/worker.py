@@ -85,12 +85,14 @@ def _work(directory):
                 ctx_updates["save_receipt"] = WorkerReceiptWriter(directory)
             args[-1] = dataclasses.replace(args[-1], **ctx_updates)
         if request.get("model") is not None:
-            from corsi.kernel.dispatch.worker_model import build_model
+            from corsi.kernel.dispatch.worker_model import build_models
 
-            client = build_model(directory, request["model"])
+            client, named = build_models(directory, request["model"])
             updates = {}
             if hasattr(args[-1], "llm"):
                 updates["llm"] = client
+            if named and hasattr(args[-1], "models"):
+                updates["models"] = named
             if hasattr(args[-1], "agent"):
                 from corsi.kernel.dispatch.worker_model import AgentClientAdapter
 

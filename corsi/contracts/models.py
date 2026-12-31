@@ -575,6 +575,7 @@ class OperatorContext:
     state: Any = None
     slot_state: Any = None
     llm: Any = None
+    models: Mapping[str, Any] = field(default_factory=dict)
     agent: Any = None
     trainer: Any = None
     model_catalog: Any = None

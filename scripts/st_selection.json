@@ -752,6 +752,15 @@
         "tests/system_tests/algorithm/miprov2/test_miprov2_runtime.py"
       ],
       "live_env": []
+    },
+    "algo-wallace": {
+      "sources": [
+        "corsi/algorithm/wallace/"
+      ],
+      "replay_e2e": [
+        "tests/system_tests/algorithm/wallace/test_wallace_end_to_end.py"
+      ],
+      "live_env": []
     }
   }
 }

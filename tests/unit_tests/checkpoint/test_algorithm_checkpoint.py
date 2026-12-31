@@ -286,6 +286,15 @@ def test_scoring_change_is_rejected_by_dependent_methods(method, state):
             ),
         ),
         ("artifact_group", dict(current="lineup")),
+        (
+            "wallace",
+            dict(
+                tree=dict(
+                    nodes={"seed": dict(snapshot_id="s1", evidence={"t1": dict(observed=dict(evaluation_ids=["e1"]))})}
+                ),
+                held_out_eval_ids={"seed": ["v1"]},
+            ),
+        ),
     ],
 )
 def test_unchanged_scoring_keeps_import_plan_empty(method, state):
@@ -374,6 +383,30 @@ def test_ace_mode_change_is_rejected_before_import():
             ("s0", "s1"),
             ("baseline", "t0:base1"),
         ),
+        (
+            "wallace",
+            dict(
+                tree=dict(
+                    nodes=[
+                        dict(
+                            node_id="seed",
+                            snapshot_id="s0",
+                            observed={"t1": dict(tally=dict(measured=1, passes=1, inconclusive=0), evaluation_ids=["e0"])},
+                            inherited=[],
+                        ),
+                        dict(
+                            node_id="attempt-00000001",
+                            snapshot_id="s1",
+                            observed={"t1": dict(tally=dict(measured=1, passes=0, inconclusive=0), evaluation_ids=["e1"])},
+                            inherited=[],
+                        ),
+                    ]
+                ),
+                held_out_eval_ids={"seed": ["v0"]},
+            ),
+            ("s0", "s1"),
+            ("e0", "e1", "v0"),
+        ),
     ],
 )
 def test_new_algorithm_checkpoints_dump_load_and_guard_scoring_context(
@@ -394,3 +427,21 @@ def test_ace_checkpoint_omits_train_evaluation_when_initial_rollout_failed():
     assert failed.evaluations == ()
     succeeded = checkpoint.dump(dict(current="v1", best="root", validated=None, rollout_recorded=True), index=2)
     assert succeeded.evaluations == ("attempt-2-reflection-0:train",)
+
+
+def test_wallace_checkpoint_collects_evaluations_from_real_search_tree():
+    from corsi.algorithm.wallace.measurement import GapRules, Tally
+    from corsi.algorithm.wallace.tree import Observation, PlacementRules, SearchTree
+
+    tree = SearchTree(("t1", "t2"), gap=GapRules(task_episodes=4), placement=PlacementRules())
+    tree.plant_seed(
+        "s0",
+        {
+            "t1": Observation(Tally(measured=4, passes=3), evaluation_ids=("e-seed-1", "e-seed-2")),
+            "t2": Observation(Tally(measured=4, passes=1), evaluation_ids=("e-seed-3",)),
+        },
+    )
+    checkpoint = checkpoint_for("wallace")
+    saved = checkpoint.dump(dict(tree=tree.to_state(), held_out_eval_ids={"seed": ["v-seed-1"]}))
+    assert saved.snapshots == ("s0",)
+    assert saved.evaluations == ("e-seed-1", "e-seed-2", "e-seed-3", "v-seed-1")

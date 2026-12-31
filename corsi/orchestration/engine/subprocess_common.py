@@ -43,6 +43,7 @@ def _wire_context(ctx: OperatorContext) -> OperatorContext:
         ctx,
         state=None,
         llm=None,
+        models={},
         agent=None,
         trainer=None,
         model_catalog=None,

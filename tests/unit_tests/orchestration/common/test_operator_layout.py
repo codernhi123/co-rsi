@@ -120,6 +120,7 @@ def test_every_algorithm_has_one_recipe_and_its_own_orchestrator():
         "modular_rsi",
         "hgm",
         "harness2",
+        "wallace",
         "textgrad",
         "miprov2",
     }
@@ -147,6 +148,7 @@ _ORCHESTRATED_ALGORITHMS = (
     "hyperagents",
     "modular_rsi",
     "harness2",
+    "wallace",
     "textgrad",
     "miprov2",
 )

@@ -22,6 +22,7 @@ from corsi.contracts.validation import InvalidOperatorOutput
 
 _STANDARD_ROLES = ("select", "rollout", "diagnose", "optimize", "filter", "gate")
 _IN_PROCESS_LLM_CLIENTS: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+_IN_PROCESS_NAMED_LLM_CLIENTS: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
 _IN_PROCESS_LLM_LOCK = threading.Lock()
 _IN_PROCESS_RECEIPTS: weakref.WeakKeyDictionary[Any, dict[str, dict[str, Any]]] = weakref.WeakKeyDictionary()
 _IN_PROCESS_RECEIPTS_LOCK = threading.Lock()
@@ -304,6 +305,88 @@ def _resolve_llm_client(
     return BoundModel(wrapped, context)
 
 
+def _resolve_llm_models(
+    kernel: Any,
+    *,
+    role: str = "readonly",
+    key: str = "call",
+    snapshot_id: str | None = None,
+) -> dict[str, Any]:
+    model_cfg = getattr(kernel, "model", None)
+    if not isinstance(model_cfg, Mapping):
+        return {}
+    declared = model_cfg.get("models")
+    if not isinstance(declared, Mapping) or not declared:
+        return {}
+    from corsi.kernel.evaluation.managed import construct
+    from corsi.substrate.metering.agent_core_meter import BoundModel, MeteredModel
+    from corsi.substrate.metering.llm_meter import CallContext
+
+    with _IN_PROCESS_LLM_LOCK:
+        main_raw = None
+        if isinstance(model_cfg.get("client"), Mapping):
+            try:
+                main_raw = _IN_PROCESS_LLM_CLIENTS.get(kernel)
+            except TypeError:
+                main_raw = None
+            if main_raw is None:
+                main_raw = construct(model_cfg["client"])
+                try:
+                    _IN_PROCESS_LLM_CLIENTS[kernel] = main_raw
+                except TypeError:
+                    pass
+        if getattr(main_raw, "usage_protocol", None) == "corsi.external-agent.v1":
+            raise ValueError("Named Worker models require a metered model Worker, not an external agent")
+        try:
+            cache = _IN_PROCESS_NAMED_LLM_CLIENTS.get(kernel)
+        except TypeError:
+            cache = None
+        if cache is None:
+            cache = {}
+            try:
+                _IN_PROCESS_NAMED_LLM_CLIENTS[kernel] = cache
+            except TypeError:
+                pass
+        raw_named: dict[str, tuple[Mapping[str, Any], Any]] = {}
+        for name, declaration in declared.items():
+            if not isinstance(declaration, Mapping) or not isinstance(declaration.get("client"), Mapping):
+                continue
+            key_name = str(name)
+            raw_client = cache.get(key_name)
+            if raw_client is None:
+                raw_client = construct(declaration["client"])
+                if getattr(raw_client, "usage_protocol", None) == "corsi.external-agent.v1":
+                    raise ValueError(f"Named Worker model {key_name!r} must use a metered model client")
+                cache[key_name] = raw_client
+            raw_named[key_name] = (declaration, raw_client)
+
+    meter = getattr(kernel, "meter", None)
+    archive = getattr(kernel, "archive", None)
+    named: dict[str, Any] = {}
+    for key_name, (declaration, raw_client) in raw_named.items():
+        if meter is None or archive is None:
+            named[key_name] = raw_client
+            continue
+        wrapped = MeteredModel(
+            raw_client,
+            meter,
+            provider=declaration.get("provider", ""),
+            model_name=declaration.get("model_name", ""),
+            normalization=declaration.get("normalization"),
+            metering=getattr(raw_client, "metering", "external"),
+        )
+        context = CallContext(
+            run_id=archive.run_id,
+            purpose="worker_usage",
+            stage=role,
+            attempt_id=key,
+            snapshot_id=snapshot_id,
+            worker_model_role=key_name,
+        )
+        named[key_name] = BoundModel(wrapped, context)
+    return named
+
+
 def _resolve_agent_client(kernel: Any, llm: Any) -> Any:
     existing = getattr(kernel, "agent_client", None)
     if existing is not None:
@@ -476,6 +559,7 @@ def _build_operator_context(
             wants_trainer = role == "optimize"
             wants_catalog = role in ("optimize", "diagnose")
         llm = _resolve_llm_client(kernel, role=role, key=key, snapshot_id=snapshot_id) if wants_llm else None
+        models = _resolve_llm_models(kernel, role=role, key=key, snapshot_id=snapshot_id) if wants_llm else {}
         agent = _resolve_agent_client(kernel, llm) if wants_llm else None
         if wants_catalog or wants_trainer:
             model_catalog, raw_trainer = _resolve_trainer_capabilities(kernel, role=role, key=key)
@@ -490,6 +574,7 @@ def _build_operator_context(
         save_receipt = _make_save_receipt_callback(kernel, key)
     else:
         llm = None
+        models = {}
         agent = None
         model_catalog = None
         trainer = None
@@ -502,6 +587,7 @@ def _build_operator_context(
         state=kernel.run_state.view_for(role),
         slot_state=kernel.run_state.load_slot_state(slot, revision=revision),
         llm=llm,
+        models=models,
         agent=agent,
         trainer=trainer,
         model_catalog=model_catalog,

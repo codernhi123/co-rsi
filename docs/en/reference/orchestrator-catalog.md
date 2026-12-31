@@ -1,6 +1,6 @@
 # Built-in orchestrators and algorithms
 
-This page is the single source of truth for Co-RSI's 31 built-in orchestrators (`corsi.orchestration.orchestrator.BUILTINS`) and 24 directories under `corsi/algorithm/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
+This page is the single source of truth for Co-RSI's 32 built-in orchestrators (`corsi.orchestration.orchestrator.BUILTINS`) and 25 directories under `corsi/algorithm/`. See [Operator catalog](operator-catalog.md) for stage operators and [Supported components](supported-components.md) for Harnesses and Benchmarks.
 
 ## General-purpose orchestrators
 
@@ -44,5 +44,6 @@ Algorithm recipes define strategy combinations while experiment configs select T
 | `skilladam` | SkillAdam | Stage 0 cold-start, variance-driven EMA edit budget, multi-tier fallback diff, and 6-action MomentumTracker | [Docs](../../../corsi/algorithm/skilladam/README.md) · [Source](../../../corsi/algorithm/skilladam/orchestrator.py) |
 | `skillopt` | SkillOpt | Patch path, cosine edit budgets, and cross-epoch slow guidance delivering Validation-best snapshots | [Docs](../../../corsi/algorithm/skillopt/README.md) · [Source](../../../corsi/algorithm/skillopt/orchestrator.py) |
 | `textgrad` | TextGrad | Two-hop textual backpropagation, batch gradient reduction, TGD with momentum/gradient memory, and Validation Revert | [Docs](../../../corsi/algorithm/textgrad/README.md) · [Source](../../../corsi/algorithm/textgrad/orchestrator.py) |
+| `wallace` | Wallace | Search a tree of Harness edits with adaptive Train measurement and held-out selection | [Docs](../../../corsi/algorithm/wallace/README.md) · [Source](../../../corsi/algorithm/wallace/orchestrator.py) |
 
 Note: `corsi/algorithm/model_harness_rsi/` provides Model RSI operator implementations (`jev_slice_diagnoser`, `jev_prob_guard`, `jev_hook_live_guard`, `model_recipe_optimizer`, `model_rsi_retention_cost_gate`) without registering a standalone orchestrator; see [Model RSI guide](../how-to/configure/model-rsi.md).

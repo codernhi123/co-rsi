@@ -31,7 +31,13 @@ def bind_host_environments(config, *, operation):
     target = config["target"]
     roles = [target]
     if operation != "evaluate" and config["loop"]["max_attempts"] and config.get("worker"):
-        roles.append(config["worker"])
+        worker_meta = effective_worker(
+            target["backend"],
+            config["worker"],
+            operators=(config.get("orchestrator") or {}).get("operators"),
+        )
+        if worker_meta["client"] != "corsi.substrate.metering.model_client:AgentCoreClient":
+            roles.append(config["worker"])
     for role in roles:
         runtime = role.get("runtime", role)
         if role.get("environment") or runtime.get("container_image") or runtime.get("gateway_url"):
@@ -109,10 +115,18 @@ def effective_worker(backend, options=None, *, operators=None):
         raise ValueError(
             "worker.type refers to the retired FlashRSI Worker; select a Harness with worker.backend"
         )
-    from corsi.application.native_methods import is_liteagent_editor
+    from corsi.application.native_methods import is_liteagent_editor, is_wallace_proposer
 
-    builtin = is_liteagent_editor((operators or {}).get("optimize", {}))
+    optimize = (operators or {}).get("optimize", {})
+    builtin = is_liteagent_editor(optimize)
     name = options.get("backend", "liteagent" if builtin else backend)
+    if is_wallace_proposer(optimize):
+        return dict(
+            backend=name,
+            client="corsi.substrate.metering.model_client:AgentCoreClient",
+            options={},
+            builtin_editor=False,
+        )
     budgets = ahe_edit_budgets(dict(options, backend=name)) if builtin else {}
     return dict(
         backend=name,
@@ -156,6 +170,14 @@ def worker_image(target, backend, *, worker=None):
 def worker_selection(target, operators, *, worker=None):
     options = dict(worker or {})
     selection = effective_worker(target["backend"], options, operators=operators)
+    if selection["client"] == "corsi.substrate.metering.model_client:AgentCoreClient":
+        if options.get("execution") not in (None, "process"):
+            raise ValueError("Metered model Worker supports only process execution")
+        if options.get("container_image"):
+            raise ValueError("Process Worker cannot use a container image")
+        options.update(selection["options"], backend=selection["backend"], execution="process")
+        options.pop("container_image", None)
+        return options
     options.update(selection["options"], backend=selection["backend"])
     image = worker_image(target, selection["backend"], worker=worker)
     if options.get("execution") not in (None, "acp", "process", "container"):
@@ -172,10 +194,102 @@ def worker_selection(target, operators, *, worker=None):
     return options
 
 
+_AGENT_CORE_MODEL_KEYS = frozenset(
+    {
+        "client_provider",
+        "api_key_env",
+        "api_base_env",
+        "base_url_env",
+        "api_base",
+        "model_env",
+        "model",
+        "timeout",
+        "max_tokens",
+        "temperature",
+        "reasoning_effort",
+        "reasoning",
+        "context_window",
+    }
+)
+
+
+def _agent_core_client_config(options, *, allow_models=False):
+    if not isinstance(options, dict):
+        raise ValueError("Worker model configuration must be a mapping")
+    allowed = _AGENT_CORE_MODEL_KEYS | ({"models", "execution"} if allow_models else set())
+    unknown = sorted(set(options) - allowed, key=str)
+    if unknown:
+        raise ValueError(f"Unsupported AgentCoreClient worker fields: {', '.join(unknown)}")
+    if allow_models and options.get("execution") not in (None, "process"):
+        raise ValueError("Metered model Worker supports only process execution")
+    if options.get("model") is not None and options.get("model_env") is not None:
+        raise ValueError("Specify at most one of model or model_env")
+    if sum(options.get(key) is not None for key in ("api_base", "base_url_env", "api_base_env")) > 1:
+        raise ValueError("Specify at most one of api_base, base_url_env, or api_base_env")
+    if options.get("reasoning") is not None and options.get("reasoning_effort") is not None:
+        raise ValueError("Specify at most one of reasoning or reasoning_effort")
+    if options.get("api_base_env") is not None:
+        api_base_env = options["api_base_env"]
+    elif options.get("base_url_env") is not None:
+        api_base_env = options["base_url_env"]
+    else:
+        api_base_env = "OPENAI_BASE_URL"
+    client_config = dict(
+        client_provider=options.get("client_provider", "OpenAI"),
+        api_key_env=options.get("api_key_env", "OPENAI_API_KEY"),
+        api_base_env=api_base_env,
+        model_env=options.get("model_env", "WORKER_MODEL_NAME"),
+        timeout=options.get("timeout", 600),
+        max_tokens=options.get("max_tokens"),
+    )
+    if options.get("model") is not None:
+        client_config.pop("model_env", None)
+        client_config["model"] = options["model"]
+    if options.get("api_base") is not None:
+        client_config.pop("api_base_env", None)
+        client_config["api_base"] = options["api_base"]
+    if options.get("temperature") is not None:
+        client_config["temperature"] = options["temperature"]
+    if options.get("reasoning_effort") is not None:
+        client_config["reasoning"] = dict(effort=options["reasoning_effort"])
+    elif options.get("reasoning") is not None:
+        client_config["reasoning"] = options["reasoning"]
+    if options.get("context_window") is not None:
+        client_config["context_window"] = options["context_window"]
+    return client_config
+
+
+def _worker_named_models(options):
+    declared = options.get("models")
+    if declared is None:
+        return {}
+    if not isinstance(declared, dict) or not declared:
+        raise ValueError("worker.models must be a nonempty mapping of named models")
+    for name in declared:
+        if (
+            not isinstance(name, str)
+            or not name
+            or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in name)
+        ):
+            raise ValueError("worker.models names must use lowercase letters, digits, - and _")
+    result = {}
+    for name, entry in sorted(declared.items()):
+        if not isinstance(entry, dict):
+            raise ValueError(f"worker.models.{name} must be a mapping")
+        result[name] = _agent_core_client_config(entry)
+    return result
+
+
 def worker_configuration(backend, native, options, *, cancelled=None, operators=None):
     options = dict(options)
     execution = options.pop("execution", None)
     worker = effective_worker(backend, options, operators=operators)
+    if worker["client"] == "corsi.substrate.metering.model_client:AgentCoreClient":
+        if execution not in (None, "process"):
+            raise ValueError("Metered model Worker supports only process execution")
+        options.pop("backend", None)
+        options.pop("operations", None)
+        return worker, _agent_core_client_config(options, allow_models=True)
     actual_backend = worker["backend"]
     if actual_backend == "jiuwenswarm":
         execution = jiuwen_worker_execution(
@@ -252,18 +366,20 @@ def validate_evolution_profile(target, worker, scope, *, strategy=None, operator
     worker = worker or {}
     if "type" in worker:
         effective_worker(target["backend"], worker, operators=operators)
-    worker_backend = effective_worker(target["backend"], worker, operators=operators)["backend"]
-    if not harness(worker_backend).worker:
-        raise ValueError(f"Harness {worker_backend} does not provide a Worker; select worker.backend")
-    acp_or_container_worker = harness(worker_backend).transport == "acp" or bool(
-        worker.get("container_image") and harness(worker_backend).worker
-    )
-    if worker_backend == "jiuwenswarm":
-        acp_or_container_worker = jiuwen_worker_execution(
-            worker.get("execution"), local=worker.get("environment") is not None
-        ) in ("acp", "process")
-    if not acp_or_container_worker and worker.get("max_turns") != 1:
-        raise ValueError("Resource evolution uses a one-turn text Worker")
+    worker_meta = effective_worker(target["backend"], worker, operators=operators)
+    if worker_meta["client"] != "corsi.substrate.metering.model_client:AgentCoreClient":
+        worker_backend = worker_meta["backend"]
+        if not harness(worker_backend).worker:
+            raise ValueError(f"Harness {worker_backend} does not provide a Worker; select worker.backend")
+        acp_or_container_worker = harness(worker_backend).transport == "acp" or bool(
+            worker.get("container_image") and harness(worker_backend).worker
+        )
+        if worker_backend == "jiuwenswarm":
+            acp_or_container_worker = jiuwen_worker_execution(
+                worker.get("execution"), local=worker.get("environment") is not None
+            ) in ("acp", "process")
+        if not acp_or_container_worker and worker.get("max_turns") != 1:
+            raise ValueError("Resource evolution uses a one-turn text Worker")
     if target["backend"] == "jiuwenswarm-source" and strategy == "ahe":
         from corsi.harness.components import _covers
         from corsi.harness.jiuwenswarm.source import TREE_LAYOUT, subtree_exclusions, subtree_layout
@@ -321,8 +437,24 @@ def _recipe(backend, selected, native, profile, grading, *, cancelled=None, stag
         recipe_worker = dict(
             client=component(worker["client"], worker_options),
             provider="openai-compatible",
-            model_name="environment-selected-agent",
+            model_name=(
+                worker_options.get("model") or "environment-selected-agent"
+                if worker["client"] == "corsi.substrate.metering.model_client:AgentCoreClient"
+                else "environment-selected-agent"
+            ),
         )
+        named_models = _worker_named_models(profile["worker"])
+        if named_models:
+            if worker["client"] != "corsi.substrate.metering.model_client:AgentCoreClient":
+                raise ValueError("worker.models requires a metered model Worker")
+            recipe_worker["models"] = {
+                name: dict(
+                    client=component(worker["client"], cfg),
+                    provider="openai-compatible",
+                    model_name=cfg.get("model") or "environment-selected-agent",
+                )
+                for name, cfg in named_models.items()
+            }
     raw_orchestrator = profile.get("orchestrator", dict(use="default", config={}))
     result = dict(
         name="agent-harness-" + backend,

@@ -637,6 +637,8 @@ class ComponentCheck:
                 info["retry_safe"] = retry(config)
             if kind == "client" and operations:
                 info["worker_operations"] = sorted(set(operations))
+            if kind == "client" and getattr(cls, "usage_protocol", None) is not None:
+                info["usage_protocol"] = cls.usage_protocol
             if not isinstance(info["retry_safe"], bool):
                 raise ConfigurationError("", "retry_safe must be boolean")
             timeout_field = {"target": "execution_timeout", "benchmark": "grading_timeout"}.get(kind)
@@ -878,12 +880,32 @@ def _normalize_components(
     evaluation = checked("evaluation", evaluation_fields)
     operators = checked("operators", lambda: fields(config["operators"], {}, required_operators))
 
-    def worker_fields(value=None):
+    def worker_fields(value=None, *, named=True):
         if value is None:
             value = config["worker"]
         if value is None:
             return None
-        w = fields(value, {"normalization": {}}, ("client", "provider", "model_name"))
+        defaults = {"normalization": {}, **({"models": None} if named else {})}
+        w = fields(value, defaults, ("client", "provider", "model_name"))
+        declared = w.pop("models", None)
+        if declared is not None:
+            if not isinstance(declared, dict) or not declared:
+                raise ConfigurationError("models", "Expected a nonempty mapping of named models")
+            for name in declared:
+                if (
+                    not isinstance(name, str)
+                    or not name
+                    or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in name)
+                ):
+                    raise ConfigurationError("models", "Model names use lowercase letters, digits, - and _")
+            models_out = {}
+            for name, entry in sorted(declared.items()):
+                try:
+                    models_out[name] = worker_fields(entry, named=False)
+                except ConfigurationError as exc:
+                    sub_path = ".".join(filter(None, (f"models.{name}", exc.path)))
+                    raise ConfigurationError(sub_path, exc.reason) from None
+            w["models"] = models_out
         for k in ("provider", "model_name"):
             text(w[k], k)
         w["normalization"] = fields(
@@ -913,7 +935,7 @@ def _normalize_components(
         e = fields(config["experience"], {"timeout": 60, "model": None}, ("operator",))
         number(e["timeout"], "timeout")
         if e["model"] is not None:
-            e["model"] = worker_fields(e["model"])
+            e["model"] = worker_fields(e["model"], named=False)
         return e
 
     experience = checked("experience", experience_fields)
@@ -926,6 +948,8 @@ def _normalize_components(
             references.append(("evaluation.pairwise", evaluation, "pairwise", "pairwise"))
     if worker:
         references.append(("worker.client", worker, "client", "client"))
+        for name, model in (worker.get("models") or {}).items():
+            references.append((f"worker.models.{name}.client", model, "client", "client"))
     if trainer:
         references.append(("trainer", config, "trainer", "trainer"))
     if operators:
@@ -1158,12 +1182,39 @@ def _normalize_components(
                     ),
                 )
             )
+        if worker and worker.get("models"):
+            if implementations.get("worker.client", {}).get("usage_protocol") == "corsi.external-agent.v1":
+                errors.append(
+                    dict(
+                        path="worker.models",
+                        reason="Named Worker models require a metered model Worker, not an external agent",
+                    )
+                )
+            for name in sorted(worker["models"]):
+                if (
+                    implementations.get(f"worker.models.{name}.client", {}).get("usage_protocol")
+                    == "corsi.external-agent.v1"
+                ):
+                    errors.append(
+                        dict(
+                            path=f"worker.models.{name}.client",
+                            reason="Named Worker model must use a metered model client",
+                        )
+                    )
     if errors:
         raise RecipeError(errors)
     if worker and worker["client"]["module"] == "corsi.substrate.metering.model_client":
         worker_model = worker["client"]["config"].get("model")
         if worker_model is not None and worker["model_name"] != worker_model:
             raise RecipeError([dict(path="worker.model_name", reason="Must match client.config.model")])
+    if worker:
+        for name, sub in sorted((worker.get("models") or {}).items()):
+            if sub["client"]["module"] == "corsi.substrate.metering.model_client":
+                sub_model = sub["client"]["config"].get("model")
+                if sub_model is not None and sub["model_name"] != sub_model:
+                    raise RecipeError(
+                        [dict(path=f"worker.models.{name}.model_name", reason="Must match client.config.model")]
+                    )
     if experience and experience["model"]:
         em = experience["model"]
         if em["client"]["module"] == "corsi.substrate.metering.model_client":

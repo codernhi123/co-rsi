@@ -217,7 +217,7 @@ def environment_checks(
             except (TypeError, ValueError):
                 continue  # Component checks report invalid options.
         for key, value in item.items():
-            if key in ("api_key_env", "base_url_env", "model_env") and isinstance(value, str):
+            if key in ("api_key_env", "api_base_env", "base_url_env", "model_env") and isinstance(value, str):
                 variables.add(value)
         if path not in native_configs:
             continue

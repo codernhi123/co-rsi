@@ -97,8 +97,23 @@ def harness_defaults(
     return default_resources, runtime_defaults
 
 
-def worker_defaults(target_backend: str, raw_worker: dict | None) -> dict:
+def worker_defaults(target_backend: str, raw_worker: dict | None, *, operators: dict | None = None) -> dict:
     """Return component-owned default Worker settings for minimal evolution Recipes."""
+    from corsi.application.harness import effective_worker
+
+    worker_meta = effective_worker(target_backend, raw_worker, operators=operators)
+    if worker_meta["client"] == "corsi.substrate.metering.model_client:AgentCoreClient":
+        raw = raw_worker or {}
+        defaults: dict = {
+            "api_key_env": "OPENAI_API_KEY",
+            "max_tokens": None,
+            "timeout": 600,
+        }
+        if raw.get("api_base") is None and raw.get("api_base_env") is None and raw.get("base_url_env") is None:
+            defaults["base_url_env"] = "OPENAI_BASE_URL"
+        if raw.get("model") is None and raw.get("model_env") is None:
+            defaults["model_env"] = "WORKER_MODEL_NAME"
+        return defaults
     worker_backend = (raw_worker or {}).get("backend") or target_backend
     selected = harness(worker_backend)
     defaults: dict = {
@@ -314,7 +329,8 @@ def expand_agent_recipe(
                 if "worker" not in doc or doc["worker"] is None:
                     doc["worker"] = {}
                 if isinstance(doc.get("worker"), dict):
-                    w_defaults = worker_defaults(backend, raw_worker)
+                    orch_ops = orchestrator.get("operators") if isinstance(orchestrator, dict) else None
+                    w_defaults = worker_defaults(backend, raw_worker, operators=orch_ops)
                     for key, val in w_defaults.items():
                         _set_default(doc["worker"], key, val, f"worker.{key}", "default:worker", provenance)
 

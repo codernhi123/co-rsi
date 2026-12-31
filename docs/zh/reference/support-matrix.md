@@ -15,7 +15,7 @@ Co-RSI `v0.1.0` 通过 **成熟度（GA / Experimental）× 分发方式（Built
 | **GA 算法家族**（`gepa`、`ace`、`ahe`、`opro`、`rrsi`、`skillopt`） | **GA** | Built-in | Core | 支持 15 行极简 `orchestrator.preset` 装配与兼容性前置检查 |
 | **Agent Harness（GA）**：`liteagent` | **GA** | Built-in | Core | Linux x86_64 与 Apple Silicon 全量支持 |
 | **Agent Harness（GA）**：`jiuwenswarm` | **GA** | Built-in + Setup | Core | 原生 `linux/amd64` + Python 3.12（Apple Silicon 带跨架构边界提示） |
-| **Experimental 算法**（`adas`/`arbor`/`autosaddler`/`darwinx`/`dgm`/`dynamic_cheatsheet`/`evo_harness`/`evoprompt`/`harness2`/`hgm`/`hyperagents`/`memevolve`/`meta_harness`/`miprov2`/`model_harness_rsi`/`modular_rsi`/`skilladam`/`textgrad`） | Experimental | Built-in | Core / Optional | 随包保留用于研究探索 |
+| **Experimental 算法**（`adas`/`arbor`/`autosaddler`/`darwinx`/`dgm`/`dynamic_cheatsheet`/`evo_harness`/`evoprompt`/`harness2`/`hgm`/`hyperagents`/`memevolve`/`meta_harness`/`miprov2`/`model_harness_rsi`/`modular_rsi`/`skilladam`/`textgrad`/`wallace`） | Experimental | Built-in | Core / Optional | 随包保留用于研究探索 |
 | **Experimental Harness**（`codex`/`dsh`/`pi`/`claude`/`appworld` 及源码模式） | Experimental | Built-in + Host setup | Optional | 按需安装 extra；`*-source` 源码构建走宿主机工具链 + `os_light`（`bwrap` / `sandbox-exec`） |
 | **Experimental 工具**（`hotfix`、`meta-agent`、`artifact_group`/`tree_exploration`/`composite`） | Experimental | Built-in | Core | `--help` 显式标记 `[Experimental]` |
 | **领域与通用裁判 Benchmark**（`configured`/`hybrid`/`humanevalplus`/`ppteval` 等） | Experimental | Built-in / Recipe | Core / Optional | 支持配置化规则检查、混合验证、代码执行与 PPT 视觉评测 |

@@ -1,6 +1,6 @@
 # 内置编排器与算法目录
 
-本页是 Co-RSI 内置编排器（`corsi.orchestration.orchestrator.BUILTINS` 共 31 项）与算法目录（`corsi/algorithm/` 共 24 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
+本页是 Co-RSI 内置编排器（`corsi.orchestration.orchestrator.BUILTINS` 共 32 项）与算法目录（`corsi/algorithm/` 共 25 项）的唯一权威清单。阶段算子注册名见[内置 Operator](operator-catalog.md)，Harness 与 Benchmark 选型见[正式支持清单](supported-components.md)。
 
 ## 通用编排器
 
@@ -44,5 +44,6 @@
 | `skilladam` | SkillAdam | Stage 0 冷启动、方差驱动 EMA 编辑预算、多级容错 Diff 与 6 动作 Momentum 记忆追踪 | [说明](../../../corsi/algorithm/skilladam/README.md) · [源码](../../../corsi/algorithm/skilladam/orchestrator.py) |
 | `skillopt` | SkillOpt | patch 路径、cosine 编辑预算与跨 epoch 慢指导，交付验证最佳版本 | [说明](../../../corsi/algorithm/skillopt/README.md) · [源码](../../../corsi/algorithm/skillopt/orchestrator.py) |
 | `textgrad` | TextGrad | 两跳链式文本反向传播、批次梯度归约、带 Momentum/梯度记忆的 TGD 更新与 Validation Revert | [说明](../../../corsi/algorithm/textgrad/README.md) · [源码](../../../corsi/algorithm/textgrad/orchestrator.py) |
+| `wallace` | Wallace | 用自适应训练评测搜索 Harness 编辑树，并在保留集上选版 | [说明](../../../corsi/algorithm/wallace/README.md) · [源码](../../../corsi/algorithm/wallace/orchestrator.py) |
 
 注：`corsi/algorithm/model_harness_rsi/` 提供面向模型参数与 Harness 联合演进的专用算子集（`jev_slice_diagnoser`、`jev_prob_guard`、`jev_hook_live_guard`、`model_recipe_optimizer`、`model_rsi_retention_cost_gate`），不注册独立编排器；使用方式见[配置与运行模型参数演进](../how-to/configure/model-rsi.md)。

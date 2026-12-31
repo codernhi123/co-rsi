@@ -1254,6 +1254,25 @@
         "tests/unit_tests/adapters/worker/test_agent_worker.py"
       ]
     },
+    "wallace-algorithm": {
+      "sources": [
+        "corsi/algorithm/wallace/",
+        "examples/searchqa/variants/liteagent-searchqa-wallace.yaml"
+      ],
+      "tests": [
+        "tests/unit_tests/algorithm/wallace/test_policy.py",
+        "tests/unit_tests/algorithm/wallace/test_surfaces_and_editor.py",
+        "tests/unit_tests/algorithm/wallace/test_cleaner_and_trace.py",
+        "tests/unit_tests/algorithm/wallace/test_digester_and_db.py",
+        "tests/unit_tests/algorithm/wallace/test_notes_and_prompts.py",
+        "tests/unit_tests/algorithm/wallace/test_agent_proposer.py",
+        "tests/unit_tests/algorithm/wallace/test_orchestrator_loop.py",
+        "tests/unit_tests/algorithm/wallace/test_adversarial_invariants.py",
+        "tests/unit_tests/algorithm/wallace/test_no_openjiuwen_extra.py",
+        "tests/unit_tests/orchestration/common/test_operator_layout.py",
+        "tests/unit_tests/experiments/test_public_research_recipes.py"
+      ]
+    },
     "orthogonal-runstate": {
       "sources": [
         "corsi/kernel/state/run_state.py",

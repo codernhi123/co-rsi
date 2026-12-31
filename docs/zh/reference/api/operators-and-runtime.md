@@ -228,6 +228,7 @@ class OperatorContext:
     state: Any = None
     slot_state: Any = None
     llm: Any = None
+    models: Mapping[str, Any] = field(default_factory=dict)
     agent: Any = None
     trainer: Any = None
     model_catalog: Any = None
@@ -401,7 +402,7 @@ class OrchestrationRuntime:
     def save_state(self, *, key, value): ...
     def load_state(self, key): ...
     def commit_candidate_decision(self, attempt, *, candidate_id, status, reason, candidate_evaluations, reference_evaluations=(), attachments=None, optimize_key=None): ...
-    def finish_candidate_search(self, reason, *, retained_attempts, selected_attempt, evaluation_id): ...
+    def finish_candidate_search(self, reason, *, retained_attempts, selected_attempt, evaluation_id, selected_evaluation=None): ...
 ```
 
 | 方法分组 | 核心方法 | 说明 |

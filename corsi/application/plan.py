@@ -22,21 +22,49 @@ from corsi.substrate.storage.scope_guard import advisory_high_risk_editable_patt
 from corsi.substrate.telemetry.log_redaction import redact_text, secrets_from
 
 _MODEL_KEYS = (
+    "client_provider",
     "api_key_env",
+    "api_base_env",
     "base_url_env",
+    "api_base",
     "model_env",
+    "model",
     "model_api",
     "max_tokens",
     "max_turns",
     "timeout",
     "reasoning_effort",
+    "reasoning",
+    "context_window",
 )
 
 
 def _model_summary(section: dict | None) -> dict:
     if not isinstance(section, dict):
         return {}
-    return {key: deepcopy(section[key]) for key in _MODEL_KEYS if key in section}
+    source = section
+    client = section.get("client")
+    if isinstance(client, dict) and isinstance(client.get("config"), dict):
+        source = client["config"]
+    summary = {key: deepcopy(source[key]) for key in _MODEL_KEYS if key in source}
+    if "model" not in summary and "model_env" not in summary and isinstance(section.get("model_name"), str):
+        summary["model_name"] = section["model_name"]
+    return summary
+
+
+def _model_label(summary: dict | None) -> str:
+    if not isinstance(summary, dict):
+        return "-"
+    return str(summary.get("model") or summary.get("model_env") or summary.get("model_name") or "-")
+
+
+def _worker_models_summary(worker: dict | None) -> dict[str, dict]:
+    if not isinstance(worker, dict):
+        return {}
+    models = worker.get("models")
+    if not isinstance(models, dict):
+        return {}
+    return {str(name): _model_summary(cfg) for name, cfg in sorted(models.items()) if isinstance(cfg, dict)}
 
 
 def _orchestrator_summary(orchestrator: dict, operators: dict, *, normal_endings=None) -> dict:
@@ -124,6 +152,9 @@ def _agent_plan_payload(loaded) -> dict:
         "loop": deepcopy(config.get("loop") or {}),
         "budget": deepcopy((config.get("loop") or {}).get("budget") or {}),
     }
+    worker_models = _worker_models_summary(config.get("worker"))
+    if worker_models:
+        model_and_budget["worker_models"] = worker_models
     extra_roles = {}
     if worker_role:
         extra_roles["worker_backend"] = worker_role.get("backend")
@@ -236,6 +267,11 @@ def _workspace_plan_payload(loaded) -> dict:
         "model_and_budget": {
             "target_model": {},
             "worker_model": _model_summary(config.get("worker")),
+            **(
+                {"worker_models": _worker_models_summary(config.get("worker"))}
+                if _worker_models_summary(config.get("worker"))
+                else {}
+            ),
             "loop": deepcopy(config.get("loop") or {}),
             "budget": deepcopy((config.get("loop") or {}).get("budget") or {}),
         },
@@ -256,6 +292,13 @@ def build_plan(config_path: str | Path, *, content: bytes | str | None = None) -
     return _workspace_plan_payload(loaded)
 
 
+def _review_model_label(summary: dict | None) -> str | None:
+    if not isinstance(summary, dict):
+        return None
+    value = summary.get("model") or summary.get("model_env") or summary.get("model_name")
+    return str(value) if value else None
+
+
 def review_sections(plan):
     """Project the eight review sections without returning runtime credentials."""
     fields = {
@@ -268,12 +311,18 @@ def review_sections(plan):
     }
     summary = {key: {field: plan[key].get(field) for field in names} for key, names in fields.items()}
     budget = plan["model_and_budget"]
-    summary["model_and_budget"] = {
-        "target": budget["target_model"].get("model_env"),
-        "worker": budget["worker_model"].get("model_env"),
+    model_budget: dict[str, Any] = {
+        "target": _review_model_label(budget["target_model"]),
+        "worker": _review_model_label(budget["worker_model"]),
         "max_attempts": budget["loop"].get("max_attempts"),
         "budget": {k: v for k, v in budget["budget"].items() if type(v) in (int, float)},
     }
+    worker_models = budget.get("worker_models")
+    if isinstance(worker_models, dict) and worker_models:
+        model_budget["worker_models"] = {
+            str(name): _review_model_label(cfg) for name, cfg in sorted(worker_models.items()) if isinstance(cfg, dict)
+        }
+    summary["model_and_budget"] = model_budget
     summary["provenance"] = {"field_count": len(plan["provenance"])}
     return summary
 
@@ -338,9 +387,8 @@ def preview_plan_isolated(
             f"Isolated plan preview timed out after {timeout_seconds}s for {resolved_path}"
         ) from exc
     except OSError as exc:
-        raise ConfigLoadError(
-            f"Isolated plan preview could not start worker for {resolved_path}: {exc}"
-        ) from exc
+        safe_exc = redact_text(str(exc), secrets_from())
+        raise ConfigLoadError(f"Isolated plan preview could not start worker for {resolved_path}: {safe_exc}") from exc
 
     stdout_text = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
     stderr_text = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
@@ -362,7 +410,7 @@ def preview_plan_isolated(
         raise ConfigLoadError(f"Isolated plan preview returned unexpected payload type{stderr_snippet}")
     if not payload.get("ok"):
         error_type = payload.get("error_type") or "Error"
-        error_message = payload.get("error") or "Unknown error"
+        error_message = redact_text(str(payload.get("error") or "Unknown error"), secrets_from())
         raise ConfigLoadError(f"Isolated plan preview failed ({error_type}): {error_message}{stderr_snippet}")
 
     plan = payload.get("plan")
@@ -405,9 +453,16 @@ def format_plan_text(plan: dict) -> str:
         f"profile={evaluation['profile']}, counts={evaluation['counts']}",
         f"6. Environment: execution={env['execution']}, images={env['images'] or ['local']}, "
         f"broker_required={env['broker_required']}",
-        f"7. Model & Budget: target={budget['target_model'].get('model_env', '-')}, "
-        f"worker={budget['worker_model'].get('model_env', '-')}, "
-        f"max_attempts={budget['loop'].get('max_attempts')}, "
+        f"7. Model & Budget: target={_model_label(budget['target_model'])}, "
+        f"worker={_model_label(budget['worker_model'])}, "
+        + (
+            "worker_models=["
+            + ", ".join(f"{name}={_model_label(cfg)}" for name, cfg in budget["worker_models"].items())
+            + "], "
+            if budget.get("worker_models")
+            else ""
+        )
+        + f"max_attempts={budget['loop'].get('max_attempts')}, "
         f"budget={budget['budget'] or 'unlimited'}",
         "8. Field Provenance:",
     ]

@@ -95,9 +95,12 @@ def _validate_work_request(runtime, request):
             "parallelism",
             "dispatch_group",
             "parent_generation",
+            "accept_completed_on_stop",
         }
         if not request.keys() <= allowed:
             raise ValueError("Evaluate work requests require public evaluation parameters")
+        if "accept_completed_on_stop" in request and not isinstance(request["accept_completed_on_stop"], bool):
+            raise ValueError("accept_completed_on_stop must be a boolean")
         return request
     raise ValueError(f"Unknown work stream request kind: {kind!r}")
 

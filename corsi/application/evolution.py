@@ -741,6 +741,12 @@ def compile_policy(
             "modular_rsi": {"diagnose": "modular_rsi_diagnoser", "optimize": "modular_rsi_editor"},
             "autosaddler": {"diagnose": "autosaddler_diagnoser", "optimize": "autosaddler_editor"},
             "harness2": {"diagnose": "harness2_proposer", "optimize": "harness2_editor"},
+            "wallace": {
+                "select": "wallace_wrs_selector",
+                "diagnose": "wallace_digester",
+                "optimize": "wallace_agent_proposer",
+                "filter": "wallace_package_guard",
+            },
             "textgrad": {"diagnose": "textgrad_backward", "optimize": "textgrad_updater"},
             "miprov2": {"diagnose": "miprov2_proposer", "optimize": "miprov2_composer"},
         }[strategy]
